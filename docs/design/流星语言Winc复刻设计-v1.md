@@ -757,3 +757,20 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - `app.lx` 的 `center_traffic_lights` 入参由 `CHROME_H * 0.5f32` 改为 `chrome_center_y()`（交通灯外框 y=16、圆心 y=24）；`build_chrome` 折叠按钮 top=12..36、`EXPLORER` 容器 top=6/h=36（中心 24）；标签胶囊几何 `top=10,h=28` 不变。
 - **回归（`packages/linc/examples/interaction_check/main.lx`）**：`check_tabs_layout`/`check_immersive_chrome` 顶栏命中与像素采样改用 `chrome_center_y()`；新增断言 `chrome_center_y() == TABS_TOP + TAB_BAR_HEIGHT * 0.5f32` 以及折叠按钮命中区上下边界（中心 ±12、±12.5）。
 - **验证**：`lx check packages/linc` 43 通过；`interaction_check=ok`；`lx fmt --check` 通过；真实 GUI（960×600，2x）截图测得红/黄/绿圆心与活动标签胶囊中心同在图内 y=105.5px（逻辑 y=24），折叠按钮/EXPLORER 与标签同排；侧栏折叠不改这些垂直坐标，仍保持对齐。
+## 36. 2026-12-28 Linc 滚动性能优化与编辑区横向滚动
+
+- **问题**：鼠标滚轮（离散路径）与拖动垂直滚动条时一次状态变化就同步 `render_frame_cached` + `present_frame_rgba`，且单帧成本高（1000×650 @2x 约 78~99ms）；同时编辑区无横向滚动能力，长行内容无法查看。
+- **根因**：`lxui::raster::fill_rounded_rect` 绘制窗口岛背景时忽略 `Bitmap.clip_*`，对整块约 2.4M 物理像素逐像素计算 SDF `sqrt` 并 `blend_pixel`，单此一项约 70ms/帧；其余每帧还有滚动脏文档全文 join（`Document.is_dirty` 与 `session_signature` 每次拼全文、`view.lx` 空查询调用全文 `count_matches`）。
+- **性能改造**：
+  - `packages/lxui/raster.lx::fill_rounded_rect`：遍历范围与 `bmp.clip_*` 求交；不透明（`alpha >= 1`）且 `radius >= 1` 时中间主体覆盖度为 1，用 `fill_solid_rect` 整块填充，SDF 只算四角与左右抗锯齿边（`sy0/sy1` 上下避开 `r`，`sx0/sx1` 内缩 1px 后跳过）。单帧从 ~86ms 降到 ~14ms。
+  - `packages/lxui/paint.lx::paint_glyph_bitmap` 快速路径：内联整数 source-over 混合与坐标增量推进，替代每像素 `blend_pixel` 浮点运算。
+  - `packages/linc/document.lx`：新增 `dirty`、`content_rev`、`max_line_px` 缓存；`is_dirty()` O(1) 读字段；内容变化调用 `refresh_metrics()` 重算脏标记与最长行宽并递增修订号；`content_revision()` 供会话签名使用。
+  - `packages/linc/view.lx`：查询为空时跳过全文 `count_matches`；`editor_h_max_scroll`/`editor_visible_h_scroll` 计算横向滚动范围。
+  - `packages/linc/session.lx`：`session_signature` 用 `doc.content_revision()` 替代脏文档全文哈希。
+  - `packages/linc/app.lx`：事件循环改为设置 `render_needed` 后统一渲染，并以 `pending_ev` + 8ms 节流（距上次呈现不足 8ms 时把下一事件缓存到本轮结束后先处理）合并连续滚轮/拖拽事件，最多延迟约 8ms。
+- **横向滚动**：
+  - `Editor` 新增 `h_scroll_x`，在加载/新建/切换标签时归零；`scroll_horizontal_by(delta, max)` 与 `set_h_scroll(offset, max)` 负责钳制。
+  - `view.lx` 将原 `line_nodes` 拆为固定的 `gutter_nodes` 与绝对定位 `left=LINE_TEXT_OFFSET right=0`、`scroll_both=true`、`scroll_x=h_px` 的文本行容器；选区背景不再加侧边栏前缀偏移；`editor_pos_at_in`/`editor_drag_pos_at_in` 计算列号时加横向偏移；光标超出横向可视范围时不绘制。
+  - `app.lx` 的 `EVENT_SCROLL`：鼠标位于编辑区且非终端聚焦时，`Shift+滚轮`（dx==0）按 `lines * 48px` 横向滚动；横向滚轮/触控板 dx 用 `h_scroll_acc` 累计（≥1px 取整）后调用 `scroll_horizontal_by(-hstep, h_max)`（正 dx 视为向左露出左侧内容）；横向滚动计入闪烁重置与重绘触发。
+- **回归**：`interaction_check` 新增 `check_horizontal_scroll`（长行 `editor_h_max_scroll > 0`、插入后 dirty/undo 后 clean 与修订号、`scroll_horizontal_by` 边界钳制、横滚状态下 `editor_pos_at_in` 列号 >10、`render_frame_cached` 横滚后 `redrawn && damaged > 0`）；`interaction_check=ok`、`model_check=ok`、`lx check packages/linc`、`lx fmt --check`、`check-quick linc` 全绿。
+- **边界**：当前横向滚动入口为 Shift+滚轮、横向滚轮/触控板横向滑动，尚未绘制底部横向滚动条与自动横向跟随光标。

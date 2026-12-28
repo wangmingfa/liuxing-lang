@@ -49,6 +49,7 @@ use @syntax::TokenKind
 use @syntax::SyntaxState
 use @selection::Position
 use @theme::theme_for
+use @workspace::breadcrumb
 use @workspace::short_name
 use @terminal::terminal_visible_lines
 use @terminal_paint::terminal_paint_callback
@@ -83,6 +84,7 @@ use lxui::font::set_text_mono_metrics
 use lxui::font::squeeze_between
 use lxui::paint::render_widget
 use lxui::png::encode
+use lxui::style::Style
 use lxui::theme::Theme
 use lxui::widget::span_kind_code
 use lxui::widget::TextSpan
@@ -505,6 +507,37 @@ pub fn editor_scroll_width(ed: &Editor, width: f32): f32 {
     return w
 }
 
+/// 编辑区横向最大滚动偏移（逻辑像素）：最长行显示宽度 + 右侧留白 - 文本视口宽度。
+pub fn editor_h_max_scroll(ed: &Editor, width: f32): i32 {
+    if !ed.has_active() {
+        return 0i32
+    }
+    let doc = &ed.docs[ed.workspace.active]
+    let mut viewport_w = editor_scroll_width(ed, width) - LINE_TEXT_OFFSET
+    if viewport_w < 0.0f32 {
+        viewport_w = 0.0f32
+    }
+    let content_w = doc.max_line_width() + 24.0f32
+    let max = content_w - viewport_w
+    if max <= 0.0f32 {
+        return 0i32
+    }
+    return max.ceil() as i32
+}
+
+/// 当前实际生效的横向滚动偏移（读取时按当前文档/窗口宽度钳制，避免编辑缩短行后越界）。
+pub fn editor_visible_h_scroll(ed: &Editor, width: f32): i32 {
+    let max = editor_h_max_scroll(ed, width)
+    let mut off = ed.h_scroll_x
+    if off < 0i32 {
+        off = 0i32
+    }
+    if off > max {
+        off = max
+    }
+    return off
+}
+
 /// 编辑区窗格右边界（窗口坐标；右岛右缘留 ISLAND_MARGIN，打开预览分栏时再扣预览宽度与分隔线）。
 pub fn editor_pane_right(ed: &Editor, width: f32): f32 {
     let mut right = width - ISLAND_MARGIN
@@ -886,7 +919,8 @@ pub fn editor_pos_at_in(ed: &Editor, x: f32, y: f32, window_width: f32): Positio
     }
     let line = ed.viewport_top + row as usize
     let src = ed.docs[ed.workspace.active].buffer.line(line)
-    let col = col_at_x_in_line(src, x - line_text_x(ed))
+    let h_off = if window_width > 0.0f32 { editor_visible_h_scroll(ed, window_width) } else { ed.h_scroll_x }
+    let col = col_at_x_in_line(src, x - line_text_x(ed) + h_off as f32)
     return Some(Position::new(line, col))
 }
 
@@ -916,7 +950,8 @@ pub fn editor_drag_pos_at_in(ed: &Editor, x: f32, y: f32, window_width: f32): Po
         line = total - 1usize
     }
     let src = doc.buffer.line(line)
-    let col = col_at_x_in_line(src, x - line_text_x(ed))
+    let h_off = if window_width > 0.0f32 { editor_visible_h_scroll(ed, window_width) } else { ed.h_scroll_x }
+    let col = col_at_x_in_line(src, x - line_text_x(ed) + h_off as f32)
     return Some(Position::new(line, col))
 }
 
@@ -1499,6 +1534,57 @@ fn build_chrome(ed: &Editor, theme: &Theme): Widget {
     return single(ui`<container direction="stack" w_fill h="${CHROME_EVENT_H}" overflow_hidden>...${kids}</container>`)
 }
 
+/// 状态栏左侧：当前文件路径面包屑（参照 Winc，`目录 > 子目录 > 文件名`）；未命名文档显示临时名。
+pub fn status_path_text(ed: &Editor): str {
+    if !ed.has_active() {
+        return ""
+    }
+    let doc = &ed.docs[ed.workspace.active]
+    if doc.path.len() == 0usize {
+        return doc.display_name()
+    }
+    let root = if ed.remote.connected { ed.remote.root } else { ed.workspace.root }
+    return breadcrumb(root, doc.path)
+}
+
+/// 状态栏右侧：当前光标位置（1 基 `行:列`）与选区摘要（`N 行, M 个字符`，参照 Winc）。
+pub fn status_cursor_text(ed: &Editor): str {
+    if !ed.has_active() {
+        return ""
+    }
+    let doc = &ed.docs[ed.workspace.active]
+    let cur = doc.selection.cursor
+    let mut out = to_string((cur.line + 1usize) as i64) + ":" + to_string((cur.col + 1usize) as i64)
+    if !doc.selection.is_empty() {
+        let start = doc.selection.start()
+        let end = doc.selection.end()
+        let mut sel_lines = end.line - start.line + 1usize
+        if end.line > start.line && end.col == 0usize {
+            sel_lines = end.line - start.line
+        }
+        let chars = doc.selected_text().len_chars()
+        out = out + " (" + to_string(sel_lines as i64) + " 行, " + to_string(chars as i64) + " 个字符)"
+    }
+    return out
+}
+
+/// 状态栏右侧：文件格式摘要（换行符、编码、缩进风格）。Linc 缓冲与保存统一使用 LF、UTF-8、4 空格缩进。
+pub fn status_file_format_text(ed: &Editor): str {
+    if !ed.has_active() {
+        return ""
+    }
+    return "LF   UTF-8   空格: 4"
+}
+
+/// 状态栏右侧完整文本：光标/选区 + 文件格式，无活动文档时为空。
+pub fn status_right_text(ed: &Editor): str {
+    let cursor = status_cursor_text(ed)
+    if cursor.len() == 0usize {
+        return ""
+    }
+    return cursor + "   " + status_file_format_text(ed)
+}
+
 pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     let theme = theme_for(ed.theme_name)
 
@@ -1556,12 +1642,15 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     let sidebar = single(ui`<container gap="0" p="${SIDEBAR_PAD}" w="${SIDEBAR_WIDTH}" h_fill>...${side_children}</container>`)
 
     let mut line_nodes: Vec<Widget> = Vec::new()
+<<<<<<< Updated upstream
+    let mut gutter_nodes: Vec<Widget> = Vec::new()
     let mut status = "Ln 0, Col 0  UTF-8"
+=======
+>>>>>>> Stashed changes
     let mut cursor_line: usize = 0usize
     let mut caret_prefix_width: f32 = 0.0f32
     let mut cursor_visible: bool = false
     let mut current_line_visible: bool = false
-    let mut token_total: usize = 0usize
     if ed.has_active() {
         let doc = &ed.docs[ed.workspace.active]
         cursor_line = doc.selection.cursor.line
@@ -1603,13 +1692,6 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
         while li < last {
             let src = doc.buffer.line(li)
             let toks = tokenize_line_in(src, &mut st)
-            let mut tk0 = 0usize
-            while tk0 < toks.len() {
-                if toks[tk0].kind != TokenKind::Whitespace {
-                    token_total = token_total + 1
-                }
-                tk0 = tk0 + 1
-            }
             let prefix = line_label(li + 1)
             let mark = if li == cursor_line { "> " } else { "  " }
             let sev = ed.diagnostic_severity_at(li)
@@ -1617,9 +1699,11 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
             let mut spans: Vec<TextSpan> = Vec::new()
             let prefix_text = mark + diag_mark + prefix + " "
             let gutter = ui`<span text="${prefix_text}" color="${theme.muted_foreground}"/>`
+            let mut gspans: Vec<TextSpan> = Vec::new()
             for g in gutter {
-                spans.push(g)
+                gspans.push(g)
             }
+            gutter_nodes.push(single(ui`<rich-spans size="13" wrap="false" mono>...${gspans}</rich-spans>`))
             // 当前行与选区（码点列）的交集：a..b 为本行选中文本，空行/行尾换行补一格底色。
             let mut sel_has = false
             let mut sel_a = 0usize
@@ -1754,8 +1838,7 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
                 }
             }
             if sel_has && !show_ime {
-                let gutter_len = prefix_text.len_chars()
-                apply_selection_bg(&mut spans, gutter_len + sel_a, gutter_len + sel_b, theme.selection)
+                apply_selection_bg(&mut spans, sel_a, sel_b, theme.selection)
                 if sel_newline && src.len_chars() > 0usize {
                     let nf = ui`<span text=" " color="${theme.foreground}" background="${theme.selection}"/>`
                     for sp in nf {
@@ -1805,9 +1888,10 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
         if line_nodes.len() == 0 {
             line_nodes.push(plain_mono_widget(" ", theme.foreground, 13.0f32))
         }
+<<<<<<< Updated upstream
         let cur = doc.selection.cursor
         let dirty = if doc.is_dirty() { "*" } else { "saved" }
-        let hits = count_matches(doc.text(), ed.query)
+        let hits = if ed.query.len() == 0usize { 0usize } else { count_matches(doc.text(), ed.query) }
         let mut sel_part = ""
         if !doc.selection.is_empty() {
             let s = doc.selection.start()
@@ -1843,26 +1927,37 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
         if ed.status.len() > 0 {
             status = status + "  | " + ed.status
         }
+=======
+>>>>>>> Stashed changes
     } else {
         line_nodes.push(plain_span_widget("No open editor", theme.muted_foreground, 13.0f32))
     }
 
     let mut editor_children: Vec<Widget> = Vec::new()
     let ed_geom = editor_scrollbar_geom(ed, width, height)
+    let h_off = editor_visible_h_scroll(ed, width)
+    let h_px = (h_off as f32 * scale + 0.5f32) as i32
+    let editor_view_w = editor_scroll_width(ed, width)
     let mut ed_stack: Vec<Widget> = Vec::new()
     if current_line_visible {
         // 当前行淡色背景铺满编辑区（含 gutter），作为 stack 底层先于文字绘制。
         let line_top = ((cursor_line - ed.viewport_top) as f32) * LINE_HEIGHT
         ed_stack.push(single(ui`<boxed absolute left="0" right="0" top="${line_top}" h="${LINE_HEIGHT}" bg="${theme.accent.alpha(CURRENT_LINE_ALPHA)}"/>`))
     }
-    ed_stack.push(single(ui`<container w_fill h_fill overflow_hidden scroll_both="true">...${line_nodes}</container>`))
+    // 文本行放在右侧横向滚动容器（裁剪并左移 h_px）；gutter 单独固定在左侧不随文本横移。
+    ed_stack.push(single(ui`<container absolute left="${LINE_TEXT_OFFSET}" top="0" right="0" h_fill overflow_hidden scroll_both="true" scroll_x="${h_px}">...${line_nodes}</container>`))
+    if gutter_nodes.len() > 0usize {
+        ed_stack.push(single(ui`<container absolute left="0" top="0" w="${LINE_TEXT_OFFSET}" h_fill overflow_hidden>...${gutter_nodes}</container>`))
+    }
     if cursor_visible {
-        let caret_x = LINE_TEXT_OFFSET + caret_prefix_width
+        let caret_x = LINE_TEXT_OFFSET + caret_prefix_width - (h_off as f32)
         let caret_y = ((cursor_line - ed.viewport_top) as f32) * LINE_HEIGHT + (EDITOR_FONT_SIZE - CARET_HEIGHT) * 0.5f32
-        // 插入符：暗色主题为纯白（#ffffff），亮色主题用前景深色保证对比度。
-        let caret_base = if theme.background.r < 0.5f32 { Color::white() } else { theme.foreground }
-        let caret_color = if ed.cursor_blink_on { caret_base } else { caret_base.alpha(0.0f32) }
-        ed_stack.push(single(ui`<boxed absolute left="${caret_x}" top="${caret_y}" w="${CARET_WIDTH}" h="${CARET_HEIGHT}" bg="${caret_color}"/>`))
+        if caret_x >= LINE_TEXT_OFFSET - CARET_WIDTH && caret_x <= editor_view_w {
+            // 插入符：暗色主题为纯白（#ffffff），亮色主题用前景深色保证对比度。
+            let caret_base = if theme.background.r < 0.5f32 { Color::white() } else { theme.foreground }
+            let caret_color = if ed.cursor_blink_on { caret_base } else { caret_base.alpha(0.0f32) }
+            ed_stack.push(single(ui`<boxed absolute left="${caret_x}" top="${caret_y}" w="${CARET_WIDTH}" h="${CARET_HEIGHT}" bg="${caret_color}"/>`))
+        }
     }
     editor_children.push(single(ui`<container direction="stack" w_fill h_fill>...${ed_stack}</container>`))
     let editor = single(ui`<container gap="0" p="${EDITOR_PAD}" w_fill="true" h_fill>...${editor_children}</container>`)
@@ -1939,8 +2034,10 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     let workspace = single(ui`<container direction="stack" w_fill h="${ws_h}">...${ws_kids}</container>`)
 
     let mut status_kids: Vec<Widget> = Vec::new()
-    status_kids.push(plain_span_widget(status, theme.muted_foreground, 12.0f32))
-    let status_bar = single(ui`<container direction="row" gap="8" p="4" pl="${ISLAND_MARGIN}" pr="${ISLAND_MARGIN}" w_fill h="${STATUS_HEIGHT}">...${status_kids}</container>`)
+    status_kids.push(plain_span_widget(status_path_text(ed), theme.muted_foreground, 12.0f32))
+    status_kids.push(plain_span_widget(status_right_text(ed), theme.muted_foreground, 12.0f32))
+    let status_style = Style::row().justify_between().items_center().pl(ISLAND_MARGIN).pr(ISLAND_MARGIN)
+    let status_bar = single(ui`<container style="${status_style}" w_fill h="${STATUS_HEIGHT}">...${status_kids}</container>`)
 
     let mut shell_children: Vec<Widget> = Vec::new()
     shell_children.push(workspace)

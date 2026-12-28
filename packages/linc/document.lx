@@ -22,6 +22,13 @@ pub struct Document {
     pub selection: Selection,
     pub history: History,
     saved_text: str,
+    /// 相对 `saved_text` 的脏标记缓存：内容变更后立即重算，UI/会话轮询读取为 O(1)。
+    dirty: bool,
+    /// 内容修订号：每次成功修改缓冲递增，供会话签名等判断内容是否变化。
+    content_rev: u64,
+    /// 最长行的估算显示宽度（逻辑像素，与编辑区 mono 0.6em/全角 1em 同口径），
+    /// 编辑时随脏标记一起刷新，渲染/横向滚动读取为 O(1)。
+    max_line_px: f32,
     /// 未命名临时文档的显示名（非空即未命名临时文档，`path` 为空、不落盘）。
     pub untitled_name: str,
     /// 二进制预览占位文档：只读，不允许编辑/保存（真实内容由 `preview.lx` 读取）。
@@ -34,18 +41,58 @@ impl Document {
     fn new(path: str, text: str): Document {
         let norm = normalize_text(text)
         let buffer = TextBuffer::from_text(norm)
-        return Document {
+        let mut doc = Document {
             path: path,
             language: language_for_path(path),
             buffer: buffer,
             selection: Selection::caret(Position::zero()),
             history: History::new(),
             saved_text: norm,
+            dirty: false,
+            content_rev: 0u64,
+            max_line_px: 0.0f32,
             untitled_name: "",
             binary_preview: false,
             preferred_col: 0usize,
             preferred_active: false,
         }
+        doc.refresh_max_line()
+        return doc
+    }
+
+    fn refresh_max_line(&mut self) {
+        let mut maxw = 0.0f32
+        let mut i = 0usize
+        while i < self.buffer.lines.len() {
+            let line = self.buffer.lines[i]
+            let mut w = 0.0f32
+            for c in line.chars() {
+                if c == '\t' {
+                    w = w + 4.0f32 * 7.8f32
+                } else {
+                    let cp = c as u32
+                    if cp >= 0x1100u32 {
+                        w = w + 13.0f32
+                    } else {
+                        w = w + 7.8f32
+                    }
+                }
+            }
+            if w > maxw {
+                maxw = w
+            }
+            i = i + 1usize
+        }
+        self.max_line_px = maxw
+    }
+
+    fn refresh_metrics(&mut self) {
+        self.dirty = self.buffer.text() != self.saved_text
+        self.refresh_max_line()
+    }
+
+    fn max_line_width(&self): f32 {
+        return self.max_line_px
     }
 
     fn new_binary_preview(path: str): Document {
@@ -76,6 +123,8 @@ impl Document {
         self.selection = Selection::caret(Position::zero())
         self.history = History::new()
         self.preferred_active = false
+        self.content_rev = self.content_rev + 1u64
+        self.refresh_metrics()
     }
 
     fn is_untitled(&self): bool {
@@ -108,12 +157,18 @@ impl Document {
     }
 
     fn is_dirty(&self): bool {
-        return self.buffer.text() != self.saved_text
+        return self.dirty
+    }
+
+    fn content_revision(&self): u64 {
+        return self.content_rev
     }
 
     /// 外部后端（远端 SFTP）写入成功后标记已保存。
     fn mark_saved(&mut self) {
         self.saved_text = self.buffer.text()
+        self.dirty = false
+        self.refresh_max_line()
     }
 
     fn save(&mut self) raise str {
@@ -127,6 +182,8 @@ impl Document {
         write_text(self.path, text) or { { raise e } }
         {
             self.saved_text = text
+            self.dirty = false
+            self.refresh_max_line()
             return ()
         }
     }
@@ -146,6 +203,8 @@ impl Document {
             self.language = language_for_path(path)
             self.untitled_name = ""
             self.saved_text = text
+            self.dirty = false
+            self.refresh_max_line()
             return ()
         }
     }
@@ -164,6 +223,8 @@ impl Document {
         self.selection = Selection::caret(clamped)
         self.history = History::new()
         self.preferred_active = false
+        self.content_rev = self.content_rev + 1u64
+        self.refresh_metrics()
         return true
     }
 
@@ -181,6 +242,9 @@ impl Document {
         self.selection = Selection::caret(Position::zero())
         self.history = History::new()
         self.preferred_active = false
+        self.content_rev = self.content_rev + 1u64
+        self.dirty = false
+        self.refresh_max_line()
         return true
     }
 
@@ -197,6 +261,9 @@ impl Document {
             self.selection = Selection::caret(Position::zero())
             self.history = History::new()
             self.preferred_active = false
+            self.content_rev = self.content_rev + 1u64
+            self.dirty = false
+            self.refresh_max_line()
             return true
         }
     }
@@ -342,6 +409,8 @@ impl Document {
         self.selection = after
         self.preferred_active = false
         self.history.push_typing(Transaction { changes: changes, before: before, after: after }, start.same(&end))
+        self.content_rev = self.content_rev + 1u64
+        self.refresh_metrics()
         return true
     }
 
@@ -358,6 +427,8 @@ impl Document {
         self.selection = after
         self.preferred_active = false
         self.history.push_undo(Transaction { changes: changes, before: before, after: after })
+        self.content_rev = self.content_rev + 1u64
+        self.refresh_metrics()
         return true
     }
 
@@ -552,6 +623,8 @@ impl Document {
         self.selection = after
         self.preferred_active = false
         self.history.push_undo(Transaction { changes: changes, before: before, after: after })
+        self.content_rev = self.content_rev + 1u64
+        self.refresh_metrics()
         return true
     }
 
@@ -572,6 +645,8 @@ impl Document {
         self.selection = after
         self.preferred_active = false
         self.history.push_undo(Transaction { changes: changes, before: before, after: after })
+        self.content_rev = self.content_rev + 1u64
+        self.refresh_metrics()
         return true
     }
 
@@ -592,6 +667,8 @@ impl Document {
         self.selection = after
         self.preferred_active = false
         self.history.push_undo(Transaction { changes: changes, before: before, after: after })
+        self.content_rev = self.content_rev + 1u64
+        self.refresh_metrics()
         return true
     }
 
@@ -659,6 +736,8 @@ impl Document {
                 self.selection = tx.before
                 self.preferred_active = false
                 self.history.push_redo(tx)
+                self.content_rev = self.content_rev + 1u64
+                self.refresh_metrics()
                 return true
             },
             None => { return false }
@@ -677,6 +756,8 @@ impl Document {
                 self.selection = tx.after
                 self.preferred_active = false
                 self.history.push_undone(tx)
+                self.content_rev = self.content_rev + 1u64
+                self.refresh_metrics()
                 return true
             },
             None => { return false }
@@ -730,6 +811,8 @@ impl Document {
         self.selection = after
         self.preferred_active = false
         self.history.push_undo(Transaction { changes: changes, before: before, after: after })
+        self.content_rev = self.content_rev + 1u64
+        self.refresh_metrics()
         return count
     }
 }

@@ -40,3 +40,4 @@
 - [lx-ci-cross-platform-v2.md](lx-ci-cross-platform-v2.md)：v1 后续收口与校正——linc Option 错类型真因是 DSL 合成调用 span 用全局计数器跨入口编号漂移导致前端 lowered 缓存串位（非 parse 缓存键缺 `exp_start`）；补 `platform.c` 四函数 Apple 保护；http2 mux 失败真因是 h2 等待 fd 注册在释放互斥锁之后导致丢唤醒，改为持锁注册。
 - [lx-gc-minor-bookkeeping-v1.md](lx-gc-minor-bookkeeping-v1.md)：lx GC 分代 minor 簿记 O(新生代)——年轻/年老对象表拆分、老年代基准+晋升增量表与常驻哈希、按需起点索引、keepbuf 老条目位图跳过；20 万 `Node` + 80MB 新生垃圾场景 minor 模式 `minor_ns` 3.7–4.1s→~0.19s、墙钟 4.3–4.5s→0.57–0.58s，低于 major 模式（~0.53s / ~1.0s），统计与输出逐字节一致。
 - [lx-gc-call-arg-temp-v1.md](lx-gc-call-arg-temp-v1.md)：Linc 启动后 SIGSEGV——多实参调用先求值的块表达式 GC 临时未登记根，后续实参分配触发 GC 回收 Widget 子树，布局递归成环栈溢出；codegen 新增实参逐项落临时量并 `lx_gc_push` 保活到调用返回。
+- [linc-scroll-frame-fill-v1.md](linc-scroll-frame-fill-v1.md)：Linc 滚轮/拖滚动条卡顿——`fill_rounded_rect` 忽略裁剪框对整块岛背景逐像素算 SDF，加裁剪与不透明内部 `fill_solid_rect` 快路径后单帧 86ms→14ms；配套事件 8ms 合并、脏标记/修订号缓存与编辑区横向滚动。

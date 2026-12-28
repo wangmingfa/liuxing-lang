@@ -336,6 +336,8 @@ pub struct Editor {
     pub docs: Vec<Document>,
     pub viewport_top: usize,
     pub viewport_lines: usize,
+    /// 编辑区横向滚动偏移（逻辑像素，0..editor_h_max_scroll；按活动文档/切换标签重置）。
+    pub h_scroll_x: i32,
     /// 插入符闪烁相位：true 表示当前显示（输入/点击会重置为 true，事件循环每 530ms 翻转）。
     pub cursor_blink_on: bool,
     /// 应用是否在前台且本窗口为 key window（`app.lx` 每轮用 lxpf 查询同步）。
@@ -448,6 +450,7 @@ impl Editor {
             docs: Vec::new(),
             viewport_top: 0usize,
             viewport_lines: 24usize,
+            h_scroll_x: 0i32,
             cursor_blink_on: true,
             window_active: true,
             editor_focused: true,
@@ -747,6 +750,7 @@ impl Editor {
             let _ = self.workspace.add_file(path)
         }
         self.viewport_top = 0usize
+        self.h_scroll_x = 0i32
         self.ensure_cursor_visible()
         if self.lsp_enabled {
             let _ = self.lsp_sync_documents()
@@ -874,6 +878,7 @@ impl Editor {
         self.workspace.files.insert(pos, "")
         self.workspace.active = pos
         self.viewport_top = 0usize
+        self.h_scroll_x = 0i32
         self.ensure_cursor_visible()
         self.status = "New file: " + name
         if self.preview_visible {
@@ -891,6 +896,7 @@ impl Editor {
         }
         self.workspace.active = index
         self.viewport_top = 0usize
+        self.h_scroll_x = 0i32
         self.ensure_cursor_visible()
         self.status = "Tab " + self.docs[index].display_name()
         if self.preview_visible {
@@ -2168,6 +2174,47 @@ impl Editor {
             return false
         }
         self.viewport_top = next
+        return true
+    }
+
+    /// 按逻辑像素增量横向滚动（正数向右看，露出行尾）；偏移钳制到 0..max_scroll。
+    fn scroll_horizontal_by(&mut self, delta: i64, max_scroll: i32): bool {
+        let mut max_s = max_scroll
+        if max_s < 0i32 {
+            max_s = 0i32
+        }
+        let target = (self.h_scroll_x as i64) + delta
+        let mut next = target
+        if next < 0i64 {
+            next = 0i64
+        }
+        if next > max_s as i64 {
+            next = max_s as i64
+        }
+        let next_i = next as i32
+        if next_i == self.h_scroll_x {
+            return false
+        }
+        self.h_scroll_x = next_i
+        return true
+    }
+
+    fn set_h_scroll(&mut self, offset: i32, max_scroll: i32): bool {
+        let mut max_s = max_scroll
+        if max_s < 0i32 {
+            max_s = 0i32
+        }
+        let mut next = offset
+        if next < 0i32 {
+            next = 0i32
+        }
+        if next > max_s {
+            next = max_s
+        }
+        if next == self.h_scroll_x {
+            return false
+        }
+        self.h_scroll_x = next
         return true
     }
 

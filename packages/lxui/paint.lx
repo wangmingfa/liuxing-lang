@@ -1226,33 +1226,87 @@ fn paint_glyph_bitmap(bmp: &mut Bitmap, x: f32, y: f32, cell_w: f32, cell_h: f32
     let iy0 = draw_y.floor() as i32
     let ix1 = (x + cell_w).ceil() as i32
     let iy1 = (draw_y + draw_h).ceil() as i32
+    if fast {
+        // 预缩放字形快速路径：像素循环内联整数 source-over，避免每像素调用
+        // blend_pixel/over 的浮点除法与钳制；坐标按行/列增量推进。
+        let mut cy0 = iy0
+        if cy0 < bmp.clip_y0 { cy0 = bmp.clip_y0 }
+        let mut cy1 = iy1
+        if cy1 > bmp.clip_y1 { cy1 = bmp.clip_y1 }
+        let mut cx0 = ix0
+        if cx0 < bmp.clip_x0 { cx0 = bmp.clip_x0 }
+        let mut cx1 = ix1
+        if cx1 > bmp.clip_x1 { cx1 = bmp.clip_x1 }
+        if cx0 < cx1 && cy0 < cy1 {
+            let p = color.premultiplied()
+            let pr = (p.0 * 255.0f32 + 0.5f32) as i32
+            let pg = (p.1 * 255.0f32 + 0.5f32) as i32
+            let pb = (p.2 * 255.0f32 + 0.5f32) as i32
+            let pa = (p.3 * 255.0f32 + 0.5f32) as i32
+            let sx = (fw as f32) / cell_w
+            let sy = (fh as f32) / draw_h
+            let bw = bmp.width as i64
+            let mut fy = ((iy0 as f32) + 0.5f32 - draw_y) * sy - 0.5f32
+            let mut ystep = sy
+            let mut y0i = fy.floor() as i32
+            let mut iy = iy0
+            while iy < iy1 {
+                if iy >= cy0 && iy < cy1 {
+                    let mut fx = ((ix0 as f32) + 0.5f32 - x) * sx - 0.5f32
+                    if mirror {
+                        fx = (fw as f32) - 1.0f32 - fx
+                    }
+                    let mut xstep = sx
+                    if mirror {
+                        xstep = -sx
+                    }
+                    let mut x0 = fx.floor() as i32
+                    let mut ix = ix0
+                    let row = iy as i64 * bw
+                    while ix < ix1 {
+                        if ix >= cx0 && ix < cx1 && y0i >= 0 && y0i < fh && x0 >= 0 && x0 < fw {
+                            let base_mask = (y0i * fw + x0) as usize
+                            let mut cov = falpha[base_mask] as i32
+                            if bold && x0 > 0 {
+                                let bx = falpha[(y0i * fw + x0 - 1) as usize] as i32
+                                if bx > cov { cov = bx }
+                            }
+                            if cov > 0 {
+                                let di = ((row + (ix as i64)) * 4i64) as usize
+                                if cov >= 255 && pa >= 255 {
+                                    bmp.pixels[di] = pr as u8
+                                    bmp.pixels[di + 1] = pg as u8
+                                    bmp.pixels[di + 2] = pb as u8
+                                    bmp.pixels[di + 3] = 255 as u8
+                                } else {
+                                    let inv = 255 - cov
+                                    let dr = bmp.pixels[di] as i32
+                                    let dg = bmp.pixels[di + 1] as i32
+                                    let db = bmp.pixels[di + 2] as i32
+                                    let da = bmp.pixels[di + 3] as i32
+                                    bmp.pixels[di] = ((pr * cov + dr * inv + 127) / 255) as u8
+                                    bmp.pixels[di + 1] = ((pg * cov + dg * inv + 127) / 255) as u8
+                                    bmp.pixels[di + 2] = ((pb * cov + db * inv + 127) / 255) as u8
+                                    bmp.pixels[di + 3] = ((pa * cov + da * inv + 127) / 255) as u8
+                                }
+                            }
+                        }
+                        ix = ix + 1
+                        fx = fx + xstep
+                        x0 = fx.floor() as i32
+                    }
+                }
+                iy = iy + 1
+                fy = fy + ystep
+                y0i = fy.floor() as i32
+            }
+        }
+        return
+    }
     let mut iy = iy0
     while iy < iy1 {
         let mut ix = ix0
         while ix < ix1 {
-            if fast {
-                let px = (ix as f32) + 0.5f32
-                let py = (iy as f32) + 0.5f32
-                let mut fx = ((px - x) / cell_w * (fw as f32)) - 0.5f32
-                if mirror { fx = (fw as f32) - 1.0f32 - fx }
-                let x0 = fx.floor() as i32
-                let y0 = ((py - draw_y) / draw_h * (fh as f32)) - 0.5f32
-                let y0i = y0.floor() as i32
-                let mut cov = if x0 >= 0 && y0i >= 0 && x0 < fw && y0i < fh {
-                    falpha[(y0i * fw + x0) as usize] as f32
-                } else { 0.0f32 }
-                if cov <= 0.0f32 {
-                    ix = ix + 1
-                    continue
-                }
-                if bold {
-                    let bx = if x0 - 1 >= 0 { falpha[((y0i) * fw + (x0 - 1)) as usize] as f32 } else { 0.0f32 }
-                    if bx > cov { cov = bx }
-                }
-                bmp.blend_pixel(ix, iy, color, cov / 255.0f32)
-                ix = ix + 1
-                continue
-            }
             let mut hits = 0.0f32
             let mut sy = 0
             while sy < 2 {

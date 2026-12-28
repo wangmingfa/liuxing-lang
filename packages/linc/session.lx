@@ -304,9 +304,7 @@ pub fn session_signature(ed: &Editor): u64 {
         h = fnv_mix(h, doc.untitled_name)
         let dirty_flag = if doc.is_dirty() { 1usize } else { 0usize }
         h = fnv_mix_usize(h, dirty_flag)
-        if doc.is_dirty() {
-            h = fnv_mix(h, doc.text())
-        }
+        h = fnv_mix_usize(h, doc.content_revision() as usize)
         h = fnv_mix_usize(h, doc.selection.anchor.line)
         h = fnv_mix_usize(h, doc.selection.anchor.col)
         h = fnv_mix_usize(h, doc.selection.cursor.line)

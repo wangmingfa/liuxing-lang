@@ -67,6 +67,7 @@ use linc::search::search_text
 use linc::search::search_text_opts
 use linc::search::SearchOptions
 use linc::selection::Position
+use linc::selection::Selection
 use linc::session::session_data_dir
 use linc::session::session_flush
 use linc::session::session_quit_allows_exit
@@ -147,6 +148,10 @@ use linc::fileicons::file_icon_color
 use linc::fileicons::folder_icon_name
 use linc::fileicons::has_file_icon
 use linc::view::render_frame_cached
+use linc::view::status_cursor_text
+use linc::view::status_file_format_text
+use linc::view::status_path_text
+use linc::view::status_right_text
 use linc::view::hit_test
 use linc::view::hit_test_in
 use linc::view::hit_test_in_height
@@ -163,6 +168,8 @@ use linc::view::EDITOR_GAP
 use linc::view::EDITOR_PAD
 use linc::view::LINE_HEIGHT
 use linc::view::LINE_TEXT_OFFSET
+use linc::view::editor_h_max_scroll
+use linc::view::editor_visible_h_scroll
 use linc::view::MENU_HEIGHT
 use linc::view::SEP_WIDTH
 use linc::view::SIDEBAR_ITEM_H
@@ -3665,11 +3672,123 @@ fn check_immersive_chrome() {
     assert(close_diff > 4i32)
 }
 
+<<<<<<< Updated upstream
+fn check_horizontal_scroll() {
+    let mut ed = Editor::new("/tmp")
+    let mut long = ""
+    let mut i = 0usize
+    while i < 300usize {
+        long = long + "a"
+        i = i + 1usize
+    }
+    let _ = ed.open_text("/tmp/linc_hscroll_test.txt", long + "\nshort\n")
+    let max = editor_h_max_scroll(&ed, 480.0f32)
+    assert(max > 0i32)
+    assert(ed.h_scroll_x == 0i32)
+    assert(editor_visible_h_scroll(&ed, 480.0f32) == 0i32)
+    let rev0 = ed.docs[0].content_revision()
+    assert(!ed.docs[0].is_dirty())
+    assert(ed.insert_text("b"))
+    assert(ed.docs[0].is_dirty())
+    assert(ed.docs[0].content_revision() > rev0)
+    assert(ed.undo())
+    assert(!ed.docs[0].is_dirty())
+    assert(ed.scroll_horizontal_by(120i64, max))
+    assert(ed.h_scroll_x == 120i32)
+    assert(editor_visible_h_scroll(&ed, 480.0f32) == 120i32)
+    let text_x = editor_origin_x(&ed) + EDITOR_PAD + LINE_TEXT_OFFSET
+    match editor_pos_at_in(&ed, text_x + 1.0f32, lines_top() + 2.0f32, 480.0f32) {
+        Some(pos) => { assert(pos.col > 10usize) },
+        None => { assert(false) },
+    }
+    assert(ed.scroll_horizontal_by(100000i64, max))
+    assert(ed.h_scroll_x == max)
+    assert(!ed.scroll_horizontal_by(50i64, max))
+    assert(ed.scroll_horizontal_by(-100000i64, max))
+    assert(ed.h_scroll_x == 0i32)
+    let mut fstate = frame_state_new()
+    let mut fbmp = frame_bitmap_new()
+    let r0 = render_frame_cached(&ed, 640.0f32, 400.0f32, 1.0f32, &mut fstate, &mut fbmp)
+    assert(r0.redrawn)
+    assert(ed.scroll_horizontal_by(80i64, max))
+    let r1 = render_frame_cached(&ed, 640.0f32, 400.0f32, 1.0f32, &mut fstate, &mut fbmp)
+    assert(r1.redrawn && r1.damaged > 0.0f32)
+=======
+fn check_status_bar() {
+    println("SB1")
+    let mut empty = Editor::new("/tmp/linc-status-root")
+    println("P0=" + status_path_text(&empty))
+    assert(status_path_text(&empty) == "")
+    assert(status_cursor_text(&empty) == "")
+    assert(status_file_format_text(&empty) == "")
+    assert(status_right_text(&empty) == "")
+
+    let mut ed = Editor::new("/tmp/linc-status-root")
+    let _ = ed.open_text("/tmp/linc-status-root/packages/linc/app.lx", "abc\ndef\nghi\njkl")
+    println("P1=" + status_path_text(&ed))
+    assert(status_path_text(&ed) == "linc-status-root > packages > linc > app.lx")
+    assert(status_cursor_text(&ed) == "1:1")
+    assert(status_file_format_text(&ed) == "LF   UTF-8   空格: 4")
+    println("R1=" + status_right_text(&ed))
+    assert(status_right_text(&ed) == "1:1   LF   UTF-8   空格: 4")
+
+    ed.docs[0].selection = Selection::between(Position::new(0usize, 1usize), Position::new(2usize, 1usize))
+    println("C2=" + status_cursor_text(&ed))
+    assert(status_cursor_text(&ed) == "3:2 (3 行, 8 个字符)")
+    assert(status_right_text(&ed) == "3:2 (3 行, 8 个字符)   LF   UTF-8   空格: 4")
+
+    ed.docs[0].selection = Selection::between(Position::new(0usize, 0usize), Position::new(2usize, 0usize))
+    println("C3=" + status_cursor_text(&ed))
+    assert(status_cursor_text(&ed) == "3:1 (2 行, 8 个字符)")
+
+    let _ = ed.new_untitled()
+    assert(status_path_text(&ed) == "untitled")
+    assert(status_cursor_text(&ed) == "1:1")
+
+    let _ = ed.open_text("/tmp/linc-outside.lx", "x")
+    println("P2=" + status_path_text(&ed))
+    assert(status_path_text(&ed) == "tmp > linc-outside.lx")
+
+    let mut rel = Editor::new("/tmp/linc-status-root")
+    let _ = rel.open_text("src/main.lx", "x")
+    println("P3=" + status_path_text(&rel))
+    assert(status_path_text(&rel) == "linc-status-root > src > main.lx")
+
+    // 渲染验证：左侧路径贴左缘、右侧信息贴右缘，底部 24px 区域中间留空。
+    let fr = render_frame(&ed, 640.0f32, 320.0f32, 1.0f32)
+    let bg = ((319i64 * 640i64 + 4i64) * 4i64) as usize
+    let mut min_x = 640i64
+    let mut max_x = -1i64
+    let mut sy = 296i64
+    while sy < 320i64 {
+        let mut sx = 0i64
+        while sx < 640i64 {
+            let i = ((sy * 640i64 + sx) * 4i64) as usize
+            if fr.pixels[i] != fr.pixels[bg] || fr.pixels[i + 1] != fr.pixels[bg + 1] || fr.pixels[i + 2] != fr.pixels[bg + 2] {
+                if sx < min_x {
+                    min_x = sx
+                }
+                if sx > max_x {
+                    max_x = sx
+                }
+            }
+            sx = sx + 1i64
+        }
+        sy = sy + 1i64
+    }
+    println("PX=" + to_string(min_x) + "," + to_string(max_x))
+    assert(min_x <= 10i64)
+    assert(max_x >= 620i64)
+>>>>>>> Stashed changes
+}
+
 fn main() {
+    check_horizontal_scroll()
     check_tabs()
     check_new_untitled_files()
     check_tabs_layout()
     check_immersive_chrome()
+    check_status_bar()
     check_editing_selection_clipboard()
     check_find_scroll_sidebar()
     check_click_and_scroll_edges()
