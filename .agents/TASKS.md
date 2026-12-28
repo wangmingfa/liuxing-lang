@@ -15,6 +15,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| 修复统一运行时滚轮事件漏填鼠标坐标导致所有面板无法滚动：`lxui/app_runtime.lx::run_window_loop` 的 `EVENT_SCROLL` 分支补 `mouse_x/mouse_y = event_mouse_x/y(window)`（原为 0 命中 `WHEEL_REGION_NONE`，只剩滚动条闪烁）；真实窗口 CGEvent 复测侧栏滚动恢复；同步 README、设计稿 §82、PROGRESS 393、踩坑 | wangmingfa | `fix/lxui-scroll-mouse-pos` | 12-28 | 本提交 |
 | Linc 高内存问题排查与修复：定位启动 blame 输出逐行 O(n²) 拼接产生约 2.7GB 中间字符串，且被 lx GC 函数级 keepbuf 兜到返回导致阈值抬到 3.68GB；`git.lx::parse_shell_output` 改 `Vec<str>.join`、`read_and_close_proc` 改 `chunks.join`，无头 committed/peak 3.08GB→118MB，真实窗口空闲 footprint 约 99MB 稳定；`check_git_integration` 补 3000 行输出回归；同步 README、设计稿 §79、PROGRESS 390、踩坑文档 | wangmingfa | `fix/linc-git-output-memory` | 12-28 | 本提交 |
 | Linc 提交详情「所在分支」链接蓝优化：新增 `theme.lx::link_color(name, theme)`（暗色 `#7aa2f7` / 亮色 `#2563eb` / 高对比度沿用主题黄色 `accent`），`git_log_detail_meta` 改用该语义色，替换深色背景下偏暗的 `#3b82f6`；`check_syntax_colors` 补三主题断言；同步 README、设计稿 §73、PROGRESS 378；`interaction_check=ok`、`check-quick.sh linc` 全绿 | wangmingfa | `fix/linc-gitlog-link-color` | 12-28 | 本提交 |
 | Linc Git 日志滚轮速度对齐编辑区 + 提交说明内联分支标签：`wheel_scroll_rows` 改按编辑区 `LINE_HEIGHT` 像素步长折算各列行高（提交 1.95/分支 2.13/详情 2.46 行每格，修复固定 3 行/格偏快），`app.lx` 传 `LINE_HEIGHT`；提交行移除固定 92pt 分支标签列，改为说明+内联标签 w_fill（无标签占满、有标签按实际宽+6pt 扣减，`git_log_subject_room` 统一计算），作者/时间列保持对齐；`check_scroll_and_clipboard_classification` 更新换算与列宽回归；同步 README、设计稿 §72、PROGRESS 373、踩坑二次修正；`interaction_check=ok`、`check-quick.sh linc` 全绿 | wangmingfa | `fix/linc-gitlog-wheel-subject` | 12-28 | 本提交 |

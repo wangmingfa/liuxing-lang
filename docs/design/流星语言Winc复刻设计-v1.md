@@ -1265,3 +1265,9 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **回归**：`interaction_check::check_terminal_text_style` 用 `\u{1b}[1;36mliu...` 真实 SGR 提示符断言 One Dark 背景、粗体 cyan/magenta/green、cell 10 下划线与 cell 12 删除线像素；`MMMM` 等宽宽度 ≤33px（4×7.6 cell，排除比例字体宽度）且粗体墨迹像素多于常规。
 - **验证**：`lx check packages/lxui packages/linc` 261 passed；`interaction_check=ok`；无头 900×600 真实 zsh+starship 截图确认提示符等宽粗体与 One Dark 配色；`lx fmt --check`、`cargo fmt --all --check` 通过。
 
+## 82. 2026-12-28 统一运行时滚轮事件补回鼠标坐标
+
+- **现象**：所有带滚动条区域（设置弹窗/侧栏/编辑区/Git 日志/终端）滚轮都无法滚动，仅滚动条与悬停高亮闪烁。
+- **根因**：`lxui::app_runtime::run_window_loop` 处理 `EVENT_SCROLL` 时只填 `scroll_dx/scroll_dy/scroll_precise/modifiers`，漏填 `mouse_x/mouse_y`（默认 0）；应用层 `linc_on_event` 以 `(0,0)` 调用 `wheel_region_at` 得到 `WHEEL_REGION_NONE`，滚动量无分支消费，但事件仍触发整帧重绘，表现为滚动条闪烁。平台层 `event_mouse_x/y` 已支持 `NSScrollWheel`，热宿主路径也已带坐标，仅普通窗口循环缺失。
+- **修复**：`EVENT_SCROLL` 分支补 `he.mouse_x = event_mouse_x(window) as f32`、`he.mouse_y = event_mouse_y(window) as f32`。
+- **验证**：真实窗口 + `CGEvent` 复现：修复前侧栏仅悬停高亮不滚动，修复后侧栏列表正常滚动并显示滑块；`lx fmt --check`、`check-quick.sh linc`、文档 `--verify-output` 通过；踩坑见 `docs/pitfalls/lxui-scroll-event-mouse-pos-v1.md`。

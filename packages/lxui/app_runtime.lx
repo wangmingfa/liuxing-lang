@@ -738,9 +738,13 @@ fn run_window_loop(cfg: WindowConfig) {
                     g_slots[0].events.push(Event::Move { x: he.mouse_x, y: he.mouse_y, time: 0.0f64 })
                 }
             } else if ev == EVENT_SCROLL {
+                // 滚轮事件必须带上鼠标位置，否则应用层按 (0,0) 命中 WHEEL_REGION_NONE，
+                // 所有面板都无法滚动，只剩滚动条/悬停高亮闪烁。
                 he.scroll_dx = event_scroll_dx(window)
                 he.scroll_dy = event_scroll_dy(window)
                 he.scroll_precise = event_scroll_precise(window) != 0
+                he.mouse_x = event_mouse_x(window) as f32
+                he.mouse_y = event_mouse_y(window) as f32
                 he.modifiers = event_modifiers(window)
                 g_slots[0].events.push(Event::Wheel { dx: he.scroll_dx, dy: he.scroll_dy })
             } else if ev == EVENT_KEY {
