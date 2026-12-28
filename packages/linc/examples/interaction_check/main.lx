@@ -259,6 +259,60 @@ fn check_tabs() {
     assert(ed.docs.len() == 2)
 }
 
+/// 点击标签栏“+”新建未命名临时文档（参照 Winc）：插在活动标签右侧并激活、标题递增、
+/// 不落盘不脏、关闭可重开、另存为后切换为真实路径文档；无活动标签时追加到末尾。
+fn check_new_untitled_files() {
+    let mut ed = Editor::new(".")
+    assert(ed.docs.len() == 0usize)
+    let ni0 = ed.new_untitled()
+    assert(ni0 == 0usize && ed.docs.len() == 1usize && ed.workspace.active == 0usize)
+    assert(ed.docs[0].is_untitled() && ed.docs[0].path == "" && ed.docs[0].display_name() == "untitled")
+    assert(ed.docs[0].text() == "" && !ed.docs[0].is_dirty() && ed.docs[0].language == "Plain Text")
+    assert(ed.workspace.files.len() == 1usize && ed.workspace.files[0] == "")
+    assert(ed.status == "New file: untitled")
+    assert(ed.find_tab("") == -1i64)
+
+    let i0 = ed.open_text("/tmp/untitled_base_a.lx", "aaa")
+    let i1 = ed.open_text("/tmp/untitled_base_b.lx", "bbb")
+    assert(i0 == 1usize && i1 == 2usize && ed.workspace.active == 2usize)
+    // 切回第一个标签，新建文档插在活动标签右侧（不覆盖原标签顺序）。
+    assert(ed.switch_to(1usize))
+    let ni1 = ed.new_untitled()
+    assert(ni1 == 2usize && ed.docs.len() == 4usize && ed.workspace.active == 2usize)
+    assert(ed.docs[2].display_name() == "untitled-2" && ed.docs[2].path == "")
+    assert(ed.docs[3].path == "/tmp/untitled_base_b.lx")
+    assert(ed.workspace.files[2] == "" && ed.workspace.files[3] == "/tmp/untitled_base_b.lx")
+    // 输入后变脏；标签宽度按显示名计算仍在合法区间。
+    assert(ed.insert_text("hello"))
+    assert(ed.docs[2].text() == "hello" && ed.docs[2].is_dirty())
+    let tw = tab_width_at(&ed, 2usize)
+    assert(tw >= TAB_MIN_W && tw <= TAB_MAX_W)
+
+    // 关闭当前临时标签再重开：显示名与内容保留，仍是未命名文档。
+    assert(ed.close_tab_at(2usize))
+    assert(ed.docs.len() == 3usize)
+    assert(ed.reopen_closed())
+    assert(ed.docs.len() == 4usize)
+    let ridx = ed.workspace.active
+    assert(ed.docs[ridx].display_name() == "untitled-2" && ed.docs[ridx].path == "")
+    assert(ed.docs[ridx].text() == "hello" && ed.docs[ridx].is_untitled())
+
+    // 另存为真实文件：写盘、清未命名标记、更新路径/语言/工作区文件表/去重索引。
+    let out = "/tmp/linc_untitled_save_check.lx"
+    assert(ed.save_active_as(out))
+    assert(ed.docs[ridx].path == out && !ed.docs[ridx].is_untitled())
+    assert(ed.docs[ridx].display_name() == "linc_untitled_save_check.lx")
+    assert(ed.docs[ridx].language == "Liuxing" && !ed.docs[ridx].is_dirty())
+    assert(ed.workspace.files[ridx] == out && ed.find_tab(out) == ridx as i64)
+    let saved = read_text(out) or { let _ = e; "" }
+    assert(saved == "hello")
+
+    // 另存到空路径失败且不改文档状态。
+    let before = ed.docs[ridx].path
+    assert(!ed.save_active_as(""))
+    assert(ed.docs[ridx].path == before && ed.docs[ridx].display_name() == "linc_untitled_save_check.lx")
+}
+
 /// 多标签渲染回归：标签栏是水平 row，不得竖排溢出到正文区造成文字重叠。
 fn check_tabs_layout() {
     let mut one = Editor::new(".")
@@ -3389,6 +3443,7 @@ fn check_immersive_chrome() {
 
 fn main() {
     check_tabs()
+    check_new_untitled_files()
     check_tabs_layout()
     check_immersive_chrome()
     check_editing_selection_clipboard()

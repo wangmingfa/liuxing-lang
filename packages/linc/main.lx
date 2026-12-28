@@ -323,7 +323,7 @@ fn main() {
     // 简单按键脚本：逗号分隔 Right/Left/Up/Down/Home/End/Enter/Backspace/Delete/PageUp/PageDown，
     // 以及 TabNext/TabPrev/Close/Reopen/Undo/Redo/Copy/Paste/Find/Sidebar/ScrollUp/ScrollDown、
     // QuickOpen/CommandPalette/ProjectSearch/ProjectReplace/ThemeDark/ThemeLight/
-    // ThemeContrast/CycleTheme 与 Char:<文本>。用于无窗口回归。
+    // ThemeContrast/CycleTheme/NewFile 与 Char:<文本>。用于无窗口回归。
     if script.len() > 0 {
         let parts: Vec<str> = script.split(",").collect()
         let mut si = 0usize
@@ -359,6 +359,8 @@ fn main() {
                 let _ = ed.close_active()
             } else if k == "Reopen" {
                 let _ = ed.reopen_closed()
+            } else if k == "NewFile" {
+                let _ = ed.new_untitled()
             } else if k == "Undo" {
                 let _ = ed.undo()
             } else if k == "Redo" {
@@ -536,7 +538,7 @@ fn main() {
     if ed.has_active() {
         let doc = &ed.docs[ed.workspace.active]
         let cursor = doc.selection.cursor
-        println("file=" + short_name(doc.path))
+        println("file=" + doc.display_name())
         println("language=" + doc.language)
         println("lines=" + to_string(doc.line_count() as i64))
         println("cursor=" + to_string(cursor.line as i64) + ":" + to_string(cursor.col as i64))

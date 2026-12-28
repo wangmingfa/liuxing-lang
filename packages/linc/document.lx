@@ -13,6 +13,7 @@ use @selection::Selection
 use @text::normalize_text
 use @text::position_after
 use @text::TextBuffer
+use @workspace::short_name
 
 pub struct Document {
     pub path: str,
@@ -21,6 +22,8 @@ pub struct Document {
     pub selection: Selection,
     pub history: History,
     saved_text: str,
+    /// 未命名临时文档的显示名（非空即未命名临时文档，`path` 为空、不落盘）。
+    pub untitled_name: str,
     /// 二进制预览占位文档：只读，不允许编辑/保存（真实内容由 `preview.lx` 读取）。
     pub binary_preview: bool,
     preferred_col: usize,
@@ -38,6 +41,7 @@ impl Document {
             selection: Selection::caret(Position::zero()),
             history: History::new(),
             saved_text: norm,
+            untitled_name: "",
             binary_preview: false,
             preferred_col: 0usize,
             preferred_active: false,
@@ -48,6 +52,32 @@ impl Document {
         let mut doc = Document::new(path, "")
         doc.binary_preview = true
         return doc
+    }
+
+    /// 新建未命名空文档（对应磁盘路径为空，手动保存时再另存为）。
+    fn new_untitled(name: str): Document {
+        let mut doc = Document::new("", "")
+        doc.untitled_name = name
+        return doc
+    }
+
+    /// 重开已关闭的未命名文档：恢复显示名与内容。
+    fn restore_untitled(name: str, text: str): Document {
+        let mut doc = Document::new("", text)
+        doc.untitled_name = name
+        return doc
+    }
+
+    fn is_untitled(&self): bool {
+        return self.untitled_name.len() > 0usize
+    }
+
+    /// 标签/状态栏显示名：未命名文档用 `untitled_name`，否则取路径末段。
+    fn display_name(&self): str {
+        if self.untitled_name.len() > 0usize {
+            return self.untitled_name
+        }
+        return short_name(self.path)
     }
 
     fn from_file(path: str): Document raise str {
@@ -80,9 +110,31 @@ impl Document {
         if self.binary_preview {
             raise "read-only preview document"
         }
+        if self.path.len() == 0usize {
+            raise "untitled document has no path"
+        }
         let text = self.buffer.text()
         write_text(self.path, text) or { { raise e } }
         {
+            self.saved_text = text
+            return ()
+        }
+    }
+
+    /// 另存到 `path`：写盘成功后更新路径/语言并清掉未命名标记，失败不改文档状态。
+    fn save_as(&mut self, path: str) raise str {
+        if self.binary_preview {
+            raise "read-only preview document"
+        }
+        if path.len() == 0usize {
+            raise "empty save path"
+        }
+        let text = self.buffer.text()
+        write_text(path, text) or { { raise e } }
+        {
+            self.path = path
+            self.language = language_for_path(path)
+            self.untitled_name = ""
             self.saved_text = text
             return ()
         }

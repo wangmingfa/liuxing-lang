@@ -284,6 +284,36 @@ fn linc_keys_script_edits_and_switches_tabs() {
 }
 
 #[test]
+fn linc_new_file_key_creates_untitled_scratch_tab() {
+    let dir = temp_dir("newfile");
+    let a = dir.join("a.lx");
+    fs::write(&a, "fn a() {}\n").unwrap();
+    let a_arg = a.to_string_lossy().into_owned();
+    let (ok, stdout, stderr) = run_lx(&[
+        "run",
+        "packages/linc/main.lx",
+        "--",
+        "--headless",
+        &a_arg,
+        "--keys",
+        "NewFile,Char:hi",
+    ]);
+    assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stdout.contains("tabs=2\n"), "stdout:\n{stdout}");
+    assert!(stdout.contains("file=untitled\n"), "stdout:\n{stdout}");
+    assert!(
+        stdout.contains("language=Plain Text\n"),
+        "stdout:\n{stdout}"
+    );
+    assert!(stdout.contains("dirty=true\n"), "stdout:\n{stdout}");
+    assert!(
+        stdout.contains("status=New file: untitled\n"),
+        "stdout:\n{stdout}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn linc_reports_missing_file() {
     let missing =
         std::env::temp_dir().join(format!("lx-linc-does-not-exist-{}.lx", std::process::id()));

@@ -318,7 +318,7 @@ pub fn tab_width_at(ed: &Editor, idx: usize): f32 {
     if idx >= ed.docs.len() {
         return 0.0f32
     }
-    let name = short_name(ed.docs[idx].path)
+    let name = ed.docs[idx].display_name()
     let active = idx == ed.workspace.active
     return tab_width_for(name, active, ed.docs[idx].is_dirty())
 }
@@ -1397,7 +1397,7 @@ fn build_chrome(ed: &Editor, theme: &Theme): Widget {
     let mut tx = tabs_left(ed)
     let mut ti = 0usize
     while ti < ed.docs.len() {
-        let name = short_name(ed.docs[ti].path)
+        let name = ed.docs[ti].display_name()
         let active = ti == ed.workspace.active
         let dirty = ed.docs[ti].is_dirty()
         let tw = tab_width_at(ed, ti)
@@ -1429,7 +1429,7 @@ fn build_chrome(ed: &Editor, theme: &Theme): Widget {
         ti = ti + 1usize
     }
 
-    // 标签尾部的“+”按钮（打开快速选择面板，在新标签中打开文件）。
+    // 标签尾部的“+”按钮（参照 Winc：直接新建未命名临时文件并激活，不再打开快速选择）。
     let new_hovered = ed.chrome_hover == CHROME_HOVER_NEW_TAB
     let mut new_bg: Color? = None
     if new_hovered {

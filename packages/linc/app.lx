@@ -684,7 +684,8 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                             }
                             HitTarget::NewTab => {
                                 dragging = false
-                                let _ = ed.open_quick_open()
+                                let _ = ed.new_untitled()
+                                ed.editor_focused = true
                                 changed = true
                             }
                             HitTarget::Sidebar(idx) => {

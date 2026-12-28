@@ -6,6 +6,7 @@
 
 use @config::Config
 use core::json::Json
+use lxpf::dialog::file_dialog_save
 use @document::Document
 use @fileio::read_bytes
 use @fileio::read_text
@@ -167,6 +168,8 @@ use lxui::event::Shortcut
 pub copy struct ClosedTab {
     pub path: str,
     pub text: str,
+    /// 未命名临时文档的显示名（非空表示关闭的是 untitled 文档，重开时恢复而不去找磁盘路径）。
+    pub untitled_name: str,
 }
 
 /// 已同步给 LSP 的文档快照（用于全文同步的版本与变更检测）。
@@ -549,7 +552,10 @@ impl Editor {
         let mut paths: Vec<str> = Vec::new()
         let mut i = 0usize
         while i < self.docs.len() {
-            paths.push(self.docs[i].path)
+            let p = self.docs[i].path
+            if p.len() > 0usize {
+                paths.push(p)
+            }
             i = i + 1usize
         }
         if self.remote.connected {
@@ -576,6 +582,10 @@ impl Editor {
             let mut di = 0usize
             while di < ndocs {
                 let path = self.docs[di].path
+                if path.len() == 0usize {
+                    di = di + 1usize
+                    continue
+                }
                 let cur = remote_file_stamp(&mut self.remote, path)
                 let mut wi = -1i64
                 let mut k = 0usize
@@ -643,6 +653,10 @@ impl Editor {
         let mut di = 0usize
         while di < ndocs {
             let path = self.docs[di].path
+            if path.len() == 0usize {
+                di = di + 1usize
+                continue
+            }
             let cur = file_stamp(path)
             let mut wi = -1i64
             let mut k = 0usize
@@ -706,6 +720,10 @@ impl Editor {
     }
 
     fn find_tab(&self, path: str): i64 {
+        if path.len() == 0usize {
+            // 未命名临时文档没有磁盘路径，不参与按路径去重。
+            return -1i64
+        }
         let mut i = 0usize
         while i < self.docs.len() {
             if self.docs[i].path == path {
@@ -719,8 +737,15 @@ impl Editor {
     fn add_loaded(&mut self, doc: Document): usize {
         let path = doc.path
         self.docs.push(doc)
-        remember_doc(&mut self.watcher, path)
-        let idx = self.workspace.add_file(path)
+        let idx = self.docs.len() - 1usize
+        if path.len() == 0usize {
+            // 未命名文档：工作区文件表占一个空路径占位，不记 watcher。
+            self.workspace.files.push("")
+            self.workspace.active = idx
+        } else {
+            remember_doc(&mut self.watcher, path)
+            let _ = self.workspace.add_file(path)
+        }
         self.viewport_top = 0usize
         self.ensure_cursor_visible()
         if self.lsp_enabled {
@@ -816,6 +841,50 @@ impl Editor {
         return idx
     }
 
+    /// 新建未命名临时文档（点击标签栏“+”与新建文件入口）：插入当前活动标签右侧并激活，
+    /// 无活动标签时追加到末尾；标题按 `untitled`、`untitled-2`… 递增，空文档不脏，
+    /// 不落盘，保存时由 `save_active` 弹另存为对话框。
+    fn new_untitled(&mut self): usize {
+        let mut n = 1usize
+        let mut name = "untitled"
+        let mut unique = false
+        while !unique {
+            if n > 1usize {
+                name = "untitled-" + to_string(n as i64)
+            }
+            unique = true
+            let mut i = 0usize
+            while i < self.docs.len() {
+                if self.docs[i].untitled_name == name {
+                    unique = false
+                    break
+                }
+                i = i + 1usize
+            }
+            if !unique {
+                n = n + 1usize
+            }
+        }
+        let doc = Document::new_untitled(name)
+        let mut pos = self.docs.len()
+        if self.has_active() && self.workspace.active < self.docs.len() {
+            pos = self.workspace.active + 1usize
+        }
+        self.docs.insert(pos, doc)
+        self.workspace.files.insert(pos, "")
+        self.workspace.active = pos
+        self.viewport_top = 0usize
+        self.ensure_cursor_visible()
+        self.status = "New file: " + name
+        if self.preview_visible {
+            self.refresh_preview()
+        }
+        if self.lsp_enabled {
+            let _ = self.lsp_sync_documents()
+        }
+        return pos
+    }
+
     fn switch_to(&mut self, index: usize): bool {
         if index >= self.docs.len() {
             return false
@@ -823,7 +892,7 @@ impl Editor {
         self.workspace.active = index
         self.viewport_top = 0usize
         self.ensure_cursor_visible()
-        self.status = "Tab " + @workspace::short_name(self.docs[index].path)
+        self.status = "Tab " + self.docs[index].display_name()
         if self.preview_visible {
             self.refresh_preview()
         }
@@ -865,8 +934,9 @@ impl Editor {
         }
         let old_active = self.workspace.active
         let path = self.docs[idx].path
+        let untitled_name = self.docs[idx].untitled_name
         let text = self.docs[idx].text()
-        self.closed.push(ClosedTab { path: path, text: text })
+        self.closed.push(ClosedTab { path: path, text: text, untitled_name: untitled_name })
         let _ = self.docs.remove(idx)
         let _ = self.workspace.files.remove(idx)
         let n = self.docs.len()
@@ -885,7 +955,8 @@ impl Editor {
         }
         self.viewport_top = 0usize
         self.ensure_cursor_visible()
-        self.status = "Closed " + @workspace::short_name(path)
+        let closed_name = if untitled_name.len() > 0usize { untitled_name } else { @workspace::short_name(path) }
+        self.status = "Closed " + closed_name
         if self.lsp_enabled {
             let _ = self.lsp_sync_documents()
         }
@@ -906,6 +977,12 @@ impl Editor {
         if existing >= 0 {
             let idx = existing as usize
             let _ = self.switch_to(idx)
+            return true
+        }
+        if tab.untitled_name.len() > 0usize {
+            let doc = Document::restore_untitled(tab.untitled_name, tab.text)
+            let _ = self.add_loaded(doc)
+            self.status = "Reopened " + tab.untitled_name
             return true
         }
         let doc = Document::new(tab.path, tab.text)
@@ -1603,6 +1680,19 @@ impl Editor {
             return false
         }
         let idx = self.workspace.active
+        if self.docs[idx].is_untitled() {
+            // 未命名临时文档首次保存：弹原生另存为对话框选路径，取消则保持未命名。
+            if self.remote.connected {
+                self.status = "Save as unavailable for remote untitled file"
+                return false
+            }
+            let chosen = file_dialog_save()
+            if chosen.len() == 0usize {
+                self.status = "Save cancelled"
+                return false
+            }
+            return self.save_active_as(chosen)
+        }
         if self.remote.connected {
             let saved_path = self.docs[idx].path
             let text = self.docs[idx].text()
@@ -1634,6 +1724,39 @@ impl Editor {
             }
             if self.lsp_enabled {
                 self.lsp_notify_save(saved_path)
+                if self.format_on_save && self.lsp.caps.formatting {
+                    let _ = self.lsp_request_formatting_mode(true)
+                }
+            }
+            if self.preview_visible {
+                self.refresh_preview()
+            }
+            return true
+        }
+    }
+
+    /// 将活动文档另存到 `path`（未命名临时文档首次保存）：写盘成功后更新标签路径与语言、
+    /// 同步工作区文件表/文件监视/侧栏树/Git/LSP/预览，保留 `format_on_save` 行为。
+    fn save_active_as(&mut self, path: str): bool {
+        if !self.has_active() {
+            return false
+        }
+        let idx = self.workspace.active
+        self.docs[idx].save_as(path) or { {
+                self.status = "Save failed: " + e
+                return false
+            } }
+        {
+            self.workspace.files[idx] = path
+            remember_doc(&mut self.watcher, path)
+            self.refresh_tree()
+            self.status = "Saved " + path
+            if self.git.available {
+                self.refresh_git()
+            }
+            if self.lsp_enabled {
+                let _ = self.lsp_sync_documents()
+                self.lsp_notify_save(path)
                 if self.format_on_save && self.lsp.caps.formatting {
                     let _ = self.lsp_request_formatting_mode(true)
                 }
@@ -2263,6 +2386,10 @@ impl Editor {
         }
         let root = self.workspace.root
         let path = self.docs[self.workspace.active].path
+        if path.len() == 0usize {
+            self.status = "Save the file first"
+            return false
+        }
         let rel = rel_to_root(root, path)
         let mut staged = false
         let fi = find_git_file(&self.git, rel)
@@ -2334,6 +2461,10 @@ impl Editor {
         } else if self.has_active() {
             let root = self.workspace.root
             let path = self.docs[self.workspace.active].path
+            if path.len() == 0usize {
+                self.status = "Save the file first"
+                return false
+            }
             rel = rel_to_root(root, path)
             let fi = find_git_file(&self.git, rel)
             if fi >= 0i64 {
@@ -2384,7 +2515,12 @@ impl Editor {
         }
         let mut rel = ""
         if self.has_active() {
-            rel = rel_to_root(self.workspace.root, self.docs[self.workspace.active].path)
+            let active_path = self.docs[self.workspace.active].path
+            if active_path.len() == 0usize {
+                self.status = "Save the file first"
+                return false
+            }
+            rel = rel_to_root(self.workspace.root, active_path)
         }
         let commits = git_log(self.workspace.root, rel)
         if commits.len() == 0usize {
@@ -2484,6 +2620,10 @@ impl Editor {
     /// 不经 shell，避免注入；argv 显式传参由 terminal_panel_spawn_argv 承载。
     fn lx_run_action(&mut self, mode: str): bool {
         let path = self.workspace.active_path()
+        if path.len() == 0usize {
+            self.status = "LX: save the file first"
+            return false
+        }
         let plen = path.len()
         let is_lx = plen >= 3usize && path[plen - 3usize] == 46u8 && path[plen - 2usize] == 108u8 && path[plen - 1usize] == 120u8
         if !is_lx {
@@ -2535,17 +2675,19 @@ impl Editor {
         let path = self.docs[idx].path
         let text = self.docs[idx].text()
         let mut data: Vec<u8> = Vec::new()
-        if self.remote.connected {
-            let bytes_opt: Vec<u8>? = sftp_read_bytes(&mut self.remote, path) or { let _ = e; None }
-            match bytes_opt {
-                Some(bytes) => { data = bytes }
-                None => {}
-            }
-        } else {
-            let bytes_opt: Vec<u8>? = read_bytes(path) or { let _ = e; None }
-            match bytes_opt {
-                Some(bytes) => { data = bytes }
-                None => {}
+        if path.len() > 0usize {
+            if self.remote.connected {
+                let bytes_opt: Vec<u8>? = sftp_read_bytes(&mut self.remote, path) or { let _ = e; None }
+                match bytes_opt {
+                    Some(bytes) => { data = bytes }
+                    None => {}
+                }
+            } else {
+                let bytes_opt: Vec<u8>? = read_bytes(path) or { let _ = e; None }
+                match bytes_opt {
+                    Some(bytes) => { data = bytes }
+                    None => {}
+                }
             }
         }
         self.preview_doc = build_preview(path, text, &data[..])
@@ -2993,7 +3135,11 @@ impl Editor {
         if !self.has_active() {
             return ""
         }
-        return uri_from_path(self.docs[self.workspace.active].path)
+        let path = self.docs[self.workspace.active].path
+        if path.len() == 0usize {
+            return ""
+        }
+        return uri_from_path(path)
     }
 
     fn lsp_cursor_line(&self): i64 {
@@ -3023,6 +3169,11 @@ impl Editor {
         let mut di = 0usize
         while di < self.docs.len() {
             let path = self.docs[di].path
+            if path.len() == 0usize {
+                // 未命名临时文档没有真实路径，不发 LSP 同步，保存为真实文件后再 didOpen。
+                di = di + 1usize
+                continue
+            }
             let text = self.docs[di].text()
             let lang = self.docs[di].language
             let mut found = -1i64
@@ -3118,6 +3269,10 @@ impl Editor {
         }
         if !self.has_active() {
             self.status = "No active editor"
+            return false
+        }
+        if self.docs[self.workspace.active].path.len() == 0usize {
+            self.status = "LSP: save the file first"
             return false
         }
         if !capability {
