@@ -862,3 +862,13 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - 选区底层位于正文之下、当前行底色之上；存在选区时当前行淡底色仍按上一节逻辑隐藏。
 - **回归**：`interaction_check::check_editor_mouse_drag_selection` 在既有选区颜色/整行底色断言之外，新增空白字符文档上的像素断言：单行选区外露左上角像素与背景一致（圆角生效）、内部像素为选区色；跨两行选区第一行左下角与第二行左上角（被相邻行覆盖）保持选区色（直角），第二行左下角（外露端）与背景一致（圆角）。
 - **验证**：`lx check packages/linc` 43 通过；`interaction_check=ok`；`lx fmt --check` 通过。
+
+## 44. 2026-12-28 编辑区选区底色对齐 Winc（暮紫 / 晨雾）
+
+- **问题**：Linc 暗色主题编辑区选区使用 `Theme.selection`（`#3b82f6` 38% 透明，叠在深色底上偏亮蓝），与 Winc「暮紫」的选区底色观感差异明显，选中文字时背景过于抢眼。
+- **Winc 口径**（`crates/winc-theme/src/palettes.rs`）：暗色「暮紫」`DUSK_TOKENS.selection = #3e4451`（不透明）；亮色「晨雾」`MIST_TOKENS.selection = #e5e5e6`（不透明）。Winc 的 `selection` 仅用于文本选区，文件树/面板选中行另用带强调色的 `selected`。
+- **实现**：
+  - `packages/linc/theme.lx` 新增 `editor_selection_color(name, theme)`：暗色（含未知主题回落）返回 `#3e4451`，亮色返回 `#e5e5e6`，高对比度沿用原 `theme.selection` 高对比黄色；不修改 `Theme.selection`，保留侧栏文件行、命令面板选中行等 UI 选中态原强调蓝。
+  - `packages/linc/view.lx::build_shell` 取 `editor_sel = editor_selection_color(ed.theme_name, &theme)`，用于选区圆角底层与 IME 预编辑选区底色。
+- **回归**：`interaction_check::check_syntax_colors` 断言暗色 `#3e4451`、亮色 `#e5e5e6`、高对比度等于主题选区色；`check_editor_mouse_drag_selection` 对选区内部像素精确断言为 `#3e4451`。
+- **验证**：`lx check packages/linc` 43 通过；`interaction_check=ok`；`lx fmt --check` 通过。

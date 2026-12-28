@@ -82,6 +82,20 @@ fn contrast_theme(): Theme {
     return t
 }
 
+/// 编辑区文本选区底色（对齐 Winc 对应主题）：
+/// 暗色「暮紫」`#3e4451`、亮色「晨雾」`#e5e5e6`；高对比度保留原高对比黄色。
+/// 与 UI 行选中使用的 `Theme.selection`（强调蓝）分开，避免侧栏/面板选中行随选区变灰。
+pub fn editor_selection_color(name: str, theme: &Theme): Color {
+    let n = normalize_theme_name(name)
+    if n == THEME_CONTRAST {
+        return theme.selection
+    }
+    if n == THEME_LIGHT {
+        return Color::hex(0xe5e5e6)
+    }
+    return Color::hex(0x3e4451)
+}
+
 /// 按名称取主题；未知名回落到暗色主题。
 pub fn theme_for(name: str): Theme {
     let n = normalize_theme_name(name)

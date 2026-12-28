@@ -49,6 +49,7 @@ use @syntax::tokenize_line_in
 use @syntax::TokenKind
 use @syntax::SyntaxState
 use @selection::Position
+use @theme::editor_selection_color
 use @theme::theme_for
 use @workspace::breadcrumb
 use @workspace::short_name
@@ -1797,6 +1798,7 @@ pub fn status_right_text(ed: &Editor): str {
 
 pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     let theme = theme_for(ed.theme_name)
+    let editor_sel = editor_selection_color(ed.theme_name, &theme)
 
     let mut file_nodes: Vec<Widget> = Vec::new()
     let mut fi = 0usize
@@ -1956,7 +1958,7 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
                 let right = pre[c..]
                 if left.len() > 0 {
                     // 光标左侧预编辑带选区底色；右侧仅下划线，构成组合中的光标位置。
-                    let lf = ui`<span text="${left}" color="${theme.accent}" underline background="${theme.selection}"/>`
+                    let lf = ui`<span text="${left}" color="${theme.accent}" underline background="${editor_sel}"/>`
                     for sp in lf {
                         spans.push(sp)
                     }
@@ -2040,7 +2042,7 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
                     if sel_span_covers(&below, sb_x0 + 1.0f32) {
                         r_bl = 0.0f32
                     }
-                    let mut sb_style = Style::default().absolute().bg(theme.selection).left(sb_x0).top(((li - first) as f32) * LINE_HEIGHT).w(sb_x1 - sb_x0).h(LINE_HEIGHT)
+                    let mut sb_style = Style::default().absolute().bg(editor_sel).left(sb_x0).top(((li - first) as f32) * LINE_HEIGHT).w(sb_x1 - sb_x0).h(LINE_HEIGHT)
                     sb_style.radius.top_left = r_tl
                     sb_style.radius.top_right = r_tr
                     sb_style.radius.bottom_right = r_br

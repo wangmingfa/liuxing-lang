@@ -653,6 +653,7 @@ fn check_editor_mouse_drag_selection() {
     let rinner = ((rtop_i + 1usize) * 320usize + rcorner_x + 2usize) * 4usize
     assert(single.pixels[rcorner] == single.pixels[rbg0] && single.pixels[rcorner + 1] == single.pixels[rbg0 + 1] && single.pixels[rcorner + 2] == single.pixels[rbg0 + 2])
     assert(!(single.pixels[rinner] == single.pixels[rbg0] && single.pixels[rinner + 1] == single.pixels[rbg0 + 1] && single.pixels[rinner + 2] == single.pixels[rbg0 + 2]))
+    assert(single.pixels[rinner] == 0x3e && single.pixels[rinner + 1] == 0x44 && single.pixels[rinner + 2] == 0x51)
 
     assert(red.select_range(Position::new(0usize, 0usize), Position::new(1usize, 3usize)))
     let multi = render_frame(&red, 320.0f32, 200.0f32, 1.0f32)
@@ -4025,6 +4026,13 @@ fn check_syntax_colors() {
     let contrast = theme_for(THEME_CONTRAST)
     let ckw = token_color(TokenKind::Keyword, &contrast)
     assert(syntax_color_is(ckw.r, ckw.g, ckw.b, 0xc678dd))
+    // 编辑区选区底色对齐 Winc：暗色「暮紫」#3e4451，亮色「晨雾」#e5e5e6；高对比度沿用主题高对比色。
+    let es_dark = linc::theme::editor_selection_color(THEME_DARK, &dark)
+    assert(syntax_color_is(es_dark.r, es_dark.g, es_dark.b, 0x3e4451) && es_dark.a == 1.0f32)
+    let es_light = linc::theme::editor_selection_color(THEME_LIGHT, &light)
+    assert(syntax_color_is(es_light.r, es_light.g, es_light.b, 0xe5e5e6) && es_light.a == 1.0f32)
+    let es_contrast = linc::theme::editor_selection_color(THEME_CONTRAST, &contrast)
+    assert(es_contrast.r == contrast.selection.r && es_contrast.g == contrast.selection.g && es_contrast.b == contrast.selection.b && es_contrast.a == contrast.selection.a)
 }
 
 fn main() {

@@ -248,3 +248,5 @@ M7（终端、Vim、插件、SSH remote）设计稿见 [`docs/design/流星语�
 - **选区交互修复（2026-12-28）**：点击末行以下空白编辑区命中钳制到末行并折叠选区；存在选区时隐藏当前行整行底色，只保留选中文字背景；编辑区 Cmd/Ctrl+C/X 将内部剪贴板写入系统剪贴板（`clipboard_write`），可粘贴到其他应用。
 
 - **选区背景圆角（2026-12-28，参照 Winc）**：选区底色由 `TextSpan.background` 改为正文下方独立的圆角矩形底层（`view.lx` 新增 `SELECTION_RADIUS=4.0`、`selection_line_span`、`sel_span_covers` 与同滚动偏移的选区底层容器）；每行选区矩形按 Winc 规则决定四角半径——相邻行选区覆盖的角置 0（跨行选区整体只在首尾外露端圆角），其余角半径 4；行尾选中换行符延伸 `0.6 * cell` 宽。移除 `apply_selection_bg`/`select_frag`/`copy_bg`；`interaction_check::check_editor_mouse_drag_selection` 增加单行圆角与跨行覆盖直角像素断言。
+
+- **编辑区选区底色对齐 Winc（2026-12-28）**：新增 `theme.lx::editor_selection_color(name, theme)`，暗色「暮紫」选区底色 `#3e4451`、亮色「晨雾」`#e5e5e6`（均不透明），高对比度沿用主题高对比黄色；`view.lx` 的选区圆角底层与 IME 预编辑选区改用该色，`Theme.selection` 仍保留给侧栏/面板选中行等 UI 强调态，避免选中行随选区变灰。`interaction_check` 增加主题色值与选区内部像素精确回归。
