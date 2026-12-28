@@ -2889,3 +2889,58 @@ fn lxpf_window_e2e_presents_lxui_frame() {
     );
     assert_eq!(stdout.trim_end(), expected, "stderr:\n{stderr}");
 }
+
+#[test]
+fn app_runtime_builds_hot_dev_module_without_app_code() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-hot-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lxui = root.join("packages/lxui");
+    let toml = format!(
+        "[package]\nname = \"hot_app\"\nversion = \"0.1.0\"\n\n[deps]\nlxui = {{ path = \"{}\" }}\n",
+        lxui.display()
+    );
+    std::fs::write(dir.join("lx.toml"), toml).unwrap();
+    let main_src = r#"use lxui::app_runtime::run_app
+use lxui::layout::BuildCtx
+use lxui::theme::ThemeRuntime
+use lxui::widget::Widget
+use lxui::style::Style
+
+#[derive(Hot)]
+struct DemoState { count: i32, name: str }
+
+fn view(ctx: &mut BuildCtx, st: &mut DemoState, rt: &mut ThemeRuntime): Widget {
+    st.count = st.count + 1
+    let _ = ctx
+    let _ = rt
+    return Widget::container(Style::default().w_fill().h_fill(), Vec::new())
+}
+
+fn main() {
+    run_app(DemoState { count: 42, name: "linc" }, view)
+}
+"#;
+    std::fs::write(dir.join("main.lx"), main_src).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("build")
+        .arg(dir.join("main.lx"))
+        .arg("--dev-module")
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "热模块构建失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let ext = std::env::consts::DLL_EXTENSION;
+    let module = dir.join(format!("main.{ext}"));
+    assert!(
+        module.exists(),
+        "缺少热模块 {}，stdout:\n{stdout}",
+        module.display()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
