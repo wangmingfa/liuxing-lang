@@ -141,6 +141,11 @@ fn check_syntax() {
     let uni = tokenize_line("let 名字 = 1")
     assert(uni.len() == 7)
     assert(uni[2].text == "名字")
+    // 行尾正好是 `//`（没有第三个字符）与单独 `///`：不能越界读取 i+2
+    let bare = tokenize_line("//")
+    assert(bare.len() == 1 && bare[0].kind == TokenKind::Comment && bare[0].text == "//")
+    let docs = tokenize_line("///")
+    assert(docs.len() == 1 && docs[0].kind == TokenKind::DocComment && docs[0].text == "///")
 }
 
 fn check_file_roundtrip(path: str) {

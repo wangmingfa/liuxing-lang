@@ -311,8 +311,9 @@ pub fn tokenize_line_in(line: str, st: &mut SyntaxState): Vec<Token> {
             push(&mut tokens, TokenKind::Whitespace, start, i, line)
         } else if b == 47u8 && i + 1 < n && line[i + 1] == 47u8 {
             // `///` / `//!` 文档注释按文档着色，其余行注释。
-            let d = line[i + 2]
-            let kind = if (d == 47u8 || d == 33u8) && i + 2 < n { TokenKind::DocComment } else { TokenKind::Comment }
+            // 行尾正好是 `//` 时没有第三个字符，不能越界读取 `line[i + 2]`。
+            let is_doc = i + 2 < n && (line[i + 2] == 47u8 || line[i + 2] == 33u8)
+            let kind = if is_doc { TokenKind::DocComment } else { TokenKind::Comment }
             push(&mut tokens, kind, i, n, line)
             i = n
         } else if b == 47u8 && i + 1 < n && line[i + 1] == 42u8 {
@@ -453,9 +454,9 @@ pub fn tokenize_line_in(line: str, st: &mut SyntaxState): Vec<Token> {
             }
             let word = line[start..i]
             let kind = if is_keyword(word) { TokenKind::Keyword }
-                else if is_builtin(word) { TokenKind::Builtin }
-                else if is_type(word) { TokenKind::Type }
-                else { TokenKind::Identifier }
+            else if is_builtin(word) { TokenKind::Builtin }
+            else if is_type(word) { TokenKind::Type }
+            else { TokenKind::Identifier }
             push(&mut tokens, kind, start, i, line)
         } else {
             let start = i

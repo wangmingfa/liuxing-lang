@@ -2781,6 +2781,7 @@ fn generate_inner_full(
         ord_proto_chunks: std::mem::take(&mut g.split_ord_proto_chunks),
         tuple_to_string_chunks: std::mem::take(&mut g.split_tuple_to_string_chunks),
     };
+    rewrite_splitout_panic_locs(&mut out, loc);
     rewrite_splitout_site_ids(&mut out, &site_map);
     // B 项 Phase 1：非 split 产物按可达性裁剪程序段死函数（运行库段不动）；
     // 扫描异常保持原文（fail-open），LX_NO_DEADCODE_TRIM=1 关闭。
@@ -2912,6 +2913,81 @@ fn rewrite_site_ids(text: &str, map: &[u32]) -> String {
     let mut out2 = String::with_capacity(out.len());
     rewrite_at(&out, "lx_cleanup_push(", 1, map, &mut out2);
     out2
+}
+
+/// 把生成文本中的 `LX_LOC(span)` 占位符替换成 C 参数列表
+/// `"源文件", 行号`；没有定位器时退化为 `"<?>", 0`。
+fn rewrite_panic_locs(text: &mut String, loc: &dyn Fn(usize) -> (String, usize)) {
+    if !text.contains("LX_LOC(") {
+        return;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    while let Some(idx) = rest.find("LX_LOC(") {
+        out.push_str(&rest[..idx]);
+        let after = &rest[idx + 7..];
+        if let Some(end) = after.find(')') {
+            let digits = &after[..end];
+            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                let span: usize = digits.parse().unwrap_or(0);
+                let (file, line) = loc(span);
+                let esc_file = file.replace('\\', "\\\\").replace('"', "\\\"");
+                out.push('"');
+                out.push_str(&esc_file);
+                out.push_str("\", ");
+                out.push_str(&line.to_string());
+                rest = &after[end + 1..];
+                continue;
+            }
+        }
+        out.push_str(&rest[..idx + 7]);
+        rest = after;
+    }
+    out.push_str(rest);
+    *text = out;
+}
+
+fn rewrite_splitout_panic_locs(out: &mut SplitOut, loc: &dyn Fn(usize) -> (String, usize)) {
+    fn pair_str(v: &mut [(String, String)], loc: &dyn Fn(usize) -> (String, usize)) {
+        for (_, s) in v {
+            rewrite_panic_locs(s, loc);
+        }
+    }
+    fn chunks(v: &mut [(Vec<String>, String)], loc: &dyn Fn(usize) -> (String, usize)) {
+        for (_, s) in v {
+            rewrite_panic_locs(s, loc);
+        }
+    }
+    rewrite_panic_locs(&mut out.text, loc);
+    pair_str(&mut out.unit_defs, loc);
+    pair_str(&mut out.unit_prefixes, loc);
+    pair_str(&mut out.user_protos, loc);
+    chunks(&mut out.header_chunks, loc);
+    chunks(&mut out.type_chunks, loc);
+    chunks(&mut out.glue_proto_chunks, loc);
+    chunks(&mut out.glue_def_chunks, loc);
+    chunks(&mut out.dyn_forward_chunks, loc);
+    chunks(&mut out.dyn_typedef_chunks, loc);
+    chunks(&mut out.dyn_chunks, loc);
+    chunks(&mut out.dyn_async_chunks, loc);
+    chunks(&mut out.rawbuf_typedef_chunks, loc);
+    chunks(&mut out.rawbuf_helper_chunks, loc);
+    chunks(&mut out.iter_chunks, loc);
+    chunks(&mut out.vec_typedef_chunks, loc);
+    chunks(&mut out.slice_typedef_chunks, loc);
+    chunks(&mut out.vec_helper_chunks, loc);
+    chunks(&mut out.slice_helper_chunks, loc);
+    chunks(&mut out.key_helper_chunks, loc);
+    chunks(&mut out.map_runtime_chunks, loc);
+    chunks(&mut out.json_pat_chunks, loc);
+    chunks(&mut out.ffi_vec_view_chunks, loc);
+    chunks(&mut out.ffi_vec_copy_chunks, loc);
+    chunks(&mut out.ffi_extern_chunks, loc);
+    chunks(&mut out.ffi_cb_slot_chunks, loc);
+    chunks(&mut out.cfn_tramp_chunks, loc);
+    chunks(&mut out.ffi_keep_cb_chunks, loc);
+    chunks(&mut out.ord_proto_chunks, loc);
+    chunks(&mut out.tuple_to_string_chunks, loc);
 }
 
 fn rewrite_splitout_site_ids(out: &mut SplitOut, map: &[u32]) {
@@ -9153,13 +9229,30 @@ static void lx_slot_exit(lx_unwind_frame *f) {\n\
              static __thread int lx_panicking;\n\
              static int lx_any_panicking;\n\
              static __thread lx_str lx_panic_msg;\n\
+             static __thread const char *lx_panic_file;\n\
+             static __thread int64_t lx_panic_line;\n\
+             static void lx_panic_die_lx_at(lx_str msg, const char *file, int64_t line) {\n\
+                 fflush(stderr);\n\
+                 fprintf(stderr, \"panic: %.*s\\n\", (int)msg.len, msg.data);\n\
+                 if (file && line > 0) fprintf(stderr, \"  at %s:%lld\\n\", file, (long long)line);\n\
+                 exit(1);\n\
+             }\n\
+             static void lx_panic_die_at(const char *msg, const char *file, int64_t line) {\n\
+                 fflush(stderr);\n\
+                 fprintf(stderr, \"panic: %s\\n\", msg);\n\
+                 if (file && line > 0) fprintf(stderr, \"  at %s:%lld\\n\", file, (long long)line);\n\
+                 exit(1);\n\
+             }\n\
              static void lx_panic_rethrow(void) {\n\
                  if (lx_unwind_top) longjmp(lx_unwind_top->jb, 1);\n\
                  fflush(stderr);\n\
                  fprintf(stderr, \"panic: %.*s\\n\", (int)lx_panic_msg.len, lx_panic_msg.data);\n\
+                 if (lx_panic_file && lx_panic_line > 0) fprintf(stderr, \"  at %s:%lld\\n\", lx_panic_file, (long long)lx_panic_line);\n\
                  exit(101);\n\
              }\n\
-             static void lx_panic_raise(lx_str msg) {\n\
+             static void lx_panic_raise_at(lx_str msg, const char *file, int64_t line) {\n\
+                 lx_panic_file = file;\n\
+                 lx_panic_line = line;\n\
                  if (lx_panicking) {\n\
                      fflush(stderr);\n\
                      fprintf(stderr, \"panic during cleanup: %.*s\\n\", (int)msg.len, msg.data);\n\
@@ -9171,6 +9264,7 @@ static void lx_slot_exit(lx_unwind_frame *f) {\n\
                  if (msg.data) lx_gc_root_add((void *)msg.data);\n\
                  lx_panic_rethrow();\n\
              }\n\
+             static void lx_panic_raise(lx_str msg) { lx_panic_raise_at(msg, (const char *)0, 0); }\n\
              /* 保护边界捕获到 Panic：写一条 DropPanicked，首个载荷存进报告（§5.2、§9.2） */\n\
              static void lx_cleanup_caught(lx_cleanup_report *r, uint32_t site) {\n\
                  if (!r->has_panic) {\n\
@@ -9289,8 +9383,8 @@ static void lx_slot_exit(lx_unwind_frame *f) {\n\
                  p[n] = '\\0';\n\
                  return (lx_str){ p, n };\n\
              }\n\
-             static lx_str lx_str_slice(lx_str s, int64_t lo, int64_t hi) {\n\
-                 if (lo < 0 || hi < lo || hi > s.len) { fprintf(stderr, \"panic: string slice out of bounds\\n\"); exit(1); }\n\
+             static lx_str lx_str_slice(lx_str s, int64_t lo, int64_t hi, const char *file, int64_t line) {\n\
+                 if (lo < 0 || hi < lo || hi > s.len) { lx_panic_die_at(\"string slice out of bounds\", file, line); }\n\
                  return (lx_str){ s.data + lo, hi - lo };\n\
              }\n\
              static lx_str lx_str_from_i64(int64_t v) {\n\
@@ -9496,8 +9590,8 @@ static void lx_slot_exit(lx_unwind_frame *f) {\n\
                  if (s.len == 5 && memcmp(s.data, \"false\", 5) == 0) { *out = false; return true; }\n\
                  return false;\n\
              }\n\
-static uint8_t lx_str_at(lx_str s, int64_t i) {\n\
-                 if (i < 0 || i >= s.len) { fprintf(stderr, \"panic: string index out of bounds\\n\"); exit(1); }\n\
+static uint8_t lx_str_at(lx_str s, int64_t i, const char *file, int64_t line) {\n\
+                 if (i < 0 || i >= s.len) { lx_panic_die_at(\"string index out of bounds\", file, line); }\n\
                  return (uint8_t)s.data[i];\n\
              }\n\n",
         );
@@ -14462,6 +14556,8 @@ typedef struct lx_thread_handle {
     pthread_cond_t cv;
     lx_closure task;
     lx_str panic_msg;
+    const char *panic_file;      /* panic 源码位置（编译期静态字符串） */
+    int64_t panic_line;
     lx_cleanup_report cleanup;   /* §10.4：本保护边界的清理报告 */
 } lx_thread_handle;
 
@@ -14497,7 +14593,7 @@ void *lx_thread_wait(lx_thread_handle *h) {
     if (h->has_panic) {
         /* 任务体的 panic 传播到等待方（§5 的展开语义照常走） */
         lx_panicking = 0;
-        lx_panic_raise(h->panic_msg);
+        lx_panic_raise_at(h->panic_msg, h->panic_file, h->panic_line);
     }
     return lx_thread_ret(h);
 }
@@ -14561,6 +14657,8 @@ struct lx_task_handle {
     pthread_cond_t cv;
     lx_closure task;        /* 任务闭包；由句柄保持 GC 可达 */
     lx_str panic_msg;
+    const char *panic_file;      /* panic 源码位置（编译期静态字符串） */
+    int64_t panic_line;
     lx_hwait *waiters;      /* M10：句柄 await 的挂起等待方链 */
     lx_cleanup_report cleanup;   /* §10.4：TaskOutcome 的清理报告 */
     struct lx_task_handle *kprev, *knext;   /* 组的 kids 链（纯 C 链表，不进 GC 堆） */
@@ -14824,7 +14922,7 @@ static void *lx_task_await_done(lx_task_handle *h) {
     pthread_mutex_unlock(&h->mtx);
     if (h->has_panic) {
         lx_panicking = 0;
-        lx_panic_raise(h->panic_msg);
+        lx_panic_raise_at(h->panic_msg, h->panic_file, h->panic_line);
     }
     return lx_task_ret(h);
 }
@@ -15456,7 +15554,7 @@ void *lx_task_wait(lx_task_handle *h) {
     if (h->has_panic) {
         /* 子任务 panic 传播到等待方（§5 展开语义照常走） */
         lx_panicking = 0;
-        lx_panic_raise(h->panic_msg);
+        lx_panic_raise_at(h->panic_msg, h->panic_file, h->panic_line);
     }
     return lx_task_ret(h);
 }
@@ -23156,6 +23254,10 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                 vb,
                 "static inline __attribute__((always_inline)) void {name}_check(const {name} *v, int64_t i) {{ if (__builtin_expect((uint64_t)i >= (uint64_t)v->len, 0)) {{ fprintf(stderr, \"panic: vec index out of bounds\\n\"); exit(1); }} }}"
             );
+            let _ = writeln!(
+                vb,
+                "static inline __attribute__((always_inline)) void {name}_check_at(const {name} *v, int64_t i, const char *file, int64_t line) {{ if (__builtin_expect((uint64_t)i >= (uint64_t)v->len, 0)) {{ lx_panic_die_at(\"vec index out of bounds\", file, line); }} }}"
+            );
             // 快路径内联（容量足够时只做一次比较+写入），扩容走独立 slow 函数，
             // 避免把 GC/分配/拷贝那大段代码塞进每个 push 调用点的内联体。
             let elem_needs_root = self.needs_root(&elem);
@@ -23414,6 +23516,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                     format!("{name}_new"),
                     format!("{name}_len"),
                     format!("{name}_check"),
+                    format!("{name}_check_at"),
                     format!("{name}_push"),
                     format!("{name}_push_slow"),
                     format!("{name}_pop"),
@@ -23463,6 +23566,10 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
             );
             let _ = writeln!(
                 sb,
+                "static void {name}_check_at(const {name} *v, int64_t i, const char *file, int64_t line) {{ if (i < 0 || i >= v->len) {{ lx_panic_die_at(\"slice index out of bounds\", file, line); }} }}"
+            );
+            let _ = writeln!(
+                sb,
                 "static void {name}_fill({name} s, {e} x) {{ for (int64_t i = 0; i < s.len; i++) (({e} *)s.data)[i] = x; }}"
             );
             let _ = writeln!(
@@ -23475,6 +23582,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                     format!("{name}_range"),
                     format!("{name}_len"),
                     format!("{name}_check"),
+                    format!("{name}_check_at"),
                     format!("{name}_fill"),
                     format!("{name}_swap"),
                 ];
@@ -23547,6 +23655,10 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
             );
             let _ = writeln!(
                 rb_buf,
+                "static void {name}_check_at(const {name} *b, int64_t i, const char *file, int64_t line) {{ if (i < 0 || i >= b->len) {{ lx_panic_die_at(\"rawbuf index out of bounds\", file, line); }} }}"
+            );
+            let _ = writeln!(
+                rb_buf,
                 "static void {name}_reserve({name} *b, int64_t additional) {{\n    if (additional < 0) {{ fprintf(stderr, \"panic: rawbuf reserve negative\\n\"); exit(1); }}\n    if (b->len > INT64_MAX - additional) {{ fprintf(stderr, \"panic: rawbuf size overflow\\n\"); exit(1); }}\n    int64_t need = b->len + additional;\n    if (need <= b->cap) return;\n    int64_t nc = b->cap ? b->cap * 2 : 4;\n    while (nc < need) {{\n        if (nc > INT64_MAX / 2) {{ nc = need; break; }}\n        nc *= 2;\n    }}\n    if ((uint64_t)nc > (uint64_t)(SIZE_MAX / sizeof({e}))) {{ fprintf(stderr, \"panic: rawbuf size overflow\\n\"); exit(1); }}\n    void *np = lx_rawbuf_alloc((size_t)nc * sizeof({e}), 64);\n    if (b->data && b->len > 0) memcpy(np, b->data, (size_t)b->len * sizeof({e}));\n    if (b->data) lx_rawbuf_free(b->data);\n    b->data = ({e} *)np; b->cap = nc;\n}}"
             );
             let _ = writeln!(
@@ -23600,6 +23712,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                     format!("{name}_from_slice"),
                     format!("{name}_len"),
                     format!("{name}_check"),
+                    format!("{name}_check_at"),
                     format!("{name}_reserve"),
                     format!("{name}_push"),
                     format!("{name}_resize"),
@@ -36011,6 +36124,61 @@ static void __N___clear(__N__ *m) {
         }
     }
 
+    /// 生成「把 `*err_ptr` 作为当前函数的 `Err` 载荷提前返回」代码：
+    /// 与 `gen_try_expr` 的 Result 早退分支同口径，先构造错误返回值并挂 GC 根，
+    /// 再跑 `errdefer`/`defer`/局部清理、弹帧并返回（async 状态机走 `sm_write_ret`）。
+    fn gen_result_err_exit(&mut self, id: usize, err_ptr: &str, span: Span) -> String {
+        let CTy::Named(rname) = self.fn_ret.clone() else {
+            self.err(
+                "LX0251",
+                "`for` 的可失败迭代器所在函数没有可返回的错误类型",
+                span,
+            );
+            return String::new();
+        };
+        let rbase = self.inst_base.get(&rname).cloned().unwrap_or_default();
+        if rbase != "Result" {
+            self.err(
+                "LX0251",
+                "`for` 的可失败迭代器需要函数返回 `T raise E`",
+                span,
+            );
+            return String::new();
+        }
+        let rdef = self.enums.get(&rname).cloned();
+        let rerr = rdef
+            .as_ref()
+            .and_then(|d| d.variants.iter().position(|v| v.name == "Err"))
+            .unwrap_or(1);
+        let ret_tmp = format!("_rtry{id}");
+        let mut dsp = String::new();
+        let ind = self.indent();
+        let _ = writeln!(dsp, "{ind}{rname} {ret_tmp};");
+        let _ = writeln!(dsp, "{ind}{ret_tmp}.tag = {rerr};");
+        let _ = writeln!(
+            dsp,
+            "{ind}memcpy(&{ret_tmp}.u.Err, {err_ptr}, sizeof {ret_tmp}.u.Err);"
+        );
+        self.gc_root(&mut dsp, &CTy::Named(rname.clone()), &ret_tmp);
+        if self.sm.is_some() {
+            self.sm_write_ret(&mut dsp, &CTy::Named(rname.clone()), &ret_tmp);
+            self.sm_exit_cleanup(&mut dsp, true);
+            dsp.replace('\n', " ")
+        } else {
+            self.cancel_groups_on_exit(&mut dsp);
+            self.append_defers_with_error(0, &mut dsp);
+            self.append_cleanups(0, &mut dsp);
+            self.restore_unwind_to(0, &mut dsp);
+            if self.has_payload() {
+                let _ = writeln!(dsp, "{}lx_frame_retire_flush();", self.indent());
+            }
+            format!(
+                "{} LX_RETHROW_IF_PANICKING(); return {ret_tmp};",
+                dsp.replace('\n', " ")
+            )
+        }
+    }
+
     /// 把已求值的 `Iter<T>` 句柄绑定成循环局部并逐次 next；返回 false 表示
     /// 绑定模式失败（错误已登记）。
     #[allow(clippy::too_many_arguments)]
@@ -36038,11 +36206,24 @@ static void __N___clear(__N__ *m) {
         let sc = format!("_lsc{id}");
         let _ = writeln!(s, "{}int64_t {sc} = 1024;", self.indent());
         let _ = writeln!(s, "{}for (;;) {{", self.indent());
-        let _ = writeln!(
-            s,
-            "{}    {e} __x{id}; if (!LX_IT_NEXT({h}, &__x{id})) break;",
-            self.indent()
-        );
+        if self.iter_err_of(hn).is_some() {
+            let fail = self.gen_result_err_exit(id, &format!("{h}.errv"), span);
+            let _ = writeln!(s, "{}    {e} __x{id};", self.indent());
+            let _ = writeln!(s, "{}    if (!LX_IT_NEXT({h}, &__x{id})) {{", self.indent());
+            let _ = writeln!(
+                s,
+                "{}        if ({h}.errf && *({h}.errf)) {{ {fail} }}",
+                self.indent()
+            );
+            let _ = writeln!(s, "{}        break;", self.indent());
+            let _ = writeln!(s, "{}    }}", self.indent());
+        } else {
+            let _ = writeln!(
+                s,
+                "{}    {e} __x{id}; if (!LX_IT_NEXT({h}, &__x{id})) break;",
+                self.indent()
+            );
+        }
         let saved_env = self.env.clone();
         let saved_var_expr = self.var_expr.clone();
         let saved_var_cell = self.var_cell.clone();
@@ -38837,6 +39018,7 @@ static void __N___clear(__N__ *m) {
         direct: bool,
         dest: Option<&str>,
     ) -> (String, Option<CTy>) {
+        let span_start = span.start;
         let ExprKind::Match { scrutinee, arms } = &e.kind else {
             return ("0".into(), None);
         };
@@ -39023,7 +39205,7 @@ static void __N___clear(__N__ *m) {
         {
             let _ = writeln!(
                 code,
-                "    if (!{done_var}) {{ fprintf(stderr, \"panic: `match` 没有匹配的分支\\n\"); exit(1); }}"
+                "    if (!{done_var}) {{ lx_panic_die_at(\"`match` 没有匹配的分支\", LX_LOC({span_start})); }}"
             );
         }
         if !direct {
@@ -40609,6 +40791,7 @@ static void __N___clear(__N__ *m) {
         r: String,
         rt: Option<CTy>,
     ) -> (String, Option<CTy>) {
+        let span_start = span.start;
         // trait object 的比较运算：`==`/`!=` 走 `Eq::eq`，`<`/`<=`/`>`/`>=` 走 `Ord::cmp`。
         if let (
             Some(CTy::DynRef(ltr, lbind, _) | CTy::DynOwned(ltr, lbind)),
@@ -40843,12 +41026,12 @@ static void __N___clear(__N__ *m) {
                 let va = format!("_dv{id}");
                 let vb = format!("_db{id}");
                 let zp = format!(
-                    "lx_panic_raise((lx_str){{ \"整数除法: 除数为零\", \
-                     (int64_t)(sizeof(\"整数除法: 除数为零\") - 1) }})"
+                    "lx_panic_raise_at((lx_str){{ \"整数除法: 除数为零\", \
+                     (int64_t)(sizeof(\"整数除法: 除数为零\") - 1) }}, LX_LOC({span_start}))"
                 );
                 let ov = format!(
-                    "lx_panic_raise((lx_str){{ \"整数除法: 溢出\", \
-                     (int64_t)(sizeof(\"整数除法: 溢出\") - 1) }})"
+                    "lx_panic_raise_at((lx_str){{ \"整数除法: 溢出\", \
+                     (int64_t)(sizeof(\"整数除法: 溢出\") - 1) }}, LX_LOC({span_start}))"
                 );
                 let ov_check = if int_is_unsigned(&it) {
                     String::new()
@@ -40959,6 +41142,7 @@ static void __N___clear(__N__ *m) {
     }
 
     fn gen_slice_expr(&mut self, e: &Expr) -> (String, Option<CTy>) {
+        let span_start = e.span.start;
         let ExprKind::Slice {
             base,
             lo,
@@ -40995,7 +41179,7 @@ static void __N___clear(__N__ *m) {
             };
             return (
                 format!(
-                    "__extension__ ({{ lx_str {tmp} = {b}; lx_str_slice({tmp}, (int64_t)({lo_s}), (int64_t)({hi_s})); }})"
+                    "__extension__ ({{ lx_str {tmp} = {b}; lx_str_slice({tmp}, (int64_t)({lo_s}), (int64_t)({hi_s}), LX_LOC({span_start})); }})"
                 ),
                 Some(CTy::Str),
             );
@@ -41231,6 +41415,7 @@ static void __N___clear(__N__ *m) {
     }
 
     fn gen_index_expr(&mut self, e: &Expr) -> (String, Option<CTy>) {
+        let span_start = e.span.start;
         let ExprKind::Index { base, index } = &e.kind else {
             return ("0".into(), None);
         };
@@ -41265,7 +41450,7 @@ static void __N___clear(__N__ *m) {
                 let et = elem.c();
                 return (
                     format!(
-                        "(*( __extension__ ({{ int64_t _hvi = (int64_t)({idx_c}); if (__builtin_expect((uint64_t)_hvi >= (uint64_t)({ll}), 0)) {{ fprintf(stderr, \"panic: vec index out of bounds\\n\"); exit(1); }} &(({et} *)({dp}))[_hvi]; }}) ))"
+                        "(*( __extension__ ({{ int64_t _hvi = (int64_t)({idx_c}); if (__builtin_expect((uint64_t)_hvi >= (uint64_t)({ll}), 0)) {{ lx_panic_die_at(\"vec index out of bounds\", LX_LOC({span_start})); }} &(({et} *)({dp}))[_hvi]; }}) ))"
                     ),
                     Some(elem),
                 );
@@ -41286,7 +41471,7 @@ static void __N___clear(__N__ *m) {
                 let q = if by_ref { "const " } else { "" };
                 return (
                     format!(
-                        "(*({{ {q}{sname} _s = ({b}); int64_t _i = (int64_t)({i}); {sname}_check(&_s, _i); &((({} *)_s.data)[_i]); }}))",
+                        "(*({{ {q}{sname} _s = ({b}); int64_t _i = (int64_t)({i}); {sname}_check_at(&_s, _i, LX_LOC({span_start})); &((({} *)_s.data)[_i]); }}))",
                         elem.c()
                     ),
                     Some(elem),
@@ -41298,7 +41483,7 @@ static void __N___clear(__N__ *m) {
                 let q = if by_ref { "const " } else { "" };
                 return (
                     format!(
-                        "(*({{ {q}{vname} _v = ({b}); int64_t _i = (int64_t)({i}); {vname}_check(&_v, _i); &((({} *)_v.data)[_i]); }}))",
+                        "(*({{ {q}{vname} _v = ({b}); int64_t _i = (int64_t)({i}); {vname}_check_at(&_v, _i, LX_LOC({span_start})); &((({} *)_v.data)[_i]); }}))",
                         elem.c()
                     ),
                     Some(elem),
@@ -41310,7 +41495,7 @@ static void __N___clear(__N__ *m) {
                 let q = if by_ref { "const " } else { "" };
                 return (
                     format!(
-                        "(*({{ {q}{rname} _rb = ({b}); int64_t _i = (int64_t)({i}); {rname}_check(&_rb, _i); &(_rb.data[_i]); }}))"
+                        "(*({{ {q}{rname} _rb = ({b}); int64_t _i = (int64_t)({i}); {rname}_check_at(&_rb, _i, LX_LOC({span_start})); &(_rb.data[_i]); }}))"
                     ),
                     Some(elem),
                 );
@@ -41321,7 +41506,7 @@ static void __N___clear(__N__ *m) {
                 let tmp = format!("_sid{id}");
                 return (
                     format!(
-                        "__extension__ ({{ lx_str {tmp} = {b}; lx_str_at({tmp}, (int64_t)({i})); }})"
+                        "__extension__ ({{ lx_str {tmp} = {b}; lx_str_at({tmp}, (int64_t)({i}), LX_LOC({span_start})); }})"
                     ),
                     Some(CTy::U8),
                 );
@@ -41350,8 +41535,8 @@ static void __N___clear(__N__ *m) {
                     format!(
                         "__extension__ ({{ {mname} {tmp}m = {b}; int {f} = 0; \
                          int64_t {slot} = {mname}_slot(&{tmp}m, {kk}, &{f}); \
-                         if (!{f}) lx_panic_raise((lx_str){{ \"{msg}\", \
-                         (int64_t)(sizeof(\"{msg}\") - 1) }}); {val} }})"
+                         if (!{f}) lx_panic_raise_at((lx_str){{ \"{msg}\", \
+                         (int64_t)(sizeof(\"{msg}\") - 1) }}, LX_LOC({span_start})); {val} }})"
                     ),
                     Some(v),
                 );
@@ -41785,7 +41970,7 @@ static void __N___clear(__N__ *m) {
             )
         };
         let body_src = format!(
-            "    lx_thread_handle *_h = (lx_thread_handle *)arg;\n    lx_gc_tls_init();\n    /* §10.4：本线程就是保护边界，闭包函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_gc_wb_region((void *)&_h->panic_msg, sizeof(_h->panic_msg));\n        lx_panicking = 0;\n    }}\n    pthread_mutex_lock(&_h->mtx);\n    _h->done = 1;\n    pthread_cond_broadcast(&_h->cv);\n    pthread_mutex_unlock(&_h->mtx);\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_gc_thread_exit();\n    return 0;\n"
+            "    lx_thread_handle *_h = (lx_thread_handle *)arg;\n    lx_gc_tls_init();\n    /* §10.4：本线程就是保护边界，闭包函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg; _h->panic_file = lx_panic_file; _h->panic_line = lx_panic_line;\n        lx_gc_wb_region((void *)&_h->panic_msg, sizeof(_h->panic_msg));\n        lx_panicking = 0;\n    }}\n    pthread_mutex_lock(&_h->mtx);\n    _h->done = 1;\n    pthread_cond_broadcast(&_h->cv);\n    pthread_mutex_unlock(&_h->mtx);\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_gc_thread_exit();\n    return 0;\n"
         );
         self.push_lambda(name.clone(), format!("void *{name}(void *arg)"), body_src);
         let retsz = if ret == CTy::Unit {
@@ -41855,11 +42040,11 @@ static void __N___clear(__N__ *m) {
         };
         let body_src = if taskified {
             format!(
-                "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    /* §10.4：本任务就是保护边界，函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n        lx_gc_root_remove(_h->tsm_env);\n    }}\n    /* 取消不算失败，只记到 TaskOutcome（§10.1） */\n    if (_h->cancelled) _h->cleanup.cancelled = 1;\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_group_task_done(_h);\n    lx_task_finish(_h);\n"
+                "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    /* §10.4：本任务就是保护边界，函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg; _h->panic_file = lx_panic_file; _h->panic_line = lx_panic_line;\n        lx_panicking = 0;\n        lx_gc_root_remove(_h->tsm_env);\n    }}\n    /* 取消不算失败，只记到 TaskOutcome（§10.1） */\n    if (_h->cancelled) _h->cleanup.cancelled = 1;\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_group_task_done(_h);\n    lx_task_finish(_h);\n"
             )
         } else {
             format!(
-                "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    /* §10.4：本任务就是保护边界，函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n    }}\n    /* 取消不算失败，只记到 TaskOutcome（§10.1） */\n    if (_h->cancelled) _h->cleanup.cancelled = 1;\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_group_task_done(_h);\n    lx_task_finish(_h);\n"
+                "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    /* §10.4：本任务就是保护边界，函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg; _h->panic_file = lx_panic_file; _h->panic_line = lx_panic_line;\n        lx_panicking = 0;\n    }}\n    /* 取消不算失败，只记到 TaskOutcome（§10.1） */\n    if (_h->cancelled) _h->cleanup.cancelled = 1;\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_group_task_done(_h);\n    lx_task_finish(_h);\n"
             )
         };
         self.push_lambda(
@@ -41930,7 +42115,7 @@ static void __N___clear(__N__ *m) {
             )
         };
         let body_src = format!(
-            "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    /* §10.4：本任务就是保护边界，函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n    }}\n    /* 取消不算失败，只记到 TaskOutcome（§10.1） */\n    if (_h->cancelled) _h->cleanup.cancelled = 1;\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_group_task_done(_h);\n    lx_task_finish(_h);\n"
+            "    lx_task_handle *_h = (lx_task_handle *)arg;\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _h;\n    lx_task_group_cur = _h->group;\n    /* §10.4：本任务就是保护边界，函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg; _h->panic_file = lx_panic_file; _h->panic_line = lx_panic_line;\n        lx_panicking = 0;\n    }}\n    /* 取消不算失败，只记到 TaskOutcome（§10.1） */\n    if (_h->cancelled) _h->cleanup.cancelled = 1;\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_task_group_task_done(_h);\n    lx_task_finish(_h);\n"
         );
         self.push_lambda(
             name.clone(),
@@ -42511,6 +42696,7 @@ static void __N___clear(__N__ *m) {
                 ("lx_random()".into(), Some(CTy::I64))
             }
             "rand_range" => {
+                let span_start = span.start;
                 if args.len() != 2 {
                     self.err(
                         "LX0210",
@@ -42532,8 +42718,8 @@ static void __N___clear(__N__ *m) {
                 (
                     format!(
                         "__extension__ ({{ int64_t _lo = {lo}; int64_t _hi = {hi}; \
-                         if (_hi <= _lo) lx_panic_raise((lx_str){{ \"{msg}\", \
-                         (int64_t)(sizeof(\"{msg}\") - 1) }}); \
+                         if (_hi <= _lo) lx_panic_raise_at((lx_str){{ \"{msg}\", \
+                         (int64_t)(sizeof(\"{msg}\") - 1) }}, LX_LOC({span_start})); \
                          lx_rand_range(_lo, _hi); }})"
                     ),
                     Some(CTy::I64),
@@ -43495,6 +43681,7 @@ static void __N___clear(__N__ *m) {
             }
             // 脚本便利入口：失败直接 panic（消息就是上一条 Err 的文本）
             "read_file_or_panic" => {
+                let span_start = span.start;
                 let (a, _) = match args.first() {
                     Some(a) => self.expr(a),
                     None => (
@@ -43506,13 +43693,14 @@ static void __N___clear(__N__ *m) {
                     format!(
                         "__extension__ ({{ lx_str _io_p = {a}; lx_str _io_d = (lx_str){{ NULL, 0 }}; \
                          lx_str _io_m = (lx_str){{ NULL, 0 }}; \
-                         if (lx_io_read_file(_io_p, &_io_d, &_io_m) != 0) {{ lx_panic_raise(_io_m); }} \
+                         if (lx_io_read_file(_io_p, &_io_d, &_io_m) != 0) {{ lx_panic_raise_at(_io_m, LX_LOC({span_start})); }} \
                          _io_d; }})"
                     ),
                     Some(CTy::Str),
                 )
             }
             "panic" => {
+                let span_start = span.start;
                 let (x, _) = match args.first() {
                     Some(a) => self.expr(a),
                     None => (
@@ -43544,7 +43732,10 @@ static void __N___clear(__N__ *m) {
                     }
                     None => ("(void)0".to_string(), CTy::Unit),
                 };
-                (format!("(lx_panic_raise({x}), {unit_c})"), Some(pseudo_ty))
+                (
+                    format!("(lx_panic_raise_at({x}, LX_LOC({span_start})), {unit_c})"),
+                    Some(pseudo_ty),
+                )
             }
             "assert" => {
                 let (x, _) = match args.first() {
@@ -46636,6 +46827,7 @@ static void __N___clear(__N__ *m) {
                     ));
                 }
                 "div_ceil" => {
+                    let span_start = span.start;
                     if args.len() != 1 {
                         self.err("LX0251", "`div_ceil` 需要 1 个参数", span);
                         return Some((arg, Some(recv)));
@@ -46646,12 +46838,12 @@ static void __N___clear(__N__ *m) {
                     let uct = int_uc_type(&recv);
                     let (lo, hi) = int_bound_macro(&recv);
                     let zp = format!(
-                        "lx_panic_raise((lx_str){{ \"div_ceil: 除数为零\", \
-                         (int64_t)(sizeof(\"div_ceil: 除数为零\") - 1) }})"
+                        "lx_panic_raise_at((lx_str){{ \"div_ceil: 除数为零\", \
+                         (int64_t)(sizeof(\"div_ceil: 除数为零\") - 1) }}, LX_LOC({span_start}))"
                     );
                     let op = format!(
-                        "lx_panic_raise((lx_str){{ \"div_ceil: 结果溢出\", \
-                         (int64_t)(sizeof(\"div_ceil: 结果溢出\") - 1) }})"
+                        "lx_panic_raise_at((lx_str){{ \"div_ceil: 结果溢出\", \
+                         (int64_t)(sizeof(\"div_ceil: 结果溢出\") - 1) }}, LX_LOC({span_start}))"
                     );
                     let body = if int_is_unsigned(&recv) {
                         format!(
@@ -46970,6 +47162,7 @@ static void __N___clear(__N__ *m) {
                             ));
                         }
                         "expect" => {
+                            let span_start = span.start;
                             let Some(a) = args.first() else {
                                 self.err("LX0251", "`expect` 需要 1 个参数", span);
                                 return Some(("0".into(), Some(elem)));
@@ -46982,7 +47175,7 @@ static void __N___clear(__N__ *m) {
                             let msg = format!("_m{id}");
                             return Some((
                                 format!(
-                                    "__extension__ ({{ {opt} {tmp} = {b}; lx_str {msg} = {m}; if ({tmp}.tag == {none}) {{ fprintf(stderr, \"panic: %.*s\\n\", (int){msg}.len, {msg}.data); exit(1); }} {tmp}.u.Some.f0; }})"
+                                    "__extension__ ({{ {opt} {tmp} = {b}; lx_str {msg} = {m}; if ({tmp}.tag == {none}) {{ lx_panic_die_lx_at({msg}, LX_LOC({span_start})); }} {tmp}.u.Some.f0; }})"
                                 ),
                                 Some(elem),
                             ));
@@ -47183,6 +47376,7 @@ static void __N___clear(__N__ *m) {
                             ));
                         }
                         "expect" => {
+                            let span_start = span.start;
                             let Some(a) = args.first() else {
                                 self.err("LX0251", "`expect` 需要 1 个参数", span);
                                 return Some(("0".into(), Some(elem)));
@@ -47195,7 +47389,7 @@ static void __N___clear(__N__ *m) {
                             let msg = format!("_m{id}");
                             return Some((
                                 format!(
-                                    "__extension__ ({{ {res} {tmp} = {b}; lx_str {msg} = {m}; if ({tmp}.tag == {err}) {{ fprintf(stderr, \"panic: %.*s\\n\", (int){msg}.len, {msg}.data); exit(1); }} {tmp}.u.Ok.f0; }})"
+                                    "__extension__ ({{ {res} {tmp} = {b}; lx_str {msg} = {m}; if ({tmp}.tag == {err}) {{ lx_panic_die_lx_at({msg}, LX_LOC({span_start})); }} {tmp}.u.Ok.f0; }})"
                                 ),
                                 Some(elem),
                             ));

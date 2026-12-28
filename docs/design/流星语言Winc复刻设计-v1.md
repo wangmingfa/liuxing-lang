@@ -736,3 +736,13 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **修复**：`view.lx` 的 `text_advance_width` 与 `col_at_x_in_line` 进入时保存 `get_text_mono_metrics()`、显式 `set_text_mono_metrics(true)` 并用 `defer` 还原；`text_advance_width` 对每个字素累加 `grapheme_advance` 并在相邻字素之间叠加 `squeeze_between`，`col_at_x_in_line` 同样按「挤压后的起点 + 字形前进宽度」命中，二者镜像 `paint_rich_text(mono=true)` 的 `line_offsets` 算法。`render_frame` 把正文前缀（按码点列切字节）与 IME 预编辑前缀拼成一个串交给 `text_advance_width`，连交界处的挤压/字偶间距一并计入；删除旧的 `x_at_col_in_line`。
 - **回归**：`textfont.lx` 暴露 `register_proportional_advance_metric`/`clear_proportional_advance_metrics`（仅测试模拟真实 GUI 启动后的 SF Pro 比例表）；`interaction_check::check_text_render_pixels` 先为 ASCII 0x20..0x7E 登记 0.42em 比例宽度，再渲染 `fn main` 光标置于行尾 col 7，断言纯白插入符仍在 `LINE_TEXT_OFFSET + 7×CHAR_WIDTH` 处（修复前按 0.42em 会偏左约 16px），结束后清空并重建默认字体恢复度量环境。
 - **验证**：`interaction_check=ok`；`lx check packages/linc` 43 文件通过；`lx fmt --check`、`check-quick linc` 全绿。
+
+
+## 34. 2026-12-28 Linc 会话恢复首帧 `string index out of bounds` 修复
+
+- **现象**：`lx run packages/linc` 日志走到 `会话恢复完成 tabs=2` → `首帧渲染开始` 后直接 `panic: string index out of bounds`，应用无法启动；关闭会话恢复/没有 `//` 行时不触发。
+- **根因**：`packages/linc/syntax.lx::tokenize_line_in` 的行注释分支在确认 `line[i] == '/' && line[i + 1] == '/'` 后无条件读取 `line[i + 2]` 判断 `///` / `//!` 文档注释；当整行恰好是 `//`（`n == 2`）时 `i + 2 == n` 越界。会话恢复打开了 `packages/linc/main.lx`，其第 2 行正是单独 `//`，首帧语法高亮触发越界直接退出。借助同轮新增的 panic 位置输出一步定位到 `syntax.lx:314`。
+- **修复**：`syntax.lx` 改为 `is_doc = i + 2 < n && (line[i + 2] == '/' || line[i + 2] == '!')`，先判界再读第三个字符；行注释/文档注释令牌种类与文本不变。
+- **回归**：`packages/linc/examples/model_check/main.lx::check_syntax` 增加 `tokenize_line("//")`（Comment）与 `tokenize_line("///")`（DocComment）断言；`interaction_check` 与 `lx check packages/linc` 全绿。
+- **验证**：用真实会话数据隔离副本（`LINC_DATA_DIR=/tmp/linc-repro`，`PWD` 指向原工作区根以命中同一会话哈希）启动 `lx run packages/linc`，日志完整经过 `会话恢复完成 tabs=2`、`首帧渲染开始`、`首帧送帧完成` 并进入事件循环，无 panic。
+- **关联**：panic 源码位置输出见《流星语言错误路径设计-v1》§14。
