@@ -92,12 +92,15 @@ use lxui::font::squeeze_between
 use lxui::font::text_width
 use lxui::hud::hud_label
 use lxui::hud::HudState
+use lxui::paint::paint_widget_clipped
 use lxui::paint::render_widget
+use lxui::raster::fill_rounded_rect
 use lxui::png::encode
 use lxui::style::Style
 use lxui::theme::Theme
 use lxui::widget::TextSpan
 use lxui::widget::Widget
+use lxui::geom::Rect
 
 // 应用壳几何常量：build_shell 的固定布局与 hit_test/坐标换算共用，避免两套数字漂移。
 // macOS 使用系统原生菜单栏，窗口内不再绘制自绘菜单条；保留常量供几何/测试统一扣减。
@@ -142,7 +145,17 @@ pub const SCM_TOGGLE_SIZE: f32 = 20.0f32
 pub const GIT_LOG_HEADER_H: f32 = 30.0f32
 pub const GIT_LOG_FILTER_H: f32 = 30.0f32
 pub const GIT_LOG_ROW_H: f32 = 24.0f32
-pub const GIT_LOG_BRANCH_W: f32 = 148.0f32
+/// Git 日志底部面板分支列宽度：按最长分支名自适应（最少能显示约 20 个半角字符），
+/// 上限 240 并给提交列表保留最小宽度。
+pub const GIT_LOG_BRANCH_MIN_W: f32 = 176.0f32
+pub const GIT_LOG_BRANCH_MAX_W: f32 = 240.0f32
+pub const GIT_LOG_BRANCH_MAX_CHARS: usize = 34usize
+/// 提交列表各列固定宽度：保证不同提交的 hash、说明、分支标签、作者、时间左对齐。
+pub const GIT_LOG_HASH_W: f32 = 54.0f32
+pub const GIT_LOG_REFS_W: f32 = 92.0f32
+pub const GIT_LOG_AUTHOR_W: f32 = 74.0f32
+pub const GIT_LOG_TIME_W: f32 = 62.0f32
+const GIT_LOG_DOT_W: f32 = 12.0f32
 pub const GIT_LOG_BRANCH_ROW_H: f32 = 22.0f32
 /// 标签胶囊高度（在顶栏内垂直居中）与宽度约束；宽度按文件名长度自适应（Winc 风格）。
 pub const TAB_BAR_HEIGHT: f32 = 28.0f32
@@ -260,9 +273,18 @@ pub fn base_content_height(height: f32): f32 {
     return h
 }
 
-/// 岛内容区高度：终端可见时再扣掉终端独立岛占用的空间（主编辑岛收缩让位，侧栏岛仍保持整高）。
+/// Git 日志独立岛占用的纵向空间（岛高 + 与上方编辑区/侧栏之间的 ISLAND_GAP）；隐藏时为 0。
+pub fn git_log_reserve(ed: &Editor, height: f32): f32 {
+    if !ed.git_log_visible {
+        return 0.0f32
+    }
+    return git_log_panel_height(ed, height) + ISLAND_GAP
+}
+
+/// 岛内容区高度：终端可见时扣掉终端独立岛空间，Git 日志面板可见时再扣掉其独立岛空间
+/// （主编辑岛收缩让位）。
 pub fn main_content_height(ed: &Editor, height: f32): f32 {
-    let mut h = base_content_height(height) - terminal_reserve(ed)
+    let mut h = base_content_height(height) - git_log_reserve(ed, height) - terminal_reserve(ed)
     if h < 0.0f32 {
         h = 0.0f32
     }
@@ -318,19 +340,17 @@ pub fn viewport_lines_for(height: f32): usize {
     return (avail / LINE_HEIGHT) as usize
 }
 
-/// 带编辑器状态计算可见行数：终端独立岛与底部 Git 日志面板可见时按缩小后的编辑区高度。
+/// 带编辑器状态计算可见行数：终端独立岛与底部 Git 日志独立岛可见时按缩小后的编辑区高度
+/// （`main_content_height` 已扣掉两块独立岛及其间距）。
 pub fn viewport_lines_for_ed(ed: &Editor, height: f32): usize {
-    let mut avail = main_content_height(ed, height) - EDITOR_PAD * 2.0f32
-    if ed.git_log_visible {
-        avail = avail - git_log_panel_height(ed, height)
-    }
+    let avail = main_content_height(ed, height) - EDITOR_PAD * 2.0f32
     if avail <= LINE_HEIGHT {
         return 1usize
     }
     return (avail / LINE_HEIGHT) as usize
 }
 
-/// 底部 Git 日志面板高度（0=隐藏；高度约 40% 窗口并钳制在 200..320，保留上方编辑区）。
+/// 底部 Git 日志独立岛高度（0=隐藏；高度约 40% 窗口并钳制在 200..320，保留上方编辑区与岛间距）。
 pub fn git_log_panel_height(ed: &Editor, height: f32): f32 {
     if !ed.git_log_visible {
         return 0.0f32
@@ -338,7 +358,7 @@ pub fn git_log_panel_height(ed: &Editor, height: f32): f32 {
     let mut h = height * 0.40f32
     if h > 320.0f32 { h = 320.0f32 }
     if h < 200.0f32 { h = 200.0f32 }
-    let max_h = workspace_height(height) - terminal_reserve(ed) - 180.0f32
+    let max_h = workspace_height(height) - terminal_reserve(ed) - ISLAND_GAP - 180.0f32
     if h > max_h { h = max_h }
     if h < 120.0f32 { h = 120.0f32 }
     return h
@@ -349,17 +369,50 @@ pub fn git_log_panel_top(ed: &Editor, height: f32): f32 {
     return workspace_height(height) - terminal_reserve(ed) - h
 }
 
-pub fn git_log_panel_hit(ed: &Editor, x: f32, y: f32, height: f32): bool {
+/// 底部 Git 日志独立岛命中：只在岛卡片矩形内生效（左右留 `ISLAND_MARGIN`、上下不侵入岛间距）。
+pub fn git_log_panel_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32): bool {
     if !ed.git_log_visible {
         return false
     }
-    let ws_h = workspace_height(height) - terminal_reserve(ed)
     let top = git_log_panel_top(ed, height)
-    return x >= 0.0f32 && y >= top && y < ws_h
+    let bottom = top + git_log_panel_height(ed, height)
+    return x >= ISLAND_MARGIN && x < width - ISLAND_MARGIN && y >= top && y < bottom
 }
 
-fn git_log_center_x0(): f32 {
-    return ISLAND_MARGIN + GIT_LOG_BRANCH_W
+/// 分支列宽度：按当前仓库最长分支名自适应，长名不再提前打省略号，也不留大片空白。
+pub fn git_log_branch_w(ed: &Editor, width: f32): f32 {
+    let mut max_chars = 8usize
+    let mut i = 0usize
+    while i < ed.git_branches.len() {
+        let n = ed.git_branches[i].name.len_chars()
+        if n > max_chars {
+            max_chars = n
+        }
+        i = i + 1usize
+    }
+    if max_chars > GIT_LOG_BRANCH_MAX_CHARS {
+        max_chars = GIT_LOG_BRANCH_MAX_CHARS
+    }
+    // 6pt/字符 + 左侧圆点/内边距与右侧“当前”标签占位约 53pt。
+    let mut w = (max_chars as f32) * 6.0f32 + 53.0f32
+    if w < GIT_LOG_BRANCH_MIN_W { w = GIT_LOG_BRANCH_MIN_W }
+    if w > GIT_LOG_BRANCH_MAX_W { w = GIT_LOG_BRANCH_MAX_W }
+    if width > 0.0f32 {
+        let max_w = width - git_log_detail_w(width) - ISLAND_MARGIN * 2.0f32 - 2.0f32 - 360.0f32
+        if w > max_w { w = max_w }
+    }
+    if w < 148.0f32 { w = 148.0f32 }
+    return w
+}
+
+fn git_log_branch_fit_chars(branch_w: f32): usize {
+    let mut n = ((branch_w - 53.0f32) / 6.0f32) as usize
+    if n < 8usize { n = 8usize }
+    return n
+}
+
+fn git_log_center_x0(ed: &Editor, width: f32): f32 {
+    return ISLAND_MARGIN + git_log_branch_w(ed, width)
 }
 
 pub fn git_log_detail_w(width: f32): f32 {
@@ -373,8 +426,16 @@ fn git_log_detail_x(width: f32): f32 {
     return width - ISLAND_MARGIN - git_log_detail_w(width)
 }
 
+fn git_log_center_w(ed: &Editor, width: f32): f32 {
+    let mut w = git_log_detail_x(width) - git_log_center_x0(ed, width) - 1.0f32
+    if w < 0.0f32 {
+        w = 0.0f32
+    }
+    return w
+}
+
 fn git_log_rows_y0(ed: &Editor, height: f32): f32 {
-    return git_log_panel_top(ed, height) + GIT_LOG_HEADER_H + GIT_LOG_FILTER_H + 4.0f32
+    return git_log_panel_top(ed, height) + GIT_LOG_HEADER_H + GIT_LOG_FILTER_H
 }
 
 fn git_log_branch_y0(ed: &Editor, height: f32): f32 {
@@ -386,14 +447,14 @@ fn git_log_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32): HitTarget 
     let right = width - ISLAND_MARGIN
     let top = git_log_panel_top(ed, height)
     if y >= top + 3.0f32 && y < top + 27.0f32 {
-        if x >= right - 28.0f32 && x < right - 6.0f32 {
+        if x >= right - 30.0f32 && x < right - 8.0f32 {
             return HitTarget::GitLogClose
         }
-        if x >= right - 56.0f32 && x < right - 32.0f32 {
+        if x >= right - 58.0f32 && x < right - 36.0f32 {
             return HitTarget::GitLogRefresh
         }
     }
-    let cx0 = git_log_center_x0()
+    let cx0 = git_log_center_x0(ed, width)
     let dx = git_log_detail_x(width)
     if x >= cx0 && x < dx && y >= top + GIT_LOG_HEADER_H && y < top + GIT_LOG_HEADER_H + GIT_LOG_FILTER_H {
         return HitTarget::GitLogFilter
@@ -515,7 +576,7 @@ pub fn sidebar_index_at_height(ed: &Editor, x: f32, y: f32, height: f32): i64 {
     if !ed.show_sidebar || !in_sidebar_x(x) || y < sidebar_items_top() {
         return -1i64
     }
-    if height > 0.0f32 && y >= sidebar_items_top() + sidebar_scroll_height(height) {
+    if height > 0.0f32 && y >= sidebar_items_top() + sidebar_scroll_height_ed(ed, height) {
         return -1i64
     }
     let rel = y - sidebar_items_top() + ed.sidebar_scroll as f32
@@ -710,9 +771,19 @@ pub fn preview_pane_width(ed: &Editor, width: f32): f32 {
     return pw
 }
 
-/// 侧栏文件树滚动视口高度（与 build_shell 的侧栏岛内容列布局一致；侧栏岛不随终端收缩）。
+/// 侧栏文件树滚动视口高度（不含底部 Git 日志独立岛让位；终端不收缩侧栏）。
 pub fn sidebar_scroll_height(height: f32): f32 {
     let main_h = workspace_height(height) - CHROME_H
+    let inner = main_h - SIDEBAR_PAD * 2.0f32
+    if inner < 0.0f32 {
+        return 0.0f32
+    }
+    return inner
+}
+
+/// 带编辑器状态的侧栏滚动视口高度：Git 日志独立岛可见时，侧栏岛与内容一起收缩让位并留 ISLAND_GAP。
+pub fn sidebar_scroll_height_ed(ed: &Editor, height: f32): f32 {
+    let main_h = workspace_height(height) - CHROME_H - git_log_reserve(ed, height)
     let inner = main_h - SIDEBAR_PAD * 2.0f32
     if inner < 0.0f32 {
         return 0.0f32
@@ -730,7 +801,7 @@ pub fn sidebar_content_height(ed: &Editor): f32 {
 
 /// 侧栏最大滚动偏移（逻辑像素）。
 pub fn sidebar_max_scroll(ed: &Editor, height: f32): i32 {
-    let max = sidebar_content_height(ed) - sidebar_scroll_height(height)
+    let max = sidebar_content_height(ed) - sidebar_scroll_height_ed(ed, height)
     if max <= 0.0f32 {
         return 0i32
     }
@@ -896,10 +967,10 @@ pub fn status_hover_at_ed(ed: &Editor, x: f32, y: f32, width: f32, height: f32):
 
 /// 鼠标坐标所在的滚动区域；仅当该区域确实有滚动溢出时返回对应区域，否则返回 0。
 pub fn scroll_hover_region_at(ed: &Editor, x: f32, y: f32, width: f32, height: f32): i32 {
-    if git_log_panel_hit(ed, x, y, height) {
+    if git_log_panel_hit(ed, x, y, width, height) {
         return SCROLL_HOVER_NONE
     }
-    if ed.show_sidebar && in_sidebar_x(x) && y >= sidebar_items_top() && y < sidebar_items_top() + sidebar_scroll_height(height) {
+    if ed.show_sidebar && in_sidebar_x(x) && y >= sidebar_items_top() && y < sidebar_items_top() + sidebar_scroll_height_ed(ed, height) {
         if sidebar_max_scroll(ed, height) > 0i32 {
             return SCROLL_HOVER_SIDEBAR
         }
@@ -991,7 +1062,7 @@ fn make_scrollbar_geom(rect_x: f32, rect_y: f32, rect_w: f32, rect_h: f32, conte
 
 /// 侧栏滚动条几何。
 pub fn sidebar_scrollbar_geom(ed: &Editor, height: f32): ScrollbarGeom {
-    let rh = sidebar_scroll_height(height)
+    let rh = sidebar_scroll_height_ed(ed, height)
     let content = sidebar_content_height(ed)
     let max_scroll = sidebar_max_scroll(ed, height)
     return make_scrollbar_geom(ISLAND_MARGIN, sidebar_items_top(), SIDEBAR_WIDTH, rh, content, rh, ed.sidebar_scroll, max_scroll, 0.0f32)
@@ -1096,7 +1167,7 @@ pub fn editor_hscrollbar_geom(ed: &Editor, width: f32, height: f32): HScrollbarG
 
 /// 坐标是否落在编辑区横向滚动条轨道上（有横向溢出时）。
 pub fn editor_hscrollbar_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32): bool {
-    if git_log_panel_hit(ed, x, y, height) {
+    if git_log_panel_hit(ed, x, y, width, height) {
         return false
     }
     let g = editor_hscrollbar_geom(ed, width, height)
@@ -1135,8 +1206,8 @@ pub fn hscrollbar_offset_for_x(g: &HScrollbarGeom, x: f32, grab: f32): i32 {
 }
 
 /// 坐标是否落在侧栏滚动条轨道上（有溢出时）。
-pub fn sidebar_scrollbar_hit(ed: &Editor, x: f32, y: f32, height: f32): bool {
-    if git_log_panel_hit(ed, x, y, height) {
+pub fn sidebar_scrollbar_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32): bool {
+    if git_log_panel_hit(ed, x, y, width, height) {
         return false
     }
     if !ed.show_sidebar || sidebar_progress(ed) < 1.0f32 {
@@ -1151,7 +1222,7 @@ pub fn sidebar_scrollbar_hit(ed: &Editor, x: f32, y: f32, height: f32): bool {
 
 /// 坐标是否落在编辑区滚动条轨道上（有溢出时）。
 pub fn editor_scrollbar_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32): bool {
-    if git_log_panel_hit(ed, x, y, height) {
+    if git_log_panel_hit(ed, x, y, width, height) {
         return false
     }
     let g = editor_scrollbar_geom(ed, width, height)
@@ -1163,7 +1234,7 @@ pub fn editor_scrollbar_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32
 
 /// 鼠标是否悬停在滚动条滑块上（含悬停加宽后的左侧 2px 区域）；返回对应区域。
 pub fn scrollbar_thumb_hover_at(ed: &Editor, x: f32, y: f32, width: f32, height: f32): i32 {
-    if git_log_panel_hit(ed, x, y, height) {
+    if git_log_panel_hit(ed, x, y, width, height) {
         return SCROLL_HOVER_NONE
     }
     let extra = SCROLLBAR_HOVER_W - SCROLLBAR_W
@@ -1505,7 +1576,7 @@ pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window
         }
         return HitTarget::None
     }
-    if window_height > 0.0f32 && git_log_panel_hit(ed, x, y, window_height) {
+    if window_height > 0.0f32 && git_log_panel_hit(ed, x, y, window_width, window_height) {
         return git_log_hit(ed, x, y, window_width, window_height)
     }
     let side = sidebar_index_at_height(ed, x, y, window_height)
@@ -2063,6 +2134,10 @@ fn build_terminal_panel(ed: &Editor, width: f32, theme: &Theme): Widget {
 /// 活动标签圆角高亮 + 关闭按钮，尾部带“+”按钮。所有元素绝对定位，垂直中心统一取
 /// `chrome_center_y()`（标签胶囊中心 24），侧栏折叠前后左侧控件与标签栏保持同一水平线。
 fn build_chrome(ed: &Editor, theme: &Theme): Widget {
+    return build_chrome_at(ed, theme, 0.0f32)
+}
+
+fn build_chrome_at(ed: &Editor, theme: &Theme, x_shift: f32): Widget {
     let mut kids: Vec<Widget> = Vec::new()
     // 侧栏折叠/展开按钮（位于交通灯右侧；隐藏侧栏后仍保留，用于重新展开）。
     let toggle_hovered = ed.chrome_hover == CHROME_HOVER_TOGGLE
@@ -2074,7 +2149,7 @@ fn build_chrome(ed: &Editor, theme: &Theme): Widget {
     let toggle_top = center_y - CHROME_TOGGLE_SIZE * 0.5f32
     let toggle_icon = if ed.show_sidebar { "sidebar" } else { "sidebar_collapsed" }
     let toggle_color = if toggle_hovered { theme.foreground } else { theme.muted_foreground }
-    kids.push(single(ui`<container direction="row" absolute left="${CHROME_TOGGLE_X}" top="${toggle_top}" w="${CHROME_TOGGLE_SIZE}" h="${CHROME_TOGGLE_SIZE}" justify_center items_center rounded="6" bg="${toggle_bg}">
+    kids.push(single(ui`<container direction="row" absolute left="${CHROME_TOGGLE_X + x_shift}" top="${toggle_top}" w="${CHROME_TOGGLE_SIZE}" h="${CHROME_TOGGLE_SIZE}" justify_center items_center rounded="6" bg="${toggle_bg}">
         <icon src="${toggle_icon}" size="16" text_color="${toggle_color}"/>
     </container>`))
 
@@ -2090,7 +2165,7 @@ fn build_chrome(ed: &Editor, theme: &Theme): Widget {
         let side_title_size = if ed.sidebar_git { 9.0f32 } else { 11.0f32 }
         label_kids.push(plain_span_widget(side_title, theme.muted_foreground.alpha(ea), side_title_size))
         let label_top = center_y - CHROME_H * 0.5f32
-        kids.push(single(ui`<container direction="row" absolute left="98" top="${label_top}" w="78" h="${CHROME_H}" overflow_hidden>...${label_kids}</container>`))
+        kids.push(single(ui`<container direction="row" absolute left="${98.0f32 + x_shift}" top="${label_top}" w="78" h="${CHROME_H}" overflow_hidden>...${label_kids}</container>`))
     }
     // 侧栏 Source Control / Explorer 视图切换按钮（参照 Winc 的分支/源码管理入口）。
     if sp >= 0.86f32 {
@@ -2101,12 +2176,12 @@ fn build_chrome(ed: &Editor, theme: &Theme): Widget {
         }
         let scm_color = if ed.sidebar_git { theme.accent } else if scm_hovered { theme.foreground } else { theme.muted_foreground }
         let scm_top = center_y - SCM_TOGGLE_SIZE * 0.5f32
-        kids.push(single(ui`<container direction="row" absolute left="${SCM_TOGGLE_X}" top="${scm_top}" w="${SCM_TOGGLE_SIZE}" h="${SCM_TOGGLE_SIZE}" justify_center items_center rounded="5" bg="${scm_bg}">
+        kids.push(single(ui`<container direction="row" absolute left="${SCM_TOGGLE_X + x_shift}" top="${scm_top}" w="${SCM_TOGGLE_SIZE}" h="${SCM_TOGGLE_SIZE}" justify_center items_center rounded="5" bg="${scm_bg}">
             <icon src="git_branch" size="14" text_color="${scm_color}"/>
         </container>`))
     }
 
-    let mut tx = tabs_left(ed)
+    let mut tx = tabs_left(ed) + x_shift
     let mut ti = 0usize
     while ti < ed.docs.len() {
         let name = ed.docs[ti].display_name()
@@ -2149,7 +2224,7 @@ fn build_chrome(ed: &Editor, theme: &Theme): Widget {
     }
     let new_color = if new_hovered { theme.foreground } else { theme.muted_foreground }
     let new_top = tabs_top() + (TAB_BAR_HEIGHT - NEW_TAB_W) * 0.5f32
-    kids.push(single(ui`<container direction="row" absolute left="${new_tab_x(ed)}" top="${new_top}" w="${NEW_TAB_W}" h="${NEW_TAB_W}" justify_center items_center rounded="6" bg="${new_bg}">
+    kids.push(single(ui`<container direction="row" absolute left="${new_tab_x(ed) + x_shift}" top="${new_top}" w="${NEW_TAB_W}" h="${NEW_TAB_W}" justify_center items_center rounded="6" bg="${new_bg}">
         <icon src="plus" size="14" text_color="${new_color}"/>
     </container>`))
 
@@ -2384,20 +2459,22 @@ fn build_git_log_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
     let ph = git_log_panel_height(ed, height)
     let pt = git_log_panel_top(ed, height)
     let pw = width - ISLAND_MARGIN * 2.0f32
+    let branch_w = git_log_branch_w(ed, width)
+    let branch_fit = git_log_branch_fit_chars(branch_w)
+    let center_w = git_log_center_w(ed, width)
     let now = unix_sec()
     let mut header_kids: Vec<Widget> = Vec::new()
     header_kids.push(single(ui`<icon src="git_commit" size="14" text_color="${theme.accent}"/>`))
     header_kids.push(plain_span_widget("Git 日志", theme.foreground, 12.0f32))
     header_kids.push(single(ui`<container w_fill h="1"/>`))
-    let refresh_bg = theme.foreground.alpha(0.06f32)
-    header_kids.push(single(ui`<container direction="row" w="22" h="20" justify_center items_center rounded="4" bg="${refresh_bg}">
+    let header_btn_bg = theme.foreground.alpha(0.06f32)
+    header_kids.push(single(ui`<container direction="row" w="22" h="20" justify_center items_center rounded="4" bg="${header_btn_bg}">
         <icon src="refresh" size="12" text_color="${theme.muted_foreground}"/>
     </container>`))
-    let close_bg = theme.foreground.alpha(0.06f32)
-    header_kids.push(single(ui`<container direction="row" w="22" h="20" justify_center items_center rounded="4" bg="${close_bg}">
+    header_kids.push(single(ui`<container direction="row" w="22" h="20" justify_center items_center rounded="4" bg="${header_btn_bg}">
         <icon src="close" size="12" text_color="${theme.muted_foreground}"/>
     </container>`))
-    let header = single(ui`<container direction="row" w_fill h="${GIT_LOG_HEADER_H}" pl="10" pr="8" gap="6" items_center bg="${theme.surface.mix(&theme.foreground, 0.04f32)}">...${header_kids}</container>`)
+    let header = single(ui`<container direction="row" w_fill h="${GIT_LOG_HEADER_H}" pl="10" pr="8" gap="6" items_center bg="${theme.foreground.alpha(0.03f32)}">...${header_kids}</container>`)
 
     // 左列：全部分支 + 本地分支树
     let mut left_kids: Vec<Widget> = Vec::new()
@@ -2423,7 +2500,7 @@ fn build_git_log_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
         } else {
             bk.push(single(ui`<boxed w="5" h="5" bg="${theme.muted_foreground.alpha(0.4f32)}" rounded="3"/>`))
         }
-        bk.push(plain_span_widget(ellipsize_chars(br.name, 14usize), if sel || br.current { theme.foreground } else { theme.muted_foreground }, 10.5f32))
+        bk.push(plain_span_widget(ellipsize_chars(br.name, branch_fit), if sel || br.current { theme.foreground } else { theme.muted_foreground }, 10.5f32))
         if br.current {
             bk.push(single(ui`<container w_fill h="1"/>`))
             bk.push(plain_span_widget("当前", theme.accent, 9.0f32))
@@ -2431,7 +2508,7 @@ fn build_git_log_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
         left_kids.push(single(ui`<container direction="row" w_fill h="${GIT_LOG_BRANCH_ROW_H}" pl="4" pr="4" gap="5" items_center rounded="4" bg="${bg}">...${bk}</container>`))
         bi = bi + 1usize
     }
-    let left_col = single(ui`<container direction="column" w="${GIT_LOG_BRANCH_W}" h_fill p="6" gap="0" overflow_hidden>...${left_kids}</container>`)
+    let left_col = single(ui`<container direction="column" w="${branch_w}" h_fill p="6" gap="0" overflow_hidden>...${left_kids}</container>`)
 
     // 中列：筛选框 + 提交列表
     let mut flt_kids: Vec<Widget> = Vec::new()
@@ -2455,6 +2532,14 @@ fn build_git_log_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
     let avail_h = ph - GIT_LOG_HEADER_H - GIT_LOG_FILTER_H - 8.0f32
     let mut max_rows = (avail_h / GIT_LOG_ROW_H) as usize
     if max_rows < 1usize { max_rows = 1usize }
+    // 提交列表固定列宽左对齐：圆点 | hash | 说明(自适应) | 分支标签 | 作者 | 时间；
+    // 每列容器宽度固定，说明列 w_fill 吃掉剩余空间，各行列起点不再随内容宽度漂移。
+    let row_inner_w = center_w - 18.0f32
+    let fixed_cols_w = GIT_LOG_DOT_W + GIT_LOG_HASH_W + GIT_LOG_REFS_W + GIT_LOG_AUTHOR_W + GIT_LOG_TIME_W
+    let mut subject_room = row_inner_w - fixed_cols_w
+    if subject_room < 48.0f32 { subject_room = 48.0f32 }
+    let mut subject_chars = (subject_room / 5.8f32) as usize
+    if subject_chars < 8usize { subject_chars = 8usize }
     let mut vi = ed.git_log_scroll
     let mut shown = 0usize
     while vi < ed.git_log_view.len() && shown < max_rows {
@@ -2465,19 +2550,30 @@ fn build_git_log_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
         if sel { rbg = Some(theme.selection) }
         let mut rk: Vec<Widget> = Vec::new()
         let dot_color = if sel { theme.accent } else { theme.muted_foreground.alpha(0.55f32) }
-        rk.push(single(ui`<boxed w="6" h="6" bg="${dot_color}" rounded="3"/>`))
-        rk.push(plain_span_widget(c.short_hash, theme.muted_foreground, 10.0f32))
-        rk.push(plain_span_widget(ellipsize_chars(c.subject, 34usize), if sel { theme.foreground } else { theme.foreground.mix(&theme.muted_foreground, 0.3f32) }, 11.0f32))
+        let mut dot_k: Vec<Widget> = Vec::new()
+        dot_k.push(single(ui`<boxed w="6" h="6" bg="${dot_color}" rounded="3"/>`))
+        rk.push(single(ui`<container direction="row" w="${GIT_LOG_DOT_W}" h="${GIT_LOG_ROW_H}" items_center>...${dot_k}</container>`))
+        let mut hash_k: Vec<Widget> = Vec::new()
+        hash_k.push(plain_span_widget(c.short_hash, theme.muted_foreground, 10.0f32))
+        rk.push(single(ui`<container direction="row" w="${GIT_LOG_HASH_W}" h="${GIT_LOG_ROW_H}" items_center>...${hash_k}</container>`))
+        let mut subj_k: Vec<Widget> = Vec::new()
+        subj_k.push(plain_span_widget(ellipsize_chars(c.subject, subject_chars), if sel { theme.foreground } else { theme.foreground.mix(&theme.muted_foreground, 0.3f32) }, 11.0f32))
+        rk.push(single(ui`<container direction="row" w_fill h="${GIT_LOG_ROW_H}" items_center overflow_hidden>...${subj_k}</container>`))
+        let mut ref_k: Vec<Widget> = Vec::new()
         let rf = git_first_ref(c.refs)
         if rf.len() > 0usize {
             let mut pk: Vec<Widget> = Vec::new()
-            pk.push(plain_span_widget(ellipsize_chars(rf, 14usize), theme.accent, 9.0f32))
-            rk.push(single(ui`<container direction="row" h="16" pl="4" pr="4" items_center rounded="4" bg="${theme.accent.alpha(0.16f32)}">...${pk}</container>`))
+            pk.push(plain_span_widget(ellipsize_chars(rf, 12usize), theme.accent, 9.0f32))
+            ref_k.push(single(ui`<container direction="row" h="16" pl="4" pr="4" items_center rounded="4" bg="${theme.accent.alpha(0.16f32)}">...${pk}</container>`))
         }
-        rk.push(single(ui`<container w_fill h="1"/>`))
-        rk.push(plain_span_widget(ellipsize_chars(c.author, 10usize), theme.muted_foreground, 10.0f32))
-        rk.push(plain_span_widget(git_blame_time_text(c.author_time, c.author_offset, now), theme.muted_foreground, 10.0f32))
-        list_kids.push(single(ui`<container direction="row" w_fill h="${GIT_LOG_ROW_H}" pl="5" pr="5" gap="6" items_center rounded="4" bg="${rbg}">...${rk}</container>`))
+        rk.push(single(ui`<container direction="row" w="${GIT_LOG_REFS_W}" h="${GIT_LOG_ROW_H}" items_center overflow_hidden>...${ref_k}</container>`))
+        let mut auth_k: Vec<Widget> = Vec::new()
+        auth_k.push(plain_span_widget(ellipsize_chars(c.author, 10usize), theme.muted_foreground, 10.0f32))
+        rk.push(single(ui`<container direction="row" w="${GIT_LOG_AUTHOR_W}" h="${GIT_LOG_ROW_H}" items_center overflow_hidden>...${auth_k}</container>`))
+        let mut time_k: Vec<Widget> = Vec::new()
+        time_k.push(plain_span_widget(git_blame_time_text(c.author_time, c.author_offset, now), theme.muted_foreground, 10.0f32))
+        rk.push(single(ui`<container direction="row" w="${GIT_LOG_TIME_W}" h="${GIT_LOG_ROW_H}" items_center overflow_hidden>...${time_k}</container>`))
+        list_kids.push(single(ui`<container direction="row" w_fill h="${GIT_LOG_ROW_H}" pl="5" pr="5" gap="0" items_center rounded="4" bg="${rbg}">...${rk}</container>`))
         vi = vi + 1usize
         shown = shown + 1usize
     }
@@ -2563,16 +2659,13 @@ fn build_git_log_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
     let mut panel_kids: Vec<Widget> = Vec::new()
     panel_kids.push(header)
     panel_kids.push(body)
-    return single(ui`<container direction="column" absolute left="${ISLAND_MARGIN}" top="${pt}" w="${pw}" h="${ph - 4.0f32}" p="0" gap="0" bg="${theme.surface}" rounded="6" overflow_hidden>...${panel_kids}</container>`)
+    return single(ui`<container direction="column" absolute left="${ISLAND_MARGIN}" top="${pt}" w="${pw}" h="${ph}" p="0" gap="0" bg="${island_background(theme)}" rounded="${ISLAND_RADIUS}" overflow_hidden>...${panel_kids}</container>`)
 }
 
-pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
-    let theme = theme_for(ed.theme_name)
-    let editor_sel = editor_selection_color(ed.theme_name, &theme)
-
+fn build_sidebar_children(ed: &Editor, height: f32, scale: f32, theme: &Theme): Vec<Widget> {
     let mut file_nodes: Vec<Widget> = Vec::new()
     if ed.sidebar_git {
-        file_nodes = build_scm_nodes(ed, &theme)
+        file_nodes = build_scm_nodes(ed, theme)
     } else {
         let mut fi = 0usize
         while fi < ed.workspace.tree.len() {
@@ -2590,15 +2683,15 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
                 let chevron = if expanded { "chevron_down" } else { "chevron_right" }
                 row_kids.push(single(ui`<icon src="${chevron}" size="16" text_color="${theme.muted_foreground}"/>`))
                 // 文件夹图标区分展开（folder_open）与折叠（folder），与 Winc 文件树一致。
-                row_kids.push(single(ui`<icon src="${folder_icon_name(expanded)}" size="16" text_color="${folder_icon_color(&theme)}"/>`))
+                row_kids.push(single(ui`<icon src="${folder_icon_name(expanded)}" size="16" text_color="${folder_icon_color(theme)}"/>`))
             } else {
                 // 文件行留出与展开箭头等宽的占位，使文件图标与文件夹图标同列、名字同列。
                 row_pad = row_pad + 18.0f32
                 let mono = file_icon_monogram(ent.name)
                 if mono.len() > 0usize {
-                    row_kids.push(file_monogram_widget(mono, file_icon_color(ent.name, &theme)))
+                    row_kids.push(file_monogram_widget(mono, file_icon_color(ent.name, theme)))
                 } else {
-                    row_kids.push(single(ui`<icon src="${file_icon_name(ent.name)}" size="16" text_color="${file_icon_color(ent.name, &theme)}"/>`))
+                    row_kids.push(single(ui`<icon src="${file_icon_name(ent.name)}" size="16" text_color="${file_icon_color(ent.name, theme)}"/>`))
                 }
             }
             row_kids.push(plain_span_widget(ent.name, theme.foreground, 13.0f32))
@@ -2625,6 +2718,433 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     let mut side_stack: Vec<Widget> = Vec::new()
     side_stack.push(side_content)
     side_children.push(single(ui`<container direction="stack" w_fill h_fill>...${side_stack}</container>`))
+
+    return side_children
+}
+
+pub struct SidebarAnimCache {
+    pub valid: bool,
+    pub pw: i32,
+    pub ph: i32,
+    /// 当前动画帧工作位图（虚拟宽底图 + 本帧叠加，末尾带送帧衬垫）。
+    pub backing: Bitmap,
+    /// 上一帧右缘遮罩覆盖前的干净像素条，用于下一帧还原。
+    saved_mask: Bitmap,
+    /// 上一帧顶栏透明叠加覆盖前的干净像素条，用于下一帧还原。
+    saved_top: Bitmap,
+    prev_mask_valid: bool,
+    prev_mask_x0: i32,
+    prev_mask_x1: i32,
+    prev_top_valid: bool,
+    prev_top_x0: i32,
+    prev_top_x1: i32,
+    sig_width: f32,
+    sig_height: f32,
+    sig_scale: f32,
+    sig_theme: str,
+    sig_doc_count: usize,
+    sig_active: usize,
+    sig_sidebar_git: bool,
+    sig_path: str,
+    sig_rev: u64,
+    sig_cur_line: usize,
+    sig_cur_col: usize,
+    sig_anchor_line: usize,
+    sig_anchor_col: usize,
+    sig_view_top: usize,
+    sig_view_frac: f32,
+    sig_h_scroll: i32,
+    sig_sidebar_scroll: i32,
+    sig_ws_root: str,
+    sig_tree_len: usize,
+    sig_expanded_len: usize,
+    sig_inlay_len: usize,
+    sig_deco_len: usize,
+    sig_ime_len: usize,
+}
+
+pub fn sidebar_anim_cache_new(): SidebarAnimCache {
+    return SidebarAnimCache {
+        valid: false,
+        pw: 0,
+        ph: 0,
+        backing: Bitmap::filled(0, 0, Theme::dark().background),
+        saved_mask: Bitmap::filled(0, 0, Theme::dark().background),
+        saved_top: Bitmap::filled(0, 0, Theme::dark().background),
+        prev_mask_valid: false,
+        prev_mask_x0: 0,
+        prev_mask_x1: 0,
+        prev_top_valid: false,
+        prev_top_x0: 0,
+        prev_top_x1: 0,
+        sig_width: 0.0f32,
+        sig_height: 0.0f32,
+        sig_scale: 0.0f32,
+        sig_theme: "",
+        sig_doc_count: 0,
+        sig_active: 0,
+        sig_sidebar_git: false,
+        sig_path: "",
+        sig_rev: 0u64,
+        sig_cur_line: 0,
+        sig_cur_col: 0,
+        sig_anchor_line: 0,
+        sig_anchor_col: 0,
+        sig_view_top: 0,
+        sig_view_frac: 0.0f32,
+        sig_h_scroll: 0,
+        sig_sidebar_scroll: 0,
+        sig_ws_root: "",
+        sig_tree_len: 0,
+        sig_expanded_len: 0,
+        sig_inlay_len: 0,
+        sig_deco_len: 0,
+        sig_ime_len: 0,
+    }
+}
+
+/// 快速路径准入条件：仅当编辑区处于常规单栏（无浮层、终端、预览、LSP 浮窗、滚动条悬停）时使用。
+pub fn sidebar_anim_fast_eligible(ed: &Editor, width: f32): bool {
+    if ed.palette_kind != PALETTE_NONE {
+        return false
+    }
+    if ed.lsp_completion_open || ed.lsp_hover.len() > 0usize || ed.lsp_signature.len() > 0usize {
+        return false
+    }
+    if ed.terminal.visible {
+        return false
+    }
+    if preview_pane_width(ed, width) > 0.0f32 {
+        return false
+    }
+    if ed.scroll_hover != 0 || ed.scrollbar_hover != 0 {
+        return false
+    }
+    if ed.git_log_visible {
+        return false
+    }
+    if ed.inline_blame_hover_hash.len() > 0usize || ed.inline_blame_hover_text.len() > 0usize {
+        return false
+    }
+    return true
+}
+
+fn sidebar_anim_cache_matches(ed: &Editor, width: f32, height: f32, scale: f32, cache: &SidebarAnimCache): bool {
+    if !cache.valid {
+        return false
+    }
+    if cache.sig_width != width || cache.sig_height != height || cache.sig_scale != scale {
+        return false
+    }
+    if cache.sig_theme != ed.theme_name {
+        return false
+    }
+    if cache.sig_doc_count != ed.docs.len() || cache.sig_active != ed.workspace.active {
+        return false
+    }
+    if cache.sig_sidebar_git != ed.sidebar_git {
+        return false
+    }
+    if cache.sig_sidebar_scroll != ed.sidebar_scroll {
+        return false
+    }
+    if cache.sig_view_top != ed.viewport_top || cache.sig_view_frac != ed.viewport_frac_px || cache.sig_h_scroll != ed.h_scroll_x {
+        return false
+    }
+    if cache.sig_ws_root != ed.workspace.root || cache.sig_tree_len != ed.workspace.tree.len() || cache.sig_expanded_len != ed.workspace.expanded.len() {
+        return false
+    }
+    if cache.sig_inlay_len != ed.lsp_inlay_hints.len() || cache.sig_deco_len != ed.plugin_host.decorations.len() || cache.sig_ime_len != ed.ime_preedit.len() {
+        return false
+    }
+    if ed.has_active() {
+        let doc = &ed.docs[ed.workspace.active]
+        if cache.sig_path != doc.path || cache.sig_rev != doc.content_revision() {
+            return false
+        }
+        if cache.sig_cur_line != doc.selection.cursor.line || cache.sig_cur_col != doc.selection.cursor.col {
+            return false
+        }
+        if cache.sig_anchor_line != doc.selection.anchor.line || cache.sig_anchor_col != doc.selection.anchor.col {
+            return false
+        }
+    } else if cache.sig_path.len() > 0usize {
+        return false
+    }
+    return true
+}
+
+fn sidebar_anim_prepare(ed: &mut Editor, width: f32, height: f32, scale: f32, cache: &mut SidebarAnimCache) {
+    let backing_w = width + SIDEBAR_WIDTH + ISLAND_GAP
+    let pw = (backing_w * scale).ceil() as i32
+    let ph = (height * scale).ceil() as i32
+    if sidebar_anim_cache_matches(& * ed, width, height, scale, & * cache) && cache.pw == pw && cache.ph == ph {
+        return
+    }
+    let theme = theme_for(ed.theme_name)
+    let save_show = ed.show_sidebar
+    let save_active = ed.sidebar_anim_active
+    let save_t = ed.sidebar_t
+    ed.show_sidebar = true
+    ed.sidebar_anim_active = false
+    ed.sidebar_t = 1.0f32
+    let root = build_shell_with_chrome(& * ed, backing_w, height, scale, false)
+    let mut backing = render_widget(&root, backing_w, height, theme.background, &theme, scale)
+    ed.show_sidebar = save_show
+    ed.sidebar_anim_active = save_active
+    ed.sidebar_t = save_t
+    cache.backing = backing
+    let win_pw = (width * scale).ceil() as i32
+    let mask_w = (14.0f32 * scale).ceil() as i32
+    let top_y1 = (CHROME_EVENT_H * scale).ceil() as i32
+    cache.saved_mask = Bitmap::new(mask_w, ph)
+    cache.saved_top = Bitmap::new(win_pw, top_y1)
+    cache.pw = pw
+    cache.ph = ph
+    cache.valid = true
+    cache.prev_mask_valid = false
+    cache.prev_top_valid = false
+    cache.sig_width = width
+    cache.sig_height = height
+    cache.sig_scale = scale
+    cache.sig_theme = ed.theme_name
+    cache.sig_doc_count = ed.docs.len()
+    cache.sig_active = ed.workspace.active
+    cache.sig_sidebar_git = ed.sidebar_git
+    cache.sig_sidebar_scroll = ed.sidebar_scroll
+    cache.sig_view_top = ed.viewport_top
+    cache.sig_view_frac = ed.viewport_frac_px
+    cache.sig_h_scroll = ed.h_scroll_x
+    cache.sig_ws_root = ed.workspace.root
+    cache.sig_tree_len = ed.workspace.tree.len()
+    cache.sig_expanded_len = ed.workspace.expanded.len()
+    cache.sig_inlay_len = ed.lsp_inlay_hints.len()
+    cache.sig_deco_len = ed.plugin_host.decorations.len()
+    cache.sig_ime_len = ed.ime_preedit.len()
+    if ed.has_active() {
+        let doc = &ed.docs[ed.workspace.active]
+        cache.sig_path = doc.path
+        cache.sig_rev = doc.content_revision()
+        cache.sig_cur_line = doc.selection.cursor.line
+        cache.sig_cur_col = doc.selection.cursor.col
+        cache.sig_anchor_line = doc.selection.anchor.line
+        cache.sig_anchor_col = doc.selection.anchor.col
+    } else {
+        cache.sig_path = ""
+        cache.sig_rev = 0u64
+        cache.sig_cur_line = 0usize
+        cache.sig_cur_col = 0usize
+        cache.sig_anchor_line = 0usize
+        cache.sig_anchor_col = 0usize
+    }
+}
+
+fn anim_copy_rect(dst: &mut Bitmap, dx0: i32, dy0: i32, src: &Bitmap, sx0: i32, sy0: i32, w: i32, h: i32) {
+    if w <= 0i32 || h <= 0i32 || dx0 < 0 || dy0 < 0 || sx0 < 0 || sy0 < 0 {
+        return
+    }
+    let mut cw = w
+    if dx0 + cw > dst.width { cw = dst.width - dx0 }
+    if sx0 + cw > src.width { cw = src.width - sx0 }
+    let mut ch = h
+    if dy0 + ch > dst.height { ch = dst.height - dy0 }
+    if sy0 + ch > src.height { ch = src.height - sy0 }
+    if cw <= 0i32 || ch <= 0i32 {
+        return
+    }
+    let mut y = 0i32
+    while y < ch {
+        let mut x = 0i32
+        while x < cw {
+            let si = ((((sy0 + y) as i64) * (src.width as i64) + ((sx0 + x) as i64)) * 4i64) as usize
+            let di = ((((dy0 + y) as i64) * (dst.width as i64) + ((dx0 + x) as i64)) * 4i64) as usize
+            dst.pixels[di] = src.pixels[si]
+            dst.pixels[di + 1] = src.pixels[si + 1]
+            dst.pixels[di + 2] = src.pixels[si + 2]
+            dst.pixels[di + 3] = src.pixels[si + 3]
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+fn build_anim_sidebar_root(ed: &Editor, backing_w: f32, height: f32, scale: f32, theme: &Theme, oq: f32): Widget {
+    let sp = sidebar_progress(ed)
+    let ws_h = workspace_height(height)
+    let mut island_h = ws_h - ISLAND_TOP
+    if island_h < 0.0f32 {
+        island_h = 0.0f32
+    }
+    let content_h = ws_h - CHROME_H
+    let island_color = island_background(theme)
+    let mut kids: Vec<Widget> = Vec::new()
+    if sp > 0.0f32 {
+        let side_island_w = SIDEBAR_WIDTH * sp
+        kids.push(single(ui`<boxed absolute left="${oq + ISLAND_MARGIN}" top="${ISLAND_TOP}" w="${side_island_w}" h="${island_h}" bg="${island_color}" rounded="${ISLAND_RADIUS}"/>`))
+        let side_children = build_sidebar_children(ed, height, scale, theme)
+        let mut side_wrap: Vec<Widget> = Vec::new()
+        side_wrap.push(single(ui`<container gap="0" p="${SIDEBAR_PAD}" w="${SIDEBAR_WIDTH}" h_fill>...${side_children}</container>`))
+        kids.push(single(ui`<container absolute left="${oq + ISLAND_MARGIN}" top="${CHROME_H}" w="${(SIDEBAR_WIDTH + ISLAND_GAP) * sp}" h="${content_h}" overflow_hidden gap="0">...${side_wrap}</container>`))
+    }
+    return single(ui`<container direction="stack" w="${backing_w}" h="${height}" bg="${theme.background}">...${kids}</container>`)
+}
+
+fn build_anim_top_root(ed: &Editor, backing_w: f32, theme: Theme, oq: f32, hud: &HudState): Widget {
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(build_chrome_at(ed, &theme, oq))
+    let mut hud_right = HUD_RIGHT + (SIDEBAR_WIDTH + ISLAND_GAP) - oq
+    if hud_right < 0.0f32 {
+        hud_right = 0.0f32
+    }
+    kids.push(single(ui`<hud text="${hud_label(hud)}" theme="${theme}" overlay right="${hud_right}" top="${HUD_TOP}"/>`))
+    return single(ui`<container direction="stack" w="${backing_w}" h="${CHROME_EVENT_H}">...${kids}</container>`)
+}
+
+fn build_anim_status_root(ed: &Editor, backing_w: f32, win_w: f32, height: f32, theme: &Theme, oq: f32): Widget {
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(status_span_widget(status_path_text(ed), theme.muted_foreground, 12.0f32))
+    let term_btn_hover = ed.status_hover == STATUS_HOVER_TERMINAL
+    let mut term_btn_bg: Color? = None
+    if term_btn_hover {
+        term_btn_bg = Some(theme.foreground.alpha(0.08f32))
+    }
+    let term_btn_color = if ed.terminal.visible || term_btn_hover { theme.foreground } else { theme.muted_foreground }
+    let mut status_right_kids: Vec<Widget> = Vec::new()
+    let right_text = status_right_text(ed)
+    if right_text.len() > 0usize {
+        status_right_kids.push(status_span_widget(right_text, theme.muted_foreground, 12.0f32))
+    }
+    if status_git_log_shown(ed) {
+        let git_btn_hover = ed.status_hover == STATUS_HOVER_GIT_LOG
+        let mut git_btn_bg: Color? = None
+        if git_btn_hover {
+            git_btn_bg = Some(theme.foreground.alpha(0.08f32))
+        }
+        let git_btn_color = if ed.git_log_visible || git_btn_hover { theme.foreground } else { theme.muted_foreground }
+        status_right_kids.push(single(ui`<container direction="row" w="${STATUS_GIT_LOG_SIZE}" h="${STATUS_GIT_LOG_SIZE}" justify_center items_center rounded="6" bg="${git_btn_bg}">
+            <icon src="history" size="14" text_color="${git_btn_color}"/>
+        </container>`))
+    }
+    status_right_kids.push(single(ui`<container direction="row" w="${STATUS_TERMINAL_SIZE}" h="${STATUS_TERMINAL_SIZE}" justify_center items_center rounded="6" bg="${term_btn_bg}">
+        <icon src="terminal" size="14" text_color="${term_btn_color}"/>
+    </container>`))
+    kids.push(single(ui`<container direction="row" items_center gap="${STATUS_ICON_GAP}">...${status_right_kids}</container>`))
+    let left_pad = oq + ISLAND_MARGIN
+    let mut right_pad = backing_w - (oq + win_w) + ISLAND_MARGIN
+    if right_pad < 0.0f32 {
+        right_pad = 0.0f32
+    }
+    let status_style = Style::row().justify_between().items_center().pl(left_pad).pr(right_pad)
+    let bar = single(ui`<container style="${status_style}" absolute left="0" top="${height - STATUS_HEIGHT}" w="${backing_w}" h="${STATUS_HEIGHT}">...${kids}</container>`)
+    let mut root_kids: Vec<Widget> = Vec::new()
+    root_kids.push(bar)
+    return single(ui`<container direction="stack" w="${backing_w}" h="${height}" bg="${theme.background}">...${root_kids}</container>`)
+}
+
+/// 侧栏动画快速帧：返回送帧裁剪的物理像素横向偏移（配合 `cache.backing.pixels[off*4..]`）。
+/// 调用方按底层窗口物理宽高送帧，stride 为 `cache.backing.width * 4`。
+pub fn render_sidebar_anim_frame(ed: &mut Editor, width: f32, height: f32, scale: f32, cache: &mut SidebarAnimCache, hud: &HudState): i32 {
+    sidebar_anim_prepare(&mut * ed, width, height, scale, &mut * cache)
+    let theme = theme_for(ed.theme_name)
+    let backing_w = width + SIDEBAR_WIDTH + ISLAND_GAP
+    let win_pw = (width * scale).ceil() as i32
+    let max_off = cache.pw - win_pw
+    if max_off < 0i32 {
+        return 0
+    }
+    let sp = sidebar_progress(& * ed)
+    let mut off_px = (((1.0f32 - sp) * (max_off as f32)) + 0.5f32).floor() as i32
+    if off_px < 0i32 {
+        off_px = 0
+    }
+    if off_px > max_off {
+        off_px = max_off
+    }
+    // 送帧从第 off_px 个物理像素开始切片，present 仍按 stride*height 校验长度：
+    // 按需补足 off_px*4 字节衬垫（首帧 off=0 不补，之后每帧只补新增的少量字节）。
+    let need_len = ((cache.pw as i64) * (cache.ph as i64) * 4i64 + (off_px as i64) * 4i64) as usize
+    while cache.backing.pixels.len() < need_len {
+        cache.backing.pixels.push(0u8)
+    }
+    let oq = (off_px as f32) / scale
+
+    let top_y1 = (CHROME_EVENT_H * scale).ceil() as i32
+    if cache.prev_mask_valid {
+        anim_copy_rect(&mut cache.backing, cache.prev_mask_x0, 0, &cache.saved_mask, 0, 0, cache.saved_mask.width, cache.ph)
+    }
+    if cache.prev_top_valid {
+        anim_copy_rect(&mut cache.backing, cache.prev_top_x0, 0, &cache.saved_top, 0, 0, cache.saved_top.width, top_y1)
+    }
+
+    // 左侧屏幕固定侧栏：岛宽随进度收缩（内容左对齐、右侧裁剪），并清掉底图中残留的旧侧栏。
+    let mut side_x0 = off_px
+    let mut side_x1 = (212.0f32 * scale).ceil() as i32
+    if side_x0 < 0 { side_x0 = 0 }
+    if side_x1 > cache.pw { side_x1 = cache.pw }
+    if side_x0 < side_x1 {
+        let side_root = build_anim_sidebar_root(& * ed, backing_w, height, scale, &theme, oq)
+        let side_tree = layout_widget_themed(&side_root, backing_w, height, scale, &theme)
+        paint_widget_clipped(&mut cache.backing, &side_root, &side_tree, &theme, scale, side_x0, 0, side_x1, cache.ph)
+    }
+
+    // 右缘遮罩与顶栏会把新像素写进 backing；覆盖前先保存干净像素条，供下一帧还原。
+    anim_copy_rect(&mut cache.saved_top, 0, 0, &cache.backing, off_px, 0, win_pw, top_y1)
+
+    // 右缘遮罩：主岛右边缘始终贴近窗口右边 6pt，圆角与编辑区右内边距按当前窗口宽度重画。
+    let mut mask_x1 = off_px + win_pw
+    if mask_x1 > cache.pw { mask_x1 = cache.pw }
+    let mask_w = (14.0f32 * scale).ceil() as i32
+    let mut mask_x0 = mask_x1 - mask_w
+    if mask_x0 < 0 { mask_x0 = 0 }
+    let real_mask_w = mask_x1 - mask_x0
+    anim_copy_rect(&mut cache.saved_mask, 0, 0, &cache.backing, mask_x0, 0, real_mask_w, cache.ph)
+    cache.backing.reset_clip()
+    let _ = cache.backing.intersect_clip(mask_x0, 0, mask_x1, cache.ph)
+    cache.backing.fill_solid_rect(mask_x0, 0, mask_x1, cache.ph, theme.background)
+    let main_x = 212.0f32 * scale
+    let main_right = (oq + width - ISLAND_MARGIN) * scale
+    if main_right > main_x {
+        let ws_h = workspace_height(height)
+        let mut island_h = ws_h - ISLAND_TOP
+        if island_h < 0.0f32 {
+            island_h = 0.0f32
+        }
+        let island_rect = Rect::new(main_x, ISLAND_TOP * scale, main_right - main_x, island_h * scale)
+        fill_rounded_rect(&mut cache.backing, &island_rect, ISLAND_RADIUS * scale, island_background(&theme))
+    }
+    cache.backing.reset_clip()
+    cache.prev_mask_valid = true
+    cache.prev_mask_x0 = mask_x0
+    cache.prev_mask_x1 = mask_x1
+
+    // 顶栏（含右上角 HUD）与底部状态栏：按屏幕坐标 + 当前裁剪偏移重绘。
+    // 顶栏叠加层保持透明以露出下方圆角岛与编辑区；旧的顶栏像素已在帧首用保存条还原。
+    cache.prev_top_valid = true
+    cache.prev_top_x0 = off_px
+    cache.prev_top_x1 = off_px + win_pw
+    let top_root = build_anim_top_root(& * ed, backing_w, theme, oq, hud)
+    let top_tree = layout_widget_themed(&top_root, backing_w, CHROME_EVENT_H, scale, &theme)
+    paint_widget_clipped(&mut cache.backing, &top_root, &top_tree, &theme, scale, off_px, 0, off_px + win_pw, top_y1)
+
+    let mut bottom_y0 = ((height - STATUS_HEIGHT) * scale).floor() as i32
+    if bottom_y0 < 0 { bottom_y0 = 0 }
+    let bottom_root = build_anim_status_root(& * ed, backing_w, width, height, &theme, oq)
+    let bottom_tree = layout_widget_themed(&bottom_root, backing_w, height, scale, &theme)
+    paint_widget_clipped(&mut cache.backing, &bottom_root, &bottom_tree, &theme, scale, off_px, bottom_y0, off_px + win_pw, cache.ph)
+
+    return off_px
+}
+
+pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
+    return build_shell_with_chrome(ed, width, height, scale, true)
+}
+
+fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32, include_chrome: bool): Widget {
+    let theme = theme_for(ed.theme_name)
+    let editor_sel = editor_selection_color(ed.theme_name, &theme)
+
+    let side_children = build_sidebar_children(ed, height, scale, &theme)
+    let sb_geom = sidebar_scrollbar_geom(ed, height)
 
     let mut line_nodes: Vec<Widget> = Vec::new()
     let mut gutter_nodes: Vec<Widget> = Vec::new()
@@ -2932,8 +3452,13 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     if island_h < 0.0f32 {
         island_h = 0.0f32
     }
-    // 终端可见时主编辑岛让出终端独立岛的高度（含两岛之间的 ISLAND_GAP）。
-    let mut main_island_h = island_h - terminal_reserve(ed)
+    // Git 日志独立岛让位：侧栏与编辑区同时收缩；终端再让主编辑岛（侧栏不随终端收缩）。
+    let git_res = git_log_reserve(ed, height)
+    let mut side_island_h = island_h - git_res
+    if side_island_h < 0.0f32 {
+        side_island_h = 0.0f32
+    }
+    let mut main_island_h = island_h - git_res - terminal_reserve(ed)
     if main_island_h < 0.0f32 {
         main_island_h = 0.0f32
     }
@@ -2945,11 +3470,11 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     // 工作区 stack：底层两块圆角岛背景 → 内容列 → 终端独立岛 → 滚动条 → 顶栏覆盖层（交通灯/折叠/标签）。
     let mut ws_kids: Vec<Widget> = Vec::new()
     if side_island_w > 0.0f32 {
-        ws_kids.push(single(ui`<boxed absolute left="${ISLAND_MARGIN}" top="${ISLAND_TOP}" w="${side_island_w}" h="${island_h}" bg="${island_color}" rounded="${ISLAND_RADIUS}"/>`))
+        ws_kids.push(single(ui`<boxed absolute left="${ISLAND_MARGIN}" top="${ISLAND_TOP}" w="${side_island_w}" h="${side_island_h}" bg="${island_color}" rounded="${ISLAND_RADIUS}"/>`))
     }
     ws_kids.push(single(ui`<boxed absolute left="${editor_origin_x(ed)}" top="${ISLAND_TOP}" w="${main_island_width(ed, width)}" h="${main_island_h}" bg="${island_color}" rounded="${ISLAND_RADIUS}"/>`))
 
-    let content_h = ws_h - CHROME_H
+    let content_h = ws_h - CHROME_H - git_res
     let mut content_kids: Vec<Widget> = Vec::new()
     if side_island_w > 0.0f32 {
         // 侧栏内容保持固定 SIDEBAR_WIDTH 宽，外层占位宽随进度收缩并裁剪右侧；
@@ -3009,12 +3534,14 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
         let eh_radius = eh_h * 0.5f32
         ws_kids.push(single(ui`<boxed absolute left="${eh_geom.thumb_x}" top="${eh_y}" w="${eh_geom.thumb_w}" h="${eh_h}" bg="${eh_color}" rounded="${eh_radius}"/>`))
     }
-    if ed.git_log_visible {
+    if include_chrome && ed.git_log_visible {
         ws_kids.push(build_git_log_panel(ed, width, height, &theme))
     }
-    let mut chrome_kids: Vec<Widget> = Vec::new()
-    chrome_kids.push(build_chrome(ed, &theme))
-    ws_kids.push(single(ui`<container absolute left="0" top="0" w="${width}" h="${CHROME_EVENT_H}">...${chrome_kids}</container>`))
+    if include_chrome {
+        let mut chrome_kids: Vec<Widget> = Vec::new()
+        chrome_kids.push(build_chrome_at(ed, &theme, 0.0f32))
+        ws_kids.push(single(ui`<container absolute left="0" top="0" w="${width}" h="${CHROME_EVENT_H}">...${chrome_kids}</container>`))
+    }
     let workspace = single(ui`<container direction="stack" w_fill h="${ws_h}">...${ws_kids}</container>`)
 
     let mut status_kids: Vec<Widget> = Vec::new()
@@ -3055,7 +3582,7 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     shell_children.push(status_bar)
 
     let mut root: Widget = single(ui`<container w="${width}" h="${height}" p="0" gap="0" bg="${theme.background}">...${shell_children}</container>`)
-    if ed.inline_blame_hover_hash.len() > 0usize && ed.inline_blame_hover_text.len() > 0usize && ed.palette_kind == PALETTE_NONE && !ed.lsp_completion_open && !ed.git_log_visible {
+    if include_chrome && ed.inline_blame_hover_hash.len() > 0usize && ed.inline_blame_hover_text.len() > 0usize && ed.palette_kind == PALETTE_NONE && !ed.lsp_completion_open && !ed.git_log_visible {
         let lines: Vec<str> = ed.inline_blame_hover_text.split("\n").collect()
         let mut tk: Vec<Widget> = Vec::new()
         if lines.len() > 0usize {
@@ -3084,13 +3611,13 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
         stack_kids.push(tip)
         return single(ui`<container direction="stack" w="${width}" h="${height}">...${stack_kids}</container>`)
     }
-    if ed.palette_kind != PALETTE_NONE {
+    if include_chrome && ed.palette_kind != PALETTE_NONE {
         let mut stack_kids: Vec<Widget> = Vec::new()
         stack_kids.push(root)
         stack_kids.push(build_palette_panel(ed, width, height, &theme))
         return single(ui`<container direction="stack" w="${width}" h="${height}">...${stack_kids}</container>`)
     }
-    if ed.lsp_completion_open || ed.lsp_hover.len() > 0 || ed.lsp_signature.len() > 0 {
+    if include_chrome && (ed.lsp_completion_open || ed.lsp_hover.len() > 0 || ed.lsp_signature.len() > 0) {
         let mut stack_kids: Vec<Widget> = Vec::new()
         stack_kids.push(root)
         stack_kids.push(build_lsp_panel(ed, width, height, &theme))

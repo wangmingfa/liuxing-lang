@@ -995,3 +995,22 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **实测（探针，600×400 scale 1，改前 → 改后）**：隐藏终端整帧 4.65ms → 4.65ms；可见终端整帧 31.9ms → 7.7ms（cols 118/rows 36 → cols 88/rows 8，canvas 128pt 不超岛内文本区）；`terminal_paint_sync` 100 次 3ms 不变；终端喂入数据后的 cached 帧 `damaged` 0 → >0（单次约 5.3ms），空闲帧 `damaged==0`。
 - **回归**：`interaction_check::check_terminal_island` 增加断言：岛宽等于 `main_island_width`、body 高在 (0, TERMINAL_PANEL_H) 内、按岛算出的 cols/rows 严格小于按整窗算出的值、`rows*16 <= body_h`、可见终端首帧 `damaged>0`、空闲帧 `damaged==0`、`terminal_feed("hi")` 后 `damaged>0`。
 - **验证**：`lx check packages/linc` 44 通过、`interaction_check=ok`、`model_check=ok`、`m7_mouse_check` 通过（`replies_drained=true`、`resize_reply=true`）、`lx fmt --check`、`check-quick.sh linc` 全绿。
+
+## 54. 2026-12-28 侧栏折叠动画 60fps 快速路径
+
+- **背景**：反复点击顶栏侧栏展开/折叠按钮时 HUD 仅显示约 30 FPS。根因是事件循环固定等待 16ms，动画期间侧栏进度驱动 `editor_origin_x`/主岛宽度/布局矩形几乎全部变化而走整窗 damage，1440×900@2 单帧约 35–38ms（背景清屏与圆角岛约 17–20ms、文本约 10–15ms）。
+- **虚拟宽底图 + 横向裁切（`view.lx`）**：`SidebarAnimCache` 一次渲染宽 `width+SIDEBAR_WIDTH+ISLAND_GAP`、侧栏展开且不含 chrome 的底图；动画帧按 `off_px = round((1-sp)*(pw-win_pw))` 从 `backing.pixels[off*4..]` 送帧，窗口宽高不变。每帧依次：还原上一帧右缘/顶栏干净像素条；绘制左侧屏幕固定侧栏叠加（不透明根背景 + 岛宽/content 宽随 `sp` 收缩并裁剪到 x=212）；保存顶栏与右缘覆盖前的干净像素条；重画右缘遮罩（主题底色 + 主岛右缘圆角与右内边距）；透明顶栏叠加（`build_chrome_at` 加 `oq` 偏移，HUD `right=HUD_RIGHT+206-oq` 保持屏幕固定）；绘制不透明底部状态栏。不再复制整张虚拟底图，常驻像素减半。
+- **送帧与节拍（`app.lx`）**：`present_frame_rgba` 切片长度校验所需的衬垫按 `off*4` 逐帧补足（首帧 off=0 不补）；空闲等待 16→15ms，动画期间按 13ms 帧预算等待；动画完成当轮也走快速最终帧，后续普通渲染同步 damage 状态。缓存签名覆盖尺寸/缩放/主题、标签数与活动标签、活动文档路径与修订号、光标/选区、视口与侧栏滚动、工作区根/树长/展开集合、inlay/decorations/IME；palette、LSP 补全/悬浮/签名帮助、终端可见、预览分栏、滚动条 hover 存在时回退原整帧渲染。
+- **实测**（1440×900@2）：快速帧 7–9ms，首帧含重建底图约 53ms；中间帧/展开终帧与正常整帧逐像素一致，折叠终帧 6/5.18M 像素差异；模拟重复点击 HUD 首个 500ms 窗口 64 FPS、稳态 68–72 FPS。
+- **边界与文档**：折叠终帧 6 个非结构像素差异待后续排查；异步 diagnostics/blame/inlay 内容变化不在缓存签名内，动画后下一次普通渲染修正。同步 `packages/linc/README.md`，踩坑见 `docs/pitfalls/linc-sidebar-anim-60fps-v1.md`。
+
+## 55. 2026-12-28 Git 日志面板独立岛 + 分支列自适应 + 提交列表左对齐（参照 Winc）
+
+- **需求**（用户截图红框）：底部 Git 日志面板要改成与 Winc 一致的 island 独立圆角岛；左侧分支列不能在还有大片空白时就给分支名打省略号；中间提交列表要按固定列左对齐，解决各行内容宽度不同导致列漂移的问题。
+- **Winc 口径**：`crates/winc-app/src/app/git/panel.rs::place_git_panel` 中日志面板占窗口底部整宽、左右 `ISLAND_MARGIN`，与上方收缩后的编辑区/侧栏之间留 `ISLAND_GAP`，用 `frame.surface(card, p.editor_bg)` 画成圆角岛卡片；`crates/winc-app/src/app/git/log/parts.rs` 分支面板宽度可配置（默认 200、最小 140）；`crates/winc-app/src/view/git/log.rs::draw_list` 各列按固定左/右边界计算（graph/text/author/date/hash），不随行内容宽度漂移。
+- **Linc 实现**：
+  - **岛式几何**：`view.lx` 新增 `git_log_reserve(ed,height)`（日志可见时 `git_log_panel_height + ISLAND_GAP`）；`main_content_height = base_content_height - git_log_reserve - terminal_reserve`，`viewport_lines_for_ed` 去掉重复扣减；`git_log_panel_height` 的 `max_h` 额外扣除 `ISLAND_GAP`；`build_shell` 侧栏岛/主编辑岛高度与侧栏内容高同步减 `git_res`（主编辑岛按 `main_content_height`）；`sidebar_scroll_height_ed(ed,height)` 供日志打开时侧栏滚动几何/命中收缩，旧 `sidebar_scroll_height(height)` 保留。`git_log_panel_hit(ed,x,y,width,height)` 与 `sidebar_scrollbar_hit(ed,x,y,width,height)` 均改为只在坐标范围内命中，所有 view/app 调用点同步。
+  - **岛卡片样式**：`build_git_log_panel` 外层由内嵌 `h=ph-4, bg=surface, rounded=6` 改为 `h=ph, bg=island_background(&theme), rounded=ISLAND_RADIUS, absolute left=ISLAND_MARGIN top=pt, overflow_hidden`；标题栏底色 `theme.foreground.alpha(0.03)`，刷新/关闭按钮共用 6% 前景浅底；关闭/刷新头图命中区收紧到右缘 `right-30..right-8` / `right-58..right-36`。
+  - **分支列自适应**：删除固定 `GIT_LOG_BRANCH_W=148`，改用 `GIT_LOG_BRANCH_MIN_W=176` / `GIT_LOG_BRANCH_MAX_W=240` / `GIT_LOG_BRANCH_MAX_CHARS=34`；`git_log_branch_w(ed,width)` 取最长分支名 `len_chars()`（下限 8、上限 34），宽 `max_chars*6+53`（预留圆点/内边距/「当前」标签），clamp 到 176..240，且不超过 `width - detail_w - ISLAND_MARGIN*2 - 2 - 360`，兜底不低于 148；`git_log_branch_fit_chars` 按 `(branch_w-53)/6` 做省略预算；`git_log_center_x0(ed,width) = ISLAND_MARGIN + git_log_branch_w`，`git_log_center_w` 与筛选/分支/提交命中都跟随动态左边界。
+  - **提交列表固定列**：新增 `GIT_LOG_HASH_W=54`、`GIT_LOG_REFS_W=92`、`GIT_LOG_AUTHOR_W=74`、`GIT_LOG_TIME_W=62`、内部圆点列 12；每行容器 `gap=0, pl=5, pr=5`，按固定宽容器依次排 圆点 → hash → 说明（`w_fill overflow_hidden`，按 `subject_room/5.8` 动态省略）→ 分支标签（最多 12 字符）→ 作者 → 时间，所有行各列起点一致；`git_log_rows_y0` 去掉额外 `+4`，改为 `top + GIT_LOG_HEADER_H + GIT_LOG_FILTER_H`。
+- **回归**：`interaction_check::check_git_panels` 断言 `ptop + panel_h == workspace_height`、主编辑区底边 = `ptop - ISLAND_GAP`、`sidebar_scroll_height_ed == sidebar_scroll_height - panel_h - ISLAND_GAP`、`git_log_panel_hit` 只命中岛内而边缘/间隙不命中、渲染像素验证间隙为窗口底色而卡片内为岛底色、长分支名使 `git_log_branch_w` 增大并符合上限；同步更新旧 4 参 `sidebar_scrollbar_hit` 调用与动态筛选列命中。`lx check packages/linc`、`interaction_check=ok`、`check-quick.sh linc` 全绿，无头快照 `/tmp/linc-gitlog-island-new.png` 确认底部为独立圆角岛且提交列对齐。

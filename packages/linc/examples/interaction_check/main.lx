@@ -51,6 +51,7 @@ use linc::git::git_commit_files
 use linc::git::git_log_full
 use linc::git::git_worktrees
 use linc::git::git_stashes
+use linc::git::GitBranchInfo
 use linc::palette::PALETTE_CODE_ACTIONS
 use linc::palette::PALETTE_COMMANDS
 use linc::palette::PALETTE_COMMIT
@@ -180,6 +181,12 @@ use linc::view::viewport_lines_for
 use linc::view::viewport_lines_for_ed
 use linc::view::git_log_panel_height
 use linc::view::git_log_panel_top
+use linc::view::git_log_panel_hit
+use linc::view::git_log_branch_w
+use linc::view::sidebar_scroll_height
+use linc::view::sidebar_scroll_height_ed
+use linc::view::GIT_LOG_BRANCH_MIN_W
+use linc::view::GIT_LOG_BRANCH_MAX_W
 use linc::view::inline_blame_hit_at
 use linc::view::SCM_TOGGLE_X
 use linc::view::CHROME_HOVER_SCM
@@ -1768,8 +1775,8 @@ fn check_ui_scrollbar_cursor_menu() {
     assert(scrollbar_thumb_hover_at(&sed, sg0.track_x - 1.5f32, sg0.thumb_y + sg0.thumb_h * 0.5f32, 320.0f32, sh) == SCROLL_HOVER_SIDEBAR)
     assert(scrollbar_thumb_hover_at(&sed, sg0.track_x + 2.0f32, sg0.track_y + sg0.track_h - 2.0f32, 320.0f32, sh) == SCROLL_HOVER_NONE)
     assert(scrollbar_thumb_hover_at(&sed, 50.0f32, sg0.thumb_y + 4.0f32, 320.0f32, sh) == SCROLL_HOVER_NONE)
-    assert(sidebar_scrollbar_hit(&sed, sg0.track_x + 2.0f32, sg0.track_y + 4.0f32, sh))
-    assert(!sidebar_scrollbar_hit(&sed, 20.0f32, sg0.track_y + 4.0f32, sh))
+    assert(sidebar_scrollbar_hit(&sed, sg0.track_x + 2.0f32, sg0.track_y + 4.0f32, 320.0f32, sh))
+    assert(!sidebar_scrollbar_hit(&sed, 20.0f32, sg0.track_y + 4.0f32, 320.0f32, sh))
     let sgrab = scrollbar_grab_offset(&sg0, sg0.thumb_y + sg0.thumb_h * 0.5f32)
     assert(sgrab > 0.0f32)
     let sbot = scrollbar_offset_for_y(&sg0, sg0.track_y + sg0.track_h, sgrab)
@@ -3471,10 +3478,33 @@ fn check_git_panels() {
     // 底部 Git 日志面板几何与命中：关闭/刷新/筛选/分支/提交行，且滚轮优先归面板。
     let w = 1100.0f32
     let h = 660.0f32
-    assert(git_log_panel_height(&ed, h) > 0.0f32)
+    let ph = git_log_panel_height(&ed, h)
+    assert(ph > 0.0f32)
     let ptop = git_log_panel_top(&ed, h)
-    assert(ptop > 0.0f32 && ptop + git_log_panel_height(&ed, h) <= h)
+    assert(ptop > 0.0f32 && ptop + ph == workspace_height(h))
+    // 独立岛：主编辑区/侧栏底边与 Git 日志岛之间留 ISLAND_GAP，左右各留 ISLAND_MARGIN。
+    assert(CHROME_H + main_content_height(&ed, h) == ptop - ISLAND_GAP)
+    assert(sidebar_scroll_height_ed(&ed, h) == sidebar_scroll_height(h) - ph - ISLAND_GAP)
+    assert(git_log_panel_hit(&ed, ISLAND_MARGIN + 20.0f32, ptop + 20.0f32, w, h))
+    assert(!git_log_panel_hit(&ed, 2.0f32, ptop + 20.0f32, w, h))
+    assert(!git_log_panel_hit(&ed, w - 2.0f32, ptop + 20.0f32, w, h))
+    assert(!git_log_panel_hit(&ed, 300.0f32, ptop - ISLAND_GAP * 0.5f32, w, h))
+    // 岛卡片与上方岛间距像素：间距露出窗口底色，卡片内为岛底色。
+    let panel_frame = render_frame(&ed, w, h, 1.0f32)
+    let pbg = ((1i64 * 1100i64 + 1i64) * 4i64) as usize
+    let gap_i = ((((ptop - ISLAND_GAP * 0.5f32) as i64) * 1100i64 + 300i64) * 4i64) as usize
+    assert(panel_frame.pixels[gap_i] == panel_frame.pixels[pbg] && panel_frame.pixels[gap_i + 1] == panel_frame.pixels[pbg + 1] && panel_frame.pixels[gap_i + 2] == panel_frame.pixels[pbg + 2])
+    let island_i = ((((ptop + ph - 12.0f32) as i64) * 1100i64 + (ISLAND_MARGIN + 24.0f32) as i64) * 4i64) as usize
+    assert(panel_frame.pixels[island_i] != panel_frame.pixels[pbg] || panel_frame.pixels[island_i + 1] != panel_frame.pixels[pbg + 1] || panel_frame.pixels[island_i + 2] != panel_frame.pixels[pbg + 2])
     assert(scroll_hover_region_at(&ed, 300.0f32, ptop + 60.0f32, w, h) == SCROLL_HOVER_NONE)
+    // 分支列按最长分支名自适应：长分支名不再被固定 14 字截断而产生右侧空白。
+    let base_branch_w = git_log_branch_w(&ed, w)
+    assert(base_branch_w >= GIT_LOG_BRANCH_MIN_W && base_branch_w <= GIT_LOG_BRANCH_MAX_W)
+    ed.git_branches.push(GitBranchInfo { name: "feat/lxui-transition-enter-exit", current: false, tip: "" })
+    let long_branch_w = git_log_branch_w(&ed, w)
+    assert(long_branch_w > base_branch_w && long_branch_w >= 31.0f32 * 6.0f32 + 53.0f32)
+    let _ = ed.git_branches.pop()
+    let cx0 = ISLAND_MARGIN + base_branch_w
     let right = w - ISLAND_MARGIN
     match hit_test_in_height(&ed, right - 17.0f32, ptop + 15.0f32, w, h) {
         HitTarget::GitLogClose => {},
@@ -3484,7 +3514,7 @@ fn check_git_panels() {
         HitTarget::GitLogRefresh => {},
         _ => { assert(false) },
     }
-    match hit_test_in_height(&ed, ISLAND_MARGIN + 148.0f32 + 20.0f32, ptop + 30.0f32 + 15.0f32, w, h) {
+    match hit_test_in_height(&ed, cx0 + 20.0f32, ptop + 30.0f32 + 15.0f32, w, h) {
         HitTarget::GitLogFilter => {},
         _ => { assert(false) },
     }

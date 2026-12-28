@@ -75,7 +75,7 @@ use @view::scrollbar_offset_for_y
 use @view::sidebar_index_at_height
 use @view::sidebar_items_top
 use @view::sidebar_max_scroll
-use @view::sidebar_scroll_height
+use @view::sidebar_scroll_height_ed
 use @view::sidebar_scrollbar_geom
 use @view::sidebar_scrollbar_hit
 use @view::SCROLL_HOVER_EDITOR
@@ -93,6 +93,9 @@ use @view::frame_state_new
 use @view::hit_test_in
 use @view::hit_test_in_height
 use @view::render_frame_cached_hud
+use @view::render_sidebar_anim_frame
+use @view::sidebar_anim_cache_new
+use @view::sidebar_anim_fast_eligible
 use @view::viewport_lines_for
 use @view::viewport_lines_for_ed
 use @view::inline_blame_hit_at
@@ -201,15 +204,15 @@ const MENU_ID_REMOTE_RECONNECT: i32 = 20
 const CURSOR_BLINK_MS: i64 = 530i64
 
 /// 指针位置对应的侧栏悬停行索引；不在侧栏文件树视口内或侧栏隐藏时返回 -1。
-fn sidebar_hover_index(ed: &Editor, mx: f32, my: f32, height: f32): i32 {
-    if git_log_panel_hit(ed, mx, my, height) {
+fn sidebar_hover_index(ed: &Editor, mx: f32, my: f32, width: f32, height: f32): i32 {
+    if git_log_panel_hit(ed, mx, my, width, height) {
         return -1i32
     }
     if !ed.show_sidebar || !in_sidebar_x(mx) {
         return -1i32
     }
     let top = sidebar_items_top()
-    if my < top || my >= top + sidebar_scroll_height(height) {
+    if my < top || my >= top + sidebar_scroll_height_ed(ed, height) {
         return -1i32
     }
     let idx = sidebar_index_at_height(ed, mx, my, height)
@@ -443,6 +446,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
     let mut fbmp = frame_bitmap_new()
     // 右上角实时 FPS HUD：首帧显示占位文本，事件循环每轮按时间节拍采样，窗口满后刷新。
     let mut hud = hud_state_new()
+    let mut acache = sidebar_anim_cache_new()
     log("首帧渲染开始")
     let out0 = render_frame_cached_hud(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp, &hud)
     log("首帧渲染完成 redrawn=" + (if out0.redrawn { "true" } else { "false" }))
@@ -492,7 +496,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             pending_ev = EVENT_NONE
             e
         } else {
-            let mut wait_ms = 16i64
+            let mut wait_ms = 15i64
             if wheel_glide.active {
                 let since_frame = monotonic_ms() - last_frame_ms
                 if since_frame >= 16i64 {
@@ -501,6 +505,18 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                     wait_ms = 1i64
                 } else {
                     wait_ms = 16i64 - since_frame
+                }
+            }
+            if ed.sidebar_anim_active {
+                let since_frame = monotonic_ms() - last_frame_ms
+                let mut anim_wait = 0i64
+                // 动画帧预算略低于 15ms：即使动画首帧（构建虚拟宽底图）较慢，
+                // 500ms 统计窗口内也能保持 ≥60 FPS。
+                if since_frame >= 0i64 && since_frame < 13i64 {
+                    anim_wait = 13i64 - since_frame
+                }
+                if anim_wait < wait_ms {
+                    wait_ms = anim_wait
                 }
             }
             wait_event(window, wait_ms as i32)
@@ -753,7 +769,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                     changed = true
                 } else {
                     scroll_drag_mode = 0i32
-                    let sb_bar_hit = sidebar_scrollbar_hit(&ed, mx, my, cur_h as f32)
+                    let sb_bar_hit = sidebar_scrollbar_hit(&ed, mx, my, cur_w as f32, cur_h as f32)
                     let ed_bar_hit = if sb_bar_hit { false } else { editor_scrollbar_hit(&ed, mx, my, cur_w as f32, cur_h as f32) }
                     let ed_hbar_hit = if sb_bar_hit || ed_bar_hit { false } else { editor_hscrollbar_hit(&ed, mx, my, cur_w as f32, cur_h as f32) }
                     if sb_bar_hit {
@@ -950,7 +966,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                                             ed.status = "Collapsed " + ent_path
                                         }
                                         // 展开/折叠会改变扁平行索引，按当前指针位置重算悬停行。
-                                        let _ = ed.set_sidebar_hover(sidebar_hover_index(&ed, mx, my, cur_h as f32))
+                                        let _ = ed.set_sidebar_hover(sidebar_hover_index(&ed, mx, my, cur_w as f32, cur_h as f32))
                                         changed = true
                                     } else {
                                         let opened: usize? = ed.open_file(ent_path) or { let msg = e; ed.status = msg; changed = true; None }
@@ -1045,7 +1061,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                     changed = true
                 }
                 if !dragging {
-                    let hover_idx = sidebar_hover_index(&ed, mx, my, cur_h as f32)
+                    let hover_idx = sidebar_hover_index(&ed, mx, my, cur_w as f32, cur_h as f32)
                     if ed.set_sidebar_hover(hover_idx) {
                         changed = true
                     }
@@ -1160,10 +1176,10 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             let alt_wheel = (wheel_mods & MOD_ALT) != 0
             let editor_left = editor_origin_x(&ed) + 8.0f32
             let editor_right = editor_left + editor_scroll_width(&ed, cur_w as f32)
-            let wheel_over_git_log = git_log_panel_hit(&ed, wheel_x, wheel_y, cur_h as f32)
+            let wheel_over_git_log = git_log_panel_hit(&ed, wheel_x, wheel_y, cur_w as f32, cur_h as f32)
             let pointer_in_editor = !wheel_over_git_log && wheel_x >= editor_left && wheel_x < editor_right && wheel_y >= lines_top() && wheel_y < lines_top() + editor_scroll_height(&ed, cur_h as f32)
             let terminal_takes_wheel = ed.terminal.visible && ed.terminal.focused
-            let over_sidebar = !wheel_over_git_log && ed.show_sidebar && in_sidebar_x(wheel_x) && wheel_y >= sidebar_items_top() && wheel_y < sidebar_items_top() + sidebar_scroll_height(cur_h as f32)
+            let over_sidebar = !wheel_over_git_log && ed.show_sidebar && in_sidebar_x(wheel_x) && wheel_y >= sidebar_items_top() && wheel_y < sidebar_items_top() + sidebar_scroll_height_ed(&ed, cur_h as f32)
             let mut h_scrolled = false
             let mut glide_target = GLIDE_TARGET_NONE
             let mut glide_delta_px = 0.0f32
@@ -1272,7 +1288,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                     let max_scroll = sidebar_max_scroll(&ed, cur_h as f32)
                     let did_scroll = ed.scroll_sidebar_by(v_step, max_scroll)
                     // 滚轮滚动后同一指针位置指向别的行，重算悬停高亮。
-                    let _ = ed.set_sidebar_hover(sidebar_hover_index(&ed, wheel_x, wheel_y, cur_h as f32))
+                    let _ = ed.set_sidebar_hover(sidebar_hover_index(&ed, wheel_x, wheel_y, cur_w as f32, cur_h as f32))
                     scrolled = did_scroll
                 } else {
                     scrolled = ed.scroll_by_px(v_step as f32, LINE_HEIGHT)
@@ -1322,8 +1338,14 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             render_needed = true
         }
         // 侧栏折叠/展开过渡动画：按时间推进进度，变化时触发重绘。
-        if ed.step_sidebar_anim(monotonic_ms()) {
+        let mut sidebar_anim_finishing = false
+        let sidebar_anim_was_active = ed.sidebar_anim_active
+        let sidebar_anim_step = ed.step_sidebar_anim(monotonic_ms())
+        if sidebar_anim_step {
             render_needed = true
+            if sidebar_anim_was_active && !ed.sidebar_anim_active {
+                sidebar_anim_finishing = true
+            }
         }
         if ed.lsp_enabled {
             if ed.lsp_tick() {
@@ -1337,7 +1359,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             if gdelta != 0.0f32 {
                 let did_glide = apply_glide_px(&mut ed, &mut glide_acc, gtarget, gdelta, cur_w, cur_h)
                 if did_glide && gtarget == GLIDE_TARGET_SIDEBAR {
-                    let hover_idx = sidebar_hover_index(&ed, glide_mx, glide_my, cur_h as f32)
+                    let hover_idx = sidebar_hover_index(&ed, glide_mx, glide_my, cur_w as f32, cur_h as f32)
                     let _ = ed.set_sidebar_hover(hover_idx)
                 }
             }
@@ -1359,31 +1381,44 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
         if render_needed && running {
             let _ = ed.set_viewport_lines(viewport_lines_for_ed(&ed, cur_h as f32))
             ed.ensure_git_blame()
-            let now_render = monotonic_ms()
-            let mut queued = EVENT_NONE
-            let mut should_present = false
-            if now_render - last_present_ms >= 8i64 {
-                should_present = true
+            let use_fast_anim = (ed.sidebar_anim_active || sidebar_anim_finishing) && sidebar_anim_fast_eligible(&ed, cur_w as f32)
+            if use_fast_anim {
+                // 侧栏动画快速路径：裁切缓存底图 + 局部重绘叠加层，避免每帧整窗重绘文本。
+                last_frame_ms = monotonic_ms()
+                let off = render_sidebar_anim_frame(&mut ed, cur_w as f32, cur_h as f32, cur_scale, &mut acache, &hud)
+                let backing_stride = acache.backing.width * 4
+                let win_pw = (cur_w as f32 * cur_scale).ceil() as i32
+                let win_ph = (cur_h as f32 * cur_scale).ceil() as i32
+                let off_bytes = (off as i64 * 4i64) as usize
+                let _ = present_frame_rgba(window, &acache.backing.pixels[off_bytes..], win_pw, win_ph, backing_stride)
+                last_present_ms = monotonic_ms()
             } else {
-                let next_ev = poll_event(window)
-                if next_ev == EVENT_NONE {
+                let now_render = monotonic_ms()
+                let mut queued = EVENT_NONE
+                let mut should_present = false
+                if now_render - last_present_ms >= 8i64 {
                     should_present = true
                 } else {
-                    queued = next_ev
+                    let next_ev = poll_event(window)
+                    if next_ev == EVENT_NONE {
+                        should_present = true
+                    } else {
+                        queued = next_ev
+                    }
                 }
-            }
-            if should_present {
-                last_frame_ms = monotonic_ms()
-                let out = render_frame_cached_hud(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp, &hud)
-                if out.redrawn {
-                    let bw = fbmp.width
-                    let bh = fbmp.height
-                    let _ = present_frame_rgba(window, &fbmp.pixels[..], bw, bh, bw * 4)
+                if should_present {
+                    last_frame_ms = monotonic_ms()
+                    let out = render_frame_cached_hud(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp, &hud)
+                    if out.redrawn {
+                        let bw = fbmp.width
+                        let bh = fbmp.height
+                        let _ = present_frame_rgba(window, &fbmp.pixels[..], bw, bh, bw * 4)
+                    }
+                    last_present_ms = monotonic_ms()
                 }
-                last_present_ms = monotonic_ms()
-            }
-            if queued != EVENT_NONE {
-                pending_ev = queued
+                if queued != EVENT_NONE {
+                    pending_ev = queued
+                }
             }
         }
     }
