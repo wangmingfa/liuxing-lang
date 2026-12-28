@@ -8,6 +8,7 @@
 pub const SIDEBAR_ANIM_MS: i64 = 180i64
 
 use @config::Config
+use @async_proc::ensure_async_process_backend
 use core::json::Json
 use lxpf::dialog::file_dialog_save
 use @document::Document
@@ -114,6 +115,12 @@ use @git::git_branches
 use @git::git_commit_body
 use @git::git_commit_files
 use @git::git_commit_detail
+use @git::git_commit_detail_command
+use @git::git_log_branches_command
+use @git::git_log_commits_command
+use @git::parse_git_commit_detail_shell
+use @git::parse_git_log_branches_shell
+use @git::parse_git_log_commits_shell
 use @git::git_log_branch_full
 use @git::git_log_panel_data
 use @git::git_stashes
@@ -184,6 +191,16 @@ use @lsp::parse_signature_help_response
 use @lsp::parse_workspace_symbols_response
 use @lsp::rename_params
 use @lsp::uri_from_path
+use lxui::async_job::ASYNC_JOB_DONE
+use lxui::async_job::AsyncJobDone
+use lxui::async_job::AsyncJobs
+use lxui::async_job::async_job_text
+use lxui::async_job::async_jobs_cancel_all
+use lxui::async_job::async_jobs_cancel_slot
+use lxui::async_job::async_jobs_poll
+use lxui::async_job::async_jobs_running_count
+use lxui::async_job::async_jobs_submit
+use lxui::async_job::new_async_jobs
 use lxui::event::Key
 use lxui::event::Shortcut
 
@@ -228,6 +245,11 @@ fn is_word_char(c: char): bool {
 /// 连击时间窗口（毫秒）与位置容差（逻辑像素），对齐 Winc `DOUBLE_CLICK` 与鼠标 `repeat_slop`。
 pub const DOUBLE_CLICK_MS: i64 = 400i64
 pub const CLICK_SLOP: f32 = 4.0f32
+
+/// Git 日志面板异步任务槽位（lxui::async_job 标准；同槽位新任务自动取消旧任务）。
+const GIT_ASYNC_SLOT_BRANCHES: i64 = 1i64
+const GIT_ASYNC_SLOT_COMMITS: i64 = 2i64
+const GIT_ASYNC_SLOT_DETAIL: i64 = 3i64
 
 /// 记录一次点击并返回连击次数：1 单击、2 双击、3 三击，连续第 4 次重新从 1 开始。
 /// 与上一次点击间隔小于 400ms 且横纵位移都小于 4px 才算连击。
@@ -508,6 +530,16 @@ pub struct Editor {
     pub git_log_files: Vec<GitCommitFileInfo>,
     pub git_log_detail_hash: str,
     pub git_log_file_selected: i64,
+    /// 异步 Git 日志加载状态（lxui::async_job 标准）：面板打开立即返回，结果由事件循环 tick 应用。
+    pub git_log_loading: bool,
+    pub git_log_branches_loading: bool,
+    pub git_log_detail_loading: bool,
+    pub git_log_load_error: str,
+    pub git_log_generation: i64,
+    pub git_log_detail_generation: i64,
+    pub git_log_detail_pending_hash: str,
+    pub git_log_pending_open_hash: str,
+    pub async_jobs: AsyncJobs,
     /// 内联 blame 悬停提示（Winc hover 完整提交信息），坐标由 app 鼠标移动更新。
     pub inline_blame_hover_hash: str,
     pub inline_blame_hover_text: str,
@@ -530,6 +562,7 @@ pub struct Editor {
 
 impl Editor {
     fn new(root: str): Editor {
+        ensure_async_process_backend()
         let mut initial_git = empty_git_status()
         if git_repo_detect(root) {
             initial_git = git_status(root)
@@ -629,6 +662,15 @@ impl Editor {
             git_log_files: Vec::new(),
             git_log_detail_hash: "",
             git_log_file_selected: -1i64,
+            git_log_loading: false,
+            git_log_branches_loading: false,
+            git_log_detail_loading: false,
+            git_log_load_error: "",
+            git_log_generation: 0i64,
+            git_log_detail_generation: 0i64,
+            git_log_detail_pending_hash: "",
+            git_log_pending_open_hash: "",
+            async_jobs: new_async_jobs(),
             inline_blame_hover_hash: "",
             inline_blame_hover_text: "",
             inline_blame_hover_x: 0.0f32,
@@ -2944,20 +2986,37 @@ impl Editor {
     // Git 面板（左侧 Source Control + 底部 Git 日志/提交详情，参照 Winc）
     // ------------------------------------------------------------------------
 
+    /// 取消并清空提交详情异步任务与状态（不影响提交/分支列表）。
+    fn git_log_clear_detail(&mut self) {
+        let _ = async_jobs_cancel_slot(&mut self.async_jobs, GIT_ASYNC_SLOT_DETAIL)
+        self.git_log_detail_generation = self.git_log_detail_generation + 1i64
+        self.git_log_detail_loading = false
+        self.git_log_detail_pending_hash = ""
+        self.git_log_body = ""
+        self.git_log_files = Vec::new()
+        self.git_log_detail_hash = ""
+        self.git_log_file_selected = -1i64
+    }
+
     fn git_panels_clear(&mut self) {
+        // 取消在途的异步日志/详情任务，避免旧结果回填到已清空的面板。
+        let _ = async_jobs_cancel_slot(&mut self.async_jobs, GIT_ASYNC_SLOT_BRANCHES)
+        let _ = async_jobs_cancel_slot(&mut self.async_jobs, GIT_ASYNC_SLOT_COMMITS)
+        self.git_log_generation = self.git_log_generation + 1i64
+        self.git_log_loading = false
+        self.git_log_branches_loading = false
+        self.git_log_load_error = ""
+        self.git_log_pending_open_hash = ""
         self.git_commits = Vec::new()
         self.git_log_view = Vec::new()
         self.git_branches = Vec::new()
         self.git_worktrees = Vec::new()
         self.git_stashes = Vec::new()
         self.git_log_selected = ""
-        self.git_log_body = ""
-        self.git_log_files = Vec::new()
-        self.git_log_detail_hash = ""
-        self.git_log_file_selected = -1i64
         self.git_log_scroll = 0usize
         self.git_log_branch_scroll = 0usize
         self.git_log_detail_scroll = 0usize
+        self.git_log_clear_detail()
     }
 
     fn rebuild_git_log_view(&mut self) {
@@ -2981,62 +3040,81 @@ impl Editor {
         }
     }
 
+    /// 选择提交并异步加载详情：非阻塞提交后台 git show，结果在 poll_async_jobs 中应用。
     fn git_log_select_commit(&mut self, hash: str) {
         if hash != self.git_log_selected {
             self.git_log_detail_scroll = 0usize
         }
         self.git_log_selected = hash
         if hash.len() == 0usize {
-            self.git_log_body = ""
-            self.git_log_files = Vec::new()
-            self.git_log_detail_hash = ""
-            self.git_log_file_selected = -1i64
+            self.git_log_clear_detail()
             return
         }
-        // 提交对象不可变：同一 hash 的详情已加载时直接复用，避免切换/刷新重复起 git show。
+        // 提交对象不可变：同一 hash 的详情已加载时直接复用；若另有在途请求则取消。
         if hash == self.git_log_detail_hash {
+            if self.git_log_detail_pending_hash.len() > 0usize {
+                let _ = async_jobs_cancel_slot(&mut self.async_jobs, GIT_ASYNC_SLOT_DETAIL)
+                self.git_log_detail_generation = self.git_log_detail_generation + 1i64
+                self.git_log_detail_pending_hash = ""
+                self.git_log_detail_loading = false
+            }
             return
         }
-        let root = self.workspace.root
-        self.git_log_detail_hash = hash
-        let detail = git_commit_detail(root, hash)
-        self.git_log_body = detail.body
-        self.git_log_files = detail.files
-        self.git_log_file_selected = if self.git_log_files.len() > 0usize { 0i64 } else { -1i64 }
+        if self.git_log_detail_loading && hash == self.git_log_detail_pending_hash {
+            return
+        }
+        self.git_log_detail_generation = self.git_log_detail_generation + 1i64
+        let gen = self.git_log_detail_generation
+        self.git_log_detail_pending_hash = hash
+        self.git_log_detail_loading = true
+        self.git_log_body = ""
+        self.git_log_files = Vec::new()
+        self.git_log_detail_hash = ""
+        self.git_log_file_selected = -1i64
+        let cmd = git_commit_detail_command(self.workspace.root, hash)
+        let ok = async_jobs_submit(&mut self.async_jobs, GIT_ASYNC_SLOT_DETAIL, gen, cmd)
+        if !ok {
+            self.git_log_detail_loading = false
+            self.git_log_detail_pending_hash = ""
+            self.git_log_load_error = "提交详情加载失败"
+        }
     }
 
-    fn refresh_git_panels(&mut self) {
-        if !git_repo_detect(self.workspace.root) {
-            self.git_panels_clear()
-            return
-        }
-        let root = self.workspace.root
-        if !self.git_log_visible && !self.sidebar_git {
-            return
-        }
-        let data = git_log_panel_data(root, self.git_log_branch, 200i64)
-        self.git_branches = data.branches
-        // 工作树/储藏/最近提交只供 Source Control 侧栏使用；仅打开底部日志面板时省掉这几次 git 子进程。
-        if self.sidebar_git {
-            self.git_worktrees = git_worktrees(root)
-            self.git_stashes = git_stashes(root)
-            let latest = git_log(root, "")
-            if latest.len() > 0usize {
-                self.git_latest = latest[0]
-            } else {
-                self.git_latest = GitCommit { hash: "", date: "", subject: "" }
-            }
-        }
-        let commits = data.commits
+    /// 提交列表异步结果落地：保留仍存在的选中提交，否则选第一条并请求详情。
+    fn apply_git_log_commits(&mut self, commits: Vec<GitCommitInfo>) {
         self.git_commits = commits
         self.rebuild_git_log_view()
         if self.git_log_view.len() == 0usize {
             self.git_log_selected = ""
-            self.git_log_body = ""
-            self.git_log_files = Vec::new()
-            self.git_log_detail_hash = ""
-            self.git_log_file_selected = -1i64
+            self.git_log_pending_open_hash = ""
+            self.git_log_clear_detail()
             return
+        }
+        let want = self.git_log_pending_open_hash
+        self.git_log_pending_open_hash = ""
+        if want.len() > 0usize {
+            let mut found = false
+            let mut vi = 0usize
+            while vi < self.git_log_view.len() {
+                let h = self.git_commits[self.git_log_view[vi]].hash
+                if h == want {
+                    self.git_log_scroll = vi
+                    found = true
+                }
+                vi = vi + 1usize
+            }
+            if found {
+                let mut short = want
+                if want.len() >= 7usize {
+                    short = want[..7]
+                }
+                self.status = "Git 日志: " + short
+                self.git_log_selected = want
+                let sel = self.git_log_selected
+                self.git_log_select_commit(sel)
+                return
+            }
+            self.status = "Git 日志中未找到提交"
         }
         let mut found = false
         if self.git_log_selected.len() > 0usize {
@@ -3056,6 +3134,118 @@ impl Editor {
         self.git_log_select_commit(sel)
     }
 
+    /// 非阻塞刷新 Git 日志面板：立即提交分支/提交两个后台任务并返回，绝不等待子进程。
+    fn refresh_git_panels(&mut self) {
+        if !git_repo_detect(self.workspace.root) {
+            self.git_panels_clear()
+            return
+        }
+        let root = self.workspace.root
+        if !self.git_log_visible && !self.sidebar_git {
+            return
+        }
+        self.git_log_generation = self.git_log_generation + 1i64
+        let gen = self.git_log_generation
+        self.git_log_load_error = ""
+        self.git_log_loading = true
+        self.git_log_branches_loading = true
+        if self.git_log_selected.len() == 0usize && self.git_log_pending_open_hash.len() == 0usize {
+            self.git_log_clear_detail()
+        }
+        // 工作树/储藏/最近提交只供 Source Control 侧栏使用；仅打开底部日志面板时省掉这几次 git 子进程。
+        if self.sidebar_git {
+            self.git_worktrees = git_worktrees(root)
+            self.git_stashes = git_stashes(root)
+            let latest = git_log(root, "")
+            if latest.len() > 0usize {
+                self.git_latest = latest[0]
+            } else {
+                self.git_latest = GitCommit { hash: "", date: "", subject: "" }
+            }
+        }
+        let bcmd = git_log_branches_command(root)
+        let bok = async_jobs_submit(&mut self.async_jobs, GIT_ASYNC_SLOT_BRANCHES, gen, bcmd)
+        if !bok {
+            self.git_log_branches_loading = false
+            self.git_log_load_error = "分支列表加载失败"
+        }
+        let ccmd = git_log_commits_command(root, self.git_log_branch, 200i64)
+        let cok = async_jobs_submit(&mut self.async_jobs, GIT_ASYNC_SLOT_COMMITS, gen, ccmd)
+        if !cok {
+            self.git_log_loading = false
+            self.git_log_load_error = "Git 日志加载失败"
+        }
+    }
+
+    fn has_pending_async_jobs(&self): bool {
+        return async_jobs_running_count(&self.async_jobs) > 0usize
+    }
+
+    fn cancel_async_jobs(&mut self) {
+        async_jobs_cancel_all(&mut self.async_jobs)
+        self.git_log_loading = false
+        self.git_log_branches_loading = false
+        self.git_log_detail_loading = false
+        self.git_log_detail_pending_hash = ""
+        self.git_log_pending_open_hash = ""
+    }
+
+    /// 事件循环每帧调用：非阻塞读完后台上台输出并应用完成事件；返回是否有 UI 状态变化。
+    fn poll_async_jobs(&mut self): bool {
+        let mut changed = false
+        let mut events = async_jobs_poll(&mut self.async_jobs)
+        while events.len() > 0usize {
+            let item = events.pop()
+            match item {
+                Some(ev) => {
+                    if ev.slot == GIT_ASYNC_SLOT_BRANCHES {
+                        if ev.generation == self.git_log_generation {
+                            self.git_log_branches_loading = false
+                            if ev.state == ASYNC_JOB_DONE && ev.exit_code == 0i64 {
+                                let text = async_job_text(&ev)
+                                self.git_branches = parse_git_log_branches_shell(text)
+                            } else {
+                                self.git_log_load_error = "分支列表加载失败"
+                            }
+                            changed = true
+                        }
+                    } else if ev.slot == GIT_ASYNC_SLOT_COMMITS {
+                        if ev.generation == self.git_log_generation {
+                            self.git_log_loading = false
+                            if ev.state == ASYNC_JOB_DONE && ev.exit_code == 0i64 {
+                                let text = async_job_text(&ev)
+                                let commits = parse_git_log_commits_shell(text)
+                                self.apply_git_log_commits(commits)
+                            } else {
+                                self.git_log_load_error = "Git 日志加载失败"
+                            }
+                            changed = true
+                        }
+                    } else if ev.slot == GIT_ASYNC_SLOT_DETAIL {
+                        if ev.generation == self.git_log_detail_generation {
+                            self.git_log_detail_loading = false
+                            let pending = self.git_log_detail_pending_hash
+                            self.git_log_detail_pending_hash = ""
+                            if ev.state == ASYNC_JOB_DONE && ev.exit_code == 0i64 {
+                                let text = async_job_text(&ev)
+                                let detail = parse_git_commit_detail_shell(text)
+                                self.git_log_body = detail.body
+                                self.git_log_files = detail.files
+                                self.git_log_detail_hash = pending
+                                self.git_log_file_selected = if self.git_log_files.len() > 0usize { 0i64 } else { -1i64 }
+                            } else {
+                                self.git_log_load_error = "提交详情加载失败"
+                            }
+                            changed = true
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        return changed
+    }
+
     /// 选择 Git 日志分支筛选（空串=全部分支），重载提交列表并保留/重选提交。
     fn git_log_set_branch(&mut self, branch: str): bool {
         if self.git_log_branch == branch {
@@ -3065,6 +3255,7 @@ impl Editor {
         self.git_log_scroll = 0usize
         self.git_log_branch_scroll = 0usize
         self.git_log_selected = ""
+        self.git_log_pending_open_hash = ""
         self.refresh_git_panels()
         if branch.len() > 0usize {
             self.status = "Git 日志: 分支 " + branch
@@ -3076,13 +3267,11 @@ impl Editor {
 
     fn git_log_filter_changed(&mut self): bool {
         let prev = self.git_log_selected
+        self.git_log_pending_open_hash = ""
         self.rebuild_git_log_view()
         if self.git_log_view.len() == 0usize {
             self.git_log_selected = ""
-            self.git_log_body = ""
-            self.git_log_files = Vec::new()
-            self.git_log_detail_hash = ""
-            self.git_log_file_selected = -1i64
+            self.git_log_clear_detail()
             return true
         }
         let mut found = false
@@ -3278,6 +3467,7 @@ impl Editor {
             self.terminal.focused = false
         }
         // 只刷日志面板所需数据；不重跑 git status / 整文件 blame（活动文件未变时纯浪费）。
+        self.git_log_pending_open_hash = ""
         self.refresh_git_panels()
         self.status = "Git 日志"
         return true
@@ -3315,27 +3505,11 @@ impl Editor {
         self.git_log_branch = ""
         self.git_log_query = ""
         self.git_log_selected = hash
+        self.git_log_pending_open_hash = hash
         self.refresh_git_panels()
-        let mut found = false
-        let mut vi = 0usize
-        while vi < self.git_log_view.len() {
-            let h = self.git_commits[self.git_log_view[vi]].hash
-            if h == hash {
-                self.git_log_scroll = vi
-                found = true
-            }
-            vi = vi + 1usize
-        }
-        if found {
-            let mut short = hash
-            if hash.len() >= 7usize {
-                short = hash[..7]
-            }
-            self.status = "Git 日志: " + short
-        } else {
-            self.status = "Git 日志中未找到提交"
-        }
-        return found
+        // 提交列表在后台加载，定位与状态提示在 poll_async_jobs 应用提交列表时完成。
+        self.status = "Git 日志: 加载中…"
+        return true
     }
 
     fn git_open_file(&mut self, abs_path: str): bool {

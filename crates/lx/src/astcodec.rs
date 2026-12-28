@@ -13,6 +13,10 @@ use crate::module::SourceMap;
 pub struct Enc<'a> {
     pub buf: Vec<u8>,
     spans: Option<&'a SourceMap>,
+    /// 根文件直接项的 span 基准：`(根文件路径, 该项在根文件内的起始偏移)`。
+    /// 命中时根文件 chunk 的 span 一律减去该基准再落盘，项在文件里整体上下移动
+    /// 也能复用缓存；写了基准的编码必须用同一基准解码（见 `Dec::with_span_base`）。
+    span_base: Option<(&'a str, usize)>,
 }
 
 impl<'a> Enc<'a> {
@@ -20,7 +24,14 @@ impl<'a> Enc<'a> {
         Enc {
             buf: Vec::new(),
             spans,
+            span_base: None,
         }
+    }
+
+    /// 以 `path` 文件内 `base` 偏移为起点的项为单位写 span（相对基准编码）。
+    pub fn with_span_base(mut self, path: &'a str, base: usize) -> Self {
+        self.span_base = Some((path, base));
+        self
     }
 
     pub fn u8(&mut self, v: u8) {
@@ -68,6 +79,14 @@ impl<'a> Enc<'a> {
     pub fn span(&mut self, sp: Span) {
         let Some(sm) = self.spans else { return };
         let (path, local) = sm.cache_span(sp);
+        let local = match self.span_base {
+            Some((base_path, base)) if path == base_path => {
+                let s = local.start.saturating_sub(base);
+                let e = local.end.saturating_sub(base).max(s);
+                Span::new(s, e)
+            }
+            _ => local,
+        };
         self.str(path);
         self.usize(local.start);
         self.usize(local.end);
@@ -974,11 +993,23 @@ pub struct Dec<'a> {
     data: &'a [u8],
     pos: usize,
     sm: &'a SourceMap,
+    /// 与 `Enc::with_span_base` 对应的解码基准：根文件 chunk 的相对 span 加回 `base`。
+    span_base: Option<(&'a str, usize)>,
 }
 
 impl<'a> Dec<'a> {
     pub fn new(data: &'a [u8], sm: &'a SourceMap) -> Self {
-        Dec { data, pos: 0, sm }
+        Dec {
+            data,
+            pos: 0,
+            sm,
+            span_base: None,
+        }
+    }
+
+    pub fn with_span_base(mut self, path: &'a str, base: usize) -> Self {
+        self.span_base = Some((path, base));
+        self
     }
 
     pub fn done(&self) -> bool {
@@ -1098,8 +1129,14 @@ impl<'a> Dec<'a> {
 
     pub fn span(&mut self) -> Option<Span> {
         let path = self.str()?;
-        let s = self.usize()?;
-        let e = self.usize()?;
+        let mut s = self.usize()?;
+        let mut e = self.usize()?;
+        if let Some((base_path, base)) = self.span_base {
+            if path == base_path {
+                s = s.saturating_add(base);
+                e = e.saturating_add(base);
+            }
+        }
         Some(self.sm.restore_span(&path, Span::new(s, e)))
     }
 

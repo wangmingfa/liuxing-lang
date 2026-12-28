@@ -401,6 +401,17 @@ int32_t lxpf_proc_is_alive(void* handle) {
 #endif
 }
 
+int32_t lxpf_proc_exit_code(void* handle) {
+#ifdef _WIN32
+    (void)handle;
+    return -1;
+#else
+    LxpfProc* p = (LxpfProc*)handle;
+    if (!p || !p->reaped) return -1;
+    return (int32_t)p->exit_code;
+#endif
+}
+
 int32_t lxpf_proc_kill(void* handle) {
 #ifdef _WIN32
     (void)handle;

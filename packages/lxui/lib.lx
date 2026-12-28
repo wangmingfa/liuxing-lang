@@ -1134,6 +1134,12 @@
 //! - 新增 `examples/stage8_window_e2e/` 覆盖首帧像素/未变跳过/控件变化/尺寸变化；
 //! - `packages/lxpf/examples/window_e2e/` 把离屏帧经 `present_frame_rgba` 送入真实窗口并校验非法输入。
 
+//! 非阻塞后台任务标准（设计稿 §7.198）：
+//! - 新增 `async_job.lx`（`AsyncJobs`/`AsyncJobDone`）：宿主注入五个非阻塞进程后端钩子，
+//!   按 slot+generation 提交子进程任务，事件循环每帧 `async_jobs_poll` 推进并应用结果；
+//!   UI 线程不得阻塞等待子进程、遍历大目录、同步网络请求或休眠；
+//! - 新增 `examples/async_job_demo/`（`async_job_demo=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
 /// 包版本（与 `lx.toml` 对齐）。
 pub fn version(): str {
     return "0.1.0"

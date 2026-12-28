@@ -85,12 +85,14 @@ use lxui::dsl::single
 use lxui::dsl::span
 use lxui::dsl::tabs
 use lxui::dsl::text
+use lxui::dsl::transition
 use lxui::font::get_text_mono_metrics
 use lxui::font::grapheme_advance
 use lxui::font::set_text_mono_metrics
 use lxui::font::squeeze_between
 use lxui::font::text_width
 use lxui::hud::hud_label
+use lxui::motion::apply_transitions
 use lxui::hud::HudState
 use lxui::paint::paint_widget_clipped
 use lxui::paint::render_widget
@@ -98,6 +100,8 @@ use lxui::raster::fill_rounded_rect
 use lxui::png::encode
 use lxui::style::Style
 use lxui::theme::Theme
+use lxui::transition::transition_state_new
+use lxui::transition::TransitionState
 use lxui::widget::TextSpan
 use lxui::widget::Widget
 use lxui::geom::Rect
@@ -3005,7 +3009,11 @@ fn build_git_log_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
     let mut panel_kids: Vec<Widget> = Vec::new()
     panel_kids.push(header)
     panel_kids.push(body)
-    return single(ui`<container direction="column" absolute left="${ISLAND_MARGIN}" top="${pt}" w="${pw}" h="${ph}" p="0" gap="0" bg="${island_background(theme)}" rounded="${ISLAND_RADIUS}">...${panel_kids}</container>`)
+    // 打开动画交给 lxui 声明式 `<transition>`：面板首次出现时从下方 14pt、透明淡入并上滑到位；
+    // 固定 key 保证 ws_kids 中其它叠加层（滚动条等）插入/移除时节点身份不变。
+    return single(ui`<transition prop="opacity, translate_y" duration="170ms" enter="opacity=0 translate_y=14" enter_duration="170ms" easing="ease-out" key="901">
+        <container direction="column" absolute left="${ISLAND_MARGIN}" top="${pt}" w="${pw}" h="${ph}" p="0" gap="0" bg="${island_background(theme)}" rounded="${ISLAND_RADIUS}">...${panel_kids}</container>
+    </transition>`)
 }
 
 fn build_sidebar_children(ed: &Editor, height: f32, scale: f32, theme: &Theme): Vec<Widget> {
@@ -3830,7 +3838,9 @@ fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32, inc
         content_kids.push(single(ui`<container w="${(SIDEBAR_WIDTH + ISLAND_GAP) * sp}" h_fill overflow_hidden gap="0">...${side_wrap}</container>`))
     }
     content_kids.push(right_column)
-    ws_kids.push(single(ui`<container direction="row" absolute left="0" top="${CHROME_H}" w="${width}" h="${content_h}" pl="${ISLAND_MARGIN}" pr="${ISLAND_MARGIN}" gap="0">...${content_kids}</container>`))
+    // 行容器默认 cross 居中（`Style::row()`）：右列高度已扣掉终端岛占位，必须顶对齐，
+    // 否则终端可见时右列被居中下移（顶部空白、底部越出主岛盖到终端岛），侧栏仍按全高铺底。
+    ws_kids.push(single(ui`<container direction="row" items_start="true" absolute left="0" top="${CHROME_H}" w="${width}" h="${content_h}" pl="${ISLAND_MARGIN}" pr="${ISLAND_MARGIN}" gap="0">...${content_kids}</container>`))
 
     // 终端独立岛：贴工作区底部，宽同主编辑岛，与主编辑岛之间隔 ISLAND_GAP，各自圆角 ISLAND_RADIUS。
     if ed.terminal.visible {
@@ -3994,6 +4004,52 @@ pub fn build_shell_hud(ed: &Editor, width: f32, height: f32, scale: f32, hud: &H
     kids.push(base)
     kids.push(single(ui`<hud text="${hud_label(hud)}" theme="${theme}" overlay right="${HUD_RIGHT}" top="${HUD_TOP}"/>`))
     return single(ui`<container direction="stack" w="${width}" h="${height}">...${kids}</container>`)
+}
+
+/// Linc 壳过渡状态：由宿主渲染循环持有，跨帧保存上一帧值树与 transition 轨道。
+/// 只有显式调用 `render_frame_motion_cached*` 时才推进动画，静态 `render_frame`/普通缓存渲染保持确定性。
+pub struct ViewMotionState {
+    prev: Widget?,
+    trans: TransitionState,
+    active: bool,
+}
+
+/// 新建壳过渡状态（无上一帧树、无轨道）。
+pub fn view_motion_state_new(): ViewMotionState {
+    return ViewMotionState { prev: None, trans: transition_state_new(), active: false }
+}
+
+/// 当前是否仍有在途过渡动画（宿主据此继续请求下一帧并缩短等待）。
+pub fn view_motion_active(state: &ViewMotionState): bool {
+    return state.active
+}
+
+/// 带壳过渡动画的 damage 渲染共享实现：build → apply_transitions → layout/damage 绘制；
+/// 帧末把当前值树交给下一帧 `prev`。节点出现/消失由 `<transition>` 声明驱动。
+fn render_root_motion_cached(mut root: Widget, width: f32, height: f32, scale: f32, now_ms: i64, motion_state: &mut ViewMotionState, state: &mut FrameState, bmp: &mut Bitmap, theme: &Theme): FrameOutput {
+    let mut prev = match motion_state.prev {
+        Some(p) => p,
+        None => Widget::container(Style::default(), Vec::new()),
+    }
+    let active = apply_transitions(&mut motion_state.trans, &mut prev, &mut root, now_ms, true)
+    motion_state.active = active
+    let out = render_root_cached(&root, width, height, scale, state, bmp, theme)
+    motion_state.prev = Some(root)
+    return out
+}
+
+/// 带壳过渡动画的 damage 渲染（无 HUD）：用于动画回归与无头验证，`now_ms` 由调用方显式提供。
+pub fn render_frame_motion_cached(ed: &Editor, width: f32, height: f32, scale: f32, now_ms: i64, motion_state: &mut ViewMotionState, state: &mut FrameState, bmp: &mut Bitmap): FrameOutput {
+    let theme = theme_for(ed.theme_name)
+    let root = build_shell(ed, width, height, scale)
+    return render_root_motion_cached(root, width, height, scale, now_ms, motion_state, state, bmp, &theme)
+}
+
+/// 带壳过渡动画与 HUD 的 damage 渲染：真实窗口主循环使用。
+pub fn render_frame_motion_cached_hud(ed: &Editor, width: f32, height: f32, scale: f32, now_ms: i64, motion_state: &mut ViewMotionState, state: &mut FrameState, bmp: &mut Bitmap, hud: &HudState): FrameOutput {
+    let theme = theme_for(ed.theme_name)
+    let root = build_shell_hud(ed, width, height, scale, hud)
+    return render_root_motion_cached(root, width, height, scale, now_ms, motion_state, state, bmp, &theme)
 }
 
 pub fn render_frame(ed: &Editor, width: f32, height: f32, scale: f32): Bitmap {

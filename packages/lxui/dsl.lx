@@ -63,6 +63,7 @@ fn style_attrs(
     justify_center?: bool,
     justify_self_center?: bool,
     items_center?: bool,
+    items_start?: bool,
     overflow_hidden?: bool,
     mono?: bool,
     font_semibold?: bool,
@@ -89,6 +90,7 @@ fn style_attrs(
     let s = match justify_center { Some(true) => s.justify_center(), None => s }
     let s = match justify_self_center { Some(true) => s.justify_self_center(), None => s }
     let s = match items_center { Some(true) => s.items_center(), None => s }
+    let s = match items_start { Some(true) => s.items_start(), None => s }
     let s = match overflow_hidden { Some(true) => s.overflow_hidden(), None => s }
     let s = match mono { Some(true) => s.mono(), None => s }
     let s = match font_semibold { Some(true) => s.font_semibold(), None => s }
@@ -289,6 +291,7 @@ pub fn container(
     justify_center?: bool,
     justify_self_center?: bool,
     items_center?: bool,
+    items_start?: bool,
     overflow_hidden?: bool,
     mono?: bool,
     font_semibold?: bool,
@@ -300,7 +303,7 @@ pub fn container(
     on_paint?: fn(),
 ): Widget {
     let dir_base = direction_base(direction = direction)
-    let st = style_attrs(base = dir_base, w = w, h = h, w_fill = w_fill, h_fill = h_fill, bg = bg, absolute = absolute, rounded = rounded, p = p, gap = Some(gap), pl = pl, pr = pr, left = left, top = top, right = right, offset_x = offset_x, offset_y = offset_y, justify_center = justify_center, justify_self_center = justify_self_center, items_center = items_center, overflow_hidden = overflow_hidden, mono = mono, font_semibold = font_semibold, style = style)
+    let st = style_attrs(base = dir_base, w = w, h = h, w_fill = w_fill, h_fill = h_fill, bg = bg, absolute = absolute, rounded = rounded, p = p, gap = Some(gap), pl = pl, pr = pr, left = left, top = top, right = right, offset_x = offset_x, offset_y = offset_y, justify_center = justify_center, justify_self_center = justify_self_center, items_center = items_center, items_start = items_start, overflow_hidden = overflow_hidden, mono = mono, font_semibold = font_semibold, style = style)
     return widget_attrs(w = Widget::container(st, children), text_color = text_color, scroll_both = scroll_both, scroll_x = scroll_x, scroll_y = scroll_y, on_paint = on_paint)
 }
 

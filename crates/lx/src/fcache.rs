@@ -152,6 +152,22 @@ pub struct Session {
     pub misses: usize,
 }
 
+/// 根文件直接项在缓存里的 span 基准：该项（含前置属性）在根文件内的起始偏移。
+/// 与 `Session::new` 切根项文本用同一套起点（属性可能在关键字之前）。
+fn root_item_base(sm: &SourceMap, item: &Item) -> usize {
+    let mut start = sm.map_span(item_span(item)).1.start;
+    let attrs: &[Attr] = match item {
+        Item::Fn(f) => &f.attrs,
+        Item::Struct(x) => &x.attrs,
+        Item::Enum(x) => &x.attrs,
+        _ => &[],
+    };
+    for a in attrs {
+        start = start.min(sm.map_span(a.span).1.start);
+    }
+    start
+}
+
 fn item_span(item: &Item) -> Span {
     match item {
         Item::Fn(f) => f.span,
@@ -741,11 +757,13 @@ impl Session {
                 let text = &root_texts[&idx];
                 let is_use = matches!(item, Item::Use(_));
                 let mut h = Fnv64::new();
-                h.feed_str("lx-frontend-root-v7");
+                h.feed_str("lx-frontend-root-v8");
                 h.feed_str(binary_id);
-                // 根文件直接项的缓存产物里保存的是「根文件路径 + 文件内局部 span」。
+                // 根文件直接项的缓存产物里保存的是「根文件路径 + 相对该项起点的局部 span」。
                 // 两份脚本里逐字相同的根函数（如测试夹具里的 serveOne）必须分开缓存，
                 // 否则跨文件命中会把 span 还原到不存在的旧路径，回放出错位的 let 类型表。
+                // 相对项起点而不是裸文件偏移：项上方插/删行（加 use、注释）后同 key
+                // 仍能命中且 span 不会停在旧位置（见 `root_item_base` / `Enc::with_span_base`）。
                 h.feed_str("root-path");
                 h.feed_str(sm.map_span(item_span(item)).0);
                 feed_common(&mut h);
@@ -821,6 +839,16 @@ impl Session {
     }
 
     pub fn get(&mut self, key: &str) -> Option<UnitCache> {
+        self.get_with_base(key, None)
+    }
+
+    /// 根文件直接项读缓存：span 以该项在根文件内的当前起点为基准还原。
+    pub fn get_root(&mut self, key: &str, item: &Item) -> Option<UnitCache> {
+        let base = root_item_base(&self.sm, item);
+        self.get_with_base(key, Some(base))
+    }
+
+    fn get_with_base(&mut self, key: &str, base: Option<usize>) -> Option<UnitCache> {
         if !self.enabled {
             return None;
         }
@@ -830,16 +858,32 @@ impl Session {
             MAGIC_Z,
             key,
         )?;
-        let mut dec = Dec::new(&data, &self.sm);
-        let unit = decode_unit(&mut dec)?;
-        if !dec.done() {
-            return None;
-        }
+        let unit = {
+            let mut dec = Dec::new(&data, &self.sm);
+            if let Some(base) = base {
+                dec = dec.with_span_base(self.sm.root_path(), base);
+            }
+            let unit = decode_unit(&mut dec)?;
+            if !dec.done() {
+                return None;
+            }
+            unit
+        };
         self.hits += 1;
         Some(unit)
     }
 
     pub fn put(&mut self, key: &str, unit: &UnitCache) {
+        self.put_with_base(key, unit, None);
+    }
+
+    /// 根文件直接项写缓存：span 相对该项在根文件内的当前起点落盘。
+    pub fn put_root(&mut self, key: &str, item: &Item, unit: &UnitCache) {
+        let base = root_item_base(&self.sm, item);
+        self.put_with_base(key, unit, Some(base));
+    }
+
+    fn put_with_base(&mut self, key: &str, unit: &UnitCache, base: Option<usize>) {
         if !self.enabled {
             return;
         }
@@ -848,6 +892,9 @@ impl Session {
             return;
         }
         let mut enc = Enc::new(Some(&self.sm));
+        if let Some(base) = base {
+            enc = enc.with_span_base(self.sm.root_path(), base);
+        }
         encode_unit(&mut enc, unit);
         let dst_name = format!("{key}.bin");
         let dst = self.dir.join(&dst_name);

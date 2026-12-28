@@ -172,6 +172,11 @@ impl SourceMap {
         &self.root_src
     }
 
+    /// 根文件的路径（前端缓存识别「落在根文件 chunk」的 span 用）。
+    pub fn root_path(&self) -> &str {
+        &self.root_path
+    }
+
     /// 把合并源码坐标下的 span 还原成 (所属原文件路径, 该文件内的局部 span)。
     /// 落在 `mod NAME {` 包裹行或 `// # 路径` 标记行上的 span 归到根文件。
     pub fn map_span(&self, span: Span) -> (&str, Span) {

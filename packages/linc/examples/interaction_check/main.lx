@@ -165,6 +165,9 @@ use linc::fileicons::file_icon_color
 use linc::fileicons::folder_icon_name
 use linc::fileicons::has_file_icon
 use linc::view::render_frame_cached
+use linc::view::render_frame_motion_cached
+use linc::view::view_motion_active
+use linc::view::view_motion_state_new
 use linc::view::render_frame_hud
 use linc::view::HUD_RIGHT
 use linc::view::HUD_TOP
@@ -4590,12 +4593,43 @@ fn check_terminal_island() {
     assert(lines_visible < lines_hidden)
     assert(scroll_hidden - scroll_visible == TERMINAL_PANEL_H + ISLAND_GAP)
     let shown = render_frame(&ed, w, h, 1.0f32)
+    let bg_i = ((1i64 * 900i64 + 1i64) * 4i64) as usize
+
+    // 回归：终端可见后编辑区文字仍从 lines_top 起画（不能整体下移，顶部留白、底部越出主岛）。
+    // 采样终端岛内留白处的岛底色作基准，统计首行文字带内的非底色像素。
+    let reg_tx = editor_origin_x(&ed) as i64
+    let reg_ty = (tt + 2.0f32) as i64
+    let reg_bg_i = ((reg_ty * 900i64 + reg_tx + 20i64) * 4i64) as usize
+    let mut reg_top_px = 0i32
+    let mut reg_y = lines_top() as i64
+    let reg_y_end = (lines_top() + LINE_HEIGHT) as i64
+    while reg_y < reg_y_end {
+        let mut reg_x = (editor_origin_x(&ed) + EDITOR_PAD + LINE_TEXT_OFFSET) as i64
+        let reg_x_end = reg_x + 200i64
+        while reg_x < reg_x_end {
+            let ri = ((reg_y * 900i64 + reg_x) * 4i64) as usize
+            if shown.pixels[ri] != shown.pixels[reg_bg_i] || shown.pixels[ri + 1] != shown.pixels[reg_bg_i + 1] || shown.pixels[ri + 2] != shown.pixels[reg_bg_i + 2] {
+                reg_top_px = reg_top_px + 1i32
+            }
+            reg_x = reg_x + 1i64
+        }
+        reg_y = reg_y + 1i64
+    }
+    assert(reg_top_px > 10i32)
+    // 主编辑岛底边以下（两岛缝隙）不得有文字像素：整行都应是窗口底色。
+    let reg_gap_y = (tt - 1.0f32) as i64
+    let mut reg_gap_x = reg_tx
+    let reg_gap_x_end = (reg_tx + 400.0f32) as i64
+    while reg_gap_x < reg_gap_x_end {
+        let gi = ((reg_gap_y * 900i64 + reg_gap_x) * 4i64) as usize
+        assert(shown.pixels[gi] == shown.pixels[bg_i] && shown.pixels[gi + 1] == shown.pixels[bg_i + 1] && shown.pixels[gi + 2] == shown.pixels[bg_i + 2])
+        reg_gap_x = reg_gap_x + 1i64
+    }
 
     // 两岛缝隙（窗口底色）：隐藏时该行还在主编辑岛内（岛底色），显示后露出窗口底色。
     let gap_y = (tt - ISLAND_GAP * 0.5f32) as i64
     let mid_x = (w * 0.5f32) as i64
     let gap_i = ((gap_y * 900i64 + mid_x) * 4i64) as usize
-    let bg_i = ((1i64 * 900i64 + 1i64) * 4i64) as usize
     assert(shown.pixels[gap_i] == shown.pixels[bg_i] && shown.pixels[gap_i + 1] == shown.pixels[bg_i + 1] && shown.pixels[gap_i + 2] == shown.pixels[bg_i + 2])
     assert(hidden.pixels[gap_i] != hidden.pixels[bg_i] || hidden.pixels[gap_i + 1] != hidden.pixels[bg_i + 1] || hidden.pixels[gap_i + 2] != hidden.pixels[bg_i + 2])
     // 终端岛内（顶部留白）与主编辑岛同为岛底色。
@@ -4678,6 +4712,44 @@ fn check_terminal_island() {
 
 /// 状态栏 Git 日志图标入口回归（参照 Winc 状态栏 history 图标）：仅仓库显示、位于终端图标左侧、
 /// 命中/悬停/点击切换日志面板与像素反馈。
+/// Git 日志面板打开动画回归：`<transition>` 入场（opacity 0→1、translate_y 14→0）随帧推进，
+/// 打开首帧有动效且 mid 帧像素既不同于透明首帧也不同于终态，170ms 后落稳且静止帧不重绘。
+fn check_git_log_open_animation() {
+    let w = 900.0f32
+    let h = 600.0f32
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/git-log-anim.lx", "one\ntwo\n")
+    assert(!ed.git_log_visible)
+    let mut ms = view_motion_state_new()
+    let mut fs = frame_state_new()
+    let mut bmp = frame_bitmap_new()
+    let base = render_frame_motion_cached(&ed, w, h, 1.0f32, 1000i64, &mut ms, &mut fs, &mut bmp)
+    assert(base.redrawn && !view_motion_active(&ms))
+    ed.git_log_visible = true
+    let enter0 = render_frame_motion_cached(&ed, w, h, 1.0f32, 1000i64, &mut ms, &mut fs, &mut bmp)
+    assert(enter0.redrawn && view_motion_active(&ms))
+    let ph = git_log_panel_height(&ed, h)
+    let ptop = git_log_panel_top(&ed, h)
+    let px = (w * 0.5f32) as i64
+    let py = (ptop + ph - 12.0f32) as i64
+    let pi = ((py * (bmp.width as i64) + px) * 4i64) as usize
+    let c0 = (bmp.pixels[pi] as i64) * 65536i64 + (bmp.pixels[pi + 1] as i64) * 256i64 + (bmp.pixels[pi + 2] as i64)
+    let mid = render_frame_motion_cached(&ed, w, h, 1.0f32, 1085i64, &mut ms, &mut fs, &mut bmp)
+    assert(mid.redrawn && view_motion_active(&ms))
+    let cm = (bmp.pixels[pi] as i64) * 65536i64 + (bmp.pixels[pi + 1] as i64) * 256i64 + (bmp.pixels[pi + 2] as i64)
+    let endf = render_frame_motion_cached(&ed, w, h, 1.0f32, 1200i64, &mut ms, &mut fs, &mut bmp)
+    assert(endf.redrawn && !view_motion_active(&ms))
+    let ce = (bmp.pixels[pi] as i64) * 65536i64 + (bmp.pixels[pi + 1] as i64) * 256i64 + (bmp.pixels[pi + 2] as i64)
+    assert(c0 != ce && cm != ce && cm != c0)
+    let idle = render_frame_motion_cached(&ed, w, h, 1.0f32, 1216i64, &mut ms, &mut fs, &mut bmp)
+    assert(!view_motion_active(&ms) && !idle.redrawn && idle.damaged == 0.0f32)
+    // 关闭不保留退场幽灵：面板收起后下一帧动画即结束。
+    ed.git_log_visible = false
+    let closed = render_frame_motion_cached(&ed, w, h, 1.0f32, 1232i64, &mut ms, &mut fs, &mut bmp)
+    assert(closed.redrawn && !view_motion_active(&ms))
+    ed.cancel_async_jobs()
+}
+
 fn check_git_log_status_button() {
     let w = 900.0f32
     let h = 600.0f32
@@ -4903,6 +4975,7 @@ fn main() {
     check_lsp_editor_integration()
     check_git_integration()
     check_git_panels()
+    check_git_log_open_animation()
     check_preview_integration()
     check_color_emoji_glyph()
     check_text_render_pixels()

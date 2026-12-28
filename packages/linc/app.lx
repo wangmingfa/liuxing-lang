@@ -108,6 +108,9 @@ use @view::frame_state_new
 use @view::hit_test_in
 use @view::hit_test_in_height
 use @view::render_frame_cached_hud
+use @view::render_frame_motion_cached_hud
+use @view::view_motion_active
+use @view::view_motion_state_new
 use @view::render_sidebar_anim_frame
 use @view::sidebar_anim_cache_new
 use @view::sidebar_anim_fast_eligible
@@ -459,11 +462,12 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
     let _ = ed.set_viewport_lines(viewport_lines_for_ed(&ed, cur_h as f32))
     let mut fstate = frame_state_new()
     let mut fbmp = frame_bitmap_new()
+    let mut view_motion = view_motion_state_new()
     // 右上角实时 FPS HUD：首帧显示占位文本，事件循环每轮按时间节拍采样，窗口满后刷新。
     let mut hud = hud_state_new()
     let mut acache = sidebar_anim_cache_new()
     log("首帧渲染开始")
-    let out0 = render_frame_cached_hud(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp, &hud)
+    let out0 = render_frame_motion_cached_hud(&ed, cur_w as f32, cur_h as f32, cur_scale, monotonic_ms(), &mut view_motion, &mut fstate, &mut fbmp, &hud)
     log("首帧渲染完成 redrawn=" + (if out0.redrawn { "true" } else { "false" }))
     if out0.redrawn {
         let bw = fbmp.width
@@ -537,6 +541,16 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                     wait_ms = anim_wait
                 }
             }
+            if view_motion_active(&view_motion) {
+                let since_frame = monotonic_ms() - last_frame_ms
+                let mut motion_wait = 1i64
+                if since_frame >= 0i64 && since_frame < 14i64 {
+                    motion_wait = 14i64 - since_frame
+                }
+                if motion_wait < wait_ms {
+                    wait_ms = motion_wait
+                }
+            }
             wait_event(window, wait_ms as i32)
         }
         if ev == EVENT_KEY || ev == EVENT_IME || ev == EVENT_MENU || ev == EVENT_RESIZE {
@@ -546,6 +560,9 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             wheel_glide.clear()
         }
         let mut render_needed = false
+        if view_motion_active(&view_motion) {
+            render_needed = true
+        }
         if sync_terminal_island(&mut ed, cur_w as f32, cur_h as f32) {
             render_needed = true
         }
@@ -1494,7 +1511,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
         if render_needed && running {
             let _ = ed.set_viewport_lines(viewport_lines_for_ed(&ed, cur_h as f32))
             ed.ensure_git_blame()
-            let use_fast_anim = (ed.sidebar_anim_active || sidebar_anim_finishing) && sidebar_anim_fast_eligible(&ed, cur_w as f32)
+            let use_fast_anim = (ed.sidebar_anim_active || sidebar_anim_finishing) && sidebar_anim_fast_eligible(&ed, cur_w as f32) && !view_motion_active(&view_motion)
             if use_fast_anim {
                 // 侧栏动画快速路径：裁切缓存底图 + 局部重绘叠加层，避免每帧整窗重绘文本。
                 last_frame_ms = monotonic_ms()
@@ -1521,7 +1538,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 }
                 if should_present {
                     last_frame_ms = monotonic_ms()
-                    let out = render_frame_cached_hud(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp, &hud)
+                    let out = render_frame_motion_cached_hud(&ed, cur_w as f32, cur_h as f32, cur_scale, monotonic_ms(), &mut view_motion, &mut fstate, &mut fbmp, &hud)
                     if out.redrawn {
                         let bw = fbmp.width
                         let bh = fbmp.height

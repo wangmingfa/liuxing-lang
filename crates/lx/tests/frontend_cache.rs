@@ -5,6 +5,7 @@
 //! - 改根文件函数体不使任何顶层模块失效；
 //! - 改函数签名/默认值（接口指纹变化）让全部模块失效并重新检查；
 //! - 模块里的借用诊断命中缓存后仍原样指回原文件位置。
+//! - 根文件直接项的缓存 span 以项起点为基准：项上方插/删行后仍命中且位置正确。
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -692,4 +693,99 @@ fn frontend_parse_cache_dsl_spans_restore_across_roots() {
         "解析缓存跨入口命中后 DSL 内诊断位置漂移：\n{b_err}"
     );
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn frontend_cache_root_item_survives_line_shift_above() {
+    let dir = temp_root("root-shift");
+    let p = dir.join("proj");
+    std::fs::create_dir_all(&p).expect("建工程目录失败");
+    let src = p.join("main.lx");
+    let base = "fn f(a~: i32 = 1, b~: i32 = 2): i32 {\n    a + b\n}\n\nfn helper(): i32 {\n    f(b = 5)\n}\n\nfn main() {\n    println(helper())\n}\n";
+    std::fs::write(&src, base).expect("写 main.lx 失败");
+
+    let mut c1 = build_cmd(&src);
+    with_fe_env(&mut c1, &dir);
+    let out1 = emit_c(&mut c1, "首次 build");
+    let (h1, m1) = fe_stats(&out1.stderr);
+    assert_eq!(h1, 0, "首次不应有命中：{h1}/{m1}");
+    assert!(m1 >= 4, "core 与三个根直接项应 miss：{h1}/{m1}");
+    let c_before = read_c(&src);
+
+    // 在根文件最顶部插入 20 行注释：三个根项文本逐字不变，但在文件内整体下移。
+    let shifted = format!("{}{base}", "// shifted\n".repeat(20));
+    std::fs::write(&src, &shifted).expect("插行失败");
+    let mut c2 = build_cmd(&src);
+    with_fe_env(&mut c2, &dir);
+    let out2 = emit_c(&mut c2, "插行后 build");
+    let (h2, m2) = fe_stats(&out2.stderr);
+    assert_eq!(m2, 0, "插行后根直接项应全部命中：{h2}/{m2}");
+    assert!(h2 >= 4, "core 与三个根项都应命中：{h2}/{m2}");
+    let cached_c = read_c(&src);
+    assert_eq!(
+        cached_c, c_before,
+        "插行不改函数文本，命中缓存的产物应与首次一致"
+    );
+
+    // 再删到只剩 1 行注释（项整体上移）：同一缓存键仍要按新起点还原 span。
+    let upward = format!("// up\n{base}");
+    std::fs::write(&src, &upward).expect("删行失败");
+    let mut c3 = build_cmd(&src);
+    with_fe_env(&mut c3, &dir);
+    let out3 = emit_c(&mut c3, "上移后 build");
+    let (h3, m3) = fe_stats(&out3.stderr);
+    assert_eq!(m3, 0, "上移后根直接项应全部命中：{h3}/{m3}");
+    assert!(h3 >= 4, "上移后 core 与三个根项都应命中：{h3}/{m3}");
+    assert_eq!(read_c(&src), c_before, "上移后命中缓存产物应与首次一致");
+
+    // 与关闭前端缓存的全量构建逐字对照。
+    let mut full = build_cmd(&src);
+    with_fe_env(&mut full, &dir);
+    full.env("LX_NO_FRONTEND_CACHE", "1");
+    emit_c(&mut full, "关闭前端缓存 build");
+    assert_eq!(read_c(&src), cached_c, "命中缓存产物应与全量一致");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn frontend_cache_root_diagnostic_span_tracks_line_shift() {
+    let dir = temp_root("root-diag-shift");
+    let p = dir.join("proj");
+    std::fs::create_dir_all(&p).expect("建工程目录失败");
+    let src = p.join("main.lx");
+    let base = "fn bad(): i32 {\n    let mut x = 1\n    let r = &x\n    x = 2\n    *r\n}\n\nfn main(): i32 {\n    println(bad())\n    return 0\n}\n";
+    std::fs::write(&src, base).expect("写 main.lx 失败");
+
+    let run = || {
+        let mut c = build_cmd(&src);
+        with_fe_env(&mut c, &dir);
+        let out = c.output().expect("启动 lx 失败");
+        let text = String::from_utf8_lossy(&out.stderr).to_string();
+        (out.status.success(), text)
+    };
+
+    let (ok1, err1) = run();
+    assert!(!ok1, "首次构建应因借用冲突失败：{err1}");
+    assert_eq!(fe_stats(err1.as_bytes()).0, 0);
+    assert!(err1.contains("LX0217"), "首次应报借用冲突：\n{err1}");
+    assert!(
+        err1.contains("main.lx:3:13"),
+        "首次诊断应指回 main.lx 原位置：\n{err1}"
+    );
+
+    // 在文件顶部插入 20 行注释：根直接项缓存命中，诊断 span 必须跟着下移 20 行。
+    std::fs::write(&src, format!("{}{base}", "// pad\n".repeat(20))).expect("插行失败");
+    let (ok2, err2) = run();
+    assert!(!ok2, "命中缓存后仍应失败：{err2}");
+    let (h2, m2) = fe_stats(err2.as_bytes());
+    assert_eq!(m2, 0, "插行后根直接项应命中：{h2}/{m2}");
+    assert!(h2 >= 3, "应有根直接项命中：{h2}/{m2}");
+    assert!(err2.contains("LX0217"), "命中缓存应重放诊断：\n{err2}");
+    assert!(
+        err2.contains("main.lx:23:13"),
+        "命中缓存的诊断 span 应还原到插行后的新位置：\n{err2}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

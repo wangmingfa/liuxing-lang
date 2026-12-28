@@ -4271,18 +4271,18 @@ impl Checker {
                     self.apply_unit_cache(unit);
                     continue;
                 }
-                self.check_body_with_cache(&key, cache, |s| s.check_mod_subtree(m));
+                self.check_body_with_cache(&key, cache, None, |s| s.check_mod_subtree(m));
                 continue;
             }
             let Some(key) = cache.key_for_root(idx) else {
                 self.check_body_local(|s| s.body_item(item, prog));
                 continue;
             };
-            if let Some(unit) = cache.get(&key) {
+            if let Some(unit) = cache.get_root(&key, item) {
                 self.apply_unit_cache(unit);
                 continue;
             }
-            self.check_body_with_cache(&key, cache, |s| s.body_item(item, prog));
+            self.check_body_with_cache(&key, cache, Some(item), |s| s.body_item(item, prog));
         }
     }
 
@@ -4308,6 +4308,7 @@ impl Checker {
         &mut self,
         key: &str,
         cache: &mut crate::fcache::Session,
+        root_item: Option<&Item>,
         check: impl FnOnce(&mut Self),
     ) {
         let local_base = self.locals.len();
@@ -4469,7 +4470,10 @@ impl Checker {
         // P4 poly 状态（raise? 调用/闭包推导）尚未纳入 UnitCache，含 poly 的单元不落前端缓存，
         // 避免暖缓存回放丢失多态计划导致 lower/codegen 错配。
         if !has_poly {
-            cache.put(key, &unit);
+            match root_item {
+                Some(item) => cache.put_root(key, item, &unit),
+                None => cache.put(key, &unit),
+            }
         }
     }
 

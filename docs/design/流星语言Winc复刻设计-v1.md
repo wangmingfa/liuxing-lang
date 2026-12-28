@@ -1067,3 +1067,33 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - `view.lx`：提交列表为空时按 loading/error 显示「正在加载提交…」或错误文案；详情加载中摘要行显示「正在加载提交详情…」；不重新引入 `overflow_hidden`。
 - **回归**：`interaction_check::check_git_panels` 新增 `pump_editor_async` 自旋轮询 helper（无内置 sleep），断言打开面板立即返回且 `git_log_loading`/`git_log_branches_loading` 为真、列表暂空、有在途任务，轮询后 branches/commits/detail 落地；连续切换分支验证同槽覆盖只落地最后一次结果；`open_git_log_for_hash` 先返回 true/有在途任务，轮询后选中目标提交；同步调整分支切换断言等待、状态栏图标测试打开面板后轮询。`lxui::examples/async_job_demo` 输出 `async_job_demo=ok`。`lx check packages/lxui`、`lx check packages/linc`、`interaction_check=ok`、`check-quick.sh linc` 与文档 `--verify-output` 全绿。
 - **后续**：其余仍在 UI 线程同步执行的 git 操作（`Editor::new`/`refresh_git` 的 status/blame、Source Control 的 worktrees/stashes/latest、diff/commit 动作等）登记到 `.agents/TASKS.md` 待认领，后续按同一 `async_job` 标准迁移。
+
+## 60. 2026-12-28 Git 日志提交列表滚动宽度抖动修复
+
+- **现象**：滚动 Git 日志中间提交列表时，红框区域（中列）宽度会变化，右侧详情列随之左右抖动。
+- **根因**：中列容器此前用 `w_fill`（`Sizing::Grow`）。`lxui::layout` 的主轴 grow 分配会用 `bounded_size` 取「`target` 与当前/自然内容宽度下限的最大值」，而中列纵列的自然宽度来自可见提交行的内容宽度；提交说明只按字符数 `5.8px/字符` 估算省略，对中文等宽字符严重低估，长说明把中列自然宽度撑大并保留为下限，滚动切到短说明行时下限回落，中列宽度就在两种值之间跳动并挤动右侧详情列。另 `git_log_center_w` 只减了 1px，实际中列左右有两条 1px 分隔线，宽度多算 1px。
+- **修复（`packages/linc/view.lx`）**：
+  - `git_log_center_w` 改为减去两条分隔线 `2.0f32`，使 `git_log_branch_w + 1 + center_w + 1 + detail_w` 精确等于面板可用宽。
+  - `build_git_log_panel` 的中列 `center_col` 从 `w_fill` 改为显式 `w="${center_w}"`，彻底切断内容自然宽度对列宽的影响。
+  - 新增 `ellipsize_px(s, max_w, size)`：用 `lxui::font::text_width` 的真实字体前进宽度（与渲染同口径）按像素截断并加 `…`；提交说明（`subject_room`）、分支标签（`GIT_LOG_REFS_W-12`）、作者（`GIT_LOG_AUTHOR_W-2`）、时间（`GIT_LOG_TIME_W-2`）均改为按列宽像素省略，中文长文本不再撑破固定列或在列内重叠。
+- **回归**：`interaction_check::check_git_panels` 新增宽度稳定性像素断言：临时插入首行超长中文说明 + 长中文作者/分支标签，构造「首行超长」与「滚动后全短行」两帧，逐像素比对右侧详情列区域必须完全一致（旧实现因中列被撑宽导致详情列平移，会产生大量差异像素），断言后恢复 `git_log_view`/`git_commits`/`git_log_scroll`。
+- **验证**：`lx check packages/linc/view.lx packages/linc/examples/interaction_check/main.lx`、`interaction_check=ok`、`check-quick.sh linc` 全绿、文档 `--verify-output` 通过；踩坑记录见 `docs/pitfalls/linc-git-log-center-width-jitter-v1.md`。
+## 61. 2026-12-28 终端可见时编辑区整体下移修复（内容行容器顶对齐）
+
+- **现象**：用户反馈「打开终端之后：1、编辑区出现空白不显示代码的区域 2、编辑区的代码跑到外面来了」。终端岛打开后编辑区文字整体下移约 103px（`(content_h 561 - main_content_height 355) / 2`），顶部留出一片空白，底部文字越出主编辑岛压到终端岛标题栏；主编辑岛与终端岛几何本身正确，无终端时正常。
+- **根因**：`lxui` 的 row 容器默认 cross 轴居中（`Style::row()` 设 `cross = Align::Center`）。`view.lx::build_shell_with_chrome` 的内容行容器高度为 `ws_h - CHROME_H - git_res`（未扣终端占位），而右列高度已是 `main_content_height(ed, height)`（扣了终端占位 206）；右列在更高的行容器里被垂直居中，于是整体下移半个差值。侧栏子项是 `h_fill` 所以看不出问题。
+- **修复**：`packages/lxui/dsl.lx` 的 `style_attrs` 与 `container` 新增 `items_start?: bool`（映射 `Style::items_start()`，与已有 `items_center` 对称）；`packages/linc/view.lx` 的内容行容器加 `items_start="true"`，右列与侧栏均从内容行顶部起排。
+- **回归**：`interaction_check::check_terminal_island` 在 `render_frame` 后采样终端岛留白处的岛底色，断言终端可见时 `lines_top` 文字带内仍有非底色文字像素（>10），且主编辑岛底边下方缝隙整行均为窗口底色；该断言在移除 `items_start="true"` 的旧代码下 `assert failed`，修复后 `interaction_check=ok`。
+- **验证**：worktree `fix/linc-terminal-editor-layout`，`lx check packages/linc packages/lxui` 254 通过、`check-quick.sh linc` / `lxui` 全绿、无头快照 1024×621 首行文字 y=45（`lines_top=44`）、末行 y≤369 在主编辑岛底 391 内。
+
+## 62. 2026-12-28 Git 日志面板打开过渡动画（lxui `<transition>`）
+
+- **需求**：用户要求「git 日志面板打开增加动画，可以使用 transition 标签」。
+- **实现（`packages/linc/view.lx`）**：
+  - `build_git_log_panel` 返回的独立岛面板容器外层包一层声明式 `<transition prop="opacity, translate_y" duration="170ms" enter="opacity=0 translate_y=14" enter_duration="170ms" easing="ease-out" key="901">`，面板首次出现时从下方 14pt、全透明淡入并上滑落稳；`transition` 本身不产生布局节点，面板岛几何（左右 `ISLAND_MARGIN`、`island_background`、圆角、三列与滚动条）不变。
+  - 固定 `key="901"`：`ws_kids` 中滚动条等叠加层插入/移除时保持过渡节点身份稳定；仅声明入场动画，关闭后面板直接收起，不保留退场幽灵遮挡已回收布局的编辑器区域。
+  - 新增壳过渡状态 `ViewMotionState { prev: Widget?, trans: TransitionState, active: bool }` 及 `view_motion_state_new` / `view_motion_active`；`render_root_motion_cached` 按 `build → apply_transitions(now_ms, motion=true) → render_root_cached → 保存 prev` 推进并记录本帧是否仍有在途动画；新增 `render_frame_motion_cached`（无头/回归，显式 `now_ms`）与 `render_frame_motion_cached_hud`（真实窗口）。
+  - 原有静态 `render_frame` / `render_frame_hud` / `render_frame_cached*` 保持不动，既有确定性渲染测试不引入动画时间变量。
+- **主循环（`packages/linc/app.lx`）**：`run_window` 持有 `view_motion`，初始帧与正常渲染都改调 `render_frame_motion_cached_hud(..., monotonic_ms(), ...)`；`view_motion_active` 为真时每轮主动置 `render_needed`，`wait_event` 按 `last_frame_ms` 缩短到 ~14ms 帧预算持续请求下一帧；在途过渡期间禁用侧栏快速裁剪路径（`use_fast_anim` 增加 `&& !view_motion_active`），避免底图缓存绕过过渡值。
+- **回归**：`interaction_check::check_git_log_open_animation` 断言关闭态首帧 `!view_motion_active`；打开首帧 `redrawn && active`，85ms 中点仍 active 且面板内采样像素既不同于透明首帧也不同于终态；200ms 后 inactive，16ms 后静止帧 `!redrawn && damaged==0`；关闭后下一帧立即 inactive。`lx check`、`interaction_check=ok`、`check-quick.sh linc` 全绿（26.4s）、文档 `--verify-output` 通过。
+

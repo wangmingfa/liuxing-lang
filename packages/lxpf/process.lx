@@ -29,6 +29,10 @@ pub extern fn proc_read(proc: Ptr<()>, out: &mut [u8], timeout_ms: i32): i64;
 #[ffi(symbol = "lxpf_proc_is_alive", borrow = ["proc"])]
 pub extern fn proc_is_alive(proc: Ptr<()>): i32;
 
+/// 已回收子进程的退出码；尚未退出或句柄无效时返回 -1（配合 proc_is_alive 非阻塞轮询使用）。
+#[ffi(symbol = "lxpf_proc_exit_code", borrow = ["proc"])]
+pub extern fn proc_exit_code(proc: Ptr<()>): i32;
+
 /// 杀掉子进程并关闭管道（句柄仍由调用方 close）。
 #[ffi(symbol = "lxpf_proc_kill", borrow = ["proc"])]
 pub extern fn proc_terminate(proc: Ptr<()>): i32;

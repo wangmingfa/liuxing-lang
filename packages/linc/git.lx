@@ -947,6 +947,34 @@ pub struct GitLogPanelData {
     pub commits: Vec<GitCommitInfo>,
 }
 
+/// 异步分支列表命令（配合 lxui::async_job 使用，命令本身已带退出码标记）。
+pub fn git_log_branches_command(root: str): str {
+    return git_shell_command(root, git_branches_args())
+}
+
+/// 异步提交列表命令（`branch` 为空时 `--all`，`limit` 控制条数）。
+pub fn git_log_commits_command(root: str, branch: str, limit: i64): str {
+    return git_shell_command(root, git_log_branch_full_args(branch, limit))
+}
+
+/// 解析异步分支列表任务的输出。
+pub fn parse_git_log_branches_shell(text: str): Vec<GitBranchInfo> {
+    let r = parse_shell_output(text)
+    if r.code != 0i64 {
+        return Vec::new()
+    }
+    return parse_git_branches_output(r.output)
+}
+
+/// 解析异步提交列表任务的输出。
+pub fn parse_git_log_commits_shell(text: str): Vec<GitCommitInfo> {
+    let r = parse_shell_output(text)
+    if r.code != 0i64 {
+        return Vec::new()
+    }
+    return parse_git_log_branch_full_output(r.output)
+}
+
 /// 并发启动“分支列表”与“提交日志”两个 git 子进程并收集结果，避免打开面板时串行等待两份进程启动。
 pub fn git_log_panel_data(root: str, branch: str, limit: i64): GitLogPanelData {
     let pb = proc_spawn(git_shell_command(root, git_branches_args()))
@@ -954,16 +982,8 @@ pub fn git_log_panel_data(root: str, branch: str, limit: i64): GitLogPanelData {
     if pb != null && pl != null {
         let tb = read_and_close_proc(pb)
         let tl = read_and_close_proc(pl)
-        let rb = parse_shell_output(tb)
-        let rl = parse_shell_output(tl)
-        let mut branches: Vec<GitBranchInfo> = Vec::new()
-        if rb.code == 0i64 {
-            branches = parse_git_branches_output(rb.output)
-        }
-        let mut commits: Vec<GitCommitInfo> = Vec::new()
-        if rl.code == 0i64 {
-            commits = parse_git_log_branch_full_output(rl.output)
-        }
+        let branches = parse_git_log_branches_shell(tb)
+        let commits = parse_git_log_commits_shell(tl)
         return GitLogPanelData { branches: branches, commits: commits }
     }
     if pb != null {
@@ -1043,31 +1063,50 @@ pub fn git_commit_files(root: str, hash: str): Vec<GitCommitFileInfo> {
     return Vec::new()
 }
 
-/// 一次 git 调用同时取提交说明正文与改动文件统计。
-pub fn git_commit_detail(root: str, hash: str): GitCommitDetail {
+/// 提交详情异步命令（正文 + `--numstat` 文件统计；hash 为空返回空串表示无需执行）。
+pub fn git_commit_detail_command(root: str, hash: str): str {
+    if hash.len() == 0usize {
+        return ""
+    }
+    let marker = "__LINC_DETAIL_SPLIT__"
+    return git_shell_command(root, "show --format=%B" + marker + " --numstat " + sh_quote(hash))
+}
+
+fn parse_git_commit_detail_result(r: &GitCommandResult): GitCommitDetail {
     let marker = "__LINC_DETAIL_SPLIT__"
     let mut out = GitCommitDetail { body: "", files: Vec::new() }
-    if hash.len() == 0usize {
+    if r.code != 0i64 {
         return out
     }
-    let r_opt: GitCommandResult? = run_git(root, "show --format=%B" + marker + " --numstat " + sh_quote(hash)) or { let _ = e; None }
-    match r_opt {
-        Some(r) => {
-            if r.code != 0i64 {
-                return out
-            }
-            let idx = r.output.index_of(marker)
-            if idx >= 0i64 {
-                let cut = idx as usize
-                out.body = r.output[..cut].trim_end()
-                out.files = parse_git_numstat_lines(r.output[cut + marker.len()..])
-            } else {
-                out.body = r.output.trim_end()
-            }
-        }
-        None => {}
+    let idx = r.output.index_of(marker)
+    if idx >= 0i64 {
+        let cut = idx as usize
+        out.body = r.output[..cut].trim_end()
+        out.files = parse_git_numstat_lines(r.output[cut + marker.len()..])
+    } else {
+        out.body = r.output.trim_end()
     }
     return out
+}
+
+/// 解析异步提交详情任务的输出。
+pub fn parse_git_commit_detail_shell(text: str): GitCommitDetail {
+    let r = parse_shell_output(text)
+    return parse_git_commit_detail_result(&r)
+}
+
+/// 一次 git 调用同时取提交说明正文与改动文件统计（同步接口；UI 线程请改用异步命令 + parse）。
+pub fn git_commit_detail(root: str, hash: str): GitCommitDetail {
+    if hash.len() == 0usize {
+        return GitCommitDetail { body: "", files: Vec::new() }
+    }
+    let cmd_r = git_commit_detail_command(root, hash)
+    let r_opt: GitCommandResult? = run_shell(cmd_r) or { let _ = e; None }
+    match r_opt {
+        Some(r) => { return parse_git_commit_detail_result(&r) },
+        None => {}
+    }
+    return GitCommitDetail { body: "", files: Vec::new() }
 }
 
 /// 本地分支列表（按最近提交时间倒序；`%x09` 分隔 HEAD 标记/短名/短 commit）。
