@@ -1155,6 +1155,10 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 if ed.set_status_hover(move_status) {
                     changed = true
                 }
+                let move_gutter = editor_gutter_hit(&ed, mx, my, cur_w as f32)
+                if ed.set_gutter_hover(move_gutter) {
+                    changed = true
+                }
                 if !dragging {
                     let hover_idx = sidebar_hover_index(&ed, mx, my, cur_w as f32, cur_h as f32)
                     if ed.set_sidebar_hover(hover_idx) {
@@ -1290,6 +1294,10 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 }
                 let up_status = status_hover_at_ed(&ed, mx, my, cur_w as f32, cur_h as f32)
                 if ed.set_status_hover(up_status) {
+                    changed = true
+                }
+                let up_gutter = editor_gutter_hit(&ed, mx, my, cur_w as f32)
+                if ed.set_gutter_hover(up_gutter) {
                     changed = true
                 }
             }

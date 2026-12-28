@@ -18,6 +18,38 @@ use @workspace::short_name
 /// 双击选词范围（同行内码点列，`end_col` 不含）。参照 Winc `movement::word_at`：
 /// 按字符类别（空白 / 标点 / 英文数字下划线 / 汉字 / 假名 / 谚文）取包含位置的最长同类区间，
 /// 光标紧跟在词后且当前字符非词时选择左侧的词。
+fn indent_cols(src: str): usize {
+    let mut cols = 0usize
+    for c in src.chars() {
+        if c == ' ' {
+            cols = cols + 1usize
+        } else if c == '\t' {
+            cols = cols + 4usize
+        } else {
+            break
+        }
+    }
+    return cols
+}
+
+pub fn line_indent_cols(src: str): usize {
+    return indent_cols(src)
+}
+
+fn is_closing_only_line(src: str): bool {
+    let tr = src.trim()
+    if tr.len() == 0usize {
+        return false
+    }
+    if tr == "}" || tr == "};" || tr == "}," || tr == "})" || tr == "]}" {
+        return true
+    }
+    if tr == "]" || tr == "];" || tr == "]," || tr == ")" || tr == ");" || tr == ")," {
+        return true
+    }
+    return false
+}
+
 pub copy struct WordBounds {
     pub line: usize,
     pub start_col: usize,
@@ -44,6 +76,10 @@ pub struct Document {
     pub binary_preview: bool,
     preferred_col: usize,
     preferred_active: bool,
+    /// 每行可折叠区间结束行（含，-1 表示该行不可折叠）；随内容变更重算。
+    pub fold_ends: Vec<i64>,
+    /// 当前折叠的起始行（header 行号）。
+    pub folded_starts: Vec<usize>,
 }
 
 impl Document {
@@ -64,8 +100,11 @@ impl Document {
             binary_preview: false,
             preferred_col: 0usize,
             preferred_active: false,
+            fold_ends: Vec::new(),
+            folded_starts: Vec::new(),
         }
         doc.refresh_max_line()
+        doc.refresh_fold_ends()
         return doc
     }
 
@@ -98,6 +137,121 @@ impl Document {
     fn refresh_metrics(&mut self) {
         self.dirty = self.buffer.text() != self.saved_text
         self.refresh_max_line()
+        self.refresh_fold_ends()
+    }
+
+    fn refresh_fold_ends(&mut self) {
+        let n = self.buffer.lines.len()
+        let mut ends: Vec<i64> = Vec::new()
+        let mut i = 0usize
+        while i < n {
+            ends.push(-1i64)
+            i = i + 1usize
+        }
+        let mut stack_lines: Vec<usize> = Vec::new()
+        let mut stack_indents: Vec<usize> = Vec::new()
+        let mut last_nonblank: i64 = -1i64
+        let mut li = 0usize
+        while li < n {
+            let src = self.buffer.line(li)
+            if src.trim().len() == 0usize {
+                li = li + 1usize
+                continue
+            }
+            let ind = indent_cols(src)
+            let mut popping = true
+            while popping {
+                let slen = stack_indents.len()
+                if slen == 0usize {
+                    popping = false
+                } else if stack_indents[slen - 1usize] < ind {
+                    popping = false
+                } else {
+                    let s_idx = stack_lines.pop() or 0usize
+                    let base = stack_indents.pop() or 0usize
+                    let mut e = (li as i64) - 1i64
+                    if base == ind && is_closing_only_line(src) {
+                        e = li as i64
+                    }
+                    if e > s_idx as i64 {
+                        ends[s_idx] = e
+                    }
+                }
+            }
+            stack_lines.push(li)
+            stack_indents.push(ind)
+            last_nonblank = li as i64
+            li = li + 1usize
+        }
+        while stack_lines.len() > 0usize {
+            let s_idx = stack_lines.pop() or 0usize
+            let _base = stack_indents.pop() or 0usize
+            if last_nonblank > s_idx as i64 {
+                ends[s_idx] = last_nonblank
+            }
+        }
+        self.fold_ends = ends
+        let mut kept: Vec<usize> = Vec::new()
+        let mut fi = 0usize
+        while fi < self.folded_starts.len() {
+            let st = self.folded_starts[fi]
+            if st < n && self.fold_ends[st] > st as i64 {
+                kept.push(st)
+            }
+            fi = fi + 1usize
+        }
+        self.folded_starts = kept
+    }
+
+    fn fold_end_for(&self, li: usize): i64 {
+        if li >= self.fold_ends.len() {
+            return -1i64
+        }
+        return self.fold_ends[li]
+    }
+
+    fn is_folded(&self, li: usize): bool {
+        let mut i = 0usize
+        while i < self.folded_starts.len() {
+            if self.folded_starts[i] == li {
+                return true
+            }
+            i = i + 1usize
+        }
+        return false
+    }
+
+    fn is_line_hidden(&self, li: usize): bool {
+        let mut i = 0usize
+        while i < self.folded_starts.len() {
+            let st = self.folded_starts[i]
+            if li > st && (li as i64) <= self.fold_ends[st] {
+                return true
+            }
+            i = i + 1usize
+        }
+        return false
+    }
+
+    fn toggle_fold_line(&mut self, li: usize): bool {
+        if li >= self.fold_ends.len() || self.fold_ends[li] <= li as i64 {
+            return false
+        }
+        let mut found = -1i64
+        let mut i = 0usize
+        while i < self.folded_starts.len() {
+            if self.folded_starts[i] == li {
+                found = i as i64
+                break
+            }
+            i = i + 1usize
+        }
+        if found >= 0i64 {
+            let _ = self.folded_starts.remove(found as usize)
+            return true
+        }
+        self.folded_starts.push(li)
+        return true
     }
 
     fn max_line_width(&self): f32 {

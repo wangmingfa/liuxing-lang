@@ -440,6 +440,8 @@ pub struct Editor {
     pub tab_hover: i32,
     /// 状态栏 hover：0=无，1=终端图标入口（与 view 的 STATUS_HOVER_* 对齐）。
     pub status_hover: i32,
+    /// 鼠标是否悬停在编辑区行号栏（gutter）：只有悬停时才显示折叠按钮图标。
+    pub gutter_hover: bool,
     pub query: str,
     /// IME 预编辑（marked）文本与其中的 UTF-8 字节光标偏移。
     pub ime_preedit: str,
@@ -593,6 +595,7 @@ impl Editor {
             chrome_hover: 0i32,
             tab_hover: -1i32,
             status_hover: 0i32,
+            gutter_hover: false,
             query: "",
             ime_preedit: "",
             ime_cursor: 0usize,
@@ -2482,6 +2485,15 @@ impl Editor {
             return false
         }
         self.status_hover = next
+        return true
+    }
+
+    /// 设置行号栏 hover（显示折叠按钮图标）；返回是否变化。
+    fn set_gutter_hover(&mut self, hovered: bool): bool {
+        if self.gutter_hover == hovered {
+            return false
+        }
+        self.gutter_hover = hovered
         return true
     }
 
