@@ -157,6 +157,9 @@ use linc::fileicons::file_icon_color
 use linc::fileicons::folder_icon_name
 use linc::fileicons::has_file_icon
 use linc::view::render_frame_cached
+use linc::view::render_frame_hud
+use linc::view::HUD_RIGHT
+use linc::view::HUD_TOP
 use linc::view::status_cursor_text
 use linc::view::status_file_format_text
 use linc::view::status_path_text
@@ -173,6 +176,9 @@ use linc::watcher::file_stamp
 use linc::watcher::same_tree_signature
 use linc::watcher::tree_signature
 use linc::watcher::WATCH_INTERVAL_MS
+use linc::lxui::hud::hud_label
+use linc::lxui::hud::hud_state_with
+use linc::lxui::hud::hud_tick
 use linc::view::CHAR_WIDTH
 use linc::view::EDITOR_FONT_SIZE
 use linc::view::EDITOR_GAP
@@ -4038,6 +4044,57 @@ fn check_status_bar() {
     assert(max_x >= 620i64)
 }
 
+/// HUD 浮层回归：FPS 文本统计 + 右上角悬浮（不挤压其他区域、不改动其余像素）。
+fn check_hud_overlay() {
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/hud-overlay.lx", "fn main() {\n    println(\"hud\")\n}\n")
+    let mut hud = hud_state_with(1000i64, 12i64)
+    assert(hud_label(&hud) == "-- FPS")
+    let _ = hud_tick(&mut hud, 0i64)
+    let mut t = 20i64
+    while t <= 1000i64 {
+        let _ = hud_tick(&mut hud, t)
+        t = t + 20i64
+    }
+    assert(hud_label(&hud) == "50 FPS")
+
+    let w = 640i64
+    let h = 400i64
+    let before = render_frame(&ed, 640.0f32, 400.0f32, 1.0f32)
+    let with_hud = render_frame_hud(&ed, 640.0f32, 400.0f32, 1.0f32, &hud)
+    assert(before.width == with_hud.width && before.height == with_hud.height)
+    // HUD 贴右上角：上半区右侧出现差异像素，其余区域与无 HUD 渲染逐像素一致
+    // （浮层不参与布局，不挤压顶栏标签、编辑区与状态栏）。
+    let hud_x0 = w - 100i64
+    let hud_y1 = 40i64
+    let mut inside = 0i64
+    let mut outside = 0i64
+    let mut y = 0i64
+    while y < h {
+        let mut x = 0i64
+        while x < w {
+            let off = ((y * w + x) * 4i64) as usize
+            let mut diff = false
+            if with_hud.pixels[off] != before.pixels[off] || with_hud.pixels[off + 1] != before.pixels[off + 1] || with_hud.pixels[off + 2] != before.pixels[off + 2] || with_hud.pixels[off + 3] != before.pixels[off + 3] {
+                diff = true
+            }
+            if diff {
+                if x >= hud_x0 && y < hud_y1 {
+                    inside = inside + 1i64
+                } else {
+                    outside = outside + 1i64
+                }
+            }
+            x = x + 1i64
+        }
+        y = y + 1i64
+    }
+    assert(inside > 200i64)
+    assert(outside == 0i64)
+    // 浮层默认贴窗口右上角（胶囊高 22，顶距 7，右距 10）。
+    assert(HUD_RIGHT == 10.0f32 && HUD_TOP == 7.0f32)
+}
+
 fn syntax_color_is(r: f32, g: f32, b: f32, hex: u32): bool {
     let er = (((hex >> 16) & 0xFF) as f32) / 255.0f32
     let eg = (((hex >> 8) & 0xFF) as f32) / 255.0f32
@@ -4096,6 +4153,7 @@ fn main() {
     check_tabs_layout()
     check_immersive_chrome()
     check_status_bar()
+    check_hud_overlay()
     check_syntax_colors()
     check_editing_selection_clipboard()
     check_find_scroll_sidebar()

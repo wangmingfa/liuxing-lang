@@ -85,7 +85,7 @@ use @view::frame_bitmap_new
 use @view::frame_state_new
 use @view::hit_test_in
 use @view::hit_test_in_height
-use @view::render_frame_cached
+use @view::render_frame_cached_hud
 use @view::viewport_lines_for
 use @view::HitTarget
 use @watcher::WATCH_INTERVAL_MS
@@ -156,6 +156,8 @@ use lxpf::window::window_is_active
 use lxpf::window::window_width
 use lxpf::window::window_scale
 use lxpf::window::window_set_traffic_lights_current
+use lxui::hud::hud_state_new
+use lxui::hud::hud_tick
 use lxui::log::log
 use lxui::log::set_log_sink
 use lxui::window_chrome::center_traffic_lights_at
@@ -411,8 +413,10 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
     let _ = ed.set_viewport_lines(viewport_lines_for(cur_h as f32))
     let mut fstate = frame_state_new()
     let mut fbmp = frame_bitmap_new()
+    // 右上角实时 FPS HUD：首帧显示占位文本，事件循环每轮按时间节拍采样，窗口满后刷新。
+    let mut hud = hud_state_new()
     log("首帧渲染开始")
-    let out0 = render_frame_cached(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp)
+    let out0 = render_frame_cached_hud(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp, &hud)
     log("首帧渲染完成 redrawn=" + (if out0.redrawn { "true" } else { "false" }))
     if out0.redrawn {
         let bw = fbmp.width
@@ -1154,6 +1158,10 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             }
             render_needed = true
         }
+        // 实时 FPS HUD：每轮主循环采样一次（内部按最小帧间隔节流），显示文本变化时重绘。
+        if running && hud_tick(&mut hud, monotonic_ms()) {
+            render_needed = true
+        }
         if render_needed && running {
             let now_render = monotonic_ms()
             let mut queued = EVENT_NONE
@@ -1170,7 +1178,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             }
             if should_present {
                 last_frame_ms = monotonic_ms()
-                let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp)
+                let out = render_frame_cached_hud(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp, &hud)
                 if out.redrawn {
                     let bw = fbmp.width
                     let bh = fbmp.height

@@ -886,3 +886,13 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - `packages/linc/view.lx`：新增 `editor_gutter_hit(ed, x, y, window_width)`，判定行号栏区域（编辑内容左内边距至正文左缘，且纵向命中可见编辑行）。
   - `packages/linc/app.lx`：事件循环新增最近点击时间/位置/次数状态与拖选模式（0 字符、2 词、3 行）；`HitTarget::Editor` 按下时计算连击次数并分派单击定位、双击选词、三击或行号栏选整行，记录拖选锚点；`MOUSE_DRAG` 按模式调用按词/按行/按字符扩展选区，保留原有上下边缘自动滚动。
 - **回归**：`interaction_check::check_editor_multi_click_selection` 覆盖连击计数（400ms/4px/3→1 循环）、英文/数字下划线选词、连续汉字选词、词尾边界选左词、按词左右拖选、整行选择（含换行/末行）、按行拖选、行号栏命中与正文区排除；`interaction_check=ok`。
+
+## 46. 2026-12-28 右上角实时 FPS HUD 悬浮显示
+
+在 `packages/lxui` 新增 `hud.lx`（见 lxui 设计稿 §7.193）后，Linc 把实时 FPS HUD 悬浮到窗口右上角，作为不挤压任何区域的浮层：
+
+- **视图（`view.lx`）**：新增常量 `HUD_RIGHT=10`/`HUD_TOP=7`；`build_shell_hud(ed, width, height, scale, hud)` 在 `build_shell` 壳树最上层用 `<container direction="stack" w=width h=height>` 叠加 `lxui::hud::hud_overlay_state(hud, &theme, HUD_RIGHT, HUD_TOP)`（绝对定位 + `ignores_pointer`，位于 palette/LSP 等浮层之上）；`render_frame_hud` 用于无头像素回归；`render_frame_cached` 抽出共享的 `render_root_cached`，新增 `render_frame_cached_hud` 走 HUD 壳树；原 `build_shell`/`render_frame`/`render_frame_cached` 保持无 HUD 行为不变（无头快照/旧测试不受影响）。HUD 不进入任何 `hit_test*`/`editor_pos_at*` 几何路径，命中/拖拽/悬停逻辑不变。
+- **事件循环（`app.lx`）**：`run_window` 持有 `lxui::hud::hud_state_new()`；首帧与每次 damage 重绘改用 `render_frame_cached_hud(..., &hud)`；每轮主循环在渲染判定前调用 `hud_tick(&mut hud, monotonic_ms())`（每轮采样、12ms 最小帧间隔节流、500ms 窗口统计实际主循环帧率），仅在显示文本变化时置 `render_needed = true`（稳定 60fps 时不做额外全量重绘/送帧）；首帧显示 `-- FPS`，约 500ms 后显示实测 `NN FPS`。
+- **样式**：22px 高半透明深色胶囊 + 1px 细边框 + 11px 等宽文字，随 linc 当前主题（暗/亮/高对比度）适配；贴窗口右上角（右 10、顶 7），覆盖在顶栏标签区域之上但不移动/不压缩标签、编辑区与状态栏。
+- **回归**：`packages/linc/examples/interaction_check/main.lx` 新增 `check_hud_overlay`：以 20ms 节拍驱动 1s 窗口断言 `50 FPS`；对比 `render_frame` 与 `render_frame_hud`（640×400）统计差异像素，断言差异全部落在右上角 HUD 区域（`x >= w-100 && y < 40`，>200 像素）且其余区域逐像素一致（证明浮层不挤压其他区域），并校验 `HUD_RIGHT==10`/`HUD_TOP==7`；`examples/interaction_check/lx.toml` 通过 `linc::lxui::hud` 引用 HUD 状态。
+- **文档**：同步 `packages/lxui/README.md`、`packages/linc/README.md`、lxui 设计稿 §7.193 与本节。

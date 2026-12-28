@@ -2850,6 +2850,11 @@ fn stage8_window_chrome_layout_and_applier() {
 }
 
 #[test]
+fn hud_demo_covers_fps_embed_and_overlay() {
+    run_lxui_demo("hud_demo", &["hud_demo=ok"]);
+}
+
+#[test]
 fn lxpf_window_e2e_presents_lxui_frame() {
     let root = repo_root();
     let dir = std::env::temp_dir().join(format!("lx-lxpf-window-e2e-{}", std::process::id()));

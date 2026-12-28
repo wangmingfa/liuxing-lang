@@ -84,6 +84,8 @@ use lxui::font::get_text_mono_metrics
 use lxui::font::grapheme_advance
 use lxui::font::set_text_mono_metrics
 use lxui::font::squeeze_between
+use lxui::hud::hud_overlay_state
+use lxui::hud::HudState
 use lxui::paint::render_widget
 use lxui::png::encode
 use lxui::style::Style
@@ -142,6 +144,10 @@ pub const EDITOR_PAD: f32 = 8.0f32
 pub const EDITOR_GAP: f32 = 4.0f32
 pub const LINE_HEIGHT: f32 = 15.6f32
 pub const STATUS_HEIGHT: f32 = 24.0f32
+/// 右上角 HUD 浮层距窗口右缘/顶缘的距离（逻辑点）：与 22px 胶囊配合贴住右上角，
+/// 绝对定位不参与布局，不挤压顶栏标签、编辑区或状态栏。
+pub const HUD_RIGHT: f32 = 10.0f32
+pub const HUD_TOP: f32 = 7.0f32
 pub const TERMINAL_PANEL_H: f32 = 200.0f32
 pub const SEP_WIDTH: f32 = 1.0f32
 pub const LINE_TEXT_OFFSET: f32 = 54.6f32
@@ -2262,8 +2268,27 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     return root
 }
 
+/// 在壳树最上层叠加右上角 HUD 浮层：绝对定位、忽略指针，不参与布局，
+/// 不挤压顶栏标签/编辑区/状态栏，也不拦截下方控件的鼠标命中。
+pub fn build_shell_hud(ed: &Editor, width: f32, height: f32, scale: f32, hud: &HudState): Widget {
+    let base = build_shell(ed, width, height, scale)
+    let theme = theme_for(ed.theme_name)
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(base)
+    kids.push(hud_overlay_state(hud, &theme, HUD_RIGHT, HUD_TOP))
+    return single(ui`<container direction="stack" w="${width}" h="${height}">...${kids}</container>`)
+}
+
 pub fn render_frame(ed: &Editor, width: f32, height: f32, scale: f32): Bitmap {
     let root = build_shell(ed, width, height, scale)
+    let theme = theme_for(ed.theme_name)
+    let bmp = render_widget(&root, width, height, theme.background, &theme, scale)
+    return bmp
+}
+
+/// 带右上角 HUD 的整帧渲染（无头快照/像素回归用）。
+pub fn render_frame_hud(ed: &Editor, width: f32, height: f32, scale: f32, hud: &HudState): Bitmap {
+    let root = build_shell_hud(ed, width, height, scale, hud)
     let theme = theme_for(ed.theme_name)
     let bmp = render_widget(&root, width, height, theme.background, &theme, scale)
     return bmp
@@ -2279,18 +2304,30 @@ pub fn frame_bitmap_new(): Bitmap {
     return Bitmap::filled(0, 0, Theme::dark().background)
 }
 
+/// 带 damage 跟踪的渲染共享实现：按 root 求解布局并做帧间 damage 重绘。
+fn render_root_cached(root: &Widget, width: f32, height: f32, scale: f32, state: &mut FrameState, bmp: &mut Bitmap, theme: &Theme): FrameOutput {
+    let pw = (width * scale).ceil() as i32
+    let ph = (height * scale).ceil() as i32
+    let tree = layout_widget_themed(root, width, height, scale, theme)
+    if bmp.width != pw || bmp.height != ph {
+        *bmp = Bitmap::filled(pw, ph, theme.background)
+    }
+    return lxui_render_frame(state, bmp, root, &tree, width, height, theme, scale)
+}
+
 /// 带 damage 跟踪的渲染：只有存在变化面积时才重新绘制位图（`redrawn=true`）；
 /// 尺寸/主题变化自动全量重绘。调用方根据 `FrameOutput.redrawn` 决定是否送帧。
 pub fn render_frame_cached(ed: &Editor, width: f32, height: f32, scale: f32, state: &mut FrameState, bmp: &mut Bitmap): FrameOutput {
     let theme = theme_for(ed.theme_name)
-    let pw = (width * scale).ceil() as i32
-    let ph = (height * scale).ceil() as i32
     let root = build_shell(ed, width, height, scale)
-    let tree = layout_widget_themed(&root, width, height, scale, &theme)
-    if bmp.width != pw || bmp.height != ph {
-        *bmp = Bitmap::filled(pw, ph, theme.background)
-    }
-    return lxui_render_frame(state, bmp, &root, &tree, width, height, &theme, scale)
+    return render_root_cached(&root, width, height, scale, state, bmp, &theme)
+}
+
+/// 带右上角 HUD 的 damage 渲染：HUD 文本变化只重绘 HUD 覆盖的面积。
+pub fn render_frame_cached_hud(ed: &Editor, width: f32, height: f32, scale: f32, state: &mut FrameState, bmp: &mut Bitmap, hud: &HudState): FrameOutput {
+    let theme = theme_for(ed.theme_name)
+    let root = build_shell_hud(ed, width, height, scale, hud)
+    return render_root_cached(&root, width, height, scale, state, bmp, &theme)
 }
 
 pub fn render_png(ed: &Editor, width: f32, height: f32): Vec<u8> {

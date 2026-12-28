@@ -2440,3 +2440,12 @@ PROGRESS 293 引入 `glyph_scaled_cache` 时键只有（码点, 目标字号桶�
 - **语义**：通用样式标签（`container`/`row`/`column`/`stack`/`boxed`/`scroll`/`rich-spans`/`text`/`icon`/`canvas`/`painter`）沿用 §7.191——`style` 作为基底，其余标签属性逐项叠加；构造器标签（`button`/`text-input`/`radio` 等）——`style` 直接覆盖构造器的默认样式（如 `button` 默认 `w_fill/rounded(6)/h(32)`），未传时完全保持默认。需要保留构造器默认尺寸时在自定义 `Style` 里显式写回即可。
 - **`<canvas>`/`<painter>` 修复**：此前函数内 `let st = style_attrs(...)` 未用到，`bg`/`rounded`/`style` 等属性被静默丢弃；现改为基底 `Style::default().w(w).h(h)`（保留默认尺寸）并通过 `Widget { style: st, ..Widget::canvas(w, h) }` 写回，通用样式属性与 `style` 均生效。
 - **示例与回归**：`packages/lxui/examples/dsl/main.lx` 新增 `<button>`/`<text-input>`/`<radio>` 带 `style` 覆盖（输出 `dsl style_tags button=true/true input=true radio=true`），`<canvas>` 增加 `bg`/`rounded` 断言（输出 `dsl canvas on_paint=true w=true bg=true rad=3`）；`crates/lx/tests/lxui.rs::dsl_demo_declarative_tags_bindings_and_layouts` 同步断言。
+
+### 7.193 HUD 实时 FPS 组件（`hud.lx`）
+
+为让应用壳在不挤压布局的前提下显示实时帧率，新增纯 lx 模块 `packages/lxui/hud.lx`（不依赖 lxpf/平台层）：
+
+- **统计（`HudState`）**：`hud_state_new()` 默认 500ms 统计窗口 + 12ms 最小帧间隔（`hud_state_with(window_ms, min_frame_ms)` 可调，`window_ms <= 0` 回退 500、`min_frame_ms < 0` 回退 0），`hud_reset` 回到未采样；`hud_tick(state, now_ms)` 每帧记录一次宿主单调时间戳（`now_ms >= last_frame_ms + min_frame_ms` 才计帧，避免高频输入事件把事件循环轮次虚算成帧；时钟回退直接重开窗口不产生负值）；窗口满时 `fps = window_frames * 1000 / elapsed`，刷新整数文本 `"N FPS"`（`hud_format_fps`，NaN/负数按 0、上限 9999），并**仅当显示整数变化时返回 true** 供宿主触发重绘；首窗口完成前显示 `-- FPS`（`HUD_PENDING_TEXT`），`hud_measured` 表示是否已有实测值；`hud_tick_now` 以 `monotonic_ms()` 为时间戳的快捷入口。
+- **内嵌（`hud_embed`/`hud_embed_state`）**：返回流式胶囊节点，直接放进任意容器的 children 像普通子节点一样参与排布（占据自身位置）；胶囊样式 `hud_style(theme)`：行向、垂直居中、高 `HUD_HEIGHT=22`、水平内边距 `HUD_PAD_X=8`、圆角 `HUD_RADIUS=6`、等宽 `HUD_FONT_SIZE=11` 文字、主题适配半透明底色（`background.mix(foreground, 0.10).alpha(0.92)`）+ 细边框 `border.alpha(0.9)`。
+- **悬浮（`hud_overlay`/`hud_overlay_state`/`hud_overlay_top_right`）**：胶囊样式叠加 `absolute().right(right).top(top)` 并 `ignores_pointer(true)`，放进 stack/overlay 容器即按距父容器右/上边缘定位（默认 `HUD_DEFAULT_RIGHT=8`/`HUD_DEFAULT_TOP=7`）：不参与流式布局、不挤压其他区域、不拦截下方控件的指针命中。
+- **示例与回归**：新增 `packages/lxui/examples/hud_demo/` 覆盖初始占位/格式取整与钳制、50 FPS（20ms 间隔、1s 窗口 50 帧 → `50 FPS` 且窗口满返回变化、稳态不变不标记变化）、20 FPS 掉帧、每 1ms 高频调用被节流在 82–84fps、时钟回退非负、内嵌容器占位且兄弟节点下移、stack 内右上角悬浮底层内容保持整窗不被挤压/忽略指针/像素绘制且远端背景不变；输出 `hud_demo=ok`，由 `crates/lx/tests/lxui.rs::hud_demo_covers_fps_embed_and_overlay` 回归。Linc 侧接入见 Winc 复刻设计稿 §46。
