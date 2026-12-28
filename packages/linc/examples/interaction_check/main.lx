@@ -3363,6 +3363,14 @@ fn check_git_integration() {
     assert(linc::git::git_blame_time_text(1797904800i64, 28800i64, 1797904800i64 + 19800i64) == "今天 10:00")
     assert(linc::git::git_blame_time_text(1797904800i64, 28800i64, 1797904800i64 + 90000i64) == "昨天 10:00")
 
+    // 长输出解析回归：git 命令输出由 join 一次拼回，数千行也必须完整保留且不残留尾换行。
+    let long_r = run_shell("seq 1 3000; echo __LINC_EXIT__0") or { let _ = e; panic("unexpected error") }
+    assert(long_r.code == 0i64)
+    let long_lines = long_r.output.split("\n").collect()
+    assert(long_lines.len() == 3000usize && long_lines[0] == "1" && long_lines[2999] == "3000")
+    let trim_r = run_shell("printf 'a\n\n\n'; echo __LINC_EXIT__0") or { let _ = e; panic("unexpected error") }
+    assert(trim_r.code == 0i64 && trim_r.output == "a")
+
     // 真实临时仓库：状态、差异、暂存、提交、历史与冲突渲染。
     let stamp = to_string(monotonic_ms() as i64)
     let tmp = "/tmp/linc_git_check_" + stamp

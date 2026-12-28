@@ -1238,3 +1238,11 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **接线**：`view.lx::build_tab_menu` 直接调用 `@tab_bar::tab_menu_overlay(&items, &ed.tab_menu, ...)`；`app.lx`/`keymap.lx` 改用 `ed.tab_menu.open` 字段与公开方法，右键打开/切换、鼠标悬停与点击执行、外部/Esc 关闭、滚轮/IME/按键模态守卫及设置弹窗互斥均保持不变。
 - **回归**：`interaction_check::check_tab_context_menu` 原有覆盖全部保持，并新增自定义动作码 101/103 的独立业务菜单回归（状态机/行命中/跳过禁用与分隔/悬停动作透出/关闭复位），验证公共能力不依赖 `Editor` 业务。
 - **验证**：`lx check packages/linc` 46 passed、`interaction_check=ok`、改动 `.lx` 的 `lx fmt --check`、`cargo fmt --all --check`。
+
+## 79. 2026-12-28 Git 命令输出 O(n²) 拼接导致高内存修复
+
+- **现象**：Linc 单进程 Activity Monitor 占用 888MB～1.27GB，启动 blame 时峰值可达约 3GB，空闲仍缓慢上涨。
+- **根因**：① `git.lx::parse_shell_output` 对 `split("\n")` 后的行逐行 `out = out + "\n" + lines[oi]`，676 行的 `main.lx` blame 输出 8747 行/300KB，累计产生约 2.7GB 中间字符串；`read_and_close_proc` 按 4KB chunk 累加同类。② lx GC 的 keepbuf 把同一函数作用域内的临时缓冲兜到函数返回才弹出，循环中所有中间字符串在 GC 看来都存活，自适应阈值被抬到 3.7GB，之后常驻高水位且空闲帧分配迟迟不触发回收。
+- **修复**：`parse_shell_output` 先收集 `body: Vec<str>` 再 `body.join("\n")` 一次分配（尾部换行用切片去掉）；`read_and_close_proc` 改 `chunks: Vec<str>` + `chunks.join("")`。
+- **验证**：`check_git_integration` 补 3000 行 `seq` 输出与尾换行裁剪断言，`interaction_check=ok`、`check-quick.sh linc` 全绿；无头启动 `LX_GC_STATS`：`committed 3.08GB→118MB`、`peak 3.08GB→118.6MB`、`threshold 3.68GB→123MB`；真实窗口空闲 footprint 约 99MB（峰值 116MB），无持续增长。踩坑记录见 `docs/pitfalls/linc-git-blame-output-quadratic-memory-v1.md`。
+

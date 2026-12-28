@@ -165,7 +165,9 @@ fn read_and_close_proc(p: Ptr<()>): str {
         buf.push(0u8)
         i = i + 1usize
     }
-    let mut text = ""
+    // 逐块收集后一次性 join：`text = text + chunk` 在循环里会产生 O(n²) 中间字符串，
+    // 且每次分配都留在当前函数作用域的 GC keeps 里，长输出会把峰值内存放大到 GB 级。
+    let mut chunks: Vec<str> = Vec::new()
     let mut loops = 0usize
     let mut eof = false
     while loops < 400usize && !eof {
@@ -175,10 +177,10 @@ fn read_and_close_proc(p: Ptr<()>): str {
             if k > buf.len() {
                 let cut = buf.len()
                 let chunk = &buf[0..cut]
-                text = text + decode_utf8(chunk)
+                chunks.push(decode_utf8(chunk))
             } else {
                 let chunk = &buf[0..k]
-                text = text + decode_utf8(chunk)
+                chunks.push(decode_utf8(chunk))
             }
         } else if n < 0i64 {
             eof = true
@@ -189,7 +191,7 @@ fn read_and_close_proc(p: Ptr<()>): str {
         loops = loops + 1usize
     }
     let _ = proc_close(p)
-    return text
+    return chunks.join("")
 }
 
 fn parse_shell_output(text: str): GitCommandResult {
@@ -205,15 +207,15 @@ fn parse_shell_output(text: str): GitCommandResult {
             break
         }
     }
-    let mut out = ""
+    // 用 join 一次分配拼回输出：逐行 `out = out + line` 是 O(n²)（git blame 数百 KB
+    // 输出会产生约 2.7GB 中间字符串），并因当前作用域 keeps 未弹出而全部驻留。
+    let mut body: Vec<str> = Vec::new()
     let mut oi = 0usize
     while oi < marker_line {
-        if oi > 0usize {
-            out = out + "\n"
-        }
-        out = out + lines[oi]
+        body.push(lines[oi])
         oi = oi + 1usize
     }
+    let mut out = body.join("\n")
     while out.ends_with("\n") {
         out = out[..out.len() - 1usize]
     }
