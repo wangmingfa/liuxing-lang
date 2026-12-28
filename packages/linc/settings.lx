@@ -1,0 +1,330 @@
+// Linc 设置弹窗的数据与几何（参照 Winc 设置浮层）：只读「快捷键」页。
+//
+// 首版范围：设置弹窗只提供快捷键查看（内置命令按常用/文件/编辑/查找/文件树/视图
+// 分组列出当前键位表绑定，禁止编辑/录制/改键），其余设置页与键位编辑后续再做
+// （登记在 .agents/TASKS.md）。本文件是纯 lx，不依赖 Editor/窗口平台，
+// 供 editor.lx（滚动上限/键位标签）与 view.lx（几何/绘制/命中）共用，避免两套数字漂移。
+
+use @keys::chord_label
+use @keys::Keymap
+
+// 卡片几何（对齐 Winc winc-theme SETTINGS_* / winc-layout settings）：
+pub const SETTINGS_CARD_W: f32 = 800.0f32
+pub const SETTINGS_CARD_H: f32 = 560.0f32
+pub const SETTINGS_MARGIN: f32 = 32.0f32
+pub const SETTINGS_NAV_W: f32 = 200.0f32
+pub const SETTINGS_HEADER_H: f32 = 52.0f32
+pub const SETTINGS_PAD: f32 = 20.0f32
+pub const SETTINGS_INSET: f32 = 14.0f32
+pub const SETTINGS_GROUP_GAP: f32 = 16.0f32
+pub const SETTINGS_TITLE_H: f32 = 26.0f32
+pub const SETTINGS_ROW_H: f32 = 34.0f32
+pub const SETTINGS_TOP_PAD: f32 = 12.0f32
+pub const SETTINGS_BOTTOM_PAD: f32 = 24.0f32
+pub const SETTINGS_RADIUS_CARD: f32 = 12.0f32
+pub const SETTINGS_RADIUS_GROUP: f32 = 10.0f32
+pub const SETTINGS_RADIUS_TAB: f32 = 8.0f32
+pub const SETTINGS_RADIUS_ROW: f32 = 6.0f32
+pub const SETTINGS_NAV_ROW_H: f32 = 28.0f32
+pub const SETTINGS_CLOSE_SIZE: f32 = 28.0f32
+pub const SETTINGS_CLOSE_INSET: f32 = 12.0f32
+pub const SETTINGS_CHIP_H: f32 = 20.0f32
+pub const SETTINGS_CHIP_PAD: f32 = 7.0f32
+pub const SETTINGS_CHIP_GAP: f32 = 6.0f32
+pub const SETTINGS_SCROLL_TRACK_W: f32 = 4.0f32
+pub const SETTINGS_SCROLL_HOVER_W: f32 = 6.0f32
+pub const SETTINGS_SCROLL_RIGHT: f32 = 7.0f32
+pub const SETTINGS_SCROLL_INSET: f32 = 4.0f32
+pub const SETTINGS_SCROLL_MIN_THUMB: f32 = 24.0f32
+
+/// 卡片内矩形（窗口逻辑坐标）。
+pub struct SettingsRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+pub struct ShortcutGroup {
+    pub title: str,
+    pub actions: Vec<str>,
+}
+
+/// 快捷键页分组（对齐 Winc 内置六组：常用/文件/编辑/查找/文件树/视图）。
+pub fn shortcut_groups(): Vec<ShortcutGroup> {
+    let mut out: Vec<ShortcutGroup> = Vec::new()
+
+    let mut general: Vec<str> = Vec::new()
+    general.push("settings")
+    general.push("command_palette")
+    general.push("quick_open")
+    general.push("cycle_theme")
+    general.push("theme_dark")
+    general.push("theme_light")
+    general.push("theme_contrast")
+    out.push(ShortcutGroup { title: "常用", actions: general })
+
+    let mut file: Vec<str> = Vec::new()
+    file.push("save")
+    file.push("close")
+    file.push("reopen")
+    file.push("preview_toggle")
+    file.push("preview_refresh")
+    file.push("lx_run")
+    file.push("lx_check")
+    out.push(ShortcutGroup { title: "文件", actions: file })
+
+    let mut edit: Vec<str> = Vec::new()
+    edit.push("undo")
+    edit.push("redo")
+    edit.push("copy")
+    edit.push("cut")
+    edit.push("paste")
+    edit.push("select_all")
+    edit.push("replace_all")
+    edit.push("vim_toggle")
+    out.push(ShortcutGroup { title: "编辑", actions: edit })
+
+    let mut find: Vec<str> = Vec::new()
+    find.push("find_next")
+    find.push("project_search")
+    find.push("project_replace")
+    find.push("panel_case")
+    find.push("panel_word")
+    find.push("panel_regex")
+    out.push(ShortcutGroup { title: "查找", actions: find })
+
+    let mut tree: Vec<str> = Vec::new()
+    tree.push("toggle_sidebar")
+    tree.push("git_status")
+    tree.push("git_diff")
+    tree.push("git_stage")
+    tree.push("git_commit")
+    tree.push("git_history")
+    tree.push("git_refresh")
+    tree.push("git_log_toggle")
+    tree.push("git_source_control")
+    tree.push("terminal_toggle")
+    tree.push("terminal_new")
+    tree.push("terminal_close")
+    tree.push("terminal_clear")
+    tree.push("remote_disconnect")
+    tree.push("remote_reconnect")
+    out.push(ShortcutGroup { title: "文件树", actions: tree })
+
+    let mut view: Vec<str> = Vec::new()
+    view.push("lsp_completion")
+    view.push("lsp_hover")
+    view.push("lsp_definition")
+    view.push("lsp_rename")
+    view.push("lsp_format")
+    view.push("lsp_code_action")
+    view.push("lsp_cancel")
+    view.push("lsp_signature")
+    view.push("lsp_document_symbols")
+    view.push("lsp_workspace_symbols")
+    view.push("lsp_inlay_hints")
+    view.push("lsp_next_diagnostic")
+    view.push("lsp_prev_diagnostic")
+    view.push("lsp_diagnostics")
+    out.push(ShortcutGroup { title: "视图", actions: view })
+
+    return out
+}
+
+/// 内置快捷键行数（含当前未绑定的内置命令；打开弹窗时动态核对一次）。
+pub fn settings_row_count(): usize {
+    let groups = shortcut_groups()
+    let mut total = 0usize
+    let mut i = 0usize
+    while i < groups.len() {
+        total = total + groups[i].actions.len()
+        i = i + 1usize
+    }
+    return total
+}
+
+/// 快捷键页内容总高度（滚动上限 = 内容高度 - 列表视口高度）。
+pub fn settings_content_height(): f32 {
+    let groups = shortcut_groups()
+    let mut h = SETTINGS_TOP_PAD + SETTINGS_BOTTOM_PAD
+    let mut i = 0usize
+    while i < groups.len() {
+        if i > 0usize {
+            h = h + SETTINGS_GROUP_GAP
+        }
+        h = h + SETTINGS_TITLE_H + (groups[i].actions.len() as f32) * SETTINGS_ROW_H
+        i = i + 1usize
+    }
+    return h
+}
+
+/// 卡片尺寸：800×560，四周至少留 32pt；窗口更小时等比收缩（不出现负宽高）。
+pub fn settings_card_width(window_width: f32): f32 {
+    let avail = window_width - SETTINGS_MARGIN * 2.0f32
+    if avail <= 0.0f32 {
+        return 0.0f32
+    }
+    if avail < SETTINGS_CARD_W {
+        return avail
+    }
+    return SETTINGS_CARD_W
+}
+
+pub fn settings_card_height(window_height: f32): f32 {
+    let avail = window_height - SETTINGS_MARGIN * 2.0f32
+    if avail <= 0.0f32 {
+        return 0.0f32
+    }
+    if avail < SETTINGS_CARD_H {
+        return avail
+    }
+    return SETTINGS_CARD_H
+}
+
+pub fn settings_nav_width(card_w: f32): f32 {
+    if card_w < SETTINGS_NAV_W {
+        return card_w
+    }
+    return SETTINGS_NAV_W
+}
+
+/// 居中卡片矩形。
+pub fn settings_card_rect(window_width: f32, window_height: f32): SettingsRect {
+    let w = settings_card_width(window_width)
+    let h = settings_card_height(window_height)
+    let mut x = (window_width - w) * 0.5f32
+    let mut y = (window_height - h) * 0.5f32
+    if x < 0.0f32 {
+        x = 0.0f32
+    }
+    if y < 0.0f32 {
+        y = 0.0f32
+    }
+    return SettingsRect { x: x, y: y, w: w, h: h }
+}
+
+pub fn settings_rect_contains(r: &SettingsRect, x: f32, y: f32): bool {
+    return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+
+/// 快捷键列表视口（卡片右侧标题栏以下区域；滚动内容在此矩形内裁剪）。
+pub fn settings_list_rect(window_width: f32, window_height: f32): SettingsRect {
+    let card = settings_card_rect(window_width, window_height)
+    let nav_w = settings_nav_width(card.w)
+    let mut lh = card.h - SETTINGS_HEADER_H
+    if lh < 0.0f32 {
+        lh = 0.0f32
+    }
+    return SettingsRect { x: card.x + nav_w, y: card.y + SETTINGS_HEADER_H, w: card.w - nav_w, h: lh }
+}
+
+pub fn settings_max_scroll(window_height: f32): f32 {
+    let list_h = settings_card_height(window_height) - SETTINGS_HEADER_H
+    if list_h <= 0.0f32 {
+        return 0.0f32
+    }
+    let max = settings_content_height() - list_h
+    if max > 0.0f32 {
+        return max
+    }
+    return 0.0f32
+}
+
+pub fn settings_clamp_scroll(scroll: f32, window_height: f32): f32 {
+    if !(scroll > 0.0f32) {
+        return 0.0f32
+    }
+    let max = settings_max_scroll(window_height)
+    if scroll > max {
+        return max
+    }
+    return scroll
+}
+
+/// 某内置命令的显示名（参照 Winc 中文命令名；未知回退原 action id）。
+pub fn settings_action_title(action: str): str {
+    return match action {
+        "settings" => "设置",
+        "command_palette" => "命令面板…",
+        "quick_open" => "快速打开…",
+        "cycle_theme" => "循环切换主题",
+        "theme_dark" => "主题：暗色",
+        "theme_light" => "主题：亮色",
+        "theme_contrast" => "主题：高对比度",
+        "save" => "保存",
+        "close" => "关闭标签页",
+        "reopen" => "重新打开关闭的标签页",
+        "preview_toggle" => "切换预览分栏",
+        "preview_refresh" => "刷新预览",
+        "lx_run" => "运行当前 LX 文件",
+        "lx_check" => "检查当前 LX 文件",
+        "undo" => "撤销",
+        "redo" => "重做",
+        "copy" => "复制",
+        "cut" => "剪切",
+        "paste" => "粘贴",
+        "select_all" => "全选",
+        "replace_all" => "全部替换",
+        "vim_toggle" => "切换 Vim 模式",
+        "find_next" => "查找下一个",
+        "project_search" => "在项目中搜索…",
+        "project_replace" => "在项目中替换…",
+        "panel_case" => "区分大小写",
+        "panel_word" => "全词匹配",
+        "panel_regex" => "正则表达式",
+        "toggle_sidebar" => "显示或隐藏侧栏",
+        "git_status" => "打开源代码管理",
+        "git_diff" => "显示差异",
+        "git_stage" => "暂存 / 取消暂存文件",
+        "git_commit" => "提交已暂存更改…",
+        "git_history" => "文件历史",
+        "git_refresh" => "刷新 Git 状态",
+        "git_log_toggle" => "切换 Git 日志面板",
+        "git_source_control" => "切换源代码管理侧栏",
+        "terminal_toggle" => "切换终端面板",
+        "terminal_new" => "新建终端",
+        "terminal_close" => "关闭终端",
+        "terminal_clear" => "清空终端",
+        "remote_disconnect" => "断开远程连接",
+        "remote_reconnect" => "重新连接远程",
+        "lsp_completion" => "补全",
+        "lsp_hover" => "悬浮提示",
+        "lsp_definition" => "跳转到定义",
+        "lsp_rename" => "重命名符号…",
+        "lsp_format" => "格式化文档",
+        "lsp_code_action" => "代码操作",
+        "lsp_cancel" => "取消 LSP 请求",
+        "lsp_signature" => "签名帮助",
+        "lsp_document_symbols" => "文档符号",
+        "lsp_workspace_symbols" => "工作区符号",
+        "lsp_inlay_hints" => "切换内嵌提示",
+        "lsp_next_diagnostic" => "下一个诊断",
+        "lsp_prev_diagnostic" => "上一个诊断",
+        "lsp_diagnostics" => "诊断面板",
+        _ => action,
+    }
+}
+
+/// 生效上下文提示（对齐 Winc 快捷键页行尾灰字；组名已说明范围的编辑/查找/文件树不再重复）。
+pub fn settings_action_note(action: str): str {
+    if action == "panel_case" || action == "panel_word" || action == "panel_regex" {
+        return "搜索面板"
+    }
+    return ""
+}
+
+/// 某 action 在当前键位表中的全部绑定标签（保留声明顺序；未绑定返回空列表）。
+/// 与 `keys::action_hint` 只取第一条不同：重做等支持多键位的 command 在只读页全部展示。
+pub fn settings_key_labels(km: &Keymap, action: str): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    let mut i = 0usize
+    while i < km.bindings.len() {
+        let b = &km.bindings[i]
+        if b.action == action {
+            out.push(chord_label(&b.chord))
+        }
+        i = i + 1usize
+    }
+    return out
+}
