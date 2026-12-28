@@ -1054,3 +1054,16 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **实现**：`packages/linc/view.lx` 的 gutter 前缀生成不再按 `li == cursor_line` 切换 `"> "`，改为所有行统一使用两列空白 `"  " + diag_mark + prefix + " "`；保留两列宽度不收缩，确保当前行切换时行号与正文列位置不漂移，诊断标记（`✕`/`!`/`·`）与行号仍按原位置绘制。
 - **回归**：`packages/linc/examples/interaction_check/main.lx::check_ui_scrollbar_cursor_menu` 新增当前行 gutter 前两列像素扫描断言，确保其中不出现亮色 `>` 字形像素，同时保留既有的 gutter 等宽与光标右侧无正文像素断言。
 - **验证**：`interaction_check=ok`、`lx check packages/linc` 43 通过、`check-quick.sh linc` 全绿、改过文档 `--verify-output` 通过。
+## 59. 2026-12-28 lxui 非阻塞后台任务标准落地与 Git 日志面板异步化
+
+用户追问「是不是应该把耗时操作用异步或者新线程去执行，防止卡死 UI」，并在比较方案 A（非阻塞子进程轮询）/B（后台线程+队列）/C（同步缓存）后确认方案 A，要求把「不要在 UI 里做耗时操作」定为 `lxui` 标准、落到 `packages/lxui`。
+
+- **lxui 标准**：新增纯 lx、平台解耦模块 `packages/lxui/async_job.lx`（详见 lxui 设计稿 §7.198）：宿主注入五个必须立即返回的进程钩子；`AsyncJobs` 按 slot+generation 管理任务，`async_jobs_submit` 提交、`async_jobs_poll` 每帧非阻塞推进、`async_jobs_cancel_slot`/`cancel_all` 取消、`async_job_text` 完成时统一 UTF-8 解码；约定 UI 线程不做阻塞等待/遍历/同步网络/休眠，过期 generation 事件丢弃，退出取消全部任务。`lxpf::process` 新增 `proc_exit_code`（POSIX 回收后取退出码，未回收/Windows 为 -1）。
+- **Linc 进程适配**：新增 `packages/linc/async_proc.lx`：用槽位表把 `Ptr<()>` 映射为正整数 ID 注入 `set_process_backend`：`spawn` 调 `proc_spawn`，`read` 用 `proc_read(timeout=0)`，`alive` 用 `proc_is_alive`，`close` 先 `proc_exit_code` 再 `proc_close`，`terminate` 调 `proc_terminate`；`Editor::new` 调 `ensure_async_process_backend()`。
+- **Git 日志面板与详情异步化**：
+  - `git.lx` 保留同步函数兼容数据层测试，新增异步用公开构造/解析：`git_log_branches_command`、`git_log_commits_command`、`git_log_commit_detail_command`、`parse_git_log_branches_shell`、`parse_git_log_commits_shell`、`parse_git_commit_detail_shell`；`git_log_panel_data` 与 `git_commit_detail` 复用解析逻辑。
+  - `editor.lx`：`Editor` 新增 `async_jobs`、`git_log_loading`/`git_log_branches_loading`/`git_log_detail_loading`、`git_log_load_error`、`git_log_generation`/`git_log_detail_generation`、`git_log_detail_pending_hash`/`git_log_pending_open_hash`；`refresh_git_panels` 立即提交分支与提交两个后台任务并置 loading 返回（sidebar_git 的 worktrees/stashes/latest 仍同步，作为后续迁移项登记看板）；`git_log_select_commit` 同 hash 缓存命中直接复用、否则提交详情任务并清空旧详情；`open_git_log_for_hash` 记录 pending hash，提交列表返回后定位并设置状态；`poll_async_jobs` 按 generation 应用 branches/commits/detail 完成事件，提交列表落地后保留选中或选第一条并请求详情；`has_pending_async_jobs`/`cancel_async_jobs` 管理在途任务与退出撤销。
+  - `app.lx`：主循环每轮 `sync_terminal_island` 后调用 `ed.poll_async_jobs()`，有变化置 `render_needed`；有在途任务时 `wait_event` 上限缩到 8ms；确认退出时 `ed.cancel_async_jobs()`。
+  - `view.lx`：提交列表为空时按 loading/error 显示「正在加载提交…」或错误文案；详情加载中摘要行显示「正在加载提交详情…」；不重新引入 `overflow_hidden`。
+- **回归**：`interaction_check::check_git_panels` 新增 `pump_editor_async` 自旋轮询 helper（无内置 sleep），断言打开面板立即返回且 `git_log_loading`/`git_log_branches_loading` 为真、列表暂空、有在途任务，轮询后 branches/commits/detail 落地；连续切换分支验证同槽覆盖只落地最后一次结果；`open_git_log_for_hash` 先返回 true/有在途任务，轮询后选中目标提交；同步调整分支切换断言等待、状态栏图标测试打开面板后轮询。`lxui::examples/async_job_demo` 输出 `async_job_demo=ok`。`lx check packages/lxui`、`lx check packages/linc`、`interaction_check=ok`、`check-quick.sh linc` 与文档 `--verify-output` 全绿。
+- **后续**：其余仍在 UI 线程同步执行的 git 操作（`Editor::new`/`refresh_git` 的 status/blame、Source Control 的 worktrees/stashes/latest、diff/commit 动作等）登记到 `.agents/TASKS.md` 待认领，后续按同一 `async_job` 标准迁移。

@@ -438,7 +438,8 @@ fn git_log_detail_x(width: f32): f32 {
 }
 
 fn git_log_center_w(ed: &Editor, width: f32): f32 {
-    let mut w = git_log_detail_x(width) - git_log_center_x0(ed, width) - 1.0f32
+    // 中列夹在两条 1px 竖向分隔线之间：宽度必须精确等于可用空间，避免内容把列宽撑大。
+    let mut w = git_log_detail_x(width) - git_log_center_x0(ed, width) - 2.0f32
     if w < 0.0f32 {
         w = 0.0f32
     }
@@ -2615,6 +2616,34 @@ fn ellipsize_chars(s: str, max_chars: usize): str {
     return out + "…"
 }
 
+/// 按真实字体前进宽度（像素）省略文本，避免中文等宽字符按字符数估算后撑破固定列宽。
+fn ellipsize_px(s: str, max_w: f32, size: f32): str {
+    if text_width(s, size, 1.0f32) <= max_w {
+        return s
+    }
+    let ell_w = text_width("…", size, 1.0f32)
+    if max_w <= ell_w {
+        return "…"
+    }
+    let cs: Vec<char> = s.chars().collect()
+    let mut out = ""
+    let mut used = 0.0f32
+    let mut i = 0usize
+    while i < cs.len() {
+        let mut one: Vec<char> = Vec::new()
+        one.push(cs[i])
+        let piece = str::from_chars(one)
+        let adv = text_width(piece, size, 1.0f32)
+        if used + adv + ell_w > max_w {
+            break
+        }
+        out = out + piece
+        used = used + adv
+        i = i + 1usize
+    }
+    return out + "…"
+}
+
 fn scm_stash_label(raw: str): str {
     let parts: Vec<str> = raw.split("\t").collect()
     if parts.len() >= 2usize {
@@ -2818,13 +2847,11 @@ fn build_git_log_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
     let mut max_rows = (avail_h / GIT_LOG_ROW_H) as usize
     if max_rows < 1usize { max_rows = 1usize }
     // 提交列表固定列宽左对齐：圆点 | hash | 说明(自适应) | 分支标签 | 作者 | 时间；
-    // 每列容器宽度固定，说明列 w_fill 吃掉剩余空间，各行列起点不再随内容宽度漂移。
+    // 每列宽度按像素固定，文本按真实字体宽度省略，列宽不会随可见行的内容长度变化而抖动。
     let row_inner_w = center_w - 18.0f32
     let fixed_cols_w = GIT_LOG_DOT_W + GIT_LOG_HASH_W + GIT_LOG_REFS_W + GIT_LOG_AUTHOR_W + GIT_LOG_TIME_W
     let mut subject_room = row_inner_w - fixed_cols_w
-    if subject_room < 48.0f32 { subject_room = 48.0f32 }
-    let mut subject_chars = (subject_room / 5.8f32) as usize
-    if subject_chars < 8usize { subject_chars = 8usize }
+    if subject_room < 8.0f32 { subject_room = 8.0f32 }
     let mut vi = ed.git_log_scroll
     let mut shown = 0usize
     while vi < ed.git_log_view.len() && shown < max_rows {
@@ -2842,34 +2869,44 @@ fn build_git_log_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
         hash_k.push(plain_span_widget(c.short_hash, theme.muted_foreground, 10.0f32))
         rk.push(single(ui`<container direction="row" w="${GIT_LOG_HASH_W}" h="${GIT_LOG_ROW_H}" items_center>...${hash_k}</container>`))
         let mut subj_k: Vec<Widget> = Vec::new()
-        subj_k.push(plain_span_widget(ellipsize_chars(c.subject, subject_chars), if sel { theme.foreground } else { theme.foreground.mix(&theme.muted_foreground, 0.3f32) }, 11.0f32))
+        subj_k.push(plain_span_widget(ellipsize_px(c.subject, subject_room, 11.0f32), if sel { theme.foreground } else { theme.foreground.mix(&theme.muted_foreground, 0.3f32) }, 11.0f32))
         rk.push(single(ui`<container direction="row" w_fill h="${GIT_LOG_ROW_H}" items_center>...${subj_k}</container>`))
         let mut ref_k: Vec<Widget> = Vec::new()
         let rf = git_first_ref(c.refs)
         if rf.len() > 0usize {
             let mut pk: Vec<Widget> = Vec::new()
-            pk.push(plain_span_widget(ellipsize_chars(rf, 12usize), theme.accent, 9.0f32))
+            pk.push(plain_span_widget(ellipsize_px(rf, GIT_LOG_REFS_W - 12.0f32, 9.0f32), theme.accent, 9.0f32))
             ref_k.push(single(ui`<container direction="row" h="16" pl="4" pr="4" items_center rounded="4" bg="${theme.accent.alpha(0.16f32)}">...${pk}</container>`))
         }
         rk.push(single(ui`<container direction="row" w="${GIT_LOG_REFS_W}" h="${GIT_LOG_ROW_H}" items_center>...${ref_k}</container>`))
         let mut auth_k: Vec<Widget> = Vec::new()
-        auth_k.push(plain_span_widget(ellipsize_chars(c.author, 10usize), theme.muted_foreground, 10.0f32))
+        auth_k.push(plain_span_widget(ellipsize_px(c.author, GIT_LOG_AUTHOR_W - 2.0f32, 10.0f32), theme.muted_foreground, 10.0f32))
         rk.push(single(ui`<container direction="row" w="${GIT_LOG_AUTHOR_W}" h="${GIT_LOG_ROW_H}" items_center>...${auth_k}</container>`))
         let mut time_k: Vec<Widget> = Vec::new()
-        time_k.push(plain_span_widget(git_blame_time_text(c.author_time, c.author_offset, now), theme.muted_foreground, 10.0f32))
+        let time_text = git_blame_time_text(c.author_time, c.author_offset, now)
+        time_k.push(plain_span_widget(ellipsize_px(time_text, GIT_LOG_TIME_W - 2.0f32, 10.0f32), theme.muted_foreground, 10.0f32))
         rk.push(single(ui`<container direction="row" w="${GIT_LOG_TIME_W}" h="${GIT_LOG_ROW_H}" items_center>...${time_k}</container>`))
         list_kids.push(single(ui`<container direction="row" w_fill h="${GIT_LOG_ROW_H}" pl="5" pr="5" gap="0" items_center rounded="4" bg="${rbg}">...${rk}</container>`))
         vi = vi + 1usize
         shown = shown + 1usize
     }
     if list_kids.len() == 0usize {
-        list_kids.push(plain_span_widget("没有匹配的提交", theme.muted_foreground, 11.0f32))
+        let empty_text = if ed.git_log_loading {
+            "正在加载提交…"
+        } else if ed.git_log_load_error.len() > 0usize {
+            ed.git_log_load_error
+        } else {
+            "没有匹配的提交"
+        }
+        list_kids.push(plain_span_widget(empty_text, theme.muted_foreground, 11.0f32))
     }
     let commit_list = single(ui`<container direction="column" w_fill h_fill pl="4" pr="4" gap="0">...${list_kids}</container>`)
     let mut center_kids: Vec<Widget> = Vec::new()
     center_kids.push(filter_row)
     center_kids.push(commit_list)
-    let center_col = single(ui`<container direction="column" w_fill h_fill gap="0">...${center_kids}</container>`)
+    // 关键：中列使用显式固定宽度（而不是 w_fill）。w_fill 在 lxui 布局里会保留自然内容宽度下限，
+    // 可见提交的说明文字一变长就会把中列撑宽、挤动右侧详情列，滚动时表现为宽度抖动。
+    let center_col = single(ui`<container direction="column" w="${center_w}" h_fill gap="0">...${center_kids}</container>`)
 
     // 右列：提交详情 + 改动文件列表；按可视行数切片，内容超出时由详情滚动条/滚轮滚动。
     let mut detail_kids: Vec<Widget> = Vec::new()
@@ -2918,6 +2955,12 @@ fn build_git_log_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
             if drow < meta_lines.len() {
                 if drow as i64 == summary_index {
                     let mut sum_k: Vec<Widget> = Vec::new()
+                    if ed.git_log_detail_loading && ed.git_log_detail_hash.len() == 0usize {
+                        sum_k.push(plain_span_widget("正在加载提交详情…", theme.muted_foreground, 10.5f32))
+                        detail_kids.push(single(ui`<container direction="row" w_fill h="${GIT_LOG_DETAIL_ROW_H}" gap="2" items_center>...${sum_k}</container>`))
+                        drow = drow + 1usize
+                        continue
+                    }
                     sum_k.push(plain_span_widget("更改了 " + to_string(ed.git_log_files.len() as i64) + " 个文件  ", theme.muted_foreground, 10.5f32))
                     sum_k.push(plain_span_widget("+" + to_string(adds), Color::hex(0x98c379), 10.5f32))
                     sum_k.push(plain_span_widget(" -" + to_string(dels), Color::hex(0xe06c75), 10.5f32))

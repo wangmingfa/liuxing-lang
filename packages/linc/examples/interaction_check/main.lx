@@ -52,6 +52,7 @@ use linc::git::git_log_full
 use linc::git::git_worktrees
 use linc::git::git_stashes
 use linc::git::GitBranchInfo
+use linc::git::GitCommitInfo
 use linc::palette::PALETTE_CODE_ACTIONS
 use linc::palette::PALETTE_COMMANDS
 use linc::palette::PALETTE_COMMIT
@@ -2464,7 +2465,9 @@ fn check_lsp_protocol() {
         expect_bytes = expect_bytes + 1i64
         pi = pi + 1usize
     }
-    assert((num_text.trim().to_i64() or -1i64) == expect_bytes)
+    let parsed_len = num_text.trim().to_i64()
+    let parsed_bytes = parsed_len or { -1i64 }
+    assert(parsed_bytes == expect_bytes)
     let mut fb = frame_buffer_new()
     let bs = framed.to_bytes()
     let mut bi = 0usize
@@ -3399,6 +3402,15 @@ fn zip_single_entry(name: str, data: &[u8], method: i64, uncomp_size: i64): Vec<
     return out
 }
 
+/// 自旋轮询 lxui 异步任务直到全部完成（无内置 sleep；用于验证非阻塞 UI 状态机结果落地）。
+fn pump_editor_async(ed: &mut Editor) {
+    let deadline = monotonic_ms() + 10000i64
+    while ed.has_pending_async_jobs() && monotonic_ms() < deadline {
+        let _ = ed.poll_async_jobs()
+    }
+    let _ = ed.poll_async_jobs()
+}
+
 fn check_git_panels() {
     // 动作/键位/命令面板注册。
     assert(is_known_action("git_log_toggle") && is_known_action("git_source_control"))
@@ -3472,6 +3484,11 @@ fn check_git_panels() {
     assert(!ed.git_log_visible && !ed.sidebar_git)
     assert(ed.dispatch_action("git_log_toggle"))
     assert(ed.git_log_visible && !ed.git_log_filter_focus)
+    // 异步标准：打开面板立即返回（loading=true、后台任务在途），不阻塞 UI 线程等待 git。
+    assert(ed.git_log_loading && ed.git_log_branches_loading)
+    assert(ed.git_commits.len() == 0usize && ed.has_pending_async_jobs())
+    pump_editor_async(&mut ed)
+    assert(!ed.git_log_loading && !ed.git_log_branches_loading && !ed.has_pending_async_jobs())
     assert(ed.git_commits.len() == 2usize && ed.git_branches.len() == 3usize)
     assert(ed.git_log_view.len() == 2usize && ed.git_log_selected.len() > 0usize)
     assert(ed.git_log_body.contains("feat: add b") && ed.git_log_files.len() == 1usize)
@@ -3492,13 +3509,25 @@ fn check_git_panels() {
     }
     assert(ed.git_log_view.len() == 2usize)
     assert(ed.git_log_set_branch("side"))
+    pump_editor_async(&mut ed)
     assert(ed.git_log_view.len() == 1usize)
     assert(ed.git_commits[ed.git_log_view[0]].subject == "init: add a")
     assert(ed.git_log_set_branch("feat/panel"))
+    pump_editor_async(&mut ed)
     assert(ed.git_log_view.len() == 2usize)
     assert(ed.git_log_set_branch(""))
+    pump_editor_async(&mut ed)
     assert(ed.git_log_view.len() == 2usize)
+    // 连续切换分支：同槽位新任务覆盖旧任务（旧代结果不会回填），最终只落地最后一次筛选。
+    assert(ed.git_log_set_branch("side"))
+    assert(ed.git_log_set_branch("feat/panel"))
+    pump_editor_async(&mut ed)
+    assert(ed.git_log_branch == "feat/panel" && ed.git_log_view.len() == 2usize)
+    assert(ed.git_log_set_branch(""))
+    pump_editor_async(&mut ed)
     assert(ed.open_git_log_for_hash(latest_hash))
+    assert(ed.has_pending_async_jobs())
+    pump_editor_async(&mut ed)
     assert(ed.git_log_selected == latest_hash)
 
     // 底部 Git 日志面板几何与命中：关闭/刷新/筛选/分支/提交行，且滚轮优先归面板。
@@ -3609,6 +3638,64 @@ fn check_git_panels() {
     while ed.git_log_view.len() > 2usize {
         let _ = ed.git_log_view.pop()
     }
+    // 回归：提交列表滚动时中列宽度不得随可见提交说明的文字宽度变化而抖动。
+    // 旧实现中列 w_fill 会保留自然内容宽度下限，超长中文说明把中列撑宽并挤动右侧详情列；
+    // 这里构造首行超长中文说明与短说明两种滚动位置，右侧详情列像素必须完全一致。
+    assert(ed.set_scroll_hover(SCROLL_HOVER_NONE))
+    assert(ed.set_scrollbar_hover(SCROLL_HOVER_NONE))
+    let saved_scroll = ed.git_log_scroll
+    let base_commit = ed.git_commits[0]
+    let long_subject = "这是一个用于验证提交列表滚动宽度稳定的超长中文提交说明非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常长"
+    let long_idx = ed.git_commits.len()
+    ed.git_commits.push(GitCommitInfo {
+        hash: "long0000000000000000000000000000000000000",
+        short_hash: "long000",
+        author: "很长的中文作者名字",
+        email: base_commit.email,
+        author_time: base_commit.author_time,
+        author_offset: base_commit.author_offset,
+        parents: base_commit.parents,
+        refs: "feat/一个非常非常长的中文分支标签名称",
+        subject: long_subject,
+    })
+    let cvis2 = linc::view::git_log_commit_visible_rows(&ed, h)
+    let mut fill_i = 0usize
+    while ed.git_log_view.len() < cvis2 + 3usize {
+        if fill_i == 0usize {
+            ed.git_log_view.push(long_idx)
+        } else {
+            ed.git_log_view.push(0usize)
+        }
+        fill_i = fill_i + 1usize
+    }
+    ed.git_log_scroll = 0usize
+    let frame_long = render_frame(&ed, w, h, 1.0f32)
+    ed.git_log_scroll = 1usize
+    let frame_short = render_frame(&ed, w, h, 1.0f32)
+    let dx_i = (w - ISLAND_MARGIN - linc::view::git_log_detail_w(w)) as i64
+    let dr_i = (w - ISLAND_MARGIN - 1.0f32) as i64
+    let dt_i = (ptop + linc::view::GIT_LOG_HEADER_H) as i64
+    let db_i = (ptop + ph - 1.0f32) as i64
+    let fw_i = frame_long.width as i64
+    let mut detail_diff = 0i32
+    let mut yy = dt_i
+    while yy < db_i {
+        let mut xx = dx_i
+        while xx < dr_i {
+            let pi = ((yy * fw_i + xx) * 4i64) as usize
+            if frame_long.pixels[pi] != frame_short.pixels[pi] || frame_long.pixels[pi + 1] != frame_short.pixels[pi + 1] || frame_long.pixels[pi + 2] != frame_short.pixels[pi + 2] {
+                detail_diff = detail_diff + 1i32
+            }
+            xx = xx + 1i64
+        }
+        yy = yy + 1i64
+    }
+    assert(detail_diff == 0i32)
+    while ed.git_log_view.len() > 2usize {
+        let _ = ed.git_log_view.pop()
+    }
+    let _ = ed.git_commits.pop()
+    ed.git_log_scroll = saved_scroll
     let f0 = ed.git_log_files[0]
     let mut extra_f = 0usize
     while extra_f < 15usize {
@@ -4631,6 +4718,7 @@ fn check_git_log_status_button() {
     let closed = render_frame(&ed, w, h, 1.0f32)
     assert(ed.dispatch_action("git_log_toggle"))
     assert(ed.git_log_visible && !ed.terminal.visible)
+    pump_editor_async(&mut ed)
     let opened = render_frame(&ed, w, h, 1.0f32)
     let icon_left = (w - ISLAND_MARGIN - STATUS_TERMINAL_SIZE - STATUS_ICON_GAP - STATUS_GIT_LOG_SIZE) as i64
     let icon_right = (w - ISLAND_MARGIN - STATUS_TERMINAL_SIZE - STATUS_ICON_GAP) as i64
