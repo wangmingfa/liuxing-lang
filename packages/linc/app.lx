@@ -29,7 +29,10 @@ use @vim_state::VIM_INSERT
 use @keymap::CLIPBOARD_COPY
 use @keymap::CLIPBOARD_CUT
 use @keymap::CLIPBOARD_PASTE
-use @scroll::discrete_scroll_lines
+use @scroll::wheel_scroll_px
+use @scroll::wheel_line_px
+use @scroll::WHEEL_LINES
+use @scroll::PRECISE_LINE_PX
 use @scroll::ScrollAccumulator
 use @selection::Position
 use @session::session_data_dir
@@ -48,6 +51,7 @@ use @view::editor_scroll_height
 use @view::in_sidebar_x
 use @view::lines_top
 use @view::LINE_HEIGHT
+use @view::CHAR_WIDTH
 use @view::editor_scrollbar_hit
 use @view::editor_hscrollbar_hit
 use @view::hscrollbar_grab_offset
@@ -68,7 +72,6 @@ use @view::sidebar_scrollbar_hit
 use @view::SCROLL_HOVER_EDITOR
 use @view::SCROLL_HOVER_EDITOR_H
 use @view::terminal_top
-use @view::SIDEBAR_ITEM_H
 use @view::frame_bitmap_new
 use @view::frame_state_new
 use @view::hit_test_in
@@ -93,7 +96,6 @@ use lxpf::input::MOD_SHIFT
 use lxpf::input::MOD_ALT
 use lxpf::input::MOD_CTRL
 use lxpf::input::MOUSE_MOVE
-use lxpf::input::event_scroll_delta
 use lxpf::input::event_scroll_dy
 use lxpf::input::event_scroll_dx
 use lxpf::input::event_scroll_precise
@@ -391,6 +393,8 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
     let mut scroll_drag_grab = 0.0f32
     let mut scroll_acc = ScrollAccumulator::new()
     let mut h_scroll_acc = 0.0f32
+    let mut h_wheel_acc = 0.0f32
+    let mut term_scroll_acc = 0.0f32
     let mut last_watch_ms = monotonic_ms()
     let session_dir = session_data_dir()
     let mut last_session_ms = monotonic_ms()
@@ -849,73 +853,87 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 render_needed = true
             }
         } else if ev == EVENT_SCROLL {
-            let raw_lines = if event_scroll_precise(window) != 0 {
-                scroll_acc.push_precise(event_scroll_dy(window))
-            } else {
-                scroll_acc.reset()
-                discrete_scroll_lines(event_scroll_delta(window))
-            }
+            let precise = event_scroll_precise(window) != 0
+            let raw_dy = event_scroll_dy(window)
+            let wheel_dx = event_scroll_dx(window)
             let wheel_x = event_mouse_x(window) as f32
             let wheel_y = event_mouse_y(window) as f32
-            let shift_wheel = (event_modifiers(window) & MOD_SHIFT) != 0
-            let wheel_dx = event_scroll_dx(window)
+            let wheel_mods = event_modifiers(window)
+            let shift_wheel = (wheel_mods & MOD_SHIFT) != 0
+            let alt_wheel = (wheel_mods & MOD_ALT) != 0
             let editor_left = editor_origin_x(&ed) + 8.0f32
             let editor_right = editor_left + editor_scroll_width(&ed, cur_w as f32)
             let pointer_in_editor = wheel_x >= editor_left && wheel_x < editor_right && wheel_y >= lines_top() && wheel_y < lines_top() + editor_scroll_height(cur_h as f32)
+            let terminal_takes_wheel = ed.terminal.visible && ed.terminal.focused
             let mut h_scrolled = false
-            let mut lines = raw_lines
-            if pointer_in_editor && !(ed.terminal.visible && ed.terminal.focused) {
+            // 纵向逻辑像素增量（正数向下）；Shift+滚轮/横向轮需转横向时置 0。
+            let mut v_delta_px = wheel_scroll_px(raw_dy, precise, LINE_HEIGHT, alt_wheel)
+            if pointer_in_editor && !terminal_takes_wheel {
                 let h_max = editor_h_max_scroll(&ed, cur_w as f32)
-                if shift_wheel && wheel_dx == 0.0f32 {
-                    if lines != 0 {
-                        let h_delta = lines * 48i64
-                        h_scrolled = ed.scroll_horizontal_by(h_delta, h_max)
-                        lines = 0i64
+                let abs_dx = if wheel_dx < 0.0f32 { -wheel_dx } else { wheel_dx }
+                let abs_dy = if raw_dy < 0.0f32 { -raw_dy } else { raw_dy }
+                if shift_wheel && wheel_dx == 0.0f32 && !precise {
+                    // 鼠标滚轮按住 Shift：竖直格数按横向字符步长（每格 3 个字符宽）滚动。
+                    h_wheel_acc = h_wheel_acc + wheel_line_px(-raw_dy, CHAR_WIDTH, alt_wheel)
+                    let mut hstep = h_wheel_acc as i64
+                    h_wheel_acc = h_wheel_acc - (hstep as f32)
+                    if hstep != 0 {
+                        h_scrolled = ed.scroll_horizontal_by(hstep, h_max)
                     }
-                } else if wheel_dx != 0.0f32 {
-                    h_scroll_acc = h_scroll_acc + wheel_dx
-                    let mut hstep = 0i64
-                    if h_scroll_acc >= 1.0f32 {
-                        hstep = h_scroll_acc as i64
-                        h_scroll_acc = h_scroll_acc - (hstep as f32)
-                    } else if h_scroll_acc <= -1.0f32 {
-                        hstep = h_scroll_acc as i64
-                        h_scroll_acc = h_scroll_acc - (hstep as f32)
-                    }
+                    v_delta_px = 0.0f32
+                } else if wheel_dx != 0.0f32 && abs_dx > abs_dy {
+                    // 横向滚动/触控板横向滑动：按事件主方向只滚横向，避免斜向滚动时左右抖动。
+                    let dx_px = if precise { wheel_dx } else { wheel_line_px(wheel_dx, CHAR_WIDTH, alt_wheel) }
+                    h_scroll_acc = h_scroll_acc + dx_px
+                    let mut hstep = h_scroll_acc as i64
+                    h_scroll_acc = h_scroll_acc - (hstep as f32)
                     if hstep != 0 {
                         h_scrolled = ed.scroll_horizontal_by(-hstep, h_max)
                     }
+                    v_delta_px = 0.0f32
+                } else if wheel_dx != 0.0f32 {
+                    // 竖直为主方向：忽略伴生的横向分量，并清掉旧的横向余量。
+                    h_scroll_acc = 0.0f32
                 }
+            }
+            let mut term_lines = 0i32
+            let v_step = if terminal_takes_wheel {
+                let lines_f = if precise {
+                    (-raw_dy) / PRECISE_LINE_PX
+                } else {
+                    (-raw_dy) * WHEEL_LINES
+                } + term_scroll_acc
+                term_lines = lines_f as i32
+                term_scroll_acc = lines_f - (term_lines as f32)
+                0i32
+            } else {
+                scroll_acc.push_px(v_delta_px)
             }
             let mut term_wheel_sent = false
             let wheel_hover = ed.set_scroll_hover(scroll_hover_region_at(&ed, wheel_x, wheel_y, cur_w as f32, cur_h as f32))
             let wheel_thumb = ed.set_scrollbar_hover(scrollbar_thumb_hover_at(&ed, wheel_x, wheel_y, cur_w as f32, cur_h as f32))
             let scroll_hover_changed = wheel_hover || wheel_thumb
-            if lines != 0 && ed.terminal.visible && ed.terminal.focused {
+            if term_lines != 0 && terminal_takes_wheel {
                 let term_top = terminal_top(cur_h as f32)
-                let wx = event_mouse_x(window) as f32
-                let wy = event_mouse_y(window) as f32
-                let wk = if lines < 0 { 3i32 } else { 4i32 }
-                if wy >= term_top && terminal_panel_mouse_at(&mut ed.terminal, wk, 0i32, wx - editor_origin_x(&ed), wy, term_top, 0i32) {
+                let wk = if term_lines < 0 { 3i32 } else { 4i32 }
+                if wheel_y >= term_top && terminal_panel_mouse_at(&mut ed.terminal, wk, 0i32, wheel_x - editor_origin_x(&ed), wheel_y, term_top, 0i32) {
                     term_wheel_sent = true
                 }
             }
             let scrolled = if term_wheel_sent {
                 true
-            } else if lines != 0 && ed.terminal.visible && ed.terminal.focused {
-                terminal_panel_scroll(&mut ed.terminal, lines as i32)
+            } else if term_lines != 0 && terminal_takes_wheel {
+                terminal_panel_scroll(&mut ed.terminal, term_lines)
                 true
-            } else if lines != 0 {
-                let wx = event_mouse_x(window) as f32
-                let wy = event_mouse_y(window) as f32
-                if ed.show_sidebar && in_sidebar_x(wx) && wy >= sidebar_items_top() && wy < sidebar_items_top() + sidebar_scroll_height(cur_h as f32) {
+            } else if v_step != 0 && !terminal_takes_wheel {
+                if ed.show_sidebar && in_sidebar_x(wheel_x) && wheel_y >= sidebar_items_top() && wheel_y < sidebar_items_top() + sidebar_scroll_height(cur_h as f32) {
                     let max_scroll = sidebar_max_scroll(&ed, cur_h as f32)
-                    let did_scroll = ed.scroll_sidebar_by((lines * SIDEBAR_ITEM_H as i64) as i32, max_scroll)
+                    let did_scroll = ed.scroll_sidebar_by(v_step, max_scroll)
                     // 滚轮滚动后同一指针位置指向别的行，重算悬停高亮。
-                    let _ = ed.set_sidebar_hover(sidebar_hover_index(&ed, wx, wy, cur_h as f32))
+                    let _ = ed.set_sidebar_hover(sidebar_hover_index(&ed, wheel_x, wheel_y, cur_h as f32))
                     did_scroll
                 } else {
-                    ed.scroll_by_px((lines as f32) * SIDEBAR_ITEM_H, LINE_HEIGHT)
+                    ed.scroll_by_px(v_step as f32, LINE_HEIGHT)
                 }
             } else {
                 false

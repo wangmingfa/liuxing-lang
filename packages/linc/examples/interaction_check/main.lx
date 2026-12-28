@@ -58,7 +58,10 @@ use linc::palette::PALETTE_PROJECT_REPLACE
 use linc::palette::PALETTE_PROJECT_SEARCH
 use linc::palette::PALETTE_QUICK_OPEN
 use linc::palette::PALETTE_RENAME
-use linc::scroll::discrete_scroll_lines
+use linc::scroll::wheel_scroll_px
+use linc::scroll::wheel_line_px
+use linc::scroll::WHEEL_LINES
+use linc::scroll::FAST_WHEEL
 use linc::scroll::ScrollAccumulator
 use linc::scroll::PRECISE_LINE_PX
 use linc::search::replace_all_text
@@ -497,7 +500,7 @@ fn check_no_overflow_scroll_is_noop() {
 }
 
 fn check_editor_smooth_wheel_scroll() {
-    // 编辑区滚轮按像素滚动：每格与侧栏同为 SIDEBAR_ITEM_H=24px，不再被 LINE_HEIGHT 缩水。
+    // 编辑区滚轮按逻辑像素平滑滚动（滚轮输入换算见 scroll.lx；这里验证 24px 亚行偏移）。
     let mut ed = Editor::new(".")
     let mut text = ""
     let mut i = 0usize
@@ -507,7 +510,7 @@ fn check_editor_smooth_wheel_scroll() {
     }
     let _ = ed.open_text("/tmp/smooth_scroll.txt", text)
     ed.viewport_lines = 5usize
-    assert(ed.scroll_by_px(SIDEBAR_ITEM_H, LINE_HEIGHT))
+    assert(ed.scroll_by_px(24.0f32, LINE_HEIGHT))
     assert(ed.viewport_top == 1usize)
     assert(ed.viewport_frac_px > 8.3f32 && ed.viewport_frac_px < 8.5f32)
     assert(editor_view_offset_px(&ed) == ed.viewport_frac_px)
@@ -827,23 +830,34 @@ fn check_session_hot_exit() {
 
 fn check_scroll_and_clipboard_classification() {
     let mut acc = ScrollAccumulator::new()
+    assert(WHEEL_LINES == 3.0f32 && FAST_WHEEL == 5.0f32)
     assert(PRECISE_LINE_PX == 12.0f32)
-    // 触摸板小像素增量累积：5 + 5 不足一行，再 +2 恰好一行（向上 = -1 行）。
-    assert(acc.push_precise(5.0f32) == 0i64)
-    assert(acc.push_precise(5.0f32) == 0i64)
-    assert(acc.push_precise(2.0f32) == -1i64)
-    assert(acc.acc == 0.0f32)
-    // 向下大增量一次多行并保留余量。
-    assert(acc.push_precise(-30.0f32) == 2i64)
-    assert(acc.acc == -6.0f32)
-    assert(acc.push_precise(0.0f32) == 0i64)
+    // 触控板/精确滚动：dy 已是逻辑像素，1:1 使用（正数向下）。
+    assert(wheel_scroll_px(-5.0f32, true, 15.6f32, false) == 5.0f32)
+    assert(wheel_scroll_px(0.0f32, true, 15.6f32, false) == 0.0f32)
+    // 鼠标滚轮：每格 3 行；快速 20 格 = 60 行；Alt 再乘 5。
+    let one = wheel_scroll_px(1.0f32, false, 15.6f32, false)
+    assert(one < -46.7f32 && one > -46.9f32)
+    let fast = wheel_scroll_px(20.0f32, false, 15.6f32, false)
+    assert(fast < -935.0f32 && fast > -937.0f32)
+    let alt = wheel_scroll_px(1.0f32, false, 15.6f32, true)
+    assert(alt < -233.9f32 && alt > -234.1f32)
+    let hstep = wheel_line_px(1.0f32, 7.8f32, false)
+    assert(hstep > 23.39f32 && hstep < 23.41f32)
+    // 慢速小数像素累积满 1px 才滚，余量保留；反向立即清掉旧方向余量。
+    assert(acc.push_px(0.4f32) == 0i32)
+    assert(acc.push_px(0.4f32) == 0i32)
+    assert(acc.push_px(0.4f32) == 1i32)
+    assert(acc.acc > 0.19f32 && acc.acc < 0.21f32)
+    assert(acc.push_px(3.5f32) == 3i32)
+    assert(acc.acc > 0.69f32 && acc.acc < 0.71f32)
+    assert(acc.push_px(-0.2f32) == 0i32)
+    assert(acc.acc < -0.19f32 && acc.acc > -0.21f32)
+    assert(acc.push_px(-1.0f32) == -1i32)
+    assert(acc.acc < -0.19f32 && acc.acc > -0.21f32)
+    assert(acc.push_px(0.0f32) == 0i32)
     acc.reset()
     assert(acc.acc == 0.0f32)
-    // 离散滚轮保持原灵敏度。
-    assert(discrete_scroll_lines(0) == 0i64)
-    assert(discrete_scroll_lines(1) == -1i64)
-    assert(discrete_scroll_lines(12) == -2i64)
-    assert(discrete_scroll_lines(-12) == 2i64)
     // Cmd/Ctrl + C/X/V 分类，Alt 组合不触发。
     assert(clipboard_action(8, false, false, true) == CLIPBOARD_COPY)
     assert(clipboard_action(7, true, false, false) == CLIPBOARD_CUT)

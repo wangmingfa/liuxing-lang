@@ -804,3 +804,12 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - `packages/linc/view.lx`：新增 `editor_view_offset_px`；行渲染多加载一行覆盖底缘露出的半行，gutter 与文本行容器同步设置物理 `scroll_y=v_px`，当前行背景与插入符纵坐标减 `view_off`；`editor_pos_at_in`/`editor_drag_pos_at_in` 行命中加亚行偏移并允许命中底缘半行；纵向滚动条几何按 `offset_frac` 连续移动。
   - `packages/linc/session.lx`：恢复会话重置 `viewport_frac_px`。
 - **回归**：`interaction_check` 新增 `check_editor_smooth_wheel_scroll`（24px 滚动得到 `viewport_top=1`、`frac≈8.4`，点击命中按亚行偏移映射到正确行，滚动条拇指前移，`scroll_by` 清余数，上下越界回到首尾整行且无溢出返回 `false`）。
+
+## 39. 2026-12-28 滚轮输入换算对齐 Winc（每格 3 行、触控板 1:1、慢速小数累积）
+
+- **问题**：Linc 鼠标快速滚轮一次仅翻约 7~8 行，而 Winc 同一次可翻 50~70 行；缓慢滚轮在 Linc 中完全无反应。根因是 `app.lx` 非精确滚轮走 `event_scroll_delta`（把 `scrollingDeltaY` 取整）再经 `discrete_scroll_lines(delta/12+1)`，既丢掉 macOS 慢速滚轮的小数/小整数增量，又把系统已按速度放大的格数压成每 12 单位才 1 步；触控板精确滚动按 12px/行再乘 24px，也比 Winc 慢约 2 倍。
+- **Winc 口径**（上游 `crates/winc-app/src/app/scroll/wheel.rs`）：macOS 传统鼠标滚轮 `scrollingDeltaY` 是 `LineDelta`（系统已按速度放大格数），`WHEEL_LINES=3`，每单位滚动 `3 * line_height` 逻辑像素，按住 Alt 再乘 `FAST_WHEEL=5`；触控板 `hasPreciseScrollingDeltas` 为 `PixelDelta`，按逻辑像素 1:1 滚动；横向 Shift+滚轮每单位为 3 个字符宽。
+- **实现**：
+  - `packages/linc/scroll.lx`：移除取整的 `discrete_scroll_lines`；新增 `WHEEL_LINES=3`、`FAST_WHEEL=5`、`wheel_scroll_px(dy, precise, line_h, fast)`（非精确 `-dy*3*line_h`，精确 `-dy` 1:1，均返回向下为正）、`wheel_line_px(units, step, fast)`（横向/通用格距）；`ScrollAccumulator` 改为 `push_px(delta_px)` 小数像素累积器，满 1 逻辑像素输出整数步、保留余量，反向时丢弃旧方向余量避免慢速反向迟滞。
+  - `packages/linc/app.lx`：`EVENT_SCROLL` 改用 `event_scroll_dy`/`event_scroll_dx` 原始浮点增量与 `event_scroll_precise`；纵向统一先换算为逻辑像素再由 `ScrollAccumulator` 累积，侧栏 `scroll_sidebar_by(v_step)` 与编辑区 `scroll_by_px(v_step, LINE_HEIGHT)` 消费同一逻辑像素步长（与 Winc 全区域同一像素距离一致）；按住 Alt 鼠标滚轮 5 倍加速；Shift+鼠标滚轮横向按每格 3 个字符宽（`CHAR_WIDTH`），触控板横向/横向轮取主方向且 1:1 像素滚动，斜向时仅滚主方向；终端仍按行步进（鼠标每格 3 行、触控板按 12px/行并带小数累积）。
+- **回归**：`interaction_check::check_scroll_and_clipboard_classification` 覆盖每格 46.8px（3 行）、20 格=60 行、Alt 5 倍、精确滚动 1:1、横向 3 字符宽与 `push_px` 小数累积/反向清余量；`check_editor_smooth_wheel_scroll` 继续覆盖编辑区亚行平滑滚动。

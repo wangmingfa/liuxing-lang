@@ -1,11 +1,42 @@
-// Linc 滚动输入换算（M2）：鼠标滚轮的离散增量与触摸板/精确滚动的像素增量。
-// 正数向上滚动（视图行号减小），负数向下滚动（视图行号增大）。
+// Linc 滚动输入换算（M2）：与 Winc 的滚轮/触控板口径对齐。
+// macOS 上非精确鼠标滚轮的 scrollingDeltaY 单位是“格”（系统已按滚动速度放大格数），
+// 每格按 WHEEL_LINES=3 行换算（对应 Winc 的 WHEEL_LINES，横向为 3 个字符宽）；
+// 触控板/精确滚动的 scrollingDeltaY 单位已是逻辑像素，1:1 使用（对应 Winc 的 PixelDelta）。
+// 正数向下滚动（视图行号增大），与 Editor::scroll_by_px 一致。
 
-/// 触摸板精确滚动每行对应的像素数。
+/// 鼠标滚轮每个 LineDelta 单位对应的行数（横向滚动时为字符数）。
+pub const WHEEL_LINES: f32 = 3.0f32
+
+/// 按住 Alt 转动鼠标滚轮时的加速倍数（与 Winc 的 FAST_WHEEL 一致）。
+pub const FAST_WHEEL: f32 = 5.0f32
+
+/// 终端按行滚动时精确滚动像素换算成一行的参考值。
 pub const PRECISE_LINE_PX: f32 = 12.0f32
 
-/// 精确滚动累积器：把连续的小数像素增量累积成整行，避免触摸板每次只滚 1 像素
-/// 或因为四舍五入把轻推吞掉。
+/// 滚轮事件对应的纵向逻辑像素增量（正数向下）。
+/// `precise=true` 为触控板/精确滚动，`dy` 已是像素直接反向取号；否则 `dy` 是格数，
+/// 每格滚 `WHEEL_LINES * line_h` 像素，按住 Alt 时鼠标滚轮再乘 `FAST_WHEEL`。
+pub fn wheel_scroll_px(dy: f32, precise: bool, line_h: f32, fast: bool): f32 {
+    if !(dy > 0.0f32) && !(dy < 0.0f32) {
+        return 0.0f32
+    }
+    if precise {
+        return -dy
+    }
+    return -dy * wheel_line_px(1.0f32, line_h, fast)
+}
+
+/// 非精确滚轮 `units` 格对应的逻辑像素距离（正负号保持原方向）。
+pub fn wheel_line_px(units: f32, step: f32, fast: bool): f32 {
+    let mut mult = WHEEL_LINES
+    if fast {
+        mult = mult * FAST_WHEEL
+    }
+    return units * mult * step
+}
+
+/// 逻辑像素累积器：把连续的小数像素增量累积成整数逻辑像素，避免慢速滚轮被取整吞掉，
+/// 同时保留不足 1px 的余量；反向滚动时丢弃旧方向余量，保证反向立即响应。
 pub struct ScrollAccumulator {
     pub acc: f32,
 }
@@ -15,38 +46,21 @@ impl ScrollAccumulator {
         return ScrollAccumulator { acc: 0.0f32 }
     }
 
-    /// 喂入一次未取整的纵向增量（像素，正上负下），返回本次应滚动的整行数。
-    fn push_precise(&mut self, dy: f32): i64 {
-        // 过滤 0 与 NaN：只有严格正/负的增量才累积。
-        if !(dy > 0.0f32) && !(dy < 0.0f32) {
-            return 0i64
+    /// 喂入一次逻辑像素增量（正数向下，可小数），返回本次应滚动的整数像素（同号）。
+    fn push_px(&mut self, delta_px: f32): i32 {
+        if !(delta_px > 0.0f32) && !(delta_px < 0.0f32) {
+            return 0i32
         }
-        self.acc = self.acc + dy
-        let mut steps: i64 = 0
-        while self.acc >= PRECISE_LINE_PX {
-            self.acc = self.acc - PRECISE_LINE_PX
-            steps = steps - 1i64
+        if (self.acc > 0.0f32 && delta_px < 0.0f32) || (self.acc < 0.0f32 && delta_px > 0.0f32) {
+            self.acc = 0.0f32
         }
-        while self.acc <= -PRECISE_LINE_PX {
-            self.acc = self.acc + PRECISE_LINE_PX
-            steps = steps + 1i64
-        }
+        self.acc = self.acc + delta_px
+        let steps = self.acc as i32
+        self.acc = self.acc - (steps as f32)
         return steps
     }
 
     fn reset(&mut self) {
         self.acc = 0.0f32
     }
-}
-
-/// 离散鼠标滚轮增量（整数，正上负下）→ 行滚动步数；保持旧有灵敏度。
-pub fn discrete_scroll_lines(delta: i32): i64 {
-    if delta == 0 {
-        return 0i64
-    }
-    let steps = if delta > 0 { delta / 12 + 1 } else { (-delta) / 12 + 1 }
-    if delta > 0 {
-        return -(steps as i64)
-    }
-    return steps as i64
 }
