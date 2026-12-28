@@ -288,6 +288,7 @@ use linc::view::TABS_TOP
 use linc::view::TAB_MIN_W
 use linc::view::TAB_MAX_W
 use linc::view::TAB_PAD_R
+use linc::view::TAB_CLOSE_H
 use linc::view::TAB_CLOSE_W
 use linc::view::CHROME_H
 use linc::view::chrome_center_y
@@ -4365,14 +4366,14 @@ fn check_mono_stem_pixels() {
     assert(cols[0] * 10i32 >= cols[2] * 5i32)
 }
 
-/// 沉浸式顶栏回归：侧栏折叠按钮、自适应标签胶囊、活动标签关闭 ×、+ 与空白拖拽区。
+/// 沉浸式顶栏回归：侧栏折叠按钮、自适应标签胶囊、常显关闭 × 与悬停底色、+ 与空白拖拽区。
 fn check_immersive_chrome() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/a.lx", "a")
     let _ = ed.open_text("/tmp/a_longer_name.lx", "b")
     let _ = ed.open_text("/tmp/c.py", "c")
     assert(ed.docs.len() == 3usize && ed.workspace.active == 2usize)
-    // 标签宽度按文件名自适应：活动标签额外含关闭按钮，均落在 [TAB_MIN_W, TAB_MAX_W]。
+    // 标签宽度按文件名自适应：每个标签均含关闭按钮，均落在 [TAB_MIN_W, TAB_MAX_W]。
     let w0 = tab_width_at(&ed, 0usize)
     let w1 = tab_width_at(&ed, 1usize)
     let w2 = tab_width_at(&ed, 2usize)
@@ -4401,15 +4402,20 @@ fn check_immersive_chrome() {
         HitTarget::Tab(i) => { assert(i == 1usize) },
         _ => { assert(false) },
     }
-    // 非活动标签不显示关闭按钮，右端不产生 TabClose 命中；活动标签右端命中 TabClose。
+    // 所有标签常显关闭按钮：非活动/活动标签右端均命中各自 TabClose。
     let w1_right = tab_x_at(&ed, 1usize) + w1 - TAB_PAD_R - TAB_CLOSE_W * 0.5f32
-    assert(tab_close_hit(&ed, w1_right, tab_y) == -1i64)
+    assert(tab_close_hit(&ed, w1_right, tab_y) == 1i64)
+    match hit_test(&ed, w1_right, tab_y) {
+        HitTarget::TabClose(i) => { assert(i == 1usize) },
+        _ => { assert(false) },
+    }
     let close_x = tab_x_at(&ed, 2usize) + w2 - TAB_PAD_R - TAB_CLOSE_W * 0.5f32
     assert(tab_close_hit(&ed, close_x, tab_y) == 2i64)
     match hit_test(&ed, close_x, tab_y) {
         HitTarget::TabClose(i) => { assert(i == 2usize) },
         _ => { assert(false) },
     }
+    assert(tab_close_hit(&ed, close_x, tab_y - TAB_CLOSE_H) == -1i64)
     // 折叠按钮固定在交通灯右侧，显示/隐藏侧栏时都命中 SidebarToggle。
     assert(chrome_toggle_hit(CHROME_TOGGLE_X + 4.0f32, tab_y))
     match hit_test(&ed, CHROME_TOGGLE_X + 4.0f32, tab_y) {
@@ -4492,7 +4498,7 @@ fn check_immersive_chrome() {
     assert(tabs_left(&ed) == editor_origin_x(&ed) + 8.5f32 - 0.5f32)
 
     // 标签样式像素：活动标签有圆角胶囊底色，非活动标签透明（与顶栏背景一致）；
-    // 活动标签右端显示关闭 ×（该处存在图标像素），非活动标签对应位置是纯背景。
+    // 所有标签右端都常显关闭 ×（各自关闭按钮中心附近存在图标像素）。
     let _ = ed.close_tab_at(0usize)
     let _ = ed.close_tab_at(0usize)
     assert(ed.docs.len() == 0usize)
@@ -4501,32 +4507,63 @@ fn check_immersive_chrome() {
     assert(ed.docs.len() == 2usize && ed.workspace.active == 1usize)
     let fr = render_frame(&ed, 640.0f32, 320.0f32, 1.0f32)
     let pa = tab_x_at(&ed, 1usize) + tab_width_at(&ed, 1usize) - 4.0f32
-    let pi = tab_x_at(&ed, 0usize) + tab_width_at(&ed, 0usize) - 4.0f32
     let py = chrome_center_y() as i64
     let ai = ((py * 640i64 + (pa as i64)) * 4i64) as usize
-    let ii = ((py * 640i64 + (pi as i64)) * 4i64) as usize
     let bi = ((30i64 * 640i64 + 625i64) * 4i64) as usize
     let mut act_diff = (fr.pixels[ai] as i32 - fr.pixels[bi] as i32).abs() + (fr.pixels[ai + 1] as i32 - fr.pixels[bi + 1] as i32).abs() + (fr.pixels[ai + 2] as i32 - fr.pixels[bi + 2] as i32).abs()
     assert(act_diff > 8i32)
-    assert(fr.pixels[ii] == fr.pixels[bi] && fr.pixels[ii + 1] == fr.pixels[bi + 1] && fr.pixels[ii + 2] == fr.pixels[bi + 2])
-    // 关闭 × 图标画在活动标签右端（关闭按钮中心附近存在与胶囊底色不同的像素）。
-    let close_cx = (tab_x_at(&ed, 1usize) + tab_width_at(&ed, 1usize) - TAB_PAD_R - TAB_CLOSE_W * 0.5f32) as i64
     let close_cy = (TABS_TOP + TAB_BAR_HEIGHT * 0.5f32) as i64
-    let mut close_diff = 0i32
+    let mut ti = 0usize
+    while ti < 2usize {
+        let close_cx = (tab_x_at(&ed, ti) + tab_width_at(&ed, ti) - TAB_PAD_R - TAB_CLOSE_W * 0.5f32) as i64
+        let mut close_diff = 0i32
+        let mut dy = -8i32
+        while dy <= 8i32 {
+            let mut dx = -10i32
+            while dx <= 10i32 {
+                let ci = (((close_cy + dy as i64) * 640i64 + (close_cx + dx as i64)) * 4i64) as usize
+                let d = (fr.pixels[ci] as i32 - fr.pixels[bi] as i32).abs() + (fr.pixels[ci + 1] as i32 - fr.pixels[bi + 1] as i32).abs() + (fr.pixels[ci + 2] as i32 - fr.pixels[bi + 2] as i32).abs()
+                if d > 12i32 {
+                    close_diff = close_diff + 1i32
+                }
+                dx = dx + 1i32
+            }
+            dy = dy + 1i32
+        }
+        assert(close_diff > 4i32)
+        ti = ti + 1usize
+    }
+    // 悬停关闭按钮：按钮区域出现底色反馈（像素变化面积明显），其它标签关闭按钮不受影响。
+    ed.tab_close_hover = 0i32
+    let hov = render_frame(&ed, 640.0f32, 320.0f32, 1.0f32)
+    let cx0 = (tab_x_at(&ed, 0usize) + tab_width_at(&ed, 0usize) - TAB_PAD_R - TAB_CLOSE_W * 0.5f32) as i64
+    let cx1 = (tab_x_at(&ed, 1usize) + tab_width_at(&ed, 1usize) - TAB_PAD_R - TAB_CLOSE_W * 0.5f32) as i64
+    let mut hover_diff = 0i32
+    let mut other_diff = 0i32
     let mut dy = -8i32
     while dy <= 8i32 {
-        let mut dx = -10i32
-        while dx <= 10i32 {
-            let ci = (((close_cy + dy as i64) * 640i64 + (close_cx + dx as i64)) * 4i64) as usize
-            let d = (fr.pixels[ci] as i32 - fr.pixels[bi] as i32).abs() + (fr.pixels[ci + 1] as i32 - fr.pixels[bi + 1] as i32).abs() + (fr.pixels[ci + 2] as i32 - fr.pixels[bi + 2] as i32).abs()
-            if d > 12i32 {
-                close_diff = close_diff + 1i32
+        let mut dx = -8i32
+        while dx <= 8i32 {
+            let i0 = (((close_cy + dy as i64) * 640i64 + (cx0 + dx as i64)) * 4i64) as usize
+            let i1 = (((close_cy + dy as i64) * 640i64 + (cx1 + dx as i64)) * 4i64) as usize
+            let d0 = (fr.pixels[i0] as i32 - hov.pixels[i0] as i32).abs() + (fr.pixels[i0 + 1] as i32 - hov.pixels[i0 + 1] as i32).abs() + (fr.pixels[i0 + 2] as i32 - hov.pixels[i0 + 2] as i32).abs()
+            let d1 = (fr.pixels[i1] as i32 - hov.pixels[i1] as i32).abs() + (fr.pixels[i1 + 1] as i32 - hov.pixels[i1 + 1] as i32).abs() + (fr.pixels[i1 + 2] as i32 - hov.pixels[i1 + 2] as i32).abs()
+            if d0 > 4i32 {
+                hover_diff = hover_diff + 1i32
+            }
+            if d1 > 4i32 {
+                other_diff = other_diff + 1i32
             }
             dx = dx + 1i32
         }
         dy = dy + 1i32
     }
-    assert(close_diff > 4i32)
+    assert(hover_diff > 120i32)
+    assert(other_diff == 0i32)
+    ed.tab_close_hover = -1i32
+    let back = render_frame(&ed, 640.0f32, 320.0f32, 1.0f32)
+    let i0 = ((close_cy * 640i64 + cx0) * 4i64) as usize
+    assert(back.pixels[i0] == fr.pixels[i0] && back.pixels[i0 + 1] == fr.pixels[i0 + 1] && back.pixels[i0 + 2] == fr.pixels[i0 + 2])
 }
 
 fn check_horizontal_scroll() {

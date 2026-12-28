@@ -93,6 +93,7 @@ use @view::SCROLL_HOVER_GIT_COMMITS
 use @view::SCROLL_HOVER_GIT_DETAIL
 use @view::chrome_drag_at
 use @view::chrome_hover_at
+use @view::tab_close_hit
 use @view::tab_hover_at
 use @view::tab_index_at
 use @tab_menu::TAB_MENU_ACT_COPY_PATH
@@ -1170,6 +1171,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                                 dragging = false
                                 let _ = ed.close_tab_at(idx)
                                 let _ = ed.set_tab_hover(-1i32)
+                                let _ = ed.set_tab_close_hover(tab_close_hit(&ed, mx, my) as i32)
                                 changed = true
                             }
                             HitTarget::NewTab => {
@@ -1305,6 +1307,10 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 }
                 let move_tab = tab_hover_at(&ed, mx, my)
                 if ed.set_tab_hover(move_tab) {
+                    changed = true
+                }
+                let move_close = tab_close_hit(&ed, mx, my) as i32
+                if ed.set_tab_close_hover(move_close) {
                     changed = true
                 }
                 let move_status = status_hover_at_ed(&ed, mx, my, cur_w as f32, cur_h as f32)
@@ -1446,6 +1452,10 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 }
                 let up_tab = tab_hover_at(&ed, mx, my)
                 if ed.set_tab_hover(up_tab) {
+                    changed = true
+                }
+                let up_close = tab_close_hit(&ed, mx, my) as i32
+                if ed.set_tab_close_hover(up_close) {
                     changed = true
                 }
                 let up_status = status_hover_at_ed(&ed, mx, my, cur_w as f32, cur_h as f32)

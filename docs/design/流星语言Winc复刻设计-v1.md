@@ -1212,3 +1212,11 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **绘制**：`view.lx::build_tab_menu` 在 `build_shell_with_chrome` 最上层叠加：1px 描边（前景 16% 透明）+ 内层圆角 8 面板（`surface` 混合前景 8%），分隔线 1px 前景 12%，项行圆角 6、悬停前景 9% 透明底、禁用文字 `muted` 55% 透明，标签 12.5pt + 右侧键帽 11pt，行两端对齐。
 - **回归**：`interaction_check::check_tab_context_menu` 覆盖 10 项顺序/标签/键帽/启用态与 2 条横线、面板高度 254pt、靠右/下边缘翻转与极小窗口钳制、行命中（分隔线 4/关闭 0/重开 9/面板外 -1）、相对路径、键盘导航与吞键、复制路径/相对路径到 `Editor.clipboard` 与状态栏、未命名路径提示、非活动标签保存落盘、关闭其他/右侧/全部的数量与状态、渲染 960×620 菜单内外像素差异与悬停高亮、打开设置弹窗关闭菜单。
 - **验证**：`lx check packages/linc` 46 passed、`interaction_check=ok`、改动 `.lx` 的 `lx fmt --check`、`cargo fmt --all --check`。
+
+## 76. 2026-12-28 标签关闭 × 常显与悬停底色反馈
+
+- **现象与需求**：此前仅活动标签显示关闭 ×，用户要求所有标签页都常显关闭按钮，且鼠标悬停关闭按钮时有背景色反馈。
+- **几何与命中（`packages/linc/view.lx`）**：`tab_width_for(name, dirty)` 去掉 `active` 形参，统一计入 `TAB_INNER_GAP + TAB_CLOSE_W`；`tab_close_hit` 不再限定活动标签，遍历全部标签计算右端 18×18 方块并返回命中索引；`build_chrome` 对每个标签都绘制关闭按钮，悬停时按钮圆角 4 叠加 `theme.foreground.alpha(0.12)` 底色、× 图标由 `muted_foreground` 提亮为 `theme.foreground`。
+- **状态与事件（`packages/linc/editor.lx` / `app.lx`）**：`Editor` 新增 `tab_close_hover: i32`（-1=无）与 `set_tab_close_hover`；`app.lx` 在鼠标移动/抬起时以 `tab_close_hit` 同步（变化才触发重绘），点击 `HitTarget::TabClose(idx)` 关闭后按指针新位置重算悬停，避免残留高亮。
+- **回归**：`interaction_check::check_immersive_chrome` 断言非活动标签右端也命中各自 `TabClose`、两个标签右端均存在 × 图标像素、悬停 tab 0 的关闭按钮区域变化 >120 像素且 tab 1 关闭按钮逐像素不变、移出后恢复原帧。
+- **验证**：`lx check packages/linc` 46 passed、`interaction_check=ok`、改动 `.lx` 的 `lx fmt --check`、`cargo fmt --all --check`。

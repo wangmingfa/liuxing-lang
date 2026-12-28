@@ -856,16 +856,14 @@ fn tab_text_width_13(s: str): f32 {
     return text_width(s, 13.0f32, 1.0f32)
 }
 
-/// 单个标签胶囊宽度（Winc 风格按文件名自适应）：左侧文件图标 + 文件名 + 活动标签的关闭按钮。
-pub fn tab_width_for(name: str, active: bool, dirty: bool): f32 {
+/// 单个标签胶囊宽度（Winc 风格按文件名自适应）：左侧文件图标 + 文件名 + 常显关闭按钮。
+pub fn tab_width_for(name: str, dirty: bool): f32 {
     let mut label = name
     if dirty {
         label = name + " *"
     }
     let mut w = TAB_PAD_L + TAB_ICON_W + TAB_INNER_GAP + tab_text_width_13(label) + TAB_PAD_R
-    if active {
-        w = w + TAB_INNER_GAP + TAB_CLOSE_W
-    }
+    w = w + TAB_INNER_GAP + TAB_CLOSE_W
     if w < TAB_MIN_W {
         w = TAB_MIN_W
     }
@@ -881,8 +879,7 @@ pub fn tab_width_at(ed: &Editor, idx: usize): f32 {
         return 0.0f32
     }
     let name = ed.docs[idx].display_name()
-    let active = idx == ed.workspace.active
-    return tab_width_for(name, active, ed.docs[idx].is_dirty())
+    return tab_width_for(name, ed.docs[idx].is_dirty())
 }
 
 /// 第 idx 个标签胶囊左边界（窗口坐标）。
@@ -925,22 +922,22 @@ pub fn tab_index_at(ed: &Editor, x: f32, y: f32): i64 {
     return -1i64
 }
 
-/// 命中活动标签上的关闭（×）按钮：返回标签索引，否则 -1。
-/// 仅活动标签显示关闭按钮（与 Winc 一致），命中区域为胶囊右端的 18×18 方块。
+/// 命中任意标签上的关闭（×）按钮：返回标签索引，否则 -1。
+/// 所有标签常显关闭按钮，命中区域为每个胶囊右端的 18×18 方块。
 pub fn tab_close_hit(ed: &Editor, x: f32, y: f32): i64 {
-    if !ed.has_active() || ed.docs.len() == 0usize {
-        return -1i64
-    }
-    let idx = ed.workspace.active
-    if idx >= ed.docs.len() {
-        return -1i64
-    }
-    let tx = tab_x_at(ed, idx)
-    let tw = tab_width_at(ed, idx)
-    let cx = tx + tw - TAB_PAD_R - TAB_CLOSE_W
     let cy = tabs_top() + (TAB_BAR_HEIGHT - TAB_CLOSE_H) * 0.5f32
-    if x >= cx && x < cx + TAB_CLOSE_W && y >= cy && y < cy + TAB_CLOSE_H {
-        return idx as i64
+    if y < cy || y >= cy + TAB_CLOSE_H {
+        return -1i64
+    }
+    let mut idx = 0usize
+    while idx < ed.docs.len() {
+        let tx = tab_x_at(ed, idx)
+        let tw = tab_width_at(ed, idx)
+        let cx = tx + tw - TAB_PAD_R - TAB_CLOSE_W
+        if x >= cx && x < cx + TAB_CLOSE_W {
+            return idx as i64
+        }
+        idx = idx + 1usize
     }
     return -1i64
 }
@@ -3110,11 +3107,16 @@ fn build_chrome_at(ed: &Editor, theme: &Theme, x_shift: f32): Widget {
         let label = if dirty { name + " *" } else { name }
         let text_color = if active { theme.foreground } else { theme.muted_foreground }
         tab_kids.push(plain_span_widget(label, text_color, 13.0f32))
-        if active {
-            tab_kids.push(single(ui`<container direction="row" w="${TAB_CLOSE_W}" h="${TAB_CLOSE_H}" justify_center items_center rounded="4">
-                <icon src="close" size="12" text_color="${theme.muted_foreground}"/>
-            </container>`))
+        let close_hovered = ed.tab_close_hover == ti as i32
+        let mut close_bg: Color? = None
+        let mut close_color = theme.muted_foreground
+        if close_hovered {
+            close_bg = Some(theme.foreground.alpha(0.12f32))
+            close_color = theme.foreground
         }
+        tab_kids.push(single(ui`<container direction="row" w="${TAB_CLOSE_W}" h="${TAB_CLOSE_H}" justify_center items_center rounded="4" bg="${close_bg}">
+            <icon src="close" size="12" text_color="${close_color}"/>
+        </container>`))
         let mut tab_bg: Color? = None
         if active {
             // Winc 风格：活动标签是略亮于顶栏的圆角胶囊，非活动标签透明并降低文字对比。
