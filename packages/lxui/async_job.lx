@@ -1,0 +1,376 @@
+// 非阻塞后台任务标准（UI 线程不做耗时操作）。
+//
+// 定位（方案 A）：UI 线程只负责构建界面、绘制、输入与状态变更；子进程等耗时操作通过
+// `AsyncJobs` 提交，由宿主事件循环每帧调用 `async_jobs_poll` 非阻塞推进，完成后在 UI
+// 线程应用结果。禁止在 UI 事件循环里执行阻塞式子进程等待、大文件遍历、同步网络请求或休眠。
+//
+// 平台解耦：本模块保持纯 lx，不直接依赖 `lxpf`。宿主启动时通过
+// `set_process_backend` 注入五个必须非阻塞的钩子（通常由 lxpf::process 薄封装）：
+//   - spawn(command) -> 句柄：启动子进程；立即返回，失败返回 <= 0；
+//   - read_chunk(handle) -> 字节块：非阻塞读取当前可用输出，无数据/EOF 返回空 Vec；
+//   - is_alive(handle) -> 是否仍存活：非阻塞检测（已退出时顺便回收）；
+//   - close(handle) -> 退出码：释放句柄并返回退出码（仅在线程已退出/已终止后调用）；
+//   - terminate(handle)：请求终止并关闭子进程（用于取消/被新请求覆盖）。
+//
+// 使用约定：
+//   1. 每一类后台工作分配稳定 `slot`（同 slot 同时只保留最新任务，新提交自动取消旧任务）；
+//   2. 每次逻辑请求递增 `generation`，`async_jobs_poll` 返回的完成事件带回提交时的
+//      generation；UI 只有在事件 generation 等于当前期望值时才允许应用结果，丢弃过期结果；
+//   3. 每帧调用 `async_jobs_poll`，并把返回事件应用到状态；有完成事件时请求重绘；
+//   4. 同一 slot 的旧任务被覆盖或显式取消时不会产生完成事件；
+//   5. 输出按字节累积，`async_job_text` 在完成时统一解码 UTF-8，避免分块切断多字节字符。
+
+pub const ASYNC_JOB_RUNNING: i32 = 0
+pub const ASYNC_JOB_DONE: i32 = 1
+pub const ASYNC_JOB_FAILED: i32 = 2
+
+/// 单次 poll 对每个任务最多发起的非阻塞读次数，避免输出很长时单帧占用过多时间。
+pub const ASYNC_JOB_READS_PER_POLL: usize = 16
+/// 单个任务累计输出上限（字节）；超过后终止任务并标记失败。
+pub const ASYNC_JOB_OUTPUT_LIMIT: usize = 8388608
+
+let mut backend_spawn: (fn(str): i64)? = None
+let mut backend_read: (fn(i64): Vec<u8>)? = None
+let mut backend_alive: (fn(i64): bool)? = None
+let mut backend_close: (fn(i64): i64)? = None
+let mut backend_terminate: (fn(i64))? = None
+
+/// 注入平台非阻塞子进程后端（全部钩子必须立即返回，不得阻塞等待）。
+pub fn set_process_backend(
+    spawn_fn: fn(str): i64,
+    read_fn: fn(i64): Vec<u8>,
+    alive_fn: fn(i64): bool,
+    close_fn: fn(i64): i64,
+    terminate_fn: fn(i64)
+) {
+    backend_spawn = Some(spawn_fn)
+    backend_read = Some(read_fn)
+    backend_alive = Some(alive_fn)
+    backend_close = Some(close_fn)
+    backend_terminate = Some(terminate_fn)
+}
+
+/// 清空平台后端；在途任务将无法继续推进（请在清理前调用 cancel_all）。
+pub fn clear_process_backend() {
+    backend_spawn = None
+    backend_read = None
+    backend_alive = None
+    backend_close = None
+    backend_terminate = None
+}
+
+/// 是否已注入完整后端。
+pub fn has_process_backend(): bool {
+    let mut n = 0i32
+    match backend_spawn {
+        Some(_) => { n = n + 1 },
+        None => {}
+    }
+    match backend_read {
+        Some(_) => { n = n + 1 },
+        None => {}
+    }
+    match backend_alive {
+        Some(_) => { n = n + 1 },
+        None => {}
+    }
+    match backend_close {
+        Some(_) => { n = n + 1 },
+        None => {}
+    }
+    match backend_terminate {
+        Some(_) => { n = n + 1 },
+        None => {}
+    }
+    return n == 5
+}
+
+fn call_spawn(command: str): i64 {
+    let mut h = 0i64
+    match backend_spawn {
+        Some(f) => { h = f(command) },
+        None => {}
+    }
+    return h
+}
+
+fn call_read(handle: i64): Vec<u8> {
+    let mut out: Vec<u8> = Vec::new()
+    match backend_read {
+        Some(f) => { out = f(handle) },
+        None => {}
+    }
+    return out
+}
+
+fn call_alive(handle: i64): bool {
+    let mut alive = false
+    match backend_alive {
+        Some(f) => { alive = f(handle) },
+        None => {}
+    }
+    return alive
+}
+
+fn call_close(handle: i64): i64 {
+    let mut code = -1i64
+    match backend_close {
+        Some(f) => { code = f(handle) },
+        None => {}
+    }
+    return code
+}
+
+fn call_terminate(handle: i64) {
+    match backend_terminate {
+        Some(f) => { f(handle) },
+        None => {}
+    }
+}
+
+/// 在途任务（由队列管理，调用方不需要直接持有）。
+pub struct AsyncJob {
+    slot: i64,
+    generation: i64,
+    handle: i64,
+    output: Vec<u8>,
+}
+
+/// 任务完成事件：`state` 为 `ASYNC_JOB_DONE` 或 `ASYNC_JOB_FAILED`。
+pub struct AsyncJobDone {
+    pub slot: i64,
+    pub generation: i64,
+    pub state: i32,
+    pub output: Vec<u8>,
+    pub error: str,
+    pub exit_code: i64,
+}
+
+/// 非阻塞任务队列：宿主在应用状态中持有，每帧 poll 一次。
+pub struct AsyncJobs {
+    jobs: Vec<AsyncJob>,
+}
+
+/// 新建空任务队列。
+pub fn new_async_jobs(): AsyncJobs {
+    return AsyncJobs { jobs: Vec::new() }
+}
+
+/// 提交/覆盖某个 slot 的最新任务。返回 `true` 表示启动成功；
+/// 若该 slot 已有在途任务会先取消并释放，再启动新的流程。
+pub fn async_jobs_submit(jobs: &mut AsyncJobs, slot: i64, generation: i64, command: str): bool {
+    if !has_process_backend() {
+        return false
+    }
+    let _ = async_jobs_cancel_slot(&mut * jobs, slot)
+    let h = call_spawn(command)
+    if h <= 0i64 {
+        return false
+    }
+    jobs.jobs.push(AsyncJob { slot: slot, generation: generation, handle: h, output: Vec::new() })
+    return true
+}
+
+fn async_job_cancel_handle(handle: i64) {
+    call_terminate(handle)
+    let _ = call_close(handle)
+}
+
+/// 取消某个 slot 的在途任务（不产生完成事件）。返回是否取消到任务。
+pub fn async_jobs_cancel_slot(jobs: &mut AsyncJobs, slot: i64): bool {
+    let mut cancelled = false
+    let mut keep: Vec<AsyncJob> = Vec::new()
+    let mut remaining = jobs.jobs.len()
+    while remaining > 0usize {
+        remaining = remaining - 1usize
+        let item = jobs.jobs.pop()
+        match item {
+            Some(j) => {
+                if j.slot == slot {
+                    async_job_cancel_handle(j.handle)
+                    cancelled = true
+                } else {
+                    keep.push(j)
+                }
+            },
+            None => {}
+        }
+    }
+    while keep.len() > 0usize {
+        let item = keep.pop()
+        match item {
+            Some(j) => { jobs.jobs.push(j) },
+            None => {}
+        }
+    }
+    return cancelled
+}
+
+/// 取消全部在途任务（窗口关闭/退出时调用）。
+pub fn async_jobs_cancel_all(jobs: &mut AsyncJobs): bool {
+    let mut cancelled = false
+    let mut remaining = jobs.jobs.len()
+    while remaining > 0usize {
+        remaining = remaining - 1usize
+        let item = jobs.jobs.pop()
+        match item {
+            Some(j) => {
+                async_job_cancel_handle(j.handle)
+                cancelled = true
+            },
+            None => {}
+        }
+    }
+    return cancelled
+}
+
+/// 当前在途任务数。
+pub fn async_jobs_running_count(jobs: &AsyncJobs): usize {
+    return jobs.jobs.len()
+}
+
+/// 某个 slot 是否有在途任务。
+pub fn async_jobs_slot_running(jobs: &AsyncJobs, slot: i64): bool {
+    let mut i = 0usize
+    while i < jobs.jobs.len() {
+        if jobs.jobs[i].slot == slot {
+            return true
+        }
+        i = i + 1usize
+    }
+    return false
+}
+
+/// 非阻塞推进所有在途任务，返回本帧完成的列表（每个任务只返回一次，结束后从队列移除）。
+/// 调用方必须按 `generation` 判断结果是否仍然有效，并丢弃过期事件。
+pub fn async_jobs_poll(jobs: &mut AsyncJobs): Vec<AsyncJobDone> {
+    let mut done: Vec<AsyncJobDone> = Vec::new()
+    if !has_process_backend() {
+        return done
+    }
+    let mut keep: Vec<AsyncJob> = Vec::new()
+    let mut remaining = jobs.jobs.len()
+    while remaining > 0usize {
+        remaining = remaining - 1usize
+        let item = jobs.jobs.pop()
+        match item {
+            Some(raw) => {
+                let mut j = raw
+                let mut reads = 0usize
+                let mut still_reading = true
+                let mut overflow = false
+                while reads < ASYNC_JOB_READS_PER_POLL && still_reading {
+                    let chunk = call_read(j.handle)
+                    if chunk.len() == 0usize {
+                        still_reading = false
+                    } else {
+                        reads = reads + 1usize
+                        let mut ci = 0usize
+                        while ci < chunk.len() {
+                            j.output.push(chunk[ci])
+                            ci = ci + 1usize
+                        }
+                        if j.output.len() > ASYNC_JOB_OUTPUT_LIMIT {
+                            overflow = true
+                            still_reading = false
+                        }
+                    }
+                }
+                let mut alive = false
+                if !overflow && !still_reading {
+                    alive = call_alive(j.handle)
+                }
+                if overflow {
+                    async_job_cancel_handle(j.handle)
+                    done.push(AsyncJobDone {
+                        slot: j.slot,
+                        generation: j.generation,
+                        state: ASYNC_JOB_FAILED,
+                        output: Vec::new(),
+                        error: "后台任务输出超过上限",
+                        exit_code: -1i64,
+                    })
+                } else if !still_reading && !alive {
+                    let code = call_close(j.handle)
+                    done.push(AsyncJobDone {
+                        slot: j.slot,
+                        generation: j.generation,
+                        state: ASYNC_JOB_DONE,
+                        output: j.output,
+                        error: "",
+                        exit_code: code,
+                    })
+                } else {
+                    keep.push(j)
+                }
+            },
+            None => {}
+        }
+    }
+    while keep.len() > 0usize {
+        let item = keep.pop()
+        match item {
+            Some(j) => { jobs.jobs.push(j) },
+            None => {}
+        }
+    }
+    return done
+}
+
+fn async_job_decode_utf8(bytes: &[u8]): str {
+    let mut cs: Vec<char> = Vec::new()
+    let n = bytes.len()
+    let mut i = 0usize
+    while i < n {
+        let b0 = bytes[i]
+        if b0 < 128u8 {
+            cs.push((b0 as u32) as char)
+            i = i + 1usize
+            continue
+        }
+        let mut len = 0usize
+        if b0 >= 240u8 {
+            len = 4usize
+        } else if b0 >= 224u8 {
+            len = 3usize
+        } else if b0 >= 192u8 {
+            len = 2usize
+        }
+        if len == 0usize || i + len > n {
+            cs.push((0xFFFD as u32) as char)
+            i = i + 1usize
+            continue
+        }
+        let mut mask = 31u32
+        if len == 3usize {
+            mask = 15u32
+        } else if len == 4usize {
+            mask = 7u32
+        }
+        let mut cp = (b0 as u32) & mask
+        let mut k = 1usize
+        let mut ok = true
+        while k < len {
+            let cc = bytes[i + k]
+            if (cc & 0xC0) != 0x80 {
+                ok = false
+                break
+            }
+            cp = (cp << 6u32) | ((cc as u32) & 63u32)
+            k = k + 1usize
+        }
+        if ok {
+            cs.push((cp as u32) as char)
+            i = i + len
+        } else {
+            cs.push((0xFFFD as u32) as char)
+            i = i + 1usize
+        }
+    }
+    return str::from_chars(cs)
+}
+
+/// 把任务字节输出按 UTF-8 解码为字符串（非法字节替换为 U+FFFD）。
+pub fn async_job_text(done: &AsyncJobDone): str {
+    return async_job_decode_utf8(&done.output[..])
+}

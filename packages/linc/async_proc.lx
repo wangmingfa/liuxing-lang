@@ -1,0 +1,120 @@
+// lxpf::process → lxui::async_job 的非阻塞后端适配（UI 线程标准：不得阻塞等待）。
+//
+// 设计：
+//   - 平台句柄（Ptr<()>）不进入 lxui，统一由本模块的槽位表映射成正整数 ID；
+//   - proc_read(timeout=0) 只读取当前可用字节，无数据/EOF 立即返回；
+//   - proc_is_alive 非阻塞 waitpid 检测，退出后 proc_exit_code 取退出码再由 proc_close 释放；
+//   - proc_terminate 用于取消/被新任务覆盖（杀子进程并关闭管道），proc_close 再释放句柄内存；
+//   - 所有回调都只在 UI 线程调用，不共享可变状态，无需锁。
+
+use lxpf::process::proc_close
+use lxpf::process::proc_exit_code
+use lxpf::process::proc_is_alive
+use lxpf::process::proc_read
+use lxpf::process::proc_spawn
+use lxpf::process::proc_terminate
+use lxui::async_job::has_process_backend
+use lxui::async_job::set_process_backend
+
+struct AsyncProcSlot {
+    handle: Ptr<()>,
+    used: bool,
+}
+
+let mut async_proc_slots: Vec<AsyncProcSlot> = Vec::new()
+
+fn async_proc_slot_index(id: i64): i64 {
+    if id <= 0i64 {
+        return -1i64
+    }
+    let idx = (id - 1i64) as usize
+    if idx >= async_proc_slots.len() || !async_proc_slots[idx].used {
+        return -1i64
+    }
+    return idx as i64
+}
+
+fn linc_async_proc_spawn(command: str): i64 {
+    let p = proc_spawn(command)
+    if p == null {
+        return 0i64
+    }
+    let mut i = 0usize
+    while i < async_proc_slots.len() {
+        if !async_proc_slots[i].used {
+            async_proc_slots[i].handle = p
+            async_proc_slots[i].used = true
+            return (i + 1usize) as i64
+        }
+        i = i + 1usize
+    }
+    async_proc_slots.push(AsyncProcSlot { handle: p, used: true })
+    return async_proc_slots.len() as i64
+}
+
+fn linc_async_proc_read(id: i64): Vec<u8> {
+    let mut out: Vec<u8> = Vec::new()
+    let idx = async_proc_slot_index(id)
+    if idx < 0i64 {
+        return out
+    }
+    let mut buf: Vec<u8> = Vec::new()
+    let mut i = 0usize
+    while i < 16384usize {
+        buf.push(0u8)
+        i = i + 1usize
+    }
+    // timeout_ms=0：只做非阻塞 poll，没有数据立刻返回，UI 线程不会等待子进程。
+    let n = proc_read(async_proc_slots[idx as usize].handle, &mut buf[..], 0i32)
+    if n > 0i64 {
+        let k = n as usize
+        let mut j = 0usize
+        while j < k && j < buf.len() {
+            out.push(buf[j])
+            j = j + 1usize
+        }
+    }
+    return out
+}
+
+fn linc_async_proc_alive(id: i64): bool {
+    let idx = async_proc_slot_index(id)
+    if idx < 0i64 {
+        return false
+    }
+    return proc_is_alive(async_proc_slots[idx as usize].handle) != 0i32
+}
+
+fn linc_async_proc_close(id: i64): i64 {
+    let idx = async_proc_slot_index(id)
+    if idx < 0i64 {
+        return -1i64
+    }
+    let ui = idx as usize
+    let code = proc_exit_code(async_proc_slots[ui].handle) as i64
+    let _ = proc_close(async_proc_slots[ui].handle)
+    async_proc_slots[ui].handle = null
+    async_proc_slots[ui].used = false
+    return code
+}
+
+fn linc_async_proc_terminate(id: i64) {
+    let idx = async_proc_slot_index(id)
+    if idx < 0i64 {
+        return
+    }
+    let _ = proc_terminate(async_proc_slots[idx as usize].handle)
+}
+
+/// 注册非阻塞子进程后端（幂等；已注入外部后端时不覆盖）。
+pub fn ensure_async_process_backend() {
+    if !has_process_backend() {
+        set_process_backend(
+            linc_async_proc_spawn,
+            linc_async_proc_read,
+            linc_async_proc_alive,
+            linc_async_proc_close,
+            linc_async_proc_terminate
+        )
+    }
+}
