@@ -4,7 +4,7 @@
   "description": "Liuxing 语言支持：语法高亮、诊断、悬停、跳转、补全与大纲（复用编译器内置 lx lsp）",
   "version": "0.0.1",
   "publisher": "wmf",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
     "url": "https://github.com/wangmingfa/liuxing-lang.git",

@@ -26,3 +26,11 @@ Liuxing 的设计借鉴了 Rust、MoonBit 等语言的优秀理念，也受益�
 ## 当前进度与开发细节
 
 编译器各模块状态、测试数量、CLI 用法、代码生成覆盖范围、已知限制、语法要点与路线图，见 **[PROGRESS.md](PROGRESS.md)**。
+
+## 许可证
+
+本项目采用 **MIT + NO CLAUDE License（MITNC-1.0）**，全文见 [LICENSE](LICENSE)，SPDX 标识 `LicenseRef-MITNC-1.0`。
+
+- 对除“排除方”以外的所有人，条款与 MIT 一致：可自由使用、复制、修改、合并、发布、分发、再许可和出售，只需保留版权声明、许可声明与排除条款。
+- “排除方”指 Anthropic, PBC 及其关联方、代表其行事的员工与承包商，以及由其拥有或控制的爬虫、训练/评测流水线、模型与产品（Claude、Claude Code、ClaudeBot 等）；对这些方不授予任何权利，并明确保留文本与数据挖掘权（含欧盟 2019/790 第 4(3) 条）。
+- 该许可证属于 source-available，而非 OSI 认可的开源许可证（开源定义不允许针对特定组织设限）。许可证原文与说明见 [the-shop/mitnc](https://github.com/the-shop/mitnc)。

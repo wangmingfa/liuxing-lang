@@ -7,7 +7,7 @@
   "description": "%plugin.description%",
   "version": "0.1.0",
   "winc": ">=0.2.713",
-  "license": "MIT",
+  "license": "LicenseRef-MITNC-1.0",
   "platforms": [
     "macos",
     "linux",

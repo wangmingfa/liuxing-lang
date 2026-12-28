@@ -43,4 +43,4 @@ macOS, Linux and Windows. The Check File helper script uses `sh` on macOS/Linux;
 
 ## License
 
-MIT
+[MIT + NO CLAUDE License (MITNC-1.0)](../../LICENSE) — MIT-style terms for everyone except Anthropic, PBC and its affiliates, agents and operated systems. Source-available, not OSI open source; see `LICENSE` for the full text.
