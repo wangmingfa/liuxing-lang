@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="meteor" x1="300" y1="780" x2="880" y2="420" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#F8FAFC"/>
+      <stop offset="0.34" stop-color="#F8FAFC"/>
+      <stop offset="0.54" stop-color="#22D3EE"/>
+      <stop offset="0.80" stop-color="#3B82F6"/>
+      <stop offset="1" stop-color="#7C5CFF"/>
+    </linearGradient>
+    <linearGradient id="spark" x1="830" y1="285" x2="950" y2="405" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.55" stop-color="#22D3EE"/>
+      <stop offset="1" stop-color="#7C5CFF"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 深色圆角底板，与流星语言 logo-badge 一致 -->
+  <rect x="0" y="0" width="1024" height="1024" rx="176" fill="#0D0F1A"/>
+
+  <!-- L 的竖笔 + 圆角拐角：白色粗圆头，单条连续路径 -->
+  <path d="M 300 210
+           A 58 58 0 0 1 416 210
+           L 416 670
+           L 560 670
+           L 560 786
+           L 416 786
+           Q 300 786 300 670
+           Z"
+        fill="#F8FAFC"/>
+
+  <!-- 横笔向右上扬起，收成尖细的流星尾 -->
+  <path d="M 480 670
+           C 618 670 716 624 800 538
+           C 830 507 852 473 868 430
+           C 852 516 804 598 730 660
+           C 670 708 592 786 480 786
+           Z"
+        fill="url(#meteor)"/>
+
+  <!-- 右上四角星芒，呼应流星语言主标志 -->
+  <path d="M 890 280
+           C 898 336 912 350 968 358
+           C 912 366 898 380 890 436
+           C 882 380 868 366 812 358
+           C 868 350 882 336 890 280
+           Z"
+        fill="url(#spark)"/>
+</svg>
