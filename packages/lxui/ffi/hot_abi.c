@@ -81,10 +81,28 @@ uint32_t lxui_hot_event_flags(const lxui_hot_event *ev) { return ev ? ev->flags 
 float lxui_hot_event_x(const lxui_hot_event *ev) { return ev ? ev->x : 0.0f; }
 float lxui_hot_event_y(const lxui_hot_event *ev) { return ev ? ev->y : 0.0f; }
 uint32_t lxui_hot_event_key(const lxui_hot_event *ev) { return ev ? ev->key : 0; }
+int32_t lxui_hot_event_key_i32(const lxui_hot_event *ev) { return ev ? (int32_t)ev->key : 0; }
 uint32_t lxui_hot_event_modifiers(const lxui_hot_event *ev) { return ev ? ev->modifiers : 0; }
 int32_t lxui_hot_event_width(const lxui_hot_event *ev) { return ev ? ev->width : 0; }
 int32_t lxui_hot_event_height(const lxui_hot_event *ev) { return ev ? ev->height : 0; }
 float lxui_hot_event_delta(const lxui_hot_event *ev) { return ev ? ev->delta : 0.0f; }
+
+static char *g_hot_event_text = NULL;
+static size_t g_hot_event_text_cap = 0;
+const char *lxui_hot_event_text(const lxui_hot_event *ev) {
+    size_t len = ev && ev->text ? ev->text_len : 0;
+    if (len > (size_t)(1024 * 1024)) len = (size_t)(1024 * 1024);
+    if (g_hot_event_text_cap <= len) {
+        size_t cap = len + 64;
+        char *nb = (char *)realloc(g_hot_event_text, cap);
+        if (!nb) return "";
+        g_hot_event_text = nb;
+        g_hot_event_text_cap = cap;
+    }
+    if (len > 0) memcpy(g_hot_event_text, ev->text, len);
+    g_hot_event_text[len] = '\0';
+    return g_hot_event_text;
+}
 
 int32_t lxui_hot_desc_width(const lxui_hot_frame_desc *desc) { return desc ? desc->width : 0; }
 int32_t lxui_hot_desc_height(const lxui_hot_frame_desc *desc) { return desc ? desc->height : 0; }

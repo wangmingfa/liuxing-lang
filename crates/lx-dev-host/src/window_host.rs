@@ -2,14 +2,16 @@
 //! 的 build/view/frame 与快照。热切换时窗口与输入状态保持在宿主，模块通过
 //! `handoff` 事务切换，失败保留旧模块继续渲染。
 
+#![allow(non_snake_case)]
 use crate::platform::{
-    self, PlatformWindow, EVENT_IME, EVENT_KEY, EVENT_MENU, EVENT_MOUSE, EVENT_NONE, EVENT_QUIT,
-    EVENT_RESIZE, EVENT_SCROLL, MENU_ACTION_QUIT, MOUSE_DOWN, MOUSE_MOVE, MOUSE_UP,
+    self, PlatformWindow, EVENT_FOCUS, EVENT_IME, EVENT_KEY, EVENT_MENU, EVENT_MOUSE, EVENT_NONE,
+    EVENT_QUIT, EVENT_RESIZE, EVENT_SCROLL, MENU_ACTION_QUIT, MOUSE_DOWN, MOUSE_MOVE, MOUSE_UP,
 };
 use crate::{
-    handoff, HotHostError, HotModule, LxHotConfig, LxHotEvent, LxHotFrameDesc, LX_HOT_EV_KEY,
-    LX_HOT_EV_POINTER, LX_HOT_EV_QUIT, LX_HOT_EV_RESIZE, LX_HOT_POINTER_DOWN, LX_HOT_POINTER_MOVE,
-    LX_HOT_POINTER_UP, LX_HOT_POINTER_WHEEL,
+    handoff, HotHostError, HotModule, LxHotConfig, LxHotEvent, LxHotFrameDesc, LX_HOT_EV_FOCUS,
+    LX_HOT_EV_IME_COMMIT, LX_HOT_EV_IME_PREEDIT, LX_HOT_EV_KEY, LX_HOT_EV_MENU, LX_HOT_EV_POINTER,
+    LX_HOT_EV_QUIT, LX_HOT_EV_RESIZE, LX_HOT_POINTER_DOWN, LX_HOT_POINTER_MOVE, LX_HOT_POINTER_UP,
+    LX_HOT_POINTER_WHEEL,
 };
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -139,6 +141,18 @@ impl HotWindowHost {
         self.module.event(ev);
     }
 
+    fn send_text_event(&self, kind: u32, text: &str, key: u32, modifiers: u32) {
+        let ev = LxHotEvent {
+            kind,
+            key,
+            modifiers,
+            text: text.as_ptr(),
+            text_len: text.len(),
+            ..LxHotEvent::default()
+        };
+        self.send_event(&ev);
+    }
+
     /// 立即按当前窗口尺寸/缩放渲染一帧并送显。
     pub fn frame_now(&mut self) -> Result<(), HotHostError> {
         self.sync_geometry();
@@ -173,6 +187,7 @@ impl HotWindowHost {
                     kind: LX_HOT_EV_RESIZE,
                     width: self.width,
                     height: self.height,
+                    delta: self.scale,
                     ..LxHotEvent::default()
                 };
                 self.send_event(&he);
@@ -185,22 +200,39 @@ impl HotWindowHost {
                 self.send_event(&he);
                 quit = true;
             }
-            EVENT_KEY | EVENT_IME => {
-                let text = if ev == EVENT_IME {
-                    self.window.event_ime_commit()
-                } else {
-                    self.window.event_text()
-                };
-                let raw_key = if ev == EVENT_KEY {
-                    self.window.event_key()
-                } else {
-                    0
-                };
+            EVENT_KEY => {
+                let text = self.window.event_text();
+                let raw_key = self.window.event_key();
                 let key = map_key_code(raw_key, &text);
-                let he = LxHotEvent {
-                    kind: LX_HOT_EV_KEY,
+                self.send_text_event(
+                    LX_HOT_EV_KEY,
+                    &text,
                     key,
-                    modifiers: self.window.event_modifiers() as u32,
+                    self.window.event_modifiers() as u32,
+                );
+            }
+            EVENT_IME => {
+                let preedit = self.window.event_ime_preedit();
+                let commit = self.window.event_ime_commit();
+                let cursor = self.window.event_ime_cursor().max(0) as u32;
+                let modifiers = self.window.event_modifiers() as u32;
+                if preedit.is_empty() && commit.is_empty() {
+                    self.send_text_event(LX_HOT_EV_IME_PREEDIT, "", cursor, modifiers);
+                } else {
+                    if !preedit.is_empty() {
+                        self.send_text_event(LX_HOT_EV_IME_PREEDIT, &preedit, cursor, modifiers);
+                    }
+                    if !commit.is_empty() {
+                        self.send_text_event(LX_HOT_EV_IME_COMMIT, &commit, 0, modifiers);
+                    }
+                }
+            }
+            EVENT_FOCUS => {
+                let he = LxHotEvent {
+                    kind: LX_HOT_EV_FOCUS,
+                    flags: if self.window.is_active() { 1 } else { 0 },
+                    width: self.width,
+                    height: self.height,
                     ..LxHotEvent::default()
                 };
                 self.send_event(&he);
@@ -212,9 +244,10 @@ impl HotWindowHost {
                     MOUSE_UP => LX_HOT_POINTER_UP,
                     _ => LX_HOT_POINTER_MOVE,
                 };
+                let button = self.window.event_mouse_button().max(0) as u32;
                 let he = LxHotEvent {
                     kind: LX_HOT_EV_POINTER,
-                    flags: action,
+                    flags: action | (button << 8),
                     x: self.window.event_mouse_x() as f32,
                     y: self.window.event_mouse_y() as f32,
                     modifiers: self.window.event_modifiers() as u32,
@@ -236,17 +269,19 @@ impl HotWindowHost {
                 self.send_event(&he);
             }
             EVENT_MENU => {
-                if self.window.event_menu_action() == MENU_ACTION_QUIT {
-                    let he = LxHotEvent {
-                        kind: LX_HOT_EV_QUIT,
-                        ..LxHotEvent::default()
-                    };
-                    self.send_event(&he);
+                let action = self.window.event_menu_action();
+                let he = LxHotEvent {
+                    kind: LX_HOT_EV_MENU,
+                    key: action as u32,
+                    ..LxHotEvent::default()
+                };
+                self.send_event(&he);
+                if action == MENU_ACTION_QUIT {
                     quit = true;
                 }
             }
             _ => {
-                let _ = (platform::EVENT_FOCUS, platform::EVENT_MODIFIER, MOUSE_MOVE);
+                let _ = (platform::EVENT_MODIFIER, MOUSE_MOVE);
             }
         }
         self.frame_now()?;

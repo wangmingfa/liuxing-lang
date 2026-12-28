@@ -34,6 +34,7 @@ use @theme::Theme
 use @theme::ThemeRuntime
 use @widget::Widget
 use lx::hot::HotState
+use lxpf::input::EVENT_FOCUS
 use lxpf::input::EVENT_IME
 use lxpf::input::EVENT_KEY
 use lxpf::input::EVENT_MENU
@@ -68,6 +69,7 @@ use lxpf::window::event_menu_action
 use lxpf::window::window_create
 use lxpf::window::window_destroy
 use lxpf::window::window_height
+use lxpf::window::window_is_active
 use lxpf::window::window_scale
 use lxpf::window::window_width
 
@@ -105,6 +107,7 @@ pub struct HostEvent {
     pub width: f32,
     pub height: f32,
     pub scale: f32,
+    pub focus: bool,
 }
 
 /// 应用事件回调结果：是否重绘，以及是否接受退出/关闭窗口。
@@ -589,6 +592,7 @@ fn run_window_loop(cfg: WindowConfig) {
                 width: cur_w as f32,
                 height: cur_h as f32,
                 scale: cur_scale,
+                focus: false,
             }
             if ev == EVENT_MOUSE {
                 let mk = event_mouse_kind(window)
@@ -633,6 +637,8 @@ fn run_window_loop(cfg: WindowConfig) {
                 }
             } else if ev == EVENT_MENU {
                 he.menu_action = event_menu_action(window)
+            } else if ev == EVENT_FOCUS {
+                he.focus = window_is_active(window) != 0
             }
             let outcome = g_slots[0].app.on_host_event(&he)
             if outcome.redraw {
@@ -683,6 +689,12 @@ extern fn event_x(ev: Ptr<()>): f32;
 extern fn event_y(ev: Ptr<()>): f32;
 #[ffi(symbol = "lxui_hot_event_key", borrow = ["ev"])]
 extern fn hot_event_key(ev: Ptr<()>): u32;
+#[ffi(symbol = "lxui_hot_event_key_i32", borrow = ["ev"])]
+extern fn hot_event_key_i32(ev: Ptr<()>): i32;
+#[ffi(symbol = "lxui_hot_event_text", borrow = ["ev"])]
+extern fn hot_event_text(ev: Ptr<()>): str;
+#[ffi(symbol = "lxui_hot_event_modifiers", borrow = ["ev"])]
+extern fn hot_event_modifiers(ev: Ptr<()>): u32;
 #[ffi(symbol = "lxui_hot_event_width", borrow = ["ev"])]
 extern fn event_width(ev: Ptr<()>): i32;
 #[ffi(symbol = "lxui_hot_event_height", borrow = ["ev"])]
@@ -802,41 +814,136 @@ pub fn lxui_hot_event_impl(ev: Ptr<()>) {
         return
     }
     let kind = event_kind(ev)
-    if kind == 1u32 {
-        g_slots[0].quit_requested = true
-        return
+    let mut he = HostEvent {
+        kind: EVENT_NONE,
+        key: 0,
+        text: "",
+        modifiers: 0,
+        mouse_kind: 0,
+        mouse_button: 0,
+        mouse_x: 0.0f32,
+        mouse_y: 0.0f32,
+        scroll_dx: 0.0f32,
+        scroll_dy: 0.0f32,
+        scroll_precise: false,
+        preedit: "",
+        commit: "",
+        ime_cursor: 0,
+        menu_action: 0,
+        width: g_slots[0].width,
+        height: g_slots[0].height,
+        scale: g_slots[0].scale,
+        focus: false,
     }
-    if kind == 2u32 {
+    if kind == 1u32 {
+        he.kind = EVENT_QUIT
+        g_slots[0].quit_requested = true
+    } else if kind == 2u32 {
         let w = event_width(ev)
         let h = event_height(ev)
+        let sc = event_delta(ev)
         if w > 0 {
             g_slots[0].width = w as f32
         }
         if h > 0 {
             g_slots[0].height = h as f32
         }
-        return
-    }
-    if kind == 3u32 {
+        if sc > 0.0f32 {
+            g_slots[0].scale = sc
+        }
+        he.kind = EVENT_RESIZE
+        he.width = g_slots[0].width
+        he.height = g_slots[0].height
+        he.scale = g_slots[0].scale
+    } else if kind == 3u32 {
         let flags = event_flags(ev)
         let action = flags & 255u32
+        let raw_button = (flags >> 8u32) & 255u32
+        let button = map_mouse_button(raw_button as i32)
         let x = event_x(ev)
         let y = event_y(ev)
+        let modifiers = hot_event_modifiers(ev) as i32
         if action == 0u32 {
+            he.kind = EVENT_MOUSE
+            he.mouse_kind = 4
+            he.mouse_button = raw_button as i32
+            he.mouse_x = x
+            he.mouse_y = y
+            he.modifiers = modifiers
             g_slots[0].events.push(Event::Move { x: x, y: y, time: 0.0f64 })
         } else if action == 1u32 {
-            g_slots[0].events.push(Event::Press { button: MouseButton::Left, x: x, y: y, time: 0.0f64 })
+            he.kind = EVENT_MOUSE
+            he.mouse_kind = 1
+            he.mouse_button = raw_button as i32
+            he.mouse_x = x
+            he.mouse_y = y
+            he.modifiers = modifiers
+            g_slots[0].events.push(Event::Press { button: button, x: x, y: y, time: 0.0f64 })
         } else if action == 2u32 {
-            g_slots[0].events.push(Event::Release { button: MouseButton::Left, x: x, y: y, time: 0.0f64 })
+            he.kind = EVENT_MOUSE
+            he.mouse_kind = 2
+            he.mouse_button = raw_button as i32
+            he.mouse_x = x
+            he.mouse_y = y
+            he.modifiers = modifiers
+            g_slots[0].events.push(Event::Release { button: button, x: x, y: y, time: 0.0f64 })
         } else if action == 3u32 {
             let dy = event_delta(ev)
+            he.kind = EVENT_SCROLL
+            he.scroll_dy = dy
+            he.modifiers = modifiers
             g_slots[0].events.push(Event::Wheel { dx: 0.0f32, dy: dy })
         }
+    } else if kind == 4u32 {
+        let key_code = hot_event_key_i32(ev)
+        let text = hot_event_text(ev)
+        he.kind = EVENT_KEY
+        he.key = key_code
+        he.text = text
+        he.modifiers = hot_event_modifiers(ev) as i32
+        if key_code != 0 {
+            g_slots[0].events.push(Event::KeyDown { key: map_key(key_code as u32) })
+        }
+    } else if kind == 5u32 {
+        let text = hot_event_text(ev)
+        he.kind = EVENT_KEY
+        he.text = text
+        he.modifiers = hot_event_modifiers(ev) as i32
+    } else if kind == 6u32 {
+        let flags = event_flags(ev)
+        he.kind = EVENT_FOCUS
+        he.focus = (flags & 1u32) != 0u32
+        he.modifiers = hot_event_modifiers(ev) as i32
+    } else if kind == 7u32 {
+        he.kind = EVENT_MENU
+        he.menu_action = hot_event_key_i32(ev)
+    } else if kind == 8u32 {
+        let text = hot_event_text(ev)
+        he.kind = EVENT_IME
+        he.preedit = text
+        he.ime_cursor = hot_event_key_i32(ev)
+        he.modifiers = hot_event_modifiers(ev) as i32
+        if he.preedit.len() > 0 {
+            let mut c = 0usize
+            if he.ime_cursor > 0 {
+                c = he.ime_cursor as usize
+            }
+            g_slots[0].events.push(Event::Preedit { text: he.preedit, cursor: c })
+        }
+    } else if kind == 9u32 {
+        let text = hot_event_text(ev)
+        he.kind = EVENT_IME
+        he.commit = text
+        if he.commit.len() > 0 {
+            g_slots[0].events.push(Event::Commit { text: he.commit })
+        }
+    }
+    if he.kind == EVENT_NONE {
         return
     }
-    if kind == 4u32 {
-        let key = map_key(hot_event_key(ev))
-        g_slots[0].events.push(Event::KeyDown { key: key })
+    let outcome = g_slots[0].app.on_host_event(&he)
+    if outcome.quit {
+        g_slots[0].quit_requested = true
     }
 }
 
@@ -857,6 +964,10 @@ pub fn lxui_hot_frame_impl(desc: Ptr<()>, rgba: Ptr<()>, bytes: u64, out: Ptr<()
         g_slots[0].scale = sc
     }
     let now_ms = desc_time_ms(desc)
+    let tick = g_slots[0].app.on_tick(now_ms as i64)
+    if tick.quit {
+        g_slots[0].quit_requested = true
+    }
     let bmp = app_runtime_frame_scaled(w as f32, h as f32, sc, now_ms as i64)
     let rc = blit_rgba(rgba, bytes, &bmp.pixels[..])
     if rc != 0 {

@@ -23,6 +23,9 @@ pub const LX_HOT_EV_POINTER: u32 = 3;
 pub const LX_HOT_EV_KEY: u32 = 4;
 pub const LX_HOT_EV_TEXT: u32 = 5;
 pub const LX_HOT_EV_FOCUS: u32 = 6;
+pub const LX_HOT_EV_MENU: u32 = 7;
+pub const LX_HOT_EV_IME_PREEDIT: u32 = 8;
+pub const LX_HOT_EV_IME_COMMIT: u32 = 9;
 
 pub const LX_HOT_POINTER_MOVE: u32 = 0;
 pub const LX_HOT_POINTER_DOWN: u32 = 1;

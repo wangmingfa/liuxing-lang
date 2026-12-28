@@ -48,6 +48,8 @@ extern "C" {
     fn lxpf_event_scroll_dy(window: *mut c_void) -> f32;
     fn lxpf_event_scroll_dx(window: *mut c_void) -> f32;
     fn lxpf_event_ime_commit(window: *mut c_void) -> *const c_char;
+    fn lxpf_event_ime_preedit(window: *mut c_void) -> *const c_char;
+    fn lxpf_event_ime_cursor(window: *mut c_void) -> i32;
     fn lxpf_event_menu_action(window: *mut c_void) -> i32;
     fn lxpf_present_frame_rgba(
         window: *mut c_void,
@@ -241,6 +243,29 @@ impl PlatformWindow {
         }
         #[cfg(not(target_os = "macos"))]
         String::new()
+    }
+
+    pub fn event_ime_preedit(&self) -> String {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            let p = lxpf_event_ime_preedit(self.raw);
+            if p.is_null() {
+                String::new()
+            } else {
+                CStr::from_ptr(p).to_string_lossy().into_owned()
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        String::new()
+    }
+
+    pub fn event_ime_cursor(&self) -> i32 {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            lxpf_event_ime_cursor(self.raw)
+        }
+        #[cfg(not(target_os = "macos"))]
+        0
     }
 
     pub fn event_menu_action(&self) -> i32 {

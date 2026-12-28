@@ -44,8 +44,13 @@ typedef struct lx_hot_result {
 #define LX_HOT_EV_KEY    4u
 #define LX_HOT_EV_TEXT   5u
 #define LX_HOT_EV_FOCUS  6u
+#define LX_HOT_EV_MENU   7u
+#define LX_HOT_EV_IME_PREEDIT 8u
+#define LX_HOT_EV_IME_COMMIT 9u
+/* LX_HOT_EV_FOCUS：flags bit0=是否聚焦；LX_HOT_EV_MENU：key 为菜单动作 i32；
+ * LX_HOT_EV_IME_PREEDIT：text=预编辑、key=光标字节偏移；LX_HOT_EV_IME_COMMIT：text=提交文本。 */
 
-/* 指针事件动作（放在 flags 低 8 位） */
+/* 指针事件动作（放在 flags 低 8 位）；flags 高 8 位可携带 lxpf 鼠标按键码（0=左/1=右/2=其他）。 */
 #define LX_HOT_POINTER_MOVE   0u
 #define LX_HOT_POINTER_DOWN   1u
 #define LX_HOT_POINTER_UP     2u

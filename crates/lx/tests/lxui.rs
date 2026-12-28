@@ -2891,6 +2891,263 @@ fn lxpf_window_e2e_presents_lxui_frame() {
 }
 
 #[test]
+fn app_runtime_window_runs_hooks_and_quits() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-window-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lxui = root.join("packages/lxui");
+    let toml = format!(
+        "[package]\nname = \"win_app\"\nversion = \"0.1.0\"\n\n[deps]\nlxui = {{ path = \"{}\" }}\n",
+        lxui.display()
+    );
+    std::fs::write(dir.join("lx.toml"), toml).unwrap();
+    let main_src = r#"use lxui::app_runtime::run_app_window
+use lxui::app_runtime::WindowConfig
+use lxui::app_runtime::HostEvent
+use lxui::app_runtime::EventOutcome
+use lxui::app_runtime::TickResult
+use lxui::layout::BuildCtx
+use lxui::theme::ThemeRuntime
+use lxui::widget::Widget
+use lxui::style::Style
+
+#[derive(Hot)]
+struct WinState { ticks: i32 }
+
+fn view(ctx: &mut BuildCtx, st: &mut WinState, rt: &mut ThemeRuntime): Widget {
+    let _ = ctx
+    let _ = st
+    let _ = rt
+    return Widget::container(Style::default().w_fill().h_fill(), Vec::new())
+}
+
+fn on_event(st: &mut WinState, ev: &HostEvent): EventOutcome {
+    let _ = st
+    let _ = ev
+    return EventOutcome { redraw: false, quit: false }
+}
+
+fn on_tick(st: &mut WinState, now_ms: i64): TickResult {
+    let _ = now_ms
+    st.ticks = st.ticks + 1
+    let mut quit = false
+    if st.ticks >= 3 {
+        quit = true
+    }
+    return TickResult { redraw: st.ticks == 1, quit: quit, wait_ms: 1 }
+}
+
+fn main() {
+    let cfg = WindowConfig { title: "lxui smoke", width: 160, height: 100, x: None, y: None }
+    run_app_window(WinState { ticks: 0 }, view, on_event, on_tick, cfg)
+    println("window_loop=ok")
+}
+"#;
+    std::fs::write(dir.join("main.lx"), main_src).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(dir.join("main.lx"))
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "统一窗口运行时夹具运行失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stdout.contains("window_loop=ok"),
+        "未跑到 run_app_window 返回\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn app_runtime_hot_delivers_host_events_and_ticks() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-hot-events-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lxui = root.join("packages/lxui");
+    let toml = format!(
+        "[package]\nname = \"hot_events\"\nversion = \"0.1.0\"\n\n[deps]\nlxui = {{ path = \"{}\" }}\n",
+        lxui.display()
+    );
+    std::fs::write(dir.join("lx.toml"), toml).unwrap();
+    let main_src = r#"use lxui::app_runtime::run_app_window
+use lxui::app_runtime::WindowConfig
+use lxui::app_runtime::HostEvent
+use lxui::app_runtime::EventOutcome
+use lxui::app_runtime::TickResult
+use lxui::color::Color
+use lxui::layout::BuildCtx
+use lxui::theme::ThemeRuntime
+use lxui::widget::Widget
+use lxui::style::Style
+
+#[derive(Hot)]
+struct EvState { probe: i32 }
+
+fn view(ctx: &mut BuildCtx, st: &mut EvState, rt: &mut ThemeRuntime): Widget {
+    let _ = ctx
+    let _ = rt
+    let r = (st.probe as f32) / 255.0f32
+    return Widget::container(
+        Style::default().w_fill().h_fill().bg(Color::rgba(r, 0.0f32, 0.0f32, 1.0f32)),
+        Vec::new()
+    )
+}
+
+fn on_event(st: &mut EvState, ev: &HostEvent): EventOutcome {
+    if ev.kind == 3 && ev.mouse_kind == 1 && ev.mouse_button == 1 && ev.mouse_x > 11.0f32 && ev.mouse_x < 13.0f32 {
+        st.probe = st.probe + 2
+    }
+    if ev.kind == 2 && ev.key == 65 && ev.text == "A" {
+        st.probe = st.probe + 4
+    }
+    if ev.kind == 4 && ev.focus {
+        st.probe = st.probe + 8
+    }
+    if ev.kind == 9 && ev.menu_action == -5 {
+        st.probe = st.probe + 16
+    }
+    if ev.kind == 8 && ev.preedit == "ni" && ev.ime_cursor == 2 {
+        st.probe = st.probe + 32
+    }
+    if ev.kind == 8 && ev.commit == "你" {
+        st.probe = st.probe + 64
+    }
+    return EventOutcome { redraw: true, quit: false }
+}
+
+fn on_tick(st: &mut EvState, now_ms: i64): TickResult {
+    let _ = now_ms
+    st.probe = st.probe + 1
+    return TickResult { redraw: true, quit: false, wait_ms: 16 }
+}
+
+fn main() {
+    let cfg = WindowConfig { title: "hot events", width: 64, height: 48, x: None, y: None }
+    run_app_window(EvState { probe: 0 }, view, on_event, on_tick, cfg)
+}
+"#;
+    std::fs::write(dir.join("main.lx"), main_src).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("build")
+        .arg(dir.join("main.lx"))
+        .arg("--dev-module")
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "热事件夹具构建失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let module_path = dir.join(format!("main.{}", std::env::consts::DLL_EXTENSION));
+    #[cfg(unix)]
+    {
+        use lx_dev_host::{
+            HotModule, LX_HOT_EV_FOCUS, LX_HOT_EV_IME_COMMIT, LX_HOT_EV_IME_PREEDIT, LX_HOT_EV_KEY,
+            LX_HOT_EV_MENU, LX_HOT_EV_POINTER, LX_HOT_POINTER_DOWN, LxHotConfig, LxHotEvent,
+            LxHotFrameDesc,
+        };
+        let hot = HotModule::load(&module_path).expect("加载热模块失败");
+        let cfg = LxHotConfig {
+            width: 64,
+            height: 48,
+            scale: 1.0,
+            ..LxHotConfig::default()
+        };
+        hot.init(&cfg, None).expect("初始化热模块失败");
+        let mut rgba = vec![0u8; 64 * 48 * 4];
+        let desc = LxHotFrameDesc {
+            width: 64,
+            height: 48,
+            scale: 1.0,
+            clear: 0,
+            time_ms: 100,
+        };
+        hot.frame(&desc, &mut rgba).expect("首帧失败");
+        assert!(
+            (rgba[0] as i32 - 1).abs() <= 1,
+            "首帧 tick 应使状态为 1，实际 r={}",
+            rgba[0]
+        );
+        let s0 = hot.save_state().expect("首帧快照失败");
+
+        // 右键按下：flags 高 8 位携带 lxpf 鼠标按键码（1=右键）；随后发送字键、焦点、菜单、IME 预编辑/提交。
+        hot.event(&LxHotEvent {
+            kind: LX_HOT_EV_POINTER,
+            flags: LX_HOT_POINTER_DOWN | (1u32 << 8),
+            x: 12.0,
+            y: 10.0,
+            ..Default::default()
+        });
+        let text_key = b"A";
+        hot.event(&LxHotEvent {
+            kind: LX_HOT_EV_KEY,
+            key: 65,
+            text: text_key.as_ptr(),
+            text_len: text_key.len(),
+            ..Default::default()
+        });
+        hot.event(&LxHotEvent {
+            kind: LX_HOT_EV_FOCUS,
+            flags: 1,
+            ..Default::default()
+        });
+        hot.event(&LxHotEvent {
+            kind: LX_HOT_EV_MENU,
+            key: (-5i32) as u32,
+            ..Default::default()
+        });
+        let preedit = "ni".as_bytes();
+        hot.event(&LxHotEvent {
+            kind: LX_HOT_EV_IME_PREEDIT,
+            key: 2,
+            text: preedit.as_ptr(),
+            text_len: preedit.len(),
+            ..Default::default()
+        });
+        let commit = "你".as_bytes();
+        hot.event(&LxHotEvent {
+            kind: LX_HOT_EV_IME_COMMIT,
+            text: commit.as_ptr(),
+            text_len: commit.len(),
+            ..Default::default()
+        });
+        let s_events = hot.save_state().expect("事件后快照失败");
+        assert_ne!(s_events, s0, "宿主事件应由 on_host_event 处理并进入状态");
+        let desc2 = LxHotFrameDesc {
+            time_ms: 120,
+            ..desc
+        };
+        hot.frame(&desc2, &mut rgba).expect("事件后帧失败");
+        // 1(tick) + 2(右键按下) + 4(A 键文本) + 8(焦点) + 16(菜单 -5) + 32(IME preedit) + 64(IME commit) + 1(本帧 tick) = 128
+        assert!(
+            (rgba[0] as i32 - 128).abs() <= 1,
+            "热事件字段或 tick 未完整送达，期望 r≈128 实际 r={}",
+            rgba[0]
+        );
+        let desc3 = LxHotFrameDesc {
+            time_ms: 140,
+            ..desc
+        };
+        hot.frame(&desc3, &mut rgba).expect("第二帧失败");
+        assert!(
+            (rgba[0] as i32 - 129).abs() <= 1,
+            "热帧每轮应驱动 on_tick，期望 r≈129 实际 r={}",
+            rgba[0]
+        );
+        hot.retire(true);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn app_runtime_builds_hot_dev_module_without_app_code() {
     let root = repo_root();
     let dir = std::env::temp_dir().join(format!("lx-lxui-hot-{}", std::process::id()));
