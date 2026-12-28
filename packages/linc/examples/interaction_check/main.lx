@@ -5398,6 +5398,18 @@ fn check_settings_dialog() {
         fy = fy + 1i64
     }
     assert(fixed_diff == 0i64)
+    // Retina 2x 回归：lxui 的 scroll_y 是物理像素，设置列表偏移必须乘 scale；
+    // 否则 2x 下只滚动一半，滚到底仍停在中间。滚到底后卡片底部 24pt 留白应为卡片底色。
+    let end2 = render_frame(&ed, 960.0f32, 640.0f32, 2.0f32)
+    assert(end2.width == 1920 && end2.height == 1280)
+    let pad1 = ((590i64 * 960i64 + 500i64) * 4i64) as usize
+    let pad2 = ((1180i64 * 1920i64 + 1000i64) * 4i64) as usize
+    assert(end.pixels[pad1] == end2.pixels[pad2] && end.pixels[pad1 + 1] == end2.pixels[pad2 + 1] && end.pixels[pad1 + 2] == end2.pixels[pad2 + 2])
+    // 2x 下滚动到中间也不应出现越界裁剪错误（像素宽高保持 2 倍画布）。
+    let _ = ed.settings_scroll_home()
+    let top2 = render_frame(&ed, 960.0f32, 640.0f32, 2.0f32)
+    assert(top2.width == 1920 && top2.height == 1280)
+    let _ = ed.settings_scroll_end()
     // 设置打开时窗口失去编辑焦点也不应因按键落回编辑区而改写文档。
     assert(ed.docs[0].text() == doc_before)
     let _ = ed.close_settings()

@@ -2190,7 +2190,7 @@ fn settings_group_widget(group: &ShortcutGroup, km: &Keymap, theme: &Theme, grou
 /// 设置弹窗（参照 Winc 设置浮层，首版仅内置快捷键只读页）：
 /// 全窗遮罩 + 居中 800×560 圆角卡片（左侧 200pt 导航栏，右侧 52pt 标题栏 + 可滚分组列表）。
 /// TODO(.agents/TASKS.md): 其余设置页（通用/外观/编辑器等）、快捷键编辑/录制/改键与搜索后续实现。
-fn build_settings_modal(ed: &Editor, width: f32, height: f32, theme: &Theme): Widget {
+fn build_settings_modal(ed: &Editor, width: f32, height: f32, theme: &Theme, scale: f32): Widget {
     let card = settings_card_rect(width, height)
     let nav_w = settings_nav_width(card.w)
     let right_w = card.w - nav_w
@@ -2255,7 +2255,13 @@ fn build_settings_modal(ed: &Editor, width: f32, height: f32, theme: &Theme): Wi
     list_kids.push(single(ui`<container direction="column" w="${group_area_w}" p="0" gap="${SETTINGS_GROUP_GAP}">...${group_widgets}</container>`))
     list_kids.push(single(ui`<boxed w="1" h="${SETTINGS_BOTTOM_PAD}"/>`))
     let scroll_px_f = settings_clamp_scroll(ed.settings_scroll, height)
-    let scroll_px = (scroll_px_f + 0.5f32) as i32
+    // lxui 的 scroll_y 是物理像素（与编辑区 v_px / 侧栏 sb_offset_px 同口径），逻辑滚动量需乘窗口 scale；
+    // 否则 Retina 2x 下只滚动一半，列表滚到底仍停在中间。
+    let mut scroll_scale = scale
+    if !(scroll_scale > 0.0f32) {
+        scroll_scale = 1.0f32
+    }
+    let scroll_px = (scroll_px_f * scroll_scale + 0.5f32) as i32
     let list_widget = single(ui`<container direction="column" absolute left="${nav_w}" top="${SETTINGS_HEADER_H}" w="${right_w}" h="${body_h}" pl="${SETTINGS_PAD}" pr="${SETTINGS_PAD}" gap="0" overflow_hidden="true" scroll_both="true" scroll_x="0" scroll_y="${scroll_px}">...${list_kids}</container>`)
     card_kids.push(list_widget)
 
@@ -4527,7 +4533,7 @@ fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32, inc
     if include_chrome && ed.settings_open {
         let mut stack_kids: Vec<Widget> = Vec::new()
         stack_kids.push(root)
-        stack_kids.push(build_settings_modal(ed, width, height, &theme))
+        stack_kids.push(build_settings_modal(ed, width, height, &theme, scale))
         return single(ui`<container direction="stack" w="${width}" h="${height}">...${stack_kids}</container>`)
     }
     if include_chrome && ed.inline_blame_hover_hash.len() > 0usize && ed.inline_blame_hover_text.len() > 0usize && ed.palette_kind == PALETTE_NONE && !ed.lsp_completion_open && !ed.git_log_visible {
@@ -4606,13 +4612,17 @@ pub fn view_motion_active(state: &ViewMotionState): bool {
 /// 带壳过渡动画的 damage 渲染共享实现：build → apply_transitions → layout/damage 绘制；
 /// 帧末把当前值树交给下一帧 `prev`。节点出现/消失由 `<transition>` 声明驱动。
 fn render_root_motion_cached(mut root: Widget, width: f32, height: f32, scale: f32, now_ms: i64, motion_state: &mut ViewMotionState, state: &mut FrameState, bmp: &mut Bitmap, theme: &Theme): FrameOutput {
+    let t0 = monotonic_ms()
     let mut prev = match motion_state.prev {
         Some(p) => p,
         None => Widget::container(Style::default(), Vec::new()),
     }
     let active = apply_transitions(&mut motion_state.trans, &mut prev, &mut root, now_ms, true)
+    let t1 = monotonic_ms()
     motion_state.active = active
     let out = render_root_cached(&root, width, height, scale, state, bmp, theme)
+    let t2 = monotonic_ms()
+    print("motion transitions=" + to_string(t1-t0) + " render=" + to_string(t2-t1) + "\n")
     motion_state.prev = Some(root)
     return out
 }

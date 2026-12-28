@@ -35,9 +35,14 @@ use @widget::span_kind_code
 const FX_K: u64 = 5871781006564002453
 
 /// 单节点上一帧/本帧的绘制记录。
+/// `kind` 区分纯色实心盒（1）/ 透明裁剪容器（2）/ 透明结构容器（3）/ 其余内容（0）：
+/// 几何变化时实心盒只脏对称差条带、透明裁剪容器只脏裁剪边界条带，避免高度过渡把整窗标脏。
 copy struct PaintRecord {
     ink: Rect,
     hash: u64,
+    look: u64,
+    geom: u64,
+    kind: u8,
 }
 
 /// 跨帧渲染状态：保存上一帧每节点的 ink 与哈希。
@@ -832,6 +837,107 @@ fn hash_widget_look(h0: u64, w: &Widget): u64 {
     return h
 }
 
+/// 纯色实心盒（无子节点、无渐变/描边/阴影/焦点环）：几何变化时只需重绘新旧矩形对称差。
+fn is_solid_box(w: &Widget, st: &Style): bool {
+    match &w.content {
+        Content::Box => {}
+        _ => { return false }
+    }
+    if w.children.len() != 0usize {
+        return false
+    }
+    match &st.background {
+        Some(_) => {}
+        None => { return false }
+    }
+    match &st.gradient {
+        Some(_) => { return false }
+        None => {}
+    }
+    match &st.border {
+        Some(_) => { return false }
+        None => {}
+    }
+    match visible_shadow(st) {
+        Some(_) => { return false }
+        None => {}
+    }
+    match &st.ring {
+        Some(_) => { return false }
+        None => {}
+    }
+    return true
+}
+
+/// 透明结构容器（空盒、自身不绘制背景/边框/阴影/焦点环）：只用于布局或裁剪。
+fn is_clear_structure(w: &Widget, st: &Style): bool {
+    match &w.content {
+        Content::Box => {}
+        _ => { return false }
+    }
+    match &st.background {
+        Some(_) => { return false }
+        None => {}
+    }
+    match &st.gradient {
+        Some(_) => { return false }
+        None => {}
+    }
+    match &st.border {
+        Some(_) => { return false }
+        None => {}
+    }
+    match visible_shadow(st) {
+        Some(_) => { return false }
+        None => {}
+    }
+    match &st.ring {
+        Some(_) => { return false }
+        None => {}
+    }
+    return true
+}
+
+fn solid_box_look(w: &Widget, st: &Style, opacity: f32): u64 {
+    let mut h: u64 = 1469598103934665603u64
+    let _ = w
+    h = hash_opt_color(h, &st.background)
+    h = hash_f32(h, st.radius.top_left)
+    h = hash_f32(h, st.radius.top_right)
+    h = hash_f32(h, st.radius.bottom_right)
+    h = hash_f32(h, st.radius.bottom_left)
+    h = hash_f32(h, opacity)
+    return h
+}
+
+fn clip_structure_look(st: &Style): u64 {
+    let mut h: u64 = 1469598103934665603u64
+    h = hash_bool(h, st.clip)
+    h = hash_f32(h, st.radius.top_left)
+    h = hash_f32(h, st.radius.top_right)
+    h = hash_f32(h, st.radius.bottom_right)
+    h = hash_f32(h, st.radius.bottom_left)
+    return h
+}
+
+fn node_geom_hash(node: &LayoutNode, eff_s: f32, eff_tx: f32, eff_ty: f32): u64 {
+    let mut h: u64 = 1099511628211u64
+    h = hash_f32(h, node.rect.x)
+    h = hash_f32(h, node.rect.y)
+    h = hash_f32(h, node.rect.width)
+    h = hash_f32(h, node.rect.height)
+    h = hash_f32(h, node.drawn_x)
+    h = hash_f32(h, node.drawn_y)
+    h = mix(h, node.shift_x as i64 as u64)
+    h = mix(h, node.shift_y as i64 as u64)
+    h = mix(h, node.scroll_x as i64 as u64)
+    h = mix(h, node.scroll_y as i64 as u64)
+    h = hash_f32(h, eff_s)
+    h = hash_f32(h, eff_tx)
+    h = hash_f32(h, eff_ty)
+    return h
+}
+
 fn node_look(w: &Widget, node: &LayoutNode, eff_w: u16, eff_i_code: i8, eff_f_code: i8, eff_disabled: bool, path_opacity: f32, ps: f32, ptx: f32, pty: f32, eff_theme_key: u64, clip_sig: u64, inh_invalid: bool): u64 {
     let mut h: u64 = 1469598103934665603u64
     h = hash_f32(h, node.rect.width)
@@ -848,7 +954,9 @@ fn node_look(w: &Widget, node: &LayoutNode, eff_w: u16, eff_i_code: i8, eff_f_co
     h = hash_f32(h, ptx)
     h = hash_f32(h, pty)
     h = mix(h, eff_theme_key)
-    h = mix(h, clip_sig)
+    // 祖先裁剪签名不进入本节点哈希：裁剪容器自身会用 kind=2 标出边界条带，
+    // 否则高度过渡会让裁剪容器下所有文本节点都被判脏，脏矩形退化成整窗。
+    let _ = clip_sig
     h = hash_bool(h, inh_invalid)
     return h
 }
@@ -953,7 +1061,32 @@ fn collect_paints(w: &Widget, tree: &LayoutTree, cursor: &mut usize, scale: f32,
     hash = mix(hash, node.shift_y as i64 as u64)
     hash = mix(hash, node.scroll_x as i64 as u64)
     hash = mix(hash, node.scroll_y as i64 as u64)
-    out.push(PaintRecord { ink: ink, hash: hash })
+    let mut kind: u8 = 0u8
+    if is_solid_box(w, st) {
+        kind = 1u8
+    } else if is_clear_structure(w, st) {
+        if st.clip {
+            kind = 2u8
+        } else {
+            kind = 3u8
+        }
+    }
+    let mut look = hash
+    let mut geom = 0u64
+    if kind == 1u8 {
+        look = solid_box_look(w, st, node_opacity)
+        geom = node_geom_hash(node, eff_s, eff_tx, eff_ty)
+        hash = mix(mix(look, geom), 1u64)
+    } else if kind == 2u8 {
+        look = clip_structure_look(st)
+        geom = node_geom_hash(node, eff_s, eff_tx, eff_ty)
+        hash = mix(mix(look, geom), 2u64)
+    } else if kind == 3u8 {
+        look = 1469598103934665603u64
+        geom = node_geom_hash(node, eff_s, eff_tx, eff_ty)
+        hash = mix(mix(look, geom), 3u64)
+    }
+    out.push(PaintRecord { ink: ink, hash: hash, look: look, geom: geom, kind: kind })
     let mut k: usize = 0
     let m = w.children.len()
     while k < m {
@@ -976,6 +1109,49 @@ fn rect_area(r: &Rect): f32 {
 /// 渲染一帧并做 damaged 跟踪：与上一帧比较节点 ink/哈希，累加变化面积；
 /// `damaged == 0` 时跳过绘制（`redrawn == false`），主题/尺寸/倍率变化或首帧全量重绘；
 /// 局部变化时只重绘脏矩形（变化节点新旧 ink 并集 + 2px 余量），其余像素复用上一帧。
+fn damage_add(dirty: &mut Rect, damaged: &mut f32, r: &Rect, pad: f32) {
+    if r.width <= 0.0f32 || r.height <= 0.0f32 {
+        return
+    }
+    let mut q = r.inset(-pad, -pad)
+    *damaged = *damaged + rect_area(&q)
+    *dirty = dirty.union(&q)
+}
+
+/// 两个矩形对称差（最多 4 条条带）累加为脏区；适合纯色盒高度/位置变化只重绘变化条带。
+fn damage_symdiff(dirty: &mut Rect, damaged: &mut f32, a: &Rect, b: &Rect, pad: f32) {
+    let inter = a.intersect(b)
+    if inter.width <= 0.0f32 || inter.height <= 0.0f32 {
+        damage_add(&mut * dirty, &mut * damaged, a, pad)
+        damage_add(&mut * dirty, &mut * damaged, b, pad)
+        return
+    }
+    if a.y < inter.y {
+        damage_add(&mut * dirty, &mut * damaged, &Rect::new(a.x, a.y, a.width, inter.y - a.y), pad)
+    }
+    if a.bottom() > inter.bottom() {
+        damage_add(&mut * dirty, &mut * damaged, &Rect::new(a.x, inter.bottom(), a.width, a.bottom() - inter.bottom()), pad)
+    }
+    if a.x < inter.x {
+        damage_add(&mut * dirty, &mut * damaged, &Rect::new(a.x, inter.y, inter.x - a.x, inter.height), pad)
+    }
+    if a.right() > inter.right() {
+        damage_add(&mut * dirty, &mut * damaged, &Rect::new(inter.right(), inter.y, a.right() - inter.right(), inter.height), pad)
+    }
+    if b.y < inter.y {
+        damage_add(&mut * dirty, &mut * damaged, &Rect::new(b.x, b.y, b.width, inter.y - b.y), pad)
+    }
+    if b.bottom() > inter.bottom() {
+        damage_add(&mut * dirty, &mut * damaged, &Rect::new(b.x, inter.bottom(), b.width, b.bottom() - inter.bottom()), pad)
+    }
+    if b.x < inter.x {
+        damage_add(&mut * dirty, &mut * damaged, &Rect::new(b.x, inter.y, inter.x - b.x, inter.height), pad)
+    }
+    if b.right() > inter.right() {
+        damage_add(&mut * dirty, &mut * damaged, &Rect::new(inter.right(), inter.y, b.right() - inter.right(), inter.height), pad)
+    }
+}
+
 pub fn render_frame(state: &mut FrameState, bmp: &mut Bitmap, root: &Widget, tree: &LayoutTree, width: f32, height: f32, theme: &Theme, scale: f32): FrameOutput {
     let first = !state.has_frame
     let t0 = monotonic_ms()
@@ -999,13 +1175,28 @@ pub fn render_frame(state: &mut FrameState, bmp: &mut Bitmap, root: &Widget, tre
             let has_now = i < paints.len()
             let has_before = i < state.painted.len()
             if has_now && has_before {
-                let same = paints[i].hash == state.painted[i].hash
+                let cur = &paints[i]
+                let prev = &state.painted[i]
+                let same = cur.hash == prev.hash
                 if !same {
-                    damaged = damaged + rect_area(&paints[i].ink)
-                    dirty = dirty.union(&paints[i].ink)
-                    if !rect_eq(&paints[i].ink, &state.painted[i].ink) {
-                        damaged = damaged + rect_area(&state.painted[i].ink)
-                        dirty = dirty.union(&state.painted[i].ink)
+                    if cur.kind == prev.kind && cur.kind == 1u8 && cur.look == prev.look {
+                        // 纯色实心盒只变几何：重绘新旧矩形对称差条带（外扩覆盖圆角/抗锯齿）。
+                        damage_symdiff(&mut dirty, &mut damaged, &prev.ink, &cur.ink, 8.0f32)
+                    } else if cur.kind == prev.kind && cur.kind == 2u8 && cur.look == prev.look {
+                        // 透明裁剪容器只变裁剪几何：只需重绘边界条带。
+                        damage_symdiff(&mut dirty, &mut damaged, &prev.ink, &cur.ink, 8.0f32)
+                    } else if cur.kind == prev.kind && cur.kind == 3u8 && cur.look == prev.look {
+                        // 透明非裁剪结构容器自身不绘制；子节点各自负责自身脏区。
+                    } else {
+                        if cur.ink.height > 40.0f32 || cur.ink.width > 600.0f32 {
+                            print("big i=" + to_string(i as i64) + " k=" + to_string(cur.kind as i64) + "/" + to_string(prev.kind as i64) + " cur=" + to_string(cur.ink.x as i64) + "," + to_string(cur.ink.y as i64) + " " + to_string(cur.ink.width as i64) + "x" + to_string(cur.ink.height as i64) + " prev=" + to_string(prev.ink.x as i64) + "," + to_string(prev.ink.y as i64) + " " + to_string(prev.ink.width as i64) + "x" + to_string(prev.ink.height as i64) + " look=" + to_string(if cur.look == prev.look { 1 } else { 0 }) + "\n")
+                        }
+                        damaged = damaged + rect_area(&cur.ink)
+                        dirty = dirty.union(&cur.ink)
+                        if !rect_eq(&cur.ink, &prev.ink) {
+                            damaged = damaged + rect_area(&prev.ink)
+                            dirty = dirty.union(&prev.ink)
+                        }
                     }
                 }
             } else if has_now {
@@ -1026,6 +1217,7 @@ pub fn render_frame(state: &mut FrameState, bmp: &mut Bitmap, root: &Widget, tre
         } else {
             // 脏矩形（逻辑坐标）外扩 2px 后转设备像素，先清成主题背景再裁剪重绘。
             let dr = dirty.inset(-2.0f32, -2.0f32)
+            print("dirty " + to_string(dr.y as i64) + ".." + to_string((dr.y + dr.height) as i64) + " x " + to_string(dr.x as i64) + ".." + to_string((dr.x + dr.width) as i64))
             let mut x0 = (dr.x * scale).floor() as i32
             let mut y0 = (dr.y * scale).floor() as i32
             let mut x1 = (dr.right() * scale).ceil() as i32
