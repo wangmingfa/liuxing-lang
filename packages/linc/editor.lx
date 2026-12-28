@@ -4,6 +4,9 @@
 // `view.lx` 只读其状态绘制；真实窗口层（`app.lx` + `keymap.lx`）把 lxpf 的
 // 键码/修饰键/UTF-8 文本事件翻成这里的 `handle_key` / `shortcut_ex` 调用。
 
+/// 侧栏折叠/展开过渡时长（毫秒）；事件循环以 ~16ms 轮询推进并触发重绘。
+pub const SIDEBAR_ANIM_MS: i64 = 180i64
+
 use @config::Config
 use core::json::Json
 use lxpf::dialog::file_dialog_save
@@ -350,6 +353,13 @@ pub struct Editor {
     pub status: str,
     pub closed: Vec<ClosedTab>,
     pub show_sidebar: bool,
+    /// 侧栏过渡动画：进行中时 `sidebar_t` 是缓动后的展开进度（0=收起，1=展开）；
+    /// 未进行时以 `show_sidebar` 为准。`toggle_sidebar` 启动，事件循环每帧调用 `step_sidebar_anim`。
+    pub sidebar_t: f32,
+    pub sidebar_anim_active: bool,
+    pub sidebar_anim_from: f32,
+    pub sidebar_anim_to: f32,
+    pub sidebar_anim_start_ms: i64,
     /// 侧栏文件树滚动偏移（逻辑像素，0 = 顶部）。
     pub sidebar_scroll: i32,
     /// 鼠标悬停的侧栏树行索引（-1 = 无悬停）；仅在指针位于文件树视口内时有效。
@@ -461,6 +471,11 @@ impl Editor {
             status: "",
             closed: Vec::new(),
             show_sidebar: true,
+            sidebar_t: 1.0f32,
+            sidebar_anim_active: false,
+            sidebar_anim_from: 1.0f32,
+            sidebar_anim_to: 1.0f32,
+            sidebar_anim_start_ms: 0i64,
             sidebar_scroll: 0i32,
             sidebar_hover: -1i32,
             scroll_hover: 0i32,
@@ -1004,13 +1019,65 @@ impl Editor {
         return true
     }
 
+    /// 当前侧栏展开进度（0=完全收起，1=完全展开）：动画进行中取缓动值，否则跟随 `show_sidebar`。
+    fn sidebar_progress(&self): f32 {
+        if self.sidebar_anim_active {
+            return self.sidebar_t
+        }
+        if self.show_sidebar {
+            return 1.0f32
+        }
+        return 0.0f32
+    }
+
+    /// 切换侧栏显隐：从当前进度启动缓出过渡（`SIDEBAR_ANIM_MS`），由事件循环逐帧推进。
     fn toggle_sidebar(&mut self) {
+        let cur = self.sidebar_progress()
         self.show_sidebar = !self.show_sidebar
+        self.sidebar_anim_from = cur
+        self.sidebar_anim_to = if self.show_sidebar { 1.0f32 } else { 0.0f32 }
+        self.sidebar_t = cur
+        self.sidebar_anim_start_ms = monotonic_ms()
+        self.sidebar_anim_active = true
+    }
+
+    /// 推进侧栏过渡动画（事件循环每轮调用）；返回进度是否变化（需要重绘）。
+    fn step_sidebar_anim(&mut self, now_ms: i64): bool {
+        if !self.sidebar_anim_active {
+            return false
+        }
+        let elapsed = now_ms - self.sidebar_anim_start_ms
+        let mut u = 0.0f32
+        if elapsed > 0i64 {
+            u = (elapsed as f32) / (SIDEBAR_ANIM_MS as f32)
+        }
+        if u >= 1.0f32 {
+            let changed = self.sidebar_t != self.sidebar_anim_to
+            self.sidebar_t = self.sidebar_anim_to
+            self.sidebar_anim_active = false
+            return changed
+        }
+        // 缓入缓出三次：起步与收尾都平缓、中段最快，展开与收起的节奏对称。
+        let mut eased = 0.0f32
+        if u < 0.5f32 {
+            eased = 4.0f32 * u * u * u
+        } else {
+            let v = -2.0f32 * u + 2.0f32
+            eased = 1.0f32 - v * v * v * 0.5f32
+        }
+        let next = self.sidebar_anim_from + (self.sidebar_anim_to - self.sidebar_anim_from) * eased
+        if next == self.sidebar_t {
+            return false
+        }
+        self.sidebar_t = next
+        return true
     }
 
     /// 应用配置：侧栏立即生效；主题与键位表非法时保留旧值并写入错误状态，返回是否全部合法。
     fn apply_config(&mut self, cfg: &Config): bool {
         self.show_sidebar = cfg.show_sidebar
+        self.sidebar_anim_active = false
+        self.sidebar_t = if self.show_sidebar { 1.0f32 } else { 0.0f32 }
         self.format_on_save = cfg.format_on_save
         self.vim_enabled = cfg.vim_enabled
         vim_state_reset(&mut self.vim)

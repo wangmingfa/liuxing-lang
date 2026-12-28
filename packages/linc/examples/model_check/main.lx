@@ -146,6 +146,24 @@ fn check_syntax() {
     assert(bare.len() == 1 && bare[0].kind == TokenKind::Comment && bare[0].text == "//")
     let docs = tokenize_line("///")
     assert(docs.len() == 1 && docs[0].kind == TokenKind::DocComment && docs[0].text == "///")
+    // 函数定义名/调用名与 `{}` 单独分类（对齐 Winc 的函数蓝色、花括号类型色）。
+    let mut saw_fn_def = false
+    let mut saw_fn_call = false
+    let mut saw_brace = false
+    for t in tokenize_line("fn demo_text(x: i32): str { return log(x) }") {
+        if t.text == "demo_text" && t.kind == TokenKind::Function {
+            saw_fn_def = true
+        }
+        if t.text == "log" && t.kind == TokenKind::Function {
+            saw_fn_call = true
+        }
+        if t.text == "{" && t.kind == TokenKind::Brace {
+            saw_brace = true
+        }
+    }
+    assert(saw_fn_def && saw_fn_call && saw_brace)
+    assert(kind_name(TokenKind::Function) == "function")
+    assert(kind_name(TokenKind::Brace) == "brace")
 }
 
 fn check_file_roundtrip(path: str) {

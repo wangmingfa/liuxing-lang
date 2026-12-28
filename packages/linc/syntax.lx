@@ -25,6 +25,8 @@ pub copy enum TokenKind {
     Builtin,
     Decorator,
     DocComment,
+    Function,
+    Brace,
 }
 
 pub copy struct Token {
@@ -111,6 +113,8 @@ pub fn kind_name(kind: TokenKind): str {
         TokenKind::Builtin => "builtin",
         TokenKind::Decorator => "decorator",
         TokenKind::DocComment => "doc",
+        TokenKind::Function => "function",
+        TokenKind::Brace => "brace",
     }
 }
 
@@ -453,9 +457,26 @@ pub fn tokenize_line_in(line: str, st: &mut SyntaxState): Vec<Token> {
                 }
             }
             let word = line[start..i]
+            // 参照 Winc 的词法角色：`fn` 后的名字、以及后面跟 `(` 的标识符按函数名着色。
+            let mut next = i
+            while next < n && (line[next] == 32u8 || line[next] == 9u8) {
+                next = next + 1
+            }
+            let before_call = next < n && line[next] == 40u8
+            let mut after_fn = false
+            let mut back = tokens.len()
+            while back > 0 {
+                back = back - 1
+                let pt = tokens[back]
+                if pt.kind != TokenKind::Whitespace {
+                    after_fn = pt.kind == TokenKind::Keyword && pt.text == "fn"
+                    break
+                }
+            }
             let kind = if is_keyword(word) { TokenKind::Keyword }
             else if is_builtin(word) { TokenKind::Builtin }
             else if is_type(word) { TokenKind::Type }
+            else if after_fn || before_call { TokenKind::Function }
             else { TokenKind::Identifier }
             push(&mut tokens, kind, start, i, line)
         } else {
@@ -470,7 +491,8 @@ pub fn tokenize_line_in(line: str, st: &mut SyntaxState): Vec<Token> {
             } else {
                 i = i + 1
             }
-            push(&mut tokens, TokenKind::Punctuation, start, i, line)
+            let kind = if b == 123u8 || b == 125u8 { TokenKind::Brace } else { TokenKind::Punctuation }
+            push(&mut tokens, kind, start, i, line)
         }
     }
     return tokens
