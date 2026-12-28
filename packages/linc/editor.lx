@@ -335,6 +335,8 @@ pub struct Editor {
     pub workspace: Workspace,
     pub docs: Vec<Document>,
     pub viewport_top: usize,
+    /// 视口顶行内的亚行像素偏移（0..行高，向上滚出的像素），用于滚轮平滑滚动。
+    pub viewport_frac_px: f32,
     pub viewport_lines: usize,
     /// 编辑区横向滚动偏移（逻辑像素，0..editor_h_max_scroll；按活动文档/切换标签重置）。
     pub h_scroll_x: i32,
@@ -449,6 +451,7 @@ impl Editor {
             workspace: Workspace::new(root),
             docs: Vec::new(),
             viewport_top: 0usize,
+            viewport_frac_px: 0.0f32,
             viewport_lines: 24usize,
             h_scroll_x: 0i32,
             cursor_blink_on: true,
@@ -750,6 +753,7 @@ impl Editor {
             let _ = self.workspace.add_file(path)
         }
         self.viewport_top = 0usize
+        self.viewport_frac_px = 0.0f32
         self.h_scroll_x = 0i32
         self.ensure_cursor_visible()
         if self.lsp_enabled {
@@ -878,6 +882,7 @@ impl Editor {
         self.workspace.files.insert(pos, "")
         self.workspace.active = pos
         self.viewport_top = 0usize
+        self.viewport_frac_px = 0.0f32
         self.h_scroll_x = 0i32
         self.ensure_cursor_visible()
         self.status = "New file: " + name
@@ -896,6 +901,7 @@ impl Editor {
         }
         self.workspace.active = index
         self.viewport_top = 0usize
+        self.viewport_frac_px = 0.0f32
         self.h_scroll_x = 0i32
         self.ensure_cursor_visible()
         self.status = "Tab " + self.docs[index].display_name()
@@ -960,6 +966,7 @@ impl Editor {
             self.workspace.active = old_active
         }
         self.viewport_top = 0usize
+        self.viewport_frac_px = 0.0f32
         self.ensure_cursor_visible()
         let closed_name = if untitled_name.len() > 0usize { untitled_name } else { @workspace::short_name(path) }
         self.status = "Closed " + closed_name
@@ -2044,12 +2051,14 @@ impl Editor {
     fn ensure_cursor_visible(&mut self) {
         if !self.has_active() {
             self.viewport_top = 0usize
+            self.viewport_frac_px = 0.0f32
             return
         }
         let idx = self.workspace.active
         let cur_line = self.docs[idx].selection.cursor.line
         let h = if self.viewport_lines == 0usize { 1usize } else { self.viewport_lines }
         let lines = self.docs[idx].line_count()
+        let old_top = self.viewport_top
         if cur_line < self.viewport_top {
             self.viewport_top = cur_line
         } else if cur_line >= self.viewport_top + h {
@@ -2058,6 +2067,9 @@ impl Editor {
         let max_top = if lines > h { lines - h } else { 0usize }
         if self.viewport_top > max_top {
             self.viewport_top = max_top
+        }
+        if self.viewport_top != old_top || (self.viewport_frac_px > 0.0f32 && cur_line == self.viewport_top) {
+            self.viewport_frac_px = 0.0f32
         }
     }
 
@@ -2170,10 +2182,52 @@ impl Editor {
         } else {
             target as usize
         }
-        if next == self.viewport_top {
+        if next == self.viewport_top && self.viewport_frac_px == 0.0f32 {
             return false
         }
         self.viewport_top = next
+        self.viewport_frac_px = 0.0f32
+        return true
+    }
+
+    /// 按像素增量平滑纵向滚动（正数向下）：允许停在两行之间，供鼠标滚轮/触摸板与侧栏保持同一像素速度。
+    fn scroll_by_px(&mut self, delta_px: f32, line_h: f32): bool {
+        if !self.has_active() || line_h <= 0.0f32 {
+            return false
+        }
+        let idx = self.workspace.active
+        let h = if self.viewport_lines == 0usize { 1usize } else { self.viewport_lines }
+        let lines = self.docs[idx].line_count()
+        let max_top = if lines > h { lines - h } else { 0usize }
+        let max_px = (max_top as f32) * line_h
+        let mut cur = (self.viewport_top as f32) * line_h + self.viewport_frac_px
+        if cur < 0.0f32 {
+            cur = 0.0f32
+        }
+        if cur > max_px {
+            cur = max_px
+        }
+        let mut target = cur + delta_px
+        if target < 0.0f32 {
+            target = 0.0f32
+        }
+        if target > max_px {
+            target = max_px
+        }
+        let mut top = (target / line_h).floor() as usize
+        let mut frac = target - (top as f32) * line_h
+        if top >= max_top {
+            top = max_top
+            frac = 0.0f32
+        }
+        if frac < 0.0f32 {
+            frac = 0.0f32
+        }
+        if top == self.viewport_top && (frac - self.viewport_frac_px).abs() < 0.0001f32 {
+            return false
+        }
+        self.viewport_top = top
+        self.viewport_frac_px = frac
         return true
     }
 
@@ -3973,6 +4027,7 @@ impl Editor {
                 let cp = cp_col_from_utf16(line_text, ch)
                 self.docs[di].set_caret(Position::new(line_idx, cp))
                 self.viewport_top = 0usize
+                self.viewport_frac_px = 0.0f32
                 self.ensure_cursor_visible()
                 self.status = "Definition: " + @workspace::short_name(path) + ":" + to_string(line + 1i64) + ":" + to_string(ch + 1i64)
             }
@@ -4005,6 +4060,7 @@ impl Editor {
             let cp = cp_col_from_utf16(line_text, character)
             self.docs[di].set_caret(Position::new(line_idx, cp))
             self.viewport_top = 0usize
+            self.viewport_frac_px = 0.0f32
             self.ensure_cursor_visible()
             self.status = "Diagnostic " + to_string(index) + "/" + to_string(total) + ": " + message
         }
@@ -4128,6 +4184,7 @@ impl Editor {
             let cp = cp_col_from_utf16(line_text, sym.character)
             self.docs[di].set_caret(Position::new(line_idx, cp))
             self.viewport_top = 0usize
+            self.viewport_frac_px = 0.0f32
             self.ensure_cursor_visible()
             self.status = "Symbol: " + sym.name
         }

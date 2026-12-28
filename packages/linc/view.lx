@@ -495,6 +495,21 @@ pub fn editor_scroll_height(height: f32): f32 {
     return inner
 }
 
+/// 当前视口顶行的亚行像素偏移（0..LINE_HEIGHT，逻辑像素），滚轮平滑滚动用。
+pub fn editor_view_offset_px(ed: &Editor): f32 {
+    if !ed.has_active() {
+        return 0.0f32
+    }
+    let mut f = ed.viewport_frac_px
+    if f < 0.0f32 {
+        f = 0.0f32
+    }
+    if f >= LINE_HEIGHT {
+        f = LINE_HEIGHT - 0.001f32
+    }
+    return f
+}
+
 /// 编辑区滚动容器左边界（窗口坐标）。
 pub fn editor_scroll_x(ed: &Editor): f32 {
     return editor_origin_x(ed) + EDITOR_PAD
@@ -611,7 +626,7 @@ pub struct ScrollbarGeom {
     pub offset: i32,
 }
 
-fn make_scrollbar_geom(rect_x: f32, rect_y: f32, rect_w: f32, rect_h: f32, content: f32, viewport: f32, offset: i32, max_scroll: i32): ScrollbarGeom {
+fn make_scrollbar_geom(rect_x: f32, rect_y: f32, rect_w: f32, rect_h: f32, content: f32, viewport: f32, offset: i32, max_scroll: i32, offset_frac: f32): ScrollbarGeom {
     let track_x = rect_x + rect_w - SCROLLBAR_RIGHT - SCROLLBAR_W
     let track_y = rect_y + SCROLLBAR_INSET
     let track_w = SCROLLBAR_W
@@ -638,7 +653,13 @@ fn make_scrollbar_geom(rect_x: f32, rect_y: f32, rect_w: f32, rect_h: f32, conte
     }
     let mut thumb_y = track_y
     if max_scroll > 0i32 && track_h > thumb_h {
-        let frac = (off as f32) / (max_scroll as f32)
+        let mut frac = ((off as f32) + offset_frac) / (max_scroll as f32)
+        if frac < 0.0f32 {
+            frac = 0.0f32
+        }
+        if frac > 1.0f32 {
+            frac = 1.0f32
+        }
         thumb_y = track_y + (track_h - thumb_h) * frac
     }
     return ScrollbarGeom {
@@ -658,7 +679,7 @@ pub fn sidebar_scrollbar_geom(ed: &Editor, height: f32): ScrollbarGeom {
     let rh = sidebar_scroll_height(height)
     let content = sidebar_content_height(ed)
     let max_scroll = sidebar_max_scroll(ed, height)
-    return make_scrollbar_geom(ISLAND_MARGIN, sidebar_items_top(), SIDEBAR_WIDTH, rh, content, rh, ed.sidebar_scroll, max_scroll)
+    return make_scrollbar_geom(ISLAND_MARGIN, sidebar_items_top(), SIDEBAR_WIDTH, rh, content, rh, ed.sidebar_scroll, max_scroll, 0.0f32)
 }
 
 /// 编辑区滚动条几何（按文档行数/视口行数）。
@@ -668,6 +689,7 @@ pub fn editor_scrollbar_geom(ed: &Editor, width: f32, height: f32): ScrollbarGeo
     let mut viewport = 0.0f32
     let mut offset = 0i32
     let mut max_scroll = 0i32
+    let mut off_frac = 0.0f32
     if ed.has_active() {
         let lines = ed.docs[ed.workspace.active].line_count()
         total = lines as f32
@@ -675,12 +697,13 @@ pub fn editor_scrollbar_geom(ed: &Editor, width: f32, height: f32): ScrollbarGeo
         viewport = h as f32
         offset = ed.viewport_top as i32
         max_scroll = editor_max_top(ed) as i32
+        off_frac = editor_view_offset_px(ed) / LINE_HEIGHT
     }
     let mut rw = editor_pane_right(ed, width) - editor_origin_x(ed)
     if rw < 0.0f32 {
         rw = 0.0f32
     }
-    return make_scrollbar_geom(editor_origin_x(ed), lines_top(), rw, rh, total, viewport, offset, max_scroll)
+    return make_scrollbar_geom(editor_origin_x(ed), lines_top(), rw, rh, total, viewport, offset, max_scroll, off_frac)
 }
 
 /// 编辑区底部横向滚动条几何（轨道与拇指，窗口逻辑坐标）。
@@ -1030,11 +1053,16 @@ pub fn editor_pos_at_in(ed: &Editor, x: f32, y: f32, window_width: f32): Positio
             return None
         }
     }
-    let row = ((y - lines_top()) / LINE_HEIGHT) as i64
-    if row < 0i64 || row >= ed.viewport_lines as i64 {
+    let view_off = editor_view_offset_px(ed)
+    let extra = if view_off > 0.01f32 { 1i64 } else { 0i64 }
+    let row = ((y - lines_top() + view_off) / LINE_HEIGHT) as i64
+    if row < 0i64 || row >= (ed.viewport_lines as i64) + extra {
         return None
     }
     let line = ed.viewport_top + row as usize
+    if line >= ed.docs[ed.workspace.active].line_count() {
+        return None
+    }
     let src = ed.docs[ed.workspace.active].buffer.line(line)
     let h_off = if window_width > 0.0f32 { editor_visible_h_scroll(ed, window_width) } else { ed.h_scroll_x }
     let col = col_at_x_in_line(src, x - line_text_x(ed) + h_off as f32)
@@ -1053,9 +1081,12 @@ pub fn editor_drag_pos_at_in(ed: &Editor, x: f32, y: f32, window_width: f32): Po
             return None
         }
     }
-    let mut row = if y < lines_top() { 0i64 } else { ((y - lines_top()) / LINE_HEIGHT) as i64 }
-    if row >= ed.viewport_lines as i64 {
-        row = ed.viewport_lines as i64 - 1i64
+    let view_off = editor_view_offset_px(ed)
+    let extra = if view_off > 0.01f32 { 1i64 } else { 0i64 }
+    let max_row = (ed.viewport_lines as i64) - 1i64 + extra
+    let mut row = if y < lines_top() { 0i64 } else { ((y - lines_top() + view_off) / LINE_HEIGHT) as i64 }
+    if row > max_row {
+        row = max_row
     }
     if row < 0i64 {
         row = 0i64
@@ -1771,6 +1802,9 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
 
     let mut line_nodes: Vec<Widget> = Vec::new()
     let mut gutter_nodes: Vec<Widget> = Vec::new()
+    let view_off = editor_view_offset_px(ed)
+    let v_px = (view_off * scale + 0.5f32) as i32
+    let view_extra = if view_off > 0.01f32 { 1usize } else { 0usize }
     let mut cursor_line: usize = 0usize
     let mut caret_prefix_width: f32 = 0.0f32
     let mut cursor_visible: bool = false
@@ -1789,7 +1823,7 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
             caret_visual_prefix = caret_visual_prefix + ed.ime_preedit[..ic]
         }
         caret_prefix_width = text_advance_width(caret_visual_prefix)
-        current_line_visible = cursor_line >= ed.viewport_top && cursor_line < ed.viewport_top + ed.viewport_lines
+        current_line_visible = cursor_line >= ed.viewport_top && cursor_line < ed.viewport_top + ed.viewport_lines + view_extra
         cursor_visible = ed.caret_focused() && current_line_visible
         let mut sel_start_line: usize = 0usize
         let mut sel_start_col: usize = 0usize
@@ -1807,7 +1841,7 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
         }
         let total = doc.line_count()
         let first = ed.viewport_top
-        let mut last = first + ed.viewport_lines
+        let mut last = first + ed.viewport_lines + view_extra
         if last > total {
             last = total
         }
@@ -2024,17 +2058,17 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     let mut ed_stack: Vec<Widget> = Vec::new()
     if current_line_visible {
         // 当前行淡色背景铺满编辑区（含 gutter），作为 stack 底层先于文字绘制。
-        let line_top = ((cursor_line - ed.viewport_top) as f32) * LINE_HEIGHT
+        let line_top = ((cursor_line - ed.viewport_top) as f32) * LINE_HEIGHT - view_off
         ed_stack.push(single(ui`<boxed absolute left="0" right="0" top="${line_top}" h="${LINE_HEIGHT}" bg="${theme.accent.alpha(CURRENT_LINE_ALPHA)}"/>`))
     }
     // 文本行放在右侧横向滚动容器（裁剪并左移 h_px）；gutter 单独固定在左侧不随文本横移。
-    ed_stack.push(single(ui`<container absolute left="${LINE_TEXT_OFFSET}" top="0" right="0" h_fill overflow_hidden scroll_both="true" scroll_x="${h_px}">...${line_nodes}</container>`))
+    ed_stack.push(single(ui`<container absolute left="${LINE_TEXT_OFFSET}" top="0" right="0" h_fill overflow_hidden scroll_both="true" scroll_x="${h_px}" scroll_y="${v_px}">...${line_nodes}</container>`))
     if gutter_nodes.len() > 0usize {
-        ed_stack.push(single(ui`<container absolute left="0" top="0" w="${LINE_TEXT_OFFSET}" h_fill overflow_hidden>...${gutter_nodes}</container>`))
+        ed_stack.push(single(ui`<container absolute left="0" top="0" w="${LINE_TEXT_OFFSET}" h_fill overflow_hidden scroll_both="true" scroll_x="0" scroll_y="${v_px}">...${gutter_nodes}</container>`))
     }
     if cursor_visible {
         let caret_x = LINE_TEXT_OFFSET + caret_prefix_width - (h_off as f32)
-        let caret_y = ((cursor_line - ed.viewport_top) as f32) * LINE_HEIGHT + (EDITOR_FONT_SIZE - CARET_HEIGHT) * 0.5f32
+        let caret_y = ((cursor_line - ed.viewport_top) as f32) * LINE_HEIGHT - view_off + (EDITOR_FONT_SIZE - CARET_HEIGHT) * 0.5f32
         if caret_x >= LINE_TEXT_OFFSET - CARET_WIDTH && caret_x <= editor_view_w {
             // 插入符：暗色主题为纯白（#ffffff），亮色主题用前景深色保证对比度。
             let caret_base = if theme.background.r < 0.5f32 { Color::white() } else { theme.foreground }

@@ -915,7 +915,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                     let _ = ed.set_sidebar_hover(sidebar_hover_index(&ed, wx, wy, cur_h as f32))
                     did_scroll
                 } else {
-                    ed.scroll_by(lines)
+                    ed.scroll_by_px((lines as f32) * SIDEBAR_ITEM_H, LINE_HEIGHT)
                 }
             } else {
                 false

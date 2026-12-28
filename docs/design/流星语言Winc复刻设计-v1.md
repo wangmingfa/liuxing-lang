@@ -794,3 +794,13 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **显隐与样式**：与纵向滚动条一致默认隐藏，鼠标悬停编辑区或横向滑块时显示（`scroll_hover == SCROLL_HOVER_EDITOR` 或 `scrollbar_hover == SCROLL_HOVER_EDITOR_H`）；纯滑块无轨道、底色 `border_strong`，悬停时上边缘扩 2px（高 6→8，底缘不变）并混入 60% `muted_foreground`。
 - **命中与拖拽（`view.lx`/`app.lx`）**：`scroll_hover_region_at` 在仅有横向溢出时也返回 `SCROLL_HOVER_EDITOR`；新增 `SCROLL_HOVER_EDITOR_H=3`（`Editor.set_scrollbar_hover` 上限放宽到 3）、`editor_hscrollbar_hit`、`hscrollbar_grab_offset`、`hscrollbar_offset_for_x`。鼠标按下轨道/拇指进入 `scroll_drag_mode=3`，按 x 抓取偏移映射到 `Editor.set_h_scroll`；拖拽中保持 `SCROLL_HOVER_EDITOR` 与 `SCROLL_HOVER_EDITOR_H`，松开回到悬停态；`scrollbar_thumb_hover_at` 增加横向拇指命中（含上方 2px 加宽区）。
 - **回归**：`interaction_check::check_horizontal_scroll` 增加横向滚动条几何/命中/仅有横向溢出显示区域/拇指移动映射，以及隐藏→悬停显示→滑块 hover 上扩与变色像素断言；`interaction_check=ok`、`lx check packages/linc`、`check-quick linc` 全绿。
+
+## 38. 2026-12-28 滚轮滚动两侧同像素速度（编辑区亚行平滑滚动）
+
+- **问题**：鼠标滚轮滚动时左侧文件树顺畅、右侧编辑区明显更慢且步进发跳。根因是两侧虽都按 `lines` 单位分流，但侧栏乘 `SIDEBAR_ITEM_H=24px` 像素级滚动，编辑区调 `Editor.scroll_by(lines)` 只改整型 `viewport_top`、每行只走 `LINE_HEIGHT=15.6px`，右侧物理速度约为左侧 65% 且无法停在两行之间。
+- **实现**：
+  - `packages/linc/editor.lx`：新增 `Editor.viewport_frac_px: f32`（视口顶行内向上滚出的亚行像素偏移，`0..LINE_HEIGHT`）与 `scroll_by_px(delta_px, line_h)`：把当前偏移换算成累计像素，加增量后钳制到 `0..max_top*line_h`，再拆成整行 `viewport_top` + 亚行 `viewport_frac_px`，到达首尾整行时余数清零；加载/切换/会话恢复/`ensure_cursor_visible`/整行 `scroll_by` 均清零亚行偏移。
+  - `packages/linc/app.lx`：编辑区滚轮改用 `ed.scroll_by_px((lines as f32) * SIDEBAR_ITEM_H, LINE_HEIGHT)`，与侧栏每格 24px 一致；Shift+滚轮与滚动条拖拽仍走整行/绝对偏移路径。
+  - `packages/linc/view.lx`：新增 `editor_view_offset_px`；行渲染多加载一行覆盖底缘露出的半行，gutter 与文本行容器同步设置物理 `scroll_y=v_px`，当前行背景与插入符纵坐标减 `view_off`；`editor_pos_at_in`/`editor_drag_pos_at_in` 行命中加亚行偏移并允许命中底缘半行；纵向滚动条几何按 `offset_frac` 连续移动。
+  - `packages/linc/session.lx`：恢复会话重置 `viewport_frac_px`。
+- **回归**：`interaction_check` 新增 `check_editor_smooth_wheel_scroll`（24px 滚动得到 `viewport_top=1`、`frac≈8.4`，点击命中按亚行偏移映射到正确行，滚动条拇指前移，`scroll_by` 清余数，上下越界回到首尾整行且无溢出返回 `false`）。

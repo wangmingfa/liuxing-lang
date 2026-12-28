@@ -167,6 +167,7 @@ use linc::view::EDITOR_FONT_SIZE
 use linc::view::EDITOR_GAP
 use linc::view::EDITOR_PAD
 use linc::view::LINE_HEIGHT
+use linc::view::editor_view_offset_px
 use linc::view::LINE_TEXT_OFFSET
 use linc::view::editor_h_max_scroll
 use linc::view::editor_visible_h_scroll
@@ -493,6 +494,47 @@ fn check_no_overflow_scroll_is_noop() {
     // 侧栏无溢出时滚轮同样返回 false。
     assert(!ed.scroll_sidebar_by(3i32 * 24i32, 0i32))
     assert(ed.sidebar_scroll == 0i32)
+}
+
+fn check_editor_smooth_wheel_scroll() {
+    // 编辑区滚轮按像素滚动：每格与侧栏同为 SIDEBAR_ITEM_H=24px，不再被 LINE_HEIGHT 缩水。
+    let mut ed = Editor::new(".")
+    let mut text = ""
+    let mut i = 0usize
+    while i < 30usize {
+        text = text + "line " + to_string(i as i64) + "\n"
+        i = i + 1usize
+    }
+    let _ = ed.open_text("/tmp/smooth_scroll.txt", text)
+    ed.viewport_lines = 5usize
+    assert(ed.scroll_by_px(SIDEBAR_ITEM_H, LINE_HEIGHT))
+    assert(ed.viewport_top == 1usize)
+    assert(ed.viewport_frac_px > 8.3f32 && ed.viewport_frac_px < 8.5f32)
+    assert(editor_view_offset_px(&ed) == ed.viewport_frac_px)
+    // 命中换算扣除亚行偏移：顶边 2px 属于第 2 行（索引 1），8px 已进入第 3 行。
+    let text_x = editor_origin_x(&ed) + EDITOR_PAD + LINE_TEXT_OFFSET
+    let top = lines_top()
+    let p0 = editor_pos_at_in(&ed, text_x + 1.0f32, top + 2.0f32, 0.0f32)
+    match p0 {
+        Some(p) => assert(p.line == 1usize),
+        None => assert(false),
+    }
+    let p1 = editor_pos_at_in(&ed, text_x + 1.0f32, top + 8.0f32, 0.0f32)
+    match p1 {
+        Some(p) => assert(p.line == 2usize),
+        None => assert(false),
+    }
+    // 滚动条几何随亚行偏移连续移动。
+    let g0 = editor_scrollbar_geom(&ed, 640.0f32, 480.0f32)
+    assert(g0.thumb_y > 0.0f32)
+    // 整行 scroll_by 会清零亚行偏移；上下越界钳制到首尾整行。
+    assert(ed.scroll_by(1i64))
+    assert(ed.viewport_frac_px == 0.0f32)
+    assert(ed.scroll_by_px(-1000.0f32, LINE_HEIGHT))
+    assert(ed.viewport_top == 0usize && ed.viewport_frac_px == 0.0f32)
+    assert(ed.scroll_by_px(100000.0f32, LINE_HEIGHT))
+    assert(ed.viewport_top == 26usize && ed.viewport_frac_px == 0.0f32)
+    assert(!ed.scroll_by_px(10.0f32, LINE_HEIGHT))
 }
 
 fn check_editor_mouse_drag_selection() {
@@ -3823,6 +3865,7 @@ fn main() {
     check_find_scroll_sidebar()
     check_click_and_scroll_edges()
     check_no_overflow_scroll_is_noop()
+    check_editor_smooth_wheel_scroll()
     check_editor_mouse_drag_selection()
     check_mouse_hit_test()
     check_ui_scrollbar_cursor_menu()
