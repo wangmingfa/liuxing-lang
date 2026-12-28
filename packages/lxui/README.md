@@ -96,6 +96,16 @@ fn collapsing_panel(show_sidebar: bool): Widget {
 - **v1 边界**：不做 `delay` 与同一节点按属性分别配置时长/缓动（不同时长可嵌套多个 `<transition>`）；退场幽灵依赖宿主按约定交接 `prev`（不交接时退场退化为直接移除）；只有「父节点仍在当前树」的消失节点才出幽灵（整棵父节点消失则子树一并移除）；幽灵参与布局/绘制但交互按禁用、命中测试跳过、无障碍隐藏；`width`/`height` 只在两端都是固定像素（`w="..."`/`h="..."`）时插值，遇到 `w_fill`/`h_fill`/百分比直接到位；`left`/`top`/`right` 仅两端都显式设置时插值；`opacity`/`scale`/`translate_x`/`translate_y` 作为 `prop` 属性或 `enter`/`exit` 覆盖时，目标值仍需经 `style` 逃生舱设置（DSL 通用属性暂未暴露）；本版不自动接入 `dispatch` 的帧循环，使用 `run_stable*` 的宿主需自行在布局前调用并交接 `prev`。
 - **参考**：`packages/lxui/examples/transition_demo/main.lx`（解析与默认值、宽/高/背景色/opacity/scale/translate/gap/offset/rounded/padding/inset 插值、中途打断、白名单过滤、像素渲染、motion 关闭、时长 0、轨道清理与 key 稳定身份、`enter`/`exit`/`appear`、退场幽灵参与布局与兄弟重排、中途重入、入场中消失、父子同退、幽灵不接收交互）；回归 `crates/lx/tests/lxui.rs::transition_demo_covers_dsl_implicit_animation`。
 
+### 非阻塞后台任务标准（`async_job.lx`）
+
+**标准：UI 线程不做耗时操作。** `lxui` 应用事件循环里禁止阻塞等待子进程、遍历大目录、同步网络请求或休眠；耗时工作一律提交给 `AsyncJobs`，由事件循环每帧非阻塞推进，完成后在 UI 线程应用结果（方案 A：非阻塞子进程轮询，不需要线程共享状态）。
+
+- **平台解耦后端**：宿主启动时将五个**必须立即返回**的钩子注入 `set_process_backend(spawn_fn, read_fn, alive_fn, close_fn, terminate_fn)`（Linc 由 `packages/linc/async_proc.lx` 基于 `lxpf::process` 注入；`read` 用 `proc_read(timeout=0)`，`alive` 用 `proc_is_alive`，`close` 取 `proc_exit_code` 后 `proc_close`，取消走 `proc_terminate`）；`has_process_backend`/`clear_process_backend` 供宿主查询与清理。未注入后端时 `submit` 立即返回 `false`。
+- **任务模型与约定**：每类后台工作分配稳定 `slot`（同槽位同时只保留最新任务，新提交自动取消旧任务）；每次逻辑请求递增 `generation`，完成事件 `AsyncJobDone { slot, generation, state, output, error, exit_code }` 带回提交代次，UI 只在 `generation` 等于当前期望值时应用结果、丢弃过期结果；同槽位被覆盖或显式取消的任务不产生完成事件；`output` 按字节累积，`async_job_text(&done)` 在完成时统一 UTF-8 解码，避免分块切断多字节字符。
+- **API**：`new_async_jobs()`、`async_jobs_submit(jobs, slot, generation, command): bool`、`async_jobs_poll(jobs): Vec<AsyncJobDone>`（每帧调用；单任务每次最多 `ASYNC_JOB_READS_PER_POLL=16` 次非阻塞读，累计输出上限 `ASYNC_JOB_OUTPUT_LIMIT=8MB`，超限终止并标记失败；每个任务只完成一次）、`async_jobs_cancel_slot`、`async_jobs_cancel_all`、`async_jobs_running_count`、`async_jobs_slot_running`；状态常量 `ASYNC_JOB_RUNNING=0`/`ASYNC_JOB_DONE=1`/`ASYNC_JOB_FAILED=2`。取消/清理遵循 `cancel_slot`/`cancel_all` 不产生完成事件。
+- **宿主接入范式**：启动注册后端；交互动作只提交任务并置 loading（立即返回）；事件循环每轮调用 `poll_async_jobs` 并按当前 generation 应用结果、有变化则置 `render_needed`；有在途任务时缩短等待间隔（Linc 上限 8ms）；退出时取消全部任务。禁止在动作/绘制回调里同步等待结果。
+- **示例与回归**：`packages/lxui/examples/async_job_demo/` 用假后端覆盖分块中文 UTF-8、多帧存活、同槽覆盖取消、显式取消、非零退出码、`cancel_all`、无后端/spawn 失败，输出 `async_job_demo=ok`；由 `crates/lx/tests/lxui.rs::async_job_demo_covers_nonblocking_standard` 回归。Linc Git 日志面板与提交详情接入见 Winc 复刻设计稿 §58。
+
 ### 默认日志
 
 `lxui` 自带轻量运行日志（`log.lx`），默认在**非 release 模式**下开启，便于观察启动/首帧卡在哪一步：
