@@ -1823,6 +1823,28 @@ impl Editor {
         return self.insert_text("\n")
     }
 
+    /// Tab 缩进（编辑区；浮层/补全由 `handle_key` 先行处理）。
+    fn indent(&mut self): bool {
+        if !self.has_active() {
+            return false
+        }
+        let idx = self.workspace.active
+        let ok = self.docs[idx].indent()
+        self.ensure_cursor_visible()
+        return ok
+    }
+
+    /// Shift+Tab 反缩进。
+    fn outdent(&mut self): bool {
+        if !self.has_active() {
+            return false
+        }
+        let idx = self.workspace.active
+        let ok = self.docs[idx].outdent()
+        self.ensure_cursor_visible()
+        return ok
+    }
+
     fn backspace(&mut self): bool {
         if !self.has_active() {
             return false
@@ -2293,7 +2315,8 @@ impl Editor {
                 let s = str::from_chars(cs)
                 return self.insert_text(s)
             },
-            Key::Tab | Key::Backtab => { return false },
+            Key::Tab => { return self.indent() },
+            Key::Backtab => { return self.outdent() },
         }
     }
 

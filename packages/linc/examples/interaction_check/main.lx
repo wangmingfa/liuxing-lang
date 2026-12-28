@@ -573,15 +573,87 @@ fn check_keymap_text_modifiers() {
     assert(!handle_key_event(&mut ed, 12, false, false, false, true, "q"))
     assert(ed.docs[0].text() == "你好 Linc")
 
-    // Shift+Tab / Tab 在标签间前后切换。
-    assert(handle_key_event(&mut ed, 48, true, false, false, false, "\t"))
+    // Ctrl/Cmd+Tab 在标签间前后切换（参照 Winc；无修饰 Tab 留给编辑区缩进）。
+    assert(handle_key_event(&mut ed, 48, false, true, false, false, "\t"))
     assert(ed.workspace.active == 1)
-    assert(handle_key_event(&mut ed, 48, false, false, false, false, "\t"))
+    assert(handle_key_event(&mut ed, 48, true, true, false, false, "\t"))
     assert(ed.workspace.active == 0)
 
     // Option 组合产生的实际文本按 UTF-8 插入。
     assert(handle_key_event(&mut ed, 0, false, false, true, false, "å"))
     assert(ed.docs[0].text() == "你好 Lincå")
+}
+
+/// Tab/Shift+Tab 编辑缩进回归（参照 Winc）：无修饰 Tab 插入缩进不切标签，Ctrl/Cmd+Tab 切标签。
+fn check_tab_indent() {
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/tab_a.lx", "fn main() {\n\n}\n")
+    let _ = ed.open_text("/tmp/tab_b.lx", "xyz")
+    assert(ed.switch_to(0usize))
+
+    // 空行位于 `{` 之后：Tab 按上下文一次补齐 4 空格，当前标签不变。
+    ed.docs[0].set_caret(Position::new(1usize, 0usize))
+    assert(handle_key_event(&mut ed, 48, false, false, false, false, "\t"))
+    assert(ed.workspace.active == 0usize)
+    assert(ed.docs[0].text() == "fn main() {\n    \n}\n")
+    assert(ed.docs[0].selection.cursor.line == 1usize && ed.docs[0].selection.cursor.col == 4usize)
+    assert(ed.docs[0].is_dirty())
+    // 已在缩进区且无更深上下文：在光标处补到下一个 4 列缩进位。
+    assert(handle_key_event(&mut ed, 48, false, false, false, false, "\t"))
+    assert(ed.docs[0].text() == "fn main() {\n        \n}\n")
+    // 整段替换事务可撤销（两步回到空行）。
+    assert(ed.undo())
+    assert(ed.undo())
+    assert(ed.docs[0].text() == "fn main() {\n\n}\n")
+
+    // 行内光标对齐到下一个 4 列停位。
+    assert(ed.switch_to(1usize))
+    ed.docs[1].set_caret(Position::new(0usize, 1usize))
+    assert(handle_key_event(&mut ed, 48, false, false, false, false, "\t"))
+    assert(ed.docs[1].text() == "x   yz")
+    assert(ed.docs[1].selection.cursor.col == 4usize)
+
+    // Ctrl/Cmd+Tab 切标签；Shift+Tab 反缩进不切标签。
+    assert(ed.switch_to(0usize))
+    assert(handle_key_event(&mut ed, 48, false, true, false, false, "\t"))
+    assert(ed.workspace.active == 1usize)
+    assert(handle_key_event(&mut ed, 48, true, true, false, false, "\t"))
+    assert(ed.workspace.active == 0usize)
+    assert(handle_key_event(&mut ed, 48, false, false, false, true, "\t"))
+    assert(ed.workspace.active == 1usize)
+    // Shift+Tab 反缩进行首 4 空格并同步光标；不切标签。
+    let _ = ed.open_text("/tmp/tab_e.lx", "    ab\n")
+    let ei = ed.workspace.active
+    ed.docs[ei].set_caret(Position::new(0usize, 4usize))
+    assert(handle_key_event(&mut ed, 48, true, false, false, false, "\t"))
+    assert(ed.docs[ei].text() == "ab\n")
+    assert(ed.docs[ei].selection.cursor.col == 0usize)
+    assert(ed.workspace.active == ei)
+
+    // 多行选区：Tab 给覆盖的非空行各加 4 空格（空行跳过），末尾恰在行首的下一行不包含；
+    // Shift+Tab 还原，且不切标签。
+    let _ = ed.open_text("/tmp/tab_c.lx", "a\nb\n\nc\n")
+    let ci = ed.workspace.active
+    assert(ed.select_range(Position::new(0usize, 0usize), Position::new(3usize, 0usize)))
+    assert(handle_key_event(&mut ed, 48, false, false, false, false, "\t"))
+    assert(ed.workspace.active == ci)
+    assert(ed.docs[ci].text() == "    a\n    b\n\nc\n")
+    assert(ed.docs[ci].selection.start().line == 0usize && ed.docs[ci].selection.start().col == 4usize)
+    assert(ed.docs[ci].selection.end().line == 3usize && ed.docs[ci].selection.end().col == 0usize)
+    assert(handle_key_event(&mut ed, 48, true, false, false, false, "\t"))
+    assert(ed.docs[ci].text() == "a\nb\n\nc\n")
+    assert(ed.workspace.active == ci)
+
+    // 闭括号开头与无缩进行：退格到边界后 Shift+Tab 不改动也不切标签。
+    let _ = ed.open_text("/tmp/tab_d.lx", "fn f() {\n    x\n}\n")
+    let di = ed.workspace.active
+    ed.docs[di].set_caret(Position::new(2usize, 0usize))
+    assert(handle_key_event(&mut ed, 48, false, false, false, false, "\t"))
+    assert(ed.docs[di].text() == "fn f() {\n    x\n    }\n")
+    assert(handle_key_event(&mut ed, 48, true, false, false, false, "\t"))
+    assert(ed.docs[di].text() == "fn f() {\n    x\n}\n")
+    assert(!handle_key_event(&mut ed, 48, true, false, false, false, "\t"))
+    assert(ed.workspace.active == di)
 }
 
 fn check_scroll_and_clipboard_classification() {
@@ -3457,6 +3529,7 @@ fn main() {
     check_sidebar_hover_style()
     check_file_icons()
     check_keymap_text_modifiers()
+    check_tab_indent()
     check_scroll_and_clipboard_classification()
     check_damage_redraw()
     check_ime_composition()

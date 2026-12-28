@@ -335,6 +335,196 @@ impl Document {
         return true
     }
 
+    /// 用整段文本替换 + 单条撤销记录提交一次编辑（缩进/反缩进用）。
+    fn apply_text_edit(&mut self, new_text: str, before: Selection, after: Selection): bool {
+        let old = self.buffer.text()
+        if old == new_text {
+            return false
+        }
+        let zero = Position::zero()
+        let mut changes: Vec<Change> = Vec::new()
+        changes.push(Change { at: zero, removed: old, inserted: new_text })
+        self.buffer = TextBuffer::from_text(new_text)
+        self.selection = after
+        self.preferred_active = false
+        self.history.push_undo(Transaction { changes: changes, before: before, after: after })
+        return true
+    }
+
+    /// Tab 缩进（参照 Winc）：无选区且光标位于行首缩进区时，按上一非空行上下文补齐目标缩进
+    /// （上一行以 `{`/`[`/`(` 结尾则加一级，当前行以闭括号开头则对齐/退一级）；否则在光标处
+    /// 补空格到下一个 4 列缩进位。有选区时覆盖的非空行各缩进一级（空行跳过）。
+    fn indent(&mut self): bool {
+        if self.binary_preview {
+            return false
+        }
+        let before = self.selection
+        let start = before.start()
+        let end = before.end()
+        let unit = "    "
+        if start.same(&end) {
+            let line = start.line
+            let cur = self.buffer.line(line)
+            let lead = leading_ws_count(cur)
+            if start.col <= lead {
+                let mut starts_closing = false
+                if lead < cur.len_chars() {
+                    let rest = cur[lead..]
+                    if rest.starts_with("}") || rest.starts_with("]") || rest.starts_with(")") {
+                        starts_closing = true
+                    }
+                }
+                let mut prev_i = line
+                let mut found_ctx = false
+                let mut target = ""
+                while prev_i > 0usize {
+                    prev_i = prev_i - 1usize
+                    let prev_line = self.buffer.line(prev_i)
+                    if prev_line.trim().len() == 0usize {
+                        continue
+                    }
+                    let prev_lead = leading_ws_count(prev_line)
+                    target = prev_line[..prev_lead]
+                    let trimmed = prev_line.trim_end()
+                    let mut lastc: char = '\0'
+                    for c in trimmed.chars() {
+                        lastc = c
+                    }
+                    let opens = lastc == '{' || lastc == '[' || lastc == '('
+                    if starts_closing {
+                        if !opens {
+                            target = remove_indent_once(target)
+                        }
+                    } else if opens {
+                        target = target + unit
+                    }
+                    found_ctx = true
+                    break
+                }
+                let existing_cells = indent_cells(cur[..lead])
+                let target_cells = indent_cells(target)
+                if found_ctx && target_cells > existing_cells {
+                    let new_line = target + cur[lead..]
+                    let count = self.buffer.line_count()
+                    let mut parts: Vec<str> = Vec::new()
+                    let mut i = 0usize
+                    while i < count {
+                        if i == line {
+                            parts.push(new_line)
+                        } else {
+                            parts.push(self.buffer.line(i))
+                        }
+                        i = i + 1usize
+                    }
+                    let new_text = parts.join("\n")
+                    let after = Selection::caret(Position::new(line, target.len_chars()))
+                    return self.apply_text_edit(new_text, before, after)
+                }
+            }
+            let mut cell = 0usize
+            let mut ci = 0usize
+            for c in cur.chars() {
+                if ci >= start.col {
+                    break
+                }
+                if c == '\t' {
+                    cell = cell + (4usize - cell % 4usize)
+                } else {
+                    cell = cell + 1usize
+                }
+                ci = ci + 1usize
+            }
+            let mut n = 4usize - cell % 4usize
+            let mut spaces = ""
+            while n > 0usize {
+                spaces = spaces + " "
+                n = n - 1usize
+            }
+            return self.insert_text(spaces)
+        }
+        let first = start.line
+        let mut last = end.line
+        if last > first && end.col == 0usize {
+            last = last - 1usize
+        }
+        let count = self.buffer.line_count()
+        let unit_len = 4usize
+        let mut parts: Vec<str> = Vec::new()
+        let mut deltas: Vec<usize> = Vec::new()
+        let mut changed = false
+        let mut i = 0usize
+        while i < count {
+            let line_text = self.buffer.line(i)
+            if i >= first && i <= last && line_text.trim().len() > 0usize {
+                parts.push(unit + line_text)
+                deltas.push(unit_len)
+                changed = true
+            } else {
+                parts.push(line_text)
+                deltas.push(0usize)
+            }
+            i = i + 1usize
+        }
+        if !changed {
+            return false
+        }
+        let new_text = parts.join("\n")
+        let after = Selection {
+            anchor: shift_pos_add(before.anchor, &deltas),
+            cursor: shift_pos_add(before.cursor, &deltas),
+        }
+        return self.apply_text_edit(new_text, before, after)
+    }
+
+    /// Shift+Tab 反缩进（参照 Winc）：覆盖的行（无选区时为当前行）各去掉至多一级缩进；
+    /// 没有行可退时返回 false。行首为 Tab 去一个 Tab，否则去至多 4 个前导空格。
+    fn outdent(&mut self): bool {
+        if self.binary_preview {
+            return false
+        }
+        let before = self.selection
+        let start = before.start()
+        let end = before.end()
+        let first = start.line
+        let mut last = end.line
+        if last > first && end.col == 0usize {
+            last = last - 1usize
+        }
+        let count = self.buffer.line_count()
+        let mut parts: Vec<str> = Vec::new()
+        let mut deltas: Vec<usize> = Vec::new()
+        let mut changed = false
+        let mut i = 0usize
+        while i < count {
+            let line_text = self.buffer.line(i)
+            if i >= first && i <= last {
+                let lead = leading_ws_count(line_text)
+                let removed = outdent_prefix_len(line_text[..lead])
+                if removed > 0usize {
+                    parts.push(line_text[removed..])
+                    deltas.push(removed)
+                    changed = true
+                } else {
+                    parts.push(line_text)
+                    deltas.push(0usize)
+                }
+            } else {
+                parts.push(line_text)
+                deltas.push(0usize)
+            }
+            i = i + 1usize
+        }
+        if !changed {
+            return false
+        }
+        let new_text = parts.join("\n")
+        let after = Selection {
+            anchor: shift_pos_sub(before.anchor, &deltas),
+            cursor: shift_pos_sub(before.cursor, &deltas),
+        }
+        return self.apply_text_edit(new_text, before, after)
+    }
+
     fn delete_selection(&mut self): bool {
         if self.binary_preview {
             return false
@@ -532,6 +722,104 @@ impl Document {
         self.history.push_undo(Transaction { changes: changes, before: before, after: after })
         return count
     }
+}
+
+/// 行首连续空格/Tab 的字符数（ASCII 空白，字节偏移与字符数一致）。
+fn leading_ws_count(line: str): usize {
+    let mut n = 0usize
+    for c in line.chars() {
+        if c == ' ' || c == '\t' {
+            n = n + 1usize
+        } else {
+            break
+        }
+    }
+    return n
+}
+
+/// 缩进前缀的显示列数（Tab 步长 4）。
+fn indent_cells(ws: str): usize {
+    let mut cell = 0usize
+    for c in ws.chars() {
+        if c == '\t' {
+            cell = cell + (4usize - cell % 4usize)
+        } else {
+            cell = cell + 1usize
+        }
+    }
+    return cell
+}
+
+/// 从缩进前缀末尾去掉一级缩进（Tab 去 1 个字符、空格至多去 4 个）。
+fn remove_indent_once(ws: str): str {
+    let n = outdent_prefix_tail_len(ws)
+    if n == 0usize {
+        return ws
+    }
+    let len = ws.len()
+    return ws[..len - n]
+}
+
+fn outdent_prefix_tail_len(ws: str): usize {
+    if ws.len() == 0usize {
+        return 0usize
+    }
+    if ws.ends_with("\t") {
+        return 1usize
+    }
+    let mut n = 0usize
+    let mut i = ws.len()
+    while i > 0usize && n < 4usize {
+        i = i - 1usize
+        if ws[i..i + 1] == " " {
+            n = n + 1usize
+        } else {
+            break
+        }
+    }
+    return n
+}
+
+/// 行首可去掉的一级缩进字节/字符数：Tab 去 1，空格至多去 4。
+fn outdent_prefix_len(ws: str): usize {
+    if ws.len() == 0usize {
+        return 0usize
+    }
+    if ws.starts_with("\t") {
+        return 1usize
+    }
+    let mut n = 0usize
+    for c in ws.chars() {
+        if c == ' ' && n < 4usize {
+            n = n + 1usize
+        } else {
+            break
+        }
+    }
+    return n
+}
+
+fn shift_pos_add(p: Position, deltas: &Vec<usize>): Position {
+    if p.line < deltas.len() {
+        let d = deltas[p.line]
+        if d > 0usize {
+            return Position::new(p.line, p.col + d)
+        }
+    }
+    return p
+}
+
+fn shift_pos_sub(p: Position, deltas: &Vec<usize>): Position {
+    if p.line < deltas.len() {
+        let d = deltas[p.line]
+        if d > 0usize {
+            if p.col >= d {
+                return Position::new(p.line, p.col - d)
+            }
+            return Position::new(p.line, 0usize)
+        }
+    }
+    return p
 }
 
 fn language_for_path(path: str): str {

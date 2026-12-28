@@ -121,7 +121,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   `event_modifiers`（`modifierFlags` 映射稳定 `MOD_SHIFT/CTRL/ALT/CMD/CAPS/FN` 位图）与
   `EVENT_MODIFIER`（`flagsChanged`）；Winc 新增纯 lx `keymap.lx`（键码+修饰键+文本 → 编辑命令/
   快捷键），`app.lx` 按键分支改为读取 `event_key/event_modifiers/event_text` 并调用
-  `keymap.handle_key_event`，接通 Shift 扩展选区、Shift+Tab 切标签、Cmd/Ctrl 快捷键
+  `keymap.handle_key_event`，接通 Shift 扩展选区、Tab 缩进 / Shift+Tab 反缩进与 Ctrl/Cmd+Tab 切标签（2026-12-28 按 Winc 调整，初版曾用 Shift+Tab 切标签，见 §30）、Cmd/Ctrl 快捷键
   （保存/关闭/撤销/重做/复制/剪切/粘贴/全选/侧栏/查找/替换）与 UTF-8 文本输入；`editor.lx`
   新增完整修饰键入口 `shortcut_ex`；`interaction_check` 新增键盘文本/修饰键/快捷键断言。
 - 已落地触摸板精确滚动与系统剪贴板桥接（M2 第五批）：`lxpf::input` 新增未取整
@@ -692,3 +692,16 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **视图与事件（`view.lx`/`app.lx`/`main.lx`）**：标签宽度、胶囊标题与模块注释改用 `display_name()`；`HitTarget::NewTab` 改调 `ed.new_untitled()` 并把 `editor_focused` 置真，聚焦编辑区可直接输入；`--keys` 新增 `NewFile`（无窗口回归），无头摘要 `file=` 改用 `display_name()`，未命名显示 `untitled`。
 - **回归**：`interaction_check` 新增 `check_new_untitled_files`（插入位置、递增标题、空文档不脏、输入变脏、标签宽度、关闭/重开恢复、另存为 `.lx` 后路径/语言/文件表/去重索引更新、空路径另存失败不改状态）；`linc.rs` 新增 `linc_new_file_key_creates_untitled_scratch_tab`（`--keys NewFile,Char:hi` 断言 `tabs=2`/`file=untitled`/`language=Plain Text`/`dirty=true`/`status=New file: untitled`）。
 - **验证**：`LX_CACHE_ROOT=/tmp/lx-cache-linc-newtab bash scripts/check-quick.sh linc` 全绿（20 项）；`interaction_check=ok`；`cargo fmt --all --check`、`lx fmt --check`、`lx check`、`check-quick` 文档块检查通过。边界：非 macOS 的 `lxpf_file_dialog_save` 返回 NULL，保存未命名文件显示 `Save cancelled`，需后续补平台另存为对话框。
+
+
+## 30. 2026-12-28 编辑区 Tab 缩进 / Shift+Tab 反缩进（参照 Winc）
+
+- **现象**：焦点在编辑区时按 Tab 不插入缩进，而是切换到另一个标签页（旧 `keymap.lx` 键码 `48` 无修饰调 `next_tab()`，Shift 调 `prev_tab()`；`editor.lx` 对 `Key::Tab | Key::Backtab` 直接返回 false）。
+- **键位调整**：参照 Winc，`keymap.lx::handle_key_event` 在快捷键分发前先处理 macOS 键码 `48`：Ctrl/Cmd+Tab 切下一个标签、Ctrl/Cmd+Shift+Tab 切上一个；无修饰 Tab 转 `Editor.handle_key(&Key::Tab, false)`、Shift+Tab 转 `Editor.handle_key(&Key::Backtab, false)`（走 `handle_key` 以保留 palette 中 Tab 切换输入框、LSP 补全浮层 Tab 接受的行为）；删除末尾旧的 `code == 48` 切标签分支，并引入 `lxui::event::Key`。
+- **编辑语义（`document.lx`）**：新增 `apply_text_edit`、`indent`、`outdent` 与缩进前缀辅助函数（`leading_ws_count`/`indent_cells`/`remove_indent_once`/`outdent_prefix_tail_len`/`outdent_prefix_len`/`shift_pos_add`/`shift_pos_sub`），默认缩进宽度 4 空格：
+  - `indent` 无选区且光标位于行首缩进区：向上找最近非空行取缩进作上下文——上一行以 `{`/`[`/`(` 结尾则加一级；当前行以 `}`/`]`/`)` 开头且上一行不是开括号则退一级对齐；目标缩进列数大于当前缩进时整段补齐前导空白并把光标放到目标缩进末尾；否则在光标处补空格到下一个 4 列停位。
+  - `indent` 有选区：覆盖的非空行各加一级缩进（空白行跳过），选区末行位于 col 0 且不是首行时不计入覆盖行；`outdent` 对覆盖行（同上行范围）各去至多一级缩进（行首 Tab 去 1 个，否则去至多 4 个前导空格），无行可退返回 false。
+  - 两类缩进均以整段文本替换 + 单条撤销事务提交（`apply_text_edit`），并同步移动选区/光标；`document` 扩展点保持 `binary_preview` 只读守卫。
+- **控制器（`editor.lx`）**：新增 `indent()`/`outdent()` 调活动文档并 `ensure_cursor_visible()`；`handle_key` 普通编辑分支 `Key::Tab => self.indent()`、`Key::Backtab => self.outdent()`。
+- **回归**：`interaction_check` 新增 `check_tab_indent`（上下文补齐 4 空格、缩进区内补到下一个停位、单次整段撤销、行内对齐下一 4 列停位、Ctrl/Cmd+Tab 切标签、Shift+Tab 反缩进不切标签、多行选区缩进跳过空行且末行 col0 不含、闭括号/无缩进行反缩进到边界返回 false），并把 `check_keymap_text_modifiers` 的切换标签断言改为 Ctrl/Cmd+Tab；同步 `packages/linc/README.md`。
+- **验证**：`LX_CACHE_ROOT=/tmp/lx-cache-tabindent lx run packages/linc/examples/interaction_check/main.lx` 输出 `interaction_check=ok`；`lx fmt --check`、`lx check packages/linc`、`check-quick linc` 全绿。

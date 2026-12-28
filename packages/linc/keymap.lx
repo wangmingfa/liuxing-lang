@@ -4,6 +4,7 @@
 use @editor::Editor
 use @keys::chord_from_shortcut
 use @keys::find_action
+use lxui::event::Key
 
 /// 剪贴板快捷键分类（供窗口层在编辑命令前后桥接系统剪贴板）。
 pub const CLIPBOARD_NONE: i32 = 0
@@ -87,6 +88,20 @@ pub fn handle_key_event(
     cmd: bool,
     text: str,
 ): bool {
+    // Tab（macOS 键码 48）：参照 Winc，Ctrl/Cmd+Tab 切换标签，无修饰 Tab 缩进、
+    // Shift+Tab 反缩进；走 Editor.handle_key 以保留浮层 Tab 切换输入框/补全接受行为。
+    if code == 48 {
+        if ctrl || cmd {
+            if shift {
+                return ed.prev_tab()
+            }
+            return ed.next_tab()
+        }
+        if shift {
+            return ed.handle_key(&Key::Backtab, false)
+        }
+        return ed.handle_key(&Key::Tab, false)
+    }
     // 快捷键优先：由当前键位表解析（Cmd/Ctrl 未命中不插入控制字符；
     // Alt/Shift 未命中回落到普通文本输入或方向/Tab 等固定编辑路由）。
     if cmd || ctrl || alt || shift {
@@ -138,13 +153,6 @@ pub fn handle_key_event(
     }
     if code == 121 {
         return ed.key_page_down(shift)
-    }
-    if code == 48 {
-        // Tab：无修饰切换下一个标签，Shift+Tab 切回上一个。
-        if shift {
-            return ed.prev_tab()
-        }
-        return ed.next_tab()
     }
     if text.len() > 0 {
         return ed.insert_text(text)
