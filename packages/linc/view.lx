@@ -68,6 +68,16 @@ use @settings::settings_rect_contains
 use @settings::shortcut_groups
 use @settings::ShortcutGroup
 use @settings::SettingsRect
+use @tab_menu::TabMenuItem
+use @tab_menu::tab_menu_rect
+use @tab_menu::TAB_MENU_GROUP_H
+use @tab_menu::TAB_MENU_KIND_GROUP
+use @tab_menu::TAB_MENU_KIND_ITEM
+use @tab_menu::TAB_MENU_KIND_SEP
+use @tab_menu::TAB_MENU_PAD
+use @tab_menu::TAB_MENU_RADIUS
+use @tab_menu::TAB_MENU_ROW_H
+use @tab_menu::TAB_MENU_SEP_H
 use @settings::SETTINGS_BOTTOM_PAD
 use @settings::SETTINGS_CHIP_GAP
 use @settings::SETTINGS_CHIP_H
@@ -2237,6 +2247,56 @@ fn settings_group_widget(group: &ShortcutGroup, km: &Keymap, theme: &Theme, grou
 /// 设置弹窗（参照 Winc 设置浮层，首版仅内置快捷键只读页）：
 /// 全窗遮罩 + 居中 800×560 圆角卡片（左侧 200pt 导航栏，右侧 52pt 标题栏 + 可滚分组列表）。
 /// TODO(.agents/TASKS.md): 其余设置页（通用/外观/编辑器等）、快捷键编辑/录制/改键与搜索后续实现。
+/// 标签右键菜单浮层：锚点指针、靠近窗口边缘自动贴边；按「标签 / 文件 / 已关闭」分组绘制
+/// 分组标题、分隔线与动作行，悬停项高亮、禁用项置灰。
+fn build_tab_menu(ed: &Editor, width: f32, height: f32, theme: &Theme): Widget {
+    let mut out_kids: Vec<Widget> = Vec::new()
+    if !ed.tab_menu_open || ed.tab_menu_index < 0i32 {
+        return single(ui`<container direction="stack" w="${width}" h="${height}">...${out_kids}</container>`)
+    }
+    let items = ed.tab_menu_items(ed.tab_menu_index as usize)
+    if items.len() == 0usize {
+        return single(ui`<container direction="stack" w="${width}" h="${height}">...${out_kids}</container>`)
+    }
+    let rect = tab_menu_rect(ed.tab_menu_x, ed.tab_menu_y, width, height, &items)
+    let panel_bg = theme.surface.mix(&theme.foreground, 0.08f32)
+    let mut rows: Vec<Widget> = Vec::new()
+    let mut i = 0usize
+    while i < items.len() {
+        let it = items[i]
+        if it.kind == TAB_MENU_KIND_GROUP {
+            let mut gk: Vec<Widget> = Vec::new()
+            gk.push(status_span_widget(it.label, theme.muted_foreground, 10.5f32))
+            rows.push(single(ui`<container direction="row" w_fill h="${TAB_MENU_GROUP_H}" pl="10" pr="10" items_center>...${gk}</container>`))
+        } else if it.kind == TAB_MENU_KIND_SEP {
+            let mut sk: Vec<Widget> = Vec::new()
+            sk.push(single(ui`<boxed w_fill="true" h="1" bg="${theme.foreground.alpha(0.08f32)}"/>`))
+            rows.push(single(ui`<container direction="row" w_fill h="${TAB_MENU_SEP_H}" pl="10" pr="10" items_center>...${sk}</container>`))
+        } else {
+            let hovered = ed.tab_menu_hover >= 0i32 && i == (ed.tab_menu_hover as usize)
+            let mut bg: Color? = None
+            if hovered {
+                bg = Some(theme.foreground.alpha(0.09f32))
+            }
+            let mut color = theme.foreground
+            if !it.enabled {
+                color = theme.muted_foreground.alpha(0.55f32)
+            }
+            let mut rk: Vec<Widget> = Vec::new()
+            rk.push(status_span_widget(it.label, color, 12.5f32))
+            if it.hint.len() > 0usize {
+                rk.push(status_span_widget(it.hint, theme.muted_foreground, 11.0f32))
+            }
+            let row_style = Style::row().justify_between().items_center().pl(10.0f32).pr(10.0f32)
+            rows.push(single(ui`<container w_fill h="${TAB_MENU_ROW_H}" style="${row_style}" rounded="6" bg="${bg}">...${rk}</container>`))
+        }
+        i = i + 1usize
+    }
+    out_kids.push(single(ui`<boxed absolute left="${rect.x - 1.0f32}" top="${rect.y - 1.0f32}" w="${rect.w + 2.0f32}" h="${rect.h + 2.0f32}" bg="${theme.foreground.alpha(0.16f32)}" rounded="${TAB_MENU_RADIUS + 1.0f32}"/>`))
+    out_kids.push(single(ui`<container direction="column" absolute left="${rect.x}" top="${rect.y}" w="${rect.w}" h="${rect.h}" p="${TAB_MENU_PAD}" gap="0" bg="${panel_bg}" rounded="${TAB_MENU_RADIUS}" overflow_hidden="true">...${rows}</container>`))
+    return single(ui`<container direction="stack" w="${width}" h="${height}">...${out_kids}</container>`)
+}
+
 fn build_settings_modal(ed: &Editor, width: f32, height: f32, theme: &Theme, scale: f32): Widget {
     let card = settings_card_rect(width, height)
     let nav_w = settings_nav_width(card.w)
@@ -4634,6 +4694,12 @@ fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32, inc
         let mut stack_kids: Vec<Widget> = Vec::new()
         stack_kids.push(root)
         stack_kids.push(build_settings_modal(ed, width, height, &theme, scale))
+        return single(ui`<container direction="stack" w="${width}" h="${height}">...${stack_kids}</container>`)
+    }
+    if include_chrome && ed.tab_menu_open {
+        let mut stack_kids: Vec<Widget> = Vec::new()
+        stack_kids.push(root)
+        stack_kids.push(build_tab_menu(ed, width, height, &theme))
         return single(ui`<container direction="stack" w="${width}" h="${height}">...${stack_kids}</container>`)
     }
     if include_chrome && ed.inline_blame_hover_hash.len() > 0usize && ed.inline_blame_hover_text.len() > 0usize && ed.palette_kind == PALETTE_NONE && !ed.lsp_completion_open && !ed.git_log_visible {

@@ -1202,3 +1202,13 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - 现象：Git 日志详情列「所在分支  main, feat/…」原用 `theme.accent`（暗色 `#3b82f6`）显示，在深色面板背景上偏暗发闷，对比与观感略差。
 - 方案：`theme.lx` 新增语义色 `link_color(name, theme)`：暗色 `#7aa2f7`（更亮、更柔和的蓝，与编辑区函数蓝 `#61afef` 协调）、亮色 `#2563eb`、高对比度沿用主题黄色 `accent`（不削弱其高对比）；`view.lx::git_log_detail_meta` 的「所在分支」行改用 `link_color(ed.theme_name, theme)`。
 - 回归：`interaction_check::check_syntax_colors` 断言三套主题的 `link_color` 返回值与 alpha。
+
+## 75. 2026-12-28 标签页右键菜单（分组 + 键帽提示 + 键盘导航）
+
+- **需求**：给编辑区上方的标签页加上常用右键菜单，并进行适当分组。
+- **数据与几何**：新增 `packages/linc/tab_menu.lx`（纯 lx、不依赖 `Editor`）：`TabMenuItem { kind, action, label, hint, enabled }` 与 `TabMenuRect`；常量 `TAB_MENU_W=212`、`TAB_MENU_PAD=6`、`TAB_MENU_ROW_H=28`、`TAB_MENU_GROUP_H=22`、`TAB_MENU_SEP_H=9`、`TAB_MENU_RADIUS=8`、`TAB_MENU_EDGE=4`；`tab_menu_height`/`tab_menu_rect`（锚点右下方展开，贴右/底边自动左移/上翻并钳制在窗口内）、`tab_menu_contains`/`tab_menu_row_at`、`tab_menu_relative_path`。
+- **菜单分组与动作**（`Editor::tab_menu_items`）：共 13 项，分「标签」「文件」「已关闭」三组，组标题与分隔线不响应；组间分隔线。① 标签：关闭（`TAB_MENU_ACT_CLOSE`，键帽取当前关闭快捷键）、关闭其他标签（`CLOSE_OTHERS`，仅当标签数 >1）、关闭右侧标签（`CLOSE_RIGHT`，仅当前标签右侧还有标签）、关闭全部标签（`CLOSE_ALL`）；② 文件：保存（`SAVE`，切到目标标签后保存，二进制预览禁用）、复制路径（`COPY_PATH`）、复制相对路径（`COPY_REL_PATH`，相对工作区根，未命名/空路径禁用）；③ 已关闭：重新打开关闭的标签（`REOPEN`，需有 `closed` 历史）。键帽提示由 `settings_key_labels` 读取当前键位表，键位改绑后自动跟随。
+- **交互**：标签上右键（`MOUSE_DOWN` + 右键）打开对应标签的菜单，已在另一标签上右键直接切换；菜单打开后鼠标移动更新悬停高亮（仅启用项）、左键点击启用项执行、点击面板内空白吞掉保持打开、点击外部或 `EVENT_MENU`/Esc 关闭。键盘由 `keymap.lx::handle_tab_menu_key` 接管：↑/↓ 循环跳过分组标题/分隔线/禁用项，Enter/小键盘 Enter 执行悬停项，Esc 关闭，其它按键吞掉并关闭菜单。菜单为模态浮层：打开时 `app.lx` 吞掉滚轮/IME，键盘事件不进入编辑区/终端/vim，按键路径的剪贴板桥接被 `tab_menu_was_open` 抑制，避免复制路径后又被选区覆盖；打开设置弹窗时自动关闭菜单。
+- **绘制**：`view.lx::build_tab_menu` 在 `build_shell_with_chrome` 最上层叠加：1px 描边（前景 16% 透明）+ 内层圆角 8 面板（`surface` 混合前景 8%），分组标题 10.5pt 灰字，分隔线 1px 前景 8%，项行圆角 6、悬停前景 9% 透明底、禁用文字 `muted` 55% 透明，标签 12.5pt + 右侧键帽 11pt，行两端对齐。
+- **回归**：`interaction_check::check_tab_context_menu` 覆盖 13 项顺序/标签/键帽/启用态、面板高度 320pt、靠右/下边缘翻转与极小窗口钳制、行命中（组标题 0/关闭 1/重开 12/面板外 -1）、相对路径、键盘导航与吞键、复制路径/相对路径到 `Editor.clipboard` 与状态栏、未命名路径提示、非活动标签保存落盘、关闭其他/右侧/全部的数量与状态、渲染 960×620 菜单内外像素差异与悬停高亮、打开设置弹窗关闭菜单。
+- **验证**：`lx check packages/linc` 46 passed、`interaction_check=ok`、改动 `.lx` 的 `lx fmt --check`、`cargo fmt --all --check`。

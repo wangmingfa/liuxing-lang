@@ -27,6 +27,24 @@ use @settings::settings_clamp_scroll
 use @settings::settings_max_scroll
 use @settings::SETTINGS_HEADER_H
 use @settings::SETTINGS_ROW_H
+use @settings::settings_key_labels
+use @tab_menu::TabMenuItem
+use @tab_menu::tab_menu_contains
+use @tab_menu::tab_menu_relative_path
+use @tab_menu::tab_menu_rect
+use @tab_menu::tab_menu_row_at
+use @tab_menu::TAB_MENU_ACT_CLOSE
+use @tab_menu::TAB_MENU_ACT_CLOSE_ALL
+use @tab_menu::TAB_MENU_ACT_CLOSE_OTHERS
+use @tab_menu::TAB_MENU_ACT_CLOSE_RIGHT
+use @tab_menu::TAB_MENU_ACT_COPY_PATH
+use @tab_menu::TAB_MENU_ACT_COPY_REL_PATH
+use @tab_menu::TAB_MENU_ACT_NONE
+use @tab_menu::TAB_MENU_ACT_REOPEN
+use @tab_menu::TAB_MENU_ACT_SAVE
+use @tab_menu::TAB_MENU_KIND_GROUP
+use @tab_menu::TAB_MENU_KIND_ITEM
+use @tab_menu::TAB_MENU_KIND_SEP
 use @palette::collect_files
 use @palette::command_ids
 use @palette::command_title
@@ -453,6 +471,12 @@ pub struct Editor {
     pub settings_view_h: f32,
     pub settings_close_hover: bool,
     pub settings_scrollbar_hover: bool,
+    /// 标签右键菜单：是否打开、目标标签索引、打开锚点（指针位置）与悬停行下标（-1 无）。
+    pub tab_menu_open: bool,
+    pub tab_menu_index: i32,
+    pub tab_menu_x: f32,
+    pub tab_menu_y: f32,
+    pub tab_menu_hover: i32,
     pub query: str,
     /// IME 预编辑（marked）文本与其中的 UTF-8 字节光标偏移。
     pub ime_preedit: str,
@@ -612,6 +636,11 @@ impl Editor {
             settings_view_h: 800.0f32,
             settings_close_hover: false,
             settings_scrollbar_hover: false,
+            tab_menu_open: false,
+            tab_menu_index: -1i32,
+            tab_menu_x: 0.0f32,
+            tab_menu_y: 0.0f32,
+            tab_menu_hover: -1i32,
             query: "",
             ime_preedit: "",
             ime_cursor: 0usize,
@@ -1186,6 +1215,287 @@ impl Editor {
         return true
     }
 
+    /// 标签右键菜单项：按当前文档状态生成「标签 / 文件 / 已关闭」三组；
+    /// 分组标题与分隔线不可选，禁用项（无其他标签、最后一个标签、未命名无路径等）置灰。
+    fn tab_menu_items(&self, idx: usize): Vec<TabMenuItem> {
+        let mut out: Vec<TabMenuItem> = Vec::new()
+        if idx >= self.docs.len() {
+            return out
+        }
+        let count = self.docs.len()
+        let path = self.docs[idx].path
+        let binary = self.docs[idx].binary_preview
+        let untitled = self.docs[idx].is_untitled()
+        let has_path = path.len() > 0usize && !untitled
+        let close_hint = self.tab_menu_hint("close")
+        let save_hint = self.tab_menu_hint("save")
+        let reopen_hint = self.tab_menu_hint("reopen")
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_GROUP, action: TAB_MENU_ACT_NONE, label: "标签", hint: "", enabled: false })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_CLOSE, label: "关闭", hint: close_hint, enabled: true })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_CLOSE_OTHERS, label: "关闭其他标签", hint: "", enabled: count > 1usize })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_CLOSE_RIGHT, label: "关闭右侧标签", hint: "", enabled: idx + 1usize < count })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_CLOSE_ALL, label: "关闭全部标签", hint: "", enabled: count > 0usize })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: TAB_MENU_ACT_NONE, label: "", hint: "", enabled: false })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_GROUP, action: TAB_MENU_ACT_NONE, label: "文件", hint: "", enabled: false })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_SAVE, label: "保存", hint: save_hint, enabled: !binary })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_COPY_PATH, label: "复制路径", hint: "", enabled: has_path })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_COPY_REL_PATH, label: "复制相对路径", hint: "", enabled: has_path })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: TAB_MENU_ACT_NONE, label: "", hint: "", enabled: false })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_GROUP, action: TAB_MENU_ACT_NONE, label: "已关闭", hint: "", enabled: false })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_REOPEN, label: "重新打开关闭的标签", hint: reopen_hint, enabled: self.closed.len() > 0usize })
+        return out
+    }
+
+    fn tab_menu_hint(&self, action: str): str {
+        let labels = settings_key_labels(&self.keymap, action)
+        if labels.len() > 0usize {
+            return labels[0]
+        }
+        return ""
+    }
+
+    /// 在指针位置打开目标标签的右键菜单；越界索引返回 false。
+    fn open_tab_menu(&mut self, idx: i32, x: f32, y: f32): bool {
+        if idx < 0i32 || (idx as usize) >= self.docs.len() {
+            return false
+        }
+        self.tab_menu_open = true
+        self.tab_menu_index = idx
+        self.tab_menu_x = x
+        self.tab_menu_y = y
+        self.tab_menu_hover = -1i32
+        return true
+    }
+
+    fn close_tab_menu(&mut self): bool {
+        if !self.tab_menu_open {
+            return false
+        }
+        self.tab_menu_open = false
+        self.tab_menu_index = -1i32
+        self.tab_menu_hover = -1i32
+        return true
+    }
+
+    /// 鼠标移动时更新菜单悬停行（仅启用动作项高亮）；变化返回 true。
+    fn tab_menu_update_hover(&mut self, x: f32, y: f32, window_w: f32, window_h: f32): bool {
+        if !self.tab_menu_open || self.tab_menu_index < 0i32 {
+            return false
+        }
+        let items = self.tab_menu_items(self.tab_menu_index as usize)
+        let rect = tab_menu_rect(self.tab_menu_x, self.tab_menu_y, window_w, window_h, &items)
+        let row = tab_menu_row_at(&items, &rect, x, y)
+        let mut hover = -1i32
+        if row >= 0i32 {
+            let ri = row as usize
+            if items[ri].kind == TAB_MENU_KIND_ITEM && items[ri].enabled {
+                hover = row
+            }
+        }
+        if hover != self.tab_menu_hover {
+            self.tab_menu_hover = hover
+            return true
+        }
+        return false
+    }
+
+    fn tab_menu_contains_pt(&self, x: f32, y: f32, window_w: f32, window_h: f32): bool {
+        if !self.tab_menu_open || self.tab_menu_index < 0i32 {
+            return false
+        }
+        let items = self.tab_menu_items(self.tab_menu_index as usize)
+        let rect = tab_menu_rect(self.tab_menu_x, self.tab_menu_y, window_w, window_h, &items)
+        return tab_menu_contains(&rect, x, y)
+    }
+
+    /// 命中指针处的可执行菜单动作；组标题/分隔线/禁用项/面板外返回 0。
+    fn tab_menu_action_at(&self, x: f32, y: f32, window_w: f32, window_h: f32): i32 {
+        if !self.tab_menu_open || self.tab_menu_index < 0i32 {
+            return 0i32
+        }
+        let items = self.tab_menu_items(self.tab_menu_index as usize)
+        let rect = tab_menu_rect(self.tab_menu_x, self.tab_menu_y, window_w, window_h, &items)
+        let row = tab_menu_row_at(&items, &rect, x, y)
+        if row >= 0i32 {
+            let ri = row as usize
+            if items[ri].kind == TAB_MENU_KIND_ITEM && items[ri].enabled {
+                return items[ri].action
+            }
+        }
+        return 0i32
+    }
+
+    /// 键盘上下移动菜单选择（跳过组标题/分隔线/禁用项，循环）；返回是否变化。
+    fn tab_menu_move(&mut self, delta: i32): bool {
+        if !self.tab_menu_open || self.tab_menu_index < 0i32 {
+            return false
+        }
+        let items = self.tab_menu_items(self.tab_menu_index as usize)
+        let n = items.len()
+        if n == 0usize {
+            return false
+        }
+        let mut cur = self.tab_menu_hover
+        let mut step = 0usize
+        while step < n {
+            if delta > 0i32 {
+                cur = cur + 1i32
+                if cur >= n as i32 {
+                    cur = 0i32
+                }
+            } else {
+                cur = cur - 1i32
+                if cur < 0i32 {
+                    cur = (n as i32) - 1i32
+                }
+            }
+            let ci = cur as usize
+            if items[ci].kind == TAB_MENU_KIND_ITEM && items[ci].enabled {
+                if cur == self.tab_menu_hover {
+                    return false
+                }
+                self.tab_menu_hover = cur
+                return true
+            }
+            step = step + 1usize
+        }
+        return false
+    }
+
+    /// 回车/点击执行当前悬停项；执行前关闭菜单。
+    fn tab_menu_activate_hover(&mut self): bool {
+        if !self.tab_menu_open || self.tab_menu_index < 0i32 {
+            return false
+        }
+        let items = self.tab_menu_items(self.tab_menu_index as usize)
+        let h = self.tab_menu_hover
+        if h < 0i32 || (h as usize) >= items.len() {
+            return false
+        }
+        let it = items[h as usize]
+        if it.kind != TAB_MENU_KIND_ITEM || !it.enabled {
+            return false
+        }
+        let _ = self.tab_menu_execute(it.action)
+        return true
+    }
+
+    /// 执行标签右键菜单动作（关闭/关闭其他/关闭右侧/关闭全部/保存/复制路径/复制相对路径/重开已关闭标签）。
+    fn tab_menu_execute(&mut self, action: i32): bool {
+        if !self.tab_menu_open {
+            return false
+        }
+        let mut idx = 0usize
+        if self.tab_menu_index >= 0i32 {
+            idx = self.tab_menu_index as usize
+        }
+        self.tab_menu_open = false
+        self.tab_menu_index = -1i32
+        self.tab_menu_hover = -1i32
+        if action == TAB_MENU_ACT_CLOSE {
+            if idx < self.docs.len() {
+                return self.close_tab_at(idx)
+            }
+            return false
+        }
+        if action == TAB_MENU_ACT_CLOSE_OTHERS {
+            if idx >= self.docs.len() || self.docs.len() <= 1usize {
+                return false
+            }
+            let mut closed_n = 0usize
+            let mut i = self.docs.len()
+            while i > 0usize {
+                i = i - 1usize
+                if i != idx {
+                    if self.close_tab_at(i) {
+                        closed_n = closed_n + 1usize
+                    }
+                }
+            }
+            if closed_n > 0usize {
+                self.status = "Closed " + to_string(closed_n as i64) + " other tabs"
+                return true
+            }
+            return false
+        }
+        if action == TAB_MENU_ACT_CLOSE_RIGHT {
+            if idx >= self.docs.len() {
+                return false
+            }
+            let mut closed_n = 0usize
+            let mut i = self.docs.len()
+            while i > idx + 1usize {
+                i = i - 1usize
+                if self.close_tab_at(i) {
+                    closed_n = closed_n + 1usize
+                }
+            }
+            if closed_n > 0usize {
+                self.status = "Closed " + to_string(closed_n as i64) + " tabs to the right"
+                return true
+            }
+            return false
+        }
+        if action == TAB_MENU_ACT_CLOSE_ALL {
+            if self.docs.len() == 0usize {
+                return false
+            }
+            let mut closed_n = 0usize
+            let mut i = self.docs.len()
+            while i > 0usize {
+                i = i - 1usize
+                if self.close_tab_at(i) {
+                    closed_n = closed_n + 1usize
+                }
+            }
+            if closed_n > 0usize {
+                self.status = "Closed all " + to_string(closed_n as i64) + " tabs"
+                return true
+            }
+            return false
+        }
+        if action == TAB_MENU_ACT_SAVE {
+            if idx >= self.docs.len() || self.docs[idx].binary_preview {
+                return false
+            }
+            if self.workspace.active != idx {
+                let _ = self.switch_to(idx)
+            }
+            return self.save_active()
+        }
+        if action == TAB_MENU_ACT_COPY_PATH {
+            if idx >= self.docs.len() {
+                return false
+            }
+            let p = self.docs[idx].path
+            if p.len() == 0usize {
+                self.status = "No file path to copy"
+                return false
+            }
+            self.clipboard = p
+            self.status = "Copied path: " + p
+            return true
+        }
+        if action == TAB_MENU_ACT_COPY_REL_PATH {
+            if idx >= self.docs.len() {
+                return false
+            }
+            let p = self.docs[idx].path
+            if p.len() == 0usize {
+                self.status = "No file path to copy"
+                return false
+            }
+            let rel = tab_menu_relative_path(self.workspace.root, p)
+            self.clipboard = rel
+            self.status = "Copied relative path: " + rel
+            return true
+        }
+        if action == TAB_MENU_ACT_REOPEN {
+            return self.reopen_closed()
+        }
+        return false
+    }
+
     /// 当前侧栏展开进度（0=完全收起，1=完全展开）：动画进行中取缓动值，否则跟随 `show_sidebar`。
     fn sidebar_progress(&self): f32 {
         if self.sidebar_anim_active {
@@ -1327,6 +1637,7 @@ impl Editor {
             return false
         }
         self.settings_open = true
+        let _ = self.close_tab_menu()
         self.settings_scroll = 0.0f32
         self.settings_close_hover = false
         self.settings_scrollbar_hover = false

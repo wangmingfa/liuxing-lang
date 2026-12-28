@@ -94,6 +94,9 @@ use @view::SCROLL_HOVER_GIT_DETAIL
 use @view::chrome_drag_at
 use @view::chrome_hover_at
 use @view::tab_hover_at
+use @view::tab_index_at
+use @tab_menu::TAB_MENU_ACT_COPY_PATH
+use @tab_menu::TAB_MENU_ACT_COPY_REL_PATH
 use @view::scrollbar_offset_for_y
 use @view::sidebar_index_at_height
 use @view::sidebar_items_top
@@ -669,19 +672,22 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             }
         } else if ev == EVENT_MENU {
             let action = menu_action_name(menu_id)
+            let closed_menu = ed.close_tab_menu()
             if action.len() > 0 {
-                if apply_menu_action(&mut ed, action) {
+                if apply_menu_action(&mut ed, action) || closed_menu {
                     render_needed = true
                 }
+            } else if closed_menu {
+                render_needed = true
             }
         } else if ev == EVENT_IME {
             let preedit = event_ime_preedit(window)
             let commit = event_ime_commit(window)
             let cursor = event_ime_cursor(window)
-            if !(ed.terminal.visible && ed.terminal.focused) && !ed.is_palette_open() && !ed.settings_open {
+            if !(ed.terminal.visible && ed.terminal.focused) && !ed.is_palette_open() && !ed.settings_open && !ed.tab_menu_open {
                 ed.editor_focused = true
             }
-            let ime_changed = if ed.settings_open {
+            let ime_changed = if ed.settings_open || ed.tab_menu_open {
                 false
             } else if ed.terminal.visible && ed.terminal.focused {
                 let mut did = false
@@ -706,9 +712,10 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             let cmd = (mods & MOD_CMD) != 0
             let text = event_text(window)
             // 编辑类按键（非 Cmd 快捷键、浮层未打开）把焦点带回编辑区，插入符随之恢复。
-            if !cmd && !ed.is_palette_open() && !ed.settings_open && !ed.git_log_filter_focus && !(ed.git_log_visible && !ed.editor_focused) {
+            if !cmd && !ed.is_palette_open() && !ed.settings_open && !ed.tab_menu_open && !ed.git_log_filter_focus && !(ed.git_log_visible && !ed.editor_focused) {
                 ed.editor_focused = true
             }
+            let tab_menu_was_open = ed.tab_menu_open
             let clip = clipboard_action_for(&ed, code, shift, ctrl, alt, cmd)
             // 原始按键（方向/回车/快捷键等）到来时结束残留的 IME 组合。
             let ime_was = ed.clear_ime()
@@ -716,7 +723,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 let _ = ime_cancel(window)
             }
             let mut key_changed = false
-            let term_active = ed.terminal.visible && ed.terminal.focused && !ed.settings_open
+            let term_active = ed.terminal.visible && ed.terminal.focused && !ed.settings_open && !ed.tab_menu_open
             if term_active {
                 if clip == CLIPBOARD_PASTE && cmd {
                     let sys = clipboard_read()
@@ -744,7 +751,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 }
             } else {
                 let mut vim_owned = false
-                if ed.vim_enabled && !cmd && !ed.settings_open {
+                if ed.vim_enabled && !cmd && !ed.settings_open && !ed.tab_menu_open {
                     let token = vim_key_token(code, text)
                     if ed.vim.mode == VIM_INSERT {
                         if code == 53 {
@@ -761,7 +768,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 }
             }
             // 编辑区 Cmd/Ctrl+C/X：Editor 只更新内部剪贴板，这里桥接到系统剪贴板供其他应用粘贴。
-            if !term_active && (clip == CLIPBOARD_COPY || clip == CLIPBOARD_CUT) && (cmd || ctrl) && key_changed && ed.clipboard.len() > 0 {
+            if !term_active && !tab_menu_was_open && (clip == CLIPBOARD_COPY || clip == CLIPBOARD_CUT) && (cmd || ctrl) && key_changed && ed.clipboard.len() > 0 {
                 let _ = clipboard_write(ed.clipboard)
             }
             if key_changed {
@@ -837,6 +844,48 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 }
             }
             if changed {
+                render_needed = true
+            }
+        } else if ev == EVENT_MOUSE && ed.tab_menu_open {
+            let kind = event_mouse_kind(window)
+            let button = event_mouse_button(window)
+            let mx = event_mouse_x(window) as f32
+            let my = event_mouse_y(window) as f32
+            let ww = cur_w as f32
+            let wh = cur_h as f32
+            let mut menu_changed = false
+            if kind == MOUSE_MOVE {
+                if ed.tab_menu_update_hover(mx, my, ww, wh) {
+                    menu_changed = true
+                }
+            } else if kind == MOUSE_DOWN && button == MOUSE_BUTTON_LEFT {
+                let act = ed.tab_menu_action_at(mx, my, ww, wh)
+                if act != 0i32 {
+                    let _ = ed.tab_menu_execute(act)
+                    if act == TAB_MENU_ACT_COPY_PATH || act == TAB_MENU_ACT_COPY_REL_PATH {
+                        if ed.clipboard.len() > 0usize {
+                            let _ = clipboard_write(ed.clipboard)
+                        }
+                    }
+                    menu_changed = true
+                } else if ed.tab_menu_contains_pt(mx, my, ww, wh) {
+                    // 点在菜单内边距/分组标题/禁用项上：吞掉点击并保持菜单打开。
+                } else {
+                    let _ = ed.close_tab_menu()
+                    menu_changed = true
+                }
+            } else if kind == MOUSE_DOWN && button == MOUSE_BUTTON_RIGHT {
+                let tab_r = tab_index_at(&ed, mx, my)
+                if tab_r >= 0i64 {
+                    if ed.open_tab_menu(tab_r as i32, mx, my) {
+                        menu_changed = true
+                    }
+                } else {
+                    let _ = ed.close_tab_menu()
+                    menu_changed = true
+                }
+            }
+            if menu_changed {
                 render_needed = true
             }
         } else if ev == EVENT_MOUSE {
@@ -1232,6 +1281,15 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                         }
                     }
                 }
+            } else if kind == MOUSE_DOWN && button == MOUSE_BUTTON_RIGHT {
+                if !ed.settings_open && !ed.is_palette_open() {
+                    let tab_r = tab_index_at(&ed, mx, my)
+                    if tab_r >= 0i64 {
+                        if ed.open_tab_menu(tab_r as i32, mx, my) {
+                            changed = true
+                        }
+                    }
+                }
             } else if kind == MOUSE_MOVE && scroll_drag_mode == 0i32 {
                 let move_region = scroll_hover_region_at(&ed, mx, my, cur_w as f32, cur_h as f32)
                 if ed.set_scroll_hover(move_region) {
@@ -1402,6 +1460,8 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             if changed {
                 render_needed = true
             }
+        } else if ev == EVENT_SCROLL && ed.tab_menu_open {
+            // 标签右键菜单打开时吞掉滚轮，不滚动下方区域。
         } else if ev == EVENT_SCROLL && ed.settings_open {
             let precise = event_scroll_precise(window) != 0
             let raw_dy = event_scroll_dy(window)

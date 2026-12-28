@@ -113,6 +113,28 @@ fn handle_settings_key(ed: &mut Editor, code: i32, ctrl: bool, alt: bool, cmd: b
     return false
 }
 
+/// 标签右键菜单打开时的按键路由（模态浮层）：Esc 关闭、上下切换选择、Enter 执行悬停项，
+/// 其余按键关闭菜单并吞掉（不落到编辑区/终端/Vim）。
+fn handle_tab_menu_key(ed: &mut Editor, code: i32): bool {
+    if code == 53 {
+        return ed.close_tab_menu()
+    }
+    if code == 125 {
+        let _ = ed.tab_menu_move(1i32)
+        return true
+    }
+    if code == 126 {
+        let _ = ed.tab_menu_move(-1i32)
+        return true
+    }
+    if code == 36 || code == 76 {
+        let _ = ed.tab_menu_activate_hover()
+        return true
+    }
+    let _ = ed.close_tab_menu()
+    return true
+}
+
 pub fn handle_key_event(
     ed: &mut Editor,
     code: i32,
@@ -125,6 +147,9 @@ pub fn handle_key_event(
     // 设置弹窗是模态只读浮层：按键优先交给设置页处理，不落到下面的编辑/面板路由。
     if ed.settings_open {
         return handle_settings_key(ed, code, ctrl, alt, cmd, shift)
+    }
+    if ed.tab_menu_open {
+        return handle_tab_menu_key(ed, code)
     }
     // Git 日志面板筛选框聚焦时，字符/退格/方向键/回车/Esc 全部路由到筛选输入，不落到编辑区。
     if ed.git_log_visible && ed.git_log_filter_focus && !cmd && !ctrl && !alt {
