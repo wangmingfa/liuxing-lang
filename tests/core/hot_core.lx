@@ -140,4 +140,127 @@ fn main() {
     println("resource=" + got.kind + ":" + got.name)
     let same = ResourceId::new(2)
     println("rid_eq=" + to_string(r2.eq(&same)))
+    hot_derive_checks()
+
+}
+
+// ---- #[derive(Hot)]：自动快照编解码、嵌套/容器/枚举、缺字段默认与错误 ----
+
+#[derive(Hot)]
+struct HotChild {
+    label: str,
+    nums: Vec<i32>,
+}
+
+#[derive(Hot)]
+enum HotMode {
+    Idle,
+    Move(i32, i32),
+    Named { x: i32, title: str },
+}
+
+#[derive(Hot)]
+struct HotState {
+    id: ResourceId,
+    name: str,
+    count: i64,
+    flag: bool,
+    ratio: f32,
+    opt: i32?,
+    child: HotChild,
+    children: Vec<HotChild>,
+    table: Map<str, i32>,
+    tags: Set<str>,
+    mode: HotMode,
+}
+
+#[derive(Hot)]
+struct HotCompat {
+    keep: i32,
+    added: str?,
+    extra: Vec<i32>,
+}
+
+fn decode_compat_err(raw: &[u8]): str {
+    let _ = HotCompat::lx_hot_from_bytes(raw) or { return e.message() }
+    return "ok"
+}
+
+fn decode_mode_err(raw: &[u8]): str {
+    let _ = HotMode::lx_hot_from_bytes(raw) or { return e.message() }
+    return "ok"
+}
+
+fn hot_derive_checks() {
+    let mut nums1: Vec<i32> = Vec::new()
+    nums1.push(1)
+    nums1.push(2)
+    nums1.push(3)
+    let mut nums2: Vec<i32> = Vec::new()
+    nums2.push(9)
+    let mut children: Vec<HotChild> = Vec::new()
+    children.push(HotChild { label: "one", nums: nums1 })
+    let mut table: Map<str, i32> = Map::new()
+    table.insert("a", 1)
+    table.insert("b", 2)
+    let mut tags: Set<str> = Set::new()
+    tags.insert("x")
+    tags.insert("y")
+    let st = HotState {
+        id: ResourceId::new(7),
+        name: "流星",
+        count: -42,
+        flag: true,
+        ratio: 0.5,
+        opt: Some(9),
+        child: HotChild { label: "main", nums: nums2 },
+        children: children,
+        table: table,
+        tags: tags,
+        mode: HotMode::Named { x: 3, title: "hi" },
+    }
+    let raw = st.lx_hot_to_bytes()
+    let restored = HotState::lx_hot_from_bytes(&raw[..]) or { panic("hot state decode: " + e.message()) }
+    println("hot_name=" + restored.name)
+    println("hot_count=" + to_string(restored.count))
+    println("hot_id=" + to_string(restored.id.id()))
+    println("hot_flag=" + to_string(restored.flag) + "," + to_string(restored.ratio))
+    println("hot_opt=" + match restored.opt { Some(v) => to_string(v), None => "none" })
+    println("hot_child=" + restored.child.label + ":" + to_string(restored.child.nums[0]) + "," + restored.children[0].label + ":" + to_string(restored.children[0].nums[2]))
+    println("hot_map=" + match restored.table.get("b") { Some(v) => to_string(*v), None => "none" })
+    println("hot_set=" + to_string(restored.tags.contains("x")) + "," + to_string(restored.tags.contains("z")))
+    println("hot_mode=" + match restored.mode { HotMode::Idle => "idle", HotMode::Move(x, y) => "move:" + to_string(x) + "," + to_string(y), HotMode::Named { x, title } => "named:" + to_string(x) + ":" + title })
+
+    // Option None / 空 Vec。
+    let mut empty_extra: Vec<i32> = Vec::new()
+    let c0 = HotCompat { keep: -7, added: None, extra: empty_extra }
+    let rawc = c0.lx_hot_to_bytes()
+    let c1 = HotCompat::lx_hot_from_bytes(&rawc[..]) or { panic("hot compat roundtrip: " + e.message()) }
+    println("hot_none=" + to_string(c1.keep) + ":" + match c1.added { Some(v) => v, None => "none" } + ":" + to_string(c1.extra.len()))
+
+    // 枚举元组变体。
+    let mv = HotMode::Move(-1, 5)
+    let rawmv = mv.lx_hot_to_bytes()
+    let mv2 = HotMode::lx_hot_from_bytes(&rawmv[..]) or { panic("hot mode decode: " + e.message()) }
+    println("hot_move=" + match mv2 { HotMode::Idle => "idle", HotMode::Move(x, y) => to_string(x) + "," + to_string(y), HotMode::Named { x, title } => to_string(x) + ":" + title })
+
+    // 兼容：旧快照缺新增字段时按零值/空容器/None 补全，未知字段跳过。
+    let mut newer = Encoder::object()
+    newer.put_i64("keep", 5)
+    newer.put_str("unknown_later", "ignored")
+    let nb = newer.to_bytes()
+    let wrapped = lx::hot::encode_snapshot(nb)
+    let compat = HotCompat::lx_hot_from_bytes(&wrapped[..]) or { panic("hot compat: " + e.message()) }
+    println("hot_compat=" + to_string(compat.keep) + ":" + match compat.added { Some(v) => v, None => "none" } + ":" + to_string(compat.extra.len()))
+
+    // 字段类型变化与未知枚举变体必须报错，不静默丢状态。
+    let mut bad = Encoder::object()
+    bad.put_str("keep", "oops")
+    let bb = bad.to_bytes()
+    let bw = lx::hot::encode_snapshot(bb)
+    println("hot_bad_type=" + decode_compat_err(&bw[..]))
+
+    let ev = Encoder::variant("Unknown", Encoder::null())
+    let eb = lx::hot::encode_snapshot(ev.to_bytes())
+    println("hot_bad_variant=" + decode_mode_err(&eb[..]))
 }

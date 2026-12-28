@@ -53,6 +53,44 @@ use @syntax::tokenize_line_in
 use @syntax::TokenKind
 use @syntax::SyntaxState
 use @selection::Position
+use @keys::Keymap
+use @settings::settings_action_note
+use @settings::settings_action_title
+use @settings::settings_card_height
+use @settings::settings_card_rect
+use @settings::settings_clamp_scroll
+use @settings::settings_content_height
+use @settings::settings_key_labels
+use @settings::settings_list_rect
+use @settings::settings_max_scroll
+use @settings::settings_nav_width
+use @settings::settings_rect_contains
+use @settings::shortcut_groups
+use @settings::ShortcutGroup
+use @settings::SettingsRect
+use @settings::SETTINGS_BOTTOM_PAD
+use @settings::SETTINGS_CHIP_GAP
+use @settings::SETTINGS_CHIP_H
+use @settings::SETTINGS_CHIP_PAD
+use @settings::SETTINGS_CLOSE_INSET
+use @settings::SETTINGS_CLOSE_SIZE
+use @settings::SETTINGS_GROUP_GAP
+use @settings::SETTINGS_HEADER_H
+use @settings::SETTINGS_INSET
+use @settings::SETTINGS_NAV_ROW_H
+use @settings::SETTINGS_PAD
+use @settings::SETTINGS_RADIUS_CARD
+use @settings::SETTINGS_RADIUS_GROUP
+use @settings::SETTINGS_RADIUS_ROW
+use @settings::SETTINGS_RADIUS_TAB
+use @settings::SETTINGS_ROW_H
+use @settings::SETTINGS_SCROLL_HOVER_W
+use @settings::SETTINGS_SCROLL_INSET
+use @settings::SETTINGS_SCROLL_MIN_THUMB
+use @settings::SETTINGS_SCROLL_RIGHT
+use @settings::SETTINGS_SCROLL_TRACK_W
+use @settings::SETTINGS_TITLE_H
+use @settings::SETTINGS_TOP_PAD
 use @theme::editor_selection_color
 use @theme::theme_for
 use @workspace::breadcrumb
@@ -369,6 +407,16 @@ pub fn viewport_lines_for(height: f32): usize {
 /// （`main_content_height` 已扣掉两块独立岛及其间距）。
 pub fn viewport_lines_for_ed(ed: &Editor, height: f32): usize {
     let avail = main_content_height(ed, height) - EDITOR_PAD * 2.0f32
+    if avail <= LINE_HEIGHT {
+        return 1usize
+    }
+    return (avail / LINE_HEIGHT) as usize
+}
+
+/// Git 日志面板展开动画期间的编辑器行数：按「未扣 Git 日志占位」的编辑区高度计算，
+/// 保证打开过渡中底部行在收缩/裁剪前仍已渲染、关闭过渡中新增行随高度增长逐步露出。
+pub fn viewport_lines_for_ed_expanded(ed: &Editor, height: f32): usize {
+    let mut avail = base_content_height(height) - terminal_reserve(ed) - EDITOR_PAD * 2.0f32
     if avail <= LINE_HEIGHT {
         return 1usize
     }
@@ -715,6 +763,10 @@ pub copy enum HitTarget {
     FoldToggle(usize),
     StatusGitLog,
     StatusTerminal,
+    SettingsClose,
+    SettingsScrollbar,
+    SettingsPanel,
+    SettingsScrim,
 }
 
 /// 左侧 Source Control 行类型（与 `scm_rows` 一致）。
@@ -1948,8 +2000,313 @@ pub fn inline_blame_hit_at(ed: &Editor, x: f32, y: f32, window_width: f32): bool
     return x >= start_x - 2.0f32 && x <= start_x + w + 2.0f32
 }
 
+/// 设置弹窗滚动条几何（窗口逻辑坐标）：右侧 4px 轨道 + 按内容比例缩放的滑块。
+pub struct SettingsScrollGeom {
+    pub track_x: f32,
+    pub track_y: f32,
+    pub track_w: f32,
+    pub track_h: f32,
+    pub thumb_y: f32,
+    pub thumb_h: f32,
+    pub max_scroll: f32,
+    pub offset: f32,
+}
+
+/// 设置弹窗关闭按钮命中（卡片标题栏右侧 28×28 按钮，距右/上 12pt 居中于 52pt 标题栏）。
+pub fn settings_close_hit(x: f32, y: f32, width: f32, height: f32): bool {
+    let card = settings_card_rect(width, height)
+    let cx = card.x + card.w - SETTINGS_CLOSE_INSET - SETTINGS_CLOSE_SIZE
+    let cy = card.y + (SETTINGS_HEADER_H - SETTINGS_CLOSE_SIZE) * 0.5f32
+    return x >= cx && x < cx + SETTINGS_CLOSE_SIZE && y >= cy && y < cy + SETTINGS_CLOSE_SIZE
+}
+
+/// 设置弹窗卡片内命中（用于点击卡片外关闭遮罩判定）。
+pub fn settings_card_contains(x: f32, y: f32, width: f32, height: f32): bool {
+    let card = settings_card_rect(width, height)
+    return settings_rect_contains(&card, x, y)
+}
+
+pub fn settings_scrollbar_geom(ed: &Editor, width: f32, height: f32): SettingsScrollGeom {
+    let list = settings_list_rect(width, height)
+    let track_x = list.x + list.w - SETTINGS_SCROLL_RIGHT
+    let track_y = list.y + SETTINGS_SCROLL_INSET
+    let mut track_h = list.h - SETTINGS_SCROLL_INSET * 2.0f32
+    if track_h < 0.0f32 {
+        track_h = 0.0f32
+    }
+    let max_scroll = settings_max_scroll(height)
+    let offset = settings_clamp_scroll(ed.settings_scroll, height)
+    let content_h = settings_content_height()
+    let track_w = SETTINGS_SCROLL_TRACK_W
+    let mut thumb_h = track_h
+    if max_scroll > 0.0f32 && track_h > 0.0f32 && content_h > 0.0f32 && list.h > 0.0f32 {
+        thumb_h = track_h * (list.h / content_h)
+        if thumb_h < SETTINGS_SCROLL_MIN_THUMB {
+            thumb_h = SETTINGS_SCROLL_MIN_THUMB
+        }
+        if thumb_h > track_h {
+            thumb_h = track_h
+        }
+    }
+    let mut thumb_y = track_y
+    if max_scroll > 0.0f32 && track_h > thumb_h {
+        let mut frac = offset / max_scroll
+        if frac < 0.0f32 {
+            frac = 0.0f32
+        }
+        if frac > 1.0f32 {
+            frac = 1.0f32
+        }
+        thumb_y = track_y + (track_h - thumb_h) * frac
+    }
+    return SettingsScrollGeom {
+        track_x: track_x,
+        track_y: track_y,
+        track_w: track_w,
+        track_h: track_h,
+        thumb_y: thumb_y,
+        thumb_h: thumb_h,
+        max_scroll: max_scroll,
+        offset: offset,
+    }
+}
+
+/// 设置弹窗滚动条命中：右缘 8px 宽热区覆盖整条轨道（点空白跳转、拖拽滑块）。
+pub fn settings_scrollbar_hit_at(ed: &Editor, x: f32, y: f32, width: f32, height: f32): bool {
+    let g = settings_scrollbar_geom(ed, width, height)
+    if g.max_scroll <= 0.0f32 || g.track_h <= 0.0f32 {
+        return false
+    }
+    let extra = SETTINGS_SCROLL_HOVER_W - SETTINGS_SCROLL_TRACK_W
+    return x >= g.track_x - extra && x <= g.track_x + SETTINGS_SCROLL_TRACK_W && y >= g.track_y && y <= g.track_y + g.track_h
+}
+
+pub fn settings_scroll_grab_offset(g: &SettingsScrollGeom, y: f32): f32 {
+    if y >= g.thumb_y && y <= g.thumb_y + g.thumb_h {
+        return y - g.thumb_y
+    }
+    return g.thumb_h * 0.5f32
+}
+
+pub fn settings_scroll_for_y(g: &SettingsScrollGeom, y: f32, grab: f32): f32 {
+    if g.max_scroll <= 0.0f32 {
+        return 0.0f32
+    }
+    let travel = g.track_h - g.thumb_h
+    if travel <= 0.0f32 {
+        return 0.0f32
+    }
+    let mut top = y - grab
+    if top < g.track_y {
+        top = g.track_y
+    }
+    if top > g.track_y + travel {
+        top = g.track_y + travel
+    }
+    let frac = (top - g.track_y) / travel
+    return frac * g.max_scroll
+}
+
+fn settings_is_dark(theme: &Theme): bool {
+    return theme.background.r < 0.5f32
+}
+
+fn settings_scrim_color(theme: &Theme): Color {
+    let a = if settings_is_dark(theme) { 0.5f32 } else { 0.3f32 }
+    return Color::hex(0x000000).alpha(a)
+}
+
+/// 键帽（对齐 Winc：11pt 等宽感标签、高度 20、左右内边距 7、圆角 6、浅前景底色）。
+fn settings_key_chip_widget(label: str, theme: &Theme): Widget {
+    let w = text_width(label, 11.0f32, 1.0f32) + SETTINGS_CHIP_PAD * 2.0f32
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(status_span_widget(label, theme.muted_foreground, 11.0f32))
+    let chip_alpha = if settings_is_dark(theme) { 0.12f32 } else { 0.07f32 }
+    return single(ui`<container direction="row" w="${w}" h="${SETTINGS_CHIP_H}" justify_center items_center rounded="${SETTINGS_RADIUS_ROW}" bg="${theme.foreground.alpha(chip_alpha)}">...${kids}</container>`)
+}
+
+/// 快捷键分组：26pt 分组标题 + 圆角组卡片内 34pt 高的只读行（行间 1px 内缩分隔线）。
+fn settings_group_widget(group: &ShortcutGroup, km: &Keymap, theme: &Theme, group_w: f32): Widget {
+    let mut safe_w = group_w
+    if safe_w < 0.0f32 {
+        safe_w = 0.0f32
+    }
+    let dim = theme.muted_foreground.alpha(0.80f32)
+    let sep_color = theme.foreground.alpha(0.06f32)
+    let group_bg = theme.foreground.alpha(0.035f32)
+    let mut heading_kids: Vec<Widget> = Vec::new()
+    heading_kids.push(status_span_widget(group.title, dim, 11.0f32))
+    let heading = single(ui`<container direction="row" w="${safe_w}" h="${SETTINGS_TITLE_H}" items_center pl="${SETTINGS_INSET}" gap="0">...${heading_kids}</container>`)
+    let n = group.actions.len()
+    let rows_h = (n as f32) * SETTINGS_ROW_H
+    let mut box_kids: Vec<Widget> = Vec::new()
+    let mut i = 0usize
+    while i < n {
+        let action = group.actions[i]
+        if i > 0usize {
+            let mut sep_w = safe_w - SETTINGS_INSET * 2.0f32
+            if sep_w < 0.0f32 {
+                sep_w = 0.0f32
+            }
+            let sep_style = Style::row().absolute().left(SETTINGS_INSET).top((i as f32) * SETTINGS_ROW_H).w(sep_w).h(1.0f32)
+            box_kids.push(single(ui`<boxed style="${sep_style}" bg="${sep_color}"/>`))
+        }
+        let mut left_spans: Vec<TextSpan> = Vec::new()
+        let name_frag = ui`<span text="${settings_action_title(action)}" color="${theme.foreground}"/>`
+        for sp in name_frag {
+            left_spans.push(sp)
+        }
+        let note = settings_action_note(action)
+        if note.len() > 0usize {
+            let nf = ui`<span text="${"  " + note}" color="${dim}"/>`
+            for sp in nf {
+                left_spans.push(sp)
+            }
+        }
+        let fit = Style::default()
+        let mut row_kids: Vec<Widget> = Vec::new()
+        row_kids.push(single(ui`<rich-spans size="13" wrap="false" style="${fit}">...${left_spans}</rich-spans>`))
+        let labels = settings_key_labels(km, action)
+        if labels.len() > 0usize {
+            let mut chip_kids: Vec<Widget> = Vec::new()
+            let mut ci = 0usize
+            while ci < labels.len() {
+                chip_kids.push(settings_key_chip_widget(labels[ci], theme))
+                ci = ci + 1usize
+            }
+            row_kids.push(single(ui`<container direction="row" items_center gap="${SETTINGS_CHIP_GAP}" p="0">...${chip_kids}</container>`))
+        }
+        let row_style = Style::row().absolute().left(0.0f32).top((i as f32) * SETTINGS_ROW_H).w(safe_w).h(SETTINGS_ROW_H).justify_between().items_center().pl(SETTINGS_INSET).pr(SETTINGS_INSET)
+        box_kids.push(single(ui`<container style="${row_style}" gap="0">...${row_kids}</container>`))
+        i = i + 1usize
+    }
+    let group_box = single(ui`<container direction="stack" w="${safe_w}" h="${rows_h}" bg="${group_bg}" rounded="${SETTINGS_RADIUS_GROUP}">...${box_kids}</container>`)
+    let mut outer_kids: Vec<Widget> = Vec::new()
+    outer_kids.push(heading)
+    outer_kids.push(group_box)
+    return single(ui`<container direction="column" w="${safe_w}" gap="0" p="0">...${outer_kids}</container>`)
+}
+
+/// 设置弹窗（参照 Winc 设置浮层，首版仅内置快捷键只读页）：
+/// 全窗遮罩 + 居中 800×560 圆角卡片（左侧 200pt 导航栏，右侧 52pt 标题栏 + 可滚分组列表）。
+/// TODO(.agents/TASKS.md): 其余设置页（通用/外观/编辑器等）、快捷键编辑/录制/改键与搜索后续实现。
+fn build_settings_modal(ed: &Editor, width: f32, height: f32, theme: &Theme): Widget {
+    let card = settings_card_rect(width, height)
+    let nav_w = settings_nav_width(card.w)
+    let right_w = card.w - nav_w
+    let mut body_h = card.h - SETTINGS_HEADER_H
+    if body_h < 0.0f32 {
+        body_h = 0.0f32
+    }
+    let card_bg = theme.surface
+    let nav_bg = theme.foreground.alpha(0.035f32)
+    let dim = theme.muted_foreground.alpha(0.80f32)
+    let selected_bg = theme.foreground.alpha(if settings_is_dark(theme) { 0.12f32 } else { 0.07f32 })
+
+    let mut card_kids: Vec<Widget> = Vec::new()
+    // 卡片底 + 左侧导航栏底（仅左侧两角圆角，对齐 Winc draw_body 导航栏）。
+    card_kids.push(single(ui`<boxed absolute left="0" top="0" w="${card.w}" h="${card.h}" bg="${card_bg}" rounded="${SETTINGS_RADIUS_CARD}"/>`))
+    let nav_bg_style = Style::column().absolute().left(0.0f32).top(0.0f32).w(nav_w).h(card.h).bg(nav_bg).rounded_l(SETTINGS_RADIUS_CARD)
+    card_kids.push(single(ui`<boxed style="${nav_bg_style}"/>`))
+
+    // 左侧导航：目前只有「快捷键」一页，选中态即可（只读、无编辑）。
+    let mut nav_row_w = nav_w - 16.0f32
+    if nav_row_w < 0.0f32 {
+        nav_row_w = 0.0f32
+    }
+    let mut nav_kids: Vec<Widget> = Vec::new()
+    let mut nav_icon_kids: Vec<Widget> = Vec::new()
+    nav_icon_kids.push(single(ui`<icon src="keyboard" size="16" text_color="${theme.foreground}"/>`))
+    nav_kids.push(single(ui`<container direction="row" w="16" h="16" justify_center items_center>...${nav_icon_kids}</container>`))
+    nav_kids.push(status_span_widget("快捷键", theme.foreground, 13.0f32))
+    card_kids.push(single(ui`<container direction="row" absolute left="8" top="12" w="${nav_row_w}" h="${SETTINGS_NAV_ROW_H}" pl="8" gap="8" items_center rounded="${SETTINGS_RADIUS_TAB}" bg="${selected_bg}">...${nav_kids}</container>`))
+
+    // 标题栏：设置 › 快捷键（标题「设置」弱化，当前页高亮） + 右上角关闭按钮。
+    let mut title_kids: Vec<Widget> = Vec::new()
+    title_kids.push(status_span_widget("设置", theme.muted_foreground, 13.0f32))
+    let mut chevron_kids: Vec<Widget> = Vec::new()
+    chevron_kids.push(single(ui`<icon src="chevron_right" size="10" text_color="${dim}"/>`))
+    title_kids.push(single(ui`<container direction="row" w="10" h="12" justify_center items_center>...${chevron_kids}</container>`))
+    title_kids.push(status_span_widget("快捷键", theme.foreground, 13.0f32))
+    card_kids.push(single(ui`<container direction="row" absolute left="${nav_w + 20.0f32}" top="0" h="${SETTINGS_HEADER_H}" items_center gap="6" p="0">...${title_kids}</container>`))
+
+    let close_left = card.w - SETTINGS_CLOSE_INSET - SETTINGS_CLOSE_SIZE
+    let close_top = (SETTINGS_HEADER_H - SETTINGS_CLOSE_SIZE) * 0.5f32
+    let close_bg: Color? = if ed.settings_close_hover { Some(theme.foreground.alpha(0.06f32)) } else { None }
+    let close_color = if ed.settings_close_hover { theme.foreground } else { theme.muted_foreground }
+    let mut close_kids: Vec<Widget> = Vec::new()
+    close_kids.push(single(ui`<icon src="close" size="14" text_color="${close_color}"/>`))
+    card_kids.push(single(ui`<container direction="row" absolute left="${close_left}" top="${close_top}" w="${SETTINGS_CLOSE_SIZE}" h="${SETTINGS_CLOSE_SIZE}" justify_center items_center rounded="${SETTINGS_RADIUS_ROW}" bg="${close_bg}">...${close_kids}</container>`))
+
+    // 快捷键列表：标题栏下方裁剪容器，内含 20pt 左右内边距与按 Y 偏移的滚动列。
+    let mut group_area_w = right_w - SETTINGS_PAD * 2.0f32
+    if group_area_w < 0.0f32 {
+        group_area_w = 0.0f32
+    }
+    let groups = shortcut_groups()
+    let mut group_widgets: Vec<Widget> = Vec::new()
+    let mut gi = 0usize
+    while gi < groups.len() {
+        group_widgets.push(settings_group_widget(&groups[gi], &ed.keymap, theme, group_area_w))
+        gi = gi + 1usize
+    }
+    let mut list_kids: Vec<Widget> = Vec::new()
+    list_kids.push(single(ui`<boxed w="1" h="${SETTINGS_TOP_PAD}"/>`))
+    list_kids.push(single(ui`<container direction="column" w="${group_area_w}" p="0" gap="${SETTINGS_GROUP_GAP}">...${group_widgets}</container>`))
+    list_kids.push(single(ui`<boxed w="1" h="${SETTINGS_BOTTOM_PAD}"/>`))
+    let scroll_px_f = settings_clamp_scroll(ed.settings_scroll, height)
+    let scroll_px = (scroll_px_f + 0.5f32) as i32
+    let list_widget = single(ui`<container direction="column" absolute left="${nav_w}" top="${SETTINGS_HEADER_H}" w="${right_w}" h="${body_h}" pl="${SETTINGS_PAD}" pr="${SETTINGS_PAD}" gap="0" overflow_hidden="true" scroll_both="true" scroll_x="0" scroll_y="${scroll_px}">...${list_kids}</container>`)
+    card_kids.push(list_widget)
+
+    // 滚动条：有溢出时始终显示 4px 滑块（悬停/拖拽加宽变色）；无溢出不显示。
+    let max_scroll = settings_max_scroll(height)
+    if max_scroll > 0.0f32 && body_h > 0.0f32 {
+        let g = settings_scrollbar_geom(ed, width, height)
+        let hovered = ed.settings_scrollbar_hover
+        let mut bw = SETTINGS_SCROLL_TRACK_W
+        if hovered {
+            bw = SETTINGS_SCROLL_HOVER_W
+        }
+        let mut bx = g.track_x - (bw - SETTINGS_SCROLL_TRACK_W) * 0.5f32
+        if hovered {
+            bx = g.track_x - (SETTINGS_SCROLL_HOVER_W - SETTINGS_SCROLL_TRACK_W)
+        }
+        let bx_local = bx - card.x
+        let by_local = g.thumb_y - card.y
+        let sb_color = if hovered { theme.foreground.alpha(0.32f32) } else { theme.foreground.alpha(0.16f32) }
+        let sb_r = bw * 0.5f32
+        card_kids.push(single(ui`<boxed absolute left="${bx_local}" top="${by_local}" w="${bw}" h="${g.thumb_h}" bg="${sb_color}" rounded="${sb_r}"/>`))
+    }
+
+    let card_widget = single(ui`<container direction="stack" absolute left="${card.x}" top="${card.y}" w="${card.w}" h="${card.h}">...${card_kids}</container>`)
+
+    let mut modal_kids: Vec<Widget> = Vec::new()
+    modal_kids.push(single(ui`<boxed absolute left="0" top="0" w="${width}" h="${height}" bg="${settings_scrim_color(theme)}"/>`))
+    // 卡片 1px 描边（对齐 Winc draw_card_frame 的边框；阴影用遮罩对比替代）。
+    if card.w > 2.0f32 && card.h > 2.0f32 {
+        modal_kids.push(single(ui`<boxed absolute left="${card.x - 1.0f32}" top="${card.y - 1.0f32}" w="${card.w + 2.0f32}" h="${card.h + 2.0f32}" bg="${theme.foreground.alpha(0.10f32)}" rounded="${SETTINGS_RADIUS_CARD + 1.0f32}"/>`))
+    }
+    modal_kids.push(card_widget)
+    return single(ui`<container direction="stack" w="${width}" h="${height}">...${modal_kids}</container>`)
+}
+
 /// 带窗口高度的统一命中测试：状态栏终端图标入口 > Git 日志面板 > 侧栏命中（排除视口下方区域）> 标签 > 编辑区。
 pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window_height: f32): HitTarget {
+    if ed.settings_open {
+        let ww = if window_width > 0.0f32 { window_width } else { 1200.0f32 }
+        let hh = if window_height > 0.0f32 { window_height } else { 800.0f32 }
+        if settings_close_hit(x, y, ww, hh) {
+            return HitTarget::SettingsClose
+        }
+        if settings_scrollbar_hit_at(ed, x, y, ww, hh) {
+            return HitTarget::SettingsScrollbar
+        }
+        if settings_card_contains(x, y, ww, hh) {
+            return HitTarget::SettingsPanel
+        }
+        return HitTarget::SettingsScrim
+    }
     if window_height > 0.0f32 && status_git_log_hit(ed, x, y, window_width, window_height) {
         return HitTarget::StatusGitLog
     }
@@ -3161,7 +3518,7 @@ fn build_git_log_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
     // 入场同时插值 height 0→ph 与 top pb→pt，使面板高度逐步变大、顶边上移展开；
     // 固定 key 保证 ws_kids 中其它叠加层（滚动条等）插入/移除时节点身份不变。
     let pb = pt + ph
-    return single(ui`<transition prop="height, top" duration="170ms" enter="height=0 top=${pb}" enter_duration="170ms" easing="ease-out" key="901">
+    return single(ui`<transition prop="height, top" duration="170ms" enter="height=0 top=${pb}" enter_duration="170ms" exit="height=0 top=${pb}" exit_duration="170ms" easing="ease-out" key="901">
         <container direction="column" absolute left="${ISLAND_MARGIN}" top="${pt}" w="${pw}" h="${ph}" p="0" gap="0" overflow_hidden="true">...${panel_kids}</container>
     </transition>`)
 }
@@ -3663,7 +4020,6 @@ fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32, inc
 
     let mut line_nodes: Vec<Widget> = Vec::new()
     let mut gutter_nodes: Vec<Widget> = Vec::new()
-    let mut fold_icon_nodes: Vec<Widget> = Vec::new()
     let mut guide_nodes: Vec<Widget> = Vec::new()
     let mut sel_bg_nodes: Vec<Widget> = Vec::new()
     let view_off = editor_view_offset_px(ed)
@@ -3739,10 +4095,12 @@ fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32, inc
             }
             gutter_nodes.push(single(ui`<rich-spans size="13" wrap="false" mono>...${gspans}</rich-spans>`))
             // 折叠按钮改为图标：默认隐藏，仅鼠标悬停行号栏时按可折叠行显示（展开=chevron_down，折叠=chevron_right）。
+            // 必须放进 gutter_nodes 这个带 scroll_y 的列容器里（绝对定位子节点同样会叠加列容器的滚动偏移 sy）；
+            // 不要单独放到 stack 叠层容器：stack 分支不应用自身 scroll_y，平滑滚动时图标会整体错位一行。
             if can_fold && ed.gutter_hover {
                 let fold_icon = if doc.is_folded(li) { "chevron_right" } else { "chevron_down" }
                 let fold_top = (row_i as f32) * LINE_HEIGHT + FOLD_ICON_TOP_PAD
-                fold_icon_nodes.push(single(ui`<icon src="${fold_icon}" size="${FOLD_ICON_SIZE}" absolute="true" left="${FOLD_ICON_LEFT}" top="${fold_top}" text_color="${theme.muted_foreground}"/>`))
+                gutter_nodes.push(single(ui`<icon src="${fold_icon}" size="${FOLD_ICON_SIZE}" absolute="true" left="${FOLD_ICON_LEFT}" top="${fold_top}" text_color="${theme.muted_foreground}"/>`))
             }
             if src.trim().len() > 0usize {
                 guide_indent = line_indent_cols(src)
@@ -3978,10 +4336,6 @@ fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32, inc
     if gutter_nodes.len() > 0usize {
         ed_stack.push(single(ui`<container absolute left="0" top="0" w="${LINE_TEXT_OFFSET}" h_fill overflow_hidden scroll_both="true" scroll_x="0" scroll_y="${v_px}">...${gutter_nodes}</container>`))
     }
-    // 折叠图标叠在行号栏之上，跟随同一 scroll_y 偏移；未悬停 gutter 时列表为空不增加节点。
-    if fold_icon_nodes.len() > 0usize {
-        ed_stack.push(single(ui`<container direction="stack" absolute left="0" top="0" w="${LINE_TEXT_OFFSET}" h_fill overflow_hidden scroll_both="true" scroll_x="0" scroll_y="${v_px}">...${fold_icon_nodes}</container>`))
-    }
     if cursor_visible {
         let caret_x = LINE_TEXT_OFFSET + caret_prefix_width - (h_off as f32)
         let caret_y = (cursor_row as f32) * LINE_HEIGHT - view_off + (EDITOR_FONT_SIZE - CARET_HEIGHT) * 0.5f32
@@ -4009,7 +4363,10 @@ fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32, inc
     // 右岛列：标签页下方的编辑器（含预览分栏）。终端已改为独立岛，不再嵌在这列里。
     let mut right_kids: Vec<Widget> = Vec::new()
     right_kids.push(main_row)
-    let right_column = single(ui`<container gap="0" w_fill h="${main_content_height(ed, height)}">...${right_kids}</container>`)
+    // 打开/关闭 Git 日志面板时，编辑区高度与面板同曲线收缩/回弹（而不是瞬间跳变）。
+    let right_column = single(ui`<transition prop="height" duration="170ms" easing="ease-out" key="904">
+        <container gap="0" w_fill h="${main_content_height(ed, height)}">...${right_kids}</container>
+    </transition>`)
 
     let ws_h = workspace_height(height)
     let mut island_h = ws_h - ISLAND_TOP
@@ -4034,9 +4391,13 @@ fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32, inc
     // 工作区 stack：底层两块圆角岛背景 → 内容列 → 终端独立岛 → 滚动条 → 顶栏覆盖层（交通灯/折叠/标签）。
     let mut ws_kids: Vec<Widget> = Vec::new()
     if side_island_w > 0.0f32 {
-        ws_kids.push(single(ui`<boxed absolute left="${ISLAND_MARGIN}" top="${ISLAND_TOP}" w="${side_island_w}" h="${side_island_h}" bg="${island_color}" rounded="${ISLAND_RADIUS}"/>`))
+        ws_kids.push(single(ui`<transition prop="height" duration="170ms" easing="ease-out" key="902">
+            <boxed absolute left="${ISLAND_MARGIN}" top="${ISLAND_TOP}" w="${side_island_w}" h="${side_island_h}" bg="${island_color}" rounded="${ISLAND_RADIUS}"/>
+        </transition>`))
     }
-    ws_kids.push(single(ui`<boxed absolute left="${editor_origin_x(ed)}" top="${ISLAND_TOP}" w="${main_island_width(ed, width)}" h="${main_island_h}" bg="${island_color}" rounded="${ISLAND_RADIUS}"/>`))
+    ws_kids.push(single(ui`<transition prop="height" duration="170ms" easing="ease-out" key="903">
+        <boxed absolute left="${editor_origin_x(ed)}" top="${ISLAND_TOP}" w="${main_island_width(ed, width)}" h="${main_island_h}" bg="${island_color}" rounded="${ISLAND_RADIUS}"/>
+    </transition>`))
 
     let content_h = ws_h - CHROME_H - git_res
     let mut content_kids: Vec<Widget> = Vec::new()
@@ -4050,7 +4411,9 @@ fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32, inc
     content_kids.push(right_column)
     // 行容器默认 cross 居中（`Style::row()`）：右列高度已扣掉终端岛占位，必须顶对齐，
     // 否则终端可见时右列被居中下移（顶部空白、底部越出主岛盖到终端岛），侧栏仍按全高铺底。
-    ws_kids.push(single(ui`<container direction="row" items_start="true" absolute left="0" top="${CHROME_H}" w="${width}" h="${content_h}" pl="${ISLAND_MARGIN}" pr="${ISLAND_MARGIN}" gap="0">...${content_kids}</container>`))
+    ws_kids.push(single(ui`<transition prop="height" duration="170ms" easing="ease-out" key="905">
+        <container direction="row" items_start="true" absolute left="0" top="${CHROME_H}" w="${width}" h="${content_h}" pl="${ISLAND_MARGIN}" pr="${ISLAND_MARGIN}" gap="0">...${content_kids}</container>
+    </transition>`))
 
     // 终端独立岛：贴工作区底部，宽同主编辑岛，与主编辑岛之间隔 ISLAND_GAP，各自圆角 ISLAND_RADIUS。
     if ed.terminal.visible {
@@ -4161,6 +4524,12 @@ fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32, inc
     shell_children.push(status_bar)
 
     let mut root: Widget = single(ui`<container w="${width}" h="${height}" p="0" gap="0" bg="${theme.background}">...${shell_children}</container>`)
+    if include_chrome && ed.settings_open {
+        let mut stack_kids: Vec<Widget> = Vec::new()
+        stack_kids.push(root)
+        stack_kids.push(build_settings_modal(ed, width, height, &theme))
+        return single(ui`<container direction="stack" w="${width}" h="${height}">...${stack_kids}</container>`)
+    }
     if include_chrome && ed.inline_blame_hover_hash.len() > 0usize && ed.inline_blame_hover_text.len() > 0usize && ed.palette_kind == PALETTE_NONE && !ed.lsp_completion_open && !ed.git_log_visible {
         let lines: Vec<str> = ed.inline_blame_hover_text.split("\n").collect()
         let mut tk: Vec<Widget> = Vec::new()

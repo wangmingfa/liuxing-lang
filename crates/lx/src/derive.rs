@@ -1,4 +1,4 @@
-//! `#[derive(Eq, Ord, Display, Hash, Json)]` 的声明期展开。
+//! `#[derive(Eq, Ord, Display, Hash, Json, Hot)]` 的声明期展开。
 //!
 //! 在解析出口（`lower_struct_methods` / `normalize_lifecycle_methods` 之后）把
 //! 类型上的 derive 属性展开成等价的 `impl` 块（`derived: true`），后续 sema /
@@ -63,6 +63,11 @@ fn expand_items(items: Vec<Item>, diags: &mut Vec<Diag>) -> Vec<Item> {
                                         impls.push(item);
                                     }
                                 }
+                                "Hot" => {
+                                    if let Some(item) = hot_impl_struct(&s, diags) {
+                                        impls.push(item);
+                                    }
+                                }
                                 _ => {}
                             }
                         }
@@ -92,6 +97,11 @@ fn expand_items(items: Vec<Item>, diags: &mut Vec<Diag>) -> Vec<Item> {
                                 "Hash" => impls.push(hash_impl_enum(&e)),
                                 "Json" => {
                                     if let Some(item) = json_impl_enum(&e, diags) {
+                                        impls.push(item);
+                                    }
+                                }
+                                "Hot" => {
+                                    if let Some(item) = hot_impl_enum(&e, diags) {
                                         impls.push(item);
                                     }
                                 }
@@ -132,10 +142,13 @@ fn collect_derives(attrs: &[Attr], diags: &mut Vec<Diag>) -> Vec<String> {
     let mut ok = true;
     for a in attrs.iter().filter(|a| a.name == "derive") {
         for arg in &a.args {
-            if !matches!(arg.as_str(), "Eq" | "Ord" | "Display" | "Hash" | "Json") {
+            if !matches!(
+                arg.as_str(),
+                "Eq" | "Ord" | "Display" | "Hash" | "Json" | "Hot"
+            ) {
                 diags.push(Diag::new(
                     "LX0310",
-                    format!("未知的派生 trait `{arg}`；目前只支持 `Eq`、`Ord`、`Display`、`Hash`、`Json`"),
+                    format!("未知的派生 trait `{arg}`；目前只支持 `Eq`、`Ord`、`Display`、`Hash`、`Json`、`Hot`"),
                     a.span,
                 ));
                 ok = false;
@@ -1324,4 +1337,566 @@ fn json_impl_enum(e: &EnumDecl, diags: &mut Vec<Diag>) -> Option<Item> {
     }
     dec.push_str("                    _ => { raise core::json::decode_error(__lx_path, \"未知枚举变体\") }\n                }\n            },\n            _ => { raise core::json::decode_error(__lx_path, \"期望枚举标记（字符串或单键对象）\") }\n        }\n");
     json_impl_from_source(&e.name, e.span, &enc, &dec, diags)
+}
+
+// ---------------------------------------------------------------------------
+// Hot：lx::hot 快照自动编解码（v1）
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+enum HotTy {
+    Bool,
+    I8,
+    I16,
+    I32,
+    I64,
+    Isize,
+    U8,
+    U16,
+    U32,
+    U64,
+    Usize,
+    F32,
+    F64,
+    Str,
+    ResourceId,
+    Option(Box<HotTy>),
+    Vec(Box<HotTy>),
+    Set(Box<HotTy>),
+    Map(Box<HotTy>, Box<HotTy>),
+    Named(String),
+}
+
+impl HotTy {
+    fn from_ast(ty: &Type) -> Result<HotTy, String> {
+        match ty {
+            Type::Path { path, args } => {
+                let last = path.last().map(String::as_str).unwrap_or("");
+                if path.len() == 1 && (last == "Option" || last == "Vec" || last == "Set") {
+                    if args.len() == 1 {
+                        let inner = HotTy::from_ast(&args[0])?;
+                        return Ok(match last {
+                            "Option" => HotTy::Option(Box::new(inner)),
+                            "Vec" => HotTy::Vec(Box::new(inner)),
+                            _ => HotTy::Set(Box::new(inner)),
+                        });
+                    }
+                    return Err(format!("`{}` 需要且只能有一个类型实参", ty.render()));
+                }
+                if path.len() == 1 && last == "Map" {
+                    if args.len() == 2 {
+                        return Ok(HotTy::Map(
+                            Box::new(HotTy::from_ast(&args[0])?),
+                            Box::new(HotTy::from_ast(&args[1])?),
+                        ));
+                    }
+                    return Err(format!("`{}` 需要且只能有两个类型实参", ty.render()));
+                }
+                if !args.is_empty() {
+                    return Err(format!("泛型类型 `{}` 不受支持", ty.render()));
+                }
+                let full = path.join("::");
+                let rendered = ty.render();
+                Ok(match full.as_str() {
+                    "bool" => HotTy::Bool,
+                    "i8" => HotTy::I8,
+                    "i16" => HotTy::I16,
+                    "i32" => HotTy::I32,
+                    "i64" => HotTy::I64,
+                    "isize" => HotTy::Isize,
+                    "u8" => HotTy::U8,
+                    "u16" => HotTy::U16,
+                    "u32" => HotTy::U32,
+                    "u64" => HotTy::U64,
+                    "usize" => HotTy::Usize,
+                    "f32" => HotTy::F32,
+                    "f64" => HotTy::F64,
+                    "str" => HotTy::Str,
+                    "ResourceId" | "lx::hot::ResourceId" | "core::hot::ResourceId" => {
+                        HotTy::ResourceId
+                    }
+                    _ => HotTy::Named(rendered),
+                })
+            }
+            _ => Err(format!("`{}` 不受支持", ty.render())),
+        }
+    }
+
+    fn lx_type(&self) -> String {
+        match self {
+            HotTy::Bool => "bool".to_string(),
+            HotTy::I8 => "i8".to_string(),
+            HotTy::I16 => "i16".to_string(),
+            HotTy::I32 => "i32".to_string(),
+            HotTy::I64 => "i64".to_string(),
+            HotTy::Isize => "isize".to_string(),
+            HotTy::U8 => "u8".to_string(),
+            HotTy::U16 => "u16".to_string(),
+            HotTy::U32 => "u32".to_string(),
+            HotTy::U64 => "u64".to_string(),
+            HotTy::Usize => "usize".to_string(),
+            HotTy::F32 => "f32".to_string(),
+            HotTy::F64 => "f64".to_string(),
+            HotTy::Str => "str".to_string(),
+            HotTy::ResourceId => "lx::hot::ResourceId".to_string(),
+            HotTy::Option(inner) => {
+                let t = inner.lx_type();
+                if t.ends_with('?') {
+                    format!("({t})?")
+                } else {
+                    format!("{t}?")
+                }
+            }
+            HotTy::Vec(inner) => format!("Vec<{}>", inner.lx_type()),
+            HotTy::Set(inner) => format!("Set<{}>", inner.lx_type()),
+            HotTy::Map(k, v) => format!("Map<{}, {}>", k.lx_type(), v.lx_type()),
+            HotTy::Named(name) => name.clone(),
+        }
+    }
+
+    fn missing_default(&self) -> Option<String> {
+        Some(match self {
+            HotTy::Bool => "false".to_string(),
+            HotTy::I8
+            | HotTy::I16
+            | HotTy::I32
+            | HotTy::I64
+            | HotTy::Isize
+            | HotTy::U8
+            | HotTy::U16
+            | HotTy::U32
+            | HotTy::U64
+            | HotTy::Usize => "0".to_string(),
+            HotTy::F32 | HotTy::F64 => "0.0".to_string(),
+            HotTy::Str => "\"\"".to_string(),
+            HotTy::ResourceId => "lx::hot::ResourceId::new(0)".to_string(),
+            HotTy::Option(_) => "None".to_string(),
+            HotTy::Vec(_) => "Vec::new()".to_string(),
+            HotTy::Set(_) => "Set::new()".to_string(),
+            HotTy::Map(_, _) => "Map::new()".to_string(),
+            HotTy::Named(_) => return None,
+        })
+    }
+}
+
+struct HotGen {
+    next: usize,
+}
+
+impl HotGen {
+    fn new() -> HotGen {
+        HotGen { next: 0 }
+    }
+
+    fn fresh(&mut self, base: &str) -> String {
+        let id = self.next;
+        self.next += 1;
+        format!("lxh_{base}_{id}")
+    }
+
+    fn encode(&mut self, ty: &HotTy, val: &str) -> String {
+        match ty {
+            HotTy::Bool => format!("lx::hot::Encoder::from_bool({val})"),
+            HotTy::I8 | HotTy::I16 | HotTy::I32 | HotTy::I64 | HotTy::Isize => {
+                format!("lx::hot::Encoder::from_i64(({val}) as i64)")
+            }
+            HotTy::U8 | HotTy::U16 | HotTy::U32 | HotTy::U64 | HotTy::Usize => {
+                format!("lx::hot::Encoder::from_u64(({val}) as u64)")
+            }
+            HotTy::F32 => format!("lx::hot::Encoder::from_f32({val})"),
+            HotTy::F64 => format!("lx::hot::Encoder::from_f64({val})"),
+            HotTy::Str => format!("lx::hot::Encoder::from_str({val})"),
+            HotTy::ResourceId => format!("lx::hot::Encoder::from_u64({val}.id())"),
+            HotTy::Option(inner) => {
+                let b = self.fresh("some");
+                let inner_expr = self.encode(inner, &b);
+                format!(
+                    "match &{val} {{\n    Some({b}) => lx::hot::Encoder::some({inner_expr}),\n    None => lx::hot::Encoder::none()\n}}"
+                )
+            }
+            HotTy::Vec(inner) => {
+                let out = self.fresh("vec");
+                let i = self.fresh("i");
+                let elem = format!("{val}[{i}]");
+                let push = self.encode(inner, &elem);
+                format!(
+                    "{{\n    let mut {out} = lx::hot::Encoder::seq()\n    let mut {i}: usize = 0\n    while {i} < {val}.len() {{\n        let lxh_e = {push}\n        {out}.push_value(lxh_e)\n        {i} = {i} + 1\n    }}\n    {out}\n}}"
+                )
+            }
+            HotTy::Set(inner) => {
+                let out = self.fresh("set");
+                let x = self.fresh("x");
+                let inner_expr = self.encode(inner, &x);
+                format!(
+                    "{{\n    let mut {out} = lx::hot::Encoder::set()\n    for {x} in {val}.iter() {{\n        let lxh_e = {inner_expr}\n        {out}.push_value(lxh_e)\n    }}\n    {out}\n}}"
+                )
+            }
+            HotTy::Map(kty, vty) => {
+                let out = self.fresh("map");
+                let p = self.fresh("p");
+                let kx = self.encode(kty, &format!("{p}.0"));
+                let vx = self.encode(vty, &format!("{p}.1"));
+                format!(
+                    "{{\n    let mut {out} = lx::hot::Encoder::map()\n    for {p} in {val}.pairs() {{\n        let lxh_k = {kx}\n        let lxh_v = {vx}\n        {out}.put_entry(lxh_k, lxh_v)\n    }}\n    {out}\n}}"
+                )
+            }
+            HotTy::Named(_) => format!("{val}.lx_hot_encode()"),
+        }
+    }
+
+    fn decode(&mut self, ty: &HotTy, val: &str) -> String {
+        let v = if val.starts_with('&') {
+            format!("({val})")
+        } else {
+            format!("(&{val})")
+        };
+        match ty {
+            HotTy::Bool => format!("{v}.as_bool() or {{ raise e }}"),
+            HotTy::I8 => format!("(({v}.as_i64() or {{ raise e }}) as i8)"),
+            HotTy::I16 => format!("(({v}.as_i64() or {{ raise e }}) as i16)"),
+            HotTy::I32 => format!("(({v}.as_i64() or {{ raise e }}) as i32)"),
+            HotTy::I64 => format!("({v}.as_i64() or {{ raise e }})"),
+            HotTy::Isize => format!("(({v}.as_i64() or {{ raise e }}) as isize)"),
+            HotTy::U8 => format!("(({v}.as_u64() or {{ raise e }}) as u8)"),
+            HotTy::U16 => format!("(({v}.as_u64() or {{ raise e }}) as u16)"),
+            HotTy::U32 => format!("(({v}.as_u64() or {{ raise e }}) as u32)"),
+            HotTy::U64 => format!("({v}.as_u64() or {{ raise e }})"),
+            HotTy::Usize => format!("(({v}.as_u64() or {{ raise e }}) as usize)"),
+            HotTy::F32 => format!("{v}.as_f32() or {{ raise e }}"),
+            HotTy::F64 => format!("{v}.as_f64() or {{ raise e }}"),
+            HotTy::Str => format!("{v}.as_str() or {{ raise e }}"),
+            HotTy::ResourceId => {
+                format!("lx::hot::ResourceId::new({v}.as_u64() or {{ raise e }})")
+            }
+            HotTy::Option(inner) => {
+                let d = self.fresh("opt");
+                let some = self.fresh("some");
+                let inner_d = self.fresh("id");
+                let inner_e = self.decode(inner, &format!("&{inner_d}"));
+                format!(
+                    "{{\n    let {d} = {v}\n    let {some} = {d}.option_some() or {{ raise e }}\n    if {some} {{\n        let {inner_d} = {d}.option_value() or {{ raise e }}\n        Some({inner_e})\n    }} else {{\n        None\n    }}\n}}"
+                )
+            }
+            HotTy::Vec(inner) => {
+                let out = self.fresh("vec");
+                let n = self.fresh("n");
+                let i = self.fresh("i");
+                let d = self.fresh("item");
+                let inner_e = self.decode(inner, &format!("&{d}"));
+                let inner_ty = inner.lx_type();
+                format!(
+                    "{{\n    {v}.expect_kind(lx::hot::TAG_SEQ, \"seq\") or {{ raise e }}\n    let {n} = {v}.len() or {{ raise e }}\n    let mut {out}: Vec<{inner_ty}> = Vec::new()\n    let mut {i}: usize = 0\n    while {i} < {n} {{\n        let {d} = {v}.index({i}) or {{ raise e }}\n        let lxh_item: {inner_ty} = {inner_e}\n        {out}.push(lxh_item)\n        {i} = {i} + 1\n    }}\n    {out}\n}}"
+                )
+            }
+            HotTy::Set(inner) => {
+                let out = self.fresh("set");
+                let n = self.fresh("n");
+                let i = self.fresh("i");
+                let d = self.fresh("item");
+                let inner_e = self.decode(inner, &format!("&{d}"));
+                let inner_ty = inner.lx_type();
+                format!(
+                    "{{\n    {v}.expect_kind(lx::hot::TAG_SET, \"set\") or {{ raise e }}\n    let {n} = {v}.len() or {{ raise e }}\n    let mut {out}: Set<{inner_ty}> = Set::new()\n    let mut {i}: usize = 0\n    while {i} < {n} {{\n        let {d} = {v}.index({i}) or {{ raise e }}\n        let lxh_item: {inner_ty} = {inner_e}\n        let lxh_added = {out}.insert(lxh_item)\n        {i} = {i} + 1\n    }}\n    {out}\n}}"
+                )
+            }
+            HotTy::Map(kty, vty) => {
+                let out = self.fresh("map");
+                let n = self.fresh("n");
+                let i = self.fresh("i");
+                let kd = self.fresh("k");
+                let vd = self.fresh("v");
+                let ke = self.decode(kty, &format!("&{kd}"));
+                let ve = self.decode(vty, &format!("&{vd}"));
+                let kt = kty.lx_type();
+                let vt = vty.lx_type();
+                format!(
+                    "{{\n    {v}.expect_kind(lx::hot::TAG_MAP, \"map\") or {{ raise e }}\n    let {n} = {v}.len() or {{ raise e }}\n    let mut {out}: Map<{kt}, {vt}> = Map::new()\n    let mut {i}: usize = 0\n    while {i} < {n} {{\n        let ({kd}, {vd}) = {v}.entry({i}) or {{ raise e }}\n        let lxh_key: {kt} = {ke}\n        let lxh_val: {vt} = {ve}\n        let lxh_old = {out}.insert(lxh_key, lxh_val)\n        {i} = {i} + 1\n    }}\n    {out}\n}}"
+                )
+            }
+            HotTy::Named(name) => format!("{name}::lx_hot_decode({v}) or {{ raise e }}"),
+        }
+    }
+}
+
+fn hot_impl_from_source(
+    name: &str,
+    span: Span,
+    encode_body: &str,
+    decode_body: &str,
+    diags: &mut Vec<Diag>,
+) -> Option<Item> {
+    let src = format!(
+        "impl {name} {{\n    fn lx_hot_encode(&self): lx::hot::Encoder {{\n{encode_body}    }}\n    fn lx_hot_decode(lxh_d: &lx::hot::Decoder): {name} raise lx::hot::HotError {{\n{decode_body}    }}\n    fn lx_hot_to_bytes(&self): Vec<u8> {{\n        return lx::hot::encode_snapshot(self.lx_hot_encode().to_bytes())\n    }}\n    fn lx_hot_from_bytes(lxh_raw: &[u8]): {name} raise lx::hot::HotError {{\n        let lxh_val = lx::hot::decode_snapshot(lxh_raw) or {{ raise e }}\n        let lxh_d = lx::hot::Decoder::new(&lxh_val[..]) or {{ raise e }}\n        return {name}::lx_hot_decode(&lxh_d) or {{ raise e }}\n    }}\n}}\n"
+    );
+    let mut toks = crate::lexer::lex(&src, &mut Vec::new());
+    for (i, t) in toks.iter_mut().enumerate() {
+        t.span = Span::new(span.start, span.end.saturating_add(i));
+    }
+    let mut items = crate::parser::parse_program_no_derive(&toks, diags).items;
+    items.pop()
+}
+
+fn hot_impl_struct(s: &StructDecl, diags: &mut Vec<Diag>) -> Option<Item> {
+    let mut fields: Vec<(String, HotTy)> = Vec::new();
+    let mut ok = true;
+    for f in &s.fields {
+        match HotTy::from_ast(&f.ty) {
+            Ok(ty) => fields.push((f.name.clone(), ty)),
+            Err(msg) => {
+                diags.push(Diag::new(
+                    "LX0311",
+                    format!(
+                        "`#[derive(Hot)]` 不支持字段 `{}.{}` 的类型：{msg}；支持 bool/整数/浮点/str/ResourceId/Option/Vec/Set/Map 及已派生 Hot 的具名类型",
+                        s.name, f.name
+                    ),
+                    s.span,
+                ));
+                ok = false;
+            }
+        }
+    }
+    if !ok {
+        return None;
+    }
+    let mut g = HotGen::new();
+    let mut enc = String::new();
+    enc.push_str("        let mut lxh_e = lx::hot::Encoder::object()\n");
+    for (fname, ty) in &fields {
+        let expr = g.encode(ty, &format!("self.{fname}"));
+        let v = g.fresh("val");
+        enc.push_str(&format!(
+            "        let {v}: lx::hot::Encoder = {expr}\n        lxh_e.put_value(\"{fname}\", {v})\n"
+        ));
+    }
+    enc.push_str("        return lxh_e\n");
+
+    let mut dec = String::new();
+    dec.push_str("        lxh_d.expect_kind(lx::hot::TAG_OBJECT, \"object\") or { raise e }\n");
+    let mut init = String::new();
+    for (fname, ty) in &fields {
+        let fd = g.fresh("fd");
+        let dv = g.fresh("dv");
+        let fv = g.fresh("fv");
+        let tyname = ty.lx_type();
+        let expr = g.decode(ty, &fv);
+        let missing = match ty.missing_default() {
+            Some(d) => d,
+            None => format!(
+                "{{ raise lx::hot::HotError::new(\"hot: 缺少字段 {}.{fname}\") }}",
+                s.name
+            ),
+        };
+        dec.push_str(&format!(
+            "        let {fd} = lxh_d.field(\"{fname}\") or {{ raise e }}\n        let {dv}: {tyname} = match {fd} {{\n            Some({fv}) => {expr},\n            None => {missing}\n        }}\n"
+        ));
+        init.push_str(&format!("{fname}: {dv}, "));
+    }
+    dec.push_str(&format!("        return {} {{ {init}}}\n", s.name));
+    hot_impl_from_source(&s.name, s.span, &enc, &dec, diags)
+}
+
+enum HotVariant {
+    Unit,
+    Tuple(Vec<HotTy>),
+    Struct(Vec<(String, HotTy)>),
+}
+
+fn hot_impl_enum(e: &EnumDecl, diags: &mut Vec<Diag>) -> Option<Item> {
+    let mut variants: Vec<(String, HotVariant)> = Vec::new();
+    let mut ok = true;
+    for v in &e.variants {
+        match &v.fields {
+            VariantFields::Unit => variants.push((v.name.clone(), HotVariant::Unit)),
+            VariantFields::Tuple(ts) => {
+                let mut tys = Vec::new();
+                for (idx, t) in ts.iter().enumerate() {
+                    match HotTy::from_ast(t) {
+                        Ok(ty) => tys.push(ty),
+                        Err(msg) => {
+                            diags.push(Diag::new(
+                                "LX0311",
+                                format!(
+                                    "`#[derive(Hot)]` 不支持变体 `{}::{}` 第 {idx} 个载荷的类型：{msg}",
+                                    e.name, v.name
+                                ),
+                                e.span,
+                            ));
+                            ok = false;
+                        }
+                    }
+                }
+                variants.push((v.name.clone(), HotVariant::Tuple(tys)));
+            }
+            VariantFields::Struct(fs) => {
+                let mut tys = Vec::new();
+                for f in fs {
+                    match HotTy::from_ast(&f.ty) {
+                        Ok(ty) => tys.push((f.name.clone(), ty)),
+                        Err(msg) => {
+                            diags.push(Diag::new(
+                                "LX0311",
+                                format!(
+                                    "`#[derive(Hot)]` 不支持变体 `{}::{}` 字段 `{}` 的类型：{msg}",
+                                    e.name, v.name, f.name
+                                ),
+                                e.span,
+                            ));
+                            ok = false;
+                        }
+                    }
+                }
+                variants.push((v.name.clone(), HotVariant::Struct(tys)));
+            }
+        }
+    }
+    if !ok {
+        return None;
+    }
+    let mut g = HotGen::new();
+    let mut enc = String::new();
+    enc.push_str("        return match *self {\n");
+    for (vname, v) in &variants {
+        match v {
+            HotVariant::Unit => {
+                enc.push_str(&format!(
+                    "            {}::{vname} => lx::hot::Encoder::variant(\"{vname}\", lx::hot::Encoder::null()),\n",
+                    e.name
+                ));
+            }
+            HotVariant::Tuple(ts) if ts.is_empty() => {
+                enc.push_str(&format!(
+                    "            {}::{vname}() => lx::hot::Encoder::variant(\"{vname}\", lx::hot::Encoder::null()),\n",
+                    e.name
+                ));
+            }
+            HotVariant::Struct(fs) if fs.is_empty() => {
+                enc.push_str(&format!(
+                    "            {}::{vname} {{}} => lx::hot::Encoder::variant(\"{vname}\", lx::hot::Encoder::null()),\n",
+                    e.name
+                ));
+            }
+            HotVariant::Tuple(ts) => {
+                let names: Vec<String> = (0..ts.len()).map(|_| g.fresh("p")).collect();
+                let pat = format!("{}::{vname}({})", e.name, names.join(", "));
+                let pl = g.fresh("pl");
+                let mut body =
+                    format!("{{\n                let mut {pl} = lx::hot::Encoder::seq()\n");
+                for (idx, ty) in ts.iter().enumerate() {
+                    let expr = g.encode(ty, &names[idx]);
+                    let x = g.fresh("x");
+                    body.push_str(&format!(
+                        "                let {x}: lx::hot::Encoder = {expr}\n                {pl}.push_value({x})\n"
+                    ));
+                }
+                body.push_str(&format!(
+                    "                lx::hot::Encoder::variant(\"{vname}\", {pl})\n            }}"
+                ));
+                enc.push_str(&format!("            {pat} => {body},\n"));
+            }
+            HotVariant::Struct(fs) => {
+                let names: Vec<String> = (0..fs.len()).map(|_| g.fresh("p")).collect();
+                let pat_fields: Vec<String> = fs
+                    .iter()
+                    .zip(&names)
+                    .map(|((fname, _), n)| format!("{fname}: {n}"))
+                    .collect();
+                let pat = format!("{}::{vname} {{ {} }}", e.name, pat_fields.join(", "));
+                let pl = g.fresh("pl");
+                let mut body =
+                    format!("{{\n                let mut {pl} = lx::hot::Encoder::object()\n");
+                for (idx, (fname, ty)) in fs.iter().enumerate() {
+                    let expr = g.encode(ty, &names[idx]);
+                    let x = g.fresh("x");
+                    body.push_str(&format!(
+                        "                let {x}: lx::hot::Encoder = {expr}\n                {pl}.put_value(\"{fname}\", {x})\n"
+                    ));
+                }
+                body.push_str(&format!(
+                    "                lx::hot::Encoder::variant(\"{vname}\", {pl})\n            }}"
+                ));
+                enc.push_str(&format!("            {pat} => {body},\n"));
+            }
+        }
+    }
+    enc.push_str("        }\n");
+
+    let mut dec = String::new();
+    let vn = g.fresh("vn");
+    let pl = g.fresh("pl");
+    dec.push_str(&format!(
+        "        let {vn} = lxh_d.variant_name() or {{ raise e }}\n        let {pl} = lxh_d.variant_payload() or {{ raise e }}\n"
+    ));
+    let mut first = true;
+    for (vname, v) in &variants {
+        let kw = if first { "if" } else { "else if" };
+        first = false;
+        dec.push_str(&format!("        {kw} {vn} == \"{vname}\" {{\n"));
+        match v {
+            HotVariant::Unit => {
+                dec.push_str(&format!("            return {}::{vname}\n", e.name));
+            }
+            HotVariant::Tuple(ts) if ts.is_empty() => {
+                dec.push_str(&format!("            return {}::{vname}()\n", e.name));
+            }
+            HotVariant::Struct(fs) if fs.is_empty() => {
+                dec.push_str(&format!("            return {}::{vname} {{}}\n", e.name));
+            }
+            HotVariant::Tuple(ts) => {
+                dec.push_str(&format!(
+                    "            {pl}.expect_kind(lx::hot::TAG_SEQ, \"seq\") or {{ raise e }}\n            let lxh_n = {pl}.len() or {{ raise e }}\n            if lxh_n != {} {{\n                raise lx::hot::HotError::new(\"hot: 枚举变体 {vname} 载荷个数不匹配\")\n            }}\n",
+                    ts.len()
+                ));
+                let mut vals = Vec::new();
+                for (idx, ty) in ts.iter().enumerate() {
+                    let d = g.fresh("f");
+                    let v = g.fresh("v");
+                    let tyname = ty.lx_type();
+                    let expr = g.decode(ty, &d);
+                    dec.push_str(&format!(
+                        "            let {d} = {pl}.index({idx}) or {{ raise e }}\n            let {v}: {tyname} = {expr}\n"
+                    ));
+                    vals.push(v);
+                }
+                dec.push_str(&format!(
+                    "            return {}::{vname}({})\n",
+                    e.name,
+                    vals.join(", ")
+                ));
+            }
+            HotVariant::Struct(fs) => {
+                dec.push_str(&format!(
+                    "            {pl}.expect_kind(lx::hot::TAG_OBJECT, \"object\") or {{ raise e }}\n"
+                ));
+                let mut vals = Vec::new();
+                for (fname, ty) in fs {
+                    let fd = g.fresh("fd");
+                    let dv = g.fresh("dv");
+                    let fv = g.fresh("fv");
+                    let tyname = ty.lx_type();
+                    let expr = g.decode(ty, &fv);
+                    let missing = match ty.missing_default() {
+                        Some(d) => d,
+                        None => format!(
+                            "{{ raise lx::hot::HotError::new(\"hot: 缺少字段 {}.{fname}\") }}",
+                            e.name
+                        ),
+                    };
+                    dec.push_str(&format!(
+                        "            let {fd} = {pl}.field(\"{fname}\") or {{ raise e }}\n            let {dv}: {tyname} = match {fd} {{\n                Some({fv}) => {expr},\n                None => {missing}\n            }}\n"
+                    ));
+                    vals.push(format!("{fname}: {dv}"));
+                }
+                dec.push_str(&format!(
+                    "            return {}::{vname} {{ {} }}\n",
+                    e.name,
+                    vals.join(", ")
+                ));
+            }
+        }
+        dec.push_str("        }\n");
+    }
+    dec.push_str("        raise lx::hot::HotError::new(\"hot: 未知枚举变体 \" + ");
+    dec.push_str(&vn);
+    dec.push_str(")\n");
+    hot_impl_from_source(&e.name, e.span, &enc, &dec, diags)
 }

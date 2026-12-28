@@ -1006,7 +1006,7 @@ impl Parser<'_, '_> {
                 if !self.eat(&Tok::LParen) {
                     self.diags.push(Diag::new(
                         "LX0310",
-                        "`#[derive(...)]` 需要括号里的 trait 列表（支持 `Eq`、`Ord`、`Display`、`Hash`、`Json`）",
+                        "`#[derive(...)]` 需要括号里的 trait 列表（支持 `Eq`、`Ord`、`Display`、`Hash`、`Json`、`Hot`）",
                         span,
                     ));
                     return Err(PErr { span });
@@ -1031,7 +1031,7 @@ impl Parser<'_, '_> {
                 if args.is_empty() {
                     self.diags.push(Diag::new(
                         "LX0310",
-                        "`#[derive(...)]` 的 trait 列表不能为空；支持 `Eq`、`Ord`、`Display`、`Hash`、`Json`",
+                        "`#[derive(...)]` 的 trait 列表不能为空；支持 `Eq`、`Ord`、`Display`、`Hash`、`Json`、`Hot`",
                         span,
                     ));
                     return Err(PErr { span });
@@ -1136,7 +1136,7 @@ impl Parser<'_, '_> {
                     let span = self.span();
                     self.diags.push(Diag::new(
                         "LX0282",
-                        "属性暂不支持参数，目前只支持 `#[test]`、`#[bench]`、`#[should_panic]`、`#[snapshot]`、`#[ignore]`，以及带参数列表的 `#[derive(Eq, Ord, Display, Hash, Json)]`",
+                        "属性暂不支持参数，目前只支持 `#[test]`、`#[bench]`、`#[should_panic]`、`#[snapshot]`、`#[ignore]`，以及带参数列表的 `#[derive(Eq, Ord, Display, Hash, Json, Hot)]`",
                         span,
                     ));
                     return Err(PErr { span });

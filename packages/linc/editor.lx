@@ -22,6 +22,11 @@ use @keys::chord_from_shortcut
 use @keys::default_keymap
 use @keys::find_action
 use @keys::Keymap
+use @settings::settings_card_height
+use @settings::settings_clamp_scroll
+use @settings::settings_max_scroll
+use @settings::SETTINGS_HEADER_H
+use @settings::SETTINGS_ROW_H
 use @palette::collect_files
 use @palette::command_ids
 use @palette::command_title
@@ -442,6 +447,12 @@ pub struct Editor {
     pub status_hover: i32,
     /// 鼠标是否悬停在编辑区行号栏（gutter）：只有悬停时才显示折叠按钮图标。
     pub gutter_hover: bool,
+    /// 设置弹窗（快捷键只读页）：开关、列表滚动像素、窗口高度（app/无头入口同步，用于滚动上限）与悬停态。
+    pub settings_open: bool,
+    pub settings_scroll: f32,
+    pub settings_view_h: f32,
+    pub settings_close_hover: bool,
+    pub settings_scrollbar_hover: bool,
     pub query: str,
     /// IME 预编辑（marked）文本与其中的 UTF-8 字节光标偏移。
     pub ime_preedit: str,
@@ -596,6 +607,11 @@ impl Editor {
             tab_hover: -1i32,
             status_hover: 0i32,
             gutter_hover: false,
+            settings_open: false,
+            settings_scroll: 0.0f32,
+            settings_view_h: 800.0f32,
+            settings_close_hover: false,
+            settings_scrollbar_hover: false,
             query: "",
             ime_preedit: "",
             ime_cursor: 0usize,
@@ -1299,7 +1315,77 @@ impl Editor {
         if self.terminal.focused {
             return false
         }
+        if self.settings_open {
+            return false
+        }
         return self.palette_kind == PALETTE_NONE
+    }
+
+    /// 打开设置弹窗（快捷键只读页）；已打开时不重复打开。打开时收起其它浮层并把焦点从编辑区/终端移开。
+    fn open_settings(&mut self): bool {
+        if self.settings_open {
+            return false
+        }
+        self.settings_open = true
+        self.settings_scroll = 0.0f32
+        self.settings_close_hover = false
+        self.settings_scrollbar_hover = false
+        let _ = self.close_palette()
+        self.git_log_filter_focus = false
+        let _ = self.lsp_close_completion()
+        self.terminal.focused = false
+        self.editor_focused = false
+        return true
+    }
+
+    /// 关闭设置弹窗并把键盘焦点还给编辑区。
+    fn close_settings(&mut self): bool {
+        if !self.settings_open {
+            return false
+        }
+        self.settings_open = false
+        self.settings_close_hover = false
+        self.settings_scrollbar_hover = false
+        self.editor_focused = true
+        return true
+    }
+
+    fn settings_set_scroll(&mut self, offset: f32): bool {
+        if !self.settings_open {
+            return false
+        }
+        let next = settings_clamp_scroll(offset, self.settings_view_h)
+        if next == self.settings_scroll {
+            return false
+        }
+        self.settings_scroll = next
+        return true
+    }
+
+    fn settings_scroll_by(&mut self, delta: f32): bool {
+        let target = self.settings_scroll + delta
+        return self.settings_set_scroll(target)
+    }
+
+    fn settings_scroll_page(&mut self, dir: i64): bool {
+        let mut page = settings_card_height(self.settings_view_h) - SETTINGS_HEADER_H - SETTINGS_ROW_H
+        if page < SETTINGS_ROW_H {
+            page = SETTINGS_ROW_H
+        }
+        let mut target = self.settings_scroll - page
+        if dir >= 0i64 {
+            target = self.settings_scroll + page
+        }
+        return self.settings_set_scroll(target)
+    }
+
+    fn settings_scroll_home(&mut self): bool {
+        return self.settings_set_scroll(0.0f32)
+    }
+
+    fn settings_scroll_end(&mut self): bool {
+        let target = settings_max_scroll(self.settings_view_h)
+        return self.settings_set_scroll(target)
     }
 
     fn palette_refresh(&mut self) {
@@ -2639,6 +2725,18 @@ impl Editor {
     }
 
     fn handle_key(&mut self, key: &Key, shift: bool): bool {
+        if self.settings_open {
+            match key {
+                Key::Escape => { return self.close_settings() },
+                Key::Up => { return self.settings_scroll_by(-SETTINGS_ROW_H) },
+                Key::Down => { return self.settings_scroll_by(SETTINGS_ROW_H) },
+                Key::PageUp => { return self.settings_scroll_page(-1i64) },
+                Key::PageDown => { return self.settings_scroll_page(1i64) },
+                Key::Home => { return self.settings_scroll_home() },
+                Key::End => { return self.settings_scroll_end() },
+                _ => { return false },
+            }
+        }
         if self.palette_kind != PALETTE_NONE {
             match key {
                 Key::Enter => { return self.palette_accept() },
@@ -3974,6 +4072,16 @@ impl Editor {
     }
 
     fn dispatch_action(&mut self, action: str): bool {
+        // 设置弹窗为模态只读浮层：打开时拦截其它 action（Cmd+W 按 Winc 习惯关闭设置本身）。
+        if self.settings_open {
+            if action == "close" {
+                return self.close_settings()
+            }
+            return false
+        }
+        if action == "settings" {
+            return self.open_settings()
+        }
         if self.palette_kind != PALETTE_NONE {
             if action == "quick_open" || action == "command_palette" {
                 return self.close_palette()

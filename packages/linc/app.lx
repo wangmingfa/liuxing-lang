@@ -41,6 +41,7 @@ use @scroll::GLIDE_TARGET_SIDEBAR
 use @scroll::GLIDE_TARGET_EDITOR
 use @scroll::GLIDE_TARGET_EDITOR_H
 use @scroll::ScrollAccumulator
+use @settings::SETTINGS_ROW_H
 use @selection::Position
 use @session::session_data_dir
 use @session::session_flush
@@ -116,10 +117,16 @@ use @view::sidebar_anim_cache_new
 use @view::sidebar_anim_fast_eligible
 use @view::viewport_lines_for
 use @view::viewport_lines_for_ed
+use @view::viewport_lines_for_ed_expanded
 use @view::inline_blame_hit_at
 use @view::git_log_panel_hit
 use @git::git_abs_path
 use @view::HitTarget
+use @view::settings_close_hit
+use @view::settings_scrollbar_geom
+use @view::settings_scrollbar_hit_at
+use @view::settings_scroll_for_y
+use @view::settings_scroll_grab_offset
 use @watcher::WATCH_INTERVAL_MS
 use lxpf::clipboard::clipboard_read
 use lxpf::clipboard::clipboard_write
@@ -218,6 +225,7 @@ const MENU_ID_TERMINAL_TOGGLE: i32 = 17
 const MENU_ID_TERMINAL_NEW: i32 = 18
 const MENU_ID_VIM_TOGGLE: i32 = 19
 const MENU_ID_REMOTE_RECONNECT: i32 = 20
+const MENU_ID_SETTINGS: i32 = 21
 /// 插入符闪烁半周期（毫秒）：显示 530ms、隐藏 530ms；输入/点击后立即重置为显示。
 const CURSOR_BLINK_MS: i64 = 530i64
 
@@ -262,6 +270,7 @@ fn menu_action_name(id: i32): str {
         18 => "terminal_new",
         19 => "vim_toggle",
         20 => "remote_reconnect",
+        21 => "settings",
         _ => "",
     }
 }
@@ -284,6 +293,8 @@ fn apply_menu_action(ed: &mut Editor, action: str): bool {
 fn install_app_menu() {
     menu_begin("Linc")
     menu_add_item("About Linc", "", 0, MENU_ACTION_ABOUT)
+    menu_add_separator()
+    menu_add_item("Settings...", ",", MENU_MOD_CMD, MENU_ID_SETTINGS)
     menu_add_separator()
     menu_add_item("Hide Linc", "h", MENU_MOD_CMD, MENU_ACTION_HIDE)
     menu_add_item("Hide Others", "h", MENU_MOD_CMD | MENU_MOD_ALT, MENU_ACTION_HIDE_OTHERS)
@@ -459,10 +470,13 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
     let mut cur_h = height
     let mut cur_scale = window_scale(window)
     if cur_scale <= 0.0f32 { cur_scale = 1.0f32 }
+    ed.settings_view_h = cur_h as f32
     let _ = ed.set_viewport_lines(viewport_lines_for_ed(&ed, cur_h as f32))
     let mut fstate = frame_state_new()
     let mut fbmp = frame_bitmap_new()
     let mut view_motion = view_motion_state_new()
+    let mut last_git_log_visible = ed.git_log_visible
+    let mut force_render_next = false
     // 右上角实时 FPS HUD：首帧显示占位文本，事件循环每轮按时间节拍采样，窗口满后刷新。
     let mut hud = hud_state_new()
     let mut acache = sidebar_anim_cache_new()
@@ -497,6 +511,9 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
     let mut glide_acc = ScrollAccumulator::new()
     let mut glide_mx = 0.0f32
     let mut glide_my = 0.0f32
+    let mut settings_scroll_dragging = false
+    let mut settings_drag_grab = 0.0f32
+    let mut settings_scroll_acc = ScrollAccumulator::new()
     let mut last_frame_ms = monotonic_ms()
     let mut last_watch_ms = monotonic_ms()
     let session_dir = session_data_dir()
@@ -559,7 +576,8 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
         if ev == EVENT_MOUSE && event_mouse_kind(window) == MOUSE_DOWN {
             wheel_glide.clear()
         }
-        let mut render_needed = false
+        let mut render_needed = force_render_next
+        force_render_next = false
         if view_motion_active(&view_motion) {
             render_needed = true
         }
@@ -629,6 +647,9 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 cur_w = fw
                 cur_h = fh
                 cur_scale = fs
+                ed.settings_view_h = cur_h as f32
+                let keep_scroll = ed.settings_scroll
+                let _ = ed.settings_set_scroll(keep_scroll)
                 let _ = ed.set_viewport_lines(viewport_lines_for_ed(&ed, cur_h as f32))
                 let sb_max = sidebar_max_scroll(&ed, cur_h as f32)
                 let sb_cur = ed.sidebar_scroll
@@ -647,10 +668,12 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             let preedit = event_ime_preedit(window)
             let commit = event_ime_commit(window)
             let cursor = event_ime_cursor(window)
-            if !(ed.terminal.visible && ed.terminal.focused) && !ed.is_palette_open() {
+            if !(ed.terminal.visible && ed.terminal.focused) && !ed.is_palette_open() && !ed.settings_open {
                 ed.editor_focused = true
             }
-            let ime_changed = if ed.terminal.visible && ed.terminal.focused {
+            let ime_changed = if ed.settings_open {
+                false
+            } else if ed.terminal.visible && ed.terminal.focused {
                 let mut did = false
                 if commit.len() > 0 && terminal_panel_write_text(&mut ed.terminal, commit) {
                     let _ = terminal_panel_pump(&mut ed.terminal, 15);
@@ -673,7 +696,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             let cmd = (mods & MOD_CMD) != 0
             let text = event_text(window)
             // 编辑类按键（非 Cmd 快捷键、浮层未打开）把焦点带回编辑区，插入符随之恢复。
-            if !cmd && !ed.is_palette_open() && !ed.git_log_filter_focus && !(ed.git_log_visible && !ed.editor_focused) {
+            if !cmd && !ed.is_palette_open() && !ed.settings_open && !ed.git_log_filter_focus && !(ed.git_log_visible && !ed.editor_focused) {
                 ed.editor_focused = true
             }
             let clip = clipboard_action_for(&ed, code, shift, ctrl, alt, cmd)
@@ -683,7 +706,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 let _ = ime_cancel(window)
             }
             let mut key_changed = false
-            let term_active = ed.terminal.visible && ed.terminal.focused
+            let term_active = ed.terminal.visible && ed.terminal.focused && !ed.settings_open
             if term_active {
                 if clip == CLIPBOARD_PASTE && cmd {
                     let sys = clipboard_read()
@@ -711,7 +734,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 }
             } else {
                 let mut vim_owned = false
-                if ed.vim_enabled && !cmd {
+                if ed.vim_enabled && !cmd && !ed.settings_open {
                     let token = vim_key_token(code, text)
                     if ed.vim.mode == VIM_INSERT {
                         if code == 53 {
@@ -742,6 +765,70 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             }
         } else if ev == EVENT_MODIFIER {
             // 仅修饰键变化，无编辑状态变化，不重绘。
+        } else if ev == EVENT_MOUSE && ed.settings_open {
+            let kind = event_mouse_kind(window)
+            let button = event_mouse_button(window)
+            let mx = event_mouse_x(window) as f32
+            let my = event_mouse_y(window) as f32
+            let ww = cur_w as f32
+            let wh = cur_h as f32
+            let mut changed = false
+            if kind == MOUSE_MOVE {
+                let close_hover = settings_close_hit(mx, my, ww, wh)
+                if ed.settings_close_hover != close_hover {
+                    ed.settings_close_hover = close_hover
+                    changed = true
+                }
+                let bar_hover = settings_scrollbar_hit_at(&ed, mx, my, ww, wh)
+                if !settings_scroll_dragging && ed.settings_scrollbar_hover != bar_hover {
+                    ed.settings_scrollbar_hover = bar_hover
+                    changed = true
+                }
+            } else if kind == MOUSE_DOWN && button == MOUSE_BUTTON_LEFT {
+                let target = hit_test_in_height(&ed, mx, my, ww, wh)
+                match target {
+                    HitTarget::SettingsClose => {
+                        let _ = ed.close_settings()
+                        settings_scroll_dragging = false
+                        changed = true
+                    },
+                    HitTarget::SettingsScrollbar => {
+                        let g = settings_scrollbar_geom(&ed, ww, wh)
+                        settings_drag_grab = settings_scroll_grab_offset(&g, my)
+                        settings_scroll_dragging = true
+                        let off = settings_scroll_for_y(&g, my, settings_drag_grab)
+                        if ed.settings_set_scroll(off) {
+                            changed = true
+                        }
+                        if !ed.settings_scrollbar_hover {
+                            ed.settings_scrollbar_hover = true
+                            changed = true
+                        }
+                    },
+                    HitTarget::SettingsScrim => {
+                        let _ = ed.close_settings()
+                        settings_scroll_dragging = false
+                        changed = true
+                    },
+                    _ => {}
+                }
+            } else if kind == MOUSE_DRAG {
+                if settings_scroll_dragging {
+                    let g = settings_scrollbar_geom(&ed, ww, wh)
+                    let off = settings_scroll_for_y(&g, my, settings_drag_grab)
+                    if ed.settings_set_scroll(off) {
+                        changed = true
+                    }
+                }
+            } else if kind == MOUSE_UP {
+                if settings_scroll_dragging {
+                    settings_scroll_dragging = false
+                    changed = true
+                }
+            }
+            if changed {
+                render_needed = true
+            }
         } else if ev == EVENT_MOUSE {
             let kind = event_mouse_kind(window)
             let button = event_mouse_button(window)
@@ -1131,6 +1218,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                                     let _ = window_begin_drag(window)
                                 }
                             }
+                            _ => { dragging = false }
                         }
                     }
                 }
@@ -1303,6 +1391,20 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             }
             if changed {
                 render_needed = true
+            }
+        } else if ev == EVENT_SCROLL && ed.settings_open {
+            let precise = event_scroll_precise(window) != 0
+            let raw_dy = event_scroll_dy(window)
+            let alt_wheel = (event_modifiers(window) & MOD_ALT) != 0
+            if precise {
+                settings_scroll_acc.reset()
+            }
+            let v_delta_px = wheel_scroll_px(raw_dy, precise, SETTINGS_ROW_H, alt_wheel)
+            let step = settings_scroll_acc.push_px(v_delta_px)
+            if step != 0 {
+                if ed.settings_scroll_by(step as f32) {
+                    render_needed = true
+                }
             }
         } else if ev == EVENT_SCROLL {
             let precise = event_scroll_precise(window) != 0
@@ -1526,7 +1628,16 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             render_needed = true
         }
         if render_needed && running {
-            let _ = ed.set_viewport_lines(viewport_lines_for_ed(&ed, cur_h as f32))
+            // Git 日志面板打开动画期间保持展开态行数：编辑区/侧栏高度由 transition 收缩裁剪，
+            // 若立刻按最终（扣掉日志岛）行数重算会让底部行瞬间消失出现空白。
+            let git_log_opening = ed.git_log_visible && (view_motion_active(&view_motion) || ed.git_log_visible != last_git_log_visible)
+            if git_log_opening {
+                let _ = ed.set_viewport_lines(viewport_lines_for_ed_expanded(&ed, cur_h as f32))
+            } else {
+                let _ = ed.set_viewport_lines(viewport_lines_for_ed(&ed, cur_h as f32))
+            }
+            last_git_log_visible = ed.git_log_visible
+            let motion_before = view_motion_active(&view_motion)
             ed.ensure_git_blame()
             let use_fast_anim = (ed.sidebar_anim_active || sidebar_anim_finishing) && sidebar_anim_fast_eligible(&ed, cur_w as f32) && !view_motion_active(&view_motion)
             if use_fast_anim {
@@ -1565,6 +1676,11 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 }
                 if queued != EVENT_NONE {
                     pending_ev = queued
+                }
+            }
+            if motion_before && !view_motion_active(&view_motion) && ed.git_log_visible {
+                if ed.set_viewport_lines(viewport_lines_for_ed(&ed, cur_h as f32)) {
+                    force_render_next = true
                 }
             }
         }

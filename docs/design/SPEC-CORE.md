@@ -1,5 +1,7 @@
 # Liuxing 核心语言规范：语法与类型系统
 
+v1.36（新增 `#[derive(Hot)]` 自动快照编解码：为非泛型具名 struct/enum 生成 `lx_hot_encode`/`lx_hot_decode`/`lx_hot_to_bytes`/`lx_hot_from_bytes`，覆盖标量、`Option`、`Vec`、`Set`、`Map`、`ResourceId`、嵌套具名类型与枚举（unit/tuple/struct 变体）；解码按字段名读取、未知字段跳过、新增字段补零值/空容器/`None`，字段类型变化与未知变体报 `HotError`；§6.23 同步；并沿 v1.35 的 `lx::hot` 模块）
+
 v1.35（标准库新增 `lx::hot` 热重载快照编码模块：`core/hot.lx` 以 `lx::hot` 命名空间注入（不暴露 `core::hot`），保留名新增 `lx`；提供小端 TLV 编码 `Encoder` / 解码 `Decoder`、快照头 `encode_snapshot`/`decode_snapshot`、`HotError`、`ResourceId`/`ResourceRegistry` 与浮点位模式运行库 helper `lx_hot_f{32,64}_{bits,from_bits}`；兼容策略为按字段名读取、未知字段跳过、缺失字段由调用方补默认；§6.23 与 22.reference 同步）
 
 v1.34（整数 `/` 与 `%` 运行期守卫补齐 SPEC §12 第 3 条「除零 panic」并扩展 `MIN / -1` 口径：全部整数宽度在 `gen_binary_apply` 内联语句表达式守卫——两侧先按源码顺序绑临时量各只求值一次，除数为零 panic `整数除法: 除数为零`，有符号 `MIN / -1` 与 `MIN % -1` panic `整数除法: 溢出`（走 `lx_panic_raise`、可 `catch`、未捕获退出码 101），不再裸落 C `/`/`%` 触发 SIGFPE/UB；浮点 `/` 与 `%` 不检查；教程 04 §4.6 同步）
@@ -42,6 +44,7 @@ v1.20（v1.20 落地 TLS 服务端阶段 2a：`TlsServerConfig::set_alpn(protoco
 
 | 版本 | 内容 |
 |---|---|
+| v1.36 | 新增 `#[derive(Hot)]` 自动快照编解码（`lx_hot_encode`/`lx_hot_decode`/`lx_hot_to_bytes`/`lx_hot_from_bytes`），支持标量/Option/Vec/Set/Map/ResourceId/嵌套具名类型与枚举三形态；按字段名兼容、缺失字段零值/空容器/None 补全、类型变化与未知变体报 HotError |
 | v1.35 | 新增热重载快照编码模块 `lx::hot`（源文件 `core/hot.lx`，保留命名空间 `lx`，不注册 `core::hot`）：TLV 值帧/object/seq/set/map/enum/option/ref、`Encoder`/`Decoder`、字段名兼容读取、`encode_snapshot`/`decode_snapshot`、`HotError`、`ResourceId`/`ResourceRegistry` |
 | v1.34 | 整数 `/` 与 `%` 运行期检查：全部整数宽度零除数 panic `整数除法: 除数为零`、有符号 `MIN / -1` 与 `MIN % -1` panic `整数除法: 溢出`（`lx_panic_raise`，可 `catch`、未捕获退出码 101，不再是 C UB/SIGFPE）；浮点 `/` 与 `%` 不检查 |
 | v1.33 | 新增纯 lx 模块 `core::time`（`core/time.lx`）：`DateTime`/`Duration` 两个 copy 结构体、RFC 3339 解析/格式化（严格子集、UTC `Z` 输出 3/6/9 位小数）、`now_utc`、与 `utc_iso` 同域的 epoch 秒/毫秒互转；解析 `raise str`，域越界与 `Duration` 溢出 panic |
@@ -317,7 +320,7 @@ bound          = path ;
 `type` 是上下文关键字（不在词法关键字表里：只在项位置、后跟标识符时解析成别名声明），
 仍可作为普通标识符（如 `let type = …`）。
 
-`#[derive(Eq, Ord, Display, Hash)]` 写在 `struct` / `enum` 声明前（可叠多行、可与 `pub`/`copy` 混用），
+`#[derive(Eq, Ord, Display, Hash, Json, Hot)]` 写在 `struct` / `enum` 声明前（可叠多行、可与 `pub`/`copy` 混用），
 解析出口（`lower_struct_methods` 之后）展开成等价的合成 `impl`，后续语义/代码生成按普通 `impl` 处理：
 `Display` 生成 `fn to_string(&self): str`，`Eq` 生成 `fn eq(&self, other: &T): bool`，`Ord` 生成空体 `impl Ord for T {}`
 （比较函数由代码生成按字段声明顺序产出），`Hash` 生成 `fn hash(&self, seed: u64): u64`
@@ -326,7 +329,7 @@ bound          = path ;
 `Ord` 只支持 `struct`（enum 报 `LX0249`）。默认 `Display` 格式：具名 struct 为 `Name { f: v, ... }`（零字段为 `Name`），
 枚举为 `E::V`、`E::V(a, b)`、`E::V { f: v }`（零字段变体不带括号）。`Eq` 逐字段/逐变体比较，字段限标量
 （整数/浮点/`bool`/`char`/`str`）或已实现 `Eq`/`Ord` 的具名类型，其它类型（数组/元组/引用/`Vec` 等）报 `LX0244`；
-`Hash` 的字段限标量或已实现 `Hash` 的具名类型，其它类型报 `LX0315`。
+`Hash` 的字段限标量或已实现 `Hash` 的具名类型，其它类型报 `LX0315`；`Json` 支持 bool/整数/浮点/`str`/`Json`/`Option`/`Vec` 及已派生 `Json` 的具名类型；`Hot` 生成 `lx::hot` 快照编解码方法（详见 §6.23）。
 未知/重复/空列表/缺括号的 derive 报 `LX0310`；`#[derive(...)]` 只能用在 `struct`/`enum` 前，其它位置报 `LX0281`。
 合成 `impl` 不进入 `lx doc` 输出；与手写方法同名冲突按重复定义 `LX0231`。
 
@@ -1004,7 +1007,7 @@ let n = { let t = read(path)?; parse(t)? } catch { 0 }
 
 ## 6.23 热重载快照模块 `lx::hot`
 
-`lx::hot` 是开发环境热重载的通用状态编码层，源文件位于 `core/hot.lx`，但只注入为 `lx::hot`（不暴露 `core::hot`）；`lx` 与 `core` 同为保留模块根（用户定义 `lx`/`lx::…` 报 `LX0295`）。模块只提供 wire 编解码与资源 ID 抽象，结构体/枚举的字段遍历由编译器为热构建可达类型生成的类型描述符驱动。
+`lx::hot` 是开发环境热重载的通用状态编码层，源文件位于 `core/hot.lx`，但只注入为 `lx::hot`（不暴露 `core::hot`）；`lx` 与 `core` 同为保留模块根（用户定义 `lx`/`lx::…` 报 `LX0295`）。模块提供 wire 编解码与资源 ID 抽象；当前编译器通过 `#[derive(Hot)]` 自动生成结构体/枚举的字段编解码（热构建的根状态可达类型自动推导与描述符化在热重载设计稿 M2 后续落地，应用无需手写字段遍历代码）。
 
 - **TLV 线协议**（全部小端）：值帧 `kind:u8, len:u32, payload[len]`；`object`/`seq`/`set`/`map` 的 payload 以 `count:u32` 开头，`object` 字段记录为 `name_len:u16, name_utf8, value`，`map` 记录为 `key:value`，`enum` 为 `variant_len:u16, variant_utf8, payload:value`，`option` 空载荷表示 `None`、内层值帧表示 `Some`；`kind` 常量见 `TAG_NULL`..`TAG_REF`。
 - **`Encoder`**：`null`/`from_bool`/`from_i64`/`from_u64`/`from_f32`/`from_f64`/`from_str`/`from_bytes` 构造标量值；`object`/`seq`/`set`/`map` 构造容器并用 `put_*`/`push_*`/`put_entry` 填充；`none`/`some`/`variant`/`reference` 构造可选值、枚举变体与对象图引用；`to_bytes` 输出完整值帧。
@@ -1013,6 +1016,7 @@ let n = { let t = read(path)?; parse(t)? } catch { 0 }
 - **外部资源**：`pub copy struct ResourceId`（`new`/`id`/`eq`）与 `ResourceRegistry`（`new`/`register(kind, name)`/`lookup`）；快照只记录资源 ID，宿主在恢复时按 ID 重新绑定窗口/PTY/LSP 等外部句柄。
 - **运行库**：`lx_hot_f32_bits`/`lx_hot_f32_from_bits`/`lx_hot_f64_bits`/`lx_hot_f64_from_bits` 为内嵌 C 运行时的 `static inline` 位模式转换 helper，供 `Encoder`/`Decoder` 通过 `extern fn` 调用（随公共头进入每个 split 单元）。
 - **兼容规则**：字段按 UTF-8 名字而非位置匹配，新增字段缺失时由恢复方使用默认值，未知字段由 `Decoder::field` 扫描时跳过；同名但类型不兼容由 `expect_kind`/标量读取报 `HotError`，由宿主回滚旧模块。
+- **`#[derive(Hot)]` 自动编解码**：为非泛型具名 `struct`/`enum` 生成 `lx_hot_encode(&self): Encoder`、`lx_hot_decode(&Decoder): T raise HotError`、`lx_hot_to_bytes(&self): Vec<u8>`（带 `encode_snapshot` 头）与 `lx_hot_from_bytes(&[u8]): T raise HotError`。支持 `bool`/全部整数宽度/`f32`/`f64`/`str`/`ResourceId`/`Option<T>`/`Vec<T>`/`Set<T>`/`Map<K,V>` 及已派生 `Hot` 的具名类型；`struct` 编码为 `object`（字段名），枚举编码为 `variant`（unit 变体载荷 `null`、tuple 变体载荷 `seq`、struct 变体载荷 `object`）。解码同名字段按类型还原；缺失字段对数值/`bool` 补零、`str` 补 `""`、容器补空、`Option` 补 `None`、`ResourceId` 补 ID 0，具名字段缺失报 `HotError`；字段类型变化、非法载荷个数与未知枚举变体一律报 `HotError`。泛型、元组结构体及未支持字段类型报 `LX0311`。
 
 ## 7.1 `let`
 

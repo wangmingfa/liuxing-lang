@@ -71,7 +71,7 @@ type Text[T] = Widget[T]   // 泛型名义类型别名（实参替换进目标�
 struct Point { x: f64, y: f64 }
 copy struct Pair { a: i32, b: i32 }
 
-#[derive(Eq, Ord, Display)]   // 为具名 struct/enum 展开等价的 impl
+#[derive(Eq, Ord, Display, Json, Hot)]   // 为具名 struct/enum 展开等价的 impl
 struct Tag { name: str, id: i32 }
 
 enum Shape { Circle(f64), Rect(f64, f64), Empty }
@@ -272,7 +272,7 @@ fn main() {
 | `#[should_panic]` | 期待该测试发生 panic | 只能用在 `#[test]` 函数上 |
 | `#[snapshot]` | 快照测试（配 `--update` 生成快照） | 只能用在 `#[test]` 函数上 |
 | `#[ignore]` | 默认跳过该测试 | 只能用在 `#[test]` 函数上 |
-| `#[derive(Eq, Ord, Display)]` | 为具名 `struct` / `enum` 展开等价的 `impl` | 非泛型、具名字段（`LX0311`）；`Ord` 仅 `struct`（`LX0249`）；`Eq` 字段限标量或已实现 `Eq`/`Ord` 的具名类型（`LX0244`）；只能用在类型前（`LX0281`） |
+| `#[derive(Eq, Ord, Display, Hash, Json, Hot)]` | 为具名 `struct` / `enum` 展开等价的 `impl` | 非泛型、具名字段（`LX0311`）；`Ord` 仅 `struct`（`LX0249`）；`Eq` 字段限标量或已实现 `Eq`/`Ord` 的具名类型（`LX0244`）；`Json` 支持 bool/整数/浮点/str/Json/Option/Vec 及已派生 Json 的具名类型；`Hot` 生成 lx::hot 快照编解码方法（支持标量/Option/Vec/Set/Map/ResourceId/嵌套具名类型与枚举）；只能用在类型前（`LX0281`） |
 
 其它写法会报 LX0280（未知属性）/ LX0281（用错位置）/ LX0282（不支持参数）/ LX0310（`#[derive(...)]` 列表未知、重复、为空或缺括号）/ LX0311（泛型或元组结构体不支持 derive）。
 

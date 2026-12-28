@@ -195,6 +195,23 @@ use linc::view::inline_blame_hit_at
 use linc::view::SCM_TOGGLE_X
 use linc::view::CHROME_HOVER_SCM
 use linc::view::HitTarget
+use linc::settings::shortcut_groups
+use linc::settings::settings_row_count
+use linc::settings::settings_content_height
+use linc::settings::settings_max_scroll
+use linc::settings::settings_clamp_scroll
+use linc::settings::settings_card_rect
+use linc::settings::settings_action_title
+use linc::settings::settings_key_labels
+use linc::settings::SETTINGS_HEADER_H
+use linc::settings::SETTINGS_NAV_W
+use linc::settings::SETTINGS_ROW_H
+use linc::view::settings_close_hit
+use linc::view::settings_card_contains
+use linc::view::settings_scrollbar_geom
+use linc::view::settings_scrollbar_hit_at
+use linc::view::settings_scroll_grab_offset
+use linc::view::settings_scroll_for_y
 use linc::watcher::file_stamp
 use linc::watcher::same_tree_signature
 use linc::watcher::tree_signature
@@ -1167,7 +1184,7 @@ fn check_palette() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/cmd_a.lx", "abc")
     assert(ed.shortcut(true, true, 'p'))
-    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 47usize)
+    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 48usize)
     assert(ed.palette_type_text("sidebar"))
     assert(ed.palette_items.len() == 1usize && ed.palette_items[0] == "toggle_sidebar")
     let before_side = ed.show_sidebar
@@ -2233,7 +2250,7 @@ fn check_keymap_table() {
     assert(false)
 
     // 默认键位表：action 列表、提示与面板上下文。
-    assert(action_ids().len() == 51usize)
+    assert(action_ids().len() == 54usize)
     assert(is_known_action("terminal_toggle") && is_known_action("terminal_new") && is_known_action("terminal_close") && is_known_action("terminal_clear"))
     assert(is_known_action("vim_toggle") && is_known_action("remote_disconnect") && is_known_action("remote_reconnect"))
     assert(is_known_action("save") && is_known_action("panel_regex") && !is_known_action("bogus"))
@@ -4720,6 +4737,11 @@ fn check_terminal_island() {
 /// 命中/悬停/点击切换日志面板与像素反馈。
 /// Git 日志面板打开动画回归：`<transition>` 底边锚定展开（height 0→ph、top pb→pt），
 /// 高度随帧逐步变大、顶边上移，170ms 后落稳且静止帧不重绘；关闭立即收起。
+fn frame_pixel_rgb(b: &Bitmap, x: i64, y: i64): i64 {
+    let off = ((y * (b.width as i64) + x) * 4i64) as usize
+    return (b.pixels[off] as i64) * 65536i64 + (b.pixels[off + 1] as i64) * 256i64 + (b.pixels[off + 2] as i64)
+}
+
 fn check_git_log_open_animation() {
     let w = 900.0f32
     let h = 600.0f32
@@ -4731,57 +4753,59 @@ fn check_git_log_open_animation() {
     let mut bmp = frame_bitmap_new()
     let base = render_frame_motion_cached(&ed, w, h, 1.0f32, 1000i64, &mut ms, &mut fs, &mut bmp)
     assert(base.redrawn && !view_motion_active(&ms))
+    let px = 750i64
+    let mx = 3i64
+    let base_p500 = frame_pixel_rgb(&bmp, px, 500i64)
     ed.git_log_visible = true
     let ph = git_log_panel_height(&ed, h)
     let ptop = git_log_panel_top(&ed, h)
-    // 右侧详情列 padding 内取三个竖向探针：顶部（最终顶边下方 12px）、中部、底部（底边上方 6px）。
-    // 展开时底边固定，高度增长表现为：中部由「面板外背景」变「岛背景」，顶部要到后段才被覆盖。
-    let px = (w - ISLAND_MARGIN - 4.0f32) as i64
-    let py_top = (ptop + 12.0f32) as i64
-    let py_mid = (ptop + ph * 0.5f32) as i64
-    let py_bot = (ptop + ph - 6.0f32) as i64
-    let wi = bmp.width as i64
+    let ws_h = ptop + ph
+    // 85ms：ease-out 进度 1-(1-0.5)^3=0.875。面板顶边升到 12.5% 处，上方编辑区/侧栏同样
+    // 按 0.875 收缩让位；二者之间应保留 6*0.875=5.25px 的窗口底色间隙（x=750 为无文字区）。
+    let p85 = 0.875f32
+    let upper85 = ws_h - p85 * (ph + ISLAND_GAP)
+    let panel85 = ws_h - p85 * ph
+    let y_mid = ((upper85 + panel85) * 0.5f32) as i64
     let enter0 = render_frame_motion_cached(&ed, w, h, 1.0f32, 1000i64, &mut ms, &mut fs, &mut bmp)
     assert(enter0.redrawn && view_motion_active(&ms))
-    let i0t = ((py_top * wi + px) * 4i64) as usize
-    let i0m = ((py_mid * wi + px) * 4i64) as usize
-    let i0b = ((py_bot * wi + px) * 4i64) as usize
-    let c0t = (bmp.pixels[i0t] as i64) * 65536i64 + (bmp.pixels[i0t + 1] as i64) * 256i64 + (bmp.pixels[i0t + 2] as i64)
-    let c0m = (bmp.pixels[i0m] as i64) * 65536i64 + (bmp.pixels[i0m + 1] as i64) * 256i64 + (bmp.pixels[i0m + 2] as i64)
-    let c0b = (bmp.pixels[i0b] as i64) * 65536i64 + (bmp.pixels[i0b + 1] as i64) * 256i64 + (bmp.pixels[i0b + 2] as i64)
-    // 30ms：ease-out 进度约 44%，高度约 44% ph（顶边在 56% 处）→ 中部仍在面板外，底部已覆盖。
+    // 打开第一帧上方区域仍保持展开高度（未瞬间跳变），面板尚未展开。
+    assert(frame_pixel_rgb(&bmp, px, 500i64) == base_p500)
     let early = render_frame_motion_cached(&ed, w, h, 1.0f32, 1030i64, &mut ms, &mut fs, &mut bmp)
     assert(early.redrawn && view_motion_active(&ms))
-    let iem = ((py_mid * wi + px) * 4i64) as usize
-    let c_em = (bmp.pixels[iem] as i64) * 65536i64 + (bmp.pixels[iem + 1] as i64) * 256i64 + (bmp.pixels[iem + 2] as i64)
-    let ieb0 = ((py_bot * wi + px) * 4i64) as usize
-    let c_eb0 = (bmp.pixels[ieb0] as i64) * 65536i64 + (bmp.pixels[ieb0 + 1] as i64) * 256i64 + (bmp.pixels[ieb0 + 2] as i64)
-    assert(c_em == c0m && c_eb0 != c0b)
-    // 85ms：ease-out 进度约 87.5%，高度约 87.5% ph（顶边升到 12.5% 处）→ 中部已覆盖，顶部仍在外。
     let mid = render_frame_motion_cached(&ed, w, h, 1.0f32, 1085i64, &mut ms, &mut fs, &mut bmp)
     assert(mid.redrawn && view_motion_active(&ms))
-    let imt = ((py_top * wi + px) * 4i64) as usize
-    let imm = ((py_mid * wi + px) * 4i64) as usize
-    let cmt = (bmp.pixels[imt] as i64) * 65536i64 + (bmp.pixels[imt + 1] as i64) * 256i64 + (bmp.pixels[imt + 2] as i64)
-    let cmm = (bmp.pixels[imm] as i64) * 65536i64 + (bmp.pixels[imm + 1] as i64) * 256i64 + (bmp.pixels[imm + 2] as i64)
-    assert(cmt == c0t && cmm != c0m)
-    // 170ms 后落稳：顶部已被面板覆盖，中部与终态一致。
+    // 动画中途：上方区域底边与面板顶边之间应出现窗口底色（两处探针相等，且与岛底色不同）。
+    let bg_mid = frame_pixel_rgb(&bmp, mx, y_mid)
+    assert(frame_pixel_rgb(&bmp, px, y_mid) == bg_mid)
+    let header_y = (ptop + 12.0f32) as i64
+    let y_final_gap = (ptop - ISLAND_GAP * 0.5f32) as i64
+    assert(bg_mid != frame_pixel_rgb(&bmp, px, header_y))
+    // 170ms 落稳：间隙回到最终位置，标题栏已覆盖原动画中途的间隙探针。
     let endf = render_frame_motion_cached(&ed, w, h, 1.0f32, 1200i64, &mut ms, &mut fs, &mut bmp)
     assert(endf.redrawn && !view_motion_active(&ms))
-    let iet = ((py_top * wi + px) * 4i64) as usize
-    let iem2 = ((py_mid * wi + px) * 4i64) as usize
-    let ieb = ((py_bot * wi + px) * 4i64) as usize
-    let cet = (bmp.pixels[iet] as i64) * 65536i64 + (bmp.pixels[iet + 1] as i64) * 256i64 + (bmp.pixels[iet + 2] as i64)
-    let cem = (bmp.pixels[iem2] as i64) * 65536i64 + (bmp.pixels[iem2 + 1] as i64) * 256i64 + (bmp.pixels[iem2 + 2] as i64)
-    let ceb = (bmp.pixels[ieb] as i64) * 65536i64 + (bmp.pixels[ieb + 1] as i64) * 256i64 + (bmp.pixels[ieb + 2] as i64)
-    assert(cet != c0t && cet != cmt && cem != c0m && cem == cmm)
-    assert(c0b != ceb && c_eb0 == ceb)
+    assert(frame_pixel_rgb(&bmp, px, y_final_gap) == frame_pixel_rgb(&bmp, mx, y_final_gap))
+    assert(frame_pixel_rgb(&bmp, px, y_mid) != frame_pixel_rgb(&bmp, mx, y_mid))
+    assert(frame_pixel_rgb(&bmp, px, header_y) != frame_pixel_rgb(&bmp, mx, header_y))
     let idle = render_frame_motion_cached(&ed, w, h, 1.0f32, 1216i64, &mut ms, &mut fs, &mut bmp)
     assert(!view_motion_active(&ms) && !idle.redrawn && idle.damaged == 0.0f32)
-    // 关闭不保留退场幽灵：面板收起后下一帧动画即结束。
+    // 关闭：保留退场幽灵，面板向下收拢、上方编辑区/侧栏同步回弹。
     ed.git_log_visible = false
-    let closed = render_frame_motion_cached(&ed, w, h, 1.0f32, 1232i64, &mut ms, &mut fs, &mut bmp)
-    assert(closed.redrawn && !view_motion_active(&ms))
+    let close0 = render_frame_motion_cached(&ed, w, h, 1.0f32, 1232i64, &mut ms, &mut fs, &mut bmp)
+    assert(close0.redrawn && view_motion_active(&ms))
+    // 关闭 30ms：ease-out 进度约 0.4415，上方区域回弹到约 439px，面板顶边降到约 442px，
+    // 二者之间约 3px 间隙仍是窗口底色（若上方区域瞬间回弹则该探针会变成岛底色）。
+    let p30 = 1.0f32 - (1.0f32 - 30.0f32 / 170.0f32) * (1.0f32 - 30.0f32 / 170.0f32) * (1.0f32 - 30.0f32 / 170.0f32)
+    let upper30 = ws_h - (1.0f32 - p30) * (ph + ISLAND_GAP)
+    let panel30 = ptop + p30 * ph
+    let y_close = ((upper30 + panel30) * 0.5f32) as i64
+    let close30 = render_frame_motion_cached(&ed, w, h, 1.0f32, 1262i64, &mut ms, &mut fs, &mut bmp)
+    assert(close30.redrawn && view_motion_active(&ms))
+    assert(frame_pixel_rgb(&bmp, px, y_close) == frame_pixel_rgb(&bmp, mx, y_close))
+    let close_end = render_frame_motion_cached(&ed, w, h, 1.0f32, 1402i64, &mut ms, &mut fs, &mut bmp)
+    assert(close_end.redrawn && !view_motion_active(&ms))
+    assert(frame_pixel_rgb(&bmp, px, y_close) != frame_pixel_rgb(&bmp, mx, y_close))
+    let idle2 = render_frame_motion_cached(&ed, w, h, 1.0f32, 1418i64, &mut ms, &mut fs, &mut bmp)
+    assert(!view_motion_active(&ms) && !idle2.redrawn && idle2.damaged == 0.0f32)
     ed.cancel_async_jobs()
 }
 
@@ -5060,6 +5084,49 @@ fn check_code_folding_and_indent_guides() {
     }
     assert(after_hidden == 0i64)
 
+    // 平滑滚动偏移对齐：gutter 文本列容器自带 scroll_y；绝对定位折叠图标必须跟随同一列滚动偏移，
+    // 不能停在上方独立叠层（否则会错位到下一行）。令视口顶行有 9.5px 亚行偏移，检查第 2 行（真实行 1，
+    // 可折叠）图标落在该行行带内，而下一行（不可折叠）行带无图标像素。
+    assert(hed.toggle_fold_line(0usize))
+    hed.viewport_top = 0usize
+    hed.viewport_frac_px = 9.5f32
+    assert(hed.set_gutter_hover(true))
+    let hbs = render_frame(&hed, 320.0f32, 200.0f32, 1.0f32)
+    let row1_top = lines_top() + LINE_HEIGHT - 9.5f32
+    let mut scroll_bright = 0i64
+    let mut sry = (row1_top + 2.0f32) as i64
+    let sry1 = (row1_top + LINE_HEIGHT - 2.0f32) as i64
+    while sry <= sry1 {
+        let mut sx = fx0
+        while sx <= fx1 {
+            let oi = ((sry * (hbs.width as i64) + sx) * 4i64) as usize
+            if hbs.pixels[oi] > 85u8 && hbs.pixels[oi + 1] > 85u8 && hbs.pixels[oi + 2] > 85u8 {
+                scroll_bright = scroll_bright + 1i64
+            }
+            sx = sx + 1i64
+        }
+        sry = sry + 1i64
+    }
+    assert(scroll_bright > 5i64)
+    let mut next_bright = 0i64
+    sry = (row1_top + LINE_HEIGHT + 2.0f32) as i64
+    let nry1 = (row1_top + LINE_HEIGHT * 2.0f32 - 2.0f32) as i64
+    while sry <= nry1 {
+        let mut sx = fx0
+        while sx <= fx1 {
+            let oi = ((sry * (hbs.width as i64) + sx) * 4i64) as usize
+            if hbs.pixels[oi] > 85u8 && hbs.pixels[oi + 1] > 85u8 && hbs.pixels[oi + 2] > 85u8 {
+                next_bright = next_bright + 1i64
+            }
+            sx = sx + 1i64
+        }
+        sry = sry + 1i64
+    }
+    assert(next_bright == 0i64)
+    hed.viewport_top = 0usize
+    hed.viewport_frac_px = 0.0f32
+    assert(hed.set_gutter_hover(false))
+
     // 缩进对齐线：第 1 行 8 空格缩进，应在第 4 列空白处绘制 1px 竖线（亮度高于邻近背景）。
     let mut ged = Editor::new(".")
     let _ = ged.open_text("/tmp/guide_ui.lx", "fn g() {\n        let x = 1\n}\n")
@@ -5137,6 +5204,206 @@ fn check_syntax_colors() {
     assert(es_contrast.r == contrast.selection.r && es_contrast.g == contrast.selection.g && es_contrast.b == contrast.selection.b && es_contrast.a == contrast.selection.a)
 }
 
+/// 设置弹窗回归：⌘, 打开、模态只读、Esc/⌘W/点卡片外/关闭按钮退出、键盘与滚动条滚动、
+/// 几何居中与裁剪、只读不可编辑、遮罩/卡片渲染与滚动时标题栏/导航固定。
+fn check_settings_dialog() {
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/settings_a.lx", "fn main() {\n    let x = 1\n}\n")
+    let km = default_keymap()
+    assert(km.bindings.len() == 48usize)
+    assert(action_ids().len() == 54usize)
+    assert(action_ids()[0] == "settings" && is_known_action("settings"))
+    assert(action_hint(&km, "settings") == "⌘,")
+    assert(settings_key_labels(&km, "settings").len() == 1usize && settings_key_labels(&km, "settings")[0] == "⌘,")
+    let redo_labels = settings_key_labels(&km, "redo")
+    assert(redo_labels.len() == 2usize && redo_labels[0] == "⇧⌘Z" && redo_labels[1] == "⌘Y")
+
+    // 分组：六组中文标题，所有内置 action 有中文标题，设置页行数稳定。
+    let groups = shortcut_groups()
+    assert(groups.len() == 6usize)
+    assert(groups[0].title == "常用" && groups[1].title == "文件" && groups[2].title == "编辑")
+    assert(groups[3].title == "查找" && groups[4].title == "文件树" && groups[5].title == "视图")
+    let mut gi = 0usize
+    let mut rows = 0usize
+    while gi < groups.len() {
+        let mut ai = 0usize
+        while ai < groups[gi].actions.len() {
+            let a = groups[gi].actions[ai]
+            assert(settings_action_title(a).len() > 0 && settings_action_title(a) != a)
+            rows = rows + 1usize
+            ai = ai + 1usize
+        }
+        gi = gi + 1usize
+    }
+    assert(rows == 57usize && settings_row_count() == 57usize)
+    assert(settings_content_height() > 2000.0f32)
+
+    // 命令面板：设置命令加入后总数 48，且命令面板能过滤到 settings。
+    assert(ed.shortcut(true, true, 'p'))
+    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 48usize)
+    assert(ed.palette_type_text("settings"))
+    assert(ed.palette_items.len() >= 1usize && ed.palette_items[0] == "settings")
+    assert(ed.key_escape())
+
+    // Cmd+, 打开设置：关闭命令面板、清除面板/终端焦点、退出编辑区焦点。
+    assert(ed.shortcut(true, true, 'p'))
+    assert(ed.palette_kind == PALETTE_COMMANDS)
+    assert(handle_key_event(&mut ed, 43, false, false, false, true, ","))
+    assert(ed.settings_open && ed.palette_kind == PALETTE_NONE)
+    assert(!ed.editor_focused && !ed.terminal.focused)
+    // 打开态再按 Cmd+, 保持打开、不切换；普通字符与编辑快捷键全部吞掉，不改文档与键位。
+    assert(!handle_key_event(&mut ed, 43, false, false, false, true, ","))
+    assert(ed.settings_open)
+    let doc_before = ed.docs[0].text()
+    assert(!handle_key_event(&mut ed, 7, false, false, false, false, "x"))
+    assert(!handle_key_event(&mut ed, 0, false, false, false, false, "zzz"))
+    assert(!handle_key_event(&mut ed, 1, false, false, false, true, "s"))
+    assert(ed.docs[0].text() == doc_before)
+    assert(ed.keymap.bindings.len() == 48usize)
+    // 设置打开时除 close 外的动作不执行（只读，不能触发快捷键修改/页面操作）。
+    assert(!ed.dispatch_action("save"))
+    assert(!ed.dispatch_action("command_palette"))
+    assert(!ed.dispatch_action("settings"))
+    assert(ed.settings_open && ed.palette_kind == PALETTE_NONE)
+
+    // Esc 关闭并恢复编辑区焦点。
+    assert(handle_key_event(&mut ed, 53, false, false, false, false, ""))
+    assert(!ed.settings_open && ed.editor_focused)
+    // Cmd+W 关闭设置（而非关闭标签页）。
+    assert(handle_key_event(&mut ed, 43, false, false, false, true, ","))
+    assert(ed.settings_open && ed.docs.len() == 1usize)
+    assert(handle_key_event(&mut ed, 13, false, false, false, true, ""))
+    assert(!ed.settings_open && ed.docs.len() == 1usize)
+
+    // 几何：960×640 下卡片 800×560 居中（left/right = 80，top/bottom = 40）；
+    // 小窗口收缩且不超出边距；列表视口裁剪后 max_scroll 随高度变化。
+    let card = settings_card_rect(960.0f32, 640.0f32)
+    assert(card.x == 80.0f32 && card.y == 40.0f32 && card.w == 800.0f32 && card.h == 560.0f32)
+    let small = settings_card_rect(600.0f32, 400.0f32)
+    assert(small.x >= 32.0f32 && small.y >= 32.0f32 && small.x + small.w <= 568.0f32 && small.y + small.h <= 368.0f32)
+    let max800 = settings_max_scroll(800.0f32)
+    let max400 = settings_max_scroll(400.0f32)
+    let max640 = settings_max_scroll(640.0f32)
+    assert(max400 > max800 && max800 > 0.0f32 && max640 == max800)
+    assert(settings_clamp_scroll(-10.0f32, 800.0f32) == 0.0f32)
+    assert(settings_clamp_scroll(99999.0f32, 800.0f32) == max800)
+
+    // 键盘滚动：打开时 Up/Down/PageUp/PageDown/Home/End 控制列表，被吞掉不落到编辑区。
+    assert(handle_key_event(&mut ed, 43, false, false, false, true, ","))
+    ed.settings_view_h = 640.0f32
+    assert(ed.settings_scroll == 0.0f32)
+    assert(handle_key_event(&mut ed, 125, false, false, false, false, ""))
+    assert(ed.settings_scroll == SETTINGS_ROW_H)
+    assert(handle_key_event(&mut ed, 126, false, false, false, false, ""))
+    assert(ed.settings_scroll == 0.0f32)
+    assert(handle_key_event(&mut ed, 121, false, false, false, false, ""))
+    let page_scroll = ed.settings_scroll
+    assert(page_scroll > SETTINGS_ROW_H && page_scroll < max640)
+    assert(handle_key_event(&mut ed, 116, false, false, false, false, ""))
+    assert(ed.settings_scroll == 0.0f32)
+    assert(handle_key_event(&mut ed, 119, false, false, false, false, ""))
+    assert(ed.settings_scroll == max640)
+    assert(handle_key_event(&mut ed, 115, false, false, false, false, ""))
+    assert(ed.settings_scroll == 0.0f32)
+    // 越界滚动被钳制，不出现负偏移或超过 max。
+    assert(!ed.settings_scroll_by(-50.0f32))
+    assert(ed.settings_scroll == 0.0f32)
+    assert(ed.settings_scroll_by(99999.0f32))
+    assert(ed.settings_scroll == max640)
+    assert(!ed.settings_scroll_by(10.0f32))
+    assert(ed.settings_scroll == max640)
+    assert(ed.settings_scroll_page(-1i64))
+    assert(ed.settings_scroll < max640)
+    assert(ed.settings_scroll_page(1i64))
+    assert(ed.settings_scroll == max640)
+
+    // 命中测试：关闭按钮、卡片内、卡片外遮罩、滚动条轨道；点击卡片内只消费不触发编辑。
+    let w = 960.0f32
+    let h = 640.0f32
+    let close_x = card.x + card.w - 12.0f32 - 14.0f32
+    let close_y = card.y + 6.0f32 + 14.0f32
+    assert(settings_close_hit(close_x, close_y, w, h))
+    assert(!settings_close_hit(card.x + 20.0f32, card.y + 20.0f32, w, h))
+    assert(settings_card_contains(card.x + card.w * 0.5f32, card.y + card.h * 0.5f32, w, h))
+    assert(!settings_card_contains(10.0f32, 10.0f32, w, h))
+    match hit_test_in_height(&ed, close_x, close_y, w, h) {
+        HitTarget::SettingsClose => {},
+        _ => assert(false),
+    }
+    match hit_test_in_height(&ed, card.x + card.w * 0.6f32, card.y + card.h * 0.5f32, w, h) {
+        HitTarget::SettingsPanel => {},
+        _ => assert(false),
+    }
+    match hit_test_in_height(&ed, 10.0f32, 10.0f32, w, h) {
+        HitTarget::SettingsScrim => {},
+        _ => assert(false),
+    }
+    let g = settings_scrollbar_geom(&ed, w, h)
+    assert(g.max_scroll > 0.0f32 && g.track_h > 0.0f32 && g.thumb_h >= 24.0f32 && g.thumb_h < g.track_h)
+    assert(settings_scrollbar_hit_at(&ed, g.track_x + 2.0f32, g.thumb_y + g.thumb_h * 0.5f32, w, h))
+    assert(!settings_scrollbar_hit_at(&ed, card.x + 10.0f32, card.y + 30.0f32, w, h))
+    match hit_test_in_height(&ed, g.track_x + 2.0f32, g.thumb_y + g.thumb_h * 0.5f32, w, h) {
+        HitTarget::SettingsScrollbar => {},
+        _ => assert(false),
+    }
+    let grab = settings_scroll_grab_offset(&g, g.thumb_y + 3.0f32)
+    assert(grab == 3.0f32)
+    assert(settings_scroll_for_y(&g, g.track_y + g.track_h, grab) == g.max_scroll)
+    assert(settings_scroll_for_y(&g, g.track_y, grab) == 0.0f32)
+    // 卡片/遮罩/滚动条打开态点击不应把键盘焦点带回编辑区。
+    assert(!ed.editor_focused)
+    assert(ed.close_settings())
+    assert(!ed.settings_open)
+
+    // 渲染：遮罩压暗卡片外区域，卡片内产生大量差异；滚动后标题栏与左侧导航保持像素不变。
+    let base = render_frame(&ed, 960.0f32, 640.0f32, 1.0f32)
+    assert(ed.dispatch_action("settings"))
+    ed.settings_view_h = 640.0f32
+    let _ = ed.settings_scroll_home()
+    let top = render_frame(&ed, 960.0f32, 640.0f32, 1.0f32)
+    let off0 = ((2i64 * 960i64 + 2i64) * 4i64) as usize
+    let base_sum = (base.pixels[off0] as i32) + (base.pixels[off0 + 1] as i32) + (base.pixels[off0 + 2] as i32)
+    let top_sum = (top.pixels[off0] as i32) + (top.pixels[off0 + 1] as i32) + (top.pixels[off0 + 2] as i32)
+    assert(top_sum < base_sum)
+    let mut inside_diff = 0i64
+    let mut cy = 40i64
+    while cy < 600i64 {
+        let mut cx = 80i64
+        while cx < 880i64 {
+            let off = ((cy * 960i64 + cx) * 4i64) as usize
+            if top.pixels[off] != base.pixels[off] || top.pixels[off + 1] != base.pixels[off + 1] || top.pixels[off + 2] != base.pixels[off + 2] {
+                inside_diff = inside_diff + 1i64
+            }
+            cx = cx + 3i64
+        }
+        cy = cy + 3i64
+    }
+    assert(inside_diff > 4000i64)
+    assert(ed.settings_scroll_end())
+    let end = render_frame(&ed, 960.0f32, 640.0f32, 1.0f32)
+    let nav_w = (SETTINGS_NAV_W - 10.0f32) as i64
+    let mut fixed_diff = 0i64
+    let mut fy = 42i64
+    while fy < 636i64 {
+        let mut fx = 82i64
+        // 标题栏整条固定（不含右侧滚动条）；导航栏整列固定。
+        let x_end = if fy < 40i64 + 46i64 { 860i64 } else { 80i64 + nav_w }
+        while fx < x_end {
+            let off = ((fy * 960i64 + fx) * 4i64) as usize
+            if top.pixels[off] != end.pixels[off] || top.pixels[off + 1] != end.pixels[off + 1] || top.pixels[off + 2] != end.pixels[off + 2] || top.pixels[off + 3] != end.pixels[off + 3] {
+                fixed_diff = fixed_diff + 1i64
+            }
+            fx = fx + 1i64
+        }
+        fy = fy + 1i64
+    }
+    assert(fixed_diff == 0i64)
+    // 设置打开时窗口失去编辑焦点也不应因按键落回编辑区而改写文档。
+    assert(ed.docs[0].text() == doc_before)
+    let _ = ed.close_settings()
+    assert(!ed.settings_open)
+}
+
 fn main() {
     check_horizontal_scroll()
     check_tabs()
@@ -5169,6 +5436,7 @@ fn main() {
     check_ime_composition()
     check_palette()
     check_theme_config()
+    check_settings_dialog()
     check_keymap_table()
     check_file_watch()
     check_lsp_protocol()

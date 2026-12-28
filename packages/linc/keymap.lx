@@ -4,6 +4,7 @@
 use @editor::Editor
 use @keys::chord_from_shortcut
 use @keys::find_action
+use @settings::SETTINGS_ROW_H
 use lxui::event::Key
 
 /// 剪贴板快捷键分类（供窗口层在编辑命令前后桥接系统剪贴板）。
@@ -79,6 +80,39 @@ fn shortcut_key(code: i32): char {
 /// 处理一次按键事件：返回是否改动了编辑状态（需要重绘）。
 /// `shift`/`ctrl`/`alt`/`cmd` 来自 `lxpf::input::event_modifiers` 的位图；
 /// `text` 是 `lxpf::input::event_text` 给出的实际 UTF-8 输入（含 Shift/Option 结果）。
+/// 设置弹窗打开时的按键路由（模态只读页）：Esc / Cmd+W 关闭，上下/翻页/Home/End 滚动列表，
+/// 其余按键一律吞掉，不落到编辑区/终端/Vim。
+fn handle_settings_key(ed: &mut Editor, code: i32, ctrl: bool, alt: bool, cmd: bool, shift: bool): bool {
+    if code == 53 {
+        return ed.close_settings()
+    }
+    if cmd && !alt && !shift && code == 13 {
+        return ed.close_settings()
+    }
+    if cmd || ctrl || alt {
+        return false
+    }
+    if code == 125 {
+        return ed.settings_scroll_by(SETTINGS_ROW_H)
+    }
+    if code == 126 {
+        return ed.settings_scroll_by(-SETTINGS_ROW_H)
+    }
+    if code == 121 {
+        return ed.settings_scroll_page(1i64)
+    }
+    if code == 116 {
+        return ed.settings_scroll_page(-1i64)
+    }
+    if code == 115 {
+        return ed.settings_scroll_home()
+    }
+    if code == 119 {
+        return ed.settings_scroll_end()
+    }
+    return false
+}
+
 pub fn handle_key_event(
     ed: &mut Editor,
     code: i32,
@@ -88,6 +122,10 @@ pub fn handle_key_event(
     cmd: bool,
     text: str,
 ): bool {
+    // 设置弹窗是模态只读浮层：按键优先交给设置页处理，不落到下面的编辑/面板路由。
+    if ed.settings_open {
+        return handle_settings_key(ed, code, ctrl, alt, cmd, shift)
+    }
     // Git 日志面板筛选框聚焦时，字符/退格/方向键/回车/Esc 全部路由到筛选输入，不落到编辑区。
     if ed.git_log_visible && ed.git_log_filter_focus && !cmd && !ctrl && !alt {
         if code == 53 || code == 36 || code == 76 {

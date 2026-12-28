@@ -19,6 +19,7 @@ pub const PALETTE_GIT_DIFF: i32 = 10
 pub const PALETTE_COMMIT: i32 = 11
 pub const PALETTE_GIT_HISTORY: i32 = 12
 
+pub const CMD_SETTINGS: str = "settings"
 pub const CMD_SAVE: str = "save"
 pub const CMD_CLOSE: str = "close"
 pub const CMD_REOPEN: str = "reopen"
@@ -69,6 +70,7 @@ pub const CMD_LX_CHECK: str = "lx_check"
 
 pub fn command_ids(): Vec<str> {
     let mut out: Vec<str> = Vec::new()
+    out.push(CMD_SETTINGS)
     out.push(CMD_SAVE)
     out.push(CMD_CLOSE)
     out.push(CMD_REOPEN)
@@ -125,6 +127,7 @@ pub fn command_title(id: str): str {
         return plugin_title
     }
     return match id {
+        "settings" => "Settings…",
         "save" => "Save File",
         "close" => "Close Tab",
         "reopen" => "Reopen Closed Tab",
@@ -178,6 +181,7 @@ pub fn command_title(id: str): str {
 
 pub fn command_hint(id: str): str {
     return match id {
+        "settings" => "⌘,",
         "save" => "⌘S",
         "close" => "⌘W",
         "undo" => "⌘Z",

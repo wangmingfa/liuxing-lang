@@ -15,6 +15,7 @@ mod constint;
 mod csplit;
 mod dce;
 mod derive;
+mod dev;
 mod diagnostics;
 mod docgen;
 mod docmd;
@@ -196,6 +197,9 @@ lx — Liuxing 编译器（流星）
         给目录（含 lx.toml）时按该目录的 [[bin]] 选入口，多个入口要 --bin
         --bin <名字>      不给位置时按当前目录 lx.toml 的 [[bin]] 选入口（同 build）
         --target/--sysroot/--cc  同 build（run 也走完整构建）
+  dev   [<文件|包目录>] [--split] [--locked] [--bin <名字>] [--target <os-arch>] [--sysroot <路径>] [--cc <编译器>] [-- <程序参数...>]
+        开发模式：监视目标与本地依赖源码，变化后增量构建，构建成功后重启运行中的程序
+        构建失败保留旧进程；Ctrl-C 统一回收子进程组
   target [--target <os-arch>] [--cc <编译器>] [--sysroot <路径>]
         查看生效的 FFI 目标（os/arch/triple）与构建参数（cc/sysroot）；
         交叉编译前先跑一遍确认配置。优先级同 build：--target > LX_TARGET > 宿主探测
@@ -352,6 +356,7 @@ fn dispatch(args: &[String]) -> ExitCode {
         Some("check") => ExitCode::from(check(&args[1..])),
         Some("build") => ExitCode::from(build(&args[1..], false, &[])),
         Some("run") => ExitCode::from(run_cmd(&args[1..])),
+        Some("dev") => ExitCode::from(dev::run(&args[1..])),
         Some("target") => ExitCode::from(target_cmd(&args[1..])),
         Some("fmt") => ExitCode::from(fmt_cmd(&args[1..])),
         Some("bench") => ExitCode::from(bench_cmd(&args[1..])),

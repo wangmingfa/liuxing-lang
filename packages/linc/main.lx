@@ -335,6 +335,7 @@ fn main() {
     // QuickOpen/CommandPalette/ProjectSearch/ProjectReplace/ThemeDark/ThemeLight/
     // ThemeContrast/CycleTheme/NewFile 与 Char:<文本>。用于无窗口回归。
     if script.len() > 0 {
+        ed.settings_view_h = height
         let parts: Vec<str> = script.split(",").collect()
         let mut si = 0usize
         while si < parts.len() {
@@ -516,6 +517,16 @@ fn main() {
             } else if k == "InlineBlameHover" {
                 ed.ensure_git_blame()
                 let _ = ed.set_inline_blame_hover(true, 320.0f32, 52.0f32)
+            } else if k == "Settings" {
+                let _ = ed.dispatch_action("settings")
+            } else if k == "SettingsClose" {
+                let _ = ed.close_settings()
+            } else if k == "SettingsPageDown" {
+                let _ = ed.settings_scroll_page(1i64)
+            } else if k == "SettingsPageUp" {
+                let _ = ed.settings_scroll_page(-1i64)
+            } else if k == "SettingsEnd" {
+                let _ = ed.settings_scroll_end()
             } else if k == "InlineBlameLeave" {
                 let _ = ed.set_inline_blame_hover(false, 0.0f32, 0.0f32)
             } else if k == "RemoteDisconnect" {

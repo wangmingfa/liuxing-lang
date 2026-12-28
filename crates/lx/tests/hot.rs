@@ -1,4 +1,4 @@
-//! `lx::hot` 标准模块回归：TLV 编解码、兼容跳过、格式校验、ResourceId 注册表。
+//! `lx::hot` 标准模块回归：TLV 编解码、兼容跳过、格式校验、ResourceId 注册表、#[derive(Hot)]。
 //! 夹具 `tests/core/hot_core.lx` 同时覆盖 prelude 复用与整段 core 拼接两条检查路径。
 
 use std::path::PathBuf;
@@ -51,6 +51,20 @@ bad_frame=hot: 值帧长度越界
 rids=1,2
 resource=pty:term-1
 rid_eq=true
+hot_name=流星
+hot_count=-42
+hot_id=7
+hot_flag=true,0.5
+hot_opt=9
+hot_child=main:9,one:3
+hot_map=2
+hot_set=true,false
+hot_mode=named:3:hi
+hot_none=-7:none:0
+hot_move=-1,5
+hot_compat=5:none:0
+hot_bad_type=hot: 期望 i64，实际 kind=6
+hot_bad_variant=hot: 未知枚举变体 Unknown
 ";
 
 #[test]

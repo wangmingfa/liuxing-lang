@@ -27,6 +27,7 @@ pub struct Keymap {
 /// 支持改绑的 action 列表（与命令面板 id 及编辑动作对齐）。
 pub fn action_ids(): Vec<str> {
     let mut out: Vec<str> = Vec::new()
+    out.push("settings")
     out.push("save")
     out.push("close")
     out.push("reopen")
@@ -85,7 +86,7 @@ pub fn action_ids(): Vec<str> {
 
 pub fn is_known_action(action: str): bool {
     return match action {
-        "save" | "close" | "reopen" | "undo" | "redo" | "find_next" | "toggle_sidebar" | "quick_open" | "command_palette" | "project_search" | "project_replace" | "theme_dark" | "theme_light" | "theme_contrast" | "copy" | "cut" | "paste" | "select_all" | "cycle_theme" | "replace_all" | "panel_case" | "panel_word" | "panel_regex" | "lsp_completion" | "lsp_hover" | "lsp_definition" | "lsp_rename" | "lsp_format" | "lsp_code_action" | "lsp_cancel" | "lsp_next_diagnostic" | "lsp_prev_diagnostic" | "lsp_diagnostics" | "lsp_signature" | "lsp_document_symbols" | "lsp_workspace_symbols" | "lsp_inlay_hints" | "git_status" | "git_diff" | "git_stage" | "git_commit" | "git_history" | "git_log_toggle" | "git_source_control" | "preview_toggle" | "preview_refresh" | "terminal_toggle" | "terminal_new" | "terminal_close" | "terminal_clear" | "vim_toggle" | "remote_disconnect" | "remote_reconnect" | "lx_run" | "lx_check" => true,
+        "settings" | "save" | "close" | "reopen" | "undo" | "redo" | "find_next" | "toggle_sidebar" | "quick_open" | "command_palette" | "project_search" | "project_replace" | "theme_dark" | "theme_light" | "theme_contrast" | "copy" | "cut" | "paste" | "select_all" | "cycle_theme" | "replace_all" | "panel_case" | "panel_word" | "panel_regex" | "lsp_completion" | "lsp_hover" | "lsp_definition" | "lsp_rename" | "lsp_format" | "lsp_code_action" | "lsp_cancel" | "lsp_next_diagnostic" | "lsp_prev_diagnostic" | "lsp_diagnostics" | "lsp_signature" | "lsp_document_symbols" | "lsp_workspace_symbols" | "lsp_inlay_hints" | "git_status" | "git_diff" | "git_stage" | "git_commit" | "git_history" | "git_log_toggle" | "git_source_control" | "preview_toggle" | "preview_refresh" | "terminal_toggle" | "terminal_new" | "terminal_close" | "terminal_clear" | "vim_toggle" | "remote_disconnect" | "remote_reconnect" | "lx_run" | "lx_check" => true,
         _ => false,
     }
 }
@@ -109,6 +110,7 @@ fn mk(action: str, mod_key: bool, alt: bool, shift: bool, key: str): KeyBinding 
 /// 默认键位表（对齐 M2/M3 已落地的快捷键）。
 pub fn default_keymap(): Keymap {
     let mut b: Vec<KeyBinding> = Vec::new()
+    b.push(mk("settings", true, false, false, ","))
     b.push(mk("save", true, false, false, "s"))
     b.push(mk("close", true, false, false, "w"))
     b.push(mk("reopen", true, false, true, "t"))
