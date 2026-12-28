@@ -43,3 +43,4 @@
 - [linc-scroll-frame-fill-v1.md](linc-scroll-frame-fill-v1.md)：Linc 滚轮/拖滚动条卡顿——`fill_rounded_rect` 忽略裁剪框对整块岛背景逐像素算 SDF，加裁剪与不透明内部 `fill_solid_rect` 快路径后单帧 86ms→14ms；配套事件 8ms 合并、脏标记/修订号缓存与编辑区横向滚动。
 - [linc-wheel-scroll-input-v1.md](linc-wheel-scroll-input-v1.md)：Linc 滚轮偏慢、慢滚无反应——旧 12px 离散取整口径吞掉慢滚小数并把 `LineDelta` 压低；对照 Winc 改为每格 3 行/Alt 5 倍、触控板 1:1 逻辑像素与小数像素累积，统一侧栏/编辑区像素步长。
 - [lx-imported-const-default-param-v1.md](lx-imported-const-default-param-v1.md)：`<hud>` DSL 默认参数引用跨模块常量 `HUD_DEFAULT_RIGHT`/`HUD_DEFAULT_TOP` 时 `lx check` 通过但 `lx run` 生成 C 报 `v_HUD_DEFAULT_RIGHT` 未声明；非根 split 单元跨模块导入常量降级缺声明，改用同值字面量并记录后续回归点。
+- [linc-sidebar-anim-60fps-v1.md](linc-sidebar-anim-60fps-v1.md)：Linc 侧栏折叠动画 HUD 只有 30 FPS——整帧重绘 35–38ms + 16ms 等待；改为虚拟加宽底图横向裁切 + 局部叠加/干净条带还原 + 13ms 动画节拍，快速帧 7–9ms、稳态 ~70 FPS，附残影与 lx 借用/Theme 插值等坑。
