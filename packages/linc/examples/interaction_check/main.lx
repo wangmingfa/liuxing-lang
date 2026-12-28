@@ -210,25 +210,28 @@ use linc::settings::settings_key_labels
 use linc::settings::SETTINGS_HEADER_H
 use linc::settings::SETTINGS_NAV_W
 use linc::settings::SETTINGS_ROW_H
-use linc::tab_menu::tab_menu_contains
-use linc::tab_menu::tab_menu_height
-use linc::tab_menu::tab_menu_rect
-use linc::tab_menu::tab_menu_relative_path
-use linc::tab_menu::tab_menu_row_at
-use linc::tab_menu::TAB_MENU_ACT_CLOSE
-use linc::tab_menu::TAB_MENU_ACT_NONE
-use linc::tab_menu::TAB_MENU_ACT_CLOSE_ALL
-use linc::tab_menu::TAB_MENU_ACT_CLOSE_OTHERS
-use linc::tab_menu::TAB_MENU_ACT_CLOSE_RIGHT
-use linc::tab_menu::TAB_MENU_ACT_COPY_PATH
-use linc::tab_menu::TAB_MENU_ACT_COPY_REL_PATH
-use linc::tab_menu::TAB_MENU_ACT_REOPEN
-use linc::tab_menu::TAB_MENU_ACT_SAVE
-use linc::tab_menu::TAB_MENU_KIND_ITEM
-use linc::tab_menu::TAB_MENU_KIND_SEP
-use linc::tab_menu::TAB_MENU_PAD
-use linc::tab_menu::TAB_MENU_ROW_H
-use linc::tab_menu::TAB_MENU_SEP_H
+use linc::editor::tab_menu_relative_path
+use linc::editor::TAB_MENU_ACT_CLOSE
+use linc::editor::TAB_MENU_ACT_NONE
+use linc::editor::TAB_MENU_ACT_CLOSE_ALL
+use linc::editor::TAB_MENU_ACT_CLOSE_OTHERS
+use linc::editor::TAB_MENU_ACT_CLOSE_RIGHT
+use linc::editor::TAB_MENU_ACT_COPY_PATH
+use linc::editor::TAB_MENU_ACT_COPY_REL_PATH
+use linc::editor::TAB_MENU_ACT_REOPEN
+use linc::editor::TAB_MENU_ACT_SAVE
+use linc::tab_bar::TabMenuItem
+use linc::tab_bar::tab_menu_contains
+use linc::tab_bar::tab_menu_height
+use linc::tab_bar::tab_menu_rect
+use linc::tab_bar::tab_menu_row_at
+use linc::tab_bar::tab_menu_state_new
+use linc::tab_bar::TAB_MENU_ACTION_NONE
+use linc::tab_bar::TAB_MENU_KIND_ITEM
+use linc::tab_bar::TAB_MENU_KIND_SEP
+use linc::tab_bar::TAB_MENU_PAD
+use linc::tab_bar::TAB_MENU_ROW_H
+use linc::tab_bar::TAB_MENU_SEP_H
 use linc::view::settings_close_hit
 use linc::view::settings_card_contains
 use linc::view::settings_scrollbar_geom
@@ -5797,9 +5800,9 @@ fn check_tab_context_menu() {
     assert(tab_menu_relative_path("/elsewhere", pb) == pb)
 
     // 打开/悬停/禁用项/动作命中。
-    assert(!ed.tab_menu_open)
+    assert(!ed.tab_menu.open)
     assert(ed.open_tab_menu(1i32, 120.0f32, 30.0f32))
-    assert(ed.tab_menu_open && ed.tab_menu_index == 1i32 && ed.tab_menu_hover == -1i32)
+    assert(ed.tab_menu.open && ed.tab_menu.tab_index == 1i32 && ed.tab_menu.hover == -1i32)
     assert(!ed.open_tab_menu(9i32, 120.0f32, 30.0f32))
     let mrect = tab_menu_rect(120.0f32, 30.0f32, 960.0f32, 640.0f32, &items)
     let m_close_y = mrect.y + TAB_MENU_PAD + TAB_MENU_ROW_H * 0.5f32
@@ -5812,39 +5815,39 @@ fn check_tab_context_menu() {
     assert(ed.tab_menu_contains_pt(mrect.x + 20.0f32, m_close_y, 960.0f32, 640.0f32))
     assert(!ed.tab_menu_contains_pt(mrect.x - 10.0f32, m_close_y, 960.0f32, 640.0f32))
     assert(ed.tab_menu_update_hover(mrect.x + 20.0f32, m_close_y, 960.0f32, 640.0f32))
-    assert(ed.tab_menu_hover == 0i32)
+    assert(ed.tab_menu.hover == 0i32)
     assert(!ed.tab_menu_update_hover(mrect.x + 20.0f32, m_close_y, 960.0f32, 640.0f32))
     // 悬停禁用项（未关闭过标签时「重新打开关闭的标签」置灰）不高亮。
     assert(ed.tab_menu_update_hover(mrect.x + 20.0f32, m_reopen_y, 960.0f32, 640.0f32))
-    assert(ed.tab_menu_hover == -1i32)
+    assert(ed.tab_menu.hover == -1i32)
 
     // 键盘：Down 跳过分隔线选中首个启用项，Down/Up 在启用项间移动，Enter 执行「关闭」。
     assert(handle_key_event(&mut ed, 125, false, false, false, false, ""))
-    assert(ed.tab_menu_hover == 0i32)
+    assert(ed.tab_menu.hover == 0i32)
     assert(handle_key_event(&mut ed, 125, false, false, false, false, ""))
-    assert(ed.tab_menu_hover == 1i32)
+    assert(ed.tab_menu.hover == 1i32)
     assert(handle_key_event(&mut ed, 126, false, false, false, false, ""))
-    assert(ed.tab_menu_hover == 0i32)
+    assert(ed.tab_menu.hover == 0i32)
     assert(handle_key_event(&mut ed, 36, false, false, false, false, ""))
-    assert(!ed.tab_menu_open && ed.tab_menu_index == -1i32)
+    assert(!ed.tab_menu.open && ed.tab_menu.tab_index == -1i32)
     assert(ed.docs.len() == 2usize && ed.docs[0].text() == "A" && ed.docs[1].text() == "C")
     assert(ed.closed.len() == 1usize)
 
     // 其它按键：关闭菜单并吞掉，不落到编辑区（文档不变）。
     assert(ed.open_tab_menu(0i32, 120.0f32, 30.0f32))
     assert(handle_key_event(&mut ed, 0, false, false, false, false, "x"))
-    assert(!ed.tab_menu_open && ed.docs[0].text() == "A")
+    assert(!ed.tab_menu.open && ed.docs[0].text() == "A")
     // Esc 关闭菜单。
     assert(ed.open_tab_menu(0i32, 120.0f32, 30.0f32))
     assert(handle_key_event(&mut ed, 53, false, false, false, false, ""))
-    assert(!ed.tab_menu_open)
+    assert(!ed.tab_menu.open)
 
     // 重新打开关闭的标签（关闭后「已关闭」组启用）。
     let items2 = ed.tab_menu_items(0usize)
     assert(items2[9].action == TAB_MENU_ACT_REOPEN && items2[9].enabled)
     assert(ed.open_tab_menu(0i32, 120.0f32, 30.0f32))
     assert(ed.tab_menu_execute(TAB_MENU_ACT_REOPEN))
-    assert(!ed.tab_menu_open && ed.docs.len() == 3usize)
+    assert(!ed.tab_menu.open && ed.docs.len() == 3usize)
     let ib = ed.find_tab(pb)
     assert(ib >= 0i64 && ed.docs[ib as usize].text() == "B")
 
@@ -5855,7 +5858,7 @@ fn check_tab_context_menu() {
     assert(ed.open_tab_menu(ib as i32, 120.0f32, 30.0f32))
     assert(ed.tab_menu_execute(TAB_MENU_ACT_COPY_REL_PATH))
     assert(ed.clipboard == "src/b.lx" && ed.status == "Copied relative path: src/b.lx")
-    assert(!ed.tab_menu_open)
+    assert(!ed.tab_menu.open)
 
     // 未命名文档执行复制路径：无路径不改剪贴板，状态提示。
     let rest_unt = solo.tab_menu_execute(TAB_MENU_ACT_NONE)
@@ -5962,8 +5965,31 @@ fn check_tab_context_menu() {
     // 设置弹窗打开时关闭标签菜单，模态优先级不受影响。
     assert(ed_v.open_tab_menu(0i32, 140.0f32, 30.0f32))
     assert(ed_v.open_settings())
-    assert(ed_v.settings_open && !ed_v.tab_menu_open)
+    assert(ed_v.settings_open && !ed_v.tab_menu.open)
     let _ = ed_v.close_settings()
+
+    // 公共菜单能力与业务解耦：用自定义动作码 101/102 构造菜单，状态机/命中/键盘导航/关闭均不依赖 Editor 业务。
+    let mut cm = tab_menu_state_new()
+    assert(!cm.is_open())
+    let mut custom: Vec<TabMenuItem> = Vec::new()
+    custom.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: 101i32, label: "Custom A", hint: "Alt+A", enabled: true })
+    custom.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: TAB_MENU_ACTION_NONE, label: "", hint: "", enabled: false })
+    custom.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: 102i32, label: "Custom B", hint: "", enabled: false })
+    custom.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: 103i32, label: "Custom C", hint: "", enabled: true })
+    cm.open_at(7i32, 50.0f32, 60.0f32)
+    assert(cm.is_open() && cm.tab_index == 7i32 && cm.hover == -1i32)
+    let crect = tab_menu_rect(50.0f32, 60.0f32, 800.0f32, 600.0f32, &custom)
+    assert(cm.action_at(&custom, crect.x + 10.0f32, crect.y + TAB_MENU_PAD + 14.0f32, 800.0f32, 600.0f32) == 101i32)
+    let moved1 = cm.move_hover(&custom, 1i32)
+    assert(moved1 && cm.hover_action(&custom) == 101i32)
+    assert(cm.move_hover(&custom, 1i32))
+    let sep_y2 = crect.y + TAB_MENU_PAD + TAB_MENU_ROW_H + 4.0f32
+    assert(cm.action_at(&custom, crect.x + 10.0f32, sep_y2, 800.0f32, 600.0f32) == TAB_MENU_ACTION_NONE)
+    // 第二次向下跳过禁用/分隔行落到 Custom C（索引 3），动作码 103 原样透出。
+    assert(cm.hover == 3i32 && cm.hover_action(&custom) == 103i32)
+    assert(cm.contains_pt(&custom, crect.x + 1.0f32, crect.y + 1.0f32, 800.0f32, 600.0f32))
+    let closed_cm = cm.close_menu()
+    assert(closed_cm && !cm.is_open() && cm.tab_index == -1i32 && cm.hover == -1i32)
 
     let _ = run_shell("rm -rf '" + tmp + "'") or { let _ = e; panic("unexpected error") }
 }

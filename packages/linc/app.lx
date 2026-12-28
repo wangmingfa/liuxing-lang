@@ -96,8 +96,8 @@ use @view::chrome_hover_at
 use @view::tab_close_hit
 use @view::tab_hover_at
 use @view::tab_index_at
-use @tab_menu::TAB_MENU_ACT_COPY_PATH
-use @tab_menu::TAB_MENU_ACT_COPY_REL_PATH
+use @editor::TAB_MENU_ACT_COPY_PATH
+use @editor::TAB_MENU_ACT_COPY_REL_PATH
 use @view::scrollbar_offset_for_y
 use @view::sidebar_index_at_height
 use @view::sidebar_items_top
@@ -698,10 +698,10 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             if iti < ed.terminals.len() && ed.terminals[iti].visible && ed.terminals[iti].focused {
                 ime_term_focused = true
             }
-            if !ime_term_focused && !ed.is_palette_open() && !ed.settings_open && !ed.tab_menu_open {
+            if !ime_term_focused && !ed.is_palette_open() && !ed.settings_open && !ed.tab_menu.open {
                 ed.editor_focused = true
             }
-            let ime_changed = if ed.settings_open || ed.tab_menu_open {
+            let ime_changed = if ed.settings_open || ed.tab_menu.open {
                 false
             } else if ime_term_focused {
                 let mut did = false
@@ -730,10 +730,10 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             let cmd = (mods & MOD_CMD) != 0
             let text = event_text(window)
             // 编辑类按键（非 Cmd 快捷键、浮层未打开）把焦点带回编辑区，插入符随之恢复。
-            if !cmd && !ed.is_palette_open() && !ed.settings_open && !ed.tab_menu_open && !ed.git_log_filter_focus && !(ed.git_log_visible && !ed.editor_focused) {
+            if !cmd && !ed.is_palette_open() && !ed.settings_open && !ed.tab_menu.open && !ed.git_log_filter_focus && !(ed.git_log_visible && !ed.editor_focused) {
                 ed.editor_focused = true
             }
-            let tab_menu_was_open = ed.tab_menu_open
+            let tab_menu_was_open = ed.tab_menu.open
             let clip = clipboard_action_for(&ed, code, shift, ctrl, alt, cmd)
             // 原始按键（方向/回车/快捷键等）到来时结束残留的 IME 组合。
             let ime_was = ed.clear_ime()
@@ -743,7 +743,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             let mut key_changed = false
             let kti = ed.terminal_active
             let mut term_active = false
-            if !ed.settings_open && !ed.tab_menu_open && kti < ed.terminals.len() && ed.terminals[kti].visible && ed.terminals[kti].focused {
+            if !ed.settings_open && !ed.tab_menu.open && kti < ed.terminals.len() && ed.terminals[kti].visible && ed.terminals[kti].focused {
                 term_active = true
             }
             if term_active {
@@ -775,7 +775,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 }
             } else {
                 let mut vim_owned = false
-                if ed.vim_enabled && !cmd && !ed.settings_open && !ed.tab_menu_open {
+                if ed.vim_enabled && !cmd && !ed.settings_open && !ed.tab_menu.open {
                     let token = vim_key_token(code, text)
                     if ed.vim.mode == VIM_INSERT {
                         if code == 53 {
@@ -870,7 +870,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             if changed {
                 render_needed = true
             }
-        } else if ev == EVENT_MOUSE && ed.tab_menu_open {
+        } else if ev == EVENT_MOUSE && ed.tab_menu.open {
             let kind = event_mouse_kind(window)
             let button = event_mouse_button(window)
             let mx = event_mouse_x(window) as f32
@@ -1549,7 +1549,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             if changed {
                 render_needed = true
             }
-        } else if ev == EVENT_SCROLL && ed.tab_menu_open {
+        } else if ev == EVENT_SCROLL && ed.tab_menu.open {
             // 标签右键菜单打开时吞掉滚轮，不滚动下方区域。
         } else if ev == EVENT_SCROLL && ed.settings_open {
             let precise = event_scroll_precise(window) != 0

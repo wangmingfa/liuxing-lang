@@ -1,15 +1,19 @@
-// 公共标签栏控件：编辑器顶栏文件标签与终端面板多标签共用同一套几何、命中与胶囊渲染。
+// 公共标签栏控件：编辑器顶栏文件标签与终端面板多标签共用同一套几何、命中、胶囊渲染，
+// 以及标签页右键菜单的通用能力（菜单状态机、几何命中、键盘导航、浮层渲染）。
 //
-// 标签胶囊宽度按文字自适应（96~220pt），活动标签显示关闭按钮，尾部带“+”按钮；
-// 几何函数只看各标签宽度，渲染函数按 `TabItem` 数据生成绝对定位 Widget，供调用方嵌入各自容器。
+// 标签胶囊宽度按文字自适应（96~220pt），所有标签常显关闭按钮，尾部带“+”按钮；
+// 右键菜单只定义通用的 `TabMenuItem` 数据与交互，不内置任何具体菜单项/业务动作码，
+// 由各业务自行构造菜单项并解释 `action`（0 保留表示无动作）。
 
 use lxui::color::Color
+use lxui::dsl::boxed
 use lxui::dsl::container
 use lxui::dsl::icon
 use lxui::dsl::rich_spans
 use lxui::dsl::single
 use lxui::dsl::span
 use lxui::font::text_width
+use lxui::style::Style
 use lxui::theme::Theme
 use lxui::widget::TextSpan
 use lxui::widget::Widget
@@ -199,4 +203,297 @@ pub fn tab_bar_widgets(items: &Vec<TabItem>, left: f32, top: f32, hover: i32, cl
         <icon src="plus" size="14" text_color="${new_color}"/>
     </container>`))
     return kids
+}
+
+// ============================================================================
+// 标签右键菜单（通用能力，业务自定义菜单项与动作码）
+// ============================================================================
+
+pub const TAB_MENU_W: f32 = 212.0f32
+pub const TAB_MENU_PAD: f32 = 6.0f32
+pub const TAB_MENU_ROW_H: f32 = 28.0f32
+pub const TAB_MENU_SEP_H: f32 = 9.0f32
+pub const TAB_MENU_RADIUS: f32 = 8.0f32
+pub const TAB_MENU_EDGE: f32 = 4.0f32
+
+/// 菜单行类型：可选动作项、分组分隔线。
+pub const TAB_MENU_KIND_ITEM: i32 = 0i32
+pub const TAB_MENU_KIND_SEP: i32 = 2i32
+
+/// 保留动作码：无动作/未命中；各业务自定义动作码应从 1 开始，避免与保留值冲突。
+pub const TAB_MENU_ACTION_NONE: i32 = 0i32
+
+/// 标签右键菜单的一行：分隔线不可执行，动作项可禁用；`action` 由业务自定义解释。
+pub struct TabMenuItem {
+    pub kind: i32,
+    pub action: i32,
+    pub label: str,
+    pub hint: str,
+    pub enabled: bool,
+}
+
+/// 菜单面板矩形（窗口逻辑坐标）。
+pub struct TabMenuRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+/// 通用标签右键菜单状态：是否打开、业务目标项索引、锚点与悬停行。
+pub struct TabMenuState {
+    pub open: bool,
+    pub tab_index: i32,
+    pub anchor_x: f32,
+    pub anchor_y: f32,
+    pub hover: i32,
+}
+
+pub fn tab_menu_state_new(): TabMenuState {
+    return TabMenuState {
+        open: false,
+        tab_index: -1i32,
+        anchor_x: 0.0f32,
+        anchor_y: 0.0f32,
+        hover: -1i32,
+    }
+}
+
+pub fn tab_menu_row_height(kind: i32): f32 {
+    if kind == TAB_MENU_KIND_SEP {
+        return TAB_MENU_SEP_H
+    }
+    return TAB_MENU_ROW_H
+}
+
+/// 菜单总高度：上下内边距 + 各行高度。
+pub fn tab_menu_height(items: &Vec<TabMenuItem>): f32 {
+    let mut h = TAB_MENU_PAD * 2.0f32
+    let mut i = 0usize
+    while i < items.len() {
+        h = h + tab_menu_row_height(items[i].kind)
+        i = i + 1usize
+    }
+    return h
+}
+
+/// 按指针锚点计算菜单矩形：默认出现在指针右下方，靠近窗口右/下边缘时左移/上翻并留 4pt 边距。
+pub fn tab_menu_rect(anchor_x: f32, anchor_y: f32, window_w: f32, window_h: f32, items: &Vec<TabMenuItem>): TabMenuRect {
+    let mut ww = window_w
+    if ww <= 0.0f32 {
+        ww = 1200.0f32
+    }
+    let mut wh = window_h
+    if wh <= 0.0f32 {
+        wh = 800.0f32
+    }
+    let h = tab_menu_height(items)
+    let mut x = anchor_x
+    if x + TAB_MENU_W > ww - TAB_MENU_EDGE {
+        x = ww - TAB_MENU_W - TAB_MENU_EDGE
+    }
+    if x < TAB_MENU_EDGE {
+        x = TAB_MENU_EDGE
+    }
+    let mut y = anchor_y
+    if y + h > wh - TAB_MENU_EDGE {
+        y = anchor_y - h
+    }
+    if y < TAB_MENU_EDGE {
+        y = TAB_MENU_EDGE
+    }
+    return TabMenuRect { x: x, y: y, w: TAB_MENU_W, h: h }
+}
+
+pub fn tab_menu_contains(rect: &TabMenuRect, x: f32, y: f32): bool {
+    return x >= rect.x && x < rect.x + rect.w && y >= rect.y && y < rect.y + rect.h
+}
+
+/// 命中菜单行：返回 `items` 下标（含分隔线/禁用项），面板外或内边距返回 -1。
+pub fn tab_menu_row_at(items: &Vec<TabMenuItem>, rect: &TabMenuRect, x: f32, y: f32): i32 {
+    if !tab_menu_contains(rect, x, y) {
+        return -1i32
+    }
+    let mut cy = rect.y + TAB_MENU_PAD
+    let mut i = 0usize
+    while i < items.len() {
+        let rh = tab_menu_row_height(items[i].kind)
+        if y >= cy && y < cy + rh {
+            return i as i32
+        }
+        cy = cy + rh
+        i = i + 1usize
+    }
+    return -1i32
+}
+
+impl TabMenuState {
+    fn is_open(&self): bool {
+        return self.open
+    }
+
+    /// 在锚点打开菜单并定位业务目标项（索引合法性由调用方校验）。
+    fn open_at(&mut self, tab_index: i32, x: f32, y: f32) {
+        self.open = true
+        self.tab_index = tab_index
+        self.anchor_x = x
+        self.anchor_y = y
+        self.hover = -1i32
+    }
+
+    /// 关闭菜单；原本未打开返回 false。
+    fn close_menu(&mut self): bool {
+        if !self.open {
+            return false
+        }
+        self.open = false
+        self.tab_index = -1i32
+        self.hover = -1i32
+        return true
+    }
+
+    /// 鼠标移动时更新悬停行（仅启用动作项高亮）；变化返回 true。
+    fn update_hover(&mut self, items: &Vec<TabMenuItem>, x: f32, y: f32, window_w: f32, window_h: f32): bool {
+        if !self.open || self.tab_index < 0i32 {
+            return false
+        }
+        let rect = tab_menu_rect(self.anchor_x, self.anchor_y, window_w, window_h, items)
+        let row = tab_menu_row_at(items, &rect, x, y)
+        let mut hover = -1i32
+        if row >= 0i32 {
+            let ri = row as usize
+            if items[ri].kind == TAB_MENU_KIND_ITEM && items[ri].enabled {
+                hover = row
+            }
+        }
+        if hover != self.hover {
+            self.hover = hover
+            return true
+        }
+        return false
+    }
+
+    fn contains_pt(&self, items: &Vec<TabMenuItem>, x: f32, y: f32, window_w: f32, window_h: f32): bool {
+        if !self.open || self.tab_index < 0i32 {
+            return false
+        }
+        let rect = tab_menu_rect(self.anchor_x, self.anchor_y, window_w, window_h, items)
+        return tab_menu_contains(&rect, x, y)
+    }
+
+    /// 命中指针处的可执行菜单动作；分隔线/禁用项/面板外返回 0（TAB_MENU_ACTION_NONE）。
+    fn action_at(&self, items: &Vec<TabMenuItem>, x: f32, y: f32, window_w: f32, window_h: f32): i32 {
+        if !self.open || self.tab_index < 0i32 {
+            return TAB_MENU_ACTION_NONE
+        }
+        let rect = tab_menu_rect(self.anchor_x, self.anchor_y, window_w, window_h, items)
+        let row = tab_menu_row_at(items, &rect, x, y)
+        if row >= 0i32 {
+            let ri = row as usize
+            if items[ri].kind == TAB_MENU_KIND_ITEM && items[ri].enabled {
+                return items[ri].action
+            }
+        }
+        return TAB_MENU_ACTION_NONE
+    }
+
+    /// 键盘上下移动菜单选择（跳过分隔线/禁用项，循环）；返回是否变化。
+    fn move_hover(&mut self, items: &Vec<TabMenuItem>, delta: i32): bool {
+        if !self.open || self.tab_index < 0i32 {
+            return false
+        }
+        let n = items.len()
+        if n == 0usize {
+            return false
+        }
+        let mut cur = self.hover
+        let mut step = 0usize
+        while step < n {
+            if delta > 0i32 {
+                cur = cur + 1i32
+                if cur >= n as i32 {
+                    cur = 0i32
+                }
+            } else {
+                cur = cur - 1i32
+                if cur < 0i32 {
+                    cur = (n as i32) - 1i32
+                }
+            }
+            let ci = cur as usize
+            if items[ci].kind == TAB_MENU_KIND_ITEM && items[ci].enabled {
+                if cur == self.hover {
+                    return false
+                }
+                self.hover = cur
+                return true
+            }
+            step = step + 1usize
+        }
+        return false
+    }
+
+    /// 当前悬停项的动作码；无悬停/悬停禁用项返回 0（TAB_MENU_ACTION_NONE）。
+    fn hover_action(&self, items: &Vec<TabMenuItem>): i32 {
+        if !self.open || self.hover < 0i32 || (self.hover as usize) >= items.len() {
+            return TAB_MENU_ACTION_NONE
+        }
+        let it = &items[self.hover as usize]
+        if it.kind != TAB_MENU_KIND_ITEM || !it.enabled {
+            return TAB_MENU_ACTION_NONE
+        }
+        return it.action
+    }
+}
+
+fn tab_menu_span_widget(text: str, color: Color, size: f32): Widget {
+    let mut spans: Vec<TextSpan> = Vec::new()
+    let frag = ui`<span text="${text}" color="${color}"/>`
+    for sp in frag {
+        spans.push(sp)
+    }
+    let fit = Style::default()
+    return single(ui`<rich-spans size="${size}" wrap="false" style="${fit}">...${spans}</rich-spans>`)
+}
+
+/// 通用菜单浮层渲染：1px 描边 + 圆角面板 + 分组横线 + 悬停高亮 + 禁用降透明 + 右侧键帽。
+/// 只读 `TabMenuItem`/`TabMenuState`，不感知任何业务动作；未打开或无菜单项时返回空 stack。
+pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f32, height: f32, theme: &Theme): Widget {
+    let mut out_kids: Vec<Widget> = Vec::new()
+    if !menu.open || items.len() == 0usize {
+        return single(ui`<container direction="stack" w="${width}" h="${height}">...${out_kids}</container>`)
+    }
+    let rect = tab_menu_rect(menu.anchor_x, menu.anchor_y, width, height, items)
+    let panel_bg = theme.surface.mix(&theme.foreground, 0.08f32)
+    let mut rows: Vec<Widget> = Vec::new()
+    let mut i = 0usize
+    while i < items.len() {
+        let it = &items[i]
+        if it.kind == TAB_MENU_KIND_SEP {
+            let mut sk: Vec<Widget> = Vec::new()
+            sk.push(single(ui`<boxed w_fill="true" h="1" bg="${theme.foreground.alpha(0.12f32)}"/>`))
+            rows.push(single(ui`<container direction="row" w_fill h="${TAB_MENU_SEP_H}" pl="10" pr="10" items_center>...${sk}</container>`))
+        } else {
+            let hovered = menu.hover >= 0i32 && i == (menu.hover as usize)
+            let mut bg: Color? = None
+            if hovered {
+                bg = Some(theme.foreground.alpha(0.09f32))
+            }
+            let mut color = theme.foreground
+            if !it.enabled {
+                color = theme.muted_foreground.alpha(0.55f32)
+            }
+            let mut rk: Vec<Widget> = Vec::new()
+            rk.push(tab_menu_span_widget(it.label, color, 12.5f32))
+            if it.hint.len() > 0usize {
+                rk.push(tab_menu_span_widget(it.hint, theme.muted_foreground, 11.0f32))
+            }
+            let row_style = Style::row().justify_between().items_center().pl(10.0f32).pr(10.0f32)
+            rows.push(single(ui`<container w_fill h="${TAB_MENU_ROW_H}" style="${row_style}" rounded="6" bg="${bg}">...${rk}</container>`))
+        }
+        i = i + 1usize
+    }
+    out_kids.push(single(ui`<boxed absolute left="${rect.x - 1.0f32}" top="${rect.y - 1.0f32}" w="${rect.w + 2.0f32}" h="${rect.h + 2.0f32}" bg="${theme.foreground.alpha(0.16f32)}" rounded="${TAB_MENU_RADIUS + 1.0f32}"/>`))
+    out_kids.push(single(ui`<container direction="column" absolute left="${rect.x}" top="${rect.y}" w="${rect.w}" h="${rect.h}" p="${TAB_MENU_PAD}" gap="0" bg="${panel_bg}" rounded="${TAB_MENU_RADIUS}" overflow_hidden="true">...${rows}</container>`))
+    return single(ui`<container direction="stack" w="${width}" h="${height}">...${out_kids}</container>`)
 }

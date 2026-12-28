@@ -148,7 +148,7 @@ pub fn handle_key_event(
     if ed.settings_open {
         return handle_settings_key(ed, code, ctrl, alt, cmd, shift)
     }
-    if ed.tab_menu_open {
+    if ed.tab_menu.open {
         return handle_tab_menu_key(ed, code)
     }
     // Git 日志面板筛选框聚焦时，字符/退格/方向键/回车/Esc 全部路由到筛选输入，不落到编辑区。

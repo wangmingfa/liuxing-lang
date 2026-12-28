@@ -1206,7 +1206,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 ## 75. 2026-12-28 标签页右键菜单（横线分组 + 键帽提示 + 键盘导航）
 
 - **需求**：给编辑区上方的标签页加上常用右键菜单，并进行适当分组。
-- **数据与几何**：新增 `packages/linc/tab_menu.lx`（纯 lx、不依赖 `Editor`）：`TabMenuItem { kind, action, label, hint, enabled }` 与 `TabMenuRect`；常量 `TAB_MENU_W=212`、`TAB_MENU_PAD=6`、`TAB_MENU_ROW_H=28`、`TAB_MENU_SEP_H=9`、`TAB_MENU_RADIUS=8`、`TAB_MENU_EDGE=4`（按反馈去掉分类标题行，组间仅留横线）；`tab_menu_height`/`tab_menu_rect`（锚点右下方展开，贴右/底边自动左移/上翻并钳制在窗口内）、`tab_menu_contains`/`tab_menu_row_at`、`tab_menu_relative_path`。
+- **数据与几何（12-28 已公共化并入 `tab_bar.lx`，见 §78）**：新增 `packages/linc/tab_menu.lx`（纯 lx、不依赖 `Editor`）：`TabMenuItem { kind, action, label, hint, enabled }` 与 `TabMenuRect`；常量 `TAB_MENU_W=212`、`TAB_MENU_PAD=6`、`TAB_MENU_ROW_H=28`、`TAB_MENU_SEP_H=9`、`TAB_MENU_RADIUS=8`、`TAB_MENU_EDGE=4`（按反馈去掉分类标题行，组间仅留横线）；`tab_menu_height`/`tab_menu_rect`（锚点右下方展开，贴右/底边自动左移/上翻并钳制在窗口内）、`tab_menu_contains`/`tab_menu_row_at`、`tab_menu_relative_path`。
 - **菜单分组与动作**（`Editor::tab_menu_items`）：共 10 项动作 + 2 条横线，分三组但不显示分类标题，横线不响应。① 第一组（标签）：关闭（`TAB_MENU_ACT_CLOSE`，键帽取当前关闭快捷键）、关闭其他标签（`CLOSE_OTHERS`，仅当标签数 >1）、关闭右侧标签（`CLOSE_RIGHT`，仅当前标签右侧还有标签）、关闭全部标签（`CLOSE_ALL`）；② 第二组（文件）：保存（`SAVE`，切到目标标签后保存，二进制预览禁用）、复制路径（`COPY_PATH`）、复制相对路径（`COPY_REL_PATH`，相对工作区根，未命名/空路径禁用）；③ 第三组（已关闭）：重新打开关闭的标签（`REOPEN`，需有 `closed` 历史）。键帽提示由 `settings_key_labels` 读取当前键位表，键位改绑后自动跟随。
 - **交互**：标签上右键（`MOUSE_DOWN` + 右键）打开对应标签的菜单，已在另一标签上右键直接切换；菜单打开后鼠标移动更新悬停高亮（仅启用项）、左键点击启用项执行、点击面板内空白吞掉保持打开、点击外部或 `EVENT_MENU`/Esc 关闭。键盘由 `keymap.lx::handle_tab_menu_key` 接管：↑/↓ 循环跳过分隔线/禁用项，Enter/小键盘 Enter 执行悬停项，Esc 关闭，其它按键吞掉并关闭菜单。菜单为模态浮层：打开时 `app.lx` 吞掉滚轮/IME，键盘事件不进入编辑区/终端/vim，按键路径的剪贴板桥接被 `tab_menu_was_open` 抑制，避免复制路径后又被选区覆盖；打开设置弹窗时自动关闭菜单。
 - **绘制**：`view.lx::build_tab_menu` 在 `build_shell_with_chrome` 最上层叠加：1px 描边（前景 16% 透明）+ 内层圆角 8 面板（`surface` 混合前景 8%），分隔线 1px 前景 12%，项行圆角 6、悬停前景 9% 透明底、禁用文字 `muted` 55% 透明，标签 12.5pt + 右侧键帽 11pt，行两端对齐。
@@ -1229,3 +1229,12 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - 当前视图按钮底 `foreground.alpha(0.12)`、图标前景亮色；非当前视图图标 `muted_foreground`、悬停时提亮为 `foreground` 并叠加 `foreground.alpha(0.08)` 底。侧栏展开进度 `<0.86` 时不绘制，避免动画中途挤入标签区。
   - 常量 `SIDEBAR_VIEW_X=98`/`SIDEBAR_VIEW_SIZE=24`/`SIDEBAR_VIEW_GAP=2`/`SIDEBAR_VIEW_PAD=2`/`SCM_TOGGLE_X=124`/`SCM_TOGGLE_SIZE=24`；新增 `CHROME_HOVER_FILES`、`sidebar_files_toggle_hit`、`HitTarget::SidebarFilesToggle`，`chrome_hover_at`/`chrome_drag_at`/`hit_test_in_height` 均纳入双按钮。`app.lx` 点击文件按钮仅在当前为 Git 时切回 Explorer（复用 `git_source_control` toggle 动作），点击 Git 按钮仅在当前为 Explorer 时切入 Source Control，点击当前视图按钮不再反向切换。
 - **回归**：`interaction_check::check_git_panels` 断言文件按钮 hover=`CHROME_HOVER_FILES`/命中 `SidebarFilesToggle`、Git 按钮 hover=`CHROME_HOVER_SCM`/命中 `SidebarScmToggle`，并渲染 900×600 帧断言两个图标槽位均有可见图标像素；无头 960×600 快照确认双图标胶囊位置与视觉。
+
+## 78. 2026-12-28 标签页右键菜单能力公共化
+
+- **目标**：把标签页右键菜单的通用能力放进公共标签栏控件 `packages/linc/tab_bar.lx`，但不在公共层内置具体菜单项或业务动作码；菜单项由各业务自行定义。
+- **公共层 `tab_bar.lx`**：新增 `TabMenuItem`/`TabMenuRect`/`TabMenuState` 与 `tab_menu_state_new`；几何函数 `tab_menu_row_height`/`tab_menu_height`/`tab_menu_rect`/`tab_menu_contains`/`tab_menu_row_at`；`TabMenuState` 状态机方法 `is_open`/`open_at`/`close_menu`/`update_hover`/`contains_pt`/`action_at`/`move_hover`/`hover_action`；通用浮层渲染 `tab_menu_overlay`（描边、圆角面板、分组横线、悬停底色、禁用降透明与键帽）。`action` 为不透明整数，`TAB_MENU_ACTION_NONE=0` 保留为无动作，业务自定义动作码从 1 开始。
+- **业务层 `editor.lx`**：编辑器文件标签的三组菜单项、`tab_menu_items`/`tab_menu_hint`、`TAB_MENU_ACT_*` 动作常量、`tab_menu_relative_path` 与 `tab_menu_execute` 留在编辑器业务；`Editor.tab_menu: TabMenuState` 持有通用状态，`open_tab_menu`/`close_tab_menu`/`tab_menu_*` 薄包装委托公共状态机，不再重复几何与导航逻辑；删除 `tab_menu.lx`。
+- **接线**：`view.lx::build_tab_menu` 直接调用 `@tab_bar::tab_menu_overlay(&items, &ed.tab_menu, ...)`；`app.lx`/`keymap.lx` 改用 `ed.tab_menu.open` 字段与公开方法，右键打开/切换、鼠标悬停与点击执行、外部/Esc 关闭、滚轮/IME/按键模态守卫及设置弹窗互斥均保持不变。
+- **回归**：`interaction_check::check_tab_context_menu` 原有覆盖全部保持，并新增自定义动作码 101/103 的独立业务菜单回归（状态机/行命中/跳过禁用与分隔/悬停动作透出/关闭复位），验证公共能力不依赖 `Editor` 业务。
+- **验证**：`lx check packages/linc` 46 passed、`interaction_check=ok`、改动 `.lx` 的 `lx fmt --check`、`cargo fmt --all --check`。
