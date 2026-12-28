@@ -26,6 +26,21 @@ pub fn wheel_scroll_px(dy: f32, precise: bool, line_h: f32, fast: bool): f32 {
     return -dy * wheel_line_px(1.0f32, line_h, fast)
 }
 
+/// 行式滚动区域（Git 日志分支/提交/详情等按行索引滚动的面板）的滚轮换算：
+/// 返回逻辑行数（正数向下，可带小数，调用方用累积器凑整行）。
+/// 鼠标滚轮按与编辑区相同的逻辑像素步长 `WHEEL_LINES * wheel_line_h`（Alt 乘 `FAST_WHEEL`）再除以
+/// 面板行高 `row_h`，保证与编辑区/侧栏的物理滚动速度一致（例如编辑区 15.6pt 行高、提交行 24pt 时
+/// 一格约 1.95 行而不是 3 行）；触控板按逻辑像素除以 `row_h` 折算成行。
+pub fn wheel_scroll_rows(dy: f32, precise: bool, wheel_line_h: f32, row_h: f32, fast: bool): f32 {
+    if !(row_h > 0.0f32) {
+        return 0.0f32
+    }
+    if precise {
+        return wheel_scroll_px(dy, true, row_h, fast) / row_h
+    }
+    return wheel_scroll_px(dy, false, wheel_line_h, fast) / row_h
+}
+
 /// 非精确滚轮 `units` 格对应的逻辑像素距离（正负号保持原方向）。
 pub fn wheel_line_px(units: f32, step: f32, fast: bool): f32 {
     let mut mult = WHEEL_LINES

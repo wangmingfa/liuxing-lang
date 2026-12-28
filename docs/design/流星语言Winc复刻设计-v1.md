@@ -1172,3 +1172,16 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **折叠行省略号灰色胶囊与点击展开（`packages/linc/view.lx`）**：折叠行尾的 `  ...` 移到 LSP inlay hints/插件装饰之前，改为前导两空格 + `<span text="..." color=muted_foreground background=theme.foreground.alpha(0.12) kind="code"/>`（lxui code span 提供灰色圆角背景与左右 3pt 内边距）；新增 `fold_ellipsis_hit_at(ed,x,y,window_width)`，按可见行映射与正文右缘（含横向滚动）命中胶囊范围，`hit_test_in` 在正文定位前返回 `HitTarget::FoldToggle(line)`，复用既有 `app.lx` 折叠切换逻辑点击展开。
 - **Git 日志面板开合动画性能（`packages/lxui/damage.lx` / `bitmap.lx` / `raster.lx`）**：① `damage.lx` 的 `PaintRecord` 增加 `kind/look/geom` 分类，`node_look` 不再混入祖先 `clip_sig`，纯色实心盒与透明裁剪容器在 look 不变仅几何变化时通过 `damage_add`/`damage_symdiff` 只累加新旧矩形对称差条带（外扩 8px），透明非裁剪容器自身不产生脏区；② `Bitmap::fill_over_rect` 提供任意 alpha 整块整数 source-over 混合；③ `raster::fill_rect` 内部块填充覆盖半透明色，`fill_rounded_rect` 对除四角 r×r 外的三条互不重叠整数矩形整块填充/混合，SDF 只算四角和亚像素边缘。1440×900@2x、200 段文档下，Git 日志动画帧由约 45–53ms 降至约 16–21ms（开合中段；首开/收尾各有一次记录错位导致约 32–36ms 的单帧），脏区从接近整窗缩为约 100–180px 高横带。
 - **回归**：`interaction_check::check_code_folding_and_indent_guides` 新增折叠后 `viewport_top`/`viewport_frac_px` 保持不变、省略号命中与胶囊灰底像素断言；`check_git_log_open_animation` 等既有像素回归继续通过。踩坑与优化记录见 `docs/pitfalls/linc-fold-jitter-ellipsis-v1.md`、`docs/pitfalls/lxui-damage-anim-raster-v1.md`。
+
+## 71. 2026-12-28 Git 日志面板滚轮按行高折算修复
+
+- **现象**：Git 日志面板这类较小的滚动区域快速滚轮会直接滚到底（目测跳了几百行），编辑区/侧栏/设置页正常。
+- **根因**：Git 日志三列（分支/提交/详情）的滚动状态按行索引，`git_log_scroll_*_by_visible(delta_rows, vis)` 的 `delta` 是行数；但 `app.lx` 旧代码把通用像素步长 `v_step`（`wheel_scroll_px` 得到，鼠标一格约 `3*LINE_HEIGHT≈63px`）直接当行数传入，一格 63 行、快滚 `dy=5` 达 315 行。另 `scroll_acc` 共享像素累积器在 Git 日志滚动时仍被喂入，切到编辑区/侧栏可能残留余量。
+- **修复**：`packages/linc/scroll.lx` 新增 `wheel_scroll_rows(dy, precise, row_h, fast)`（`wheel_scroll_px` / `row_h`：非精确每格 `WHEEL_LINES=3` 行、Alt 乘 `FAST_WHEEL=5`；触控板按逻辑像素/行高折算为小数行）；`app.lx` 在 `wheel_over_git_log` 分支按 `git_log_area_at` 选行高（分支 `22`、提交 `24`、详情 `19`），用独立 `git_log_scroll_acc` + `git_log_scroll_area` 累积小数行（换列清余量），把整数行传给 `git_log_scroll_branch_by_visible`/`git_log_scroll_by_visible`/`git_log_scroll_detail_by_visible`；`v_step = scroll_acc.push_px(v_delta_px)` 仅在非 Git 日志且非终端聚焦时执行，避免跨目标残留像素余量。
+- **回归**：`interaction_check::check_scroll_and_clipboard_classification` 覆盖 `wheel_scroll_rows` 的 1 格=3 行、20 格=60 行、Alt 行高 19=15 行、触控板 -12px=0.5 行、行高非法返回 0 与小数行累积进位；踩坑见 `docs/pitfalls/linc-git-log-wheel-rows-v1.md`。
+
+## 72. 2026-12-28 Git 日志滚轮速度对齐编辑区 + 提交说明内联分支标签
+
+- **滚轮仍偏快**：§71 换算后鼠标滚轮固定每格 3 行（提交行 24pt 即 72pt），而编辑区/侧栏每格是 `WHEEL_LINES * LINE_HEIGHT = 3 * 15.6 = 46.8pt`，等于快约 54%。`scroll.lx::wheel_scroll_rows(dy, precise, wheel_line_h, row_h, fast)` 改为非精确滚轮用 `wheel_scroll_px(dy,false,wheel_line_h,fast)/row_h`（提交 24 行高≈1.95 行/格、分支 22≈2.13、详情 19≈2.46），触控板仍用逻辑像素/行高 1:1 折算；`app.lx` Git 日志分支调用传 `LINE_HEIGHT` 与各列行高，保证与编辑区/侧栏物理滚动速度一致。
+- **提交信息右侧空白却省略**：提交列表原固定列含 `GIT_LOG_REFS_W=92` 分支标签列，但多数提交无 ref 标签，导致提交说明被白扣 92pt 提前 `…` 且说明右侧留大片空白。现移除固定标签列，行布局改为 `圆点 | hash | 说明+内联标签(w_fill) | 作者 | 时间`：无标签时说明可用宽度为全部弹性空间；有标签时标签紧随说明，按实际标签宽 `text_width(tag)+8` + 6pt 间距从弹性空间扣除；新增 `view.lx::git_log_subject_room(center_w, tag_w)` 统一计算，作者/时间固定列仍逐行对齐。
+- **回归**：`interaction_check::check_scroll_and_clipboard_classification` 断言提交/分支/详情行高下每格行数（1.95/2.13/2.46、Alt 5 倍、触控板 0.5 行）与 `git_log_subject_room` 无标签比有标签多出标签宽+6pt、极窄钳制 8pt。

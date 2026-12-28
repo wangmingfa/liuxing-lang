@@ -196,6 +196,7 @@ pub const GIT_LOG_BRANCH_MAX_CHARS: usize = 34usize
 /// 提交列表各列固定宽度：保证不同提交的 hash、说明、分支标签、作者、时间左对齐。
 pub const GIT_LOG_HASH_W: f32 = 54.0f32
 pub const GIT_LOG_REFS_W: f32 = 92.0f32
+const GIT_LOG_REF_GAP: f32 = 6.0f32
 pub const GIT_LOG_AUTHOR_W: f32 = 74.0f32
 pub const GIT_LOG_TIME_W: f32 = 62.0f32
 const GIT_LOG_DOT_W: f32 = 12.0f32
@@ -506,6 +507,19 @@ fn git_log_center_w(ed: &Editor, width: f32): f32 {
         w = 0.0f32
     }
     return w
+}
+
+/// 提交行提交说明可用宽度：中列减去圆点/hash/作者/时间固定列与行左右 padding 后，
+/// 仅当该行有分支标签时让出标签实际宽度 + 间距；无标签不保留固定分支列，避免右侧大块空白。
+pub fn git_log_subject_room(center_w: f32, tag_w: f32): f32 {
+    let mut room = center_w - 18.0f32 - (GIT_LOG_DOT_W + GIT_LOG_HASH_W + GIT_LOG_AUTHOR_W + GIT_LOG_TIME_W)
+    if tag_w > 0.0f32 {
+        room = room - tag_w - GIT_LOG_REF_GAP
+    }
+    if room < 8.0f32 {
+        room = 8.0f32
+    }
+    return room
 }
 
 /// 左侧分支列一屏可显示的行数（含顶部“全部分支”行）。
@@ -3401,12 +3415,8 @@ fn build_git_log_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
     let avail_h = ph - GIT_LOG_HEADER_H - GIT_LOG_FILTER_H - 8.0f32
     let mut max_rows = (avail_h / GIT_LOG_ROW_H) as usize
     if max_rows < 1usize { max_rows = 1usize }
-    // 提交列表固定列宽左对齐：圆点 | hash | 说明(自适应) | 分支标签 | 作者 | 时间；
-    // 每列宽度按像素固定，文本按真实字体宽度省略，列宽不会随可见行的内容长度变化而抖动。
-    let row_inner_w = center_w - 18.0f32
-    let fixed_cols_w = GIT_LOG_DOT_W + GIT_LOG_HASH_W + GIT_LOG_REFS_W + GIT_LOG_AUTHOR_W + GIT_LOG_TIME_W
-    let mut subject_room = row_inner_w - fixed_cols_w
-    if subject_room < 8.0f32 { subject_room = 8.0f32 }
+    // 提交列表固定列宽左对齐：圆点 | hash | 说明(自适应) | 作者 | 时间；
+    // 分支标签内联跟在提交说明后（无标签不占列），提交说明拿到全部剩余宽度，避免右侧空白却提前打省略号。
     let mut vi = ed.git_log_scroll
     let mut shown = 0usize
     while vi < ed.git_log_view.len() && shown < max_rows {
@@ -3423,17 +3433,26 @@ fn build_git_log_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
         let mut hash_k: Vec<Widget> = Vec::new()
         hash_k.push(plain_span_widget(c.short_hash, theme.muted_foreground, 10.0f32))
         rk.push(single(ui`<container direction="row" w="${GIT_LOG_HASH_W}" h="${GIT_LOG_ROW_H}" items_center>...${hash_k}</container>`))
+        let rf = git_first_ref(c.refs)
+        let mut tag_text = ""
+        let mut tag_w = 0.0f32
+        if rf.len() > 0usize {
+            tag_text = ellipsize_px(rf, GIT_LOG_REFS_W - 12.0f32, 9.0f32)
+            tag_w = text_width(tag_text, 9.0f32, 1.0f32) + 8.0f32
+        }
+        let subject_room = git_log_subject_room(center_w, tag_w)
+        let mut ref_gap = 0.0f32
+        if tag_w > 0.0f32 {
+            ref_gap = GIT_LOG_REF_GAP
+        }
         let mut subj_k: Vec<Widget> = Vec::new()
         subj_k.push(plain_span_widget(ellipsize_px(c.subject, subject_room, 11.0f32), if sel { theme.foreground } else { theme.foreground.mix(&theme.muted_foreground, 0.3f32) }, 11.0f32))
-        rk.push(single(ui`<container direction="row" w_fill h="${GIT_LOG_ROW_H}" items_center>...${subj_k}</container>`))
-        let mut ref_k: Vec<Widget> = Vec::new()
-        let rf = git_first_ref(c.refs)
-        if rf.len() > 0usize {
+        if tag_w > 0.0f32 {
             let mut pk: Vec<Widget> = Vec::new()
-            pk.push(plain_span_widget(ellipsize_px(rf, GIT_LOG_REFS_W - 12.0f32, 9.0f32), theme.accent, 9.0f32))
-            ref_k.push(single(ui`<container direction="row" h="16" pl="4" pr="4" items_center rounded="4" bg="${theme.accent.alpha(0.16f32)}">...${pk}</container>`))
+            pk.push(plain_span_widget(tag_text, theme.accent, 9.0f32))
+            subj_k.push(single(ui`<container direction="row" h="16" pl="4" pr="4" items_center rounded="4" bg="${theme.accent.alpha(0.16f32)}">...${pk}</container>`))
         }
-        rk.push(single(ui`<container direction="row" w="${GIT_LOG_REFS_W}" h="${GIT_LOG_ROW_H}" items_center>...${ref_k}</container>`))
+        rk.push(single(ui`<container direction="row" w_fill h="${GIT_LOG_ROW_H}" items_center gap="${ref_gap}">...${subj_k}</container>`))
         let mut auth_k: Vec<Widget> = Vec::new()
         auth_k.push(plain_span_widget(ellipsize_px(c.author, GIT_LOG_AUTHOR_W - 2.0f32, 10.0f32), theme.muted_foreground, 10.0f32))
         rk.push(single(ui`<container direction="row" w="${GIT_LOG_AUTHOR_W}" h="${GIT_LOG_ROW_H}" items_center>...${auth_k}</container>`))

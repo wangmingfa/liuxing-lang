@@ -67,6 +67,7 @@ use linc::palette::PALETTE_PROJECT_SEARCH
 use linc::palette::PALETTE_QUICK_OPEN
 use linc::palette::PALETTE_RENAME
 use linc::scroll::wheel_scroll_px
+use linc::scroll::wheel_scroll_rows
 use linc::scroll::wheel_line_px
 use linc::scroll::WHEEL_LINES
 use linc::scroll::FAST_WHEEL
@@ -1034,6 +1035,32 @@ fn check_scroll_and_clipboard_classification() {
     assert(alt < - 233.9f32 && alt > - 234.1f32)
     let hstep = wheel_line_px(1.0f32, 7.8f32, false)
     assert(hstep > 23.39f32 && hstep < 23.41f32)
+    // 行式面板换算：鼠标滚轮按与编辑区相同的像素步长（3*15.6）折算成行（提交 24px≈1.95 行/格，
+    // 修正此前固定 3 行/格偏快），Alt 5 倍；触控板按逻辑像素/行高折算；避免像素当行数一次跳几百行。
+    let r_commit = wheel_scroll_rows(1.0f32, false, 15.6f32, 24.0f32, false)
+    assert(r_commit < - 1.94f32 && r_commit > - 1.96f32)
+    let r_fast = wheel_scroll_rows(20.0f32, false, 15.6f32, 24.0f32, false)
+    assert(r_fast < - 38.95f32 && r_fast > - 39.05f32)
+    let r_branch = wheel_scroll_rows(1.0f32, false, 15.6f32, 22.0f32, false)
+    assert(r_branch < - 2.12f32 && r_branch > - 2.14f32)
+    let r_alt = wheel_scroll_rows(1.0f32, false, 15.6f32, 19.0f32, true)
+    assert(r_alt < - 12.30f32 && r_alt > - 12.33f32)
+    let r_precise = wheel_scroll_rows(-12.0f32, true, 15.6f32, 24.0f32, false)
+    assert(r_precise > 0.49f32 && r_precise < 0.51f32)
+    let r_bad = wheel_scroll_rows(1.0f32, false, 15.6f32, 0.0f32, false)
+    assert(r_bad == 0.0f32)
+    let mut r_acc = ScrollAccumulator::new()
+    assert(r_acc.push_px(wheel_scroll_rows(1.0f32, false, 8.0f32, 24.0f32, false)) == -1i32)
+    assert(r_acc.push_px(wheel_scroll_rows(-16.0f32, true, 15.6f32, 24.0f32, false)) == 0i32)
+    assert(r_acc.push_px(wheel_scroll_rows(-16.0f32, true, 15.6f32, 24.0f32, false)) == 1i32)
+    // 提交说明列宽：无分支标签不保留 92pt 固定标签列——满宽比有标签多出标签宽+间距；
+    // 有标签时仅扣实际标签宽，不会因固定列宽在右侧留大块空白却提前省略。
+    let room_plain = linc::view::git_log_subject_room(420.0f32, 0.0f32)
+    let room_tag = linc::view::git_log_subject_room(420.0f32, 60.0f32)
+    assert(room_plain > room_tag + 65.0f32 && room_plain < room_tag + 67.0f32)
+    assert(room_plain == 420.0f32 - 18.0f32 - (12.0f32 + 54.0f32 + 74.0f32 + 62.0f32))
+    let room_tiny = linc::view::git_log_subject_room(100.0f32, 0.0f32)
+    assert(room_tiny == 8.0f32)
     // 慢速小数像素累积满 1px 才滚，余量保留；反向立即清掉旧方向余量。
     assert(acc.push_px(0.4f32) == 0i32)
     assert(acc.push_px(0.4f32) == 0i32)
