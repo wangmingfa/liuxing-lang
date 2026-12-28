@@ -181,12 +181,17 @@ use linc::view::SCROLLBAR_HOVER_W
 use linc::view::SCROLLBAR_RIGHT
 use linc::view::SCROLLBAR_W
 use linc::view::SCROLL_HOVER_EDITOR
+use linc::view::SCROLL_HOVER_EDITOR_H
 use linc::view::SCROLL_HOVER_NONE
 use linc::view::SCROLL_HOVER_SIDEBAR
 use linc::view::scroll_hover_region_at
 use linc::view::scrollbar_thumb_hover_at
 use linc::view::editor_scrollbar_geom
 use linc::view::editor_scrollbar_hit
+use linc::view::editor_hscrollbar_geom
+use linc::view::editor_hscrollbar_hit
+use linc::view::hscrollbar_grab_offset
+use linc::view::hscrollbar_offset_for_x
 use linc::view::scrollbar_grab_offset
 use linc::view::scrollbar_offset_for_y
 use linc::view::sidebar_index_at_height
@@ -3712,6 +3717,41 @@ fn check_horizontal_scroll() {
     assert(ed.scroll_horizontal_by(80i64, max))
     let r1 = render_frame_cached(&ed, 640.0f32, 400.0f32, 1.0f32, &mut fstate, &mut fbmp)
     assert(r1.redrawn && r1.damaged > 0.0f32)
+
+    // 底部横向滚动条：仅有横向溢出时也显示滚动区域、拇指长度/位置、命中、拖拽映射与绘制。
+    let _ = ed.set_h_scroll(0i32, max)
+    let _ = ed.set_scroll_hover(SCROLL_HOVER_NONE)
+    let _ = ed.set_scrollbar_hover(SCROLL_HOVER_NONE)
+    let hg0 = editor_hscrollbar_geom(&ed, 480.0f32, 400.0f32)
+    assert(hg0.max_scroll == max)
+    assert(hg0.track_w > 0.0f32 && hg0.thumb_w > 0.0f32 && hg0.thumb_w < hg0.track_w)
+    assert(scroll_hover_region_at(&ed, hg0.track_x + 10.0f32, hg0.track_y + 3.0f32, 480.0f32, 400.0f32) == SCROLL_HOVER_EDITOR)
+    assert(editor_hscrollbar_hit(&ed, hg0.thumb_x + 2.0f32, hg0.track_y + 2.0f32, 480.0f32, 400.0f32))
+    assert(!editor_hscrollbar_hit(&ed, 2.0f32, hg0.track_y + 2.0f32, 480.0f32, 400.0f32))
+    assert(scrollbar_thumb_hover_at(&ed, hg0.thumb_x + 2.0f32, hg0.track_y + 2.0f32, 480.0f32, 400.0f32) == SCROLL_HOVER_EDITOR_H)
+    let hgrab = hscrollbar_grab_offset(&hg0, hg0.thumb_x + hg0.thumb_w * 0.5f32)
+    let hend = hscrollbar_offset_for_x(&hg0, hg0.track_x + hg0.track_w, hgrab)
+    assert(hend == max)
+    assert(ed.set_h_scroll(hend, max))
+    let hg1 = editor_hscrollbar_geom(&ed, 480.0f32, 400.0f32)
+    assert(hg1.thumb_x > hg0.thumb_x)
+    assert(ed.set_h_scroll(0i32, max))
+
+    let hb_hidden = render_frame(&ed, 480.0f32, 400.0f32, 1.0f32)
+    assert(ed.set_scroll_hover(SCROLL_HOVER_EDITOR))
+    let hb_shown = render_frame(&ed, 480.0f32, 400.0f32, 1.0f32)
+    let hpx = (hg0.thumb_x + hg0.thumb_w * 0.5f32) as i64
+    let hpy = (hg0.track_y + hg0.track_h * 0.5f32) as i64
+    let hi = ((hpy * 480i64 + hpx) * 4i64) as usize
+    assert(hb_shown.pixels[hi] != hb_hidden.pixels[hi] || hb_shown.pixels[hi + 1] != hb_hidden.pixels[hi + 1] || hb_shown.pixels[hi + 2] != hb_hidden.pixels[hi + 2])
+    assert(ed.set_scrollbar_hover(SCROLL_HOVER_EDITOR_H))
+    let hb_hover = render_frame(&ed, 480.0f32, 400.0f32, 1.0f32)
+    let hup = ((hg0.track_y - 1.0f32) as i64)
+    let hui = ((hup * 480i64 + hpx) * 4i64) as usize
+    assert(hb_hover.pixels[hui] != hb_shown.pixels[hui] || hb_hover.pixels[hui + 1] != hb_shown.pixels[hui + 1] || hb_hover.pixels[hui + 2] != hb_shown.pixels[hui + 2])
+    assert(hb_hover.pixels[hi] != hb_shown.pixels[hi] || hb_hover.pixels[hi + 1] != hb_shown.pixels[hi + 1] || hb_hover.pixels[hi + 2] != hb_shown.pixels[hi + 2])
+    let _ = ed.set_scrollbar_hover(SCROLL_HOVER_NONE)
+    let _ = ed.set_scroll_hover(SCROLL_HOVER_NONE)
 }
 
 fn check_status_bar() {

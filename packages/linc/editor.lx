@@ -2103,14 +2103,14 @@ impl Editor {
         return true
     }
 
-    /// 设置鼠标悬停的滚动条滑块区域（0=无，1=侧栏，2=编辑区）；返回是否变化。
+    /// 设置鼠标悬停的滚动条滑块区域（0=无，1=侧栏，2=编辑区纵向，3=编辑区横向）；返回是否变化。
     fn set_scrollbar_hover(&mut self, region: i32): bool {
         let mut next = region
         if next < 0i32 {
             next = 0i32
         }
-        if next > 2i32 {
-            next = 2i32
+        if next > 3i32 {
+            next = 3i32
         }
         if next == self.scrollbar_hover {
             return false

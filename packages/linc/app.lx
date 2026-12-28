@@ -41,6 +41,7 @@ use @view::editor_drag_pos_at_in
 use @view::editor_pos_at_in
 use @view::editor_origin_x
 use @view::editor_scrollbar_geom
+use @view::editor_hscrollbar_geom
 use @view::editor_h_max_scroll
 use @view::editor_scroll_width
 use @view::editor_scroll_height
@@ -48,6 +49,9 @@ use @view::in_sidebar_x
 use @view::lines_top
 use @view::LINE_HEIGHT
 use @view::editor_scrollbar_hit
+use @view::editor_hscrollbar_hit
+use @view::hscrollbar_grab_offset
+use @view::hscrollbar_offset_for_x
 use @view::scrollbar_grab_offset
 use @view::scroll_hover_region_at
 use @view::scrollbar_thumb_hover_at
@@ -61,6 +65,8 @@ use @view::sidebar_max_scroll
 use @view::sidebar_scroll_height
 use @view::sidebar_scrollbar_geom
 use @view::sidebar_scrollbar_hit
+use @view::SCROLL_HOVER_EDITOR
+use @view::SCROLL_HOVER_EDITOR_H
 use @view::terminal_top
 use @view::SIDEBAR_ITEM_H
 use @view::frame_bitmap_new
@@ -622,6 +628,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                     scroll_drag_mode = 0i32
                     let sb_bar_hit = sidebar_scrollbar_hit(&ed, mx, my, cur_h as f32)
                     let ed_bar_hit = if sb_bar_hit { false } else { editor_scrollbar_hit(&ed, mx, my, cur_w as f32, cur_h as f32) }
+                    let ed_hbar_hit = if sb_bar_hit || ed_bar_hit { false } else { editor_hscrollbar_hit(&ed, mx, my, cur_w as f32, cur_h as f32) }
                     if sb_bar_hit {
                         let g = sidebar_scrollbar_geom(&ed, cur_h as f32)
                         scroll_drag_grab = scrollbar_grab_offset(&g, my)
@@ -638,6 +645,21 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                         let off = scrollbar_offset_for_y(&g, my, scroll_drag_grab)
                         let delta = off as i64 - ed.viewport_top as i64
                         if ed.scroll_by(delta) {
+                            changed = true
+                        }
+                        dragging = false
+                    } else if ed_hbar_hit {
+                        let g = editor_hscrollbar_geom(&ed, cur_w as f32, cur_h as f32)
+                        scroll_drag_grab = hscrollbar_grab_offset(&g, mx)
+                        scroll_drag_mode = 3i32
+                        let off = hscrollbar_offset_for_x(&g, mx, scroll_drag_grab)
+                        if ed.set_h_scroll(off, g.max_scroll) {
+                            changed = true
+                        }
+                        if ed.set_scroll_hover(SCROLL_HOVER_EDITOR) {
+                            changed = true
+                        }
+                        if ed.set_scrollbar_hover(SCROLL_HOVER_EDITOR_H) {
                             changed = true
                         }
                         dragging = false
@@ -744,24 +766,41 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                     }
                 }
             } else if kind == MOUSE_DRAG && scroll_drag_mode != 0i32 {
-                let drag_region = if scroll_drag_mode == 1i32 { 1i32 } else { 2i32 }
-                if ed.set_scroll_hover(drag_region) {
-                    changed = true
-                }
-                if ed.set_scrollbar_hover(drag_region) {
-                    changed = true
-                }
                 if scroll_drag_mode == 1i32 {
+                    if ed.set_scroll_hover(1i32) {
+                        changed = true
+                    }
+                    if ed.set_scrollbar_hover(1i32) {
+                        changed = true
+                    }
                     let g = sidebar_scrollbar_geom(&ed, cur_h as f32)
                     let off = scrollbar_offset_for_y(&g, my, scroll_drag_grab)
                     if ed.set_sidebar_scroll(off, g.max_scroll) {
                         changed = true
                     }
-                } else {
+                } else if scroll_drag_mode == 2i32 {
+                    if ed.set_scroll_hover(SCROLL_HOVER_EDITOR) {
+                        changed = true
+                    }
+                    if ed.set_scrollbar_hover(SCROLL_HOVER_EDITOR) {
+                        changed = true
+                    }
                     let g = editor_scrollbar_geom(&ed, cur_w as f32, cur_h as f32)
                     let off = scrollbar_offset_for_y(&g, my, scroll_drag_grab)
                     let delta = off as i64 - ed.viewport_top as i64
                     if ed.scroll_by(delta) {
+                        changed = true
+                    }
+                } else {
+                    if ed.set_scroll_hover(SCROLL_HOVER_EDITOR) {
+                        changed = true
+                    }
+                    if ed.set_scrollbar_hover(SCROLL_HOVER_EDITOR_H) {
+                        changed = true
+                    }
+                    let g = editor_hscrollbar_geom(&ed, cur_w as f32, cur_h as f32)
+                    let off = hscrollbar_offset_for_x(&g, mx, scroll_drag_grab)
+                    if ed.set_h_scroll(off, g.max_scroll) {
                         changed = true
                     }
                 }

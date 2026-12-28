@@ -159,6 +159,8 @@ pub const SCROLLBAR_MIN_THUMB: f32 = 12.0f32
 pub const SCROLL_HOVER_NONE: i32 = 0i32
 pub const SCROLL_HOVER_SIDEBAR: i32 = 1i32
 pub const SCROLL_HOVER_EDITOR: i32 = 2i32
+/// 编辑区底部横向滚动条滑块悬停区域（仅用于 scrollbar_hover 加宽/变色）。
+pub const SCROLL_HOVER_EDITOR_H: i32 = 3i32
 
 /// 主编辑区岛的左边界（窗口坐标）：侧栏显示时 = 左边距 + 侧栏宽 + 岛间距，
 /// 隐藏时主岛铺到左边距。也是编辑区内容列的原点。
@@ -576,7 +578,8 @@ pub fn scroll_hover_region_at(ed: &Editor, x: f32, y: f32, width: f32, height: f
     let right = editor_pane_right(ed, width)
     if x >= left && x < right && y >= lines_top() && y < lines_top() + editor_scroll_height(height) {
         let eg = editor_scrollbar_geom(ed, width, height)
-        if eg.max_scroll > 0i32 {
+        let ehg = editor_hscrollbar_geom(ed, width, height)
+        if eg.max_scroll > 0i32 || ehg.max_scroll > 0i32 {
             return SCROLL_HOVER_EDITOR
         }
     }
@@ -680,6 +683,116 @@ pub fn editor_scrollbar_geom(ed: &Editor, width: f32, height: f32): ScrollbarGeo
     return make_scrollbar_geom(editor_origin_x(ed), lines_top(), rw, rh, total, viewport, offset, max_scroll)
 }
 
+/// 编辑区底部横向滚动条几何（轨道与拇指，窗口逻辑坐标）。
+pub struct HScrollbarGeom {
+    pub track_x: f32,
+    pub track_y: f32,
+    pub track_w: f32,
+    pub track_h: f32,
+    pub thumb_x: f32,
+    pub thumb_w: f32,
+    pub max_scroll: i32,
+    pub offset: i32,
+}
+
+/// 编辑区底部横向滚动条几何（按最长行宽度/文本视口宽度）。
+pub fn editor_hscrollbar_geom(ed: &Editor, width: f32, height: f32): HScrollbarGeom {
+    let max_scroll = editor_h_max_scroll(ed, width)
+    let mut content = 0.0f32
+    let mut viewport = 0.0f32
+    if ed.has_active() {
+        let doc = &ed.docs[ed.workspace.active]
+        content = doc.max_line_width() + 24.0f32
+        viewport = editor_scroll_width(ed, width) - LINE_TEXT_OFFSET
+        if viewport < 0.0f32 {
+            viewport = 0.0f32
+        }
+    }
+    let mut offset = editor_visible_h_scroll(ed, width)
+    if offset < 0i32 {
+        offset = 0i32
+    }
+    if offset > max_scroll {
+        offset = max_scroll
+    }
+    let rect_x = editor_origin_x(ed) + EDITOR_PAD
+    let rect_w = editor_scroll_width(ed, width)
+    let rect_y = lines_top()
+    let rect_h = editor_scroll_height(height)
+    let mut track_w = rect_w - SCROLLBAR_INSET * 2.0f32
+    if track_w < 0.0f32 {
+        track_w = 0.0f32
+    }
+    let track_x = rect_x + SCROLLBAR_INSET
+    let track_h = SCROLLBAR_W
+    let mut track_y = rect_y + rect_h - SCROLLBAR_INSET - track_h
+    if track_y < rect_y {
+        track_y = rect_y
+    }
+    let mut thumb_w = track_w
+    if content > viewport && content > 0.0f32 && track_w > 0.0f32 {
+        thumb_w = track_w * viewport / content
+        if thumb_w < SCROLLBAR_MIN_THUMB {
+            thumb_w = SCROLLBAR_MIN_THUMB
+        }
+        if thumb_w > track_w {
+            thumb_w = track_w
+        }
+    }
+    let mut thumb_x = track_x
+    if max_scroll > 0i32 && track_w > thumb_w {
+        let frac = (offset as f32) / (max_scroll as f32)
+        thumb_x = track_x + (track_w - thumb_w) * frac
+    }
+    return HScrollbarGeom {
+        track_x: track_x,
+        track_y: track_y,
+        track_w: track_w,
+        track_h: track_h,
+        thumb_x: thumb_x,
+        thumb_w: thumb_w,
+        max_scroll: max_scroll,
+        offset: offset,
+    }
+}
+
+/// 坐标是否落在编辑区横向滚动条轨道上（有横向溢出时）。
+pub fn editor_hscrollbar_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32): bool {
+    let g = editor_hscrollbar_geom(ed, width, height)
+    if g.max_scroll <= 0i32 {
+        return false
+    }
+    return x >= g.track_x - 2.0f32 && x <= g.track_x + g.track_w + 2.0f32 && y >= g.track_y - 2.0f32 && y <= g.track_y + g.track_h + 2.0f32
+}
+
+/// 横向滚动条按下时的抓取偏移（点在轨道空白处则取拇指中心）。
+pub fn hscrollbar_grab_offset(g: &HScrollbarGeom, x: f32): f32 {
+    if x >= g.thumb_x && x <= g.thumb_x + g.thumb_w {
+        return x - g.thumb_x
+    }
+    return g.thumb_w * 0.5f32
+}
+
+/// 按指针 x 计算横向滚动偏移（与 `editor_hscrollbar_geom` 的拇指位置映射互逆）。
+pub fn hscrollbar_offset_for_x(g: &HScrollbarGeom, x: f32, grab: f32): i32 {
+    if g.max_scroll <= 0i32 {
+        return 0i32
+    }
+    let travel = g.track_w - g.thumb_w
+    if travel <= 0.0f32 {
+        return 0i32
+    }
+    let mut left = x - grab
+    if left < g.track_x {
+        left = g.track_x
+    }
+    if left > g.track_x + travel {
+        left = g.track_x + travel
+    }
+    let frac = (left - g.track_x) / travel
+    return (frac * (g.max_scroll as f32) + 0.5f32) as i32
+}
+
 /// 坐标是否落在侧栏滚动条轨道上（有溢出时）。
 pub fn sidebar_scrollbar_hit(ed: &Editor, x: f32, y: f32, height: f32): bool {
     if !ed.show_sidebar {
@@ -713,6 +826,10 @@ pub fn scrollbar_thumb_hover_at(ed: &Editor, x: f32, y: f32, width: f32, height:
     let eg = editor_scrollbar_geom(ed, width, height)
     if eg.max_scroll > 0i32 && x >= eg.track_x - extra && x <= eg.track_x + SCROLLBAR_W && y >= eg.thumb_y && y <= eg.thumb_y + eg.thumb_h {
         return SCROLL_HOVER_EDITOR
+    }
+    let ehg = editor_hscrollbar_geom(ed, width, height)
+    if ehg.max_scroll > 0i32 && x >= ehg.thumb_x && x <= ehg.thumb_x + ehg.thumb_w && y >= ehg.track_y - extra && y <= ehg.track_y + SCROLLBAR_W {
+        return SCROLL_HOVER_EDITOR_H
     }
     return SCROLL_HOVER_NONE
 }
@@ -1993,6 +2110,19 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
         }
         let ed_radius = ed_w * 0.5f32
         ws_kids.push(single(ui`<boxed absolute left="${ed_x}" top="${ed_geom.thumb_y}" w="${ed_w}" h="${ed_geom.thumb_h}" bg="${ed_color}" rounded="${ed_radius}"/>`))
+    }
+    let eh_geom = editor_hscrollbar_geom(ed, width, height)
+    if eh_geom.max_scroll > 0i32 && (ed.scroll_hover == SCROLL_HOVER_EDITOR || ed.scrollbar_hover == SCROLL_HOVER_EDITOR_H) {
+        let mut eh_h = SCROLLBAR_W
+        let mut eh_y = eh_geom.track_y
+        let mut eh_color = theme.border_strong
+        if ed.scrollbar_hover == SCROLL_HOVER_EDITOR_H {
+            eh_h = SCROLLBAR_HOVER_W
+            eh_y = eh_geom.track_y - (SCROLLBAR_HOVER_W - SCROLLBAR_W)
+            eh_color = theme.border_strong.mix(&theme.muted_foreground, SCROLLBAR_HOVER_MIX)
+        }
+        let eh_radius = eh_h * 0.5f32
+        ws_kids.push(single(ui`<boxed absolute left="${eh_geom.thumb_x}" top="${eh_y}" w="${eh_geom.thumb_w}" h="${eh_h}" bg="${eh_color}" rounded="${eh_radius}"/>`))
     }
     let mut chrome_kids: Vec<Widget> = Vec::new()
     chrome_kids.push(build_chrome(ed, &theme))
