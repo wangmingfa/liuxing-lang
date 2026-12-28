@@ -105,7 +105,10 @@ use @preview::PreviewDoc
 use @preview::PREVIEW_IMAGE
 use @preview::PREVIEW_OFFICE
 use @preview::PREVIEW_PDF
+use @git::empty_git_blame
 use @git::empty_git_status
+use @git::git_blame
+use @git::git_blame_line_text
 use @git::find_git_file
 use @git::git_abs_path
 use @git::git_commit
@@ -120,6 +123,7 @@ use @git::git_status
 use @git::git_status_summary
 use @git::git_unstage
 use @git::rel_to_root
+use @git::GitBlame
 use @git::GitCommit
 use @git::GitFile
 use @git::GitStatus
@@ -462,6 +466,10 @@ pub struct Editor {
     pub git_diff_lines: Vec<str>,
     pub git_history: Vec<GitCommit>,
     pub git_history_path: str,
+    /// 当前活动文档的内联 Git blame 缓存（按文件路径懒加载，保存/提交/切换/外部重载刷新）。
+    pub git_blame: GitBlame,
+    pub git_blame_path: str,
+    pub git_blame_base: Vec<str>,
     /// M6 预览分栏：开关状态与当前文档的派生预览数据。
     pub preview_visible: bool,
     pub preview_doc: PreviewDoc,
@@ -555,6 +563,9 @@ impl Editor {
             git_diff_lines: Vec::new(),
             git_history: Vec::new(),
             git_history_path: "",
+            git_blame: empty_git_blame(),
+            git_blame_path: "",
+            git_blame_base: Vec::new(),
             preview_visible: false,
             preview_doc: empty_preview(),
             terminal: terminal_panel_new(),
@@ -675,6 +686,7 @@ impl Editor {
                             } else if self.docs[di].reload_from_remote_text(norm) {
                                 self.status = "Reloaded remote " + path
                                 changed = true
+                                self.git_blame_path = ""
                                 if self.preview_visible {
                                     self.refresh_preview()
                                 }
@@ -746,6 +758,7 @@ impl Editor {
                         } else if self.docs[di].reload_from_disk() {
                             self.status = "Reloaded " + path
                             changed = true
+                            self.git_blame_path = ""
                             if self.preview_visible {
                                 self.refresh_preview()
                             }
@@ -2617,6 +2630,100 @@ impl Editor {
         } else {
             self.git = empty_git_status()
         }
+        self.refresh_git_blame()
+    }
+
+    /// 重新读取活动文档的逐行 blame；未命名/二进制/远端/非仓库安全跳过。
+    /// 即使文件未跟踪也会记录尝试路径，避免事件循环每帧重复调用 git。
+    fn refresh_git_blame(&mut self) {
+        self.git_blame = empty_git_blame()
+        self.git_blame_base = Vec::new()
+        self.git_blame_path = ""
+        if !self.has_active() {
+            return
+        }
+        let idx = self.workspace.active
+        let path = self.docs[idx].path
+        self.git_blame_path = path
+        if path.len() == 0usize || self.docs[idx].binary_preview || self.remote.connected {
+            return
+        }
+        if !git_repo_detect(self.workspace.root) {
+            return
+        }
+        let rel = rel_to_root(self.workspace.root, path)
+        if rel.len() == 0usize {
+            return
+        }
+        let b = git_blame(self.workspace.root, rel)
+        if b.available {
+            self.git_blame = b
+            self.git_blame_base = self.docs[idx].saved_lines()
+        }
+    }
+
+    /// 事件循环/无头渲染前调用：活动标签路径变化时懒加载当前行 blame。
+    fn ensure_git_blame(&mut self) {
+        if !self.has_active() {
+            if self.git_blame_path.len() > 0usize || self.git_blame.available {
+                self.git_blame = empty_git_blame()
+                self.git_blame_path = ""
+                self.git_blame_base = Vec::new()
+            }
+            return
+        }
+        let path = self.docs[self.workspace.active].path
+        if self.git_blame_path != path {
+            self.refresh_git_blame()
+        }
+    }
+
+    /// 指定行（0 基）的内联 blame 文案；脏文档按已保存基线前后缀映射，
+    /// 保留未改动行的原提交，改动/新增的中间行显示「尚未提交的更改」。
+    fn inline_blame_text_for_line(&self, line: usize, now: i64): str {
+        if !self.has_active() || !self.git_blame.available {
+            return ""
+        }
+        let doc = &self.docs[self.workspace.active]
+        if doc.path.len() == 0usize || doc.binary_preview || doc.path != self.git_blame_path {
+            return ""
+        }
+        let mut base_line = line
+        if doc.is_dirty() {
+            let old_n = self.git_blame_base.len()
+            let new_n = doc.buffer.lines.len()
+            if old_n == 0usize || new_n == 0usize {
+                return "尚未提交的更改"
+            }
+            let mut p = 0usize
+            while p < old_n && p < new_n && self.git_blame_base[p] == doc.buffer.lines[p] {
+                p = p + 1usize
+            }
+            let mut sfx = 0usize
+            while sfx + p < old_n && sfx + p < new_n && self.git_blame_base[old_n - 1usize - sfx] == doc.buffer.lines[new_n - 1usize - sfx] {
+                sfx = sfx + 1usize
+            }
+            if line < p {
+                base_line = line
+            } else if line >= new_n - sfx {
+                base_line = old_n - (new_n - line)
+            } else {
+                return "尚未提交的更改"
+            }
+        }
+        return git_blame_line_text(&self.git_blame, base_line, now)
+    }
+
+    /// 当前光标行的内联 blame 文案；有选区或无归属时返回空串。
+    fn current_inline_blame(&self): str {
+        if !self.has_active() || !self.git_blame.available {
+            return ""
+        }
+        let doc = &self.docs[self.workspace.active]
+        if !doc.selection.is_empty() {
+            return ""
+        }
+        return self.inline_blame_text_for_line(doc.selection.cursor.line, unix_sec())
     }
 
     fn git_open_file(&mut self, abs_path: str): bool {

@@ -1163,6 +1163,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             render_needed = true
         }
         if render_needed && running {
+            ed.ensure_git_blame()
             let now_render = monotonic_ms()
             let mut queued = EVENT_NONE
             let mut should_present = false

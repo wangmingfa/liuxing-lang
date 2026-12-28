@@ -533,6 +533,7 @@ fn main() {
         let _ = log_stderr(
             "linc: 开始渲染 " + to_string(width as i64) + "x" + to_string(height as i64) + " 快照…",
         )
+        ed.ensure_git_blame()
         let bmp = @view::render_frame(&ed, width, height, 1.0)
         let _ = log_stderr("linc: 渲染完成，开始编码 PNG（大图较慢，下面输出进度）…")
         let png = encode_with_progress(&bmp, log_png_progress)

@@ -3194,6 +3194,18 @@ fn check_git_integration() {
     assert(!is_conflict_marker_line("======= 文本"))
     assert(count_conflict_markers("<<<<<<< HEAD\na\n=======\nb\n>>>>>>> x\n") == 3i64)
 
+    // 内联 blame 纯解析与时间/文案（参照 Winc）：已提交行、未提交行与时间格式。
+    let porcelain = "1111111111111111111111111111111111111111 1 1 1\nauthor wangmingfa\nauthor-mail w@example.com\nauthor-time 1797904800\nauthor-tz +0800\ncommitter wangmingfa\ncommitter-time 1797904800\ncommitter-tz +0800\nsummary feat(winc): M5 Git integration\nfilename a.lx\n\tif arrow >= 0i64 {\n0000000000000000000000000000000000000000 2 2\nauthor Not Committed Yet\nauthor-mail w@example.com\nauthor-time 1798459200\nauthor-tz +0800\nsummary Version of a.lx\nfilename a.lx\n\tnew line\n"
+    let bz = linc::git::parse_git_blame(porcelain)
+    assert(bz.available && bz.lines.len() == 2usize && bz.commits.len() == 2usize)
+    assert(linc::git::git_blame_line_text(&bz, 0usize, 1798459200i64) == "wangmingfa, 12月22日 · feat(winc): M5 Git integration")
+    assert(linc::git::git_blame_line_text(&bz, 1usize, 1798459200i64) == "尚未提交的更改")
+    assert(linc::git::git_blame_line_text(&bz, 2usize, 1798459200i64) == "")
+    assert(linc::git::git_blame_time_text(1797904800i64, 28800i64, 1797904830i64) == "刚刚")
+    assert(linc::git::git_blame_time_text(1797904800i64, 28800i64, 1797904920i64) == "2 分钟前")
+    assert(linc::git::git_blame_time_text(1797904800i64, 28800i64, 1797904800i64 + 19800i64) == "今天 10:00")
+    assert(linc::git::git_blame_time_text(1797904800i64, 28800i64, 1797904800i64 + 90000i64) == "昨天 10:00")
+
     // 真实临时仓库：状态、差异、暂存、提交、历史与冲突渲染。
     let stamp = to_string(monotonic_ms() as i64)
     let tmp = "/tmp/linc_git_check_" + stamp
@@ -3206,6 +3218,10 @@ fn check_git_integration() {
     let mut ed = Editor::new(tmp)
     assert(ed.git.available && ed.git.branch.len() > 0usize)
     let _ = ed.open_file(tmp + "/a.lx") or { let _ = e; panic("open failed") }
+    ed.ensure_git_blame()
+    assert(ed.git_blame.available && ed.git_blame.lines.len() == 2usize)
+    let blame_open = ed.current_inline_blame()
+    assert(blame_open.starts_with("linc, ") && blame_open.contains("· init"))
     let _ = write_text(tmp + "/a.lx", "one\ntwo\nthree\n") or { let _ = e; panic("unexpected error") }
     assert(ed.dispatch_action("git_status"))
     assert(ed.palette_kind == PALETTE_GIT_STATUS && ed.palette_items.len() == 1usize)
@@ -3234,6 +3250,16 @@ fn check_git_integration() {
     assert(ed.dispatch_action("git_history"))
     assert(ed.palette_kind == PALETTE_GIT_HISTORY && ed.palette_items.len() == 2usize)
     let _ = ed.key_escape()
+    ed.ensure_git_blame()
+    assert(ed.git_blame.available && ed.git_blame.lines.len() >= 3usize)
+    let blame_after_commit = ed.inline_blame_text_for_line(0usize, unix_sec())
+    assert(blame_after_commit.starts_with("linc, ") && blame_after_commit.contains("· init"))
+    assert(ed.docs[ed.workspace.active].selection.cursor.line == 0usize)
+    let _ = ed.insert_text("x")
+    assert(ed.docs[ed.workspace.active].is_dirty())
+    assert(ed.inline_blame_text_for_line(0usize, unix_sec()) == "尚未提交的更改")
+    let blame_shifted = ed.inline_blame_text_for_line(1usize, unix_sec())
+    assert(blame_shifted.starts_with("linc, ") && blame_shifted.contains("· init"))
     let conflict_text = "<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> other\n"
     let _ = ed.open_text(tmp + "/conf.lx", conflict_text)
     let cbmp = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)

@@ -169,6 +169,18 @@ impl Document {
         return self.dirty
     }
 
+    /// 已保存基线文本的分行快照（与 `buffer.lines` 同口径），供内联 blame 在脏文档中做行位移映射。
+    fn saved_lines(&self): Vec<str> {
+        let mut out: Vec<str> = Vec::new()
+        for part in self.saved_text.split("\n") {
+            out.push(part)
+        }
+        if out.len() == 0usize {
+            out.push("")
+        }
+        return out
+    }
+
     fn content_revision(&self): u64 {
         return self.content_rev
     }

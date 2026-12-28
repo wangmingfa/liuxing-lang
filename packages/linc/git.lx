@@ -613,3 +613,197 @@ pub fn git_diff_lines(text: str): Vec<str> {
     }
     return out
 }
+
+// ---------------------------------------------------------------------------
+// M5 内联 blame：当前行行尾提交信息（参照 Winc `git_inline_blame`）
+// ---------------------------------------------------------------------------
+
+use core::time::utc_from_sec
+
+/// 单条 blame 提交/行归属信息；未提交行用 `uncommitted=true` 标记并显示本地化文案。
+pub copy struct GitBlameCommit {
+    pub hash: str,
+    pub author: str,
+    pub author_time: i64,
+    pub author_offset: i64,
+    pub summary: str,
+    pub uncommitted: bool,
+}
+
+/// 单个文件的逐行 blame 缓存：`lines[i]` 指向 `commits` 下标（缺失行为 -1）。
+pub struct GitBlame {
+    pub available: bool,
+    pub commits: Vec<GitBlameCommit>,
+    pub lines: Vec<i64>,
+}
+
+pub fn empty_git_blame(): GitBlame {
+    return GitBlame { available: false, commits: Vec::new(), lines: Vec::new() }
+}
+
+fn blame_all_digits(s: str): bool {
+    if s.len() == 0usize {
+        return false
+    }
+    let mut i = 0usize
+    while i < s.len() {
+        if s[i] < 48u8 || s[i] > 57u8 {
+            return false
+        }
+        i = i + 1usize
+    }
+    return true
+}
+
+fn parse_tz_offset(s: str): i64 {
+    if s.len() < 5usize {
+        return 0i64
+    }
+    let sign = if s[0] == 45u8 { -1i64 } else { 1i64 }
+    let hh = parse_i64_digits(s[1..3])
+    let mm = parse_i64_digits(s[3..5])
+    if hh < 0i64 || mm < 0i64 {
+        return 0i64
+    }
+    return sign * (hh * 3600i64 + mm * 60i64)
+}
+
+/// 解析 `git blame --line-porcelain` 输出，生成逐行归属表（相邻相同提交复用条目）。
+pub fn parse_git_blame(text: str): GitBlame {
+    let mut out = GitBlame { available: true, commits: Vec::new(), lines: Vec::new() }
+    let rows: Vec<str> = text.split("\n").collect()
+    let mut in_commit = false
+    let mut hash = ""
+    let mut author = ""
+    let mut author_time = 0i64
+    let mut author_offset = 0i64
+    let mut summary = ""
+    let mut i = 0usize
+    while i < rows.len() {
+        let raw = rows[i]
+        if raw.len() > 0 && raw[0] == 9u8 {
+            if in_commit {
+                let uncommitted = hash == "0000000000000000000000000000000000000000"
+                let mut idx = out.commits.len() as i64
+                if out.commits.len() > 0usize {
+                    let last = out.commits[out.commits.len() - 1usize]
+                    if last.hash == hash && last.author == author && last.author_time == author_time && last.author_offset == author_offset && last.summary == summary && last.uncommitted == uncommitted {
+                        idx = (out.commits.len() - 1usize) as i64
+                    }
+                }
+                if idx == out.commits.len() as i64 {
+                    out.commits.push(GitBlameCommit { hash: hash, author: author, author_time: author_time, author_offset: author_offset, summary: summary, uncommitted: uncommitted })
+                }
+                out.lines.push(idx)
+                in_commit = false
+            }
+        } else {
+            let line = raw.trim_end()
+            if !in_commit {
+                let parts: Vec<str> = line.split(" ").collect()
+                // porcelain 组首行是 `sha orig final count`，同组后续行省略 count（仅 3 段）。
+                let header_ok = parts.len() >= 3usize && blame_all_digits(parts[1]) && blame_all_digits(parts[2]) && (parts.len() == 3usize || blame_all_digits(parts[3]))
+                if header_ok {
+                    hash = parts[0]
+                    author = ""
+                    author_time = 0i64
+                    author_offset = 0i64
+                    summary = ""
+                    in_commit = true
+                }
+            } else if line.starts_with("author ") {
+                author = line[7..].trim()
+            } else if line.starts_with("author-time ") {
+                author_time = parse_i64_digits(line[12..])
+            } else if line.starts_with("author-tz ") {
+                author_offset = parse_tz_offset(line[10..].trim())
+            } else if line.starts_with("summary ") {
+                summary = line[8..]
+            }
+        }
+        i = i + 1usize
+    }
+    return out
+}
+
+/// 读取文件的逐行 blame（工作区内容）；失败/未跟踪/无提交返回 available=false。
+pub fn git_blame(root: str, rel: str): GitBlame {
+    if rel.len() == 0usize {
+        return empty_git_blame()
+    }
+    let r_opt: GitCommandResult? = run_git(root, "blame --line-porcelain -- " + sh_quote(rel)) or { let _ = e; None }
+    match r_opt {
+        Some(r) => {
+            if r.code != 0i64 {
+                return empty_git_blame()
+            }
+            return parse_git_blame(r.output)
+        }
+        None => {}
+    }
+    return empty_git_blame()
+}
+
+fn blame_floor_div(a: i64, b: i64): i64 {
+    let q = a / b
+    let r = a % b
+    if r != 0i64 && r < 0i64 {
+        return q - 1i64
+    }
+    return q
+}
+
+fn blame_pad2(v: i64): str {
+    let mut s = to_string(v)
+    if v < 10i64 && v >= 0i64 {
+        s = "0" + s
+    }
+    return s
+}
+
+/// 内联 blame 的相对/本地时间文案（口径与 Winc `blame_time`/`display_at` 一致）：
+/// 刚刚 / N 分钟前 / 今天 HH:MM / 昨天 HH:MM / M月D日 / Y年M月D日。
+pub fn git_blame_time_text(author_time: i64, author_offset: i64, now: i64): str {
+    let ago = now - author_time
+    if ago >= 0i64 && ago < 60i64 {
+        return "刚刚"
+    }
+    if ago >= 60i64 && ago < 3600i64 {
+        return to_string(ago / 60i64) + " 分钟前"
+    }
+    let local_time = author_time + author_offset
+    let local_now = now + author_offset
+    let day = blame_floor_div(local_time, 86400i64)
+    let today = blame_floor_div(local_now, 86400i64)
+    let dt = utc_from_sec(local_time)
+    let clock = blame_pad2(dt.hour as i64) + ":" + blame_pad2(dt.minute as i64)
+    if day == today {
+        return "今天 " + clock
+    }
+    if day + 1i64 == today {
+        return "昨天 " + clock
+    }
+    let now_dt = utc_from_sec(local_now)
+    if dt.year == now_dt.year {
+        return to_string(dt.month as i64) + "月" + to_string(dt.day as i64) + "日"
+    }
+    return to_string(dt.year as i64) + "年" + to_string(dt.month as i64) + "月" + to_string(dt.day as i64) + "日"
+}
+
+/// 单行 blame 文案：`作者, 时间 · 提交说明`；未提交行固定为「尚未提交的更改」。
+pub fn git_blame_line_text(blame: &GitBlame, line: usize, now: i64): str {
+    if !blame.available || line >= blame.lines.len() {
+        return ""
+    }
+    let ci = blame.lines[line]
+    if ci < 0i64 || ci >= blame.commits.len() as i64 {
+        return ""
+    }
+    let c = blame.commits[ci as usize]
+    if c.uncommitted {
+        return "尚未提交的更改"
+    }
+    let who = if c.author.len() > 0usize { c.author } else { "Unknown" }
+    let sum = if c.summary.len() > 0usize { " · " + c.summary } else { "" }
+    return who + ", " + git_blame_time_text(c.author_time, c.author_offset, now) + sum
+}
