@@ -4,6 +4,9 @@
 
 use core::file::DirEntry
 use core::file::list_dir
+use core::path::clean
+use core::path::is_absolute
+use core::path::join_path
 
 pub struct TreeEntry {
     pub name: str,
@@ -189,4 +192,70 @@ pub fn parent_dir(path: str): str {
         }
     }
     return "."
+}
+
+fn pwd_path(): str {
+    let mut pwd = "."
+    match env("PWD") {
+        Some(p) => {
+            if p.len() > 0usize {
+                pwd = p
+            }
+        },
+        None => {}
+    }
+    return pwd
+}
+
+fn is_same_or_under(path: str, dir: str): bool {
+    if path == dir {
+        return true
+    }
+    let mut prefix = dir
+    if !prefix.ends_with("/") {
+        prefix = prefix + "/"
+    }
+    return path.starts_with(prefix)
+}
+
+/// 状态栏左侧路径面包屑（参照 Winc）：`<工作区目录名> > <相对路径各段>`。
+/// 工作区外/远端文件退化为去掉前导斜杠的完整路径分段；根目录无法解析时原样返回。
+pub fn breadcrumb(root: str, path: str): str {
+    if path.len() == 0usize {
+        return ""
+    }
+    let mut root_abs = clean(root)
+    if !is_absolute(root_abs) {
+        root_abs = clean(join_path(pwd_path(), root_abs))
+    }
+    let mut abs_path = clean(path)
+    if !is_absolute(abs_path) {
+        let pwd_candidate = clean(join_path(pwd_path(), abs_path))
+        if is_same_or_under(pwd_candidate, root_abs) {
+            abs_path = pwd_candidate
+        } else {
+            abs_path = clean(join_path(root_abs, path))
+        }
+    }
+    let root_name = short_name(root_abs)
+    let mut root_label = root_name
+    if root_label.len() == 0usize {
+        root_label = "/"
+    }
+    if abs_path == root_abs {
+        return root_label
+    }
+    let mut root_prefix = root_abs
+    if !root_prefix.ends_with("/") {
+        root_prefix = root_prefix + "/"
+    }
+    if abs_path.starts_with(root_prefix) {
+        let rel = abs_path[root_prefix.len()..]
+        return root_label + " > " + rel.replace("\\", "/").replace("/", " > ")
+    }
+    let mut outside = abs_path.replace("\\", "/")
+    while outside.starts_with("/") {
+        outside = outside[1..]
+    }
+    return outside.replace("/", " > ")
 }

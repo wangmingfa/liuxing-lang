@@ -3672,7 +3672,6 @@ fn check_immersive_chrome() {
     assert(close_diff > 4i32)
 }
 
-<<<<<<< Updated upstream
 fn check_horizontal_scroll() {
     let mut ed = Editor::new("/tmp")
     let mut long = ""
@@ -3713,11 +3712,10 @@ fn check_horizontal_scroll() {
     assert(ed.scroll_horizontal_by(80i64, max))
     let r1 = render_frame_cached(&ed, 640.0f32, 400.0f32, 1.0f32, &mut fstate, &mut fbmp)
     assert(r1.redrawn && r1.damaged > 0.0f32)
-=======
+}
+
 fn check_status_bar() {
-    println("SB1")
     let mut empty = Editor::new("/tmp/linc-status-root")
-    println("P0=" + status_path_text(&empty))
     assert(status_path_text(&empty) == "")
     assert(status_cursor_text(&empty) == "")
     assert(status_file_format_text(&empty) == "")
@@ -3725,20 +3723,16 @@ fn check_status_bar() {
 
     let mut ed = Editor::new("/tmp/linc-status-root")
     let _ = ed.open_text("/tmp/linc-status-root/packages/linc/app.lx", "abc\ndef\nghi\njkl")
-    println("P1=" + status_path_text(&ed))
     assert(status_path_text(&ed) == "linc-status-root > packages > linc > app.lx")
     assert(status_cursor_text(&ed) == "1:1")
     assert(status_file_format_text(&ed) == "LF   UTF-8   空格: 4")
-    println("R1=" + status_right_text(&ed))
     assert(status_right_text(&ed) == "1:1   LF   UTF-8   空格: 4")
 
     ed.docs[0].selection = Selection::between(Position::new(0usize, 1usize), Position::new(2usize, 1usize))
-    println("C2=" + status_cursor_text(&ed))
     assert(status_cursor_text(&ed) == "3:2 (3 行, 8 个字符)")
     assert(status_right_text(&ed) == "3:2 (3 行, 8 个字符)   LF   UTF-8   空格: 4")
 
     ed.docs[0].selection = Selection::between(Position::new(0usize, 0usize), Position::new(2usize, 0usize))
-    println("C3=" + status_cursor_text(&ed))
     assert(status_cursor_text(&ed) == "3:1 (2 行, 8 个字符)")
 
     let _ = ed.new_untitled()
@@ -3746,12 +3740,10 @@ fn check_status_bar() {
     assert(status_cursor_text(&ed) == "1:1")
 
     let _ = ed.open_text("/tmp/linc-outside.lx", "x")
-    println("P2=" + status_path_text(&ed))
     assert(status_path_text(&ed) == "tmp > linc-outside.lx")
 
     let mut rel = Editor::new("/tmp/linc-status-root")
     let _ = rel.open_text("src/main.lx", "x")
-    println("P3=" + status_path_text(&rel))
     assert(status_path_text(&rel) == "linc-status-root > src > main.lx")
 
     // 渲染验证：左侧路径贴左缘、右侧信息贴右缘，底部 24px 区域中间留空。
@@ -3776,10 +3768,8 @@ fn check_status_bar() {
         }
         sy = sy + 1i64
     }
-    println("PX=" + to_string(min_x) + "," + to_string(max_x))
     assert(min_x <= 10i64)
     assert(max_x >= 620i64)
->>>>>>> Stashed changes
 }
 
 fn main() {

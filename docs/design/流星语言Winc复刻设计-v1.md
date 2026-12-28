@@ -774,3 +774,14 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - `app.lx` 的 `EVENT_SCROLL`：鼠标位于编辑区且非终端聚焦时，`Shift+滚轮`（dx==0）按 `lines * 48px` 横向滚动；横向滚轮/触控板 dx 用 `h_scroll_acc` 累计（≥1px 取整）后调用 `scroll_horizontal_by(-hstep, h_max)`（正 dx 视为向左露出左侧内容）；横向滚动计入闪烁重置与重绘触发。
 - **回归**：`interaction_check` 新增 `check_horizontal_scroll`（长行 `editor_h_max_scroll > 0`、插入后 dirty/undo 后 clean 与修订号、`scroll_horizontal_by` 边界钳制、横滚状态下 `editor_pos_at_in` 列号 >10、`render_frame_cached` 横滚后 `redrawn && damaged > 0`）；`interaction_check=ok`、`model_check=ok`、`lx check packages/linc`、`lx fmt --check`、`check-quick linc` 全绿。
 - **边界**：当前横向滚动入口为 Shift+滚轮、横向滚轮/触控板横向滑动，尚未绘制底部横向滚动条与自动横向跟随光标。
+
+## 37. 2026-12-28 状态栏精简（参照 Winc）
+
+- **需求**：Linc 底部状态栏内容过多过杂（语言、行数、tokens、查找词/命中、saved/dirty、主题、LSP 诊断、Git 摘要、预览、SSH、VIM、Terminal、内部状态等全部拼在一行）；对照 Winc 参考截图，改为左侧显示当前文件路径、右侧显示当前文件的光标/选区状态、换行符格式与缩进风格。
+- **Winc 参考**（2672×1932 截图状态栏）：左侧面包屑 `liuxing-lang > packages > linc > app.lx`；右侧 `16:29 (4 行, 119 个字符)   LF   UTF-8   空格: 4`。
+- **实现**：
+  - `packages/linc/workspace.lx` 新增 `breadcrumb(root, path)`：将工作区根规范为绝对路径（相对根结合 `PWD`），优先把文档路径解析到根下并输出 `<根目录名> > <相对路径各段>`；相对路径若不在 `PWD` 根下再按工作区根拼接；工作区外/远端文件退化为去掉前导斜杠的完整路径分段；根路径 `/` 的目录名用 `/`。
+  - `packages/linc/view.lx` 新增 `status_path_text`（未命名文档显示 `display_name()`，无活动文档为空）、`status_cursor_text`（1 基 `行:列`，非空选区追加 `(N 行, M 个字符)`：`end.line - start.line + 1`，`end.line > start.line && end.col == 0` 时不计空尾行，字符数取 `selected_text().len_chars()`）、`status_file_format_text`（`LF   UTF-8   空格: 4`；Linc 缓冲与保存统一 LF/UTF-8/4 空格）与 `status_right_text`。
+  - `build_shell` 删除原拼接语言/行数/token/查找/dirty/主题/LSP/Git/预览/SSH/VIM/Terminal/`ed.status` 的旧状态串与无用统计变量；状态栏改为 `Style::row().justify_between().items_center().pl(ISLAND_MARGIN).pr(ISLAND_MARGIN)` 的左右两端容器，左右文本用 `status_span_widget` 覆盖 `rich-spans` 默认 `w_fill`（默认会平分整行导致右侧文本停在中间，无法贴右缘）。`Editor.status` 字段保留，`--headless` 摘要与既有操作反馈测试不受影响。
+- **回归（`packages/linc/examples/interaction_check/main.lx`）**：新增 `check_status_bar`：空编辑器四函数为空；根 `/tmp/linc-status-root` 下 `/tmp/linc-status-root/packages/linc/app.lx` → `linc-status-root > packages > linc > app.lx`；无选区 `1:1`、跨行选区 `3:2 (3 行, 8 个字符)`、选区止于行首列 0 `3:1 (2 行, 8 个字符)`；未命名 `untitled`；工作区外 `tmp > linc-outside.lx`；相对路径 `src/main.lx` → `linc-status-root > src > main.lx`；渲染 640×320 断言底部 24px 内有像素范围 `min_x <= 10` 且 `max_x >= 620`（左右两端对齐）。
+- **验证**：`lx check packages/linc` 43 通过；`interaction_check=ok`；无头 960×600 快照底部状态栏左侧 `liuxing-lang > packages > linc > main.lx`、右侧 `1:1   LF   UTF-8   空格: 4` 分别贴左右边缘；`lx fmt --check` 通过。

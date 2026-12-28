@@ -1046,6 +1046,17 @@ fn plain_span_widget(text: str, color: Color, size: f32): Widget {
     return single(ui`<rich-spans size="${size}" wrap="false">...${spans}</rich-spans>`)
 }
 
+/// 状态栏用自适应宽度富文本（`rich-spans` 默认 w_fill，不能直接用于 justify_between 两端对齐）。
+fn status_span_widget(text: str, color: Color, size: f32): Widget {
+    let mut spans: Vec<TextSpan> = Vec::new()
+    let frag = ui`<span text="${text}" color="${color}"/>`
+    for sp in frag {
+        spans.push(sp)
+    }
+    let fit = Style::default()
+    return single(ui`<rich-spans size="${size}" wrap="false" style="${fit}">...${spans}</rich-spans>`)
+}
+
 fn plain_mono_widget(text: str, color: Color, size: f32): Widget {
     let mut spans: Vec<TextSpan> = Vec::new()
     let frag = ui`<span text="${text}" color="${color}"/>`
@@ -1642,11 +1653,7 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     let sidebar = single(ui`<container gap="0" p="${SIDEBAR_PAD}" w="${SIDEBAR_WIDTH}" h_fill>...${side_children}</container>`)
 
     let mut line_nodes: Vec<Widget> = Vec::new()
-<<<<<<< Updated upstream
     let mut gutter_nodes: Vec<Widget> = Vec::new()
-    let mut status = "Ln 0, Col 0  UTF-8"
-=======
->>>>>>> Stashed changes
     let mut cursor_line: usize = 0usize
     let mut caret_prefix_width: f32 = 0.0f32
     let mut cursor_visible: bool = false
@@ -1888,47 +1895,6 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
         if line_nodes.len() == 0 {
             line_nodes.push(plain_mono_widget(" ", theme.foreground, 13.0f32))
         }
-<<<<<<< Updated upstream
-        let cur = doc.selection.cursor
-        let dirty = if doc.is_dirty() { "*" } else { "saved" }
-        let hits = if ed.query.len() == 0usize { 0usize } else { count_matches(doc.text(), ed.query) }
-        let mut sel_part = ""
-        if !doc.selection.is_empty() {
-            let s = doc.selection.start()
-            let e = doc.selection.end()
-            sel_part = "  Sel " + to_string(s.line as i64 + 1) + ":" + to_string(s.col as i64 + 1) + "-" + to_string(e.line as i64 + 1) + ":" + to_string(e.col as i64 + 1)
-        }
-        status = "Ln " + to_string(cur.line as i64 + 1) + ", Col " + to_string(cur.col as i64 + 1) + sel_part + "  " + doc.language + "  UTF-8  " + to_string(total as i64) + " lines  tokens " + to_string(token_total as i64) + "  find \"" + ed.query + "\" " + to_string(hits as i64) + "  " + dirty + "  theme " + ed.theme_name
-        if ed.lsp_enabled {
-            let diags = ed.active_diagnostics()
-            if diags.len() > 0usize {
-                let first = diags[0]
-                status = status + "  |  LSP " + to_string(diags.len() as i64) + " diag: " + format_diagnostic(&first)
-            }
-        }
-        if ed.git.available {
-            status = status + "  |  " + git_status_summary(&ed.git)
-        }
-        if ed.preview_visible {
-            let pk = preview_kind_name(ed.preview_doc.kind)
-            status = status + "  |  Preview " + pk
-        }
-        if ed.remote.connected {
-            status = status + "  |  SSH " + ed.remote.host + ":" + ed.remote.root
-        } else if ed.remote.disconnected {
-            status = status + "  |  SSH disconnected"
-        }
-        if ed.vim_enabled {
-            status = status + "  |  VIM " + vim_status_label(&ed.vim)
-        }
-        if ed.terminal.visible {
-            status = status + "  |  Terminal"
-        }
-        if ed.status.len() > 0 {
-            status = status + "  | " + ed.status
-        }
-=======
->>>>>>> Stashed changes
     } else {
         line_nodes.push(plain_span_widget("No open editor", theme.muted_foreground, 13.0f32))
     }
@@ -2034,8 +2000,8 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     let workspace = single(ui`<container direction="stack" w_fill h="${ws_h}">...${ws_kids}</container>`)
 
     let mut status_kids: Vec<Widget> = Vec::new()
-    status_kids.push(plain_span_widget(status_path_text(ed), theme.muted_foreground, 12.0f32))
-    status_kids.push(plain_span_widget(status_right_text(ed), theme.muted_foreground, 12.0f32))
+    status_kids.push(status_span_widget(status_path_text(ed), theme.muted_foreground, 12.0f32))
+    status_kids.push(status_span_widget(status_right_text(ed), theme.muted_foreground, 12.0f32))
     let status_style = Style::row().justify_between().items_center().pl(ISLAND_MARGIN).pr(ISLAND_MARGIN)
     let status_bar = single(ui`<container style="${status_style}" w_fill h="${STATUS_HEIGHT}">...${status_kids}</container>`)
 
