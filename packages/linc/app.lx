@@ -512,6 +512,9 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             e
         } else {
             let mut wait_ms = 15i64
+            if ed.has_pending_async_jobs() && wait_ms > 8i64 {
+                wait_ms = 8i64
+            }
             if wheel_glide.active {
                 let since_frame = monotonic_ms() - last_frame_ms
                 if since_frame >= 16i64 {
@@ -544,6 +547,10 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
         }
         let mut render_needed = false
         if sync_terminal_island(&mut ed, cur_w as f32, cur_h as f32) {
+            render_needed = true
+        }
+        // lxui 异步任务标准：每帧非阻塞 poll 后台子进程，完成事件在这里落到编辑器状态。
+        if ed.poll_async_jobs() {
             render_needed = true
         }
         let mut quit_requested = false
@@ -589,6 +596,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
         }
         if quit_requested {
             if handle_quit_request(&mut quit_state, &mut ed) {
+                ed.cancel_async_jobs()
                 running = false
             } else {
                 render_needed = true
