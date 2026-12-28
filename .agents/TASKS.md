@@ -15,6 +15,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| lxui `<hud>` DSL 标签绑定 + linc 改用 `<hud>` 写右上角 HUD | wangmingfa | `feat/lxui-hud-dsl` | 12-28 | `packages/lxui/dsl.lx`、`packages/lxui/examples/hud_demo/main.lx`、`packages/linc/view.lx`、文档 |
 
 
 

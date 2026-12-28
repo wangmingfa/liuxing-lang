@@ -891,11 +891,11 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 在 `packages/lxui` 新增 `hud.lx`（见 lxui 设计稿 §7.193）后，Linc 把实时 FPS HUD 悬浮到窗口右上角，作为不挤压任何区域的浮层：
 
-- **视图（`view.lx`）**：新增常量 `HUD_RIGHT=10`/`HUD_TOP=7`；`build_shell_hud(ed, width, height, scale, hud)` 在 `build_shell` 壳树最上层用 `<container direction="stack" w=width h=height>` 叠加 `lxui::hud::hud_overlay_state(hud, &theme, HUD_RIGHT, HUD_TOP)`（绝对定位 + `ignores_pointer`，位于 palette/LSP 等浮层之上）；`render_frame_hud` 用于无头像素回归；`render_frame_cached` 抽出共享的 `render_root_cached`，新增 `render_frame_cached_hud` 走 HUD 壳树；原 `build_shell`/`render_frame`/`render_frame_cached` 保持无 HUD 行为不变（无头快照/旧测试不受影响）。HUD 不进入任何 `hit_test*`/`editor_pos_at*` 几何路径，命中/拖拽/悬停逻辑不变。
+- **视图（`view.lx`）**：新增常量 `HUD_RIGHT=10`/`HUD_TOP=7`；`build_shell_hud(ed, width, height, scale, hud)` 在 `build_shell` 壳树最上层用 `<container direction="stack" w=width h=height>` 叠加 `<hud text="${hud_label(hud)}" theme="${theme}" overlay right="${HUD_RIGHT}" top="${HUD_TOP}"/>`（走 lxui 的 `<hud>` DSL 标签，绝对定位 + `ignores_pointer`，位于 palette/LSP 等浮层之上）；`render_frame_hud` 用于无头像素回归；`render_frame_cached` 抽出共享的 `render_root_cached`，新增 `render_frame_cached_hud` 走 HUD 壳树；原 `build_shell`/`render_frame`/`render_frame_cached` 保持无 HUD 行为不变（无头快照/旧测试不受影响）。HUD 不进入任何 `hit_test*`/`editor_pos_at*` 几何路径，命中/拖拽/悬停逻辑不变。
 - **事件循环（`app.lx`）**：`run_window` 持有 `lxui::hud::hud_state_new()`；首帧与每次 damage 重绘改用 `render_frame_cached_hud(..., &hud)`；每轮主循环在渲染判定前调用 `hud_tick(&mut hud, monotonic_ms())`（每轮采样、12ms 最小帧间隔节流、500ms 窗口统计实际主循环帧率），仅在显示文本变化时置 `render_needed = true`（稳定 60fps 时不做额外全量重绘/送帧）；首帧显示 `-- FPS`，约 500ms 后显示实测 `NN FPS`。
 - **样式**：22px 高半透明深色胶囊 + 1px 细边框 + 11px 等宽文字，随 linc 当前主题（暗/亮/高对比度）适配；贴窗口右上角（右 10、顶 7），覆盖在顶栏标签区域之上但不移动/不压缩标签、编辑区与状态栏。
 - **回归**：`packages/linc/examples/interaction_check/main.lx` 新增 `check_hud_overlay`：以 20ms 节拍驱动 1s 窗口断言 `50 FPS`；对比 `render_frame` 与 `render_frame_hud`（640×400）统计差异像素，断言差异全部落在右上角 HUD 区域（`x >= w-100 && y < 40`，>200 像素）且其余区域逐像素一致（证明浮层不挤压其他区域），并校验 `HUD_RIGHT==10`/`HUD_TOP==7`；`examples/interaction_check/lx.toml` 通过 `linc::lxui::hud` 引用 HUD 状态。
-- **文档**：同步 `packages/lxui/README.md`、`packages/linc/README.md`、lxui 设计稿 §7.193 与本节。
+- **文档**：同步 `packages/lxui/README.md`、`packages/linc/README.md`、lxui 设计稿 §7.193/§7.194 与本节；HUD 同时支持 `<hud>` DSL 标签写法（见 §7.194）。
 
 ## 47. 2026-12-28 当前行行尾内联 Git blame（参照 Winc）
 
@@ -913,3 +913,9 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - `packages/linc/app.lx` / `main.lx`：窗口循环渲染前与无头快照渲染前调用 `ed.ensure_git_blame()`，切换标签无需每次手动触发。
 - **边界**：仅对本地工作区内已跟踪文件生效；blame 随文件打开/切换/保存/提交同步调用一次（大文件首次切换可能有短暂阻塞）；行尾标注属于行富文本的一部分，会随编辑区横向滚动且不按 Winc 的视口右侧裁剪/省略号截断；暂未实现悬停完整提交详情与点击跳转日志提交，也未增加配置开关。
 - **回归**：`interaction_check::check_git_integration` 增加 `parse_git_blame` 组首/续行解析、已提交/未提交文案、刚刚/N 分钟前/今天/昨天/跨日日期时间断言，以及真实临时仓库中打开文件后当前行 blame、提交后刷新、脏文档插入行后改动行显示「尚未提交的更改」且后续未改行仍保留原提交的断言；无头快照确认暗色当前行末尾淡灰 blame 排版。
+## 48. 2026-12-28 顶栏对齐复核与标签宽度改按真实字宽
+
+- **检查结论**（用户截图红框：侧栏隐藏时的顶栏一行）：交通灯、折叠按钮、`main.lx` 标签、`untitled *` 胶囊、关闭 `×`、`+` 的垂直中心线全部落在 `chrome_center_y()=24pt`（2x 截图物理 y=48，误差 ≤0.5px）；胶囊内文件图标、文字 x-height、`×`、`+` 同中线。唯一不匀在水平方向：活动标签文字结束到 `×` 的空档实测 29pt（图标→文字仅 8.5pt）。
+- **根因**：`tab_text_width_13` 按每字符固定 7.3pt 估算宽度（中文 13pt），`"untitled *"` 预留 73pt，而 13pt 比例字体实际渲染约 54pt，多出的 ~19pt 全堆在文字与右侧 `×` 之间，标签胶囊也偏宽（131pt）。
+- **修复**：`packages/linc/view.lx` 的 `tab_text_width_13` 改为 `lxui::font::text_width(s, 13.0f32, 1.0f32)`（与 `rich-spans` 渲染共用同一前进宽度表；真实 GUI 启动由 `textfont::setup_default_font` 登记 SF Pro 比例度量，未登记环境回退 0.6em）。标签宽度 `untitled *` 131pt → 114pt，文字到 `×` 空档收窄到与左间距对称；`tab_width_at`/`tab_x_at`/`tab_close_hit`/`new_tab_x` 同源自动同步。
+- **验证**：探针渲染两标签（`main.lx` + 脏 `untitled *`）前后对照（131→114pt）；`interaction_check=ok`、`model_check=ok`、`lx check packages/linc` 43 通过、`lx fmt --check` 通过。

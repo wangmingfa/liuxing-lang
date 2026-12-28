@@ -1,6 +1,7 @@
-// lxui 的 `ui` DSL 标签绑定层：把设计稿 §5.1 的 84 个标签与 2 个富文本扩展标签暴露成 snake_case
-// 自由函数，`ui` 前缀的标签在编译期映射到这些函数（全小写 → 同名自由函数，
-// kebab-case → snake_case），再由它们转发到 `Widget::xxx` 关联函数。
+// lxui 的 `ui` DSL 标签绑定层：把设计稿 §5.1 的 84 个标签、2 个富文本扩展标签与
+// 1 个 HUD 扩展标签（`<hud>`）暴露成 snake_case 自由函数，`ui` 前缀的标签在编译期映射到
+// 这些函数（全小写 → 同名自由函数，kebab-case → snake_case），再由它们转发到
+// `Widget::xxx` 关联函数。
 //
 // 为什么需要这一层：`ui` 标签只映射到**自由函数**，而 lxui 的构造函数在
 // `impl Widget` 里是关联函数（`Widget::column` 等），标签不能直接指向它们。
@@ -12,11 +13,14 @@
 //   use lxui::dsl::text
 //   let page = ui`<column gap="12"><text>hi</text></column>`
 //
-// 边界：`rich-spans` 与 `span` 为富文本多样式扩展标签（86 个标签齐备）。
+// 边界：`rich-spans` 与 `span` 为富文本多样式扩展标签、`hud` 为 HUD 扩展标签（87 个标签齐备）。
 // 设计口径见 docs/design/流星语言lxui设计-v1.md §5.2、§7.19。
 
 use @color::Color
+use @hud::hud_embed
+use @hud::hud_overlay
 use @style::Style
+use @theme::Theme
 use @widget::Widget
 use @widget::ImageFit
 use @widget::ImageScale
@@ -562,6 +566,72 @@ pub fn icon(
     let mut wid = Widget::icon(src, size)
     wid.style = style_attrs(base = Style::default().w(size).h(size), w = w, h = h, w_fill = w_fill, h_fill = h_fill, bg = bg, absolute = absolute, rounded = rounded, p = p, pl = pl, pr = pr, gap = gap, left = left, top = top, right = right, offset_x = offset_x, offset_y = offset_y, justify_center = justify_center, justify_self_center = justify_self_center, items_center = items_center, overflow_hidden = overflow_hidden, mono = mono, font_semibold = font_semibold, style = style)
     return widget_attrs(w = wid, text_color = text_color, scroll_both = scroll_both, scroll_x = scroll_x, scroll_y = scroll_y, on_paint = on_paint)
+}
+
+/// HUD 实时 FPS 胶囊标签（对应 `lxui::hud`）：`text` 属性或纯文本子节点给出显示文本
+/// （缺省 `-- FPS`）；默认内嵌流式排布，加 `overlay` 后按 `right`/`top` 绝对定位悬浮
+/// （忽略指针、不挤压布局）；`theme` 缺省使用暗色主题；其余通用样式属性与 `style` 逃生舱生效。
+pub fn hud(
+    content~: str = "",
+    text?: str,
+    theme?: Theme,
+    overlay~: bool = false,
+    // 默认值与 `lxui::hud` 的 HUD_DEFAULT_RIGHT / HUD_DEFAULT_TOP 保持一致（8 / 7）。
+    right~: f32 = 8.0f32,
+    top~: f32 = 7.0f32,
+    w?: f32,
+    h?: f32,
+    w_fill?: bool,
+    h_fill?: bool,
+    bg?: Color,
+    absolute?: bool,
+    rounded?: f32,
+    p?: f32,
+    pl?: f32,
+    pr?: f32,
+    gap?: f32,
+    left?: f32,
+    offset_x?: f32,
+    offset_y?: f32,
+    justify_center?: bool,
+    justify_self_center?: bool,
+    items_center?: bool,
+    overflow_hidden?: bool,
+    mono?: bool,
+    font_semibold?: bool,
+    style?: Style,
+): Widget {
+    let label = match text {
+        Some(v) => v,
+        None => {
+            if content.len() > 0 {
+                content
+            } else {
+                "-- FPS"
+            }
+        }
+    }
+    let t = match theme {
+        Some(v) => v,
+        None => Theme::dark(),
+    }
+    let mut wid = if overlay {
+        hud_overlay(label, &t, right, top)
+    } else {
+        hud_embed(label, &t)
+    }
+    let base = match style {
+        Some(custom) => custom,
+        None => wid.style.dup(),
+    }
+    let st0 = style_attrs(base = base, w = w, h = h, w_fill = w_fill, h_fill = h_fill, bg = bg, absolute = absolute, rounded = rounded, p = p, pl = pl, pr = pr, gap = gap, left = left, offset_x = offset_x, offset_y = offset_y, justify_center = justify_center, justify_self_center = justify_self_center, items_center = items_center, overflow_hidden = overflow_hidden, mono = mono, font_semibold = font_semibold)
+    let st1 = if overlay {
+        st0.absolute().right(right).top(top)
+    } else {
+        st0
+    }
+    wid.style = st1
+    return wid
 }
 
 /// 解析图像适配模式属性（`fill`/`contain`/`cover`/`none`/`tile`/`tile-mirror`）。

@@ -69,6 +69,7 @@ use lxui::dsl::boxed
 use lxui::dsl::canvas
 use lxui::dsl::column
 use lxui::dsl::container
+use lxui::dsl::hud
 use lxui::dsl::icon
 use lxui::dsl::image
 use lxui::dsl::rich_spans
@@ -84,7 +85,8 @@ use lxui::font::get_text_mono_metrics
 use lxui::font::grapheme_advance
 use lxui::font::set_text_mono_metrics
 use lxui::font::squeeze_between
-use lxui::hud::hud_overlay_state
+use lxui::font::text_width
+use lxui::hud::hud_label
 use lxui::hud::HudState
 use lxui::paint::render_widget
 use lxui::png::encode
@@ -325,19 +327,10 @@ pub fn tabs_left(ed: &Editor): f32 {
 }
 
 fn tab_text_width_13(s: str): f32 {
-    let cs: Vec<char> = s.chars().collect()
-    let mut w = 0.0f32
-    let mut i = 0usize
-    while i < cs.len() {
-        let cp = cs[i] as u32
-        if cp > 0x2E80u32 {
-            w = w + 13.0f32
-        } else {
-            w = w + 7.3f32
-        }
-        i = i + 1usize
-    }
-    return w
+    // 标签文字是 13pt 比例字体（rich-spans），宽度按与渲染同一套前进宽度度量计算：
+    // `text_width` 返回物理像素，scale=1 即逻辑宽度。旧实现按 7.3pt/字符硬估算，
+    // 比真实字宽（约 5.4pt/字符）大 25%+，多出的宽度全堆在文字与关闭按钮 × 之间。
+    return text_width(s, 13.0f32, 1.0f32)
 }
 
 /// 单个标签胶囊宽度（Winc 风格按文件名自适应）：左侧文件图标 + 文件名 + 活动标签的关闭按钮。
@@ -2290,7 +2283,7 @@ pub fn build_shell_hud(ed: &Editor, width: f32, height: f32, scale: f32, hud: &H
     let theme = theme_for(ed.theme_name)
     let mut kids: Vec<Widget> = Vec::new()
     kids.push(base)
-    kids.push(hud_overlay_state(hud, &theme, HUD_RIGHT, HUD_TOP))
+    kids.push(single(ui`<hud text="${hud_label(hud)}" theme="${theme}" overlay right="${HUD_RIGHT}" top="${HUD_TOP}"/>`))
     return single(ui`<container direction="stack" w="${width}" h="${height}">...${kids}</container>`)
 }
 
