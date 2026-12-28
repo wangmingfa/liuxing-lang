@@ -2236,6 +2236,31 @@ impl Editor {
         return self.select_lines(anchor_line, active_line)
     }
 
+    /// 切换某行的折叠状态：折叠后若光标落在隐藏区间内，则移回折叠起始行并清选区。
+    fn toggle_fold_line(&mut self, line: usize): bool {
+        if !self.has_active() {
+            return false
+        }
+        let idx = self.workspace.active
+        let changed = self.docs[idx].toggle_fold_line(line)
+        if !changed {
+            return false
+        }
+        let cur = self.docs[idx].selection.cursor
+        let hidden = self.docs[idx].is_line_hidden(cur.line)
+        if hidden {
+            let line_len = self.docs[idx].buffer.line_char_count(line)
+            let mut col = cur.col
+            if col > line_len {
+                col = line_len
+            }
+            self.docs[idx].selection = Selection::caret(Position::new(line, col))
+            self.docs[idx].clear_preferred()
+        }
+        self.ensure_cursor_visible()
+        return true
+    }
+
     /// 窗口尺寸变化后更新可见行数并保证光标仍在视口内。
     fn set_viewport_lines(&mut self, lines: usize): bool {
         let next = if lines == 0usize { 1usize } else { lines }

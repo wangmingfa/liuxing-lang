@@ -4886,6 +4886,76 @@ fn check_hud_overlay() {
     assert(HUD_RIGHT == 10.0f32 && HUD_TOP == 7.0f32)
 }
 
+/// 代码折叠与缩进对齐线回归：折叠范围、gutter 箭头命中、隐藏行可见映射、光标回退与对齐线像素。
+fn check_code_folding_and_indent_guides() {
+    let mut fed = Editor::new(".")
+    let text = "fn a() {\n    if x > 0 {\n        let y = 1\n    }\n    let z = 2\n}\ntail\n"
+    let _ = fed.open_text("/tmp/fold_ui.lx", text)
+    let _ = fed.set_viewport_lines(20usize)
+    assert(fed.docs[0].fold_end_for(0usize) == 5i64)
+    assert(fed.docs[0].fold_end_for(1usize) == 3i64)
+    assert(fed.docs[0].fold_end_for(2usize) < 0i64)
+    assert(fed.docs[0].fold_end_for(6usize) < 0i64)
+
+    // 折叠第 0 行：1..=5 隐藏，第 6 行成为第 2 条可见行。
+    assert(fed.toggle_fold_line(0usize))
+    assert(fed.docs[0].is_folded(0usize))
+    assert(!fed.docs[0].is_line_hidden(0usize))
+    assert(fed.docs[0].is_line_hidden(1usize) && fed.docs[0].is_line_hidden(5usize))
+    assert(!fed.docs[0].is_line_hidden(6usize))
+    assert(linc::view::fold_visible_row_offset(&fed.docs[0], 0usize, 6usize) == 1i64)
+    assert(linc::view::fold_line_at_visible_row(&fed.docs[0], 0usize, 1i64) == 6i64)
+    assert(linc::view::editor_visual_row(&fed, 6usize) == 1i64)
+    assert(linc::view::editor_visual_row(&fed, 3usize) < 0i64)
+
+    // gutter 最右一列命中折叠箭头；点击映射到真实行 6。
+    let gy = linc::view::lines_top() + 1.0f32
+    let gx = linc::view::editor_origin_x(&fed) + EDITOR_PAD + LINE_TEXT_OFFSET - CHAR_WIDTH * 0.5f32
+    assert(linc::view::fold_toggle_hit_at(&fed, gx, gy, 320.0f32) == 0i64)
+    match hit_test_in(&fed, gx, gy, 320.0f32) {
+        HitTarget::FoldToggle(line) => assert(line == 0usize),
+        _ => assert(false),
+    }
+    let tx = linc::view::editor_origin_x(&fed) + EDITOR_PAD + LINE_TEXT_OFFSET + 2.0f32
+    match editor_pos_at_in(&fed, tx, gy + LINE_HEIGHT, 320.0f32) {
+        Some(p) => assert(p.line == 6usize),
+        None => assert(false),
+    }
+
+    // 展开后恢复全部行。
+    assert(fed.toggle_fold_line(0usize))
+    assert(!fed.docs[0].is_folded(0usize) && !fed.docs[0].is_line_hidden(3usize))
+
+    // 光标位于折叠区间内部时，折叠会把它移回折叠起始行并清选区。
+    fed.docs[0].set_caret(Position::new(2usize, 4usize))
+    assert(fed.toggle_fold_line(0usize))
+    assert(fed.docs[0].selection.cursor.line == 0usize)
+
+    // 缩进对齐线：第 1 行 8 空格缩进，应在第 4 列空白处绘制 1px 竖线（亮度高于邻近背景）。
+    let mut ged = Editor::new(".")
+    let _ = ged.open_text("/tmp/guide_ui.lx", "fn g() {\n        let x = 1\n}\n")
+    let _ = ged.set_viewport_lines(10usize)
+    let gb = render_frame(&ged, 320.0f32, 200.0f32, 1.0f32)
+    let guide_abs_x = linc::view::editor_origin_x(&ged) + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 4.0f32
+    let gy_px = (linc::view::lines_top() + LINE_HEIGHT + LINE_HEIGHT * 0.5f32) as i64
+    let mut max_r = 0i64
+    let mut ref_r = 255i64
+    let mut dx = -2i64
+    while dx <= 3i64 {
+        let px = (guide_abs_x as i64) + dx
+        let off = ((gy_px * (gb.width as i64) + px) * 4i64) as usize
+        let rr = gb.pixels[off] as i64
+        if rr > max_r {
+            max_r = rr
+        }
+        dx = dx + 1i64
+    }
+    let ref_x = (guide_abs_x as i64) - 4i64
+    let roff = ((gy_px * (gb.width as i64) + ref_x) * 4i64) as usize
+    ref_r = gb.pixels[roff] as i64
+    assert(max_r > ref_r + 2i64)
+}
+
 fn syntax_color_is(r: f32, g: f32, b: f32, hex: u32): bool {
     let er = (((hex >> 16) & 0xFF) as f32) / 255.0f32
     let eg = (((hex >> 8) & 0xFF) as f32) / 255.0f32
@@ -4947,6 +5017,7 @@ fn main() {
     check_terminal_island()
     check_git_log_status_button()
     check_hud_overlay()
+    check_code_folding_and_indent_guides()
     check_syntax_colors()
     check_editing_selection_clipboard()
     check_find_scroll_sidebar()

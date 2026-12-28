@@ -1070,6 +1070,15 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                                     changed = true
                                 }
                             }
+                            HitTarget::FoldToggle(line) => {
+                                dragging = false
+                                ed.terminal.focused = false
+                                ed.git_log_filter_focus = false
+                                ed.editor_focused = true
+                                if ed.toggle_fold_line(line) {
+                                    changed = true
+                                }
+                            }
                             HitTarget::Editor(pos) => {
                                 ed.terminal.focused = false
                                 ed.git_log_filter_focus = false

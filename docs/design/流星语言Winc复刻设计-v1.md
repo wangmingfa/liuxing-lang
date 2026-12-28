@@ -1097,3 +1097,11 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **主循环（`packages/linc/app.lx`）**：`run_window` 持有 `view_motion`，初始帧与正常渲染都改调 `render_frame_motion_cached_hud(..., monotonic_ms(), ...)`；`view_motion_active` 为真时每轮主动置 `render_needed`，`wait_event` 按 `last_frame_ms` 缩短到 ~14ms 帧预算持续请求下一帧；在途过渡期间禁用侧栏快速裁剪路径（`use_fast_anim` 增加 `&& !view_motion_active`），避免底图缓存绕过过渡值。
 - **回归**：`interaction_check::check_git_log_open_animation` 断言关闭态首帧 `!view_motion_active`；打开首帧 `redrawn && active`，85ms 中点仍 active 且面板内采样像素既不同于透明首帧也不同于终态；200ms 后 inactive，16ms 后静止帧 `!redrawn && damaged==0`；关闭后下一帧立即 inactive。`lx check`、`interaction_check=ok`、`check-quick.sh linc` 全绿（26.4s）、文档 `--verify-output` 通过。
 
+## 63. 2026-12-28 编辑区代码折叠与缩进对齐线
+
+- **需求**：用户希望在 Linc 编辑区加入代码折叠功能以及缩进对齐线。
+- **数据层（`packages/linc/document.lx`）**：新增 `fold_ends: Vec<i64>` 与 `folded_starts: Vec<usize>`；`refresh_fold_ends()` 用缩进栈为每个可折叠起始行计算折叠结束行（同缩进纯闭合行 `}`/`};`/`},`/`})`/`]` 归入上层折叠区间），`Document::new`/`refresh_metrics` 自动重算，已有折叠集合仅保留仍有效的起始行；新增 `line_indent_cols`、`fold_end_for`、`is_folded`、`is_line_hidden`、`toggle_fold_line`。折叠状态按起始行记录，与内容编辑重算解耦。
+- **交互与渲染（`packages/linc/editor.lx` / `view.lx` / `app.lx`）**：`Editor::toggle_fold_line(line)` 切换折叠并在光标落入隐藏区间时把光标移回折叠起始行、清空选区并保证可见。`view.lx` 新增可见行映射 helper（`fold_visible_first_line`/`last_visible_line`/`fold_visible_row_offset`/`fold_line_at_visible_row`/`editor_visual_row`）与 `HitTarget::FoldToggle`/`fold_toggle_hit_at`；渲染循环跳过隐藏行但仍对隐藏行调用 `tokenize_line_in` 维持语法状态，gutter 行号右侧一列显示 `v`（未折叠）/`>`（已折叠）且不可折叠行留空，四位数行号将前导空白从两列减为一列，保持 `LINE_TEXT_OFFSET=54.6` 等宽不溢出；折叠 header 行尾追加灰色 `  ...`，当前行背景/选区/插入符改用可见行偏移 `cursor_row`；点击/拖拽列映射与内联 blame 命中都按可见行映射，隐藏行不可命中。`app.lx` 在鼠标按下命中 `FoldToggle(line)` 时关闭终端/Git 筛选焦点、聚焦编辑区并切换折叠。
+- **缩进对齐线（`view.lx`）**：每个可见行按 `line_indent_cols`（空行沿用上一非空行缩进）计算缩进，从第 4 列起每 4 列在正文与选区底层之前绘制一条 1px 宽、行高、`theme.foreground.alpha(0.14)` 的绝对定位竖线，并放入与正文同几何的滚动容器随横纵滚动偏移。
+- **回归与验证**：`packages/linc/examples/interaction_check/main.lx::check_code_folding_and_indent_guides` 断言 `fold_end_for` 范围、折叠隐藏行与可见行映射、gutter 折叠命中、点击第二可见行映射到真实行、展开恢复、光标在隐藏区间折叠后回退到折叠起始行，以及缩进 8 空格行第 4 列对齐线像素亮度高于邻近背景。`lx check packages/linc` 44 项通过、`interaction_check=ok`、`check-quick.sh linc` 全绿。
+- **边界**：折叠区间基于缩进启发式（混合闭合/开启行如 `} else {` 不整体并入上层折叠）；暂只支持点击 gutter 折叠标记，不提供键盘折叠快捷键；折叠状态按行号存续，复杂增删行后失效起始行会被清理。
