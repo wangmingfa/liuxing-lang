@@ -1137,3 +1137,19 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - 过渡在 layout 前改写根容器固定高度/top（`apply_transitions`），根容器 `overflow_hidden` 裁掉尚未展开的内容；固定 `key="901"` 保持滚动条叠加层变化时节点身份稳定；关闭仍然立即收起。
 - **回归（`interaction_check::check_git_log_open_animation`）**：在面板右侧详情列 padding 内取顶部/中部/底部三个竖向像素探针（避免文字干扰）：打开首帧 0 高度三处都在面板外；30ms（ease-out 约 44%，顶边在 56% 处）中部仍在面板外而底部已被面板背景覆盖；85ms（约 87.5%，顶边在 12.5% 处）中部已覆盖但顶部仍在面板外；170ms 后顶部被覆盖、中部与 85ms 探针颜色一致、底部与 30ms 探针颜色一致（底边锚定），静止帧不重绘；关闭下一帧立即 inactive。`interaction_check=ok`、`check-quick.sh linc` 全绿（18.5s）、文档 `--verify-output` 通过。
 
+## 67. 2026-12-28 修复平滑滚动时折叠图标与代码错位一行
+
+- **现象**：截图显示滚动后折叠图标整体偏到下一行（如可折叠行 51 的 `⌄` 出现在第 50 行；54/56/58/60/62/63/66 行图标与可折叠行错开一行）。展开/折叠逻辑本身正确，是图标绘制坐标错了。
+- **根因**：§65 把图标放在独立叠层 `<container direction="stack" ... scroll_y="${v_px}">` 里，但 `lxui::layout::place()` 的 `main < 0`（stack）分支不对绝对定位子节点应用容器自身的 `scroll_y`（只带父级继承的 `shift_y`）；而行号文本所在的 `gutter_nodes` 列容器走 column 分支，子节点（含绝对定位）都会叠加上 `scroll_y` 偏移。编辑器存在亚行滚动偏移 `viewport_frac_px` 时，行号/代码上移、图标不动，视觉上就整体落到下一行（偏移最大接近一个行高）。
+- **修复（`packages/linc/view.lx`）**：删除独立的 `fold_icon_nodes` 与 stack 叠层容器；折叠图标在可折叠行处直接 `gutter_nodes.push(<icon absolute left=FOLD_ICON_LEFT top=...>)`，与行号 `rich-spans` 处于同一个带 `scroll_y` 的 column 滚动容器，绝对定位不占列流（行号仍等宽对齐）但会与行号文本叠加完全相同的滚动偏移；未悬停行号栏时不生成图标节点。
+- **回归（`interaction_check::check_code_folding_and_indent_guides`）**：令 `hed.viewport_top=0`、`viewport_frac_px=9.5f32`，渲染后检查真实行 1（可折叠、屏幕行带起点 `lines_top()+LINE_HEIGHT-9.5`）的折叠槽有图标亮像素（>5），而下一行（不可折叠）行带无图标亮像素（0），直接锁定亚行滚动下图标与行号行带对齐。`interaction_check=ok`、`check-quick.sh linc` 全绿、文档 `--verify-output` 通过；踩坑记录见 `docs/pitfalls/lxui-stack-scroll-absolute-child-v1.md`。
+
+## 68. 2026-12-28 Git 日志面板开合时上方编辑区/侧栏同步高度压缩动画
+
+- **需求**：面板打开/关闭时，上方文件列表（侧栏岛）与编辑区（主编辑岛）也要随面板同曲线压缩/回弹高度，不能再瞬间被挤上去；关闭面板也保留退场动画而非瞬间消失。
+- **实现（`packages/linc/view.lx`）**：
+  - 面板 `<transition key="901">` 增加 `exit="height=0 top=${pb}" exit_duration="170ms"`，关闭时保留退场幽灵，底边锚定向下收拢（与打开高度展开互为反向）。
+  - 主编辑岛背景 `<transition prop="height" key="903">`、侧栏岛背景 `<transition prop="height" key="902">`、内容行容器 `h="${content_h}" <transition prop="height" key="905">`、右列编辑区 `h="${main_content_height}" <transition prop="height" key="904">` 统一 `duration="170ms" easing="ease-out"`：目标高度随 `git_log_visible` 瞬时切换，但由 lxui 声明式过渡逐帧插值，面板顶边与上方岛底边保持同一进度与间距；侧栏 file_nodes 全量渲染并由外层 `overflow_hidden` 裁剪，编辑区行由文本滚动容器 `overflow_hidden` 裁剪，形成真实高度压缩而非内容跳变。
+  - 新增 `viewport_lines_for_ed_expanded(ed, height)`（按未扣 Git 日志占位的编辑区高度算行数）：`app.lx` 在面板打开动画期间保持展开态行数（避免首帧底部行瞬间消失留白），动画结束后再 `set_viewport_lines` 回最终行数并补一帧；关闭动画期间按最终展开行数渲染、随高度回弹逐步露出。
+- **回归（`interaction_check::check_git_log_open_animation`）**：改为间隙探针：打开 85ms（ease-out 0.875）时上方底边与面板顶边中点应等于窗口底色（说明上方同步压缩，若上方瞬间收缩则探针落在面板/岛内）；170ms 间隙回到最终位置且标题栏覆盖中途探针；关闭首帧仍 active，关闭 30ms 的间隙探针回到窗口底色（说明上方同步回弹且面板退场幽灵仍在下移），170ms 后 inactive 且恢复岛底色；稳态下一帧无重绘。`interaction_check=ok`、`check-quick.sh linc` 全绿、文档 `--verify-output` 通过。
+

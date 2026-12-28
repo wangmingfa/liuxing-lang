@@ -426,6 +426,9 @@ pub const CORE_FILES: &[(&str, &str)] = &[
     ("time", include_str!("../../../core/time.lx")),
 ];
 
+/// 热重载快照模块 `lx::hot` 的源文件；不暴露为 `core::hot`，避免同一模块源码被编译两份。
+pub const HOT_SOURCE: &str = include_str!("../../../core/hot.lx");
+
 /// 判断一个输入路径是否指向预置标准库源文件（`core/<name>.lx`，名字在 `CORE_FILES` 里）。
 /// 直接 `lx check core/*.lx` 时用它让 sema 按标准库口径检查（`&mut` 回嵌豁免等）。
 pub fn is_core_source_path(path: &str) -> bool {
@@ -438,7 +441,7 @@ pub fn is_core_source_path(path: &str) -> bool {
     let ext = p.extension().and_then(|n| n.to_str());
     parent == Some(CORE_ROOT)
         && ext == Some("lx")
-        && CORE_FILES.iter().any(|(name, _)| Some(*name) == stem)
+        && (CORE_FILES.iter().any(|(name, _)| Some(*name) == stem) || stem == Some("hot"))
 }
 
 /// 内嵌源码归一成 LF：`include_str!` 原样嵌字节，Windows 上 checkout 成 CRLF 时
@@ -453,6 +456,8 @@ fn lf(src: &str) -> std::borrow::Cow<'_, str> {
 
 /// `core` 是标准库保留的命名空间
 const CORE_ROOT: &str = "core";
+/// 标准库的对外固定命名空间：`lx::hot` 映射到 `core/hot.lx`。
+const HOT_ROOT: &str = "lx";
 
 /// 文档块检查的「基础层」：str/vec 的算法层 + 它们依赖的 ord/char，以及 map/set/ffi。
 /// 1644 行（全量的 26%），仓库文档里 343/358 个块只用这一层就够。
@@ -471,6 +476,9 @@ pub const CORE_JSON: &[&str] = &["json", "xml"];
 
 /// 网络层：只有 net/http 章节的示例用到（合计 2556 行，占全量 41%）。
 pub const CORE_NET: &[&str] = &["net", "http", "http_async", "http2", "http_server"];
+
+/// 热重载快照层：`lx::hot` / `core::hot`，只在热构建与手写快照测试里用到。
+pub const CORE_HOT: &[&str] = &["hot"];
 
 /// 预置标准库的 inline 形式：`mod core { mod str { … } … }`。
 /// `lx check <file.md>` 这种直接走 lexer/parser/sema 的入口拿它拼在源码后面，
@@ -496,6 +504,12 @@ fn build_core_prelude(only: Option<&[&str]>) -> String {
         out.push_str(&format!("mod {name} {{\n{}\n}}\n", lf(src)));
     }
     out.push_str("}\n");
+    if only.is_none() || only.map(|l| l.contains(&"hot")).unwrap_or(false) {
+        out.push_str(&format!(
+            "mod {HOT_ROOT} {{\nmod hot {{\n{}\n}}\n}}\n",
+            lf(HOT_SOURCE)
+        ));
+    }
     out
 }
 
@@ -569,6 +583,19 @@ pub fn expand_core_only() -> (String, SourceMap) {
         vec![CORE_ROOT.to_string()],
         Span::new(core_start, out.len()),
     );
+    if loaded.contains_key(HOT_ROOT) {
+        let lx_start = out.len();
+        out.push_str(&format!("mod {HOT_ROOT} {{\n"));
+        emit(
+            &[HOT_ROOT.to_string()],
+            &loaded,
+            &mut out,
+            &mut chunks,
+            &mut mod_spans,
+        );
+        out.push_str("\n}\n");
+        mod_spans.insert(vec![HOT_ROOT.to_string()], Span::new(lx_start, out.len()));
+    }
     (
         out,
         SourceMap {
@@ -583,14 +610,16 @@ pub fn expand_core_only() -> (String, SourceMap) {
 /// `core` 是标准库保留的命名空间：用户模块树里出现 `core` / `core::…` 直接报 LX0295。
 /// 注入与不注入 core 两条路径都要查——不注入时没有 [`inject_core`] 的键冲突兜底。
 fn reject_core_names(loaded: &BTreeMap<String, LoadedFile>) -> Result<(), ModuleError> {
-    if let Some(k) = loaded
-        .keys()
-        .find(|k| k.as_str() == CORE_ROOT || k.starts_with("core::"))
-    {
+    if let Some(k) = loaded.keys().find(|k| {
+        k.as_str() == CORE_ROOT
+            || k.starts_with("core::")
+            || k.as_str() == HOT_ROOT
+            || k.starts_with("lx::")
+    }) {
         let f = &loaded[k];
         return Err(ModuleError::new(
             "LX0295",
-            format!("`core` 是标准库保留的模块名，不能再定义自己的 `{k}`；请改名"),
+            format!("`core`/`lx` 是标准库保留的模块名，不能再定义自己的 `{k}`；请改名"),
             &f.path,
             &f.src,
             Span::new(0, 0),
@@ -623,6 +652,24 @@ fn inject_core(loaded: &mut BTreeMap<String, LoadedFile>) -> Result<(), ModuleEr
             },
         );
     }
+    // `lx::hot` 是唯一对外的热重载标准模块名（源文件放 core/hot.lx，但不注册 core::hot，
+    // 避免同一份源码在 sema/codegen 的 span 键表里撞车）。
+    loaded.insert(
+        HOT_ROOT.to_string(),
+        LoadedFile {
+            path: "@lx".into(),
+            src: Rc::from(""),
+            extra: Vec::new(),
+        },
+    );
+    loaded.insert(
+        format!("{HOT_ROOT}::hot"),
+        LoadedFile {
+            path: "@core/hot.lx".into(),
+            src: Rc::from(lf(HOT_SOURCE).as_ref()),
+            extra: Vec::new(),
+        },
+    );
     Ok(())
 }
 
@@ -786,10 +833,24 @@ fn expand_file_at(
             vec![CORE_ROOT.to_string()],
             Span::new(core_start, out.len()),
         );
-        // 去掉 `core` 锚点后根展开不会再走一遍子模块（`core::str` 的键带 `::`，
-        // 不是根的直接子），避免同一份源码进两次
+        // `lx::hot` 别名根紧跟 core 输出，保证标准库模块先于用户模块注册。
+        if loaded.contains_key(HOT_ROOT) {
+            let lx_start = out.len();
+            out.push_str(&format!("mod {HOT_ROOT} {{\n"));
+            emit(
+                &[HOT_ROOT.to_string()],
+                &loaded,
+                &mut out,
+                &mut chunks,
+                &mut mod_spans,
+            );
+            out.push_str("\n}\n");
+            mod_spans.insert(vec![HOT_ROOT.to_string()], Span::new(lx_start, out.len()));
+        }
+        // 去掉 `core`/`lx` 锚点后根展开不会再走一遍子模块，避免同一份源码进两次
         let mut user_loaded = loaded.clone();
         user_loaded.remove(CORE_ROOT);
+        user_loaded.remove(HOT_ROOT);
         emit(&[], &user_loaded, &mut out, &mut chunks, &mut mod_spans);
     } else {
         emit(&[], &loaded, &mut out, &mut chunks, &mut mod_spans);

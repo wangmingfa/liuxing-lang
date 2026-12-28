@@ -1,0 +1,698 @@
+// lx::hot —— 开发环境热重载的通用快照编码层。
+//
+// 线协议（TLV，全部小端）：
+//   value  := kind:u8, len:u32, payload[len]
+//   object := count:u32, { name_len:u16, name_utf8, value } * count
+//   seq    := count:u32, { value } * count
+//   set    := count:u32, { value } * count
+//   map    := count:u32, { key:value, val:value } * count
+//   enum   := variant_len:u16, variant_utf8, payload:value
+//   option := 空（None）或 inner:value（Some）
+//
+// 本模块只提供 wire 编解码、字段/索引访问、资源 ID 注册表与快照外壳；
+// 结构体/枚举的字段遍历由编译器为热构建可达类型生成的类型描述符驱动。
+
+pub const FORMAT_VERSION: u32 = 1
+pub const SNAPSHOT_MAGIC: str = "LXHOT001"
+
+pub const TAG_NULL: u8 = 0
+pub const TAG_BOOL: u8 = 1
+pub const TAG_I64: u8 = 2
+pub const TAG_U64: u8 = 3
+pub const TAG_F32: u8 = 4
+pub const TAG_F64: u8 = 5
+pub const TAG_STR: u8 = 6
+pub const TAG_BYTES: u8 = 7
+pub const TAG_OBJECT: u8 = 8
+pub const TAG_SEQ: u8 = 9
+pub const TAG_SET: u8 = 10
+pub const TAG_MAP: u8 = 11
+pub const TAG_ENUM: u8 = 12
+pub const TAG_OPTION: u8 = 13
+pub const TAG_REF: u8 = 14
+
+/// 快照编解码错误；跨版本结构不兼容、数据截断、字段类型不匹配都报它。
+pub struct HotError {
+    message: str,
+}
+
+impl HotError {
+    fn new(message: str): HotError {
+        return HotError { message: message }
+    }
+
+    fn message(&self): str {
+        return self.message
+    }
+}
+
+#[ffi(symbol = "lx_hot_f32_bits")]
+extern fn hot_f32_bits(x: f32): u32;
+#[ffi(symbol = "lx_hot_f32_from_bits")]
+extern fn hot_f32_from_bits(bits: u32): f32;
+#[ffi(symbol = "lx_hot_f64_bits")]
+extern fn hot_f64_bits(x: f64): u64;
+#[ffi(symbol = "lx_hot_f64_from_bits")]
+extern fn hot_f64_from_bits(bits: u64): f64;
+
+fn append_u16_le(out: &mut Vec<u8>, v: u16) {
+    out.push((v & 0xFF) as u8)
+    out.push(((v >> 8) & 0xFF) as u8)
+}
+
+fn append_u32_le(out: &mut Vec<u8>, v: u32) {
+    out.push((v & 0xFF) as u8)
+    out.push(((v >> 8) & 0xFF) as u8)
+    out.push(((v >> 16) & 0xFF) as u8)
+    out.push(((v >> 24) & 0xFF) as u8)
+}
+
+fn append_u64_le(out: &mut Vec<u8>, v: u64) {
+    let mut i: u32 = 0
+    while i < 8 {
+        out.push(((v >> (i * 8)) & 0xFF) as u8)
+        i = i + 1
+    }
+}
+
+fn copy_bytes(src: &[u8], start: usize, end: usize): Vec<u8> {
+    let mut out: Vec<u8> = Vec::new()
+    let mut i = start
+    while i < end {
+        out.push(src[i])
+        i = i + 1
+    }
+    return out
+}
+
+fn append_bytes(out: &mut Vec<u8>, src: &[u8]) {
+    let mut i: usize = 0
+    while i < src.len() {
+        out.push(src[i])
+        i = i + 1
+    }
+}
+
+fn read_u16_le(data: &[u8], pos: usize): u16 raise HotError {
+    if pos + 2 > data.len() {
+        raise HotError::new("hot: 截断的 u16")
+    }
+    let a = data[pos] as u32
+    let b = data[pos + 1] as u32
+    return (a | (b << 8)) as u16
+}
+
+fn read_u32_le(data: &[u8], pos: usize): u32 raise HotError {
+    if pos + 4 > data.len() {
+        raise HotError::new("hot: 截断的 u32")
+    }
+    let a = data[pos] as u32
+    let b = data[pos + 1] as u32
+    let c = data[pos + 2] as u32
+    let d = data[pos + 3] as u32
+    return a | (b << 8) | (c << 16) | (d << 24)
+}
+
+fn read_u64_le(data: &[u8], pos: usize): u64 raise HotError {
+    if pos + 8 > data.len() {
+        raise HotError::new("hot: 截断的 u64")
+    }
+    let mut v: u64 = 0
+    let mut i: u32 = 0
+    while i < 8 {
+        v = v | ((data[pos + i as usize] as u64) << (i * 8))
+        i = i + 1
+    }
+    return v
+}
+
+fn is_container(kind: u8): bool {
+    return kind == TAG_OBJECT || kind == TAG_SEQ || kind == TAG_SET || kind == TAG_MAP
+}
+
+fn frame_bounds(data: &[u8], start: usize): (u8, usize, usize) raise HotError {
+    if start + 5 > data.len() {
+        raise HotError::new("hot: 截断的值帧")
+    }
+    let kind = data[start]
+    let len = read_u32_le(data, start + 1) as usize
+    let ps = start + 5
+    if len > data.len() - ps {
+        raise HotError::new("hot: 值帧长度越界")
+    }
+    return (kind, ps, ps + len)
+}
+
+fn decode_utf8(data: &[u8], start: usize, end: usize, what: str): str raise HotError {
+    let bytes = copy_bytes(data, start, end)
+    match str::from_utf8(bytes) {
+        Some(s) => {
+            return s
+        }
+        None => {
+            raise HotError::new("hot: " + what + " 不是合法 UTF-8")
+        }
+    }
+}
+
+/// 把一个值编码成 TLV 字节。构造器选择值的形状，后续 `put_*` / `push_*` 填充。
+pub struct Encoder {
+    kind: u8,
+    count: u32,
+    buf: Vec<u8>,
+}
+
+impl Encoder {
+    fn null(): Encoder {
+        return Encoder { kind: TAG_NULL, count: 0, buf: Vec::new() }
+    }
+
+    fn from_bool(v: bool): Encoder {
+        let mut b: Vec<u8> = Vec::new()
+        if v {
+            b.push(1)
+        } else {
+            b.push(0)
+        }
+        return Encoder { kind: TAG_BOOL, count: 0, buf: b }
+    }
+
+    fn from_i64(v: i64): Encoder {
+        let mut b: Vec<u8> = Vec::new()
+        append_u64_le(&mut b, v as u64)
+        return Encoder { kind: TAG_I64, count: 0, buf: b }
+    }
+
+    fn from_u64(v: u64): Encoder {
+        let mut b: Vec<u8> = Vec::new()
+        append_u64_le(&mut b, v)
+        return Encoder { kind: TAG_U64, count: 0, buf: b }
+    }
+
+    fn from_f32(v: f32): Encoder {
+        let mut b: Vec<u8> = Vec::new()
+        append_u32_le(&mut b, hot_f32_bits(v))
+        return Encoder { kind: TAG_F32, count: 0, buf: b }
+    }
+
+    fn from_f64(v: f64): Encoder {
+        let mut b: Vec<u8> = Vec::new()
+        append_u64_le(&mut b, hot_f64_bits(v))
+        return Encoder { kind: TAG_F64, count: 0, buf: b }
+    }
+
+    fn from_str(v: str): Encoder {
+        let b = v.to_bytes()
+        return Encoder { kind: TAG_STR, count: 0, buf: b }
+    }
+
+    fn from_bytes(v: &[u8]): Encoder {
+        let mut b: Vec<u8> = Vec::new()
+        append_bytes(&mut b, v)
+        return Encoder { kind: TAG_BYTES, count: 0, buf: b }
+    }
+
+    fn object(): Encoder {
+        return Encoder { kind: TAG_OBJECT, count: 0, buf: Vec::new() }
+    }
+
+    fn seq(): Encoder {
+        return Encoder { kind: TAG_SEQ, count: 0, buf: Vec::new() }
+    }
+
+    fn set(): Encoder {
+        return Encoder { kind: TAG_SET, count: 0, buf: Vec::new() }
+    }
+
+    fn map(): Encoder {
+        return Encoder { kind: TAG_MAP, count: 0, buf: Vec::new() }
+    }
+
+    fn none(): Encoder {
+        return Encoder { kind: TAG_OPTION, count: 0, buf: Vec::new() }
+    }
+
+    fn some(v: Encoder): Encoder {
+        return Encoder { kind: TAG_OPTION, count: 0, buf: v.to_bytes() }
+    }
+
+    fn variant(name: str, payload: Encoder): Encoder {
+        let mut b: Vec<u8> = Vec::new()
+        let nb = name.to_bytes()
+        append_u16_le(&mut b, nb.len() as u16)
+        append_bytes(&mut b, &nb[..])
+        append_bytes(&mut b, &payload.to_bytes()[..])
+        return Encoder { kind: TAG_ENUM, count: 0, buf: b }
+    }
+
+    fn reference(id: u64): Encoder {
+        let mut b: Vec<u8> = Vec::new()
+        append_u64_le(&mut b, id)
+        return Encoder { kind: TAG_REF, count: 0, buf: b }
+    }
+
+    fn kind(&self): u8 {
+        return self.kind
+    }
+
+    fn count(&self): u32 {
+        return self.count
+    }
+
+    fn put_name(&mut self, name: str) {
+        let nb = name.to_bytes()
+        append_u16_le(&mut self.buf, nb.len() as u16)
+        append_bytes(&mut self.buf, &nb[..])
+    }
+
+    fn put_value(&mut self, name: str, child: Encoder) {
+        self.put_name(name)
+        let b = child.to_bytes()
+        append_bytes(&mut self.buf, &b[..])
+        self.count = self.count + 1
+    }
+
+    fn put_null(&mut self, name: str) {
+        self.put_value(name, Encoder::null())
+    }
+
+    fn put_bool(&mut self, name: str, v: bool) {
+        self.put_value(name, Encoder::from_bool(v))
+    }
+
+    fn put_i64(&mut self, name: str, v: i64) {
+        self.put_value(name, Encoder::from_i64(v))
+    }
+
+    fn put_u64(&mut self, name: str, v: u64) {
+        self.put_value(name, Encoder::from_u64(v))
+    }
+
+    fn put_f32(&mut self, name: str, v: f32) {
+        self.put_value(name, Encoder::from_f32(v))
+    }
+
+    fn put_f64(&mut self, name: str, v: f64) {
+        self.put_value(name, Encoder::from_f64(v))
+    }
+
+    fn put_str(&mut self, name: str, v: str) {
+        self.put_value(name, Encoder::from_str(v))
+    }
+
+    fn put_bytes(&mut self, name: str, v: &[u8]) {
+        self.put_value(name, Encoder::from_bytes(v))
+    }
+
+    fn put_none(&mut self, name: str) {
+        self.put_value(name, Encoder::none())
+    }
+
+    fn push_value(&mut self, child: Encoder) {
+        let b = child.to_bytes()
+        append_bytes(&mut self.buf, &b[..])
+        self.count = self.count + 1
+    }
+
+    fn push_null(&mut self) {
+        self.push_value(Encoder::null())
+    }
+
+    fn push_bool(&mut self, v: bool) {
+        self.push_value(Encoder::from_bool(v))
+    }
+
+    fn push_i64(&mut self, v: i64) {
+        self.push_value(Encoder::from_i64(v))
+    }
+
+    fn push_u64(&mut self, v: u64) {
+        self.push_value(Encoder::from_u64(v))
+    }
+
+    fn push_f32(&mut self, v: f32) {
+        self.push_value(Encoder::from_f32(v))
+    }
+
+    fn push_f64(&mut self, v: f64) {
+        self.push_value(Encoder::from_f64(v))
+    }
+
+    fn push_str(&mut self, v: str) {
+        self.push_value(Encoder::from_str(v))
+    }
+
+    fn push_none(&mut self) {
+        self.push_value(Encoder::none())
+    }
+
+    fn put_entry(&mut self, key: Encoder, value: Encoder) {
+        let kb = key.to_bytes()
+        let vb = value.to_bytes()
+        append_bytes(&mut self.buf, &kb[..])
+        append_bytes(&mut self.buf, &vb[..])
+        self.count = self.count + 1
+    }
+
+    fn to_bytes(self): Vec<u8> {
+        let mut payload: Vec<u8> = Vec::new()
+        if is_container(self.kind) {
+            append_u32_le(&mut payload, self.count)
+        }
+        append_bytes(&mut payload, &self.buf[..])
+        let mut out: Vec<u8> = Vec::new()
+        out.push(self.kind)
+        append_u32_le(&mut out, payload.len() as u32)
+        append_bytes(&mut out, &payload[..])
+        return out
+    }
+}
+
+/// 一个已校验的 TLV 值；子值按需解析并复制到独立 payload。
+pub struct Decoder {
+    kind: u8,
+    payload: Vec<u8>,
+}
+
+impl Decoder {
+    fn new(raw: &[u8]): Decoder raise HotError {
+        let (kind, ps, pe) = frame_bounds(raw, 0) or { raise e }
+        if pe != raw.len() {
+            raise HotError::new("hot: 值帧后存在多余字节")
+        }
+        return Decoder { kind: kind, payload: copy_bytes(raw, ps, pe) }
+    }
+
+    fn kind(&self): u8 {
+        return self.kind
+    }
+
+    fn expect_kind(&self, want: u8, what: str) raise HotError {
+        if self.kind != want {
+            raise HotError::new("hot: 期望 " + what + "，实际 kind=" + to_string(self.kind))
+        }
+    }
+
+    fn container_count(&self): usize raise HotError {
+        if !is_container(self.kind) {
+            raise HotError::new("hot: 当前值不是容器")
+        }
+        let n = read_u32_le(&self.payload[..], 0) or { raise e }
+        return n as usize
+    }
+
+    fn len(&self): usize raise HotError {
+        return self.container_count() or { raise e }
+    }
+
+    fn is_empty(&self): bool raise HotError {
+        let n = self.container_count() or { raise e }
+        return n == 0
+    }
+
+    fn as_bool(&self): bool raise HotError {
+        self.expect_kind(TAG_BOOL, "bool") or { raise e }
+        if self.payload.len() != 1 {
+            raise HotError::new("hot: bool 载荷长度非法")
+        }
+        return self.payload[0] != 0
+    }
+
+    fn as_i64(&self): i64 raise HotError {
+        self.expect_kind(TAG_I64, "i64") or { raise e }
+        if self.payload.len() != 8 {
+            raise HotError::new("hot: i64 载荷长度非法")
+        }
+        let bits = read_u64_le(&self.payload[..], 0) or { raise e }
+        return bits as i64
+    }
+
+    fn as_u64(&self): u64 raise HotError {
+        self.expect_kind(TAG_U64, "u64") or { raise e }
+        if self.payload.len() != 8 {
+            raise HotError::new("hot: u64 载荷长度非法")
+        }
+        return read_u64_le(&self.payload[..], 0) or { raise e }
+    }
+
+    fn as_f32(&self): f32 raise HotError {
+        self.expect_kind(TAG_F32, "f32") or { raise e }
+        if self.payload.len() != 4 {
+            raise HotError::new("hot: f32 载荷长度非法")
+        }
+        let bits = read_u32_le(&self.payload[..], 0) or { raise e }
+        return hot_f32_from_bits(bits)
+    }
+
+    fn as_f64(&self): f64 raise HotError {
+        self.expect_kind(TAG_F64, "f64") or { raise e }
+        if self.payload.len() != 8 {
+            raise HotError::new("hot: f64 载荷长度非法")
+        }
+        let bits = read_u64_le(&self.payload[..], 0) or { raise e }
+        return hot_f64_from_bits(bits)
+    }
+
+    fn as_str(&self): str raise HotError {
+        self.expect_kind(TAG_STR, "str") or { raise e }
+        return decode_utf8(&self.payload[..], 0, self.payload.len(), "字符串") or { raise e }
+    }
+
+    fn as_bytes(&self): Vec<u8> {
+        return copy_bytes(&self.payload[..], 0, self.payload.len())
+    }
+
+    fn as_ref_id(&self): u64 raise HotError {
+        self.expect_kind(TAG_REF, "引用") or { raise e }
+        if self.payload.len() != 8 {
+            raise HotError::new("hot: 引用载荷长度非法")
+        }
+        return read_u64_le(&self.payload[..], 0) or { raise e }
+    }
+
+    // ---- object ----
+
+    fn field(&self, name: str): Decoder? raise HotError {
+        if self.kind != TAG_OBJECT {
+            raise HotError::new("hot: 期望 object 字段访问")
+        }
+        let n = self.container_count() or { raise e }
+        let mut pos: usize = 4
+        let mut i: usize = 0
+        while i < n {
+            let nl = read_u16_le(&self.payload[..], pos) or { raise e }
+            let nlen = nl as usize
+            let nstart = pos + 2
+            if nstart + nlen > self.payload.len() {
+                raise HotError::new("hot: object 字段名越界")
+            }
+            let fname = decode_utf8(&self.payload[..], nstart, nstart + nlen, "字段名") or { raise e }
+            pos = nstart + nlen
+            let (kind, ps, pe) = frame_bounds(&self.payload[..], pos) or { raise e }
+            if fname == name {
+                return Some(Decoder { kind: kind, payload: copy_bytes(&self.payload[..], ps, pe) })
+            }
+            pos = pe
+            i = i + 1
+        }
+        return None
+    }
+
+    fn has_field(&self, name: str): bool raise HotError {
+        match self.field(name) or { raise e } {
+            Some(_) => {
+                return true
+            }
+            None => {
+                return false
+            }
+        }
+    }
+
+    // ---- seq / set / map ----
+
+    fn frame_at(&self, want_kind: u8, index: usize): Decoder raise HotError {
+        if self.kind != want_kind {
+            raise HotError::new("hot: 当前值不是序列")
+        }
+        let n = self.container_count() or { raise e }
+        if index >= n {
+            raise HotError::new("hot: 序列下标越界")
+        }
+        let mut pos: usize = 4
+        let mut i: usize = 0
+        while i < n {
+            let (kind, ps, pe) = frame_bounds(&self.payload[..], pos) or { raise e }
+            if i == index {
+                return Decoder { kind: kind, payload: copy_bytes(&self.payload[..], ps, pe) }
+            }
+            pos = pe
+            i = i + 1
+        }
+        raise HotError::new("hot: 序列下标越界")
+    }
+
+    fn index(&self, index: usize): Decoder raise HotError {
+        if self.kind != TAG_SEQ && self.kind != TAG_SET {
+            raise HotError::new("hot: 当前值不是 seq/set")
+        }
+        return self.frame_at(self.kind, index) or { raise e }
+    }
+
+    fn entry(&self, index: usize): (Decoder, Decoder) raise HotError {
+        if self.kind != TAG_MAP {
+            raise HotError::new("hot: 当前值不是 map")
+        }
+        let n = self.container_count() or { raise e }
+        if index >= n {
+            raise HotError::new("hot: map 下标越界")
+        }
+        let mut pos: usize = 4
+        let mut i: usize = 0
+        while i < n {
+            let (kk, kps, kpe) = frame_bounds(&self.payload[..], pos) or { raise e }
+            let (vk, vps, vpe) = frame_bounds(&self.payload[..], kpe) or { raise e }
+            if i == index {
+                let kd = Decoder { kind: kk, payload: copy_bytes(&self.payload[..], kps, kpe) }
+                let vd = Decoder { kind: vk, payload: copy_bytes(&self.payload[..], vps, vpe) }
+                return (kd, vd)
+            }
+            pos = vpe
+            i = i + 1
+        }
+        raise HotError::new("hot: map 下标越界")
+    }
+
+    // ---- enum ----
+
+    fn variant_name(&self): str raise HotError {
+        self.expect_kind(TAG_ENUM, "enum") or { raise e }
+        let nl = read_u16_le(&self.payload[..], 0) or { raise e }
+        let nlen = nl as usize
+        if 2 + nlen > self.payload.len() {
+            raise HotError::new("hot: 枚举变体名越界")
+        }
+        return decode_utf8(&self.payload[..], 2, 2 + nlen, "变体名") or { raise e }
+    }
+
+    fn variant_payload(&self): Decoder raise HotError {
+        self.expect_kind(TAG_ENUM, "enum") or { raise e }
+        let nl = read_u16_le(&self.payload[..], 0) or { raise e }
+        let nlen = nl as usize
+        let start = 2 + nlen
+        if start > self.payload.len() {
+            raise HotError::new("hot: 枚举变体名越界")
+        }
+        let (kind, ps, pe) = frame_bounds(&self.payload[..], start) or { raise e }
+        if pe != self.payload.len() {
+            raise HotError::new("hot: 枚举载荷后存在多余字节")
+        }
+        return Decoder { kind: kind, payload: copy_bytes(&self.payload[..], ps, pe) }
+    }
+
+    // ---- option ----
+
+    fn option_some(&self): bool raise HotError {
+        self.expect_kind(TAG_OPTION, "option") or { raise e }
+        return self.payload.len() > 0
+    }
+
+    fn option_value(&self): Decoder raise HotError {
+        self.expect_kind(TAG_OPTION, "option") or { raise e }
+        if self.payload.len() == 0 {
+            raise HotError::new("hot: 对 None 取 Some 值")
+        }
+        let (kind, ps, pe) = frame_bounds(&self.payload[..], 0) or { raise e }
+        if pe != self.payload.len() {
+            raise HotError::new("hot: option 载荷后存在多余字节")
+        }
+        return Decoder { kind: kind, payload: copy_bytes(&self.payload[..], ps, pe) }
+    }
+}
+
+/// 给顶层的 TLV 值加上快照格式头（8 字节 magic + version）。
+pub fn encode_snapshot(value: Vec<u8>): Vec<u8> {
+    let mut out: Vec<u8> = Vec::new()
+    let mb = SNAPSHOT_MAGIC.to_bytes()
+    append_bytes(&mut out, &mb[..])
+    append_u32_le(&mut out, FORMAT_VERSION)
+    append_bytes(&mut out, &value[..])
+    return out
+}
+
+/// 校验快照格式头，返回其中的值帧字节。
+pub fn decode_snapshot(raw: &[u8]): Vec<u8> raise HotError {
+    let mb = SNAPSHOT_MAGIC.to_bytes()
+    if raw.len() < mb.len() + 4 {
+        raise HotError::new("hot: 快照数据过短")
+    }
+    let mut i: usize = 0
+    while i < mb.len() {
+        if raw[i] != mb[i] {
+            raise HotError::new("hot: 快照 magic 不匹配")
+        }
+        i = i + 1
+    }
+    let ver = read_u32_le(raw, mb.len()) or { raise e }
+    if ver != FORMAT_VERSION {
+        raise HotError::new("hot: 不支持快照格式版本 " + to_string(ver))
+    }
+    return copy_bytes(raw, mb.len() + 4, raw.len())
+}
+
+/// 外部资源（窗口、终端 PTY、LSP 子进程等）的稳定句柄；快照只记录 ID，不复制句柄。
+#[derive(Eq, Ord, Hash)]
+pub copy struct ResourceId {
+    id: u64,
+}
+
+impl ResourceId {
+    fn new(id: u64): ResourceId {
+        return ResourceId { id: id }
+    }
+
+    fn id(&self): u64 {
+        return self.id
+    }
+}
+
+pub copy struct ResourceEntry {
+    pub id: ResourceId,
+    pub kind: str,
+    pub name: str,
+}
+
+/// 资源注册表：热重载恢复时按 `ResourceId` 查回或重新绑定宿主资源。
+pub struct ResourceRegistry {
+    next_id: u64,
+    entries: Vec<ResourceEntry>,
+}
+
+impl ResourceRegistry {
+    fn new(): ResourceRegistry {
+        return ResourceRegistry { next_id: 1, entries: Vec::new() }
+    }
+
+    fn register(&mut self, kind: str, name: str): ResourceId {
+        let id = ResourceId::new(self.next_id)
+        self.next_id = self.next_id + 1
+        self.entries.push(ResourceEntry { id: id, kind: kind, name: name })
+        return id
+    }
+
+    fn lookup(&self, id: ResourceId): ResourceEntry? {
+        let mut i: usize = 0
+        while i < self.entries.len() {
+            let e = &self.entries[i]
+            if e.id.id == id.id {
+                return Some(ResourceEntry { id: e.id, kind: e.kind, name: e.name })
+            }
+            i = i + 1
+        }
+        return None
+    }
+
+    fn len(&self): usize {
+        return self.entries.len()
+    }
+}

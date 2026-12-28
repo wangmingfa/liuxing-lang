@@ -1,0 +1,143 @@
+// tests/core/hot_core.lx：lx::hot（TLV 快照编码层）回归。
+// 由 crates/lx/tests/hot.rs 比对输出。
+
+use lx::hot::Encoder
+use lx::hot::Decoder
+use lx::hot::ResourceId
+use lx::hot::ResourceRegistry
+
+fn decode_err_catch(data: &[u8]): str {
+    let _ = lx::hot::decode_snapshot(data) or { return e.message() }
+    return "ok"
+}
+
+fn new_err_catch(data: &[u8]): str {
+    let _ = Decoder::new(data) or { return e.message() }
+    return "ok"
+}
+
+fn main() {
+    let mut e = Encoder::object()
+    e.put_bool("flag", true)
+    e.put_i64("neg", -42)
+    e.put_u64("max", 18446744073709551615)
+    e.put_f32("f32", -0.25)
+    e.put_f64("f64", 0.1)
+    e.put_str("utf8", "流星😀")
+    let mut rb: Vec<u8> = Vec::new()
+    rb.push(0)
+    rb.push(1)
+    rb.push(255)
+    e.put_bytes("raw", &rb[..])
+    e.put_none("none")
+    e.put_value("some", Encoder::some(Encoder::from_i64(7)))
+
+    let mut seq = Encoder::seq()
+    seq.push_i64(1)
+    seq.push_str("two")
+    seq.push_bool(false)
+    e.put_value("seq", seq)
+
+    let mut set = Encoder::set()
+    set.push_str("b")
+    set.push_str("a")
+    e.put_value("set", set)
+
+    let mut map = Encoder::map()
+    map.put_entry(Encoder::from_str("k1"), Encoder::from_i64(10))
+    map.put_entry(Encoder::from_i64(-2), Encoder::from_str("v2"))
+    e.put_value("map", map)
+
+    e.put_value("unit", Encoder::variant("Empty", Encoder::null()))
+    let mut payload = Encoder::seq()
+    payload.push_i64(3)
+    payload.push_i64(4)
+    e.put_value("tuple", Encoder::variant("Pair", payload))
+    e.put_value("ref", Encoder::reference(99))
+
+    let raw = e.to_bytes()
+    let snap = lx::hot::encode_snapshot(raw)
+    let body = lx::hot::decode_snapshot(&snap[..]) or { panic(e.message()) }
+    let d = Decoder::new(&body[..]) or { panic(e.message()) }
+
+    let flag = (d.field("flag") or { panic(e.message()) }) or { panic("flag") }
+    let fv = flag.as_bool() or { panic(e.message()) }
+    println("flag=" + to_string(fv))
+    let neg = (d.field("neg") or { panic(e.message()) }) or { panic("neg") }
+    let nv = neg.as_i64() or { panic(e.message()) }
+    println("neg=" + to_string(nv))
+    let max = (d.field("max") or { panic(e.message()) }) or { panic("max") }
+    let mv = max.as_u64() or { panic(e.message()) }
+    println("max=" + to_string(mv))
+    let f32v = (d.field("f32") or { panic(e.message()) }) or { panic("f32") }
+    println("f32=" + to_string(f32v.as_f32() or { panic(e.message()) }))
+    let f64v = (d.field("f64") or { panic(e.message()) }) or { panic("f64") }
+    println("f64=" + to_string(f64v.as_f64() or { panic(e.message()) }))
+    let utf = (d.field("utf8") or { panic(e.message()) }) or { panic("utf8") }
+    println("utf8=" + (utf.as_str() or { panic(e.message()) }))
+    let rawv = (d.field("raw") or { panic(e.message()) }) or { panic("raw") }
+    let rbs = rawv.as_bytes()
+    println("raw=" + to_string(rbs.len()) + ":" + to_string(rbs[2]))
+
+    let none = (d.field("none") or { panic(e.message()) }) or { panic("none") }
+    println("none_some=" + to_string(none.option_some() or { panic(e.message()) }))
+    let some = (d.field("some") or { panic(e.message()) }) or { panic("some") }
+    let sv = some.option_value() or { panic(e.message()) }
+    println("some=" + to_string(sv.as_i64() or { panic(e.message()) }))
+
+    let seq = (d.field("seq") or { panic(e.message()) }) or { panic("seq") }
+    let slen = seq.len() or { panic(e.message()) }
+    let si = seq.index(1) or { panic(e.message()) }
+    println("seq=" + to_string(slen) + ":" + (si.as_str() or { panic(e.message()) }))
+    let set = (d.field("set") or { panic(e.message()) }) or { panic("set") }
+    let set0 = set.index(0) or { panic(e.message()) }
+    println("set0=" + (set0.as_str() or { panic(e.message()) }))
+
+    let map = (d.field("map") or { panic(e.message()) }) or { panic("map") }
+    let (mk1, mv1) = map.entry(1) or { panic(e.message()) }
+    let k1 = mk1.as_i64() or { panic(e.message()) }
+    let v1 = mv1.as_str() or { panic(e.message()) }
+    println("map1=" + to_string(k1) + ":" + v1)
+
+    let unit = (d.field("unit") or { panic(e.message()) }) or { panic("unit") }
+    println("unit=" + (unit.variant_name() or { panic(e.message()) }))
+    let tuple = (d.field("tuple") or { panic(e.message()) }) or { panic("tuple") }
+    let tn = tuple.variant_name() or { panic(e.message()) }
+    let tp = tuple.variant_payload() or { panic(e.message()) }
+    println("tuple=" + tn + ":" + to_string(tp.len() or { panic(e.message()) }))
+    let rf = (d.field("ref") or { panic(e.message()) }) or { panic("ref") }
+    println("ref=" + to_string(rf.as_ref_id() or { panic(e.message()) }))
+
+    // 兼容：未知字段解码时跳过，缺失字段返回 None。
+    let mut newer = Encoder::object()
+    newer.put_i64("keep", 5)
+    newer.put_str("added_later", "ignored")
+    let nb = newer.to_bytes()
+    let nd = Decoder::new(&nb[..]) or { panic("decode newer") }
+    let keep = (nd.field("keep") or { panic(e.message()) }) or { panic("keep") }
+    println("keep=" + to_string(keep.as_i64() or { panic(e.message()) }))
+    println("missing=" + to_string(nd.has_field("missing") or { panic(e.message()) }))
+
+    // 格式头/截断校验。
+    let bm = "BADMAGIC0000".to_bytes()
+    println("bad_magic=" + decode_err_catch(&bm[..]))
+    let bs = "123".to_bytes()
+    println("bad_short=" + decode_err_catch(&bs[..]))
+    let mut bf: Vec<u8> = Vec::new()
+    bf.push(2)
+    bf.push(8)
+    bf.push(0)
+    bf.push(0)
+    bf.push(0)
+    bf.push(1)
+    println("bad_frame=" + new_err_catch(&bf[..]))
+
+    let mut reg = ResourceRegistry::new()
+    let r1 = reg.register("window", "main")
+    let r2 = reg.register("pty", "term-1")
+    println("rids=" + to_string(r1.id()) + "," + to_string(r2.id()))
+    let got = reg.lookup(r2) or { panic("missing resource") }
+    println("resource=" + got.kind + ":" + got.name)
+    let same = ResourceId::new(2)
+    println("rid_eq=" + to_string(r2.eq(&same)))
+}

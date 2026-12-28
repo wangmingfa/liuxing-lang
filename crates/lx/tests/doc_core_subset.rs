@@ -47,6 +47,7 @@ fn base_layer_is_closed() {
     let base = str_table(&module, "CORE_BASE");
     let json = str_table(&module, "CORE_JSON");
     let net = str_table(&module, "CORE_NET");
+    let hot = str_table(&module, "CORE_HOT");
 
     // 1. 分层表要覆盖 core/ 里所有模块，新增模块必须挂到某一层
     let mut on_disk: Vec<String> = std::fs::read_dir(repo_root().join("core"))
@@ -58,7 +59,13 @@ fn base_layer_is_closed() {
         })
         .collect();
     on_disk.sort();
-    let mut tiered: Vec<String> = base.iter().chain(&json).chain(&net).cloned().collect();
+    let mut tiered: Vec<String> = base
+        .iter()
+        .chain(&json)
+        .chain(&net)
+        .chain(&hot)
+        .cloned()
+        .collect();
     tiered.sort();
     tiered.dedup();
     assert_eq!(

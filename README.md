@@ -2,7 +2,7 @@
 
 <img src="assets/logo-badge.png" width="112" alt="Liuxing logo">
 
-一门系统级编程语言。设计文档 [docs/design/DESIGN.md](docs/design/DESIGN.md)（v0.3），核心语言规范 [docs/design/SPEC-CORE.md](docs/design/SPEC-CORE.md)（v0.64，§17 为诊断码表）。
+一门系统级编程语言。设计文档 [docs/design/DESIGN.md](docs/design/DESIGN.md)（v0.3），核心语言规范 [docs/design/SPEC-CORE.md](docs/design/SPEC-CORE.md)（v1.35，§17 为诊断码表）。
 
 **新手从这里开始：[官方教程](docs/tutorial/00.index.md)**（01 认识语言 → 18 语法速查）；设计专题在 [docs/design/](docs/design/)。
 
@@ -20,8 +20,8 @@ Liuxing 的设计借鉴了 Rust、MoonBit 等语言的优秀理念，也受益�
 - **错误处理三通道**：`T raise E` 可恢复错误（自动上抛、`raise`/`or` 就地处理、`raise?` 多态）+ 可选值 `T?` + `?` 传播 + `catch` 运行时 panic 边界；旧的 `Result<T,E>`/`Result::Ok`/`Result::Err` 已退役并报 `LX0358`，静默丢弃可选值会告警。
 - **惰性迭代器链**：`v.iter().map(f).filter(g).take(3)` 一路链式接下去，句柄是小结构、可复制。
 - **模块系统 v2**：目录即模块树、`@` 包根、全路径符号键、跨模块重名、`use ... as`、`lx.toml [deps]` 本地路径 / git 仓库依赖 + `lx.lock` 锁定。
-- **工具链一体**：`check` / `build` / `run` / `fmt` / `doc` / `test` / `bench` / `lsp`（根目录 `./bench-compare.sh` 可并排对比 Lx 与 Rust / Go / MoonBit 同名基准）；教程与设计稿里的代码块是活的——真的编译、运行并逐行核对输出。
-- **标准库用 lx 自己写**：`core/` 的算法层（字符串、`Vec`、`Map`、`Set`、JSON）用 lx 实现，与内建逐项对齐。
+- **工具链一体**：`check` / `build` / `run` / `dev` / `fmt` / `doc` / `test` / `bench` / `lsp`（根目录 `./bench-compare.sh` 可并排对比 Lx 与 Rust / Go / MoonBit 同名基准）；教程与设计稿里的代码块是活的——真的编译、运行并逐行核对输出。
+- **标准库用 lx 自己写**：`core/` 的算法层（字符串、`Vec`、`Map`、`Set`、JSON）用 lx 实现，与内建逐项对齐；`lx::hot` 提供热重载快照 TLV 编解码与资源句柄层。
 
 ## 当前进度与开发细节
 

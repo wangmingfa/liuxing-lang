@@ -8925,7 +8925,12 @@ impl Codegen {
              #include <sys/stat.h>\n\n\
              #endif\n\
              /* 浮点方法 sqrt/pow/floor/ceil 走 libm；-lm 在链接期补 */\n\
-             #include <math.h>\n\
+             #include <math.h>\n\\
+             /* lx::hot 浮点位模式转换；static inline 随公共头进入每个 split 单元 */\n\
+             static inline uint32_t lx_hot_f32_bits(float v) { uint32_t u; memcpy(&u, &v, sizeof u); return u; }\n\
+             static inline float lx_hot_f32_from_bits(uint32_t u) { float v; memcpy(&v, &u, sizeof v); return v; }\n\
+             static inline uint64_t lx_hot_f64_bits(double v) { uint64_t u; memcpy(&u, &v, sizeof u); return u; }\n\
+             static inline double lx_hot_f64_from_bits(uint64_t u) { double v; memcpy(&v, &u, sizeof v); return v; }\n\
              /* Windows：MinGW 没有 sysconf/_SC_NPROCESSORS_ONLN，核数改用 Win32 */\n\
              #ifdef _WIN32\n\
              #define WIN32_LEAN_AND_MEAN\n\

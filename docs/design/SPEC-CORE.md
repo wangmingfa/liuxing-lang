@@ -1,5 +1,7 @@
 # Liuxing 核心语言规范：语法与类型系统
 
+v1.35（标准库新增 `lx::hot` 热重载快照编码模块：`core/hot.lx` 以 `lx::hot` 命名空间注入（不暴露 `core::hot`），保留名新增 `lx`；提供小端 TLV 编码 `Encoder` / 解码 `Decoder`、快照头 `encode_snapshot`/`decode_snapshot`、`HotError`、`ResourceId`/`ResourceRegistry` 与浮点位模式运行库 helper `lx_hot_f{32,64}_{bits,from_bits}`；兼容策略为按字段名读取、未知字段跳过、缺失字段由调用方补默认；§6.23 与 22.reference 同步）
+
 v1.34（整数 `/` 与 `%` 运行期守卫补齐 SPEC §12 第 3 条「除零 panic」并扩展 `MIN / -1` 口径：全部整数宽度在 `gen_binary_apply` 内联语句表达式守卫——两侧先按源码顺序绑临时量各只求值一次，除数为零 panic `整数除法: 除数为零`，有符号 `MIN / -1` 与 `MIN % -1` panic `整数除法: 溢出`（走 `lx_panic_raise`、可 `catch`、未捕获退出码 101），不再裸落 C `/`/`%` 触发 SIGFPE/UB；浮点 `/` 与 `%` 不检查；教程 04 §4.6 同步）
 
 v1.33（标准库时间扩展 P2：新增纯 lx 模块 `core/time.lx`（`core::time`，登记 `CORE_FILES` 与 `CORE_BASE`），提供 `#[derive(Eq)] pub copy struct DateTime`（含 `Display`）与 `Duration`（含 `from_*`/`as_*`/`add`/`sub`/`neg`/`abs`/`is_zero`/`is_negative`），以及 `utc_from_sec`/`utc_from_millis`/`now_utc`/`to_unix_sec`/`to_unix_millis`/`format_rfc3339`/`parse_rfc3339`/`is_valid_datetime` 8 个函数；时间域与 `utc_iso` 一致，RFC 3339 严格子集、解析失败 `raise str`（`rfc3339:` 前缀）、域越界与 `Duration` 溢出确定性 panic；教程 18.13.1 与 22.reference 同步）
@@ -40,6 +42,7 @@ v1.20（v1.20 落地 TLS 服务端阶段 2a：`TlsServerConfig::set_alpn(protoco
 
 | 版本 | 内容 |
 |---|---|
+| v1.35 | 新增热重载快照编码模块 `lx::hot`（源文件 `core/hot.lx`，保留命名空间 `lx`，不注册 `core::hot`）：TLV 值帧/object/seq/set/map/enum/option/ref、`Encoder`/`Decoder`、字段名兼容读取、`encode_snapshot`/`decode_snapshot`、`HotError`、`ResourceId`/`ResourceRegistry` |
 | v1.34 | 整数 `/` 与 `%` 运行期检查：全部整数宽度零除数 panic `整数除法: 除数为零`、有符号 `MIN / -1` 与 `MIN % -1` panic `整数除法: 溢出`（`lx_panic_raise`，可 `catch`、未捕获退出码 101，不再是 C UB/SIGFPE）；浮点 `/` 与 `%` 不检查 |
 | v1.33 | 新增纯 lx 模块 `core::time`（`core/time.lx`）：`DateTime`/`Duration` 两个 copy 结构体、RFC 3339 解析/格式化（严格子集、UTC `Z` 输出 3/6/9 位小数）、`now_utc`、与 `utc_iso` 同域的 epoch 秒/毫秒互转；解析 `raise str`，域越界与 `Duration` 溢出 panic |
 | v1.32 | 标准库数值扩展 P1：浮点 `round`/`trunc`/`is_nan`/`sin`/`cos`/`log`/`exp`；整数 `checked_*`（8 个，失败返回 `None`）、`wrapping_*`（6 个，补码回绕、移位掩码）、`div_ceil`（零除数/结果溢出 panic）、`count_ones`/`leading_zeros`（`u32`）；`str.to_i64_radix`/`to_u64_radix`（`core/str.lx`，radix 2..=36、整串消费、越界 `None`） |
@@ -998,6 +1001,18 @@ let n = { let t = read(path)?; parse(t)? } catch { 0 }
 5. **破坏性变更**：`char` 从 8 位扩到 32 位、`s[i]` 从 `char` 变 `u8`、`chars()` 从 `Vec<u32>` 变 `Vec<char>`、`split("")` 从整串一段变按码点切。v0.76 之前的代码需要按上表逐处调整。
 
 # 7. 语句
+
+## 6.23 热重载快照模块 `lx::hot`
+
+`lx::hot` 是开发环境热重载的通用状态编码层，源文件位于 `core/hot.lx`，但只注入为 `lx::hot`（不暴露 `core::hot`）；`lx` 与 `core` 同为保留模块根（用户定义 `lx`/`lx::…` 报 `LX0295`）。模块只提供 wire 编解码与资源 ID 抽象，结构体/枚举的字段遍历由编译器为热构建可达类型生成的类型描述符驱动。
+
+- **TLV 线协议**（全部小端）：值帧 `kind:u8, len:u32, payload[len]`；`object`/`seq`/`set`/`map` 的 payload 以 `count:u32` 开头，`object` 字段记录为 `name_len:u16, name_utf8, value`，`map` 记录为 `key:value`，`enum` 为 `variant_len:u16, variant_utf8, payload:value`，`option` 空载荷表示 `None`、内层值帧表示 `Some`；`kind` 常量见 `TAG_NULL`..`TAG_REF`。
+- **`Encoder`**：`null`/`from_bool`/`from_i64`/`from_u64`/`from_f32`/`from_f64`/`from_str`/`from_bytes` 构造标量值；`object`/`seq`/`set`/`map` 构造容器并用 `put_*`/`push_*`/`put_entry` 填充；`none`/`some`/`variant`/`reference` 构造可选值、枚举变体与对象图引用；`to_bytes` 输出完整值帧。
+- **`Decoder`**：`new(&[u8])` 校验帧边界并复制 payload；标量读取 `as_bool`/`as_i64`/`as_u64`/`as_f32`/`as_f64`/`as_str`/`as_bytes`/`as_ref_id`，容器读取 `len`/`is_empty`/`field`（按字段名线性扫描并跳过未知字段，缺失返回 `None`）/`has_field`/`index`/`entry`，以及 `variant_name`/`variant_payload`、`option_some`/`option_value`；类型不符/截断/越界统一 `raise HotError`。
+- **快照外壳**：`encode_snapshot(value)` 写出 `SNAPSHOT_MAGIC`（`LXHOT001`）+ `FORMAT_VERSION` + 值帧；`decode_snapshot(raw)` 校验 magic/version 并返回值帧字节。
+- **外部资源**：`pub copy struct ResourceId`（`new`/`id`/`eq`）与 `ResourceRegistry`（`new`/`register(kind, name)`/`lookup`）；快照只记录资源 ID，宿主在恢复时按 ID 重新绑定窗口/PTY/LSP 等外部句柄。
+- **运行库**：`lx_hot_f32_bits`/`lx_hot_f32_from_bits`/`lx_hot_f64_bits`/`lx_hot_f64_from_bits` 为内嵌 C 运行时的 `static inline` 位模式转换 helper，供 `Encoder`/`Decoder` 通过 `extern fn` 调用（随公共头进入每个 split 单元）。
+- **兼容规则**：字段按 UTF-8 名字而非位置匹配，新增字段缺失时由恢复方使用默认值，未知字段由 `Decoder::field` 扫描时跳过；同名但类型不兼容由 `expect_kind`/标量读取报 `HotError`，由宿主回滚旧模块。
 
 ## 7.1 `let`
 
