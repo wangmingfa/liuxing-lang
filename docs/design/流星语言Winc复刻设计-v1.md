@@ -1256,3 +1256,12 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - `app.lx`：把送帧前的 `st.ed.ensure_git_blame()` 换为 `st.ed.schedule_git_blame()`，关闭/切换标签的提交帧立即送出，blame 就绪后再按需重绘内联标注。
 - **回归**：`interaction_check::check_async_blame_on_tab_close` 断言关闭活动标签切到 320 行文件后 `schedule_git_blame` 立即返回且 `!git_blame.available && has_pending_async_jobs()`，轮询完成后加载 241 行窗口并产出内联 blame；光标移至 300 行后重载窗口（`base_line=220`、100 行），关闭全部标签后不残留 blame。
 - **验证**：`lx check packages/linc` 48 passed、`interaction_check=ok`、改动 `.lx` 的 `lx fmt --check`、`cargo fmt --all --check`。
+
+## 81. 2026-12-28 终端文本样式对齐 Winc（等宽粗体 + One Dark 调色板）
+
+- **现象**：用户对照 Winc 终端截图红框标出同一 starship 提示符——Linc 终端显示为比例字体、无粗体、字距错位且颜色偏 xterm 默认（`#11a8cd/#d353d3/#cd3131`、底 `#18181c`），与 Winc 的等宽粗体提示符和 One Dark 配色差距明显。
+- **lxui painter 样式文本**：`packages/lxui/paint.lx` 的 `PaintCmd` 增加 `weight/italic/mono/spacing`，新增 `painter_draw_text_styled`；回放默认仍走 `draw_text_at`，带样式/等宽/字距时走 `draw_text_styled_at`（单行逐字素、等宽族 `family=2`、粗体 `weight=700` + 合成粗体回退、不叠加 `paint_text_styled` 的 mono +1 字距），`spacing` 逻辑像素按节点 scale 换算。
+- **终端自绘 `terminal_paint.lx`**：文本按前景色 + 粗体 + 斜体分 run，`painter_draw_text_styled(... mono=true, spacing=0.4)` 让 12pt 等宽字形 0.6em=7.2pt 补到 7.6pt cell 格线；宽字符单独按首格列定位，隐藏单元断开 run；SGR 下划线/删除线按 cell 逐格 1px 线；调色板改为 Winc/One Dark（底 `#1e2127`、正文 `#abb2bf`，ANSI 0-15 为 `#282c34/#e06c75/#98c379/#e5c07b/#61afef/#c678dd/#56b6c2/#abb2bf` 与亮色档），反显/暗淡/隐藏/256 色/真彩色保持原口径；光标/背景/滚动/选择逻辑不变。
+- **回归**：`interaction_check::check_terminal_text_style` 用 `\u{1b}[1;36mliu...` 真实 SGR 提示符断言 One Dark 背景、粗体 cyan/magenta/green、cell 10 下划线与 cell 12 删除线像素；`MMMM` 等宽宽度 ≤33px（4×7.6 cell，排除比例字体宽度）且粗体墨迹像素多于常规。
+- **验证**：`lx check packages/lxui packages/linc` 261 passed；`interaction_check=ok`；无头 900×600 真实 zsh+starship 截图确认提示符等宽粗体与 One Dark 配色；`lx fmt --check`、`cargo fmt --all --check` 通过。
+

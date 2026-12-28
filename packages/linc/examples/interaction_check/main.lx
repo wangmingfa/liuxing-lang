@@ -4772,6 +4772,110 @@ fn check_status_bar() {
     assert(max_x >= 620i64)
 }
 
+fn style_count_hue(pixels: &Vec<u8>, width: i64, x0: i64, y0: i64, x1: i64, y1: i64, mode: i32): i32 {
+    let mut count = 0i32
+    let mut y = y0
+    while y < y1 {
+        let mut x = x0
+        while x < x1 {
+            let i = ((y * width + x) * 4i64) as usize
+            let r = pixels[i] as i64
+            let g = pixels[i + 1usize] as i64
+            let b = pixels[i + 2usize] as i64
+            let mut hit = false
+            if mode == 1i32 {
+                hit = g > r + 30i64 && b > r + 30i64 && g > 90i64
+            } else if mode == 2i32 {
+                hit = r > g + 25i64 && b > g + 25i64 && r > 100i64
+            } else if mode == 3i32 {
+                hit = g > r + 25i64 && g > b + 25i64 && g > 100i64
+            }
+            if hit {
+                count = count + 1i32
+            }
+            x = x + 1i64
+        }
+        y = y + 1i64
+    }
+    return count
+}
+
+fn style_pixel_matches(pixels: &Vec<u8>, width: i64, x: i64, y: i64, r: i64, g: i64, b: i64, tol: i64): bool {
+    let i = ((y * width + x) * 4i64) as usize
+    let pr = pixels[i] as i64
+    let pg = pixels[i + 1usize] as i64
+    let pb = pixels[i + 2usize] as i64
+    return pr >= r - tol && pr <= r + tol && pg >= g - tol && pg <= g + tol && pb >= b - tol && pb <= b + tol
+}
+
+/// 终端文本样式回归（对齐 Winc）：等宽字形族、SGR 粗体/下划线/删除线、One Dark 调色板与背景色。
+fn check_terminal_text_style() {
+    let w = 900.0f32
+    let h = 600.0f32
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/terminal-style.lx", "one\n")
+    ed.terminals[ed.terminal_active].visible = true
+    ed.terminals[ed.terminal_active].focused = true
+    ed.terminals[ed.terminal_active].started = true
+    ed.terminals[ed.terminal_active].cols = 40usize
+    ed.terminals[ed.terminal_active].rows = 4usize
+    ed.terminals[ed.terminal_active].model = terminal_new(40usize, 4usize, 2000usize)
+    let bytes = "\u{1b}[1;36mliu\u{1b}[0m \u{1b}[1;35mgit\u{1b}[0m \u{1b}[1;32m>\u{1b}[0m \u{1b}[4mU\u{1b}[0m \u{1b}[9mS\u{1b}[0m".to_bytes()
+    let _ = terminal_feed(&mut ed.terminals[ed.terminal_active].model, &bytes[..])
+    let fr = render_frame(&ed, w, h, 1.0f32)
+    let ox = (editor_origin_x(&ed) + 8.0f32) as i64
+    let oy = (terminal_top(h) + 40.0f32) as i64
+    // One Dark #1e2127 背景：第三行空白格内取像素。
+    assert(style_pixel_matches(&fr.pixels, 900i64, ox + 2i64, oy + 48i64 + 2i64, 30i64, 33i64, 39i64, 2i64))
+    // 等宽粗体 cyan / 粗体 magenta / 粗体 green 三段提示符颜色落在各自 cell 区间。
+    let cyan = style_count_hue(&fr.pixels, 900i64, ox, oy, ox + 23i64, oy + 16i64, 1i32)
+    assert(cyan > 10i32)
+    let magenta = style_count_hue(&fr.pixels, 900i64, ox + 30i64, oy, ox + 53i64, oy + 16i64, 2i32)
+    assert(magenta > 8i32)
+    let green = style_count_hue(&fr.pixels, 900i64, ox + 60i64, oy, ox + 68i64, oy + 16i64, 3i32)
+    assert(green > 2i32)
+    // SGR 4 下划线画在 cell 10（U 列）底部；SGR 9 删除线画在 cell 12（S 列）行中。
+    let ux = ox + ((10.0f32 * 7.6f32 + 3.0f32) as i64)
+    let sx = ox + ((12.0f32 * 7.6f32 + 3.0f32) as i64)
+    assert(style_pixel_matches(&fr.pixels, 900i64, ux, oy + 13i64, 171i64, 178i64, 191i64, 4i64))
+    assert(style_pixel_matches(&fr.pixels, 900i64, sx, oy + 8i64, 171i64, 178i64, 191i64, 4i64))
+
+    // 等宽 + 粗体回归：同样 "MMMM" 的 cyan 像素，粗体墨迹更多且 4 字符宽度贴近 4*7.6 cell（非比例字体宽度）。
+    ed.terminals[ed.terminal_active].model = terminal_new(40usize, 4usize, 2000usize)
+    let reg = "\u{1b}[36mMMMM\u{1b}[0m".to_bytes()
+    let _ = terminal_feed(&mut ed.terminals[ed.terminal_active].model, &reg[..])
+    let fr_reg = render_frame(&ed, w, h, 1.0f32)
+    let mut reg_count = 0i32
+    let mut reg_minx = 999999i64
+    let mut reg_maxx = -1i64
+    let mut sy = 0i64
+    while sy < 16i64 {
+        let mut sx2 = 0i64
+        while sx2 < 40i64 {
+            let i = (((oy + sy) * 900i64 + (ox + sx2)) * 4i64) as usize
+            let r = fr_reg.pixels[i] as i64
+            let g = fr_reg.pixels[i + 1usize] as i64
+            let b = fr_reg.pixels[i + 2usize] as i64
+            if g > r + 30i64 && b > r + 30i64 && g > 90i64 {
+                reg_count = reg_count + 1i32
+                if sx2 < reg_minx { reg_minx = sx2 }
+                if sx2 > reg_maxx { reg_maxx = sx2 }
+            }
+            sx2 = sx2 + 1i64
+        }
+        sy = sy + 1i64
+    }
+    assert(reg_count > 5i32)
+    assert(reg_maxx - reg_minx <= 33i64)
+
+    ed.terminals[ed.terminal_active].model = terminal_new(40usize, 4usize, 2000usize)
+    let bold = "\u{1b}[1;36mMMMM\u{1b}[0m".to_bytes()
+    let _ = terminal_feed(&mut ed.terminals[ed.terminal_active].model, &bold[..])
+    let fr_bold = render_frame(&ed, w, h, 1.0f32)
+    let bold_count = style_count_hue(&fr_bold.pixels, 900i64, ox, oy, ox + 36i64, oy + 16i64, 1i32)
+    assert(bold_count > reg_count)
+}
+
 /// 终端独立岛 + 状态栏终端图标入口回归：状态栏图标命中与 hover、终端可见时编辑区收缩、
 /// 终端岛与主编辑岛之间露出 ISLAND_GAP 窗口底色、状态栏图标随可见性/悬停变色。
 fn check_terminal_island() {
@@ -6073,6 +6177,7 @@ fn main() {
     check_immersive_chrome()
     check_status_bar()
     check_terminal_island()
+    check_terminal_text_style()
     check_terminal_tabs()
     check_wheel_hover_regions()
     check_git_log_status_button()

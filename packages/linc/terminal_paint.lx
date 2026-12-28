@@ -1,17 +1,27 @@
 // Linc M7 终端自绘：把终端模型可见网格快照到模块全局，通过 lxui painter 回调
-// （`Widget::on_paint` + painter_fill_rect/painter_draw_text/painter_draw_line）
-// 按 cell 背景色/前景色/反显/宽字符与光标位置绘制。纯 lx，无平台依赖。
+// （`Widget::on_paint` + painter_fill_rect/painter_draw_text_styled/painter_draw_line）
+// 按 cell 背景色/前景色/反显/宽字符与光标位置逐格绘制；终端文本统一走等宽字形族
+// 与 Winc/One Dark 调色板，支持 SGR 粗体/斜体/下划线/删除线。纯 lx，无平台依赖。
 
 use @terminal::TermCell
 use @terminal::TermColor
 use @terminal::Terminal
 use lxui::color::Color
-use lxui::paint::painter_draw_text
+use lxui::paint::painter_draw_text_styled
 use lxui::paint::painter_fill_rect
 
 pub const TERM_PAINT_CELL_W: f32 = 7.6f32
 pub const TERM_PAINT_CELL_H: f32 = 16.0f32
 pub const TERM_PAINT_FONT_SIZE: f32 = 12.0f32
+/// 等宽字形 0.6em 前进（12pt → 7.2pt）到 cell 宽 7.6pt 的补差；终端每字符严格落在格线上。
+pub const TERM_PAINT_MONO_SPACING: f32 = 0.4f32
+/// Winc 终端背景/前景（One Dark：#282c33 岛面内的 #1e2127 终端底、#abb2bf 正文）。
+pub const TERM_PAINT_BG_R: i32 = 30i32
+pub const TERM_PAINT_BG_G: i32 = 33i32
+pub const TERM_PAINT_BG_B: i32 = 39i32
+pub const TERM_PAINT_FG_R: i32 = 171i32
+pub const TERM_PAINT_FG_G: i32 = 178i32
+pub const TERM_PAINT_FG_B: i32 = 191i32
 
 let mut snap_cells: Vec<TermCell> = Vec::new()
 let mut snap_cols: usize = 0usize
@@ -75,22 +85,23 @@ fn chars_to_str_n(cs: &Vec<char>, n: usize): str {
 }
 
 fn indexed_rgb(i: i32): (i32, i32, i32) {
-    if i < 0i32 { return (220, 220, 220) }
-    if i == 0i32 { return (0, 0, 0) }
-    if i == 1i32 { return (205, 49, 49) }
-    if i == 2i32 { return (13, 188, 121) }
-    if i == 3i32 { return (229, 229, 16) }
-    if i == 4i32 { return (36, 114, 200) }
-    if i == 5i32 { return (211, 56, 211) }
-    if i == 6i32 { return (17, 168, 205) }
-    if i == 7i32 { return (229, 229, 229) }
-    if i == 8i32 { return (102, 102, 102) }
-    if i == 9i32 { return (241, 76, 76) }
-    if i == 10i32 { return (35, 209, 139) }
-    if i == 11i32 { return (245, 245, 67) }
-    if i == 12i32 { return (59, 142, 234) }
-    if i == 13i32 { return (214, 112, 214) }
-    if i == 14i32 { return (41, 184, 219) }
+    if i < 0i32 { return (171, 178, 191) }
+    // Winc 终端 ANSI 16 色：One Dark 调色板。
+    if i == 0i32 { return (40, 44, 52) }      // #282c34
+    if i == 1i32 { return (224, 108, 117) }   // #e06c75 red
+    if i == 2i32 { return (152, 195, 121) }   // #98c379 green
+    if i == 3i32 { return (229, 192, 123) }   // #e5c07b yellow
+    if i == 4i32 { return (97, 175, 239) }    // #61afef blue
+    if i == 5i32 { return (198, 120, 221) }   // #c678dd magenta
+    if i == 6i32 { return (86, 182, 194) }    // #56b6c2 cyan
+    if i == 7i32 { return (171, 178, 191) }   // #abb2bf white
+    if i == 8i32 { return (92, 99, 112) }     // #5c6370 bright black
+    if i == 9i32 { return (224, 108, 117) }
+    if i == 10i32 { return (152, 195, 121) }
+    if i == 11i32 { return (229, 192, 123) }
+    if i == 12i32 { return (97, 175, 239) }
+    if i == 13i32 { return (198, 120, 221) }
+    if i == 14i32 { return (86, 182, 194) }
     if i == 15i32 { return (255, 255, 255) }
     if i >= 232i32 {
         let g = 8i32 + (i - 232i32) * 10i32
@@ -118,6 +129,40 @@ fn term_color(c: TermColor, def_r: i32, def_g: i32, def_b: i32): Color {
             return Color::from_u8(clamp_u8(r), clamp_u8(g), clamp_u8(b), 255u8)
         }
     }
+}
+
+fn cell_bg_color(cell: &TermCell): Color {
+    if cell.attr.reverse {
+        return term_color(cell.fg, TERM_PAINT_FG_R, TERM_PAINT_FG_G, TERM_PAINT_FG_B)
+    }
+    return term_color(cell.bg, TERM_PAINT_BG_R, TERM_PAINT_BG_G, TERM_PAINT_BG_B)
+}
+
+fn cell_fg_color(cell: &TermCell): Color {
+    let mut fg = term_color(cell.fg, TERM_PAINT_FG_R, TERM_PAINT_FG_G, TERM_PAINT_FG_B)
+    if cell.attr.reverse {
+        fg = term_color(cell.bg, TERM_PAINT_BG_R, TERM_PAINT_BG_G, TERM_PAINT_BG_B)
+    }
+    if cell.attr.dim {
+        fg = Color::from_u8((fg.r * 160.0f32) as u8, (fg.g * 160.0f32) as u8, (fg.b * 160.0f32) as u8, 255u8)
+    }
+    return fg
+}
+
+fn paint_term_run(col: usize, row: usize, run: &Vec<char>, count: usize, color: Color, bold: bool, italic: bool) {
+    let mut end = count
+    while end > 0usize && run[end - 1usize] == ' ' {
+        end = end - 1usize
+    }
+    if end == 0usize {
+        return
+    }
+    let mut weight = 400u16
+    if bold {
+        weight = 700u16
+    }
+    painter_draw_text_styled((col as f32) * TERM_PAINT_CELL_W, (row as f32) * TERM_PAINT_CELL_H,
+        chars_to_str_n(run, end), TERM_PAINT_FONT_SIZE, color, weight, italic, true, TERM_PAINT_MONO_SPACING)
 }
 
 /// 同步终端可见网格快照（由 `build_terminal_panel` 在构造绘制回调前调用）。
@@ -231,13 +276,13 @@ pub fn terminal_paint_size(): (f32, f32) {
     return ((snap_cols as f32) * TERM_PAINT_CELL_W, (snap_rows as f32) * TERM_PAINT_CELL_H)
 }
 
-/// `Widget::on_paint` 回调：按快照逐行画背景、按前景色分段画文本、最后画光标。
+/// `Widget::on_paint` 回调：按快照逐行画背景、按前景/字重/斜体分段画等宽文本、
+/// 画下划线/删除线，最后画光标。
 pub fn terminal_paint_callback() {
     if snap_cols == 0usize || snap_rows == 0usize || snap_cells.len() < snap_cols * snap_rows {
         return
     }
-    let bg_def = Color::from_u8(24u8, 24u8, 28u8, 255u8)
-    let fg_def = Color::from_u8(222u8, 222u8, 226u8, 255u8)
+    let bg_def = Color::from_u8(TERM_PAINT_BG_R as u8, TERM_PAINT_BG_G as u8, TERM_PAINT_BG_B as u8, 255u8)
     painter_fill_rect(0.0f32, 0.0f32, (snap_cols as f32) * TERM_PAINT_CELL_W, (snap_rows as f32) * TERM_PAINT_CELL_H, bg_def)
     let mut r = 0usize
     while r < snap_rows {
@@ -247,71 +292,88 @@ pub fn terminal_paint_callback() {
         while c < snap_cols {
             let cell = snap_cells[base + c]
             if cell.width != 0u8 {
-                let bg = term_color(cell.bg, 24, 24, 28)
-                let fg = term_color(cell.fg, 222, 222, 226)
-                let mut draw_bg = bg
-                if cell.attr.reverse {
-                    draw_bg = fg
-                }
-                let same = draw_bg.r > 0.08f32 && draw_bg.r < 0.11f32 && draw_bg.g > 0.08f32 && draw_bg.g < 0.11f32 && draw_bg.b > 0.09f32 && draw_bg.b < 0.12f32
+                let draw_bg = cell_bg_color(&cell)
+                let same = draw_bg.r == bg_def.r && draw_bg.g == bg_def.g && draw_bg.b == bg_def.b
                 if !same {
-                    painter_fill_rect((c as f32) * TERM_PAINT_CELL_W, (r as f32) * TERM_PAINT_CELL_H, TERM_PAINT_CELL_W, TERM_PAINT_CELL_H, draw_bg)
+                    let span_w = (cell.width as f32) * TERM_PAINT_CELL_W
+                    painter_fill_rect((c as f32) * TERM_PAINT_CELL_W, (r as f32) * TERM_PAINT_CELL_H, span_w, TERM_PAINT_CELL_H, draw_bg)
                 }
             }
             c = c + 1usize
         }
-        // 2) 文本：同前景色的连续单元合并成一次绘制
+        // 2) 文本：同前景/粗体/斜体的连续单宽单元合并成一次等宽绘制；
+        //    宽字符单独按首格列定位，避免等宽前进与 2 cell 宽度错位。
         let mut run: Vec<char> = Vec::new()
         let mut run_col = 0usize
         let mut has_run = false
-        let mut run_color = fg_def
+        let mut run_color = bg_def
+        let mut run_bold = false
+        let mut run_italic = false
         c = 0usize
         while c < snap_cols {
             let cell = snap_cells[base + c]
-            if cell.width != 0u8 && !cell.attr.hidden {
-                let fg = term_color(cell.fg, 222, 222, 226)
-                let bg = term_color(cell.bg, 24, 24, 28)
-                let mut draw_fg = fg
-                if cell.attr.reverse {
-                    draw_fg = bg
-                }
-                if cell.attr.dim {
-                    draw_fg = Color::from_u8((draw_fg.r * 160.0f32) as u8, (draw_fg.g * 160.0f32) as u8, (draw_fg.b * 160.0f32) as u8, 255u8)
-                }
-                let same_color = has_run && draw_fg.r == run_color.r && draw_fg.g == run_color.g && draw_fg.b == run_color.b
-                if has_run && !same_color {
-                    let mut seg_end = run.len()
-                    while seg_end > 0usize && run[seg_end - 1usize] == ' ' {
-                        seg_end = seg_end - 1usize
-                    }
-                    if seg_end > 0usize {
-                        painter_draw_text((run_col as f32) * TERM_PAINT_CELL_W, (r as f32) * TERM_PAINT_CELL_H, chars_to_str_n(&run, seg_end), TERM_PAINT_FONT_SIZE, run_color)
-                    }
+            if cell.width == 0u8 {
+                c = c + 1usize
+                continue
+            }
+            if cell.attr.hidden {
+                if has_run {
+                    paint_term_run(run_col, r, &run, run.len(), run_color, run_bold, run_italic)
                     run.clear()
                     has_run = false
                 }
-                if !has_run {
-                    run_col = c
-                    run_color = draw_fg
-                    has_run = true
-                }
-                if cell.ch != ' ' {
-                    run.push(cell.ch)
-                } else {
-                    run.push(' ')
-                }
+                c = c + 1usize
+                continue
             }
+            let draw_fg = cell_fg_color(&cell)
+            if cell.width > 1u8 {
+                if has_run {
+                    paint_term_run(run_col, r, &run, run.len(), run_color, run_bold, run_italic)
+                    run.clear()
+                    has_run = false
+                }
+                let mut single: Vec<char> = Vec::new()
+                single.push(cell.ch)
+                paint_term_run(c, r, &single, 1usize, draw_fg, cell.attr.bold, cell.attr.italic)
+                c = c + 1usize
+                continue
+            }
+            let same_style = has_run && draw_fg.r == run_color.r && draw_fg.g == run_color.g && draw_fg.b == run_color.b && cell.attr.bold == run_bold && cell.attr.italic == run_italic
+            if has_run && !same_style {
+                paint_term_run(run_col, r, &run, run.len(), run_color, run_bold, run_italic)
+                run.clear()
+                has_run = false
+            }
+            if !has_run {
+                run_col = c
+                run_color = draw_fg
+                run_bold = cell.attr.bold
+                run_italic = cell.attr.italic
+                has_run = true
+            }
+            run.push(cell.ch)
             c = c + 1usize
         }
         if has_run && run.len() > 0usize {
-            // 行尾空白不参与排版与字形绘制：大幅减少空白填充区域的逐字绘制开销。
-            let mut run_end = run.len()
-            while run_end > 0usize && run[run_end - 1usize] == ' ' {
-                run_end = run_end - 1usize
+            paint_term_run(run_col, r, &run, run.len(), run_color, run_bold, run_italic)
+        }
+        // 3) SGR 下划线/删除线：按 cell 逐格画线，覆盖空格与宽字符整格。
+        c = 0usize
+        while c < snap_cols {
+            let cell = snap_cells[base + c]
+            if cell.width != 0u8 && !cell.attr.hidden && (cell.attr.underline || cell.attr.strike) {
+                let draw_fg = cell_fg_color(&cell)
+                let span_w = (cell.width as f32) * TERM_PAINT_CELL_W
+                let cx = (c as f32) * TERM_PAINT_CELL_W
+                let cy = (r as f32) * TERM_PAINT_CELL_H
+                if cell.attr.underline {
+                    painter_fill_rect(cx, cy + TERM_PAINT_CELL_H - 3.0f32, span_w, 1.0f32, draw_fg)
+                }
+                if cell.attr.strike {
+                    painter_fill_rect(cx, cy + TERM_PAINT_CELL_H * 0.5f32, span_w, 1.0f32, draw_fg)
+                }
             }
-            if run_end > 0usize {
-                painter_draw_text((run_col as f32) * TERM_PAINT_CELL_W, (r as f32) * TERM_PAINT_CELL_H, chars_to_str_n(&run, run_end), TERM_PAINT_FONT_SIZE, run_color)
-            }
+            c = c + 1usize
         }
         r = r + 1usize
     }

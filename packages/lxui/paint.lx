@@ -97,6 +97,14 @@ pub struct PaintCmd {
     pub size: f32,
     pub color: Color,
     pub text: str,
+    /// 文本字重（400 常规 / 700 粗体）；仅 kind=2 使用。
+    pub weight: u16,
+    /// 是否斜体；仅 kind=2 使用。
+    pub italic: bool,
+    /// 是否等宽字形族；仅 kind=2 使用。
+    pub mono: bool,
+    /// 额外字距（逻辑像素，等宽终端用于把 0.6em 前进补到 cell 宽度）；仅 kind=2 使用。
+    pub spacing: f32,
 }
 
 let mut painter_queue: Vec<PaintCmd> = Vec::new()
@@ -108,17 +116,24 @@ pub fn painter_clear_queue() {
 
 /// 自绘：填充矩形（逻辑坐标，相对节点左上角）。
 pub fn painter_fill_rect(x: f32, y: f32, w: f32, h: f32, color: Color) {
-    painter_queue.push(PaintCmd { kind: 1i32, x: x, y: y, w: w, h: h, size: 0.0f32, color: color, text: "" })
+    painter_queue.push(PaintCmd { kind: 1i32, x: x, y: y, w: w, h: h, size: 0.0f32, color: color, text: "", weight: 400u16, italic: false, mono: false, spacing: 0.0f32 })
 }
 
 /// 自绘：绘制单行文本（逻辑坐标，相对节点左上角；size 为逻辑字号）。
 pub fn painter_draw_text(x: f32, y: f32, text: str, size: f32, color: Color) {
-    painter_queue.push(PaintCmd { kind: 2i32, x: x, y: y, w: 0.0f32, h: 0.0f32, size: size, color: color, text: text })
+    painter_queue.push(PaintCmd { kind: 2i32, x: x, y: y, w: 0.0f32, h: 0.0f32, size: size, color: color, text: text, weight: 400u16, italic: false, mono: false, spacing: 0.0f32 })
+}
+
+/// 自绘：按样式绘制单行文本（逻辑坐标，相对节点左上角；size 为逻辑字号）。
+/// `weight` 400 常规 / >=600 粗体，`mono` 走等宽字形族，`spacing` 为额外逻辑字距
+/// （终端等宽网格用 `cell_w - 0.6 * size` 让字形严格落在格线上）。
+pub fn painter_draw_text_styled(x: f32, y: f32, text: str, size: f32, color: Color, weight: u16, italic: bool, mono: bool, spacing: f32) {
+    painter_queue.push(PaintCmd { kind: 2i32, x: x, y: y, w: 0.0f32, h: 0.0f32, size: size, color: color, text: text, weight: weight, italic: italic, mono: mono, spacing: spacing })
 }
 
 /// 自绘：绘制线段（逻辑坐标，相对节点左上角；width 为逻辑线宽）。
 pub fn painter_draw_line(x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: Color) {
-    painter_queue.push(PaintCmd { kind: 3i32, x: x0, y: y0, w: x1, h: y1, size: width, color: color, text: "" })
+    painter_queue.push(PaintCmd { kind: 3i32, x: x0, y: y0, w: x1, h: y1, size: width, color: color, text: "", weight: 400u16, italic: false, mono: false, spacing: 0.0f32 })
 }
 
 fn painter_replay(bmp: &mut Bitmap, rect: &Rect, scale: f32) {
@@ -129,7 +144,14 @@ fn painter_replay(bmp: &mut Bitmap, rect: &Rect, scale: f32) {
             let r = Rect::new(rect.x + c.x * scale, rect.y + c.y * scale, c.w * scale, c.h * scale)
             fill_rect(&mut * bmp, &r, c.color)
         } else if c.kind == 2i32 {
-            draw_text_at(&mut * bmp, rect.x + c.x * scale, rect.y + c.y * scale, c.text, c.size * scale, c.color)
+            let px = rect.x + c.x * scale
+            let py = rect.y + c.y * scale
+            let fsiz = c.size * scale
+            if c.weight == 400u16 && !c.italic && !c.mono && c.spacing == 0.0f32 {
+                draw_text_at(&mut * bmp, px, py, c.text, fsiz, c.color)
+            } else {
+                draw_text_styled_at(&mut * bmp, px, py, c.text, fsiz, c.color, c.weight, c.italic, c.mono, c.spacing * scale)
+            }
         } else if c.kind == 3i32 {
             stroke_line(&mut * bmp, &Point::new(rect.x + c.x * scale, rect.y + c.y * scale),
                 &Point::new(rect.x + c.w * scale, rect.y + c.h * scale), c.size * scale, c.color)
@@ -1925,6 +1947,72 @@ fn paint_text_styled(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color:
         }
         y = y + lh
         li = li + 1
+    }
+}
+
+/// 单行样式文本：按给定字重/斜体/等宽族与额外字距逐字素绘制（物理像素，size 已含缩放）。
+/// 与 `paint_text_styled` 不同，这里不额外叠加 mono +1 字距，供终端等宽网格精确对齐 cell。
+fn draw_text_styled_at(bmp: &mut Bitmap, x: f32, y: f32, text: str, size: f32, color: Color, weight: u16, italic: bool, mono: bool, spacing: f32) {
+    if size <= 0.0f32 || text.len() == 0usize {
+        return
+    }
+    let prev_mono = get_text_mono_metrics()
+    set_text_mono_metrics(mono)
+    defer set_text_mono_metrics(prev_mono)
+    let bold_on = weight >= 600u16
+    let gs = graphemes(text)
+    let n = gs.len()
+    let mut off = 0.0f32
+    let mut k = 0usize
+    while k < n {
+        let g = gs[k]
+        let adv = grapheme_advance(g, size, 1.0f32)
+        let cp = first_codepoint(g)
+        let weight_sel = if bold_on { 1 } else { 0 }
+        let family = if mono { 2i8 } else { 1i8 }
+        let mut gi = lookup_glyph(cp as i32, weight_sel, italic, family)
+        let mut shear = false
+        let mut synth_bold = false
+        if gi < 0 && italic {
+            gi = find_glyph_family(cp as i32, weight_sel, false, family)
+            if gi >= 0 {
+                shear = true
+            }
+        }
+        if gi < 0 && bold_on {
+            gi = find_glyph_family(cp as i32, 0, italic, family)
+            if gi >= 0 {
+                synth_bold = true
+            }
+            if gi < 0 && italic {
+                gi = find_glyph_family(cp as i32, 0, false, family)
+                if gi >= 0 {
+                    shear = true
+                    synth_bold = true
+                }
+            }
+        }
+        if gi >= 0 {
+            let gw = glyph_cache[gi as usize].width
+            let gh = glyph_cache[gi as usize].height
+            paint_glyph_bitmap(&mut * bmp, x + off, y, adv, size, gw, gh, &glyph_cache[gi as usize].alpha, color, shear, synth_bold, false, glyph_cache[gi as usize].em_px, glyph_cache[gi as usize].baseline_px, cp as i32, glyph_cache[gi as usize].family, glyph_cache[gi as usize].weight)
+        } else if has_glyph(cp) {
+            let mut rows = if italic {
+                if bold_on { glyph_rows_italic_bold(cp) } else { glyph_rows_italic(cp) }
+            } else if bold_on {
+                glyph_rows_bold(cp)
+            } else {
+                glyph_rows(cp)
+            }
+            paint_glyph(&mut * bmp, x + off, y, adv, size, rows, color, false, false)
+        } else {
+            paint_missing_glyph(&mut * bmp, x + off, y, adv, size, 1.0f32, color, italic, bold_on)
+        }
+        off = off + adv
+        if k + 1usize < n {
+            off = off + spacing
+        }
+        k = k + 1usize
     }
 }
 

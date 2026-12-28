@@ -24,9 +24,6 @@
 | Linc Git 日志面板改造（参照 Winc）：① 面板改为独立圆角岛卡片（`view.lx` 新增 `git_log_reserve` 与 `sidebar_scroll_height_ed`，`main_content_height` 统一扣减日志+终端占位，主编辑岛/侧栏岛与侧栏滚动高度同步收缩让位，`git_log_panel_hit`/`sidebar_scrollbar_hit` 改带宽高仅岛内命中，面板外层改 `island_background`+`ISLAND_RADIUS`+`overflow_hidden`）；② 分支列删除固定 148px 改为 `git_log_branch_w` 按最长分支名自适应（176~240px、最多 34 字预算、受详情列约束），增 `git_log_branch_fit_chars`/`git_log_center_x0`/`git_log_center_w` 动态对齐筛选与提交命中；③ 提交列表改固定列宽左对齐（圆点 12、hash 54、说明 `w_fill`、分支标签 92、作者 74、时间 62，行 `gap=0` 去弹性 spacer）；`interaction_check::check_git_panels` 新增岛间距/像素/侧栏收缩/岛命中和长分支自适应断言；同步 README、Winc 复刻设计稿 §55；`check-quick linc` 全绿（24.2s）、文档 `--verify-output` 2 文件通过、无头快照 `/tmp/linc-gitlog-island-new.png` 复核 | wangmingfa | `feat/linc-git-log-island` | 12-28 | `09f54a8` |
 
 
-
-
-
 ## 待认领（谁空了谁拿，拿走时搬到上面「进行中」并写上自己的名字）
 
 这些是已经核对过「当前 main 上没有实现」的候选，规模按一个 agent 一轮能做完估算。
@@ -101,6 +98,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| Linc 终端文本样式对齐 Winc：`lxui::paint` 新增 `PaintCmd` 样式字段与 `painter_draw_text_styled`/`draw_text_styled_at`；`terminal_paint.lx` 改等宽粗体（0.4pt 补差对齐 7.6pt cell）+ SGR 粗/斜/下划线/删除线 + Winc/One Dark 调色板与 `#1e2127/#abb2bf` 背景前景；`interaction_check::check_terminal_text_style` 像素回归；同步文档 | trae-agent | `feat/linc-terminal-style` | 12-28 | 本提交 |
 | Linc 关闭标签卡顿修复：内联 blame 改为后台窗口加载：`app.lx` 送帧前改调 `Editor.schedule_git_blame`，以光标为中心 240 行 `git blame -L` 经 `async_jobs` slot 4/generation 后台加载并在 `poll_async_jobs` 应用；`git.lx` 新增范围命令/解析与 `GitBlame.base_line`、`check_async_blame_on_tab_close` 回归；同步 README、设计稿 §80、PROGRESS 391 | wangmingfa | `fix/linc-tab-close-lag` | 2026-12-28 | 本提交 |
 | Linc 标签页右键菜单能力公共化：把通用菜单数据模型/状态机/几何命中/键盘导航/浮层渲染集中在公共 `tab_bar.lx`，不含具体菜单项与动作码；编辑器文件标签菜单项/动作常量/相对路径/执行逻辑留在 `editor.lx` 业务，`Editor.tab_menu: TabMenuState`；`view.lx::build_tab_menu` 委托 `tab_menu_overlay`，删除 `tab_menu.lx`；`interaction_check::check_tab_context_menu` 新增自定义动作码 101/103 解耦回归；同步 README、设计稿 §79、PROGRESS 390 | trae-agent | `feat/linc-tab-menu-common` | 12-28 | 本提交 |
 | Linc 终端优化（参照 Winc）：默认 shell 改为 terminal.shell > $SHELL > /bin/sh 且未显式覆盖时以登录 shell -l 加载 starship；抽离公共标签栏 tab_bar.lx 供编辑器顶栏与终端多标签复用；终端多标签新建/切换/关闭（独立 PTY、后台持续 pump、活动索引修正、OSC/shell/ssh 标题、鼠标/键盘/IME/滚轮路由）；lxpf 修复 PTY terminate 竞态（pid+进程组信号与有界 WNOHANG 回收）；同步 linc README、Winc M7 设计稿、踩坑 pty-terminate-race-v1；linc.rs 两例 + interaction_check::check_terminal_tabs 回归 | trae-agent | `feat/linc-terminal-tabs` | 12-28 | `ddd0c2aa` + `3e9dd72d` |
