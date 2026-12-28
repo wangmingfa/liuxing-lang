@@ -1,0 +1,50 @@
+// 复合 `or` 操作数的局部错误路由回归（错误路径设计稿 v2 §4.4 / §13）。
+fn step(label: str, n: i64, fail: bool): i64 raise str {
+    println("call " + label)
+    if fail { raise label }
+    n
+}
+
+fn main() {
+    // 左成功、右失败：只求值到失败点
+    let a = (step("L", 3, false) + step("R", 4, true)) or {
+        println("a err=" + e)
+        100i64
+    }
+    println(a)
+    // 左失败短路：右侧不再求值
+    let b = (step("L2", 3, true) + step("R2", 4, false)) or {
+        println("b err=" + e)
+        -1i64
+    }
+    println(b)
+    // 嵌套 `or`：内层兜底成功走外层正常路径
+    let c = (step("L3", 1, false) + (step("N", 2, false) or {
+        let _ = e
+        0i64
+    })) or {
+        let _ = e
+        7i64
+    }
+    println(c)
+    // 嵌套 `or`：内层兜底重新 raise，由外层 `or` 接住
+    let d = (step("L4", 1, false) + (step("N2", 2, true) or {
+        raise "inner2"
+    })) or {
+        println("d err=" + e)
+        8i64
+    }
+    println(d)
+    // 兜底返回 None 时整体提升到 T?
+    let q: i64? = (step("P1", 1, false) + step("P2", 2, true)) or {
+        println("q err=" + e)
+        None
+    }
+    println(q is None)
+    // 复合操作数里的显式 raise 叶子
+    let r = (1i64 + { if true { raise "direct" } else { 0i64 } }) or {
+        println("r err=" + e)
+        42i64
+    }
+    println(r)
+}

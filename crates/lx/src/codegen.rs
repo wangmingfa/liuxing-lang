@@ -36747,6 +36747,9 @@ static void __N___clear(__N__ *m) {
         }
         let out = match b.stmts.last().map(|s| &s.kind) {
             Some(StmtKind::Expr { expr, semi: false }) => self.peek_ty(expr),
+            // 以 `break`/`continue`/`return` 结尾的块是发散路径，没有可用的值类型，
+            // 不能当成 `()`（否则 `1 + { if c { raise .. } else { 0 } }` 会按 unit 参与类型提升）
+            Some(StmtKind::Break(_) | StmtKind::Continue | StmtKind::Return(_)) => None,
             // 没有尾表达式的块（`{ let x = 1 }` / `{ v.sort() }` 这类语句块）类型是 `()`
             _ => Some(CTy::Unit),
         };
@@ -37434,7 +37437,14 @@ static void __N___clear(__N__ *m) {
                 _ => None,
             },
             ExprKind::If { then_block, .. } => self.peek_block_tail(then_block),
-            ExprKind::Match { arms, .. } => arms.iter().find_map(|a| self.peek_ty(&a.body)),
+            ExprKind::Match { scrutinee, arms } => {
+                if let Some(CTy::Named(oname)) = self.peek_ty(scrutinee) {
+                    if let Some(a) = self.inst_args.get(&oname).and_then(|a| a.first()).cloned() {
+                        return Some(a);
+                    }
+                }
+                arms.iter().find_map(|a| self.peek_ty(&a.body))
+            }
             // `or` 的值类型就是操作数成功分支的载荷（`Result<T, E>`/`Option<T>` 的 T）
             ExprKind::OrElse { operand, .. } => match self.peek_ty(operand) {
                 Some(CTy::Named(oname)) => {
@@ -40421,6 +40431,10 @@ static void __N___clear(__N__ *m) {
         } else {
             match (&la, &ra) {
                 (Some(a), Some(b)) => promote_cty(a, b),
+                // 一侧类型未知（如含 `break` 的分支块）时，用已知一侧作为期望类型，
+                // 让另一侧的分支块/发散表达式也能拿到目标类型。
+                (Some(a), None) => Some(a.clone()),
+                (None, Some(b)) => Some(b.clone()),
                 _ => None,
             }
         };

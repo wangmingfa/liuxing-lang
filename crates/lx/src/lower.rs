@@ -77,9 +77,10 @@ pub fn lower_calls(
     prog: &mut Program,
     lowered: &mut HashMap<LowerKey, Lowered>,
     let_types: &HashMap<usize, Type>,
+    raise_sites: &HashMap<LowerKey, Ty>,
 ) {
     for item in &mut prog.items {
-        lower_item(item, lowered, let_types);
+        lower_item(item, lowered, let_types, raise_sites);
     }
 }
 
@@ -1558,46 +1559,47 @@ fn lower_item(
     item: &mut Item,
     table: &mut HashMap<LowerKey, Lowered>,
     let_types: &HashMap<usize, Type>,
+    raise_sites: &HashMap<LowerKey, Ty>,
 ) {
     match item {
-        Item::Fn(f) => lower_fn(f, table, let_types),
+        Item::Fn(f) => lower_fn(f, table, let_types, raise_sites),
         Item::Struct(s) => {
             for m in &mut s.methods {
-                lower_fn(m, table, let_types);
+                lower_fn(m, table, let_types, raise_sites);
             }
         }
         Item::Enum(_) | Item::Use(_) | Item::ExternType(_) => {}
         Item::Trait(t) => {
             for m in &mut t.methods {
-                lower_sig(m, table, let_types);
+                lower_sig(m, table, let_types, raise_sites);
             }
         }
         Item::Impl(i) => {
             for m in &mut i.methods {
-                lower_fn(m, table, let_types);
+                lower_fn(m, table, let_types, raise_sites);
             }
             for a in &mut i.assocs {
-                lower_ty(&mut a.ty, table, let_types);
+                lower_ty(&mut a.ty, table, let_types, raise_sites);
             }
         }
         Item::Mod(m) => {
             if let Some(items) = &mut m.items {
                 for it in items {
-                    lower_item(it, table, let_types);
+                    lower_item(it, table, let_types, raise_sites);
                 }
             }
         }
         Item::Const(c) => {
-            lower_ty(&mut c.ty, table, let_types);
-            lower_expr(&mut c.value, table, let_types);
+            lower_ty(&mut c.ty, table, let_types, raise_sites);
+            lower_expr(&mut c.value, table, let_types, raise_sites);
         }
         Item::GlobalLet(g) => {
             if let Some(t) = &mut g.ty {
-                lower_ty(t, table, let_types);
+                lower_ty(t, table, let_types, raise_sites);
             }
-            lower_expr(&mut g.value, table, let_types);
+            lower_expr(&mut g.value, table, let_types, raise_sites);
         }
-        Item::TypeAlias(a) => lower_ty(&mut a.ty, table, let_types),
+        Item::TypeAlias(a) => lower_ty(&mut a.ty, table, let_types, raise_sites),
     }
 }
 
@@ -1605,12 +1607,13 @@ fn lower_sig(
     sig: &mut FnSig,
     table: &mut HashMap<LowerKey, Lowered>,
     let_types: &HashMap<usize, Type>,
+    raise_sites: &HashMap<LowerKey, Ty>,
 ) {
     for p in &mut sig.params {
-        lower_param(p, table, let_types);
+        lower_param(p, table, let_types, raise_sites);
     }
     if let Some(b) = &mut sig.body {
-        lower_block(b, table, let_types);
+        lower_block(b, table, let_types, raise_sites);
     }
 }
 
@@ -1618,15 +1621,16 @@ fn lower_fn(
     f: &mut FnDecl,
     table: &mut HashMap<LowerKey, Lowered>,
     let_types: &HashMap<usize, Type>,
+    raise_sites: &HashMap<LowerKey, Ty>,
 ) {
     for p in &mut f.params {
-        lower_param(p, table, let_types);
+        lower_param(p, table, let_types, raise_sites);
     }
     if let Some(t) = &mut f.ret {
-        lower_ty(t, table, let_types);
+        lower_ty(t, table, let_types, raise_sites);
     }
     if let Some(b) = &mut f.body {
-        lower_block(b, table, let_types);
+        lower_block(b, table, let_types, raise_sites);
     }
 }
 
@@ -1634,12 +1638,13 @@ fn lower_param(
     p: &mut Param,
     table: &mut HashMap<LowerKey, Lowered>,
     let_types: &HashMap<usize, Type>,
+    raise_sites: &HashMap<LowerKey, Ty>,
 ) {
     if let Some(t) = &mut p.ty {
-        lower_ty(t, table, let_types);
+        lower_ty(t, table, let_types, raise_sites);
     }
     if let Some(d) = &mut p.default {
-        lower_expr(d, table, let_types);
+        lower_expr(d, table, let_types, raise_sites);
     }
 }
 
@@ -1647,46 +1652,47 @@ fn lower_ty(
     t: &mut Type,
     table: &mut HashMap<LowerKey, Lowered>,
     let_types: &HashMap<usize, Type>,
+    raise_sites: &HashMap<LowerKey, Ty>,
 ) {
     match t {
         Type::Path { args, .. } => {
             for a in args {
-                lower_ty(a, table, let_types);
+                lower_ty(a, table, let_types, raise_sites);
             }
         }
-        Type::Ref { inner, .. } => lower_ty(inner, table, let_types),
+        Type::Ref { inner, .. } => lower_ty(inner, table, let_types, raise_sites),
         Type::Array { elem, len } => {
-            lower_ty(elem, table, let_types);
-            lower_expr(len, table, let_types);
+            lower_ty(elem, table, let_types, raise_sites);
+            lower_expr(len, table, let_types, raise_sites);
         }
-        Type::Slice(inner) => lower_ty(inner, table, let_types),
+        Type::Slice(inner) => lower_ty(inner, table, let_types, raise_sites),
         Type::Tuple(ts) => {
             for x in ts {
-                lower_ty(x, table, let_types);
+                lower_ty(x, table, let_types, raise_sites);
             }
         }
         Type::Fn { params, ret, .. } => {
             for x in params {
-                lower_ty(x, table, let_types);
+                lower_ty(x, table, let_types, raise_sites);
             }
             if let Some(r) = ret {
-                lower_ty(r, table, let_types);
+                lower_ty(r, table, let_types, raise_sites);
             }
         }
         Type::Dyn(parts) => {
             for part in parts {
                 for a in &mut part.args {
-                    lower_ty(a, table, let_types);
+                    lower_ty(a, table, let_types, raise_sites);
                 }
                 for (_, bt) in &mut part.bindings {
-                    lower_ty(bt, table, let_types);
+                    lower_ty(bt, table, let_types, raise_sites);
                 }
             }
         }
         Type::Raise { base, err } => {
-            lower_ty(base, table, let_types);
+            lower_ty(base, table, let_types, raise_sites);
             if let RaiseAnn::Concrete(e) = err {
-                lower_ty(e, table, let_types);
+                lower_ty(e, table, let_types, raise_sites);
             }
         }
         Type::Never => {}
@@ -1697,9 +1703,10 @@ fn lower_block(
     b: &mut Block,
     table: &mut HashMap<LowerKey, Lowered>,
     let_types: &HashMap<usize, Type>,
+    raise_sites: &HashMap<LowerKey, Ty>,
 ) {
     for s in &mut b.stmts {
-        lower_stmt(s, table, let_types);
+        lower_stmt(s, table, let_types, raise_sites);
     }
 }
 
@@ -1707,6 +1714,7 @@ fn lower_stmt(
     s: &mut Stmt,
     table: &mut HashMap<LowerKey, Lowered>,
     let_types: &HashMap<usize, Type>,
+    raise_sites: &HashMap<LowerKey, Ty>,
 ) {
     // 泛型函数作值且调用点已反推类型：把合成的 `fn(...)` 标注补到 `let` 上。
     if let Some(t) = let_types.get(&s.span.start) {
@@ -1718,42 +1726,42 @@ fn lower_stmt(
     }
     match &mut s.kind {
         StmtKind::Let { pat, ty, init, .. } => {
-            lower_pat(pat, table, let_types);
+            lower_pat(pat, table, let_types, raise_sites);
             if let Some(t) = ty {
-                lower_ty(t, table, let_types);
+                lower_ty(t, table, let_types, raise_sites);
             }
-            lower_expr(init, table, let_types);
+            lower_expr(init, table, let_types, raise_sites);
         }
-        StmtKind::Defer(e) | StmtKind::ErrDefer(e) => lower_expr(e, table, let_types),
+        StmtKind::Defer(e) | StmtKind::ErrDefer(e) => lower_expr(e, table, let_types, raise_sites),
         StmtKind::Assign { place, value, .. } => {
-            lower_expr(place, table, let_types);
-            lower_expr(value, table, let_types);
+            lower_expr(place, table, let_types, raise_sites);
+            lower_expr(value, table, let_types, raise_sites);
         }
         StmtKind::Return(e) | StmtKind::Break(e) => {
             if let Some(e) = e {
-                lower_expr(e, table, let_types);
+                lower_expr(e, table, let_types, raise_sites);
             }
         }
         StmtKind::Continue => {}
         StmtKind::While { cond, body } => {
-            lower_expr(cond, table, let_types);
-            lower_block(body, table, let_types);
+            lower_expr(cond, table, let_types, raise_sites);
+            lower_block(body, table, let_types, raise_sites);
         }
-        StmtKind::Loop(b) => lower_block(b, table, let_types),
+        StmtKind::Loop(b) => lower_block(b, table, let_types, raise_sites),
         StmtKind::For {
             pat,
             index_pat,
             iter,
             body,
         } => {
-            lower_pat(pat, table, let_types);
+            lower_pat(pat, table, let_types, raise_sites);
             if let Some(p) = index_pat {
-                lower_pat(p, table, let_types);
+                lower_pat(p, table, let_types, raise_sites);
             }
-            lower_expr(iter, table, let_types);
-            lower_block(body, table, let_types);
+            lower_expr(iter, table, let_types, raise_sites);
+            lower_block(body, table, let_types, raise_sites);
         }
-        StmtKind::Expr { expr, .. } => lower_expr(expr, table, let_types),
+        StmtKind::Expr { expr, .. } => lower_expr(expr, table, let_types, raise_sites),
     }
 }
 
@@ -1761,41 +1769,42 @@ fn lower_pat(
     p: &mut Pat,
     table: &mut HashMap<LowerKey, Lowered>,
     let_types: &HashMap<usize, Type>,
+    raise_sites: &HashMap<LowerKey, Ty>,
 ) {
     match p {
-        Pat::Literal(e) => lower_expr(e, table, let_types),
+        Pat::Literal(e) => lower_expr(e, table, let_types, raise_sites),
         Pat::Tuple(ps) | Pat::Or(ps) => {
             for x in ps {
-                lower_pat(x, table, let_types);
+                lower_pat(x, table, let_types, raise_sites);
             }
         }
         Pat::Array { items, .. } => {
             for x in items {
-                lower_pat(x, table, let_types);
+                lower_pat(x, table, let_types, raise_sites);
             }
         }
         Pat::Variant { fields, .. } => {
             if let Some(ps) = fields {
                 for x in ps {
-                    lower_pat(x, table, let_types);
+                    lower_pat(x, table, let_types, raise_sites);
                 }
             }
         }
         Pat::Struct { fields, .. } => {
             for (_, x) in fields {
-                lower_pat(x, table, let_types);
+                lower_pat(x, table, let_types, raise_sites);
             }
         }
         Pat::JsonObject { fields, .. } => {
             for (_, _, x) in fields {
-                lower_pat(x, table, let_types);
+                lower_pat(x, table, let_types, raise_sites);
             }
         }
-        Pat::As { pat, .. } => lower_pat(pat, table, let_types),
+        Pat::As { pat, .. } => lower_pat(pat, table, let_types, raise_sites),
         Pat::With { pat, defaults } => {
-            lower_pat(pat, table, let_types);
+            lower_pat(pat, table, let_types, raise_sites);
             for (_, e, _) in defaults {
-                lower_expr(e, table, let_types);
+                lower_expr(e, table, let_types, raise_sites);
             }
         }
         Pat::Wild | Pat::Binding(..) => {}
@@ -1806,6 +1815,7 @@ fn lower_expr(
     e: &mut Expr,
     table: &mut HashMap<LowerKey, Lowered>,
     let_types: &HashMap<usize, Type>,
+    raise_sites: &HashMap<LowerKey, Ty>,
 ) {
     // 左结合二元链（`x + x + ...`）会叠出很深的 AST；用显式工作栈按前序
     // （先左后右）走 Binary 节点，避免递归 `lower_expr` 在 1MB 工作线程栈上
@@ -1821,8 +1831,242 @@ fn lower_expr(
             stack.push(rhs);
             stack.push(lhs);
         } else {
-            lower_expr_node(cur, table, let_types);
+            lower_expr_node(cur, table, let_types, raise_sites);
         }
+    }
+}
+
+fn route_break_fallback(fallback: &Block, span: Span) -> Expr {
+    Expr::new(
+        ExprKind::Block(Block {
+            stmts: vec![Stmt {
+                kind: StmtKind::Break(Some(Expr::new(ExprKind::Block(fallback.clone()), span))),
+                span,
+            }],
+        }),
+        span,
+    )
+}
+
+fn route_result_match(mut scrutinee: Expr, fallback: &Block, span: Span) -> Expr {
+    let sspan = Span::default();
+    scrutinee.span.start = usize::MAX;
+    scrutinee.span.end = usize::MAX;
+    let ok_pat = Pat::Variant {
+        path: vec!["Result".to_string(), "Ok".to_string()],
+        fields: Some(vec![Pat::Binding("__or_ok".into(), sspan)]),
+        rest: false,
+    };
+    let ok_body = Expr::new(ExprKind::Path(vec!["__or_ok".into()]), span);
+    let err_pat = Pat::Variant {
+        path: vec!["Result".to_string(), "Err".to_string()],
+        fields: Some(vec![Pat::Binding("e".into(), sspan)]),
+        rest: false,
+    };
+    let err_body = route_break_fallback(fallback, span);
+    Expr::new(
+        ExprKind::Match {
+            scrutinee: Box::new(scrutinee),
+            arms: vec![
+                MatchArm {
+                    pat: ok_pat,
+                    guard: None,
+                    body: ok_body,
+                    span,
+                },
+                MatchArm {
+                    pat: err_pat,
+                    guard: None,
+                    body: err_body,
+                    span,
+                },
+            ],
+        },
+        span,
+    )
+}
+
+/// 复合 `or` 操作数的局部错误路由：递归把其中所有尚未被内部 `or` 消费的
+/// 可失败调用/`.await`/`raise` 改成「失败就 `break` 到外层兜底块」。
+/// 已展开的内部 `or` 根调用 span 为 `usize::MAX`，不会被再次路由；它的兜底块
+/// 里继续向外冒的错误则照常路由到外层兜底块。
+fn route_raise_or_expr(e: &mut Expr, fallback: &Block, raise_sites: &HashMap<LowerKey, Ty>) {
+    let span = e.span;
+    let key = (span.start, span.end);
+    let is_fallible_call = matches!(e.kind, ExprKind::Call { .. } | ExprKind::Await { .. })
+        && raise_sites.contains_key(&key);
+    match &mut e.kind {
+        ExprKind::Raise(inner) => {
+            route_raise_or_expr(inner, fallback, raise_sites);
+            let old = std::mem::replace(e, unit_expr(span));
+            let ExprKind::Raise(inner) = old.kind else {
+                unreachable!();
+            };
+            let sspan = Span::default();
+            let let_stmt = Stmt {
+                kind: StmtKind::Let {
+                    pat: Pat::Binding("e".into(), sspan),
+                    ty: None,
+                    init: *inner,
+                    is_mut: false,
+                },
+                span,
+            };
+            let brk = Stmt {
+                kind: StmtKind::Break(Some(Expr::new(ExprKind::Block(fallback.clone()), span))),
+                span,
+            };
+            *e = Expr::new(
+                ExprKind::Block(Block {
+                    stmts: vec![let_stmt, brk],
+                }),
+                span,
+            );
+            return;
+        }
+        ExprKind::Int { .. }
+        | ExprKind::Float { .. }
+        | ExprKind::Str(_)
+        | ExprKind::Char(_)
+        | ExprKind::Byte(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Path(_)
+        | ExprKind::GenericPath { .. }
+        | ExprKind::SelfExpr
+        | ExprKind::Dsl { .. } => {}
+        ExprKind::Unary { expr, .. }
+        | ExprKind::Try(expr)
+        | ExprKind::Cast { expr, .. }
+        | ExprKind::Group(expr) => route_raise_or_expr(expr, fallback, raise_sites),
+        ExprKind::Await { base } => route_raise_or_expr(base, fallback, raise_sites),
+        ExprKind::Binary { lhs, rhs, .. } => {
+            route_raise_or_expr(lhs, fallback, raise_sites);
+            route_raise_or_expr(rhs, fallback, raise_sites);
+        }
+        ExprKind::Index { base, index } => {
+            route_raise_or_expr(base, fallback, raise_sites);
+            route_raise_or_expr(index, fallback, raise_sites);
+        }
+        ExprKind::Slice { base, lo, hi, .. } => {
+            route_raise_or_expr(base, fallback, raise_sites);
+            if let Some(x) = lo {
+                route_raise_or_expr(x, fallback, raise_sites);
+            }
+            if let Some(x) = hi {
+                route_raise_or_expr(x, fallback, raise_sites);
+            }
+        }
+        ExprKind::Field { base, .. } => route_raise_or_expr(base, fallback, raise_sites),
+        ExprKind::Call { callee, args, .. } => {
+            route_raise_or_expr(callee, fallback, raise_sites);
+            for a in args.iter_mut() {
+                route_raise_or_expr(a, fallback, raise_sites);
+            }
+        }
+        ExprKind::OrElse { operand, block, .. } => {
+            route_raise_or_expr(operand, fallback, raise_sites);
+            route_raise_or_block(block, fallback, raise_sites);
+        }
+        ExprKind::Catch { operand, block, .. } => {
+            route_raise_or_expr(operand, fallback, raise_sites);
+            route_raise_or_block(block, fallback, raise_sites);
+        }
+        ExprKind::Tuple(xs) | ExprKind::Array(xs) => {
+            for x in xs.iter_mut() {
+                route_raise_or_expr(x, fallback, raise_sites);
+            }
+        }
+        ExprKind::ArrayRepeat { elem, count } => {
+            route_raise_or_expr(elem, fallback, raise_sites);
+            route_raise_or_expr(count, fallback, raise_sites);
+        }
+        ExprKind::Block(b) | ExprKind::Loop(b) | ExprKind::TaskGroup { body: b } => {
+            route_raise_or_block(b, fallback, raise_sites)
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_,
+        } => {
+            route_raise_or_expr(cond, fallback, raise_sites);
+            route_raise_or_block(then_block, fallback, raise_sites);
+            if let Some(x) = else_ {
+                route_raise_or_expr(x, fallback, raise_sites);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            route_raise_or_expr(scrutinee, fallback, raise_sites);
+            for arm in arms.iter_mut() {
+                if let Some(g) = &mut arm.guard {
+                    route_raise_or_expr(g, fallback, raise_sites);
+                }
+                route_raise_or_expr(&mut arm.body, fallback, raise_sites);
+            }
+        }
+        // 闭包/并发任务体是独立函数边界：内部 raise 由闭包自己降级，不能被
+        // 外层 `or` 当成当前表达式的早退点。
+        ExprKind::Closure { .. }
+        | ExprKind::SpawnThread { .. }
+        | ExprKind::Spawn { .. }
+        | ExprKind::SpawnBlocking { .. } => {}
+        ExprKind::StructLit { fields, rest, .. } => {
+            for f in fields.iter_mut() {
+                if let Some(v) = &mut f.value {
+                    route_raise_or_expr(v, fallback, raise_sites);
+                }
+            }
+            if let Some(r) = rest {
+                route_raise_or_expr(r, fallback, raise_sites);
+            }
+        }
+        ExprKind::JsonObject(fields) => {
+            for (_, v) in fields.iter_mut() {
+                route_raise_or_expr(v, fallback, raise_sites);
+            }
+        }
+        ExprKind::Range { lo, hi, .. } => {
+            if let Some(x) = lo {
+                route_raise_or_expr(x, fallback, raise_sites);
+            }
+            if let Some(x) = hi {
+                route_raise_or_expr(x, fallback, raise_sites);
+            }
+        }
+    }
+    if is_fallible_call {
+        let old = std::mem::replace(e, unit_expr(span));
+        *e = route_result_match(old, fallback, span);
+    }
+}
+
+fn route_raise_or_block(b: &mut Block, fallback: &Block, raise_sites: &HashMap<LowerKey, Ty>) {
+    for s in b.stmts.iter_mut() {
+        let span = s.span;
+        match &mut s.kind {
+            StmtKind::Let { init, .. } => route_raise_or_expr(init, fallback, raise_sites),
+            StmtKind::Defer(_) | StmtKind::ErrDefer(_) => {}
+            StmtKind::Assign { place, value, .. } => {
+                route_raise_or_expr(place, fallback, raise_sites);
+                route_raise_or_expr(value, fallback, raise_sites);
+            }
+            StmtKind::Return(e) | StmtKind::Break(e) => {
+                if let Some(x) = e {
+                    route_raise_or_expr(x, fallback, raise_sites);
+                }
+            }
+            StmtKind::Continue => {}
+            StmtKind::While { cond, body } => {
+                route_raise_or_expr(cond, fallback, raise_sites);
+                route_raise_or_block(body, fallback, raise_sites);
+            }
+            StmtKind::Loop(body) => route_raise_or_block(body, fallback, raise_sites),
+            StmtKind::For { iter, body, .. } => {
+                route_raise_or_expr(iter, fallback, raise_sites);
+                route_raise_or_block(body, fallback, raise_sites);
+            }
+            StmtKind::Expr { expr, .. } => route_raise_or_expr(expr, fallback, raise_sites),
+        }
+        let _ = span;
     }
 }
 
@@ -1830,6 +2074,7 @@ fn lower_expr_node(
     e: &mut Expr,
     table: &mut HashMap<LowerKey, Lowered>,
     let_types: &HashMap<usize, Type>,
+    raise_sites: &HashMap<LowerKey, Ty>,
 ) {
     let key = (e.span.start, e.span.end);
     let (lift_flag, action) = take_lowered(table, key);
@@ -1846,8 +2091,8 @@ fn lower_expr_node(
         else {
             unreachable!()
         };
-        lower_expr(&mut operand, table, let_types);
-        lower_block(&mut block, table, let_types);
+        lower_expr(&mut operand, table, let_types, raise_sites);
+        lower_block(&mut block, table, let_types, raise_sites);
         *e = desugar_or(*operand, block, base, span);
         if lift_flag {
             let inner = std::mem::replace(e, Expr::new(ExprKind::Bool(false), span));
@@ -1870,23 +2115,40 @@ fn lower_expr_node(
         else {
             unreachable!()
         };
-        lower_expr(&mut operand, table, let_types);
-        lower_block(&mut block, table, let_types);
-        operand.span.start = usize::MAX;
-        operand.span.end = usize::MAX;
-        let mut m = desugar_or(*operand, block, OrBase::Result, span);
-        if lift {
-            if let ExprKind::Match { arms, .. } = &mut m.kind {
-                if let Some(first) = arms.first_mut() {
-                    let body = std::mem::replace(
-                        &mut first.body,
-                        Expr::new(ExprKind::Tuple(Vec::new()), span),
-                    );
-                    first.body = wrap_some(body);
+        let root_direct = matches!(operand.kind, ExprKind::Call { .. } | ExprKind::Await { .. })
+            && raise_sites.contains_key(&(operand.span.start, operand.span.end));
+        lower_expr(&mut operand, table, let_types, raise_sites);
+        lower_block(&mut block, table, let_types, raise_sites);
+        if root_direct {
+            operand.span.start = usize::MAX;
+            operand.span.end = usize::MAX;
+            let mut m = desugar_or(*operand, block, OrBase::Result, span);
+            if lift {
+                if let ExprKind::Match { arms, .. } = &mut m.kind {
+                    if let Some(first) = arms.first_mut() {
+                        let body = std::mem::replace(
+                            &mut first.body,
+                            Expr::new(ExprKind::Tuple(Vec::new()), span),
+                        );
+                        first.body = wrap_some(body);
+                    }
                 }
             }
+            *e = m;
+            return;
         }
-        *e = m;
+        // 复合操作数：把操作数内每个可失败叶子就地路由到兜底块（短路语义等价于
+        // `loop { break <操作数> }`，错误叶子 `break <兜底块>`）。这样 GCC/Clang
+        // 都走同一条路径，不依赖函数返回类型，也不会漏掉左右子表达式的求值顺序。
+        route_raise_or_expr(&mut operand, &block, raise_sites);
+        let brk_val = if lift { wrap_some(*operand) } else { *operand };
+        let body = Block {
+            stmts: vec![Stmt {
+                kind: StmtKind::Break(Some(brk_val)),
+                span,
+            }],
+        };
+        *e = Expr::new(ExprKind::Loop(body), span);
         return;
     }
     match &mut e.kind {
@@ -1905,85 +2167,85 @@ fn lower_expr_node(
         | ExprKind::Raise(expr)
         | ExprKind::Cast { expr, .. }
         | ExprKind::Group(expr)
-        | ExprKind::Await { base: expr } => lower_expr(expr, table, let_types),
+        | ExprKind::Await { base: expr } => lower_expr(expr, table, let_types, raise_sites),
         ExprKind::Binary { lhs, rhs, .. } => {
-            lower_expr(lhs, table, let_types);
-            lower_expr(rhs, table, let_types);
+            lower_expr(lhs, table, let_types, raise_sites);
+            lower_expr(rhs, table, let_types, raise_sites);
         }
         ExprKind::Index { base, index } => {
-            lower_expr(base, table, let_types);
-            lower_expr(index, table, let_types);
+            lower_expr(base, table, let_types, raise_sites);
+            lower_expr(index, table, let_types, raise_sites);
         }
         ExprKind::Slice { base, lo, hi, .. } => {
-            lower_expr(base, table, let_types);
+            lower_expr(base, table, let_types, raise_sites);
             if let Some(x) = lo {
-                lower_expr(x, table, let_types);
+                lower_expr(x, table, let_types, raise_sites);
             }
             if let Some(x) = hi {
-                lower_expr(x, table, let_types);
+                lower_expr(x, table, let_types, raise_sites);
             }
         }
-        ExprKind::Field { base, .. } => lower_expr(base, table, let_types),
+        ExprKind::Field { base, .. } => lower_expr(base, table, let_types, raise_sites),
         ExprKind::OrElse { operand, block, .. } => {
-            lower_expr(operand, table, let_types);
-            lower_block(block, table, let_types);
+            lower_expr(operand, table, let_types, raise_sites);
+            lower_block(block, table, let_types, raise_sites);
         }
         ExprKind::Catch {
             operand,
             block,
             bind: _,
         } => {
-            lower_expr(operand, table, let_types);
-            lower_block(block, table, let_types);
+            lower_expr(operand, table, let_types, raise_sites);
+            lower_block(block, table, let_types, raise_sites);
         }
         ExprKind::Tuple(xs) | ExprKind::Array(xs) => {
             for x in xs {
-                lower_expr(x, table, let_types);
+                lower_expr(x, table, let_types, raise_sites);
             }
         }
         ExprKind::ArrayRepeat { elem, count } => {
-            lower_expr(elem, table, let_types);
-            lower_expr(count, table, let_types);
+            lower_expr(elem, table, let_types, raise_sites);
+            lower_expr(count, table, let_types, raise_sites);
         }
         ExprKind::Block(b) | ExprKind::Loop(b) | ExprKind::TaskGroup { body: b } => {
-            lower_block(b, table, let_types)
+            lower_block(b, table, let_types, raise_sites)
         }
         ExprKind::If {
             cond,
             then_block,
             else_,
         } => {
-            lower_expr(cond, table, let_types);
-            lower_block(then_block, table, let_types);
+            lower_expr(cond, table, let_types, raise_sites);
+            lower_block(then_block, table, let_types, raise_sites);
             if let Some(x) = else_ {
-                lower_expr(x, table, let_types);
+                lower_expr(x, table, let_types, raise_sites);
             }
         }
         ExprKind::Match { scrutinee, arms } => {
-            lower_expr(scrutinee, table, let_types);
+            lower_expr(scrutinee, table, let_types, raise_sites);
             for arm in arms {
-                lower_pat(&mut arm.pat, table, let_types);
+                lower_pat(&mut arm.pat, table, let_types, raise_sites);
                 if let Some(g) = &mut arm.guard {
-                    lower_expr(g, table, let_types);
+                    lower_expr(g, table, let_types, raise_sites);
                 }
-                lower_expr(&mut arm.body, table, let_types);
+                lower_expr(&mut arm.body, table, let_types, raise_sites);
             }
         }
         ExprKind::Closure { params, ret, body } => {
             for p in params {
-                lower_param(p, table, let_types);
+                lower_param(p, table, let_types, raise_sites);
             }
             if let Some(t) = ret {
-                lower_ty(t, table, let_types);
+                lower_ty(t, table, let_types, raise_sites);
             }
             match body {
-                ClosureBody::Expr(x) => lower_expr(x, table, let_types),
-                ClosureBody::Block(b) => lower_block(b, table, let_types),
+                ClosureBody::Expr(x) => lower_expr(x, table, let_types, raise_sites),
+                ClosureBody::Block(b) => lower_block(b, table, let_types, raise_sites),
             }
         }
         ExprKind::SpawnThread { body }
         | ExprKind::Spawn { body }
-        | ExprKind::SpawnBlocking { body } => lower_expr(body, table, let_types),
+        | ExprKind::SpawnBlocking { body } => lower_expr(body, table, let_types, raise_sites),
         ExprKind::StructLit { fields, rest, .. } => {
             // P14=B：sema 已把缺字段从默认值补齐，替换 fields。
             match action {
@@ -1991,7 +2253,7 @@ fn lower_expr_node(
                     *fields = new_fields;
                     for f in fields.iter_mut() {
                         if let Some(v) = &mut f.value {
-                            lower_expr(v, table, let_types);
+                            lower_expr(v, table, let_types, raise_sites);
                         }
                     }
                 }
@@ -2003,33 +2265,33 @@ fn lower_expr_node(
                     // 不应出现在 struct 字面量上；按原字段遍历兜底。
                     for f in fields.iter_mut() {
                         if let Some(v) = &mut f.value {
-                            lower_expr(v, table, let_types);
+                            lower_expr(v, table, let_types, raise_sites);
                         }
                     }
                 }
                 None => {
                     for f in fields.iter_mut() {
                         if let Some(v) = &mut f.value {
-                            lower_expr(v, table, let_types);
+                            lower_expr(v, table, let_types, raise_sites);
                         }
                     }
                 }
             }
             if let Some(r) = rest {
-                lower_expr(r, table, let_types);
+                lower_expr(r, table, let_types, raise_sites);
             }
         }
         ExprKind::JsonObject(fields) => {
             for (_, v) in fields {
-                lower_expr(v, table, let_types);
+                lower_expr(v, table, let_types, raise_sites);
             }
         }
         ExprKind::Range { lo, hi, .. } => {
             if let Some(x) = lo {
-                lower_expr(x, table, let_types);
+                lower_expr(x, table, let_types, raise_sites);
             }
             if let Some(x) = hi {
-                lower_expr(x, table, let_types);
+                lower_expr(x, table, let_types, raise_sites);
             }
         }
         ExprKind::Call {
@@ -2037,7 +2299,7 @@ fn lower_expr_node(
             args,
             labels,
         } => {
-            lower_expr(callee, table, let_types);
+            lower_expr(callee, table, let_types, raise_sites);
             // 先查本调用点是否有归一结果，再遍历实参：`Lowered::Args` 会用 sema
             // 产出的新实参表替换 `args`（其中是原实参/注入默认值的克隆，span 不变）。
             // 若先遍历旧 args 再遍历新 args，嵌套调用点的表项会在第一次被摘掉，
@@ -2048,7 +2310,7 @@ fn lower_expr_node(
                     *labels = vec![None; args.len()];
                     // 实参与补进来的默认值里也可能有需要归一的调用，只遍历这一次
                     for a in args.iter_mut() {
-                        lower_expr(a, table, let_types);
+                        lower_expr(a, table, let_types, raise_sites);
                     }
                 }
                 Some(Lowered::Block(block)) => {
@@ -2062,12 +2324,12 @@ fn lower_expr_node(
                 | Some(Lowered::RaiseOr { .. }) => {
                     // 不应出现在调用点上；按原实参遍历兜底。
                     for a in args.iter_mut() {
-                        lower_expr(a, table, let_types);
+                        lower_expr(a, table, let_types, raise_sites);
                     }
                 }
                 None => {
                     for a in args.iter_mut() {
-                        lower_expr(a, table, let_types);
+                        lower_expr(a, table, let_types, raise_sites);
                     }
                 }
             }

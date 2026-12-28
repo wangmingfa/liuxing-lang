@@ -96,3 +96,11 @@ fn frontend_cache_replays_raise_effects() {
     assert_eq!(first, second);
     let _ = std::fs::remove_dir_all(&cache);
 }
+
+#[test]
+fn raise_or_compound_runs() {
+    assert_eq!(
+        run_core("raise_or_compound.lx"),
+        "call L\ncall R\na err=R\n100\ncall L2\nb err=L2\n-1\ncall L3\ncall N\n3\ncall L4\ncall N2\nd err=inner2\n8\ncall P1\ncall P2\nq err=P2\ntrue\nr err=direct\n42\n"
+    );
+}

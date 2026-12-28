@@ -1523,7 +1523,7 @@ fn finish_lower(prog: &Program, mut c: Checker) -> (Program, Vec<Diag>) {
     let closure_param_types = std::mem::take(&mut c.closure_param_types);
     let _ = std::mem::take(&mut c.poly_body_constraints);
     let plan = crate::lower::prepare_poly(&mut out, &poly_calls, &poly_invokes, &raise_sites);
-    crate::lower::lower_calls(&mut out, &mut table, &let_types);
+    crate::lower::lower_calls(&mut out, &mut table, &let_types, &raise_sites);
     crate::lower::lower_raise_model(
         &mut out,
         &raise_sites,
@@ -11622,6 +11622,22 @@ impl Checker {
                     self.cur_eff = outer_eff;
                     self.eff_span = outer_eff_span;
                     let err_ty = *err_ty;
+                    // 复合操作数（非直接调用根）由 lower 用合成 loop+break 做局部错误路由；
+                    // 跨该合成 loop 的 `break`/`continue`（操作数或兜底块里的外层循环跳转），
+                    // 以及操作数内层用户循环里的可失败叶子会被合成 loop 错误捕获，这里先发诊断。
+                    let root_direct =
+                        matches!(operand.kind, ExprKind::Call { .. } | ExprKind::Await { .. })
+                            && self
+                                .raise_sites
+                                .contains_key(&(operand.span.start, operand.span.end));
+                    if !root_direct {
+                        let mut scan = OrFlowScan { bad: None };
+                        scan.expr(operand, 0, true, &self.raise_sites);
+                        scan.block(block, 0, false, &self.raise_sites);
+                        if let Some((span, msg)) = scan.bad {
+                            self.err_at("LX0371", msg, span);
+                        }
+                    }
                     let expected_opt = match expected {
                         Some(Ty::Named { name, args }) if name == "Option" && args.len() == 1 => {
                             Some(Ty::Named {
@@ -22198,6 +22214,204 @@ fn is_test_raise_str_ret(ret: &Option<Type>) -> bool {
             if matches!(&**base, Type::Tuple(ts) if ts.is_empty())
                 && matches!(&**e, Type::Path { path, args } if path.len() == 1 && path[0] == "str" && args.is_empty())
     )
+}
+
+/// 复合 `or` 操作数/兜底块的控制流扫描：找出合成 `loop { break ... }` 会误捕获的
+/// `break`/`continue`，以及操作数内层用户循环中无法局部路由到兜底块的可失败叶子。
+struct OrFlowScan {
+    bad: Option<(Span, &'static str)>,
+}
+
+impl OrFlowScan {
+    fn mark(&mut self, span: Span, msg: &'static str) {
+        if self.bad.is_none() {
+            self.bad = Some((span, msg));
+        }
+    }
+
+    fn expr(
+        &mut self,
+        e: &Expr,
+        depth: usize,
+        operand: bool,
+        raise_sites: &HashMap<(usize, usize), Ty>,
+    ) {
+        let key = (e.span.start, e.span.end);
+        let is_fallible = matches!(e.kind, ExprKind::Raise(_))
+            || (matches!(e.kind, ExprKind::Call { .. } | ExprKind::Await { .. })
+                && raise_sites.contains_key(&key));
+        if operand && depth > 0 && is_fallible {
+            self.mark(
+                e.span,
+                "复合 `or` 的操作数内层循环里暂不支持直接上抛可恢复错误；请在循环内先用 `or` 就地处理，或把循环移到 `or` 外",
+            );
+        }
+        match &e.kind {
+            ExprKind::Int { .. }
+            | ExprKind::Float { .. }
+            | ExprKind::Str(_)
+            | ExprKind::Char(_)
+            | ExprKind::Byte(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Path(_)
+            | ExprKind::GenericPath { .. }
+            | ExprKind::SelfExpr
+            | ExprKind::Dsl { .. } => {}
+            ExprKind::Unary { expr, .. }
+            | ExprKind::Try(expr)
+            | ExprKind::Raise(expr)
+            | ExprKind::Cast { expr, .. }
+            | ExprKind::Group(expr) => self.expr(expr, depth, operand, raise_sites),
+            ExprKind::Await { base: expr } => self.expr(expr, depth, operand, raise_sites),
+            ExprKind::Binary { lhs, rhs, .. } => {
+                self.expr(lhs, depth, operand, raise_sites);
+                self.expr(rhs, depth, operand, raise_sites);
+            }
+            ExprKind::Index { base, index } => {
+                self.expr(base, depth, operand, raise_sites);
+                self.expr(index, depth, operand, raise_sites);
+            }
+            ExprKind::Slice { base, lo, hi, .. } => {
+                self.expr(base, depth, operand, raise_sites);
+                if let Some(x) = lo {
+                    self.expr(x, depth, operand, raise_sites);
+                }
+                if let Some(x) = hi {
+                    self.expr(x, depth, operand, raise_sites);
+                }
+            }
+            ExprKind::Field { base, .. } => self.expr(base, depth, operand, raise_sites),
+            ExprKind::Call { callee, args, .. } => {
+                self.expr(callee, depth, operand, raise_sites);
+                for a in args {
+                    self.expr(a, depth, operand, raise_sites);
+                }
+            }
+            ExprKind::OrElse {
+                operand: op, block, ..
+            }
+            | ExprKind::Catch {
+                operand: op, block, ..
+            } => {
+                self.expr(op, depth, operand, raise_sites);
+                self.block(block, depth, operand, raise_sites);
+            }
+            ExprKind::Tuple(xs) | ExprKind::Array(xs) => {
+                for x in xs {
+                    self.expr(x, depth, operand, raise_sites);
+                }
+            }
+            ExprKind::ArrayRepeat { elem, count } => {
+                self.expr(elem, depth, operand, raise_sites);
+                self.expr(count, depth, operand, raise_sites);
+            }
+            ExprKind::Block(b) | ExprKind::TaskGroup { body: b } => {
+                self.block(b, depth, operand, raise_sites)
+            }
+            ExprKind::Loop(b) => self.block(b, depth + 1, operand, raise_sites),
+            ExprKind::If {
+                cond,
+                then_block,
+                else_,
+            } => {
+                self.expr(cond, depth, operand, raise_sites);
+                self.block(then_block, depth, operand, raise_sites);
+                if let Some(x) = else_ {
+                    self.expr(x, depth, operand, raise_sites);
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.expr(scrutinee, depth, operand, raise_sites);
+                for arm in arms {
+                    if let Some(g) = &arm.guard {
+                        self.expr(g, depth, operand, raise_sites);
+                    }
+                    self.expr(&arm.body, depth, operand, raise_sites);
+                }
+            }
+            // 闭包/并发任务体是独立边界，内部 break/continue/raise 不跨外层合成 loop。
+            ExprKind::Closure { .. }
+            | ExprKind::SpawnThread { .. }
+            | ExprKind::Spawn { .. }
+            | ExprKind::SpawnBlocking { .. } => {}
+            ExprKind::StructLit { fields, rest, .. } => {
+                for f in fields {
+                    if let Some(v) = &f.value {
+                        self.expr(v, depth, operand, raise_sites);
+                    }
+                }
+                if let Some(r) = rest {
+                    self.expr(r, depth, operand, raise_sites);
+                }
+            }
+            ExprKind::JsonObject(fields) => {
+                for (_, v) in fields {
+                    self.expr(v, depth, operand, raise_sites);
+                }
+            }
+            ExprKind::Range { lo, hi, .. } => {
+                if let Some(x) = lo {
+                    self.expr(x, depth, operand, raise_sites);
+                }
+                if let Some(x) = hi {
+                    self.expr(x, depth, operand, raise_sites);
+                }
+            }
+        }
+    }
+
+    fn block(
+        &mut self,
+        b: &Block,
+        depth: usize,
+        operand: bool,
+        raise_sites: &HashMap<(usize, usize), Ty>,
+    ) {
+        for s in &b.stmts {
+            match &s.kind {
+                StmtKind::Let { init, .. } => self.expr(init, depth, operand, raise_sites),
+                StmtKind::Defer(_) | StmtKind::ErrDefer(_) => {}
+                StmtKind::Assign { place, value, .. } => {
+                    self.expr(place, depth, operand, raise_sites);
+                    self.expr(value, depth, operand, raise_sites);
+                }
+                StmtKind::Return(e) => {
+                    if let Some(x) = e {
+                        self.expr(x, depth, operand, raise_sites);
+                    }
+                }
+                StmtKind::Break(e) => {
+                    if depth == 0 {
+                        self.mark(
+                            s.span,
+                            "复合 `or` 的操作数或兜底块里暂不支持跳往外层循环的 `break`；请把 `break` 移到 `or` 外或改写为 `return`/`raise`",
+                        );
+                    }
+                    if let Some(x) = e {
+                        self.expr(x, depth, operand, raise_sites);
+                    }
+                }
+                StmtKind::Continue => {
+                    if depth == 0 {
+                        self.mark(
+                            s.span,
+                            "复合 `or` 的操作数或兜底块里暂不支持跳往外层循环的 `continue`；请把 `continue` 移到 `or` 外",
+                        );
+                    }
+                }
+                StmtKind::While { cond, body } => {
+                    self.expr(cond, depth + 1, operand, raise_sites);
+                    self.block(body, depth + 1, operand, raise_sites);
+                }
+                StmtKind::Loop(body) => self.block(body, depth + 1, operand, raise_sites),
+                StmtKind::For { iter, body, .. } => {
+                    self.expr(iter, depth + 1, operand, raise_sites);
+                    self.block(body, depth + 1, operand, raise_sites);
+                }
+                StmtKind::Expr { expr, .. } => self.expr(expr, depth, operand, raise_sites),
+            }
+        }
+    }
 }
 
 fn or_block_looks_silent(block: &Block) -> bool {

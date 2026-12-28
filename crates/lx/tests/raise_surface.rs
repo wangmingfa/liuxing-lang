@@ -132,3 +132,24 @@ fn user_variant_named_ok_is_not_rejected() {
          fn main() {\n    let b = Branch::Ok(1)\n    match b { Branch::Ok(v) => println(v), Branch::Err(e) => println(e) }\n}\n",
     );
 }
+
+#[test]
+fn raise_or_compound_control_flow_diagnostics() {
+    expect_err(
+        "or_compound_break",
+        "fn f(): i64 raise str { raise \"x\" }\n\
+         fn main() {\n    let mut i = 0\n    while i < 3 {\n        let v = (f() + 1) or { break }\n        println(v)\n        i = i + 1\n    }\n}\n",
+        "LX0371",
+    );
+    expect_err(
+        "or_compound_loop_leaf",
+        "fn f(): i64 raise str { raise \"x\" }\n\
+         fn main() {\n    let v = (1 + loop { let a = f(); break a }) or { 0i64 }\n    println(v)\n}\n",
+        "LX0371",
+    );
+    expect_ok(
+        "or_compound_loop_ok",
+        "fn f(): i64 raise str { raise \"x\" }\n\
+         fn main() {\n    let v = (loop { break 7i64 }\n + f()) or { 99i64 }\n    println(v)\n}\n",
+    );
+}
