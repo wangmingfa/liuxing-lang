@@ -64,3 +64,168 @@ impl ScrollAccumulator {
         self.acc = 0.0f32
     }
 }
+
+/// 鼠标滚轮平滑滚动时长（毫秒，取自 Winc `SCROLL_GLIDE=125ms`）。
+pub const WHEEL_GLIDE_MS: f32 = 125.0f32
+
+/// 滚轮平滑曲线初速度（相对整段平均速度的倍数，取自 Winc `GLIDE_SPEED=3`）。
+pub const WHEEL_GLIDE_SPEED: f32 = 3.0f32
+
+/// 滚轮平滑过渡的滚动目标：无、侧栏、编辑区纵向、编辑区横向。
+pub const GLIDE_TARGET_NONE: i32 = 0
+pub const GLIDE_TARGET_SIDEBAR: i32 = 1
+pub const GLIDE_TARGET_EDITOR: i32 = 2
+pub const GLIDE_TARGET_EDITOR_H: i32 = 3
+
+/// 滚轮平滑过渡状态（对齐 Winc `WheelGlide`）：一次或连续多格滚轮的距离分多帧完成。
+/// 曲线前段速度较快（初速度 3 倍平均速度），随后缓出到 0，形成轻微加速后缓慢停下的手感；
+/// 同方向新滚轮到来时合并剩余距离并从当前速度续接，反向或切换目标时重新开始。
+pub struct WheelGlide {
+    pub active: bool,
+    pub target: i32,
+    pub distance: f32,
+    pub applied: f32,
+    pub speed: f32,
+    pub started_ms: i64,
+    pub duration_ms: f32,
+    pub sampled_ms: i64,
+}
+
+impl WheelGlide {
+    fn new(): WheelGlide {
+        return WheelGlide {
+            active: false,
+            target: GLIDE_TARGET_NONE,
+            distance: 0.0f32,
+            applied: 0.0f32,
+            speed: 0.0f32,
+            started_ms: 0i64,
+            duration_ms: 0.0f32,
+            sampled_ms: 0i64,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.active = false
+        self.target = GLIDE_TARGET_NONE
+        self.distance = 0.0f32
+        self.applied = 0.0f32
+        self.speed = 0.0f32
+        self.started_ms = 0i64
+        self.duration_ms = 0.0f32
+        self.sampled_ms = 0i64
+    }
+
+    /// 尚未完成的剩余距离（逻辑像素）。
+    fn rest(&self): f32 {
+        if !self.active {
+            return 0.0f32
+        }
+        return self.distance * (1.0f32 - self.applied)
+    }
+
+    /// 时间进度 t（0..1）对应的位移比例；`start` 为 t=0 时的速度（相对平均速度）。
+    fn curve_at(t: f32, start: f32): f32 {
+        let mut tt = t
+        if tt < 0.0f32 {
+            tt = 0.0f32
+        }
+        if tt > 1.0f32 {
+            tt = 1.0f32
+        }
+        let one_minus = 1.0f32 - tt
+        return start * tt * one_minus * one_minus + tt * tt * (3.0f32 - 2.0f32 * tt)
+    }
+
+    /// 时间进度 t 处的瞬时速度（相对整段平均速度的倍数，已含 `start`）。
+    fn curve_speed(t: f32, start: f32): f32 {
+        let mut tt = t
+        if tt < 0.0f32 {
+            tt = 0.0f32
+        }
+        if tt > 1.0f32 {
+            tt = 1.0f32
+        }
+        return (1.0f32 - tt) * (start * (1.0f32 - 3.0f32 * tt) + 6.0f32 * tt)
+    }
+
+    /// 开始一段新的滚轮过渡：`delta_px` 为整段要滚动的逻辑像素（正负决定方向）。
+    fn start(&mut self, target: i32, delta_px: f32, now_ms: i64, duration_ms: f32) {
+        self.active = true
+        self.target = target
+        self.distance = delta_px
+        self.applied = 0.0f32
+        self.speed = WHEEL_GLIDE_SPEED
+        self.started_ms = now_ms
+        self.duration_ms = duration_ms
+        self.sampled_ms = now_ms
+    }
+
+    /// 同方向新滚轮到来时合并未完成距离并从当前速度续接；方向相反返回 false，由调用方重新开始。
+    fn extend(&mut self, delta_px: f32, now_ms: i64, base_ms: f32): bool {
+        if !self.active || self.duration_ms <= 0.0f32 {
+            return false
+        }
+        let left = self.rest()
+        if left * delta_px <= 0.0f32 {
+            return false
+        }
+        let mut ran_ms = self.sampled_ms - self.started_ms
+        if ran_ms < 0i64 {
+            ran_ms = 0i64
+        }
+        let old_duration = self.duration_ms
+        let old_len = if self.distance < 0.0f32 { -self.distance } else { self.distance }
+        let old_elapsed = self.sampled_ms - self.started_ms
+        let mut old_t = (old_elapsed as f32) / old_duration
+        if old_t < 0.0f32 {
+            old_t = 0.0f32
+        }
+        if old_t > 1.0f32 {
+            old_t = 1.0f32
+        }
+        let inst_speed = WheelGlide::curve_speed(old_t, self.speed) * old_len / old_duration
+        let new_duration = base_ms + (ran_ms as f32)
+        let new_distance = left + delta_px
+        let new_len = if new_distance < 0.0f32 { -new_distance } else { new_distance }
+        let mut new_speed = 0.0f32
+        if new_len > 0.0f32 && new_duration > 0.0f32 {
+            new_speed = inst_speed * new_duration / new_len
+        }
+        if new_speed < 0.0f32 {
+            new_speed = 0.0f32
+        }
+        if new_speed > WHEEL_GLIDE_SPEED {
+            new_speed = WHEEL_GLIDE_SPEED
+        }
+        self.distance = new_distance
+        self.applied = 0.0f32
+        self.speed = new_speed
+        self.started_ms = self.sampled_ms
+        self.duration_ms = new_duration
+        return true
+    }
+
+    /// 取当前时刻应推进的像素增量，并返回 `(delta_px, done)`；done 为 true 表示本段已到终点。
+    fn take_step(&mut self, now_ms: i64): (f32, bool) {
+        if !self.active || self.duration_ms <= 0.0f32 {
+            return (0.0f32, true)
+        }
+        let mut t = ((now_ms - self.started_ms) as f32) / self.duration_ms
+        if t < 0.0f32 {
+            t = 0.0f32
+        }
+        if t > 1.0f32 {
+            t = 1.0f32
+        }
+        let at = WheelGlide::curve_at(t, self.speed)
+        let mut frac = at - self.applied
+        if frac < 0.0f32 {
+            frac = 0.0f32
+        }
+        self.applied = at
+        self.sampled_ms = now_ms
+        let delta = self.distance * frac
+        return (delta, t >= 1.0f32)
+    }
+}

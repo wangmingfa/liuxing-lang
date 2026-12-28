@@ -9,3 +9,10 @@
   3. `app.lx` 侧栏与编辑区共用同一像素步长（Winc 全区域按同一逻辑像素距离滚动），不再用 `lines * SIDEBAR_ITEM_H`；Shift+滚轮横向每格 3 字符宽，横向触控/横向轮按主方向 1:1；终端仍按行步进并带小数累积。
 - **验证**：`interaction_check::check_scroll_and_clipboard_classification` 断言精确 1:1、1 格=46.8px（3 行）、20 格=936px（60 行）、Alt 5 倍、横向 3 字符宽、0.4px×3 累积为 1px 与反向清余量；`interaction_check=ok`、`lx check packages/linc` 43 通过。
 - **教训**：滚动输入要保留设备原始浮点单位并区分 `LineDelta`（格）与 `PixelDelta`（像素），不要在中途四舍五入；对传统鼠标滚轮以系统加速后的格数为准，不自行再除以像素阈值。
+
+## 补充：观感生硬（2026-12-28）
+
+- **现象**：速度修好后，Linc 每次滚轮立即跳到终点，而 Winc 起步稍快、停下有轻微缓出。
+- **Winc 做法**：非精确鼠标滚轮建立 `WheelGlide`，`SCROLL_GLIDE=125ms`，曲线 `at(t)=start*t*(1-t)^2+t^2*(3-2t)`，初速度 `GLIDE_SPEED=3` 倍平均速度并缓出到 0；连续同方向滚轮合并剩余距离、延长时长并以当前瞬时速度续接；触控板精确输入不走过渡。显示链接每帧推进一次，避免一次事件直接跳完。
+- **Linc 落地**：`scroll.lx::WheelGlide` 复用同一曲线/续接公式；`app.lx` 非精确滚轮纵向/横向入口改为启动或续接过渡并捕获滚动目标，每帧 `take_step` 后应用到目标；编辑区直接喂 f32 亚行偏移，侧栏/横向用 `ScrollAccumulator` 累积整像素；触控板事件清除过渡；键盘/菜单/鼠标按下/窗口尺寸变化取消过渡。事件循环在过渡期间按上一帧起点把 `wait_event` 超时调成 `16 - 已耗时`（下限 1ms），防止“16ms 等待 + 渲染耗时”把 60fps 拖成 30fps。
+- **验证**：`interaction_check` 新增曲线中点、终点、同方向合并时长/距离、反向不续接断言；`lx check packages/linc` 43 通过。

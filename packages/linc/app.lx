@@ -33,6 +33,12 @@ use @scroll::wheel_scroll_px
 use @scroll::wheel_line_px
 use @scroll::WHEEL_LINES
 use @scroll::PRECISE_LINE_PX
+use @scroll::WheelGlide
+use @scroll::WHEEL_GLIDE_MS
+use @scroll::GLIDE_TARGET_NONE
+use @scroll::GLIDE_TARGET_SIDEBAR
+use @scroll::GLIDE_TARGET_EDITOR
+use @scroll::GLIDE_TARGET_EDITOR_H
 use @scroll::ScrollAccumulator
 use @selection::Position
 use @session::session_data_dir
@@ -345,6 +351,29 @@ fn handle_quit_request(quit_state: &mut QuitState, ed: &mut Editor): bool {
     return ok
 }
 
+fn apply_glide_px(ed: &mut Editor, acc: &mut ScrollAccumulator, target: i32, delta_px: f32, cur_w: i32, cur_h: i32): bool {
+    if target == GLIDE_TARGET_EDITOR {
+        // 编辑区支持亚行小数像素偏移，直接喂入 f32 增量，平滑过渡不按整像素跳。
+        return ed.scroll_by_px(delta_px, LINE_HEIGHT)
+    }
+    let step = acc.push_px(delta_px)
+    if step == 0i32 {
+        return false
+    }
+    if target == GLIDE_TARGET_SIDEBAR {
+        if !ed.show_sidebar {
+            return false
+        }
+        let max_scroll = sidebar_max_scroll(ed, cur_h as f32)
+        return ed.scroll_sidebar_by(step, max_scroll)
+    }
+    if target == GLIDE_TARGET_EDITOR_H {
+        let h_max = editor_h_max_scroll(ed, cur_w as f32)
+        return ed.scroll_horizontal_by(step as i64, h_max)
+    }
+    return false
+}
+
 /// 运行真实窗口事件循环：返回 0 正常退出，-1 窗口创建失败。
 /// `x`/`y` 为窗口外框左上角屏幕坐标（`Option::None` 时默认居中）。
 pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Editor {
@@ -395,6 +424,11 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
     let mut h_scroll_acc = 0.0f32
     let mut h_wheel_acc = 0.0f32
     let mut term_scroll_acc = 0.0f32
+    let mut wheel_glide = WheelGlide::new()
+    let mut glide_acc = ScrollAccumulator::new()
+    let mut glide_mx = 0.0f32
+    let mut glide_my = 0.0f32
+    let mut last_frame_ms = monotonic_ms()
     let mut last_watch_ms = monotonic_ms()
     let session_dir = session_data_dir()
     let mut last_session_ms = monotonic_ms()
@@ -411,7 +445,24 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             pending_ev = EVENT_NONE
             e
         } else {
-            wait_event(window, 16)
+            let mut wait_ms = 16i64
+            if wheel_glide.active {
+                let since_frame = monotonic_ms() - last_frame_ms
+                if since_frame >= 16i64 {
+                    wait_ms = 1i64
+                } else if since_frame < 0i64 {
+                    wait_ms = 1i64
+                } else {
+                    wait_ms = 16i64 - since_frame
+                }
+            }
+            wait_event(window, wait_ms as i32)
+        }
+        if ev == EVENT_KEY || ev == EVENT_IME || ev == EVENT_MENU || ev == EVENT_RESIZE {
+            wheel_glide.clear()
+        }
+        if ev == EVENT_MOUSE && event_mouse_kind(window) == MOUSE_DOWN {
+            wheel_glide.clear()
         }
         let mut render_needed = false
         let mut quit_requested = false
@@ -865,7 +916,13 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             let editor_right = editor_left + editor_scroll_width(&ed, cur_w as f32)
             let pointer_in_editor = wheel_x >= editor_left && wheel_x < editor_right && wheel_y >= lines_top() && wheel_y < lines_top() + editor_scroll_height(cur_h as f32)
             let terminal_takes_wheel = ed.terminal.visible && ed.terminal.focused
+            let over_sidebar = ed.show_sidebar && in_sidebar_x(wheel_x) && wheel_y >= sidebar_items_top() && wheel_y < sidebar_items_top() + sidebar_scroll_height(cur_h as f32)
             let mut h_scrolled = false
+            let mut glide_target = GLIDE_TARGET_NONE
+            let mut glide_delta_px = 0.0f32
+            if precise {
+                wheel_glide.clear()
+            }
             // 纵向逻辑像素增量（正数向下）；Shift+滚轮/横向轮需转横向时置 0。
             let mut v_delta_px = wheel_scroll_px(raw_dy, precise, LINE_HEIGHT, alt_wheel)
             if pointer_in_editor && !terminal_takes_wheel {
@@ -873,22 +930,22 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 let abs_dx = if wheel_dx < 0.0f32 { -wheel_dx } else { wheel_dx }
                 let abs_dy = if raw_dy < 0.0f32 { -raw_dy } else { raw_dy }
                 if shift_wheel && wheel_dx == 0.0f32 && !precise {
-                    // 鼠标滚轮按住 Shift：竖直格数按横向字符步长（每格 3 个字符宽）滚动。
-                    h_wheel_acc = h_wheel_acc + wheel_line_px(-raw_dy, CHAR_WIDTH, alt_wheel)
-                    let mut hstep = h_wheel_acc as i64
-                    h_wheel_acc = h_wheel_acc - (hstep as f32)
-                    if hstep != 0 {
-                        h_scrolled = ed.scroll_horizontal_by(hstep, h_max)
-                    }
+                    // 鼠标滚轮按住 Shift：竖直格数按横向字符步长（每格 3 个字符宽）滚动，同样走平滑过渡。
+                    glide_target = GLIDE_TARGET_EDITOR_H
+                    glide_delta_px = wheel_line_px(-raw_dy, CHAR_WIDTH, alt_wheel)
                     v_delta_px = 0.0f32
                 } else if wheel_dx != 0.0f32 && abs_dx > abs_dy {
                     // 横向滚动/触控板横向滑动：按事件主方向只滚横向，避免斜向滚动时左右抖动。
-                    let dx_px = if precise { wheel_dx } else { wheel_line_px(wheel_dx, CHAR_WIDTH, alt_wheel) }
-                    h_scroll_acc = h_scroll_acc + dx_px
-                    let mut hstep = h_scroll_acc as i64
-                    h_scroll_acc = h_scroll_acc - (hstep as f32)
-                    if hstep != 0 {
-                        h_scrolled = ed.scroll_horizontal_by(-hstep, h_max)
+                    if precise {
+                        h_scroll_acc = h_scroll_acc + wheel_dx
+                        let mut hstep = h_scroll_acc as i64
+                        h_scroll_acc = h_scroll_acc - (hstep as f32)
+                        if hstep != 0 {
+                            h_scrolled = ed.scroll_horizontal_by(-hstep, h_max)
+                        }
+                    } else {
+                        glide_target = GLIDE_TARGET_EDITOR_H
+                        glide_delta_px = -wheel_line_px(wheel_dx, CHAR_WIDTH, alt_wheel)
                     }
                     v_delta_px = 0.0f32
                 } else if wheel_dx != 0.0f32 {
@@ -896,8 +953,15 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                     h_scroll_acc = 0.0f32
                 }
             }
+            if precise {
+                wheel_glide.clear()
+            } else if glide_target == GLIDE_TARGET_NONE && !terminal_takes_wheel && v_delta_px != 0.0f32 {
+                glide_target = if over_sidebar { GLIDE_TARGET_SIDEBAR } else { GLIDE_TARGET_EDITOR }
+                glide_delta_px = v_delta_px
+            }
             let mut term_lines = 0i32
-            let v_step = if terminal_takes_wheel {
+            let mut v_step = 0i32
+            if terminal_takes_wheel {
                 let lines_f = if precise {
                     (-raw_dy) / PRECISE_LINE_PX
                 } else {
@@ -905,9 +969,30 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 } + term_scroll_acc
                 term_lines = lines_f as i32
                 term_scroll_acc = lines_f - (term_lines as f32)
-                0i32
+            } else if glide_target != GLIDE_TARGET_NONE {
+                let now_ms = monotonic_ms()
+                let mut start_new = true
+                if wheel_glide.active {
+                    if wheel_glide.target == glide_target {
+                        if wheel_glide.extend(glide_delta_px, now_ms, WHEEL_GLIDE_MS) {
+                            start_new = false
+                        }
+                    } else {
+                        let old_target = wheel_glide.target
+                        let rest = wheel_glide.rest()
+                        if rest != 0.0f32 {
+                            let _ = apply_glide_px(&mut ed, &mut glide_acc, old_target, rest, cur_w, cur_h)
+                        }
+                        wheel_glide.clear()
+                    }
+                }
+                if start_new {
+                    wheel_glide.start(glide_target, glide_delta_px, now_ms, WHEEL_GLIDE_MS)
+                    glide_mx = wheel_x
+                    glide_my = wheel_y
+                }
             } else {
-                scroll_acc.push_px(v_delta_px)
+                v_step = scroll_acc.push_px(v_delta_px)
             }
             let mut term_wheel_sent = false
             let wheel_hover = ed.set_scroll_hover(scroll_hover_region_at(&ed, wheel_x, wheel_y, cur_w as f32, cur_h as f32))
@@ -920,23 +1005,24 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                     term_wheel_sent = true
                 }
             }
-            let scrolled = if term_wheel_sent {
-                true
+            let mut scrolled = false
+            if term_wheel_sent {
+                scrolled = true
             } else if term_lines != 0 && terminal_takes_wheel {
                 terminal_panel_scroll(&mut ed.terminal, term_lines)
-                true
+                scrolled = true
+            } else if glide_target != GLIDE_TARGET_NONE && wheel_glide.active {
+                scrolled = true
             } else if v_step != 0 && !terminal_takes_wheel {
-                if ed.show_sidebar && in_sidebar_x(wheel_x) && wheel_y >= sidebar_items_top() && wheel_y < sidebar_items_top() + sidebar_scroll_height(cur_h as f32) {
+                if over_sidebar {
                     let max_scroll = sidebar_max_scroll(&ed, cur_h as f32)
                     let did_scroll = ed.scroll_sidebar_by(v_step, max_scroll)
                     // 滚轮滚动后同一指针位置指向别的行，重算悬停高亮。
                     let _ = ed.set_sidebar_hover(sidebar_hover_index(&ed, wheel_x, wheel_y, cur_h as f32))
-                    did_scroll
+                    scrolled = did_scroll
                 } else {
-                    ed.scroll_by_px(v_step as f32, LINE_HEIGHT)
+                    scrolled = ed.scroll_by_px(v_step as f32, LINE_HEIGHT)
                 }
-            } else {
-                false
             }
             if (scrolled || h_scrolled) && ed.caret_focused() {
                 // 只有实际发生滚动才重置插入符闪烁；无溢出的文件/侧栏里空滚滚轮不打断闪烁。
@@ -986,6 +1072,22 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 render_needed = true
             }
         }
+        if wheel_glide.active && running {
+            let now_glide = monotonic_ms()
+            let (gdelta, gdone) = wheel_glide.take_step(now_glide)
+            let gtarget = wheel_glide.target
+            if gdelta != 0.0f32 {
+                let did_glide = apply_glide_px(&mut ed, &mut glide_acc, gtarget, gdelta, cur_w, cur_h)
+                if did_glide && gtarget == GLIDE_TARGET_SIDEBAR {
+                    let hover_idx = sidebar_hover_index(&ed, glide_mx, glide_my, cur_h as f32)
+                    let _ = ed.set_sidebar_hover(hover_idx)
+                }
+            }
+            if gdone {
+                wheel_glide.clear()
+            }
+            render_needed = true
+        }
         if render_needed && running {
             let now_render = monotonic_ms()
             let mut queued = EVENT_NONE
@@ -1001,6 +1103,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 }
             }
             if should_present {
+                last_frame_ms = monotonic_ms()
                 let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp)
                 if out.redrawn {
                     let bw = fbmp.width

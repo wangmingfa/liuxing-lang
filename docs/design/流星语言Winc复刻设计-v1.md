@@ -813,3 +813,13 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - `packages/linc/scroll.lx`：移除取整的 `discrete_scroll_lines`；新增 `WHEEL_LINES=3`、`FAST_WHEEL=5`、`wheel_scroll_px(dy, precise, line_h, fast)`（非精确 `-dy*3*line_h`，精确 `-dy` 1:1，均返回向下为正）、`wheel_line_px(units, step, fast)`（横向/通用格距）；`ScrollAccumulator` 改为 `push_px(delta_px)` 小数像素累积器，满 1 逻辑像素输出整数步、保留余量，反向时丢弃旧方向余量避免慢速反向迟滞。
   - `packages/linc/app.lx`：`EVENT_SCROLL` 改用 `event_scroll_dy`/`event_scroll_dx` 原始浮点增量与 `event_scroll_precise`；纵向统一先换算为逻辑像素再由 `ScrollAccumulator` 累积，侧栏 `scroll_sidebar_by(v_step)` 与编辑区 `scroll_by_px(v_step, LINE_HEIGHT)` 消费同一逻辑像素步长（与 Winc 全区域同一像素距离一致）；按住 Alt 鼠标滚轮 5 倍加速；Shift+鼠标滚轮横向按每格 3 个字符宽（`CHAR_WIDTH`），触控板横向/横向轮取主方向且 1:1 像素滚动，斜向时仅滚主方向；终端仍按行步进（鼠标每格 3 行、触控板按 12px/行并带小数累积）。
 - **回归**：`interaction_check::check_scroll_and_clipboard_classification` 覆盖每格 46.8px（3 行）、20 格=60 行、Alt 5 倍、精确滚动 1:1、横向 3 字符宽与 `push_px` 小数累积/反向清余量；`check_editor_smooth_wheel_scroll` 继续覆盖编辑区亚行平滑滚动。
+
+## 40. 2026-12-28 鼠标滚轮平滑过渡（对齐 Winc WheelGlide）
+
+- **问题**：Winc 滚轮滚动开头稍快、停下时轻微缓出，Linc 每次滚轮事件直接跳到终点，观感生硬。
+- **Winc 口径**（`crates/winc-app/src/app/scroll/wheel.rs`、`animation.rs`）：鼠标滚轮非精确输入创建 `WheelGlide`，时长为 `SCROLL_GLIDE=125ms`；位移曲线 `at(t)=start*t*(1-t)^2+t^2*(3-2t)`，初速度 `GLIDE_SPEED=3` 倍平均速度并缓出到 0；同方向后续滚轮合并剩余距离、时长延长经过时间并按当前瞬时速度重新归一化初速度；反向或切换目标重新开始，切换目标时旧目标剩余距离立即结清。触控板精确输入不叠加过渡，直接 1:1 像素滚动。
+- **实现**：
+  - `packages/linc/scroll.lx`：新增 `WHEEL_GLIDE_MS=125`、`WHEEL_GLIDE_SPEED=3`、目标常量与 `WheelGlide`（`start`/`extend`/`take_step`/`rest`/`clear`），逐帧按缓出曲线产出逻辑像素增量；同方向续接、反向不续接、目标切换结清余量。
+  - `packages/linc/app.lx`：非精确鼠标滚轮（纵向、Shift+横向、横向轮）改为启动/续接 `WheelGlide`，捕获起点所在滚动目标（侧栏/编辑区纵向/编辑区横向），每帧推进并应用到目标区域；编辑区直接喂入 f32 小数像素增量，侧栏/横向经 `ScrollAccumulator` 累积整数像素；触控板精确滚动清除过渡并保持即时滚动；键盘/输入法/菜单/窗口尺寸变化/鼠标按下取消过渡；滚动期间事件循环按 16ms 帧起点动态缩短 `wait_event` 超时，避免渲染耗时叠加固定 16ms 等待导致帧率腰斩。
+  - `packages/linc/examples/interaction_check/main.lx`：补充曲线中点约 87.5%、终点收尾、同方向合并距离/延长时长、反向拒绝续接等断言。
+- **回归**：`interaction_check::check_scroll_and_clipboard_classification` 覆盖 `WheelGlide` 曲线、续接与清理；`interaction_check=ok`、`lx check packages/linc` 43 通过。

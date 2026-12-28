@@ -64,6 +64,12 @@ use linc::scroll::WHEEL_LINES
 use linc::scroll::FAST_WHEEL
 use linc::scroll::ScrollAccumulator
 use linc::scroll::PRECISE_LINE_PX
+use linc::scroll::WheelGlide
+use linc::scroll::WHEEL_GLIDE_MS
+use linc::scroll::WHEEL_GLIDE_SPEED
+use linc::scroll::GLIDE_TARGET_NONE
+use linc::scroll::GLIDE_TARGET_SIDEBAR
+use linc::scroll::GLIDE_TARGET_EDITOR
 use linc::search::replace_all_text
 use linc::search::replace_all_text_opts
 use linc::search::search_text
@@ -837,11 +843,11 @@ fn check_scroll_and_clipboard_classification() {
     assert(wheel_scroll_px(0.0f32, true, 15.6f32, false) == 0.0f32)
     // 鼠标滚轮：每格 3 行；快速 20 格 = 60 行；Alt 再乘 5。
     let one = wheel_scroll_px(1.0f32, false, 15.6f32, false)
-    assert(one < -46.7f32 && one > -46.9f32)
+    assert(one < - 46.7f32 && one > - 46.9f32)
     let fast = wheel_scroll_px(20.0f32, false, 15.6f32, false)
-    assert(fast < -935.0f32 && fast > -937.0f32)
+    assert(fast < - 935.0f32 && fast > - 937.0f32)
     let alt = wheel_scroll_px(1.0f32, false, 15.6f32, true)
-    assert(alt < -233.9f32 && alt > -234.1f32)
+    assert(alt < - 233.9f32 && alt > - 234.1f32)
     let hstep = wheel_line_px(1.0f32, 7.8f32, false)
     assert(hstep > 23.39f32 && hstep < 23.41f32)
     // 慢速小数像素累积满 1px 才滚，余量保留；反向立即清掉旧方向余量。
@@ -852,12 +858,44 @@ fn check_scroll_and_clipboard_classification() {
     assert(acc.push_px(3.5f32) == 3i32)
     assert(acc.acc > 0.69f32 && acc.acc < 0.71f32)
     assert(acc.push_px(-0.2f32) == 0i32)
-    assert(acc.acc < -0.19f32 && acc.acc > -0.21f32)
+    assert(acc.acc < - 0.19f32 && acc.acc > - 0.21f32)
     assert(acc.push_px(-1.0f32) == -1i32)
-    assert(acc.acc < -0.19f32 && acc.acc > -0.21f32)
+    assert(acc.acc < - 0.19f32 && acc.acc > - 0.21f32)
     assert(acc.push_px(0.0f32) == 0i32)
     acc.reset()
     assert(acc.acc == 0.0f32)
+    // 滚轮平滑过渡：125ms 缓出曲线前段快、末段慢并精确停在终点。
+    assert(WHEEL_GLIDE_MS == 125.0f32 && WHEEL_GLIDE_SPEED == 3.0f32)
+    let mut glide = WheelGlide::new()
+    assert(!glide.active && glide.target == GLIDE_TARGET_NONE)
+    glide.start(GLIDE_TARGET_EDITOR, 100.0f32, 1000i64, WHEEL_GLIDE_MS)
+    assert(glide.active && glide.target == GLIDE_TARGET_EDITOR && glide.speed == 3.0f32)
+    let (g0, gdone0) = glide.take_step(1000i64)
+    assert(g0 == 0.0f32 && !gdone0)
+    let (g1, gdone1) = glide.take_step(1062i64)
+    assert(g1 > 86.5f32 && g1 < 88.0f32 && !gdone1)
+    let (g2, gdone2) = glide.take_step(1125i64)
+    assert(gdone2 && g2 > 12.0f32 && g2 < 13.5f32)
+    assert(glide.rest() == 0.0f32)
+    // 同方向新滚轮合并剩余距离并延长时长，从当前速度续接。
+    let mut gext = WheelGlide::new()
+    gext.start(GLIDE_TARGET_EDITOR, 100.0f32, 0i64, WHEEL_GLIDE_MS)
+    let (h0, _) = gext.take_step(50i64)
+    assert(h0 > 78.0f32 && h0 < 79.0f32)
+    assert(gext.extend(100.0f32, 50i64, WHEEL_GLIDE_MS))
+    assert(gext.active && gext.duration_ms > 174.9f32 && gext.duration_ms < 175.1f32)
+    assert(gext.distance > 121.5f32 && gext.distance < 121.7f32)
+    let (h1, hdone1) = gext.take_step(50i64)
+    assert(h1 == 0.0f32 && !hdone1)
+    let (h2, hdone2) = gext.take_step(225i64)
+    assert(hdone2 && h2 > 121.0f32 && h2 < 122.0f32)
+    // 反向滚轮不续接，由调用方从当前位置重新开始。
+    let mut grev = WheelGlide::new()
+    grev.start(GLIDE_TARGET_SIDEBAR, -200.0f32, 0i64, WHEEL_GLIDE_MS)
+    let (_, _) = grev.take_step(30i64)
+    assert(!grev.extend(50.0f32, 30i64, WHEEL_GLIDE_MS))
+    grev.clear()
+    assert(!grev.active && grev.target == GLIDE_TARGET_NONE && grev.rest() == 0.0f32)
     // Cmd/Ctrl + C/X/V 分类，Alt 组合不触发。
     assert(clipboard_action(8, false, false, true) == CLIPBOARD_COPY)
     assert(clipboard_action(7, true, false, false) == CLIPBOARD_CUT)
