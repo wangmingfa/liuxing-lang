@@ -81,6 +81,10 @@ use @view::sidebar_scrollbar_hit
 use @view::SCROLL_HOVER_EDITOR
 use @view::SCROLL_HOVER_EDITOR_H
 use @view::terminal_top
+use @view::workspace_height
+use @view::status_terminal_hit
+use @view::STATUS_HOVER_NONE
+use @view::STATUS_HOVER_TERMINAL
 use @view::frame_bitmap_new
 use @view::frame_state_new
 use @view::hit_test_in
@@ -463,6 +467,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
     let mut last_blink_ms = monotonic_ms()
     let mut last_present_ms = monotonic_ms()
     let mut pending_ev = EVENT_NONE
+    let mut last_term_visible = ed.terminal.visible
     let mut running = true
     while running {
         let ev = if pending_ev != EVENT_NONE {
@@ -683,7 +688,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 else if kind == MOUSE_UP { tkind = 1i32 }
                 else if kind == MOUSE_DRAG { tkind = 2i32 }
                 else if kind == MOUSE_MOVE { tkind = 2i32 }
-                if tkind >= 0i32 && my >= term_top {
+                if tkind >= 0i32 && my >= term_top && my < workspace_height(cur_h as f32) {
                     if terminal_panel_mouse_at(&mut ed.terminal, tkind, tb, mx - editor_origin_x(&ed), my, term_top, tmods) {
                         changed = true
                     }
@@ -701,7 +706,12 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 if ed.set_scrollbar_hover(down_thumb) {
                     changed = true
                 }
-                if ed.terminal.visible && my >= term_top {
+                if status_terminal_hit(mx, my, cur_w as f32, cur_h as f32) {
+                    // 状态栏终端图标入口：点击切换终端独立岛（参考 Winc 状态栏终端图标）。
+                    dragging = false
+                    let _ = ed.dispatch_action("terminal_toggle")
+                    changed = true
+                } else if ed.terminal.visible && my >= term_top && my < workspace_height(cur_h as f32) {
                     ed.terminal.focused = true
                     ed.editor_focused = false
                     dragging = false
@@ -760,6 +770,11 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                         }
                         let target = hit_test_in_height(&ed, mx, my, cur_w as f32, cur_h as f32)
                         match target {
+                            HitTarget::StatusTerminal => {
+                                dragging = false
+                                let _ = ed.dispatch_action("terminal_toggle")
+                                changed = true
+                            }
                             HitTarget::SidebarScmToggle => {
                                 dragging = false
                                 ed.git_log_filter_focus = false
@@ -993,6 +1008,13 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 if ed.set_tab_hover(move_tab) {
                     changed = true
                 }
+                let mut move_status = STATUS_HOVER_NONE
+                if status_terminal_hit(mx, my, cur_w as f32, cur_h as f32) {
+                    move_status = STATUS_HOVER_TERMINAL
+                }
+                if ed.set_status_hover(move_status) {
+                    changed = true
+                }
                 if !dragging {
                     let hover_idx = sidebar_hover_index(&ed, mx, my, cur_h as f32)
                     if ed.set_sidebar_hover(hover_idx) {
@@ -1090,6 +1112,13 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 if ed.set_tab_hover(up_tab) {
                     changed = true
                 }
+                let mut up_status = STATUS_HOVER_NONE
+                if status_terminal_hit(mx, my, cur_w as f32, cur_h as f32) {
+                    up_status = STATUS_HOVER_TERMINAL
+                }
+                if ed.set_status_hover(up_status) {
+                    changed = true
+                }
             }
             if changed {
                 render_needed = true
@@ -1106,7 +1135,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             let editor_left = editor_origin_x(&ed) + 8.0f32
             let editor_right = editor_left + editor_scroll_width(&ed, cur_w as f32)
             let wheel_over_git_log = git_log_panel_hit(&ed, wheel_x, wheel_y, cur_h as f32)
-            let pointer_in_editor = !wheel_over_git_log && wheel_x >= editor_left && wheel_x < editor_right && wheel_y >= lines_top() && wheel_y < lines_top() + editor_scroll_height(cur_h as f32)
+            let pointer_in_editor = !wheel_over_git_log && wheel_x >= editor_left && wheel_x < editor_right && wheel_y >= lines_top() && wheel_y < lines_top() + editor_scroll_height(&ed, cur_h as f32)
             let terminal_takes_wheel = ed.terminal.visible && ed.terminal.focused
             let over_sidebar = !wheel_over_git_log && ed.show_sidebar && in_sidebar_x(wheel_x) && wheel_y >= sidebar_items_top() && wheel_y < sidebar_items_top() + sidebar_scroll_height(cur_h as f32)
             let mut h_scrolled = false
@@ -1193,7 +1222,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             if term_lines != 0 && terminal_takes_wheel {
                 let term_top = terminal_top(cur_h as f32)
                 let wk = if term_lines < 0 { 3i32 } else { 4i32 }
-                if wheel_y >= term_top && terminal_panel_mouse_at(&mut ed.terminal, wk, 0i32, wheel_x - editor_origin_x(&ed), wheel_y, term_top, 0i32) {
+                if wheel_y >= term_top && wheel_y < workspace_height(cur_h as f32) && terminal_panel_mouse_at(&mut ed.terminal, wk, 0i32, wheel_x - editor_origin_x(&ed), wheel_y, term_top, 0i32) {
                     term_wheel_sent = true
                 }
             }
@@ -1293,6 +1322,12 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
         }
         // 实时 FPS HUD：每轮主循环采样一次（内部按最小帧间隔节流），显示文本变化时重绘。
         if running && hud_tick(&mut hud, monotonic_ms()) {
+            render_needed = true
+        }
+        // 终端独立岛切换会改变编辑器可用高度：可见性变化时重算视口行数并重绘。
+        if ed.terminal.visible != last_term_visible {
+            last_term_visible = ed.terminal.visible
+            let _ = ed.set_viewport_lines(viewport_lines_for_ed(&ed, cur_h as f32))
             render_needed = true
         }
         if render_needed && running {

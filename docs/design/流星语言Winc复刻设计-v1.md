@@ -945,3 +945,16 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - `main.lx`：无头模式渲染前同步 `viewport_lines_for_ed`；`--keys` 新增 `GitLogToggle`/`GitSourceControl`/`GitLogRefresh`/`GitLogFilter:<text>`/`GitLogDown`/`GitLogUp`/`InlineBlameHover`/`InlineBlameLeave` 供快照与回归驱动。
 - **边界（本批未做，留待后续）**：Git 日志右列文件列表暂为只读统计，未接入双击打开提交差异；未做复制提交 hash、分支搜索/路径/作者/日期下拉筛选、右键菜单；Source Control 的工作树与储藏项仅展示状态，未做切换工作树/stash 应用或弹出；面板采用底部覆盖层停靠，不是可拖拽分栏。
 - **回归**：`interaction_check::check_git_panels` 覆盖动作/键位/命令注册、临时仓库的分支/提交详情/文件统计/工作树/储藏数据、Editor 日志筛选/分支切换/按 hash 打开、面板几何与关闭/刷新/筛选/分支/提交行命中、滚轮区域排除、Source Control 文件行与顶栏切换按钮命中、编辑区可见行数扣减、内联 blame 命中/悬停内容/清除；既有 `check_palette` 命令数更新为 47；无头快照复核 Git 日志面板、Source Control 侧栏与内联 blame 悬停卡片的暗色排版。
+
+## 50. 2026-12-28 状态栏终端图标入口 + 终端独立岛（参照 Winc）
+
+- **需求**（用户截图红箭头指向状态栏最右侧终端图标）：底部状态栏增加终端图标入口，点击切换终端；终端打开后不再嵌在右编辑岛底部，而是独立的圆角浮岛（island）。
+- **几何（`view.lx`）**：
+  - 新增 `terminal_reserve(ed)`：终端可见时 `TERMINAL_PANEL_H + ISLAND_GAP`，隐藏为 0；`main_content_height(ed, height) = workspace_height(height) - CHROME_H - terminal_reserve(ed)`。
+  - `viewport_lines_for(ed, height)`、`editor_scroll_height(ed, height)` 改带 `ed`（所有调用方同步：`app.lx` 启动/resize/滚轮、`view.lx` 滚动条几何与 hover 区域、`interaction_check`）；侧栏 `sidebar_scroll_height(height)` 改用 `workspace_height - CHROME_H`，保持整高不随终端收缩。
+  - `terminal_top(height) = workspace_height(height) - TERMINAL_PANEL_H`（去掉原 1px `SEP_WIDTH` 分隔线）；终端岛底部与主编辑岛底部同为 `workspace_height`，两岛间正好隔 `ISLAND_GAP=6`。
+- **壳布局（`build_shell`）**：主编辑岛背景高度 `island_h - terminal_reserve(ed)`；右列高度固定 `main_content_height(ed, height)`，不再包含终端与分隔线；终端可见时在工作区 stack 中、内容行之后追加一块 `<boxed absolute left=editor_origin_x top=terminal_top w=main_island_width h=TERMINAL_PANEL_H bg=island_color rounded=ISLAND_RADIUS/>` 与同矩形绝对定位内容容器（`build_terminal_panel` 改为无 bg、`h_fill`），即第三块独立岛，宽与主编辑岛一致、各自圆角、中间露出 6pt 窗口底色。
+- **状态栏入口**：`STATUS_TERMINAL_SIZE=22`；`status_terminal_hit(x, y, width, height)` 命中状态栏最右侧 `width-ISLAND_MARGIN-22 .. width-ISLAND_MARGIN`、纵向居中 22pt 的矩形；`status_hover_at` / `STATUS_HOVER_NONE|TERMINAL`。状态栏右侧改为 row 分组：`status_right_text` 文本 + 22×22 `rounded=6` 按钮（`<icon src="terminal" size="14">`，终端可见或悬停为 `foreground`，否则 `muted_foreground`，悬停底 `theme.foreground.alpha(0.08)`）。`HitTarget` 增加 `StatusTerminal`，`hit_test_in_height` 在状态栏矩形内优先返回它。
+- **交互（`editor.lx` / `app.lx`）**：`Editor` 新增 `status_hover` 与 `set_status_hover`；鼠标按下先判 `status_terminal_hit` → `dispatch_action("terminal_toggle")`，移动/松开同步 `set_status_hover`；终端聚焦、DEC 鼠标上报与滚轮上报加 `y < workspace_height` 上界，避免吞掉状态栏点击；主循环检测 `terminal.visible` 变化时 `set_viewport_lines(viewport_lines_for(&ed, cur_h))` 并重绘；`terminal_toggle_action` 显示时 `editor_focused=false`，隐藏时把焦点还给编辑器。
+- **回归**：`interaction_check::check_terminal_island` 断言 `editor_scroll_height` 减少 `TERMINAL_PANEL_H + ISLAND_GAP`、`viewport_lines_for` 变少、`status_terminal_hit` 边界与 `HitTarget::StatusTerminal` 命中、`status_hover` 钳制、两岛缝隙为窗口底色而终端岛内为岛底色、状态栏图标在隐藏/可见/悬停三态像素变化、`terminal_toggle` 收起后焦点与行数恢复。
+- **验证**：`lx check packages/linc` 43 通过、`interaction_check=ok`、`check-quick.sh linc` 全绿；无头快照 `--headless --terminal --width 1100 --height 700` 确认终端为独立圆角岛、两岛间露出窗口底色、状态栏最右侧终端图标可见。

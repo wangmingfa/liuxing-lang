@@ -158,6 +158,11 @@ pub const EDITOR_PAD: f32 = 8.0f32
 pub const EDITOR_GAP: f32 = 4.0f32
 pub const LINE_HEIGHT: f32 = 15.6f32
 pub const STATUS_HEIGHT: f32 = 24.0f32
+/// 状态栏最右侧终端图标入口的按钮尺寸（逻辑点；在 24pt 状态栏内垂直居中）。
+pub const STATUS_TERMINAL_SIZE: f32 = 22.0f32
+/// 状态栏 hover 区域：0=无，1=终端图标入口。
+pub const STATUS_HOVER_NONE: i32 = 0i32
+pub const STATUS_HOVER_TERMINAL: i32 = 1i32
 /// 右上角 HUD 浮层距窗口右缘/顶缘的距离（逻辑点）：与 22px 胶囊配合贴住右上角，
 /// 绝对定位不参与布局，不挤压顶栏标签、编辑区或状态栏。
 pub const HUD_RIGHT: f32 = 10.0f32
@@ -232,9 +237,26 @@ pub fn workspace_height(height: f32): f32 {
     return h
 }
 
-/// 岛内容区高度（工作区扣掉顶栏 36pt；岛背景本身从 y=6 开始）。
-fn main_content_height(height: f32): f32 {
+/// 终端独立岛占用的纵向空间（岛高 + 与主编辑岛之间的 ISLAND_GAP）；终端隐藏时为 0。
+pub fn terminal_reserve(ed: &Editor): f32 {
+    if !ed.terminal.visible {
+        return 0.0f32
+    }
+    return TERMINAL_PANEL_H + ISLAND_GAP
+}
+
+/// 岛内容区基础高度（工作区扣掉顶栏 36pt；岛背景本身从 y=6 开始），不含终端独立岛占位。
+pub fn base_content_height(height: f32): f32 {
     let mut h = workspace_height(height) - CHROME_H
+    if h < 0.0f32 {
+        h = 0.0f32
+    }
+    return h
+}
+
+/// 岛内容区高度：终端可见时再扣掉终端独立岛占用的空间（主编辑岛收缩让位，侧栏岛仍保持整高）。
+pub fn main_content_height(ed: &Editor, height: f32): f32 {
+    let mut h = base_content_height(height) - terminal_reserve(ed)
     if h < 0.0f32 {
         h = 0.0f32
     }
@@ -281,18 +303,18 @@ fn line_text_x(ed: &Editor): f32 {
     return editor_origin_x(ed) + EDITOR_PAD + LINE_TEXT_OFFSET
 }
 
-/// 按窗口高度计算编辑区可见行数（窗口 resize 后同步到 `Editor.viewport_lines`）。
+/// 按窗口高度计算编辑区可见行数（不含面板占位的旧调用；resize / 终端开关请用 `viewport_lines_for_ed`）。
 pub fn viewport_lines_for(height: f32): usize {
-    let avail = main_content_height(height) - EDITOR_PAD * 2.0f32
+    let avail = base_content_height(height) - EDITOR_PAD * 2.0f32
     if avail <= LINE_HEIGHT {
         return 1usize
     }
     return (avail / LINE_HEIGHT) as usize
 }
 
-/// 底部 Git 日志面板可见时按缩小后的编辑区高度计算可见行数。
+/// 带编辑器状态计算可见行数：终端独立岛与底部 Git 日志面板可见时按缩小后的编辑区高度。
 pub fn viewport_lines_for_ed(ed: &Editor, height: f32): usize {
-    let mut avail = main_content_height(height) - EDITOR_PAD * 2.0f32
+    let mut avail = main_content_height(ed, height) - EDITOR_PAD * 2.0f32
     if ed.git_log_visible {
         avail = avail - git_log_panel_height(ed, height)
     }
@@ -310,7 +332,7 @@ pub fn git_log_panel_height(ed: &Editor, height: f32): f32 {
     let mut h = height * 0.40f32
     if h > 320.0f32 { h = 320.0f32 }
     if h < 200.0f32 { h = 200.0f32 }
-    let max_h = height - STATUS_HEIGHT - 180.0f32
+    let max_h = workspace_height(height) - terminal_reserve(ed) - 180.0f32
     if h > max_h { h = max_h }
     if h < 120.0f32 { h = 120.0f32 }
     return h
@@ -318,14 +340,14 @@ pub fn git_log_panel_height(ed: &Editor, height: f32): f32 {
 
 pub fn git_log_panel_top(ed: &Editor, height: f32): f32 {
     let h = git_log_panel_height(ed, height)
-    return workspace_height(height) - h
+    return workspace_height(height) - terminal_reserve(ed) - h
 }
 
 pub fn git_log_panel_hit(ed: &Editor, x: f32, y: f32, height: f32): bool {
     if !ed.git_log_visible {
         return false
     }
-    let ws_h = workspace_height(height)
+    let ws_h = workspace_height(height) - terminal_reserve(ed)
     let top = git_log_panel_top(ed, height)
     return x >= 0.0f32 && y >= top && y < ws_h
 }
@@ -462,6 +484,7 @@ pub copy enum HitTarget {
     GitLogBranch(i64),
     GitLogCommit(usize),
     Editor(Position),
+    StatusTerminal,
 }
 
 /// 左侧 Source Control 行类型（与 `scm_rows` 一致）。
@@ -680,9 +703,9 @@ pub fn preview_pane_width(ed: &Editor, width: f32): f32 {
     return pw
 }
 
-/// 侧栏文件树滚动视口高度（与 build_shell 的侧栏岛内容列布局一致）。
+/// 侧栏文件树滚动视口高度（与 build_shell 的侧栏岛内容列布局一致；侧栏岛不随终端收缩）。
 pub fn sidebar_scroll_height(height: f32): f32 {
-    let main_h = main_content_height(height)
+    let main_h = workspace_height(height) - CHROME_H
     let inner = main_h - SIDEBAR_PAD * 2.0f32
     if inner < 0.0f32 {
         return 0.0f32
@@ -707,9 +730,9 @@ pub fn sidebar_max_scroll(ed: &Editor, height: f32): i32 {
     return max.ceil() as i32
 }
 
-/// 编辑区行视口高度（扣掉顶栏、岛内边距与状态栏）。
-pub fn editor_scroll_height(height: f32): f32 {
-    let main_h = main_content_height(height)
+/// 编辑区行视口高度（扣掉顶栏、岛内边距、状态栏与终端独立岛占用）。
+pub fn editor_scroll_height(ed: &Editor, height: f32): f32 {
+    let main_h = main_content_height(ed, height)
     let inner = main_h - EDITOR_PAD * 2.0f32
     if inner < 0.0f32 {
         return 0.0f32
@@ -799,9 +822,28 @@ fn preview_pane_left(ed: &Editor, width: f32): f32 {
     return width
 }
 
-/// 终端面板顶部 y（窗口坐标；位于右岛底部，上方有 1px 分隔线）。
+/// 终端独立岛顶部 y（窗口坐标；贴工作区底部，与主编辑岛之间隔 ISLAND_GAP）。
 pub fn terminal_top(height: f32): f32 {
-    return height - STATUS_HEIGHT - TERMINAL_PANEL_H - SEP_WIDTH
+    return workspace_height(height) - TERMINAL_PANEL_H
+}
+
+/// 状态栏最右侧终端图标入口的命中矩形（窗口坐标）。
+pub fn status_terminal_hit(x: f32, y: f32, width: f32, height: f32): bool {
+    if width <= 0.0f32 || height <= 0.0f32 {
+        return false
+    }
+    let right = width - ISLAND_MARGIN
+    let left = right - STATUS_TERMINAL_SIZE
+    let top = height - STATUS_HEIGHT + (STATUS_HEIGHT - STATUS_TERMINAL_SIZE) * 0.5f32
+    return x >= left && x < right && y >= top && y < top + STATUS_TERMINAL_SIZE
+}
+
+/// 状态栏 hover 区域（0=无，1=终端图标入口）。
+pub fn status_hover_at(x: f32, y: f32, width: f32, height: f32): i32 {
+    if status_terminal_hit(x, y, width, height) {
+        return STATUS_HOVER_TERMINAL
+    }
+    return STATUS_HOVER_NONE
 }
 
 /// 鼠标坐标所在的滚动区域；仅当该区域确实有滚动溢出时返回对应区域，否则返回 0。
@@ -816,7 +858,7 @@ pub fn scroll_hover_region_at(ed: &Editor, x: f32, y: f32, width: f32, height: f
     }
     let left = editor_origin_x(ed) + EDITOR_PAD
     let right = editor_pane_right(ed, width)
-    if x >= left && x < right && y >= lines_top() && y < lines_top() + editor_scroll_height(height) {
+    if x >= left && x < right && y >= lines_top() && y < lines_top() + editor_scroll_height(ed, height) {
         let eg = editor_scrollbar_geom(ed, width, height)
         let ehg = editor_hscrollbar_geom(ed, width, height)
         if eg.max_scroll > 0i32 || ehg.max_scroll > 0i32 {
@@ -909,7 +951,7 @@ pub fn sidebar_scrollbar_geom(ed: &Editor, height: f32): ScrollbarGeom {
 
 /// 编辑区滚动条几何（按文档行数/视口行数）。
 pub fn editor_scrollbar_geom(ed: &Editor, width: f32, height: f32): ScrollbarGeom {
-    let rh = editor_scroll_height(height)
+    let rh = editor_scroll_height(ed, height)
     let mut total = 0.0f32
     let mut viewport = 0.0f32
     let mut offset = 0i32
@@ -966,7 +1008,7 @@ pub fn editor_hscrollbar_geom(ed: &Editor, width: f32, height: f32): HScrollbarG
     let rect_x = editor_origin_x(ed) + EDITOR_PAD
     let rect_w = editor_scroll_width(ed, width)
     let rect_y = lines_top()
-    let rect_h = editor_scroll_height(height)
+    let rect_h = editor_scroll_height(ed, height)
     let mut track_w = rect_w - SCROLLBAR_INSET * 2.0f32
     if track_w < 0.0f32 {
         track_w = 0.0f32
@@ -1387,8 +1429,11 @@ pub fn inline_blame_hit_at(ed: &Editor, x: f32, y: f32, window_width: f32): bool
     return x >= start_x - 2.0f32 && x <= start_x + w + 2.0f32
 }
 
-/// 带窗口高度的统一命中测试：侧栏命中会排除视口下方（状态栏等）区域。
+/// 带窗口高度的统一命中测试：状态栏终端图标入口 > Git 日志面板 > 侧栏命中（排除视口下方区域）> 标签 > 编辑区。
 pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window_height: f32): HitTarget {
+    if window_height > 0.0f32 && status_terminal_hit(x, y, window_width, window_height) {
+        return HitTarget::StatusTerminal
+    }
     if y >= 0.0f32 && y < CHROME_EVENT_H {
         if chrome_toggle_hit(x, y) {
             return HitTarget::SidebarToggle
@@ -1958,7 +2003,8 @@ fn build_terminal_panel(ed: &Editor, width: f32, theme: &Theme): Widget {
     let ch = if sz.1 < 16.0f32 { 16.0f32 } else { sz.1 }
     body.push(single(ui`<canvas w="${cw}" h="${ch}" on_paint="${terminal_paint_callback}"/>`))
     kids.push(single(ui`<scroll w_fill h_fill overflow_hidden>...${body}</scroll>`))
-    return single(ui`<container w_fill h="${TERMINAL_PANEL_H}" p="8" gap="4" bg="${island_background(theme)}">...${kids}</container>`)
+    // 终端内容铺满独立岛（岛背景与圆角由 build_shell 的岛容器负责）。
+    return single(ui`<container w_fill h_fill p="8" gap="4">...${kids}</container>`)
 }
 
 /// 沉浸式顶栏（参照 Winc）：交通灯（系统绘制在左侧）之后依次是侧栏折叠按钮、
@@ -2825,31 +2871,32 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     // 默认隐藏，仅鼠标悬停在对应滚动区域时显示（悬停状态由 app.lx 的鼠标事件更新）。
     let main_row = main_row_content
 
-    // 右岛列：标签页下方的编辑器（含预览分栏）+ 可选终端，共用同一块圆角岛背景。
+    // 右岛列：标签页下方的编辑器（含预览分栏）。终端已改为独立岛，不再嵌在这列里。
     let mut right_kids: Vec<Widget> = Vec::new()
     right_kids.push(main_row)
-    if ed.terminal.visible {
-        right_kids.push(single(ui`<container direction="row" w_fill h="${SEP_WIDTH}" bg="${theme.border}"/>`))
-        right_kids.push(build_terminal_panel(ed, width, &theme))
-    }
-    let right_column = single(ui`<container gap="0" w_fill h_fill>...${right_kids}</container>`)
+    let right_column = single(ui`<container gap="0" w_fill h="${main_content_height(ed, height)}">...${right_kids}</container>`)
 
     let ws_h = workspace_height(height)
     let mut island_h = ws_h - ISLAND_TOP
     if island_h < 0.0f32 {
         island_h = 0.0f32
     }
+    // 终端可见时主编辑岛让出终端独立岛的高度（含两岛之间的 ISLAND_GAP）。
+    let mut main_island_h = island_h - terminal_reserve(ed)
+    if main_island_h < 0.0f32 {
+        main_island_h = 0.0f32
+    }
     let island_color = island_background(&theme)
     // 侧栏占位/岛背景宽度随折叠进度收缩（展开时=196pt 岛宽，含间隙占位 206pt）。
     let sp = sidebar_progress(ed)
     let side_island_w = SIDEBAR_WIDTH * sp
 
-    // 工作区 stack：底层两块圆角岛背景 → 内容列 → 滚动条 → 顶栏覆盖层（交通灯/折叠/标签）。
+    // 工作区 stack：底层两块圆角岛背景 → 内容列 → 终端独立岛 → 滚动条 → 顶栏覆盖层（交通灯/折叠/标签）。
     let mut ws_kids: Vec<Widget> = Vec::new()
     if side_island_w > 0.0f32 {
         ws_kids.push(single(ui`<boxed absolute left="${ISLAND_MARGIN}" top="${ISLAND_TOP}" w="${side_island_w}" h="${island_h}" bg="${island_color}" rounded="${ISLAND_RADIUS}"/>`))
     }
-    ws_kids.push(single(ui`<boxed absolute left="${editor_origin_x(ed)}" top="${ISLAND_TOP}" w="${main_island_width(ed, width)}" h="${island_h}" bg="${island_color}" rounded="${ISLAND_RADIUS}"/>`))
+    ws_kids.push(single(ui`<boxed absolute left="${editor_origin_x(ed)}" top="${ISLAND_TOP}" w="${main_island_width(ed, width)}" h="${main_island_h}" bg="${island_color}" rounded="${ISLAND_RADIUS}"/>`))
 
     let content_h = ws_h - CHROME_H
     let mut content_kids: Vec<Widget> = Vec::new()
@@ -2862,6 +2909,17 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     }
     content_kids.push(right_column)
     ws_kids.push(single(ui`<container direction="row" absolute left="0" top="${CHROME_H}" w="${width}" h="${content_h}" pl="${ISLAND_MARGIN}" pr="${ISLAND_MARGIN}" gap="0">...${content_kids}</container>`))
+
+    // 终端独立岛：贴工作区底部，宽同主编辑岛，与主编辑岛之间隔 ISLAND_GAP，各自圆角 ISLAND_RADIUS。
+    if ed.terminal.visible {
+        let tt = terminal_top(height)
+        let tx = editor_origin_x(ed)
+        let tw = main_island_width(ed, width)
+        ws_kids.push(single(ui`<boxed absolute left="${tx}" top="${tt}" w="${tw}" h="${TERMINAL_PANEL_H}" bg="${island_color}" rounded="${ISLAND_RADIUS}"/>`))
+        let mut term_kids: Vec<Widget> = Vec::new()
+        term_kids.push(build_terminal_panel(ed, width, &theme))
+        ws_kids.push(single(ui`<container absolute left="${tx}" top="${tt}" w="${tw}" h="${TERMINAL_PANEL_H}">...${term_kids}</container>`))
+    }
 
     if sp >= 1.0f32 && ed.show_sidebar && sb_geom.max_scroll > 0i32 && ed.scroll_hover == SCROLL_HOVER_SIDEBAR {
         let mut sb_w = SCROLLBAR_W
@@ -2910,7 +2968,22 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
 
     let mut status_kids: Vec<Widget> = Vec::new()
     status_kids.push(status_span_widget(status_path_text(ed), theme.muted_foreground, 12.0f32))
-    status_kids.push(status_span_widget(status_right_text(ed), theme.muted_foreground, 12.0f32))
+    // 右侧：光标/格式文本 + 终端图标入口（参考 Winc 状态栏最右的终端图标，点击切换终端独立岛）。
+    let term_btn_hover = ed.status_hover == STATUS_HOVER_TERMINAL
+    let mut term_btn_bg: Color? = None
+    if term_btn_hover {
+        term_btn_bg = Some(theme.foreground.alpha(0.08f32))
+    }
+    let term_btn_color = if ed.terminal.visible || term_btn_hover { theme.foreground } else { theme.muted_foreground }
+    let mut status_right_kids: Vec<Widget> = Vec::new()
+    let right_text = status_right_text(ed)
+    if right_text.len() > 0usize {
+        status_right_kids.push(status_span_widget(right_text, theme.muted_foreground, 12.0f32))
+    }
+    status_right_kids.push(single(ui`<container direction="row" w="${STATUS_TERMINAL_SIZE}" h="${STATUS_TERMINAL_SIZE}" justify_center items_center rounded="6" bg="${term_btn_bg}">
+        <icon src="terminal" size="14" text_color="${term_btn_color}"/>
+    </container>`))
+    status_kids.push(single(ui`<container direction="row" items_center gap="6">...${status_right_kids}</container>`))
     let status_style = Style::row().justify_between().items_center().pl(ISLAND_MARGIN).pr(ISLAND_MARGIN)
     let status_bar = single(ui`<container style="${status_style}" w_fill h="${STATUS_HEIGHT}">...${status_kids}</container>`)
 

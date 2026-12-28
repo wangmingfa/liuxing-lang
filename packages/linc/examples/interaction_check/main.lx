@@ -247,6 +247,17 @@ use linc::view::tabs_left
 use linc::view::editor_origin_x
 use linc::view::ISLAND_MARGIN
 use linc::view::ISLAND_GAP
+use linc::view::ISLAND_TOP
+use linc::view::ISLAND_RADIUS
+use linc::view::TERMINAL_PANEL_H
+use linc::view::terminal_top
+use linc::view::workspace_height
+use linc::view::main_content_height
+use linc::view::editor_scroll_height
+use linc::view::status_terminal_hit
+use linc::view::STATUS_TERMINAL_SIZE
+use linc::view::STATUS_HOVER_NONE
+use linc::view::STATUS_HOVER_TERMINAL
 use linc::view::tab_x_at
 use linc::view::tab_width_at
 use linc::view::new_tab_x
@@ -570,7 +581,8 @@ fn check_editor_mouse_drag_selection() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/drag_sel.lx", "hello world\n中文测试abc\n\nend")
     ed.show_sidebar = false
-    ed.viewport_lines = viewport_lines_for(200.0f32)
+    let ed_lines = viewport_lines_for(200.0f32)
+    ed.viewport_lines = ed_lines
     ed.viewport_top = 0
     let text_x = editor_origin_x(&ed) + EDITOR_PAD + LINE_TEXT_OFFSET
     let top = lines_top()
@@ -657,7 +669,8 @@ fn check_editor_mouse_drag_selection() {
     let mut red = Editor::new(".")
     let _ = red.open_text("/tmp/sel_round.lx", "   \n   ")
     red.show_sidebar = false
-    red.viewport_lines = viewport_lines_for(200.0f32)
+    let red_lines = viewport_lines_for(200.0f32)
+    red.viewport_lines = red_lines
     red.viewport_top = 0
     let rtext_x = editor_origin_x(&red) + EDITOR_PAD + LINE_TEXT_OFFSET
     let rtop = lines_top()
@@ -734,7 +747,8 @@ fn check_editor_multi_click_selection() {
     let mut ged = Editor::new(".")
     let _ = ged.open_text("/tmp/gutter_click.lx", "one\ntwo")
     ged.show_sidebar = false
-    ged.viewport_lines = viewport_lines_for(200.0f32)
+    let ged_lines = viewport_lines_for(200.0f32)
+    ged.viewport_lines = ged_lines
     ged.viewport_top = 0
     let gx = editor_origin_x(&ged) + EDITOR_PAD + 2.0f32
     let tx = editor_origin_x(&ged) + EDITOR_PAD + LINE_TEXT_OFFSET
@@ -4258,6 +4272,110 @@ fn check_status_bar() {
     assert(max_x >= 620i64)
 }
 
+/// 终端独立岛 + 状态栏终端图标入口回归：状态栏图标命中与 hover、终端可见时编辑区收缩、
+/// 终端岛与主编辑岛之间露出 ISLAND_GAP 窗口底色、状态栏图标随可见性/悬停变色。
+fn check_terminal_island() {
+    let w = 900.0f32
+    let h = 600.0f32
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/terminal-island.lx", "one\ntwo\nthree\nfour\n")
+    assert(!ed.terminal.visible)
+    let lines_hidden = viewport_lines_for_ed(&ed, h)
+    let scroll_hidden = editor_scroll_height(&ed, h)
+    assert(scroll_hidden == main_content_height(&ed, h) - EDITOR_PAD * 2.0f32)
+    assert(main_content_height(&ed, h) == workspace_height(h) - CHROME_H)
+
+    // 终端岛顶部贴工作区底部（岛高 TERMINAL_PANEL_H），与主编辑岛之间隔 ISLAND_GAP。
+    let tt = terminal_top(h)
+    assert(workspace_height(h) - tt == TERMINAL_PANEL_H)
+
+    // 状态栏最右侧终端图标入口的命中矩形：图标中心命中，左侧/状态栏上方/零尺寸不命中。
+    let btn_x = w - ISLAND_MARGIN - STATUS_TERMINAL_SIZE * 0.5f32
+    let btn_y = h - STATUS_HEIGHT * 0.5f32
+    assert(status_terminal_hit(btn_x, btn_y, w, h))
+    assert(!status_terminal_hit(btn_x - STATUS_TERMINAL_SIZE, btn_y, w, h))
+    assert(!status_terminal_hit(btn_x, btn_y - STATUS_HEIGHT, w, h))
+    assert(!status_terminal_hit(btn_x, btn_y, 0.0f32, 0.0f32))
+    let hit_target = hit_test_in_height(&ed, btn_x, btn_y, w, h)
+    let mut got_status = false
+    match hit_target {
+        HitTarget::StatusTerminal => { got_status = true }
+        _ => {}
+    }
+    assert(got_status)
+    // 状态栏图标不随终端显示而位移，也不与终端岛区域重叠。
+    assert(!status_terminal_hit(btn_x, tt + 10.0f32, w, h))
+
+    // hover 状态切换：0/1 钳制，重复设置返回 false。
+    assert(ed.set_status_hover(STATUS_HOVER_TERMINAL))
+    assert(!ed.set_status_hover(STATUS_HOVER_TERMINAL))
+    assert(ed.set_status_hover(STATUS_HOVER_NONE))
+
+    let hidden = render_frame(&ed, w, h, 1.0f32)
+    ed.terminal.visible = true
+    let lines_visible = viewport_lines_for_ed(&ed, h)
+    let scroll_visible = editor_scroll_height(&ed, h)
+    assert(lines_visible < lines_hidden)
+    assert(scroll_hidden - scroll_visible == TERMINAL_PANEL_H + ISLAND_GAP)
+    let shown = render_frame(&ed, w, h, 1.0f32)
+
+    // 两岛缝隙（窗口底色）：隐藏时该行还在主编辑岛内（岛底色），显示后露出窗口底色。
+    let gap_y = (tt - ISLAND_GAP * 0.5f32) as i64
+    let mid_x = (w * 0.5f32) as i64
+    let gap_i = ((gap_y * 900i64 + mid_x) * 4i64) as usize
+    let bg_i = ((1i64 * 900i64 + 1i64) * 4i64) as usize
+    assert(shown.pixels[gap_i] == shown.pixels[bg_i] && shown.pixels[gap_i + 1] == shown.pixels[bg_i + 1] && shown.pixels[gap_i + 2] == shown.pixels[bg_i + 2])
+    assert(hidden.pixels[gap_i] != hidden.pixels[bg_i] || hidden.pixels[gap_i + 1] != hidden.pixels[bg_i + 1] || hidden.pixels[gap_i + 2] != hidden.pixels[bg_i + 2])
+    // 终端岛内（顶部留白）与主编辑岛同为岛底色。
+    let tx = editor_origin_x(&ed) as i64
+    let ty = (tt + 2.0f32) as i64
+    let ti = ((ty * 900i64 + tx + 20i64) * 4i64) as usize
+    assert(shown.pixels[ti] == hidden.pixels[ti] && shown.pixels[ti + 1] == hidden.pixels[ti + 1] && shown.pixels[ti + 2] == hidden.pixels[ti + 2])
+
+    // 状态栏图标：终端可见时由弱色转为前景色，图标矩形内像素发生变化。
+    let mut icon_diff = 0i32
+    let mut iy = (h - STATUS_HEIGHT) as i64
+    while iy < h as i64 {
+        let mut ix = (w - ISLAND_MARGIN - STATUS_TERMINAL_SIZE) as i64
+        while ix < (w - ISLAND_MARGIN) as i64 {
+            let ii = ((iy * 900i64 + ix) * 4i64) as usize
+            if hidden.pixels[ii] != shown.pixels[ii] || hidden.pixels[ii + 1] != shown.pixels[ii + 1] || hidden.pixels[ii + 2] != shown.pixels[ii + 2] {
+                icon_diff = icon_diff + 1i32
+            }
+            ix = ix + 1i64
+        }
+        iy = iy + 1i64
+    }
+    assert(icon_diff > 0i32)
+
+    // 悬停时图标按钮出现底色（图标矩形内像素再次变化）。
+    let _ = ed.set_status_hover(STATUS_HOVER_TERMINAL)
+    let hovered = render_frame(&ed, w, h, 1.0f32)
+    let mut hover_diff = 0i32
+    iy = (h - STATUS_HEIGHT) as i64
+    while iy < h as i64 {
+        let mut ix = (w - ISLAND_MARGIN - STATUS_TERMINAL_SIZE) as i64
+        while ix < (w - ISLAND_MARGIN) as i64 {
+            let ii = ((iy * 900i64 + ix) * 4i64) as usize
+            if hovered.pixels[ii] != shown.pixels[ii] || hovered.pixels[ii + 1] != shown.pixels[ii + 1] || hovered.pixels[ii + 2] != shown.pixels[ii + 2] {
+                hover_diff = hover_diff + 1i32
+            }
+            ix = ix + 1i64
+        }
+        iy = iy + 1i64
+    }
+    assert(hover_diff > 0i32)
+    let _ = ed.set_status_hover(STATUS_HOVER_NONE)
+    // 再次触发 terminal_toggle 收起终端岛：焦点还给编辑器，编辑区高度与可见行数恢复。
+    ed.terminal.visible = true
+    ed.terminal.focused = true
+    ed.editor_focused = false
+    assert(ed.dispatch_action("terminal_toggle"))
+    assert(!ed.terminal.visible && !ed.terminal.focused && ed.editor_focused)
+    assert(editor_scroll_height(&ed, h) == scroll_hidden)
+    assert(viewport_lines_for_ed(&ed, h) == lines_hidden)
+}
+
 /// HUD 浮层回归：FPS 文本统计 + 右上角悬浮（不挤压其他区域、不改动其余像素）。
 fn check_hud_overlay() {
     let mut ed = Editor::new(".")
@@ -4367,6 +4485,7 @@ fn main() {
     check_tabs_layout()
     check_immersive_chrome()
     check_status_bar()
+    check_terminal_island()
     check_hud_overlay()
     check_syntax_colors()
     check_editing_selection_clipboard()

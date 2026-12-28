@@ -414,6 +414,8 @@ pub struct Editor {
     pub chrome_hover: i32,
     /// 鼠标悬停的标签索引（-1 = 无）；用于非活动标签的轻微悬停底色。
     pub tab_hover: i32,
+    /// 状态栏 hover：0=无，1=终端图标入口（与 view 的 STATUS_HOVER_* 对齐）。
+    pub status_hover: i32,
     pub query: str,
     /// IME 预编辑（marked）文本与其中的 UTF-8 字节光标偏移。
     pub ime_preedit: str,
@@ -551,6 +553,7 @@ impl Editor {
             scrollbar_hover: 0i32,
             chrome_hover: 0i32,
             tab_hover: -1i32,
+            status_hover: 0i32,
             query: "",
             ime_preedit: "",
             ime_cursor: 0usize,
@@ -2391,6 +2394,22 @@ impl Editor {
         return true
     }
 
+    /// 设置状态栏 hover 区域（0=无，1=终端图标入口）；返回是否变化。
+    fn set_status_hover(&mut self, region: i32): bool {
+        let mut next = region
+        if next < 0i32 {
+            next = 0i32
+        }
+        if next > 1i32 {
+            next = 1i32
+        }
+        if next == self.status_hover {
+            return false
+        }
+        self.status_hover = next
+        return true
+    }
+
     /// 设置悬停的标签索引（-1 = 无）；返回是否变化。
     fn set_tab_hover(&mut self, idx: i32): bool {
         let mut next = idx
@@ -3469,6 +3488,8 @@ impl Editor {
         if self.terminal.visible {
             self.terminal.visible = false
             self.terminal.focused = false
+            // 终端独立岛收起后把焦点还给编辑器。
+            self.editor_focused = true
             self.status = "Terminal hidden"
             return true
         }
@@ -3477,6 +3498,7 @@ impl Editor {
             self.git_log_filter_focus = false
             self.terminal.visible = true
             self.terminal.focused = true
+            self.editor_focused = false
             self.status = "Terminal shown"
             return true
         }
