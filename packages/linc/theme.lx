@@ -96,6 +96,19 @@ pub fn editor_selection_color(name: str, theme: &Theme): Color {
     return Color::hex(0x3e4451)
 }
 
+/// 链接/可点击分支文字色：默认暗色下 `#3b82f6` 落在深色面板上偏暗发闷，
+/// 改为更亮更柔和的 `#7aa2f7`；亮色用深蓝 `#2563eb`；高对比度沿用主题黄色强调。
+pub fn link_color(name: str, theme: &Theme): Color {
+    let n = normalize_theme_name(name)
+    if n == THEME_CONTRAST {
+        return theme.accent
+    }
+    if n == THEME_LIGHT {
+        return Color::hex(0x2563eb)
+    }
+    return Color::hex(0x7aa2f7)
+}
+
 /// 按名称取主题；未知名回落到暗色主题。
 pub fn theme_for(name: str): Theme {
     let n = normalize_theme_name(name)

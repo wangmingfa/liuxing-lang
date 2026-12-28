@@ -245,6 +245,12 @@ use linc::view::SCROLL_HOVER_NONE
 use linc::view::SCROLL_HOVER_SIDEBAR
 use linc::view::scroll_hover_region_at
 use linc::view::scrollbar_thumb_hover_at
+use linc::view::wheel_region_at
+use linc::view::WHEEL_REGION_NONE
+use linc::view::WHEEL_REGION_SIDEBAR
+use linc::view::WHEEL_REGION_EDITOR
+use linc::view::WHEEL_REGION_TERMINAL
+use linc::view::WHEEL_REGION_GIT_LOG
 use linc::view::editor_scrollbar_geom
 use linc::view::editor_scrollbar_hit
 use linc::view::editor_hscrollbar_geom
@@ -3462,6 +3468,48 @@ fn pump_editor_async(ed: &mut Editor) {
     let _ = ed.poll_async_jobs()
 }
 
+fn check_wheel_hover_regions() {
+    let w = 900.0f32
+    let h = 600.0f32
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/wheel-hover.lx", "one\ntwo\nthree\nfour\n")
+    // 默认：主编辑岛内（正文/行号栏/顶栏标签区）都归编辑区，侧栏文件树归侧栏，状态栏不滚动。
+    assert(wheel_region_at(&ed, 400.0f32, lines_top() + 20.0f32, w, h) == WHEEL_REGION_EDITOR)
+    assert(wheel_region_at(&ed, editor_origin_x(&ed) + 4.0f32, 20.0f32, w, h) == WHEEL_REGION_EDITOR)
+    assert(wheel_region_at(&ed, ISLAND_MARGIN + 20.0f32, sidebar_items_top() + 10.0f32, w, h) == WHEEL_REGION_SIDEBAR)
+    assert(wheel_region_at(&ed, 400.0f32, h - 5.0f32, w, h) == WHEEL_REGION_NONE)
+
+    // 终端可见：悬停终端岛归终端（与 terminal.focused 无关）；聚焦终端时编辑区/侧栏仍按悬停归属。
+    ed.terminal.visible = true
+    let tt = terminal_top(h)
+    let tx = editor_origin_x(&ed)
+    ed.terminal.focused = false
+    assert(wheel_region_at(&ed, tx + 30.0f32, tt + 30.0f32, w, h) == WHEEL_REGION_TERMINAL)
+    ed.terminal.focused = true
+    assert(wheel_region_at(&ed, tx + 30.0f32, tt + 30.0f32, w, h) == WHEEL_REGION_TERMINAL)
+    assert(wheel_region_at(&ed, tx + 30.0f32, lines_top() + 10.0f32, w, h) == WHEEL_REGION_EDITOR)
+    assert(wheel_region_at(&ed, ISLAND_MARGIN + 20.0f32, sidebar_items_top() + 10.0f32, w, h) == WHEEL_REGION_SIDEBAR)
+    assert(wheel_region_at(&ed, 2.0f32, tt + 30.0f32, w, h) == WHEEL_REGION_NONE)
+    ed.terminal.focused = false
+
+    // 预览分栏打开：悬停预览区不把滚动透传给被遮住的编辑区。
+    ed.terminal.visible = false
+    ed.preview_visible = true
+    let pw = preview_pane_width(&ed, w)
+    assert(pw > 0.0f32)
+    let preview_x = w - ISLAND_MARGIN - pw + 10.0f32
+    assert(wheel_region_at(&ed, preview_x, lines_top() + 20.0f32, w, h) == WHEEL_REGION_NONE)
+    assert(wheel_region_at(&ed, editor_origin_x(&ed) + 30.0f32, lines_top() + 20.0f32, w, h) == WHEEL_REGION_EDITOR)
+    ed.preview_visible = false
+
+    // Git 日志面板：底部独立岛（全宽，含侧栏 x 范围）优先归 Git 日志。
+    ed.git_log_visible = true
+    let gy = git_log_panel_top(&ed, h) + 20.0f32
+    assert(wheel_region_at(&ed, ISLAND_MARGIN + 20.0f32, gy, w, h) == WHEEL_REGION_GIT_LOG)
+    assert(wheel_region_at(&ed, w * 0.5f32, gy, w, h) == WHEEL_REGION_GIT_LOG)
+    assert(wheel_region_at(&ed, 400.0f32, lines_top() + 20.0f32, w, h) == WHEEL_REGION_EDITOR)
+}
+
 fn check_git_panels() {
     // 动作/键位/命令面板注册。
     assert(is_known_action("git_log_toggle") && is_known_action("git_source_control"))
@@ -5277,6 +5325,13 @@ fn check_syntax_colors() {
     assert(syntax_color_is(es_light.r, es_light.g, es_light.b, 0xe5e5e6) && es_light.a == 1.0f32)
     let es_contrast = linc::theme::editor_selection_color(THEME_CONTRAST, &contrast)
     assert(es_contrast.r == contrast.selection.r && es_contrast.g == contrast.selection.g && es_contrast.b == contrast.selection.b && es_contrast.a == contrast.selection.a)
+    // 提交详情「所在分支」链接蓝：暗色用更亮更柔和的 #7aa2f7，避免 #3b82f6 在深色面板上偏暗。
+    let lk_dark = linc::theme::link_color(THEME_DARK, &dark)
+    assert(syntax_color_is(lk_dark.r, lk_dark.g, lk_dark.b, 0x7aa2f7) && lk_dark.a == 1.0f32)
+    let lk_light = linc::theme::link_color(THEME_LIGHT, &light)
+    assert(syntax_color_is(lk_light.r, lk_light.g, lk_light.b, 0x2563eb) && lk_light.a == 1.0f32)
+    let lk_contrast = linc::theme::link_color(THEME_CONTRAST, &contrast)
+    assert(lk_contrast.r == contrast.accent.r && lk_contrast.g == contrast.accent.g && lk_contrast.b == contrast.accent.b && lk_contrast.a == contrast.accent.a)
 }
 
 /// 设置弹窗回归：⌘, 打开、模态只读、Esc/⌘W/点卡片外/关闭按钮退出、键盘与滚动条滚动、
@@ -5499,6 +5554,7 @@ fn main() {
     check_immersive_chrome()
     check_status_bar()
     check_terminal_island()
+    check_wheel_hover_regions()
     check_git_log_status_button()
     check_hud_overlay()
     check_code_folding_and_indent_guides()

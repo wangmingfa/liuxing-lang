@@ -1185,3 +1185,20 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **滚轮仍偏快**：§71 换算后鼠标滚轮固定每格 3 行（提交行 24pt 即 72pt），而编辑区/侧栏每格是 `WHEEL_LINES * LINE_HEIGHT = 3 * 15.6 = 46.8pt`，等于快约 54%。`scroll.lx::wheel_scroll_rows(dy, precise, wheel_line_h, row_h, fast)` 改为非精确滚轮用 `wheel_scroll_px(dy,false,wheel_line_h,fast)/row_h`（提交 24 行高≈1.95 行/格、分支 22≈2.13、详情 19≈2.46），触控板仍用逻辑像素/行高 1:1 折算；`app.lx` Git 日志分支调用传 `LINE_HEIGHT` 与各列行高，保证与编辑区/侧栏物理滚动速度一致。
 - **提交信息右侧空白却省略**：提交列表原固定列含 `GIT_LOG_REFS_W=92` 分支标签列，但多数提交无 ref 标签，导致提交说明被白扣 92pt 提前 `…` 且说明右侧留大片空白。现移除固定标签列，行布局改为 `圆点 | hash | 说明+内联标签(w_fill) | 作者 | 时间`：无标签时说明可用宽度为全部弹性空间；有标签时标签紧随说明，按实际标签宽 `text_width(tag)+8` + 6pt 间距从弹性空间扣除；新增 `view.lx::git_log_subject_room(center_w, tag_w)` 统一计算，作者/时间固定列仍逐行对齐。
 - **回归**：`interaction_check::check_scroll_and_clipboard_classification` 断言提交/分支/详情行高下每格行数（1.95/2.13/2.46、Alt 5 倍、触控板 0.5 行）与 `git_log_subject_room` 无标签比有标签多出标签宽+6pt、极窄钳制 8pt。
+
+## 73. 2026-12-28 滚轮改为按鼠标悬停窗格路由（不依赖键盘聚焦）
+
+- **现象**：终端打开后必须先点击终端聚焦才能滚动终端；终端聚焦时滚轮在编辑区/侧栏上也仍只滚终端，必须在目标区域聚焦才能滚鼠标下方区域。
+- **根因**：`packages/linc/app.lx` 的 `EVENT_SCROLL` 用 `terminal.visible && terminal.focused` 决定终端是否接管滚轮，焦点状态压过指针位置：未聚焦时悬停终端落到默认编辑区分支（滚的是编辑区），聚焦时 `term_lines != 0 && terminal_takes_wheel` 又在任意指针位置调用 `terminal_panel_scroll`；预览分栏/状态栏等未命中区域也会落到默认编辑区分支。
+- **修复**：
+  - `view.lx` 新增 `WHEEL_REGION_NONE/SIDEBAR/EDITOR/TERMINAL/GIT_LOG` 与 `wheel_region_at(ed, x, y, width, height)`：按视觉叠放优先级（Git 日志独立岛 → 终端独立岛 → 侧栏文件树视口 → 主编辑岛，不含预览分栏）返回指针所在滚动区域；顶栏/状态栏/预览分栏返回 `NONE`。
+  - `app.lx` `EVENT_SCROLL` 改按 `wheel_region` 分流：`TERMINAL` 按行调用 `terminal_panel_scroll`（不再看 `terminal.focused`；仅终端聚焦且应用开启 DEC 鼠标模式时仍优先把滚轮上报 PTY）；`GIT_LOG` 按列滚三列；`SIDEBAR` 滚文件树；`EDITOR` 走平滑/横向滚动；`NONE` 不滚动。
+  - 指针跨区域时重置 `scroll_acc`/`h_scroll_acc`/`term_scroll_acc`；`WheelGlide` 遇目标切换（含转终端/Git 日志/非滚动区或精确滚动）先结算旧目标剩余位移再清空并重置 `glide_acc`。
+- **回归**：`interaction_check::check_wheel_hover_regions` 断言默认编辑区/侧栏/状态栏分流；终端可见时悬停终端归 `TERMINAL`（与 `terminal.focused` 无关），聚焦终端时悬停编辑区/侧栏仍归各自区域；预览分栏返回 `NONE` 且不遮住左侧编辑区；Git 日志底部全宽面板优先归 `GIT_LOG`。
+- **验证**：`lx check packages/linc` 44 passed、`interaction_check=ok`、改动 `.lx` 的 `lx fmt --check`、`cargo fmt --all --check`。
+
+## 74. 2026-12-28 提交详情「所在分支」链接蓝优化
+
+- 现象：Git 日志详情列「所在分支  main, feat/…」原用 `theme.accent`（暗色 `#3b82f6`）显示，在深色面板背景上偏暗发闷，对比与观感略差。
+- 方案：`theme.lx` 新增语义色 `link_color(name, theme)`：暗色 `#7aa2f7`（更亮、更柔和的蓝，与编辑区函数蓝 `#61afef` 协调）、亮色 `#2563eb`、高对比度沿用主题黄色 `accent`（不削弱其高对比）；`view.lx::git_log_detail_meta` 的「所在分支」行改用 `link_color(ed.theme_name, theme)`。
+- 回归：`interaction_check::check_syntax_colors` 断言三套主题的 `link_color` 返回值与 alpha。
