@@ -241,6 +241,7 @@ pub struct TabMenuRect {
 }
 
 /// 通用标签右键菜单状态：是否打开、业务目标项索引、锚点与悬停行。
+#[derive(Hot)]
 pub struct TabMenuState {
     pub open: bool,
     pub tab_index: i32,

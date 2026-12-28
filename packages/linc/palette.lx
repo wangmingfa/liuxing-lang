@@ -352,6 +352,7 @@ pub fn collect_files(root: str, max: usize): Vec<str> {
     return out
 }
 
+#[derive(Hot)]
 pub copy struct Ranked {
     pub value: str,
     pub score: i32,

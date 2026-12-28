@@ -15,6 +15,12 @@ use lxpf::process::proc_read
 use lxpf::process::proc_spawn_argv
 use lxpf::process::proc_terminate
 use lxpf::process::proc_write
+use lxui::resource::ResourceHandle
+use lxui::resource::resource_is_none
+use lxui::resource::resource_lookup
+use lxui::resource::resource_none
+use lxui::resource::resource_register
+use lxui::resource::resource_release
 
 pub const BACKEND_LOCAL: i32 = 0
 pub const BACKEND_SSH: i32 = 1
@@ -45,6 +51,7 @@ pub const SFTP_FX_EOF: u32 = 1u32
 pub const SFTP_FX_NO_SUCH_FILE: u32 = 2u32
 pub const SFTP_FX_PERMISSION_DENIED: u32 = 3u32
 
+#[derive(Hot)]
 pub struct RemoteEntry {
     pub name: str,
     pub path: str,
@@ -53,6 +60,7 @@ pub struct RemoteEntry {
     pub size: i64,
 }
 
+#[derive(Hot)]
 pub struct SftpAttrs {
     pub size: i64,
     pub is_dir: bool,
@@ -61,8 +69,9 @@ pub struct SftpAttrs {
     pub mtime: i64,
 }
 
+#[derive(Hot)]
 pub struct SftpClient {
-    pub proc: Ptr<()>,
+    pub proc: ResourceHandle,
     pub connected: bool,
     pub disconnected: bool,
     pub inbuf: Vec<u8>,
@@ -74,6 +83,7 @@ pub struct SftpClient {
     pub spawn_argv: Vec<str>,
 }
 
+#[derive(Hot)]
 pub struct WorkspaceBackend {
     pub kind: i32,
     pub root: str,
@@ -291,10 +301,14 @@ fn rm_status_text(code: u32): str {
 }
 
 fn rm_write_all(c: &mut SftpClient, bytes: &[u8]): bool {
-    if c.proc == null {
+    if resource_is_none(c.proc) {
         return false
     }
-    let n = proc_write(c.proc, bytes)
+    let p = resource_lookup(c.proc)
+    if p == null {
+        return false
+    }
+    let n = proc_write(p, bytes)
     if n < 0i64 {
         c.last_error = "sftp write failed"
         return false
@@ -339,13 +353,21 @@ fn rm_read_packet(c: &mut SftpClient, timeout_ms: i32): Vec<u8>? raise str {
                 return Some(payload)
             }
         }
-        if c.proc == null {
+        if resource_is_none(c.proc) {
             c.disconnected = true
+            return None
+        }
+        let p = resource_lookup(c.proc)
+        if p == null {
+            c.connected = false
+            c.disconnected = true
+            c.last_error = "sftp connection gone"
+            c.proc = resource_none()
             return None
         }
         let t = if first { timeout_ms } else { 0i32 }
         first = false
-        let n = proc_read(c.proc, &mut buf[..], t)
+        let n = proc_read(p, &mut buf[..], t)
         if n > 0i64 {
             let k = n as usize
             let mut i = 0usize
@@ -359,9 +381,13 @@ fn rm_read_packet(c: &mut SftpClient, timeout_ms: i32): Vec<u8>? raise str {
             c.connected = false
             c.disconnected = true
             c.last_error = "sftp connection closed"
-            if c.proc != null {
-                let _ = proc_close(c.proc)
-                c.proc = null
+            if !resource_is_none(c.proc) {
+                let oldp = resource_lookup(c.proc)
+                if oldp != null {
+                    let _ = proc_close(oldp)
+                }
+                resource_release(c.proc)
+                c.proc = resource_none()
             }
             return None
         }
@@ -512,7 +538,7 @@ fn rm_handshake(c: &mut SftpClient, unsupported: bool): bool {
 
 pub fn sftp_new(): SftpClient {
     return SftpClient {
-        proc: null,
+        proc: resource_none(),
         connected: false,
         disconnected: false,
         inbuf: Vec::new(),
@@ -527,10 +553,14 @@ pub fn sftp_new(): SftpClient {
 
 /// 以自定义 argv 启动 SFTP 端点（测试用 fake 脚本）；空 argv 直接失败。
 pub fn sftp_spawn_argv(c: &mut SftpClient, argv: &Vec<str>): bool {
-    if c.proc != null {
-        let _ = proc_terminate(c.proc)
-        let _ = proc_close(c.proc)
-        c.proc = null
+    if !resource_is_none(c.proc) {
+        let old = resource_lookup(c.proc)
+        if old != null {
+            let _ = proc_terminate(old)
+            let _ = proc_close(old)
+        }
+        resource_release(c.proc)
+        c.proc = resource_none()
     }
     c.inbuf = Vec::new()
     c.connected = false
@@ -557,7 +587,7 @@ pub fn sftp_spawn_argv(c: &mut SftpClient, argv: &Vec<str>): bool {
         c.last_error = proc_last_error()
         return false
     }
-    c.proc = p
+    c.proc = resource_register("proc", "sftp", p)
     c.spawn_argv = args
     return rm_handshake(&mut * c, false)
 }
@@ -578,10 +608,14 @@ pub fn sftp_connect(c: &mut SftpClient, host: str, ssh_program: str): bool {
 }
 
 pub fn sftp_disconnect(c: &mut SftpClient) {
-    if c.proc != null {
-        let _ = proc_terminate(c.proc)
-        let _ = proc_close(c.proc)
-        c.proc = null
+    if !resource_is_none(c.proc) {
+        let p = resource_lookup(c.proc)
+        if p != null {
+            let _ = proc_terminate(p)
+            let _ = proc_close(p)
+        }
+        resource_release(c.proc)
+        c.proc = resource_none()
     }
     if c.connected || c.host.len() > 0 {
         c.disconnected = true

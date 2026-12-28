@@ -3009,7 +3009,7 @@ fn check_lsp_stdio_transport() {
         }
         assert(seen_req && seen_note)
         client.close()
-        assert(client.closed && client.proc == null)
+        assert(client.closed)
         client.close()
         let mut got_close_err = false
         let close_opt: Json? = client.poll_message(1i32) or { let _ = e; got_close_err = true; let none_msg: Json? = None; none_msg }

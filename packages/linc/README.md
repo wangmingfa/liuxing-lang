@@ -4,6 +4,8 @@
 
 Linc 取自 lx + Winc（L + INC），是用 lx 实现的 Winc 复刻编辑器。
 
+**开发热重载**：`lx dev packages/linc/main.lx` 自动进入 lxui 热模块模式，保留全部编辑器内存状态。`app.lx` 定义派生 `Hot` 的根状态 `LincState`（`Editor` 所有文档/选区/折叠/撤销/Git/LSP/终端/插件/远端/设置状态 + 窗口尺寸/scale/拖拽/滚轮惯性/会话/动画调度），`run_window` 使用 `lxui::app_runtime::run_app_window_custom` 并保留 Linc 自己的 damage 帧缓存/侧栏动画裁剪渲染；终端 PTY、LSP 进程、插件进程、SFTP 会话句柄全部经 `lxui::resource::ResourceHandle` 登记到宿主资源表跨热切换复用。热切换后模块级渲染缓存 `g_motion/g_fstate/g_fbmp/g_acache` 与在途过渡动画重建，非持久渲染树不保留；长生命周期子进程延迟到首个 tick（`booted` 随快照保留避免重复启动）。
+
 ## 架构与数据流
 
 ```text
@@ -16,7 +18,7 @@ Editor（editor.lx）───────────────┐
    ├─ search.lx / syntax.lx / workspace.lx / palette.lx / keys.lx / config.lx / theme.lx / fileio.lx / watcher.lx / lsp.lx / git.lx / preview.lx / terminal.lx / session.lx
    ├─ terminal_panel.lx（PTY 多标签面板）/ tab_bar.lx（公共标签栏控件）/ vim_state.lx+vim.lx（Vim 模式）/ plugin_state.lx+plugin.lx（插件宿主）/ remote.lx（SFTP/SSH 工作区）
    │
-   ├─ 默认 GUI 模式：app.lx 通过 lxpf 开窗口、等事件
+   ├─ 默认 GUI 模式：app.lx::run_window 迁入 lxui 统一运行时（run_app_window_custom + linc_render_custom），由 lxui 经 lxpf 驱动窗口事件循环与高 DPI 送帧
    └─ --headless 无头模式：view.lx 用 ui DSL 描述壳布局并绘制到 Bitmap → PNG / 摘要
          │ 键盘：lxpf::input（键码/UTF-8 文本/修饰键/IME 预编辑与提交）→ keymap.lx / Editor
          │ 鼠标：hit_test_in / hit_test_in_height / editor_pos_at_in / editor_drag_pos_at_in 拖拽选区（按字形宽度定位、选区背景高亮、拖出上下边缘自动滚动）/ 滚动条点击与拖拽 / 滚轮（按鼠标悬停窗格分流侧栏/编辑区/终端/Git 日志，不依赖键盘聚焦）/ resize 事件

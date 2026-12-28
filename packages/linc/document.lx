@@ -50,12 +50,14 @@ fn is_closing_only_line(src: str): bool {
     return false
 }
 
+#[derive(Hot)]
 pub copy struct WordBounds {
     pub line: usize,
     pub start_col: usize,
     pub end_col: usize,
 }
 
+#[derive(Hot)]
 pub struct Document {
     pub path: str,
     pub language: str,

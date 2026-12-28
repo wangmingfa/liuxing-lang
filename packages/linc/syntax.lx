@@ -11,7 +11,7 @@
 // 仅用于不含跨行构造的场合。模板插值内部按代码近似扫描（识别 `"`、`'`、
 // `//` 与字符串），嵌套模板串与插值内块注释属已知近似。
 
-#[derive(Eq)]
+#[derive(Hot, Eq)]
 pub copy enum TokenKind {
     Keyword,
     Identifier,
@@ -29,6 +29,7 @@ pub copy enum TokenKind {
     Brace,
 }
 
+#[derive(Hot)]
 pub copy struct Token {
     pub kind: TokenKind,
     pub start: usize,
@@ -37,6 +38,7 @@ pub copy struct Token {
 }
 
 /// 跨行语法状态：块注释嵌套深度、是否在三引号串/模板串/属性内及其深度。
+#[derive(Hot)]
 pub copy struct SyntaxState {
     pub block_depth: i32,
     pub triple: bool,

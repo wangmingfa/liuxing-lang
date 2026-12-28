@@ -7,11 +7,13 @@ use @fileio::read_text
 use @fileio::write_text
 use @palette::collect_files
 
+#[derive(Hot)]
 pub copy struct MatchRange {
     pub start: usize,
     pub end: usize,
 }
 
+#[derive(Hot)]
 pub copy struct ProjectHit {
     pub path: str,
     pub line: usize,
@@ -172,6 +174,7 @@ pub fn replace_in_file(path: str, query: str, replacement: str): usize raise str
 // 反向引用/环视；替换文本始终按字面插入。大小写无关当前按 ASCII 折叠。
 // ---------------------------------------------------------------------------
 
+#[derive(Hot)]
 pub copy struct SearchOptions {
     pub case_sensitive: bool,
     pub whole_word: bool,
@@ -196,6 +199,7 @@ const Q_OPT: i32 = 1
 const Q_STAR: i32 = 2
 const Q_PLUS: i32 = 3
 
+#[derive(Hot)]
 copy struct ReTok {
     kind: i32,
     quant: i32,

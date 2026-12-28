@@ -6,18 +6,21 @@
 use @selection::Position
 use @selection::Selection
 
+#[derive(Hot)]
 pub struct Change {
     pub at: Position,
     pub removed: str,
     pub inserted: str,
 }
 
+#[derive(Hot)]
 pub struct Transaction {
     pub changes: Vec<Change>,
     pub before: Selection,
     pub after: Selection,
 }
 
+#[derive(Hot)]
 pub struct History {
     undo_stack: Vec<Transaction>,
     redo_stack: Vec<Transaction>,

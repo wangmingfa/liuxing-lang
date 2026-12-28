@@ -215,7 +215,9 @@ use lxui::async_job::async_jobs_submit
 use lxui::async_job::new_async_jobs
 use lxui::event::Key
 use lxui::event::Shortcut
+use lxui::resource::resource_is_none
 
+#[derive(Hot)]
 pub copy struct ClosedTab {
     pub path: str,
     pub text: str,
@@ -224,6 +226,7 @@ pub copy struct ClosedTab {
 }
 
 /// 已同步给 LSP 的文档快照（用于全文同步的版本与变更检测）。
+#[derive(Hot)]
 pub struct LspDocSync {
     pub path: str,
     pub uri: str,
@@ -232,6 +235,7 @@ pub struct LspDocSync {
 }
 
 /// 已发出但尚未收到响应的 LSP 请求（用于匹配响应、超时与取消）。
+#[derive(Hot)]
 pub struct LspPendingRequest {
     pub id: i64,
     pub kind: str,
@@ -241,6 +245,7 @@ pub struct LspPendingRequest {
 }
 
 /// 诊断面板/导航条目（跨文件汇总，供面板与跳转共用）。
+#[derive(Hot)]
 pub copy struct LspDiagnosticEntry {
     pub path: str,
     pub line: i64,
@@ -443,6 +448,7 @@ fn flatten_remote_dir(remote: &mut SftpClient, dir_path: str, depth: usize, expa
     return out
 }
 
+#[derive(Hot)]
 pub struct Editor {
     pub workspace: Workspace,
     pub docs: Vec<Document>,
@@ -4248,7 +4254,7 @@ impl Editor {
         self.git_log_visible = false
         self.git_log_filter_focus = false
         let ti = self.terminal_active
-        if ti < self.terminals.len() && self.terminals[ti].started {
+        if ti < self.terminals.len() && self.terminals[ti].started && !resource_is_none(self.terminals[ti].handle) && self.terminals[ti].alive {
             self.terminal_activate(ti)
             self.status = "Terminal shown"
             return true
@@ -4348,7 +4354,7 @@ impl Editor {
         if idx >= self.terminals.len() {
             return false
         }
-        if !self.terminals[idx].visible && self.terminals[idx].handle == null {
+        if !self.terminals[idx].visible && resource_is_none(self.terminals[idx].handle) {
             return false
         }
         return self.terminal_close_at(idx)
@@ -4588,7 +4594,7 @@ impl Editor {
             return true
         }
         if action == "remote_disconnect" {
-            if self.remote.connected || self.remote.proc != null {
+            if self.remote.connected || !resource_is_none(self.remote.proc) {
                 sftp_disconnect(&mut self.remote)
                 self.status = "Disconnected " + self.remote.host
                 return true
@@ -4867,7 +4873,7 @@ impl Editor {
                 self.lsp.close()
             }
         } else {
-            let has_proc = self.lsp.proc != null
+            let has_proc = !resource_is_none(self.lsp.proc)
             if has_proc {
                 self.lsp.close()
             }

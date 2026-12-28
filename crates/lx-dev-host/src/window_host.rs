@@ -65,6 +65,7 @@ impl HotWindowHost {
     pub fn open(path: &Path, title: &str, width: i32, height: i32) -> Result<Self, HotHostError> {
         let window = PlatformWindow::create(title, width, height)
             .ok_or_else(|| HotHostError::Invalid("当前平台无法创建窗口宿主".to_string()))?;
+        crate::set_current_window(window.raw());
         let module = HotModule::load(path)?;
         let mut host = Self {
             module,
@@ -100,7 +101,7 @@ impl HotWindowHost {
             height: 0,
             scale: 1.0,
             window: std::ptr::null_mut(),
-            platform_ctx: std::ptr::null_mut(),
+            platform_ctx: crate::hot_host_ops_ptr(),
             request_redraw: None,
             log: None,
         };
@@ -122,6 +123,7 @@ impl HotWindowHost {
                 ));
             }
         };
+        crate::set_current_window(window.raw());
         let mut host = Self {
             module,
             window,
@@ -302,6 +304,7 @@ impl HotWindowHost {
                 let action = match mk {
                     MOUSE_DOWN => LX_HOT_POINTER_DOWN,
                     MOUSE_UP => LX_HOT_POINTER_UP,
+                    3 => 4u32, // MOUSE_DRAG
                     _ => LX_HOT_POINTER_MOVE,
                 };
                 let button = self.window.event_mouse_button().max(0) as u32;
@@ -322,6 +325,8 @@ impl HotWindowHost {
                 let he = LxHotEvent {
                     kind: LX_HOT_EV_POINTER,
                     flags: LX_HOT_POINTER_WHEEL,
+                    x: self.window.event_mouse_x() as f32,
+                    y: self.window.event_mouse_y() as f32,
                     delta: dy,
                     modifiers: self.window.event_modifiers() as u32,
                     ..LxHotEvent::default()
@@ -369,6 +374,7 @@ impl HotWindowHost {
 
 impl Drop for HotWindowHost {
     fn drop(&mut self) {
+        crate::set_current_window(std::ptr::null_mut());
         self.module.retire(false);
     }
 }

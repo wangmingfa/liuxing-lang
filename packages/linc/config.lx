@@ -23,6 +23,7 @@ use core::json::parse
 pub const CONFIG_REL_PATH: str = ".linc/config.json"
 
 /// 解析后的配置（默认：暗色主题 + 显示侧栏 + 默认键位表）。
+#[derive(Hot)]
 pub struct Config {
     pub theme: str,
     pub show_sidebar: bool,
@@ -42,6 +43,7 @@ pub struct Config {
 }
 
 /// 工作区配置加载结果：保留是否找到文件、实际路径与错误信息。
+#[derive(Hot)]
 pub struct ConfigRead {
     pub config: Config,
     pub found: bool,

@@ -467,7 +467,8 @@ impl Decoder {
         return decode_utf8(&self.payload[..], 0, self.payload.len(), "字符串") or { raise e }
     }
 
-    fn as_bytes(&self): Vec<u8> {
+    fn as_bytes(&self): Vec<u8> raise HotError {
+        self.expect_kind(TAG_BYTES, "bytes") or { raise e }
         return copy_bytes(&self.payload[..], 0, self.payload.len())
     }
 

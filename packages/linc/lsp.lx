@@ -19,6 +19,12 @@ use lxpf::process::proc_terminate
 use lxpf::process::proc_read
 use lxpf::process::proc_spawn
 use lxpf::process::proc_write
+use lxui::resource::ResourceHandle
+use lxui::resource::resource_is_none
+use lxui::resource::resource_lookup
+use lxui::resource::resource_none
+use lxui::resource::resource_register
+use lxui::resource::resource_release
 
 // ============================================================================
 // 字节/UTF-8 与 Content-Length framing
@@ -97,6 +103,7 @@ fn ascii_to_i64(s: &str): i64 {
 
 /// 增量 LSP 帧缓存：push 任意字节块，`take_message` 取出完整 JSON 负载文本。
 /// 半包留在缓存；头部缺失/非法或 Content-Length 非数字返回 Err。
+#[derive(Hot)]
 pub struct FrameBuffer {
     pub buf: Vec<u8>,
 }
@@ -524,16 +531,19 @@ fn json_obj1(key: str, value: Json): Json {
 // LSP 数据模型（小标量聚合用 copy struct）
 // ============================================================================
 
+#[derive(Hot)]
 pub copy struct LspPosition {
     pub line: i64,
     pub character: i64,
 }
 
+#[derive(Hot)]
 pub copy struct LspRange {
     pub start: LspPosition,
     pub end: LspPosition,
 }
 
+#[derive(Hot)]
 pub copy struct LspDiagnostic {
     pub range: LspRange,
     /// 1=Error 2=Warning 3=Information 4=Hint（缺省按 Error）。
@@ -543,12 +553,14 @@ pub copy struct LspDiagnostic {
     pub message: str,
 }
 
+#[derive(Hot)]
 pub struct DiagnosticReport {
     pub uri: str,
     pub version: i64,
     pub diagnostics: Vec<LspDiagnostic>,
 }
 
+#[derive(Hot)]
 pub copy struct LspCompletionItem {
     pub label: str,
     pub detail: str,
@@ -556,40 +568,47 @@ pub copy struct LspCompletionItem {
     pub kind: i64,
 }
 
+#[derive(Hot)]
 pub copy struct LspLocation {
     pub uri: str,
     pub path: str,
     pub range: LspRange,
 }
 
+#[derive(Hot)]
 pub copy struct LspTextEdit {
     pub range: LspRange,
     pub new_text: str,
 }
 
+#[derive(Hot)]
 pub struct LspFileEdit {
     pub uri: str,
     pub path: str,
     pub edits: Vec<LspTextEdit>,
 }
 
+#[derive(Hot)]
 pub struct LspCodeAction {
     pub title: str,
     pub kind: str,
     pub edits: Vec<LspFileEdit>,
 }
 
+#[derive(Hot)]
 pub copy struct LspParameter {
     pub label: str,
     pub documentation: str,
 }
 
+#[derive(Hot)]
 pub struct LspSignature {
     pub label: str,
     pub documentation: str,
     pub parameters: Vec<LspParameter>,
 }
 
+#[derive(Hot)]
 pub struct LspSignatureHelp {
     pub signatures: Vec<LspSignature>,
     pub active_signature: i64,
@@ -597,6 +616,7 @@ pub struct LspSignatureHelp {
 }
 
 /// 文档/工作区符号（扁平化后供面板过滤与跳转；depth 保留层级缩进）。
+#[derive(Hot)]
 pub copy struct LspSymbol {
     pub name: str,
     pub detail: str,
@@ -608,6 +628,7 @@ pub copy struct LspSymbol {
     pub depth: i64,
 }
 
+#[derive(Hot)]
 pub copy struct LspInlayHint {
     pub line: i64,
     pub character: i64,
@@ -615,6 +636,7 @@ pub copy struct LspInlayHint {
     pub kind: i64,
 }
 
+#[derive(Hot)]
 pub copy struct ServerCapabilities {
     pub server_name: str,
     pub completion: bool,
@@ -1747,8 +1769,9 @@ pub fn parse_diagnostics_notification(msg: &Json): DiagnosticReport raise str {
 // LspClient：stdio 子进程 + 帧缓存 + 请求 id 管理 + 阻塞初始化
 // ============================================================================
 
+#[derive(Hot)]
 pub struct LspClient {
-    pub proc: Ptr<()>,
+    pub proc: ResourceHandle,
     pub frames: FrameBuffer,
     pub next_id: i64,
     read_buf: Vec<u8>,
@@ -1773,7 +1796,7 @@ fn zero_read_buf(): Vec<u8> {
 /// 未启动 LSP 时的占位客户端：`closed=true`、句柄为空，所有写入直接报错。
 pub fn lsp_disabled(): LspClient {
     return LspClient {
-        proc: null,
+        proc: resource_none(),
         frames: frame_buffer_new(),
         next_id: 1i64,
         read_buf: zero_read_buf(),
@@ -1795,7 +1818,7 @@ pub fn lsp_spawn(command: str): LspClient raise str {
         raise "无法启动 LSP 服务子进程: " + reason
     }
     return LspClient {
-        proc: p,
+        proc: resource_register("lsp", "lsp-client", p),
         frames: frame_buffer_new(),
         next_id: 1i64,
         read_buf: zero_read_buf(),
@@ -1815,7 +1838,12 @@ impl LspClient {
         let framed = encode_message(payload)
         let bs = framed.to_bytes()
         let expected = bs.len() as i64
-        let wrote = proc_write(self.proc, &bs[..])
+        let p = resource_lookup(self.proc)
+        if p == null {
+            self.closed = true
+            raise "LSP 连接已关闭"
+        }
+        let wrote = proc_write(p, &bs[..])
         if wrote != expected {
             let msg = "LSP 写入失败（写入 " + to_string(wrote) + "/" + to_string(expected) + " 字节）"
             self.error = msg
@@ -1850,14 +1878,22 @@ impl LspClient {
         if self.closed {
             raise "LSP 连接已关闭"
         }
-        let n = proc_read(self.proc, &mut self.read_buf[..], timeout_ms)
+        let p = resource_lookup(self.proc)
+        if p == null {
+            self.closed = true
+            let msg = "LSP 服务端已关闭输出"
+            self.error = msg
+            raise msg
+        }
+        let n = proc_read(p, &mut self.read_buf[..], timeout_ms)
         if n == 0i64 {
             return None
         }
         if n < 0i64 {
             self.closed = true
-            let _ = proc_close(self.proc)
-            self.proc = null
+            let _ = proc_close(p)
+            resource_release(self.proc)
+            self.proc = resource_none()
             let msg = "LSP 服务端已关闭输出"
             self.error = msg
             raise msg
@@ -2005,13 +2041,17 @@ impl LspClient {
 
     /// 立即关闭：杀掉子进程、关闭管道并标记连接关闭（句柄置空，可重复调用）。
     fn close(&mut self) {
-        if self.closed && self.proc == null {
+        if self.closed && resource_is_none(self.proc) {
             return
         }
-        if self.proc != null {
-            let _ = proc_terminate(self.proc)
-            let _ = proc_close(self.proc)
-            self.proc = null
+        if !resource_is_none(self.proc) {
+            let p = resource_lookup(self.proc)
+            if p != null {
+                let _ = proc_terminate(p)
+                let _ = proc_close(p)
+            }
+            resource_release(self.proc)
+            self.proc = resource_none()
         }
         self.closed = true
     }

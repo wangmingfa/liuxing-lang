@@ -76,7 +76,7 @@ fn main() {
     let utf = (d.field("utf8") or { panic(e.message()) }) or { panic("utf8") }
     println("utf8=" + (utf.as_str() or { panic(e.message()) }))
     let rawv = (d.field("raw") or { panic(e.message()) }) or { panic("raw") }
-    let rbs = rawv.as_bytes()
+    let rbs = rawv.as_bytes() or { panic(e.message()) }
     println("raw=" + to_string(rbs.len()) + ":" + to_string(rbs[2]))
 
     let none = (d.field("none") or { panic(e.message()) }) or { panic("none") }

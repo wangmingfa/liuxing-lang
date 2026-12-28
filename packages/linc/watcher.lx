@@ -16,6 +16,7 @@ use @remote::sftp_list_dir
 pub const WATCH_INTERVAL_MS: i64 = 500
 
 /// 单个路径的元数据快照：是否存在、mtime（纳秒）与字节大小。
+#[derive(Hot)]
 pub struct FileStamp {
     pub path: str,
     pub exists: bool,
@@ -24,6 +25,7 @@ pub struct FileStamp {
 }
 
 /// 工作区监视状态：根目录直接子项签名 + 已打开文档的最近一次快照。
+#[derive(Hot)]
 pub struct Watcher {
     pub tree_sig: Vec<str>,
     pub docs: Vec<FileStamp>,

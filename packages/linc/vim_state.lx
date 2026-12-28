@@ -12,6 +12,7 @@ pub const VIM_VISUAL_LINE: i32 = 3
 pub const VIM_COMMAND: i32 = 4
 pub const VIM_VISUAL_BLOCK: i32 = 5
 
+#[derive(Hot)]
 pub struct VimRange {
     pub start: Position,
     pub end: Position,
@@ -19,6 +20,7 @@ pub struct VimRange {
     pub valid: bool,
 }
 
+#[derive(Hot)]
 pub struct VimState {
     pub mode: i32,
     /// 等待中的操作符：`d`/`c`/`y`/`>`/`<`/`=`；空串表示无。

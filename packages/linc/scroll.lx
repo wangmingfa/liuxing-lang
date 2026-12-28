@@ -52,6 +52,7 @@ pub fn wheel_line_px(units: f32, step: f32, fast: bool): f32 {
 
 /// 逻辑像素累积器：把连续的小数像素增量累积成整数逻辑像素，避免慢速滚轮被取整吞掉，
 /// 同时保留不足 1px 的余量；反向滚动时丢弃旧方向余量，保证反向立即响应。
+#[derive(Hot)]
 pub struct ScrollAccumulator {
     pub acc: f32,
 }
@@ -95,6 +96,7 @@ pub const GLIDE_TARGET_EDITOR_H: i32 = 3
 /// 滚轮平滑过渡状态（对齐 Winc `WheelGlide`）：一次或连续多格滚轮的距离分多帧完成。
 /// 曲线前段速度较快（初速度 3 倍平均速度），随后缓出到 0，形成轻微加速后缓慢停下的手感；
 /// 同方向新滚轮到来时合并剩余距离并从当前速度续接，反向或切换目标时重新开始。
+#[derive(Hot)]
 pub struct WheelGlide {
     pub active: bool,
     pub target: i32,

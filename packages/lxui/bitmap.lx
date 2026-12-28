@@ -595,10 +595,19 @@ pub fn bitmap_diff_rect(a: &Bitmap, b: &Bitmap): Rect? {
 /// 复制一张位图（独立像素缓冲，供部分帧复用上一帧内容）。
 pub fn bitmap_clone(bmp: &Bitmap): Bitmap {
     let mut out = Bitmap::new(bmp.width, bmp.height)
-    let mut i = 0usize
-    while i < bmp.pixels.len() {
-        out.pixels[i] = bmp.pixels[i]
-        i = i + 1usize
-    }
+    copy_bytes_fast(&mut out.pixels[..], &bmp.pixels[..])
+    return out
+}
+
+#[ffi(symbol = "lxui_copy_bytes", borrow = ["dst", "src"])]
+extern fn copy_bytes_fast(dst: &mut [u8], src: &[u8]);
+
+#[ffi(symbol = "lxui_crop_rgba", borrow = ["dst", "src"])]
+extern fn crop_rgba(dst: &mut [u8], dw: i32, dh: i32, src: &[u8], src_stride: i32, sx: i32, sy: i32);
+
+/// 从连续 RGBA 源位图（按 `src_stride` 行跨度）裁出 `(sx, sy)` 起 `w×h` 的独立紧密位图。
+pub fn bitmap_crop_rgba(src: &[u8], src_stride: i32, sx: i32, sy: i32, w: i32, h: i32): Bitmap {
+    let mut out = Bitmap::new(w, h)
+    crop_rgba(&mut out.pixels[..], out.width, out.height, src, src_stride, sx, sy)
     return out
 }

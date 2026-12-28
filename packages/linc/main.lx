@@ -48,6 +48,7 @@ use lxpf::log::log_stderr
 use lxui::event::Key
 use lxui::log::log
 use lxui::png::encode_with_progress
+use lxui::resource::resource_is_none
 
 fn demo_text(): str {
     return "// Linc M1 demo\nfn main() {\n    let name = \"Linc\"\n    println(\"hello, \" + name)\n}\n"
@@ -280,17 +281,19 @@ fn main() {
     if vim_arg {
         ed.vim_enabled = true
     }
-    if remote_arg.len() > 0 {
-        let _ = ed.remote_connect_action(remote_arg)
-    }
-    plugin_load_all(&mut ed)
-    log("插件加载完成")
-    if terminal_arg {
-        if ed.remote.connected {
-            let host = ed.remote.host
-            let _ = ed.terminal_start_remote(host)
-        } else {
-            let _ = ed.dispatch_action("terminal_toggle")
+    if !window_mode {
+        if remote_arg.len() > 0 {
+            let _ = ed.remote_connect_action(remote_arg)
+        }
+        plugin_load_all(&mut ed)
+        log("插件加载完成")
+        if terminal_arg {
+            if ed.remote.connected {
+                let host = ed.remote.host
+                let _ = ed.terminal_start_remote(host)
+            } else {
+                let _ = ed.dispatch_action("terminal_toggle")
+            }
         }
     }
     ed.refresh_tree()
@@ -327,7 +330,7 @@ fn main() {
     ed.init_watcher()
     log("文件监视初始化完成")
     ed.query = query
-    if cfg.lsp.len() > 0 {
+    if !window_mode && cfg.lsp.len() > 0 {
         let _ = ed.lsp_start(cfg.lsp)
         log("LSP 启动完成")
     }
@@ -565,11 +568,14 @@ fn main() {
     }
     if window_mode {
         log("进入窗口模式")
-        let done = @app::run_window(ed, width as i32, height as i32, x, y)
+        let status = @app::run_window(ed, width as i32, height as i32, x, y, cfg.lsp, remote_arg, terminal_arg)
         log("窗口循环返回")
+        if status == "__LINC_HOT_BOOT__" {
+            return
+        }
         println("linc=" + @lib::version())
         println("window=closed")
-        println("status=" + done.status)
+        println("status=" + status)
         return
     }
     log("进入无头模式")
@@ -664,7 +670,7 @@ fn main() {
     println("png_bytes=" + to_string(png_bytes as i64))
     let mut ti = 0usize
     while ti < ed.terminals.len() {
-        if ed.terminals[ti].handle != null {
+        if !resource_is_none(ed.terminals[ti].handle) {
             @terminal_panel::terminal_panel_kill(&mut ed.terminals[ti])
         }
         ti = ti + 1usize

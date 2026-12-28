@@ -6,6 +6,7 @@
 // 回车等非字符键的改绑（它们仍由 `keymap.lx` 的固定编辑路由处理）。
 // 配置里的 `keymap` 对象按 action id → 键位字符串覆盖默认表；空串或 `none` 解绑。
 
+#[derive(Hot)]
 pub copy struct KeyChord {
     pub mod_key: bool,
     pub alt: bool,
@@ -13,6 +14,7 @@ pub copy struct KeyChord {
     pub key: str,
 }
 
+#[derive(Hot)]
 pub copy struct KeyBinding {
     pub action: str,
     pub chord: KeyChord,
@@ -20,6 +22,7 @@ pub copy struct KeyBinding {
     pub context: str,
 }
 
+#[derive(Hot)]
 pub struct Keymap {
     pub bindings: Vec<KeyBinding>,
 }

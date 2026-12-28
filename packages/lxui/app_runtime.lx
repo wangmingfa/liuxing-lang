@@ -68,6 +68,10 @@ use lxpf::input::event_scroll_dy
 use lxpf::input::event_scroll_precise
 use lxpf::input::event_text
 use lxpf::input::wait_event
+use lxpf::input::ime_cancel
+use lxpf::window::window_begin_drag
+use @resource::take_ime_cancel_request
+use @resource::take_window_drag_request
 use lxpf::present::present_frame_rgba
 use lxpf::window::MENU_ACTION_QUIT
 use lxpf::window::event_menu_action
@@ -139,6 +143,9 @@ pub trait App {
     fn on_host_event(&mut self, ev: &HostEvent): EventOutcome
     /// 每轮事件等待前的帧调度/服务轮询回调。
     fn on_tick(&mut self, now_ms: i64): TickResult
+    /// 自定义整帧渲染钩子：返回 Some(位图) 时跳过默认 build_view + 布局绘制管线，
+    /// 供已有自研 damage/快速动画渲染器的应用保留其绘制路径（仍由运行时负责帧调度、HUD 状态与送帧）。
+    fn render_custom(&mut self, width: f32, height: f32, scale: f32, now_ms: i64, theme: Theme, hud: HudState, hud_enabled: bool): Bitmap?
 }
 
 /// 跨热重载保留的输入状态子集：只包含稳定状态，帧内边沿与函数指针不入快照。
@@ -186,6 +193,7 @@ struct AppWrapper<S: HotState> {
     build_fn: fn(&mut BuildCtx, &mut S, &mut ThemeRuntime): Widget,
     event_fn: (fn(&mut S, &HostEvent): EventOutcome)?,
     tick_fn: (fn(&mut S, i64): TickResult)?,
+    render_fn: (fn(&mut S, f32, f32, f32, i64, Theme, HudState, bool): Bitmap?)?,
 }
 
 impl<S: HotState> App for AppWrapper<S> {
@@ -222,6 +230,17 @@ impl<S: HotState> App for AppWrapper<S> {
         }
         return out
     }
+
+    fn render_custom(&mut self, width: f32, height: f32, scale: f32, now_ms: i64, theme: Theme, hud: HudState, hud_enabled: bool): Bitmap? {
+        match self.render_fn {
+            Some(f) => {
+                return f(&mut self.state, width, height, scale, now_ms, theme, hud, hud_enabled)
+            },
+            None => {
+                return None
+            },
+        }
+    }
 }
 
 struct AppSlot {
@@ -247,6 +266,10 @@ impl AppSlot {
 
     fn on_tick(&mut self, now_ms: i64): TickResult {
         return self.inner.on_tick(now_ms)
+    }
+
+    fn render_custom(&mut self, width: f32, height: f32, scale: f32, now_ms: i64, theme: Theme, hud: HudState, hud_enabled: bool): Bitmap? {
+        return self.inner.render_custom(width, height, scale, now_ms, theme, hud, hud_enabled)
     }
 }
 
@@ -298,6 +321,7 @@ fn register_app<S: HotState>(
     build: fn(&mut BuildCtx, &mut S, &mut ThemeRuntime): Widget,
     event_fn: (fn(&mut S, &HostEvent): EventOutcome)?,
     tick_fn: (fn(&mut S, i64): TickResult)?,
+    render_fn: (fn(&mut S, f32, f32, f32, i64, Theme, HudState, bool): Bitmap?)?,
     window_cfg: WindowConfig,
 ) {
     let title = window_cfg.title
@@ -318,6 +342,7 @@ fn register_app<S: HotState>(
         build_fn: build,
         event_fn: event_fn,
         tick_fn: tick_fn,
+        render_fn: render_fn,
     }
     let boxed: dyn App = Box::new(wrapper)
     g_slots.push(RuntimeSlot {
@@ -347,7 +372,8 @@ fn register_app<S: HotState>(
 pub fn run_app<S: HotState>(state: S, build: fn(&mut BuildCtx, &mut S, &mut ThemeRuntime): Widget) {
     let no_event: (fn(&mut S, &HostEvent): EventOutcome)? = None
     let no_tick: (fn(&mut S, i64): TickResult)? = None
-    register_app(state, build, no_event, no_tick, window_config_default())
+    let no_render: (fn(&mut S, f32, f32, f32, i64, Theme, HudState, bool): Bitmap?)? = None
+    register_app(state, build, no_event, no_tick, no_render, window_config_default())
     if g_hot_booting {
         return
     }
@@ -362,11 +388,30 @@ pub fn run_app_window<S: HotState>(
     on_tick: fn(&mut S, i64): TickResult,
     cfg: WindowConfig,
 ) {
-    register_app(state, build, Some(on_event), Some(on_tick), cfg)
+    let no_render: (fn(&mut S, f32, f32, f32, i64, Theme, HudState, bool): Bitmap?)? = None
+    register_app(state, build, Some(on_event), Some(on_tick), no_render, cfg)
     if g_hot_booting {
         return
     }
     run_window_loop(window_config_from_slot())
+}
+
+/// 带自定义帧渲染钩子的统一应用入口。
+/// 返回值：普通模式在窗口循环退出后返回 true；热模块初始化期只注册根状态并返回 false。
+pub fn run_app_window_custom<S: HotState>(
+    state: S,
+    build: fn(&mut BuildCtx, &mut S, &mut ThemeRuntime): Widget,
+    on_event: fn(&mut S, &HostEvent): EventOutcome,
+    on_tick: fn(&mut S, i64): TickResult,
+    render: fn(&mut S, f32, f32, f32, i64, Theme, HudState, bool): Bitmap?,
+    cfg: WindowConfig,
+): bool {
+    register_app(state, build, Some(on_event), Some(on_tick), Some(render), cfg)
+    if g_hot_booting {
+        return false
+    }
+    run_window_loop(window_config_from_slot())
+    return true
 }
 
 /// 开关统一运行时的悬浮 HUD（实时 FPS）。开关状态与 FPS 统计随根快照保留。
@@ -397,6 +442,18 @@ pub fn push_event(ev: Event) {
 /// `now_ms` 驱动框架 HUD 的 FPS 采样；开启 HUD 时在右上角叠加不挤压布局的浮层。
 fn render_slot(slot: &mut RuntimeSlot, now_ms: i64): Bitmap {
     let _ = hud_tick(&mut slot.hud, now_ms)
+    let mut sc_custom = slot.scale
+    if !(sc_custom > 0.0f32) {
+        sc_custom = 1.0f32
+    }
+    let theme_custom = slot.theme.theme()
+    let hud_custom = slot.hud
+    let hud_on = slot.hud_enabled
+    let custom = slot.app.render_custom(slot.width, slot.height, sc_custom, now_ms, theme_custom, hud_custom, hud_on)
+    match custom {
+        Some(bmp) => { return bmp },
+        None => {},
+    }
     let mut ctx = BuildCtx::new(slot.width, slot.height)
     let first = build_frame_themed(&mut ctx, &mut slot.app, &mut slot.theme, build_dyn_app)
     let mut root = first.0
@@ -614,6 +671,13 @@ fn run_window_loop(cfg: WindowConfig) {
         if wait_ms > 100 {
             wait_ms = 100
         }
+        if running && render_needed {
+            let bmp = render_slot(&mut g_slots[0], monotonic_ms())
+            let bw = bmp.width
+            let bh = bmp.height
+            let _ = present_frame_rgba(window, &bmp.pixels[..], bw, bh, bw * 4)
+            render_needed = false
+        }
         let mut ev = EVENT_NONE
         if running {
             ev = wait_event(window, wait_ms)
@@ -705,6 +769,12 @@ fn run_window_loop(cfg: WindowConfig) {
                 he.focus = window_is_active(window) != 0
             }
             let outcome = g_slots[0].app.on_host_event(&he)
+            if take_ime_cancel_request() {
+                let _ = ime_cancel(window)
+            }
+            if take_window_drag_request() {
+                let _ = window_begin_drag(window)
+            }
             if outcome.redraw {
                 render_needed = true
             }
@@ -730,6 +800,9 @@ fn run_window_loop(cfg: WindowConfig) {
 
 #[ffi(symbol = "lx_hot_boot")]
 extern fn lx_hot_boot();
+
+#[ffi(symbol = "lxui_hot_bind_ops", borrow = ["cfg"])]
+extern fn bind_hot_ops(cfg: Ptr<()>);
 
 #[ffi(symbol = "lxui_hot_cfg_abi_version", borrow = ["cfg"])]
 extern fn cfg_abi_version(cfg: Ptr<()>): i32;
@@ -883,6 +956,7 @@ pub fn lxui_hot_window_title_impl(out: Ptr<()>, cap: u64): i32 {
 
 #[export(symbol = "lx_hot_init")]
 pub fn lxui_hot_init_impl(cfg: Ptr<()>, state: Ptr<()>, state_len: u64, out: Ptr<()>): i32 {
+    bind_hot_ops(cfg)
     ensure_booted()
     if g_slots.len() == 0 {
         result_set(out, 1)
@@ -998,9 +1072,19 @@ pub fn lxui_hot_event_impl(ev: Ptr<()>) {
         } else if action == 3u32 {
             let dy = event_delta(ev)
             he.kind = EVENT_SCROLL
+            he.mouse_x = x
+            he.mouse_y = y
             he.scroll_dy = dy
             he.modifiers = modifiers
             g_slots[0].events.push(Event::Wheel { dx: 0.0f32, dy: dy })
+        } else if action == 4u32 {
+            he.kind = EVENT_MOUSE
+            he.mouse_kind = MOUSE_DRAG
+            he.mouse_button = raw_button as i32
+            he.mouse_x = x
+            he.mouse_y = y
+            he.modifiers = modifiers
+            g_slots[0].events.push(Event::Move { x: x, y: y, time: 0.0f64 })
         }
     } else if kind == 4u32 {
         let key_code = hot_event_key_i32(ev)

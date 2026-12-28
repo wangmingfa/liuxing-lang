@@ -38,6 +38,7 @@ pub const SETTINGS_SCROLL_INSET: f32 = 4.0f32
 pub const SETTINGS_SCROLL_MIN_THUMB: f32 = 24.0f32
 
 /// 卡片内矩形（窗口逻辑坐标）。
+#[derive(Hot)]
 pub struct SettingsRect {
     pub x: f32,
     pub y: f32,
@@ -45,6 +46,7 @@ pub struct SettingsRect {
     pub h: f32,
 }
 
+#[derive(Hot)]
 pub struct ShortcutGroup {
     pub title: str,
     pub actions: Vec<str>,

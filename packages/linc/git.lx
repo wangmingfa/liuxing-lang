@@ -12,6 +12,7 @@ use lxpf::process::proc_read
 use lxpf::process::proc_spawn
 
 /// 单个改动文件（porcelain v1 的 XY 状态与路径）。
+#[derive(Hot)]
 pub copy struct GitFile {
     pub path: str,
     pub index_status: str,
@@ -22,6 +23,7 @@ pub copy struct GitFile {
 }
 
 /// 工作区 Git 状态快照。
+#[derive(Hot)]
 pub struct GitStatus {
     pub available: bool,
     pub branch: str,
@@ -31,12 +33,14 @@ pub struct GitStatus {
 }
 
 /// 命令执行结果：`code` 为 shell 退出码，`output` 为合并后的 stdout/stderr。
+#[derive(Hot)]
 pub struct GitCommandResult {
     pub code: i64,
     pub output: str,
 }
 
 /// 文件历史提交条目。
+#[derive(Hot)]
 pub copy struct GitCommit {
     pub hash: str,
     pub date: str,
@@ -634,6 +638,7 @@ pub fn git_diff_lines(text: str): Vec<str> {
 use core::time::utc_from_sec
 
 /// 单条 blame 提交/行归属信息；未提交行用 `uncommitted=true` 标记并显示本地化文案。
+#[derive(Hot)]
 pub copy struct GitBlameCommit {
     pub hash: str,
     pub author: str,
@@ -644,6 +649,7 @@ pub copy struct GitBlameCommit {
 }
 
 /// 单个文件的逐行 blame 缓存：`lines[i]` 指向 `commits` 下标（缺失行为 -1）。
+#[derive(Hot)]
 pub struct GitBlame {
     pub available: bool,
     pub commits: Vec<GitBlameCommit>,
@@ -825,6 +831,7 @@ pub fn git_blame_line_text(blame: &GitBlame, line: usize, now: i64): str {
 // Git 面板数据层：完整提交列表/详情文件、分支、工作树与储藏（参照 Winc Git 面板）
 // ---------------------------------------------------------------------------
 
+#[derive(Hot)]
 pub copy struct GitCommitInfo {
     pub hash: str,
     pub short_hash: str,
@@ -837,12 +844,14 @@ pub copy struct GitCommitInfo {
     pub subject: str,
 }
 
+#[derive(Hot)]
 pub copy struct GitBranchInfo {
     pub name: str,
     pub current: bool,
     pub tip: str,
 }
 
+#[derive(Hot)]
 pub copy struct GitWorktreeInfo {
     pub path: str,
     pub name: str,
@@ -853,6 +862,7 @@ pub copy struct GitWorktreeInfo {
     pub detached: bool,
 }
 
+#[derive(Hot)]
 pub copy struct GitCommitFileInfo {
     pub path: str,
     pub additions: i64,
@@ -861,6 +871,7 @@ pub copy struct GitCommitFileInfo {
 }
 
 /// 一次 `git show` 同时取提交正文与 numstat 文件统计，供 Git 日志详情面板使用。
+#[derive(Hot)]
 pub struct GitCommitDetail {
     pub body: str,
     pub files: Vec<GitCommitFileInfo>,
@@ -942,6 +953,7 @@ pub fn git_log_branch_full(root: str, branch: str, limit: i64): Vec<GitCommitInf
 }
 
 /// Git 日志面板一次刷新需要的分支列表与提交列表。
+#[derive(Hot)]
 pub struct GitLogPanelData {
     pub branches: Vec<GitBranchInfo>,
     pub commits: Vec<GitCommitInfo>,

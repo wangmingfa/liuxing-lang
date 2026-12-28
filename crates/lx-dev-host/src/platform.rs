@@ -33,6 +33,8 @@ extern "C" {
         has_position: i32,
     ) -> *mut c_void;
     fn lxpf_window_destroy(window: *mut c_void) -> i32;
+    fn lxpf_window_begin_drag(window: *mut c_void) -> i32;
+    fn lxpf_ime_cancel(window: *mut c_void) -> i32;
     fn lxpf_window_width(window: *mut c_void) -> i32;
     fn lxpf_window_height(window: *mut c_void) -> i32;
     fn lxpf_window_scale(window: *mut c_void) -> f32;
@@ -59,6 +61,14 @@ extern "C" {
         height: i32,
         stride: i32,
     ) -> i32;
+}
+
+pub unsafe fn host_window_begin_drag(window: *mut c_void) {
+    let _ = lxpf_window_begin_drag(window);
+}
+
+pub unsafe fn host_ime_cancel(window: *mut c_void) {
+    let _ = lxpf_ime_cancel(window);
 }
 
 pub struct PlatformWindow {

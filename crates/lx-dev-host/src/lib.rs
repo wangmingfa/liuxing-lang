@@ -493,3 +493,161 @@ pub fn handoff(
     old.retire(true);
     Ok(new)
 }
+
+// ---- 宿主资源表（跨热模块稳定句柄） ----
+//
+// 资源（PTY、LSP 子进程、插件子进程、SFTP 连接等）由宿主持有，模块只保存
+// `lx::hot::ResourceId` 的数值形式；热切换时新模块通过宿主回调查回原始句柄，
+// 不依赖旧模块代码是否已卸载。句柄内存本身由进程堆分配，跨 dlclose 仍有效。
+
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
+pub const LX_HOT_HOST_OPS_MAGIC: u32 = 0x4c58_484f; // "LXHO"
+pub const LX_HOT_HOST_OPS_VERSION: u32 = 1;
+
+#[repr(C)]
+pub struct LxHotHostOps {
+    pub magic: u32,
+    pub version: u32,
+    pub ctx: *mut c_void,
+    pub resource_register:
+        Option<extern "C" fn(*mut c_void, *const u8, i64, *const u8, i64, *mut c_void) -> u64>,
+    pub resource_lookup: Option<extern "C" fn(*mut c_void, u64) -> *mut c_void>,
+    pub resource_release: Option<extern "C" fn(*mut c_void, u64)>,
+    pub window_begin_drag: Option<extern "C" fn(*mut c_void)>,
+    pub ime_cancel: Option<extern "C" fn(*mut c_void)>,
+}
+
+unsafe impl Sync for LxHotHostOps {}
+
+struct HostResource {
+    #[allow(dead_code)]
+    kind: String,
+    #[allow(dead_code)]
+    name: String,
+    ptr: usize,
+}
+
+#[derive(Default)]
+struct HostResourceTable {
+    next_id: u64,
+    items: HashMap<u64, HostResource>,
+}
+
+static HOST_RESOURCES: OnceLock<Mutex<HostResourceTable>> = OnceLock::new();
+
+fn host_resources() -> &'static Mutex<HostResourceTable> {
+    HOST_RESOURCES.get_or_init(|| {
+        Mutex::new(HostResourceTable {
+            next_id: 1,
+            items: HashMap::new(),
+        })
+    })
+}
+
+unsafe fn slice_from_raw<'a>(ptr: *const u8, len: i64) -> &'a [u8] {
+    if ptr.is_null() || len <= 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(ptr, len as usize)
+    }
+}
+
+extern "C" fn host_resource_register(
+    _ctx: *mut c_void,
+    kind: *const u8,
+    kind_len: i64,
+    name: *const u8,
+    name_len: i64,
+    ptr: *mut c_void,
+) -> u64 {
+    if ptr.is_null() {
+        return 0;
+    }
+    let kind_s = String::from_utf8_lossy(unsafe { slice_from_raw(kind, kind_len) }).into_owned();
+    let name_s = String::from_utf8_lossy(unsafe { slice_from_raw(name, name_len) }).into_owned();
+    let mut table = host_resources().lock().unwrap_or_else(|e| e.into_inner());
+    let id = table.next_id.max(1);
+    table.next_id = id + 1;
+    table.items.insert(
+        id,
+        HostResource {
+            kind: kind_s,
+            name: name_s,
+            ptr: ptr as usize,
+        },
+    );
+    id
+}
+
+extern "C" fn host_resource_lookup(_ctx: *mut c_void, id: u64) -> *mut c_void {
+    if id == 0 {
+        return std::ptr::null_mut();
+    }
+    let table = host_resources().lock().unwrap_or_else(|e| e.into_inner());
+    match table.items.get(&id) {
+        Some(r) => r.ptr as *mut c_void,
+        None => std::ptr::null_mut(),
+    }
+}
+
+extern "C" fn host_resource_release(_ctx: *mut c_void, id: u64) {
+    if id == 0 {
+        return;
+    }
+    let mut table = host_resources().lock().unwrap_or_else(|e| e.into_inner());
+    table.items.remove(&id);
+}
+
+static CURRENT_WINDOW_RAW: std::sync::atomic::AtomicPtr<c_void> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+pub fn set_current_window(raw: *mut c_void) {
+    CURRENT_WINDOW_RAW.store(raw, std::sync::atomic::Ordering::SeqCst);
+}
+
+extern "C" fn host_window_begin_drag(_ctx: *mut c_void) {
+    let raw = CURRENT_WINDOW_RAW.load(std::sync::atomic::Ordering::SeqCst);
+    if !raw.is_null() {
+        unsafe {
+            platform::host_window_begin_drag(raw);
+        }
+    }
+}
+
+extern "C" fn host_ime_cancel(_ctx: *mut c_void) {
+    let raw = CURRENT_WINDOW_RAW.load(std::sync::atomic::Ordering::SeqCst);
+    if !raw.is_null() {
+        unsafe {
+            platform::host_ime_cancel(raw);
+        }
+    }
+}
+
+static HOST_OPS: LxHotHostOps = LxHotHostOps {
+    magic: LX_HOT_HOST_OPS_MAGIC,
+    version: LX_HOT_HOST_OPS_VERSION,
+    ctx: std::ptr::null_mut(),
+    resource_register: Some(host_resource_register),
+    resource_lookup: Some(host_resource_lookup),
+    resource_release: Some(host_resource_release),
+    window_begin_drag: Some(host_window_begin_drag),
+    ime_cancel: Some(host_ime_cancel),
+};
+
+pub fn hot_host_ops_ptr() -> *mut c_void {
+    &HOST_OPS as *const LxHotHostOps as *mut c_void
+}
+
+pub fn host_resource_count() -> usize {
+    let table = host_resources().lock().unwrap_or_else(|e| e.into_inner());
+    table.items.len()
+}
+
+/// 测试/退出时释放宿主资源表记录（不负责关闭平台句柄；调用方应先 terminate/close）。
+pub fn host_resource_clear() {
+    let mut table = host_resources().lock().unwrap_or_else(|e| e.into_inner());
+    table.items.clear();
+    table.next_id = 1;
+}

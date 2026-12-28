@@ -61,6 +61,98 @@ typedef struct {
     int64_t len;
 } lxui_hot_u8_view;
 
+/* 宿主平台扩展回调（经 cfg->platform_ctx 传入，布局与 lx-dev-host::LxHotHostOps 一致）。 */
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    void *ctx;
+    uint64_t (*resource_register)(void *ctx, const uint8_t *kind, int64_t kind_len,
+                                  const uint8_t *name, int64_t name_len, void *ptr);
+    void *(*resource_lookup)(void *ctx, uint64_t id);
+    void (*resource_release)(void *ctx, uint64_t id);
+    void (*window_begin_drag)(void *ctx);
+    void (*ime_cancel)(void *ctx);
+} lxui_hot_host_ops;
+
+static const lxui_hot_host_ops *g_host_ops = NULL;
+
+void lxui_hot_bind_ops(const lxui_hot_cfg *cfg) {
+    g_host_ops = NULL;
+    if (!cfg || !cfg->platform_ctx) return;
+    const lxui_hot_host_ops *ops = (const lxui_hot_host_ops *)cfg->platform_ctx;
+    if (ops->magic == 0x4c58484fu && ops->version == 1u) {
+        g_host_ops = ops;
+    }
+}
+
+int32_t lxui_hot_res_available(void) { return g_host_ops ? 1 : 0; }
+
+/* 普通运行（无宿主资源表）时的模块内局部表；热模块模式走宿主回调。 */
+typedef struct {
+    uint64_t id;
+    void *ptr;
+} lxui_local_res;
+
+static lxui_local_res *g_local_res = NULL;
+static size_t g_local_res_len = 0;
+static size_t g_local_res_cap = 0;
+static uint64_t g_local_res_next = 1;
+
+uint64_t lxui_hot_res_register(const uint8_t *kind, int64_t kind_len,
+                               const uint8_t *name, int64_t name_len, void *ptr) {
+    (void)kind; (void)kind_len; (void)name; (void)name_len;
+    if (!ptr) return 0;
+    if (g_host_ops && g_host_ops->resource_register) {
+        return g_host_ops->resource_register(g_host_ops->ctx, kind, kind_len, name, name_len, ptr);
+    }
+    if (g_local_res_len == g_local_res_cap) {
+        size_t ncap = g_local_res_cap ? g_local_res_cap * 2 : 16;
+        lxui_local_res *nr = (lxui_local_res *)realloc(g_local_res, ncap * sizeof(lxui_local_res));
+        if (!nr) return 0;
+        g_local_res = nr;
+        g_local_res_cap = ncap;
+    }
+    uint64_t id = g_local_res_next++;
+    g_local_res[g_local_res_len].id = id;
+    g_local_res[g_local_res_len].ptr = ptr;
+    g_local_res_len++;
+    return id;
+}
+
+void *lxui_hot_res_lookup(uint64_t id) {
+    if (id == 0) return NULL;
+    if (g_host_ops && g_host_ops->resource_lookup) {
+        return g_host_ops->resource_lookup(g_host_ops->ctx, id);
+    }
+    for (size_t i = 0; i < g_local_res_len; i++) {
+        if (g_local_res[i].id == id) return g_local_res[i].ptr;
+    }
+    return NULL;
+}
+
+void lxui_hot_res_release(uint64_t id) {
+    if (id == 0) return;
+    if (g_host_ops && g_host_ops->resource_release) {
+        g_host_ops->resource_release(g_host_ops->ctx, id);
+        return;
+    }
+    for (size_t i = 0; i < g_local_res_len; i++) {
+        if (g_local_res[i].id == id) {
+            g_local_res[i] = g_local_res[g_local_res_len - 1];
+            g_local_res_len--;
+            return;
+        }
+    }
+}
+
+void lxui_hot_request_window_drag(void) {
+    if (g_host_ops && g_host_ops->window_begin_drag) g_host_ops->window_begin_drag(g_host_ops->ctx);
+}
+
+void lxui_hot_request_ime_cancel(void) {
+    if (g_host_ops && g_host_ops->ime_cancel) g_host_ops->ime_cancel(g_host_ops->ctx);
+}
+
 int32_t lxui_hot_cfg_abi_version(const lxui_hot_cfg *cfg) {
     return cfg ? (int32_t)cfg->abi_version : 0;
 }
@@ -174,4 +266,23 @@ int32_t lxui_hot_copy_str(void *dst, uint64_t cap, const char *src, int64_t src_
     if (n > 0) memcpy(dst, src, n);
     ((char *)dst)[n] = '\0';
     return (int32_t)n;
+}
+
+
+/* 从连续 RGBA 源位图中按窗口矩形裁出一张独立位图（窗口呈现/热 ABI 需要紧密 stride）。 */
+void lxui_crop_rgba(uint8_t *dst, int32_t dw, int32_t dh,
+                    const uint8_t *src, int32_t src_stride,
+                    int32_t sx, int32_t sy) {
+    if (!dst || !src || dw <= 0 || dh <= 0) return;
+    for (int32_t y = 0; y < dh; y++) {
+        const uint8_t *srow = src + (size_t)(sy + y) * (size_t)src_stride + (size_t)sx * 4u;
+        uint8_t *drow = dst + (size_t)y * (size_t)dw * 4u;
+        memcpy(drow, srow, (size_t)dw * 4u);
+    }
+}
+
+void lxui_copy_bytes(uint8_t *dst, int64_t dst_len, const uint8_t *src, int64_t src_len) {
+    if (!dst || !src || dst_len <= 0 || src_len <= 0) return;
+    int64_t n = dst_len < src_len ? dst_len : src_len;
+    memcpy(dst, src, (size_t)n);
 }

@@ -20,7 +20,7 @@ pub const TERM_STATE_OSC_ESC: i32 = 4
 pub const TERM_STATE_CHARSET: i32 = 5
 
 /// 终端颜色：默认色 / 256 调色板索引 / 24 位真彩色。
-#[derive(Eq)]
+#[derive(Hot, Eq)]
 pub copy enum TermColor {
     Default,
     Indexed(i32),
@@ -28,6 +28,7 @@ pub copy enum TermColor {
 }
 
 /// 终端字符属性（SGR 1/2/3/4/5/7/8/9）。
+#[derive(Hot)]
 pub copy struct TermAttr {
     pub bold: bool,
     pub dim: bool,
@@ -56,6 +57,7 @@ impl TermAttr {
 }
 
 /// 终端网格单元。`width==2` 为宽字符首格，`width==0` 为宽字符占位格（`ch` 为空格）。
+#[derive(Hot)]
 pub copy struct TermCell {
     pub ch: char,
     pub width: u8,
@@ -65,12 +67,14 @@ pub copy struct TermCell {
 }
 
 /// 屏幕坐标（活动屏内的行/列）。
+#[derive(Hot)]
 pub copy struct TermPoint {
     pub line: usize,
     pub col: usize,
 }
 
 /// 选区端点使用完整行号（可覆盖回滚区与活动屏），列为单元列；区间为 [start, end)。
+#[derive(Hot)]
 pub copy struct TermSelection {
     pub active: bool,
     pub anchor_line: usize,
@@ -92,6 +96,7 @@ impl TermSelection {
 }
 
 /// 终端状态模型。
+#[derive(Hot)]
 pub struct Terminal {
     pub cols: usize,
     pub rows: usize,

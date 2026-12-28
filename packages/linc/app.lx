@@ -167,6 +167,7 @@ use lxpf::input::event_text
 use lxpf::input::ime_cancel
 use lxpf::input::wait_event
 use lxpf::input::poll_event
+use lxpf::input::EVENT_FOCUS
 use lxpf::input::EVENT_IME
 use lxpf::input::EVENT_KEY
 use lxpf::input::EVENT_MENU
@@ -221,6 +222,27 @@ use lxui::window_chrome::TRAFFIC_LIGHT_DEFAULT_SPACING
 use lxui::quit::is_quit_shortcut
 use lxui::quit::new_quit_state
 use lxui::quit::QuitState
+use lxui::resource::resource_is_none
+use @view::build_shell
+use @view::SidebarAnimCache
+use @view::ViewMotionState
+use lxui::app_runtime::window_config_default
+use lxui::app_runtime::EventOutcome
+use lxui::app_runtime::HostEvent
+use lxui::app_runtime::set_hud_enabled
+use lxui::app_runtime::TickResult
+use lxui::app_runtime::WindowConfig
+use lxui::bitmap::bitmap_clone
+use lxui::bitmap::bitmap_crop_rgba
+use lxui::bitmap::Bitmap
+use lxui::damage::FrameState
+use lxui::hud::HudState
+use lxui::layout::BuildCtx
+use lxui::resource::request_ime_cancel
+use lxui::resource::request_window_drag
+use lxui::theme::Theme
+use lxui::theme::ThemeRuntime
+use lxui::widget::Widget
 const MENU_ID_QUICK_OPEN: i32 = 1
 const MENU_ID_SAVE: i32 = 2
 const MENU_ID_CLOSE_TAB: i32 = 3
@@ -378,7 +400,6 @@ fn tick_services(ed: &mut Editor): bool {
     if plugin_tick(&mut * ed, 0) {
         changed = true
     }
-    // 所有终端标签的 PTY 都持续排空，后台标签输出不丢、切回时立即可见。
     let mut ti = 0usize
     while ti < ed.terminals.len() {
         if terminal_panel_pump(&mut ed.terminals[ti], 0) {
@@ -459,1448 +480,1580 @@ fn apply_glide_px(ed: &mut Editor, acc: &mut ScrollAccumulator, target: i32, del
     return false
 }
 
-/// 运行真实窗口事件循环：返回 0 正常退出，-1 窗口创建失败。
-/// `x`/`y` 为窗口外框左上角屏幕坐标（`Option::None` 时默认居中）。
-pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Editor {
-    init_log()
-    init_window_chrome()
-    log("run_window 开始：加载插件与终端尺寸")
-    plugin_load_all(&mut ed)
-    let _ = sync_terminal_island(&mut ed, width as f32, height as f32)
-    log("创建窗口 " + to_string(width as i64) + "x" + to_string(height as i64))
-    let window = window_create(title = "Linc", width = width, height = height, x = x, y = y)
-    if window == null {
-        log("窗口创建失败")
-        ed.status = "Window creation failed"
-        return ed
+/// Linc 窗口应用根状态：编辑器全部内存状态 + 窗口交互/滚动/动画调度状态。
+/// 由 lxui 统一运行时持有并随根快照热保留；资源句柄已替换为跨模块稳定 `ResourceHandle`。
+#[derive(Hot)]
+struct LincState {
+    ed: Editor,
+    cur_w: i32,
+    cur_h: i32,
+    cur_scale: f32,
+    booted: bool,
+    boot_lsp: str,
+    boot_remote: str,
+    boot_terminal: bool,
+    dragging: bool,
+    drag_select_mode: i32,
+    drag_word_line: usize,
+    drag_word_start_col: usize,
+    drag_word_end_col: usize,
+    drag_line_anchor: usize,
+    click_prev_ms: i64,
+    click_prev_x: f32,
+    click_prev_y: f32,
+    click_prev_count: i32,
+    scroll_drag_mode: i32,
+    scroll_drag_grab: f32,
+    scroll_acc: ScrollAccumulator,
+    git_log_scroll_acc: ScrollAccumulator,
+    git_log_scroll_area: i32,
+    h_scroll_acc: f32,
+    h_wheel_acc: f32,
+    term_scroll_acc: f32,
+    last_wheel_region: i32,
+    wheel_glide: WheelGlide,
+    glide_acc: ScrollAccumulator,
+    glide_mx: f32,
+    glide_my: f32,
+    settings_scroll_dragging: bool,
+    settings_drag_grab: f32,
+    settings_scroll_acc: ScrollAccumulator,
+    last_frame_ms: i64,
+    last_watch_ms: i64,
+    session_dir: str,
+    last_session_ms: i64,
+    last_session_sig: u64,
+    caret_focused: bool,
+    last_blink_ms: i64,
+    last_present_ms: i64,
+    last_term_visible: bool,
+    last_git_log_visible: bool,
+    force_render_next: bool,
+    sidebar_anim_finishing: bool,
+}
+
+let mut g_quit_state: QuitState = new_quit_state()
+let mut g_final_status: str = ""
+let mut g_fstate: FrameState = frame_state_new()
+let mut g_fbmp: Bitmap = frame_bitmap_new()
+let mut g_motion: ViewMotionState = view_motion_state_new()
+let mut g_acache: SidebarAnimCache = sidebar_anim_cache_new()
+
+fn linc_init_caches() {
+    return
+}
+
+fn linc_motion_active(): bool {
+    return view_motion_active(&g_motion)
+}
+
+fn linc_boot_services(st: &mut LincState) {
+    log("run_window 开始：初始化插件/终端/远端/LSP 与窗口外观")
+    if st.boot_remote.len() > 0 {
+        let _ = st.ed.remote_connect_action(st.boot_remote)
     }
-    log("窗口创建完成")
-    // 交通灯对齐顶栏统一垂直中心（与右侧标签胶囊中心同高：TABS_TOP 10 + 28/2 = 24）；
-    // 左缘 x 取 TRAFFIC_LIGHT_X，与文件树展开/折叠箭头列左对齐，spacing=20。
+    plugin_load_all(&mut st.ed)
+    if st.boot_terminal {
+        if st.ed.remote.connected {
+            let host = st.ed.remote.host
+            let _ = st.ed.terminal_start_remote(host)
+        } else {
+            let _ = st.ed.dispatch_action("terminal_toggle")
+        }
+    }
+    if st.boot_lsp.len() > 0 {
+        let _ = st.ed.lsp_start(st.boot_lsp)
+    }
+    let _ = sync_terminal_island(&mut st.ed, st.cur_w as f32, st.cur_h as f32)
     let _ = center_traffic_lights_at(TRAFFIC_LIGHT_X, chrome_center_y(), TRAFFIC_LIGHT_DEFAULT_SPACING)
     apply_app_icon()
     log("应用图标设置完成")
     install_app_menu()
     log("应用菜单安装完成")
-    let mut quit_state = new_quit_state()
-    quit_state.set_intercept(true)
-    quit_state.set_on_quit(linc_on_quit)
-    let mut cur_w = width
-    let mut cur_h = height
-    let mut cur_scale = window_scale(window)
-    if cur_scale <= 0.0f32 { cur_scale = 1.0f32 }
-    ed.settings_view_h = cur_h as f32
-    let _ = ed.set_viewport_lines(viewport_lines_for_ed(&ed, cur_h as f32))
-    let mut fstate = frame_state_new()
-    let mut fbmp = frame_bitmap_new()
-    let mut view_motion = view_motion_state_new()
-    let mut last_git_log_visible = ed.git_log_visible
-    let mut force_render_next = false
-    // 右上角实时 FPS HUD：首帧显示占位文本，事件循环每轮按时间节拍采样，窗口满后刷新。
-    let mut hud = hud_state_new()
-    let mut acache = sidebar_anim_cache_new()
-    log("首帧渲染开始")
-    let out0 = render_frame_motion_cached_hud(&ed, cur_w as f32, cur_h as f32, cur_scale, monotonic_ms(), &mut view_motion, &mut fstate, &mut fbmp, &hud)
-    log("首帧渲染完成 redrawn=" + (if out0.redrawn { "true" } else { "false" }))
-    if out0.redrawn {
-        let bw = fbmp.width
-        let bh = fbmp.height
-        log("首帧送帧开始 " + to_string(bw as i64) + "x" + to_string(bh as i64))
-        let _ = present_frame_rgba(window, &fbmp.pixels[..], bw, bh, bw * 4)
-        log("首帧送帧完成")
+    st.ed.settings_view_h = st.cur_h as f32
+    let _ = st.ed.set_viewport_lines(viewport_lines_for_ed(&st.ed, st.cur_h as f32))
+    st.booted = true
+}
+
+fn linc_shutdown(st: &mut LincState) {
+    log("事件循环退出，开始清理")
+    plugin_shutdown_all(&mut st.ed)
+    let mut ti = 0usize
+    while ti < st.ed.terminals.len() {
+        if !resource_is_none(st.ed.terminals[ti].handle) {
+            @terminal_panel::terminal_panel_kill(&mut st.ed.terminals[ti])
+        }
+        ti = ti + 1usize
     }
-    log("进入事件循环")
-    let mut dragging = false
-    let mut drag_select_mode = 0i32
-    let mut drag_word_line = 0usize
-    let mut drag_word_start_col = 0usize
-    let mut drag_word_end_col = 0usize
-    let mut drag_line_anchor = 0usize
-    let mut click_prev_ms = 0i64
-    let mut click_prev_x = 0.0f32
-    let mut click_prev_y = 0.0f32
-    let mut click_prev_count = 0i32
-    let mut scroll_drag_mode = 0i32
-    let mut scroll_drag_grab = 0.0f32
-    let mut scroll_acc = ScrollAccumulator::new()
-    let mut git_log_scroll_acc = ScrollAccumulator::new()
-    let mut git_log_scroll_area = -1i32
-    let mut h_scroll_acc = 0.0f32
-    let mut h_wheel_acc = 0.0f32
-    let mut term_scroll_acc = 0.0f32
-    let mut last_wheel_region = -1i32
-    let mut wheel_glide = WheelGlide::new()
-    let mut glide_acc = ScrollAccumulator::new()
-    let mut glide_mx = 0.0f32
-    let mut glide_my = 0.0f32
-    let mut settings_scroll_dragging = false
-    let mut settings_drag_grab = 0.0f32
-    let mut settings_scroll_acc = ScrollAccumulator::new()
-    let mut last_frame_ms = monotonic_ms()
-    let mut last_watch_ms = monotonic_ms()
-    let session_dir = session_data_dir()
-    let mut last_session_ms = monotonic_ms()
-    let mut last_session_sig = session_signature(&ed)
-    ed.window_active = window_is_active(window) != 0
-    let mut caret_focused = ed.caret_focused()
-    let mut last_blink_ms = monotonic_ms()
-    let mut last_present_ms = monotonic_ms()
-    let mut pending_ev = EVENT_NONE
-    let mut last_term_visible = terminal_is_visible(&ed)
-    let mut running = true
-    while running {
-        let ev = if pending_ev != EVENT_NONE {
-            let e = pending_ev
-            pending_ev = EVENT_NONE
-            e
+    if st.ed.lsp_enabled {
+        st.ed.lsp_stop(true)
+    }
+}
+
+fn linc_finish_quit(st: &mut LincState): bool {
+    let mut ok = false
+    ok = handle_quit_request(&mut g_quit_state, &mut st.ed)
+    if ok {
+        st.ed.cancel_async_jobs()
+        g_final_status = st.ed.status
+        linc_shutdown(&mut * st)
+        return true
+    }
+    return false
+}
+
+fn linc_build_view(ctx: &mut BuildCtx, st: &mut LincState, rt: &mut ThemeRuntime): Widget {
+    let _ = rt
+    if !st.booted {
+        linc_boot_services(&mut * st)
+    }
+    let mut h = st.cur_h
+    let mut s = st.cur_scale
+    if ctx.height > 0.0f32 {
+        h = ctx.height as i32
+    }
+    if !(s > 0.0f32) {
+        s = 1.0f32
+    }
+    return build_shell(&st.ed, ctx.width, h as f32, s)
+}
+
+/// 自定义整帧渲染：保留 Linc 的 lxui damage 帧缓存与侧栏动画快速路径，
+/// 同时复用 lxui 运行时的帧调度、HUD 状态与热 ABI 送帧。
+fn linc_render_custom(st: &mut LincState, width: f32, height: f32, scale: f32, now_ms: i64, theme: Theme, hud_in: HudState, hud_enabled: bool): Bitmap? {
+    let _ = theme
+    if width > 0.0f32 {
+        st.cur_w = width as i32
+    }
+    if height > 0.0f32 {
+        st.cur_h = height as i32
+    }
+    if scale > 0.0f32 {
+        st.cur_scale = scale
+    } else {
+        st.cur_scale = 1.0f32
+    }
+    if !st.booted {
+        linc_boot_services(&mut * st)
+    }
+    linc_init_caches()
+    let cur_w = st.cur_w
+    let cur_h = st.cur_h
+    let cur_scale = st.cur_scale
+    let mut render_needed = false
+    let term_visible_now = terminal_is_visible(&st.ed)
+    if term_visible_now != st.last_term_visible {
+        st.last_term_visible = term_visible_now
+        render_needed = true
+    }
+    let _ = render_needed
+    let git_log_opening = st.ed.git_log_visible && (linc_motion_active() || st.ed.git_log_visible != st.last_git_log_visible)
+    if git_log_opening {
+        let _ = st.ed.set_viewport_lines(viewport_lines_for_ed_expanded(&st.ed, cur_h as f32))
+    } else {
+        let _ = st.ed.set_viewport_lines(viewport_lines_for_ed(&st.ed, cur_h as f32))
+    }
+    st.last_git_log_visible = st.ed.git_log_visible
+    st.ed.ensure_git_blame()
+    st.last_frame_ms = now_ms
+    st.last_present_ms = now_ms
+    let motion_before = linc_motion_active()
+    let use_fast_anim = (st.ed.sidebar_anim_active || st.sidebar_anim_finishing) && sidebar_anim_fast_eligible(&st.ed, cur_w as f32) && !linc_motion_active()
+    if use_fast_anim {
+        let off = render_sidebar_anim_frame(&mut st.ed, cur_w as f32, cur_h as f32, cur_scale, &mut g_acache, &hud_in)
+        let backing_stride = g_acache.backing.width * 4
+        let win_pw = (cur_w as f32 * cur_scale).ceil() as i32
+        let win_ph = (cur_h as f32 * cur_scale).ceil() as i32
+        let mut off_x = off
+        if off_x < 0 {
+            off_x = 0
+        }
+        st.sidebar_anim_finishing = false
+        return Some(bitmap_crop_rgba(&g_acache.backing.pixels[..], backing_stride, off_x, 0, win_pw, win_ph))
+    }
+    let out = render_frame_motion_cached_hud(&st.ed, cur_w as f32, cur_h as f32, cur_scale, now_ms, &mut g_motion, &mut g_fstate, &mut g_fbmp, &hud_in)
+    let _ = out
+    let out_bmp = bitmap_clone(&g_fbmp)
+    st.sidebar_anim_finishing = false
+    if motion_before && !linc_motion_active() && st.ed.git_log_visible {
+        if st.ed.set_viewport_lines(viewport_lines_for_ed(&st.ed, cur_h as f32)) {
+            st.force_render_next = true
+        }
+    }
+    return out_bmp
+}
+
+fn linc_on_tick(st: &mut LincState, now_ms: i64): TickResult {
+    linc_init_caches()
+    if !st.booted {
+        linc_boot_services(&mut * st)
+    }
+    set_hud_enabled(true)
+    let mut render_needed = st.force_render_next
+    st.force_render_next = false
+    if linc_motion_active() {
+        render_needed = true
+    }
+    if sync_terminal_island(&mut st.ed, st.cur_w as f32, st.cur_h as f32) {
+        render_needed = true
+    }
+    // lxui 异步任务标准：每帧非阻塞 poll 后台子进程，完成事件在这里落到编辑器状态。
+    if st.ed.poll_async_jobs() {
+        render_needed = true
+    }
+    let now_caret_focused = st.ed.caret_focused()
+    if now_caret_focused != st.caret_focused {
+        st.caret_focused = now_caret_focused
+        render_needed = true
+        if st.caret_focused {
+            st.last_blink_ms = now_ms
+            st.ed.cursor_blink_on = true
+        }
+    }
+    if now_ms - st.last_watch_ms >= WATCH_INTERVAL_MS {
+        st.last_watch_ms = now_ms
+        let watch_changed = st.ed.poll_watch()
+        let svc_changed = tick_services(&mut st.ed)
+        if watch_changed || svc_changed {
+            render_needed = true
+        }
+    }
+    if now_ms - st.last_session_ms >= 1000i64 {
+        st.last_session_ms = now_ms
+        let sig = session_signature(&st.ed)
+        if sig != st.last_session_sig {
+            st.last_session_sig = sig
+            let _ = session_flush(&st.ed, st.session_dir)
+        }
+    }
+    if now_ms - st.last_blink_ms >= CURSOR_BLINK_MS {
+        st.last_blink_ms = now_ms
+        if st.ed.caret_focused() && st.ed.has_active() && st.ed.ime_preedit.len() == 0 {
+            st.ed.cursor_blink_on = !st.ed.cursor_blink_on
+            render_needed = true
+        }
+    }
+    let sidebar_anim_was_active = st.ed.sidebar_anim_active
+    let sidebar_anim_step = st.ed.step_sidebar_anim(now_ms)
+    if sidebar_anim_step {
+        render_needed = true
+        if sidebar_anim_was_active && !st.ed.sidebar_anim_active {
+            st.sidebar_anim_finishing = true
+        }
+    }
+    if st.ed.lsp_enabled {
+        if st.ed.lsp_tick() {
+            render_needed = true
+        }
+    }
+    if st.wheel_glide.active {
+        let (gdelta, gdone) = st.wheel_glide.take_step(now_ms)
+        let gtarget = st.wheel_glide.target
+        if gdelta != 0.0f32 {
+            let cur_w = st.cur_w
+            let cur_h = st.cur_h
+            let did_glide = apply_glide_px(&mut st.ed, &mut st.glide_acc, gtarget, gdelta, cur_w, cur_h)
+            if did_glide && gtarget == GLIDE_TARGET_SIDEBAR {
+                let mx = st.glide_mx
+                let my = st.glide_my
+                let hover_idx = sidebar_hover_index(&st.ed, mx, my, cur_w as f32, cur_h as f32)
+                let _ = st.ed.set_sidebar_hover(hover_idx)
+            }
+        }
+        if gdone {
+            st.wheel_glide.clear()
+        }
+        render_needed = true
+    }
+    let term_visible_now = terminal_is_visible(&st.ed)
+    if term_visible_now != st.last_term_visible {
+        st.last_term_visible = term_visible_now
+        let cur_h = st.cur_h
+        let _ = st.ed.set_viewport_lines(viewport_lines_for_ed(&st.ed, cur_h as f32))
+        render_needed = true
+    }
+    let mut wait_ms = 15i64
+    if st.ed.has_pending_async_jobs() && wait_ms > 8i64 {
+        wait_ms = 8i64
+    }
+    if st.wheel_glide.active {
+        let since_frame = now_ms - st.last_frame_ms
+        if since_frame >= 16i64 {
+            wait_ms = 1i64
+        } else if since_frame < 0i64 {
+            wait_ms = 1i64
         } else {
-            let mut wait_ms = 15i64
-            if ed.has_pending_async_jobs() && wait_ms > 8i64 {
-                wait_ms = 8i64
-            }
-            if wheel_glide.active {
-                let since_frame = monotonic_ms() - last_frame_ms
-                if since_frame >= 16i64 {
-                    wait_ms = 1i64
-                } else if since_frame < 0i64 {
-                    wait_ms = 1i64
-                } else {
-                    wait_ms = 16i64 - since_frame
-                }
-            }
-            if ed.sidebar_anim_active {
-                let since_frame = monotonic_ms() - last_frame_ms
-                let mut anim_wait = 0i64
-                // 动画帧预算略低于 15ms：即使动画首帧（构建虚拟宽底图）较慢，
-                // 500ms 统计窗口内也能保持 ≥60 FPS。
-                if since_frame >= 0i64 && since_frame < 13i64 {
-                    anim_wait = 13i64 - since_frame
-                }
-                if anim_wait < wait_ms {
-                    wait_ms = anim_wait
-                }
-            }
-            if view_motion_active(&view_motion) {
-                let since_frame = monotonic_ms() - last_frame_ms
-                let mut motion_wait = 1i64
-                if since_frame >= 0i64 && since_frame < 14i64 {
-                    motion_wait = 14i64 - since_frame
-                }
-                if motion_wait < wait_ms {
-                    wait_ms = motion_wait
-                }
-            }
-            wait_event(window, wait_ms as i32)
+            wait_ms = 16i64 - since_frame
         }
-        if ev == EVENT_KEY || ev == EVENT_IME || ev == EVENT_MENU || ev == EVENT_RESIZE {
-            wheel_glide.clear()
+    }
+    if st.ed.sidebar_anim_active {
+        let since_frame = now_ms - st.last_frame_ms
+        let mut anim_wait = 0i64
+        if since_frame >= 0i64 && since_frame < 13i64 {
+            anim_wait = 13i64 - since_frame
         }
-        if ev == EVENT_MOUSE && event_mouse_kind(window) == MOUSE_DOWN {
-            wheel_glide.clear()
+        if anim_wait < wait_ms {
+            wait_ms = anim_wait
         }
-        let mut render_needed = force_render_next
-        force_render_next = false
-        if view_motion_active(&view_motion) {
-            render_needed = true
+    }
+    if linc_motion_active() {
+        let since_frame = now_ms - st.last_frame_ms
+        let mut motion_wait = 1i64
+        if since_frame >= 0i64 && since_frame < 14i64 {
+            motion_wait = 14i64 - since_frame
         }
-        if sync_terminal_island(&mut ed, cur_w as f32, cur_h as f32) {
-            render_needed = true
+        if motion_wait < wait_ms {
+            wait_ms = motion_wait
         }
-        // lxui 异步任务标准：每帧非阻塞 poll 后台子进程，完成事件在这里落到编辑器状态。
-        if ed.poll_async_jobs() {
-            render_needed = true
-        }
-        let mut quit_requested = false
-        let mut menu_id = 0i32
-        // 应用失活/窗口失焦：每轮轮询窗口激活态，插入符焦点变化时立刻重绘。
-        let active_now = window_is_active(window) != 0
-        let mut focus_changed = false
-        if active_now != ed.window_active {
-            ed.window_active = active_now
+    }
+    if render_needed {
+        st.last_frame_ms = now_ms
+    }
+    return TickResult { redraw: render_needed, quit: false, wait_ms: wait_ms as i32 }
+}
+fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
+    let now = monotonic_ms()
+    let kind = ev.kind
+    if kind == EVENT_KEY || kind == EVENT_IME || kind == EVENT_MENU || kind == EVENT_RESIZE {
+        st.wheel_glide.clear()
+    }
+    if kind == EVENT_MOUSE && ev.mouse_kind == MOUSE_DOWN {
+        st.wheel_glide.clear()
+    }
+    let mut render_needed = false
+    let mut focus_changed = false
+    if kind == EVENT_FOCUS {
+        let active_now = ev.focus
+        if active_now != st.ed.window_active {
+            st.ed.window_active = active_now
             focus_changed = true
         }
-        let now_caret_focused = ed.caret_focused()
-        if now_caret_focused != caret_focused {
-            caret_focused = now_caret_focused
-            focus_changed = true
-            if caret_focused {
-                last_blink_ms = monotonic_ms()
-                ed.cursor_blink_on = true
-            }
+    }
+    let now_caret_focused = st.ed.caret_focused()
+    if now_caret_focused != st.caret_focused {
+        st.caret_focused = now_caret_focused
+        focus_changed = true
+        if st.caret_focused {
+            st.last_blink_ms = now
+            st.ed.cursor_blink_on = true
         }
-        // 插入符重置只认真正的用户活动；滚动是否算活动在 EVENT_SCROLL 分支里按实际是否滚动判定。
-        let mut blink_activity = ev == EVENT_KEY || ev == EVENT_IME || ev == EVENT_MENU
-        if ev == EVENT_MOUSE && event_mouse_kind(window) != MOUSE_MOVE {
-            blink_activity = true
+    }
+    let mut blink_activity = kind == EVENT_KEY || kind == EVENT_IME || kind == EVENT_MENU
+    if kind == EVENT_MOUSE && ev.mouse_kind != MOUSE_MOVE {
+        blink_activity = true
+    }
+    let mut blink_redraw_needed = focus_changed
+    if blink_activity {
+        st.last_blink_ms = now
+        if !st.ed.cursor_blink_on {
+            st.ed.cursor_blink_on = true
+            blink_redraw_needed = true
         }
-        let mut blink_redraw_needed = focus_changed
-        if blink_activity {
-            last_blink_ms = monotonic_ms()
-            if !ed.cursor_blink_on {
-                ed.cursor_blink_on = true
-                blink_redraw_needed = true
-            }
-        }
-        if ev == EVENT_QUIT {
+    }
+    let mut quit_requested = false
+    let mut menu_id = 0i32
+    if kind == EVENT_QUIT {
+        quit_requested = true
+    } else if kind == EVENT_KEY && is_quit_shortcut(ev.key, ev.modifiers) {
+        quit_requested = true
+    } else if kind == EVENT_MENU {
+        menu_id = ev.menu_action
+        if menu_id == MENU_ACTION_QUIT {
             quit_requested = true
-        } else if ev == EVENT_KEY && is_quit_shortcut(event_key(window), event_modifiers(window)) {
-            quit_requested = true
-        } else if ev == EVENT_MENU {
-            menu_id = event_menu_action(window)
-            if menu_id == MENU_ACTION_QUIT {
-                quit_requested = true
-            }
         }
-        if quit_requested {
-            if handle_quit_request(&mut quit_state, &mut ed) {
-                ed.cancel_async_jobs()
-                running = false
-            } else {
+    }
+    let mut quit_now = false
+    if quit_requested {
+        if linc_finish_quit(&mut * st) {
+            quit_now = true
+        } else {
+            render_needed = true
+        }
+    } else if kind == EVENT_FOCUS {
+        if focus_changed {
+            render_needed = true
+        }
+    } else if kind == EVENT_RESIZE {
+        let mut fw = ev.width as i32
+        let mut fh = ev.height as i32
+        if fw <= 0 { fw = st.cur_w }
+        if fh <= 0 { fh = st.cur_h }
+        let mut fs = ev.scale
+        if !(fs > 0.0f32) { fs = 1.0f32 }
+        if fw != st.cur_w || fh != st.cur_h || fs != st.cur_scale {
+            st.cur_w = fw
+            st.cur_h = fh
+            st.cur_scale = fs
+            st.ed.settings_view_h = st.cur_h as f32
+            let keep_scroll = st.ed.settings_scroll
+            let _ = st.ed.settings_set_scroll(keep_scroll)
+            let _ = st.ed.set_viewport_lines(viewport_lines_for_ed(&st.ed, st.cur_h as f32))
+            let sb_max = sidebar_max_scroll(&st.ed, st.cur_h as f32)
+            let sb_cur = st.ed.sidebar_scroll
+            let _ = st.ed.set_sidebar_scroll(sb_cur, sb_max)
+            let _ = sync_terminal_island(&mut st.ed, st.cur_w as f32, st.cur_h as f32)
+            render_needed = true
+        }
+    } else if kind == EVENT_MENU {
+        let action = menu_action_name(menu_id)
+        let closed_menu = st.ed.close_tab_menu()
+        if action.len() > 0 {
+            if apply_menu_action(&mut st.ed, action) || closed_menu {
                 render_needed = true
             }
-        } else if ev == EVENT_RESIZE {
-            let ww = window_width(window)
-            let wh = window_height(window)
-            let fw = if ww > 0 { ww } else { cur_w }
-            let fh = if wh > 0 { wh } else { cur_h }
-            let ws = window_scale(window)
-            let fs = if ws > 0.0f32 { ws } else { 1.0f32 }
-            if fw != cur_w || fh != cur_h || fs != cur_scale {
-                cur_w = fw
-                cur_h = fh
-                cur_scale = fs
-                ed.settings_view_h = cur_h as f32
-                let keep_scroll = ed.settings_scroll
-                let _ = ed.settings_set_scroll(keep_scroll)
-                let _ = ed.set_viewport_lines(viewport_lines_for_ed(&ed, cur_h as f32))
-                let sb_max = sidebar_max_scroll(&ed, cur_h as f32)
-                let sb_cur = ed.sidebar_scroll
-                let _ = ed.set_sidebar_scroll(sb_cur, sb_max)
-                let _ = sync_terminal_island(&mut ed, cur_w as f32, cur_h as f32)
-                render_needed = true
+        } else if closed_menu {
+            render_needed = true
+        }
+    } else if kind == EVENT_IME {
+        let preedit = ev.preedit
+        let commit = ev.commit
+        let cursor = ev.ime_cursor
+        let iti = st.ed.terminal_active
+        let mut ime_term_focused = false
+        if iti < st.ed.terminals.len() && st.ed.terminals[iti].visible && st.ed.terminals[iti].focused {
+            ime_term_focused = true
+        }
+        if !ime_term_focused && !st.ed.is_palette_open() && !st.ed.settings_open && !st.ed.tab_menu.open {
+            st.ed.editor_focused = true
+        }
+        let ime_changed = if st.ed.settings_open || st.ed.tab_menu.open {
+            false
+        } else if ime_term_focused {
+            let mut did = false
+            let mut wrote = false
+            if commit.len() > 0 {
+                wrote = terminal_panel_write_text(&mut st.ed.terminals[iti], commit)
             }
-        } else if ev == EVENT_MENU {
-            let action = menu_action_name(menu_id)
-            let closed_menu = ed.close_tab_menu()
-            if action.len() > 0 {
-                if apply_menu_action(&mut ed, action) || closed_menu {
-                    render_needed = true
-                }
-            } else if closed_menu {
-                render_needed = true
+            if wrote {
+                let _ = terminal_panel_pump(&mut st.ed.terminals[iti], 15);
+                did = true
             }
-        } else if ev == EVENT_IME {
-            let preedit = event_ime_preedit(window)
-            let commit = event_ime_commit(window)
-            let cursor = event_ime_cursor(window)
-            let iti = ed.terminal_active
-            let mut ime_term_focused = false
-            if iti < ed.terminals.len() && ed.terminals[iti].visible && ed.terminals[iti].focused {
-                ime_term_focused = true
-            }
-            if !ime_term_focused && !ed.is_palette_open() && !ed.settings_open && !ed.tab_menu.open {
-                ed.editor_focused = true
-            }
-            let ime_changed = if ed.settings_open || ed.tab_menu.open {
-                false
-            } else if ime_term_focused {
-                let mut did = false
-                let mut wrote = false
-                if commit.len() > 0 {
-                    wrote = terminal_panel_write_text(&mut ed.terminals[iti], commit)
-                }
-                if wrote {
-                    let _ = terminal_panel_pump(&mut ed.terminals[iti], 15);
-                    did = true
-                }
-                if preedit.len() > 0 { did = true }
-                did
-            } else {
-                ed.apply_ime(preedit, commit, cursor)
-            }
-            if ime_changed {
-                render_needed = true
-            }
-        } else if ev == EVENT_KEY {
-            let code = event_key(window)
-            let mods = event_modifiers(window)
-            let shift = (mods & MOD_SHIFT) != 0
-            let ctrl = (mods & MOD_CTRL) != 0
-            let alt = (mods & MOD_ALT) != 0
-            let cmd = (mods & MOD_CMD) != 0
-            let text = event_text(window)
-            // 编辑类按键（非 Cmd 快捷键、浮层未打开）把焦点带回编辑区，插入符随之恢复。
-            if !cmd && !ed.is_palette_open() && !ed.settings_open && !ed.tab_menu.open && !ed.git_log_filter_focus && !(ed.git_log_visible && !ed.editor_focused) {
-                ed.editor_focused = true
-            }
-            let tab_menu_was_open = ed.tab_menu.open
-            let clip = clipboard_action_for(&ed, code, shift, ctrl, alt, cmd)
-            // 原始按键（方向/回车/快捷键等）到来时结束残留的 IME 组合。
-            let ime_was = ed.clear_ime()
-            if ime_was {
-                let _ = ime_cancel(window)
-            }
-            let mut key_changed = false
-            let kti = ed.terminal_active
-            let mut term_active = false
-            if !ed.settings_open && !ed.tab_menu.open && kti < ed.terminals.len() && ed.terminals[kti].visible && ed.terminals[kti].focused {
-                term_active = true
-            }
-            if term_active {
-                if clip == CLIPBOARD_PASTE && cmd {
-                    let sys = clipboard_read()
-                    if sys.len() > 0 {
-                        let pasted = terminal_panel_paste(&mut ed.terminals[kti], sys)
-                        if pasted {
-                            let _ = terminal_panel_pump(&mut ed.terminals[kti], 25);
-                            key_changed = true
-                        }
-                    }
-                } else if (clip == CLIPBOARD_COPY || clip == CLIPBOARD_CUT) && cmd {
-                    let sel = terminal_panel_copy_selection(&ed.terminals[kti])
-                    if sel.len() > 0 {
-                        ed.clipboard = sel
-                        let _ = clipboard_write(ed.clipboard)
-                        ed.status = "Copied " + to_string(ed.clipboard.len() as i64) + " bytes"
+            if preedit.len() > 0 { did = true }
+            did
+        } else {
+            st.ed.apply_ime(preedit, commit, cursor)
+        }
+        if ime_changed {
+            render_needed = true
+        }
+    } else if kind == EVENT_KEY {
+        let code = ev.key
+        let mods = ev.modifiers
+        let shift = (mods & MOD_SHIFT) != 0
+        let ctrl = (mods & MOD_CTRL) != 0
+        let alt = (mods & MOD_ALT) != 0
+        let cmd = (mods & MOD_CMD) != 0
+        let text = ev.text
+        if !cmd && !st.ed.is_palette_open() && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.git_log_filter_focus && !(st.ed.git_log_visible && !st.ed.editor_focused) {
+            st.ed.editor_focused = true
+        }
+        let tab_menu_was_open = st.ed.tab_menu.open
+        let clip = clipboard_action_for(&st.ed, code, shift, ctrl, alt, cmd)
+        let ime_was = st.ed.clear_ime()
+        if ime_was {
+            request_ime_cancel()
+        }
+        let mut key_changed = false
+        let kti = st.ed.terminal_active
+        let mut term_active = false
+        if !st.ed.settings_open && !st.ed.tab_menu.open && kti < st.ed.terminals.len() && st.ed.terminals[kti].visible && st.ed.terminals[kti].focused {
+            term_active = true
+        }
+        if term_active {
+            if clip == CLIPBOARD_PASTE && cmd {
+                let sys = clipboard_read()
+                if sys.len() > 0 {
+                    let pasted = terminal_panel_paste(&mut st.ed.terminals[kti], sys)
+                    if pasted {
+                        let _ = terminal_panel_pump(&mut st.ed.terminals[kti], 25);
                         key_changed = true
                     }
-                } else if !cmd {
-                    let handled = terminal_panel_handle_key(&mut ed.terminals[kti], code, shift, ctrl, alt, cmd, text)
-                    if handled {
-                        let _ = terminal_panel_pump(&mut ed.terminals[kti], 25);
-                        key_changed = true
-                    }
-                } else {
-                    key_changed = handle_key_event(&mut ed, code, shift, ctrl, alt, cmd, text)
+                }
+            } else if (clip == CLIPBOARD_COPY || clip == CLIPBOARD_CUT) && cmd {
+                let sel = terminal_panel_copy_selection(&st.ed.terminals[kti])
+                if sel.len() > 0 {
+                    st.ed.clipboard = sel
+                    let _ = clipboard_write(st.ed.clipboard)
+                    st.ed.status = "Copied " + to_string(st.ed.clipboard.len() as i64) + " bytes"
+                    key_changed = true
+                }
+            } else if !cmd {
+                let handled = terminal_panel_handle_key(&mut st.ed.terminals[kti], code, shift, ctrl, alt, cmd, text)
+                if handled {
+                    let _ = terminal_panel_pump(&mut st.ed.terminals[kti], 25);
+                    key_changed = true
                 }
             } else {
-                let mut vim_owned = false
-                if ed.vim_enabled && !cmd && !ed.settings_open && !ed.tab_menu.open {
-                    let token = vim_key_token(code, text)
-                    if ed.vim.mode == VIM_INSERT {
-                        if code == 53 {
-                            vim_owned = true
-                            key_changed = vim_feed_key(&mut ed, &mut ed.vim, token, ctrl)
-                        }
-                    } else {
+                key_changed = handle_key_event(&mut st.ed, code, shift, ctrl, alt, cmd, text)
+            }
+        } else {
+            let mut vim_owned = false
+            if st.ed.vim_enabled && !cmd && !st.ed.settings_open && !st.ed.tab_menu.open {
+                let token = vim_key_token(code, text)
+                if st.ed.vim.mode == VIM_INSERT {
+                    if code == 53 {
                         vim_owned = true
-                        key_changed = vim_feed_key(&mut ed, &mut ed.vim, token, ctrl)
-                    }
-                }
-                if !vim_owned {
-                    key_changed = handle_key_event(&mut ed, code, shift, ctrl, alt, cmd, text)
-                }
-            }
-            // 编辑区 Cmd/Ctrl+C/X：Editor 只更新内部剪贴板，这里桥接到系统剪贴板供其他应用粘贴。
-            if !term_active && !tab_menu_was_open && (clip == CLIPBOARD_COPY || clip == CLIPBOARD_CUT) && (cmd || ctrl) && key_changed && ed.clipboard.len() > 0 {
-                let _ = clipboard_write(ed.clipboard)
-            }
-            if key_changed {
-                let _ = tick_services(&mut ed)
-            }
-            if ed.set_inline_blame_hover(false, 0.0f32, 0.0f32) {
-                key_changed = true
-            }
-            if key_changed || ime_was {
-                render_needed = true
-            }
-        } else if ev == EVENT_MODIFIER {
-            // 仅修饰键变化，无编辑状态变化，不重绘。
-        } else if ev == EVENT_MOUSE && ed.settings_open {
-            let kind = event_mouse_kind(window)
-            let button = event_mouse_button(window)
-            let mx = event_mouse_x(window) as f32
-            let my = event_mouse_y(window) as f32
-            let ww = cur_w as f32
-            let wh = cur_h as f32
-            let mut changed = false
-            if kind == MOUSE_MOVE {
-                let close_hover = settings_close_hit(mx, my, ww, wh)
-                if ed.settings_close_hover != close_hover {
-                    ed.settings_close_hover = close_hover
-                    changed = true
-                }
-                let bar_hover = settings_scrollbar_hit_at(&ed, mx, my, ww, wh)
-                if !settings_scroll_dragging && ed.settings_scrollbar_hover != bar_hover {
-                    ed.settings_scrollbar_hover = bar_hover
-                    changed = true
-                }
-            } else if kind == MOUSE_DOWN && button == MOUSE_BUTTON_LEFT {
-                let target = hit_test_in_height(&ed, mx, my, ww, wh)
-                match target {
-                    HitTarget::SettingsClose => {
-                        let _ = ed.close_settings()
-                        settings_scroll_dragging = false
-                        changed = true
-                    },
-                    HitTarget::SettingsScrollbar => {
-                        let g = settings_scrollbar_geom(&ed, ww, wh)
-                        settings_drag_grab = settings_scroll_grab_offset(&g, my)
-                        settings_scroll_dragging = true
-                        let off = settings_scroll_for_y(&g, my, settings_drag_grab)
-                        if ed.settings_set_scroll(off) {
-                            changed = true
-                        }
-                        if !ed.settings_scrollbar_hover {
-                            ed.settings_scrollbar_hover = true
-                            changed = true
-                        }
-                    },
-                    HitTarget::SettingsScrim => {
-                        let _ = ed.close_settings()
-                        settings_scroll_dragging = false
-                        changed = true
-                    },
-                    _ => {}
-                }
-            } else if kind == MOUSE_DRAG {
-                if settings_scroll_dragging {
-                    let g = settings_scrollbar_geom(&ed, ww, wh)
-                    let off = settings_scroll_for_y(&g, my, settings_drag_grab)
-                    if ed.settings_set_scroll(off) {
-                        changed = true
-                    }
-                }
-            } else if kind == MOUSE_UP {
-                if settings_scroll_dragging {
-                    settings_scroll_dragging = false
-                    changed = true
-                }
-            }
-            if changed {
-                render_needed = true
-            }
-        } else if ev == EVENT_MOUSE && ed.tab_menu.open {
-            let kind = event_mouse_kind(window)
-            let button = event_mouse_button(window)
-            let mx = event_mouse_x(window) as f32
-            let my = event_mouse_y(window) as f32
-            let ww = cur_w as f32
-            let wh = cur_h as f32
-            let mut menu_changed = false
-            if kind == MOUSE_MOVE {
-                if ed.tab_menu_update_hover(mx, my, ww, wh) {
-                    menu_changed = true
-                }
-            } else if kind == MOUSE_DOWN && button == MOUSE_BUTTON_LEFT {
-                let act = ed.tab_menu_action_at(mx, my, ww, wh)
-                if act != 0i32 {
-                    let _ = ed.tab_menu_execute(act)
-                    if act == TAB_MENU_ACT_COPY_PATH || act == TAB_MENU_ACT_COPY_REL_PATH {
-                        if ed.clipboard.len() > 0usize {
-                            let _ = clipboard_write(ed.clipboard)
-                        }
-                    }
-                    menu_changed = true
-                } else if ed.tab_menu_contains_pt(mx, my, ww, wh) {
-                    // 点在菜单内边距/分隔线/禁用项上：吞掉点击并保持菜单打开。
-                } else {
-                    let _ = ed.close_tab_menu()
-                    menu_changed = true
-                }
-            } else if kind == MOUSE_DOWN && button == MOUSE_BUTTON_RIGHT {
-                let tab_r = tab_index_at(&ed, mx, my)
-                if tab_r >= 0i64 {
-                    if ed.open_tab_menu(tab_r as i32, mx, my) {
-                        menu_changed = true
+                        key_changed = vim_feed_key(&mut st.ed, &mut st.ed.vim, token, ctrl)
                     }
                 } else {
-                    let _ = ed.close_tab_menu()
+                    vim_owned = true
+                    key_changed = vim_feed_key(&mut st.ed, &mut st.ed.vim, token, ctrl)
+                }
+            }
+            if !vim_owned {
+                key_changed = handle_key_event(&mut st.ed, code, shift, ctrl, alt, cmd, text)
+            }
+        }
+        if !term_active && !tab_menu_was_open && (clip == CLIPBOARD_COPY || clip == CLIPBOARD_CUT) && (cmd || ctrl) && key_changed && st.ed.clipboard.len() > 0 {
+            let _ = clipboard_write(st.ed.clipboard)
+        }
+        if key_changed {
+            let _ = tick_services(&mut st.ed)
+        }
+        if st.ed.set_inline_blame_hover(false, 0.0f32, 0.0f32) {
+            key_changed = true
+        }
+        if key_changed || ime_was {
+            render_needed = true
+        }
+    } else if kind == EVENT_MOUSE && st.ed.settings_open {
+        let mkind = ev.mouse_kind
+        let button = ev.mouse_button
+        let mx = ev.mouse_x
+        let my = ev.mouse_y
+        let ww = st.cur_w as f32
+        let wh = st.cur_h as f32
+        let mut changed = false
+        if mkind == MOUSE_MOVE {
+            let close_hover = settings_close_hit(mx, my, ww, wh)
+            if st.ed.settings_close_hover != close_hover {
+                st.ed.settings_close_hover = close_hover
+                changed = true
+            }
+            let bar_hover = settings_scrollbar_hit_at(&st.ed, mx, my, ww, wh)
+            if !st.settings_scroll_dragging && st.ed.settings_scrollbar_hover != bar_hover {
+                st.ed.settings_scrollbar_hover = bar_hover
+                changed = true
+            }
+        } else if mkind == MOUSE_DOWN && button == MOUSE_BUTTON_LEFT {
+            let target = hit_test_in_height(&st.ed, mx, my, ww, wh)
+            match target {
+                HitTarget::SettingsClose => {
+                    let _ = st.ed.close_settings()
+                    st.settings_scroll_dragging = false
+                    changed = true
+                },
+                HitTarget::SettingsScrollbar => {
+                    let g = settings_scrollbar_geom(&st.ed, ww, wh)
+                    st.settings_drag_grab = settings_scroll_grab_offset(&g, my)
+                    st.settings_scroll_dragging = true
+                    let off = settings_scroll_for_y(&g, my, st.settings_drag_grab)
+                    if st.ed.settings_set_scroll(off) {
+                        changed = true
+                    }
+                    if !st.ed.settings_scrollbar_hover {
+                        st.ed.settings_scrollbar_hover = true
+                        changed = true
+                    }
+                },
+                HitTarget::SettingsScrim => {
+                    let _ = st.ed.close_settings()
+                    st.settings_scroll_dragging = false
+                    changed = true
+                },
+                _ => {}
+            }
+        } else if mkind == MOUSE_DRAG {
+            if st.settings_scroll_dragging {
+                let g = settings_scrollbar_geom(&st.ed, ww, wh)
+                let off = settings_scroll_for_y(&g, my, st.settings_drag_grab)
+                if st.ed.settings_set_scroll(off) {
+                    changed = true
+                }
+            }
+        } else if mkind == MOUSE_UP {
+            if st.settings_scroll_dragging {
+                st.settings_scroll_dragging = false
+                changed = true
+            }
+        }
+        if changed {
+            render_needed = true
+        }
+    } else if kind == EVENT_MOUSE && st.ed.tab_menu.open {
+        let mkind = ev.mouse_kind
+        let button = ev.mouse_button
+        let mx = ev.mouse_x
+        let my = ev.mouse_y
+        let ww = st.cur_w as f32
+        let wh = st.cur_h as f32
+        let mut menu_changed = false
+        if mkind == MOUSE_MOVE {
+            if st.ed.tab_menu_update_hover(mx, my, ww, wh) {
+                menu_changed = true
+            }
+        } else if mkind == MOUSE_DOWN && button == MOUSE_BUTTON_LEFT {
+            let act = st.ed.tab_menu_action_at(mx, my, ww, wh)
+            if act != 0i32 {
+                let _ = st.ed.tab_menu_execute(act)
+                if act == TAB_MENU_ACT_COPY_PATH || act == TAB_MENU_ACT_COPY_REL_PATH {
+                    if st.ed.clipboard.len() > 0usize {
+                        let _ = clipboard_write(st.ed.clipboard)
+                    }
+                }
+                menu_changed = true
+            } else if st.ed.tab_menu_contains_pt(mx, my, ww, wh) {
+                // 点在菜单内边距/分隔线/禁用项上：吞掉点击并保持菜单打开。
+            } else {
+                let _ = st.ed.close_tab_menu()
+                menu_changed = true
+            }
+        } else if mkind == MOUSE_DOWN && button == MOUSE_BUTTON_RIGHT {
+            let tab_r = tab_index_at(&st.ed, mx, my)
+            if tab_r >= 0i64 {
+                if st.ed.open_tab_menu(tab_r as i32, mx, my) {
                     menu_changed = true
                 }
+            } else {
+                let _ = st.ed.close_tab_menu()
+                menu_changed = true
             }
-            if menu_changed {
-                render_needed = true
+        }
+        if menu_changed {
+            render_needed = true
+        }
+    } else if kind == EVENT_MOUSE {
+        let mkind = ev.mouse_kind
+        let button = ev.mouse_button
+        let mx = ev.mouse_x
+        let my = ev.mouse_y
+        let cur_w = st.cur_w
+        let cur_h = st.cur_h
+        let mut changed = false
+        let term_top = terminal_top(cur_h as f32)
+        let mti = st.ed.terminal_active
+        let mut mouse_term_focused = false
+        if mti < st.ed.terminals.len() && st.ed.terminals[mti].visible && st.ed.terminals[mti].focused {
+            mouse_term_focused = true
+        }
+        if mouse_term_focused {
+            let modbits = ev.modifiers
+            let mut tmods = 0i32
+            if (modbits & MOD_SHIFT) != 0i32 { tmods = tmods + 1i32 }
+            if (modbits & MOD_ALT) != 0i32 { tmods = tmods + 2i32 }
+            if (modbits & MOD_CTRL) != 0i32 { tmods = tmods + 4i32 }
+            let mut tb = 1i32
+            if button == MOUSE_BUTTON_LEFT { tb = 0i32 }
+            else if button == MOUSE_BUTTON_RIGHT { tb = 2i32 }
+            let mut tkind = -1i32
+            if mkind == MOUSE_DOWN { tkind = 0i32 }
+            else if mkind == MOUSE_UP { tkind = 1i32 }
+            else if mkind == MOUSE_DRAG { tkind = 2i32 }
+            else if mkind == MOUSE_MOVE { tkind = 2i32 }
+            if tkind >= 0i32 && my >= term_top && my < workspace_height(cur_h as f32) {
+                if terminal_panel_mouse_at(&mut st.ed.terminals[mti], tkind, tb, mx - editor_origin_x(&st.ed), my, term_top, tmods) {
+                    changed = true
+                }
             }
-        } else if ev == EVENT_MOUSE {
-            let kind = event_mouse_kind(window)
-            let button = event_mouse_button(window)
-            let mx = event_mouse_x(window) as f32
-            let my = event_mouse_y(window) as f32
-            let mut changed = false
-            let term_top = terminal_top(cur_h as f32)
-            // 终端鼠标上报：应用开启 DEC 鼠标模式后，按下/松开/拖拽/移动换算为单元格序列写入 PTY。
-            let mti = ed.terminal_active
-            let mut mouse_term_focused = false
-            if mti < ed.terminals.len() && ed.terminals[mti].visible && ed.terminals[mti].focused {
-                mouse_term_focused = true
+        }
+        if mkind == MOUSE_DOWN && button == MOUSE_BUTTON_LEFT {
+            if st.ed.set_inline_blame_hover(false, 0.0f32, 0.0f32) {
+                changed = true
             }
-            if mouse_term_focused {
-                let modbits = event_modifiers(window)
-                let mut tmods = 0i32
-                if (modbits & MOD_SHIFT) != 0i32 { tmods = tmods + 1i32 }
-                if (modbits & MOD_ALT) != 0i32 { tmods = tmods + 2i32 }
-                if (modbits & MOD_CTRL) != 0i32 { tmods = tmods + 4i32 }
-                let mut tb = 1i32
-                if button == MOUSE_BUTTON_LEFT { tb = 0i32 }
-                else if button == MOUSE_BUTTON_RIGHT { tb = 2i32 }
-                let mut tkind = -1i32
-                if kind == MOUSE_DOWN { tkind = 0i32 }
-                else if kind == MOUSE_UP { tkind = 1i32 }
-                else if kind == MOUSE_DRAG { tkind = 2i32 }
-                else if kind == MOUSE_MOVE { tkind = 2i32 }
-                if tkind >= 0i32 && my >= term_top && my < workspace_height(cur_h as f32) {
-                    if terminal_panel_mouse_at(&mut ed.terminals[mti], tkind, tb, mx - editor_origin_x(&ed), my, term_top, tmods) {
+            let down_region = scroll_hover_region_at(&st.ed, mx, my, cur_w as f32, cur_h as f32)
+            if st.ed.set_scroll_hover(down_region) {
+                changed = true
+            }
+            let down_thumb = scrollbar_thumb_hover_at(&st.ed, mx, my, cur_w as f32, cur_h as f32)
+            if st.ed.set_scrollbar_hover(down_thumb) {
+                changed = true
+            }
+            let down_git_status = status_git_log_hit(&st.ed, mx, my, cur_w as f32, cur_h as f32)
+            let down_term_status = status_terminal_hit(mx, my, cur_w as f32, cur_h as f32)
+            let down_term_visible = terminal_is_visible(&st.ed)
+            if down_git_status {
+                st.dragging = false
+                let _ = st.ed.dispatch_action("git_log_toggle")
+                changed = true
+            } else if down_term_status {
+                st.dragging = false
+                let _ = st.ed.dispatch_action("terminal_toggle")
+                changed = true
+            } else if down_term_visible && my >= term_top && my < workspace_height(cur_h as f32) {
+                st.dragging = false
+                let new_tab_clicked = terminal_new_tab_hit(&st.ed, mx, my, cur_h as f32)
+                let close_tab = terminal_tab_close_hit(&st.ed, mx, my, cur_h as f32)
+                let click_tab = terminal_tab_index_at(&st.ed, mx, my, cur_h as f32)
+                if new_tab_clicked {
+                    let _ = st.ed.dispatch_action("terminal_new")
+                    st.ed.terminal_focus_active()
+                    changed = true
+                } else if close_tab >= 0i64 {
+                    let ci = close_tab as usize
+                    if st.ed.terminal_close_at(ci) {
                         changed = true
                     }
-                }
-            }
-            if kind == MOUSE_DOWN && button == MOUSE_BUTTON_LEFT {
-                if ed.set_inline_blame_hover(false, 0.0f32, 0.0f32) {
-                    changed = true
-                }
-                let down_region = scroll_hover_region_at(&ed, mx, my, cur_w as f32, cur_h as f32)
-                if ed.set_scroll_hover(down_region) {
-                    changed = true
-                }
-                let down_thumb = scrollbar_thumb_hover_at(&ed, mx, my, cur_w as f32, cur_h as f32)
-                if ed.set_scrollbar_hover(down_thumb) {
-                    changed = true
-                }
-                let down_git_status = status_git_log_hit(&ed, mx, my, cur_w as f32, cur_h as f32)
-                let down_term_status = status_terminal_hit(mx, my, cur_w as f32, cur_h as f32)
-                let down_term_visible = terminal_is_visible(&ed)
-                if down_git_status {
-                    // 状态栏 Git 日志图标入口：点击切换底部 Git 日志面板（参考 Winc 状态栏 history 图标）。
-                    dragging = false
-                    let _ = ed.dispatch_action("git_log_toggle")
-                    changed = true
-                } else if down_term_status {
-                    // 状态栏终端图标入口：点击切换终端独立岛（参考 Winc 状态栏终端图标）。
-                    dragging = false
-                    let _ = ed.dispatch_action("terminal_toggle")
-                    changed = true
-                } else if down_term_visible && my >= term_top && my < workspace_height(cur_h as f32) {
-                    dragging = false
-                    let new_tab_clicked = terminal_new_tab_hit(&ed, mx, my, cur_h as f32)
-                    let close_tab = terminal_tab_close_hit(&ed, mx, my, cur_h as f32)
-                    let click_tab = terminal_tab_index_at(&ed, mx, my, cur_h as f32)
-                    if new_tab_clicked {
-                        let _ = ed.dispatch_action("terminal_new")
-                        ed.terminal_focus_active()
-                        changed = true
-                    } else if close_tab >= 0i64 {
-                        let ci = close_tab as usize
-                        if ed.terminal_close_at(ci) {
-                            changed = true
-                        }
-                    } else if click_tab >= 0i64 {
-                        let si = click_tab as usize
-                        if ed.terminal_switch_to(si) {
-                            changed = true
-                        }
-                    } else {
-                        ed.terminal_focus_active()
+                } else if click_tab >= 0i64 {
+                    let si = click_tab as usize
+                    if st.ed.terminal_switch_to(si) {
                         changed = true
                     }
-                } else if ed.is_palette_open() {
-                    let _ = ed.close_palette()
-                    dragging = false
-                    changed = true
-                } else if ed.lsp_completion_open || ed.lsp_hover.len() > 0 || ed.lsp_signature.len() > 0 {
-                    let _ = ed.lsp_close_completion()
-                    dragging = false
-                    changed = true
                 } else {
-                    scroll_drag_mode = 0i32
-                    let sb_bar_hit = sidebar_scrollbar_hit(&ed, mx, my, cur_w as f32, cur_h as f32)
-                    let ed_bar_hit = if sb_bar_hit { false } else { editor_scrollbar_hit(&ed, mx, my, cur_w as f32, cur_h as f32) }
-                    let ed_hbar_hit = if sb_bar_hit || ed_bar_hit { false } else { editor_hscrollbar_hit(&ed, mx, my, cur_w as f32, cur_h as f32) }
-                    let git_bar_hit = if sb_bar_hit || ed_bar_hit || ed_hbar_hit { 0i32 } else { git_log_scrollbar_hit_at(&ed, mx, my, cur_w as f32, cur_h as f32) }
-                    if sb_bar_hit {
-                        let g = sidebar_scrollbar_geom(&ed, cur_h as f32)
-                        scroll_drag_grab = scrollbar_grab_offset(&g, my)
-                        scroll_drag_mode = 1i32
-                        let off = scrollbar_offset_for_y(&g, my, scroll_drag_grab)
-                        if ed.set_sidebar_scroll(off, g.max_scroll) {
+                    st.ed.terminal_focus_active()
+                    changed = true
+                }
+            } else if st.ed.is_palette_open() {
+                let _ = st.ed.close_palette()
+                st.dragging = false
+                changed = true
+            } else if st.ed.lsp_completion_open || st.ed.lsp_hover.len() > 0 || st.ed.lsp_signature.len() > 0 {
+                let _ = st.ed.lsp_close_completion()
+                st.dragging = false
+                changed = true
+            } else {
+                st.scroll_drag_mode = 0i32
+                let sb_bar_hit = sidebar_scrollbar_hit(&st.ed, mx, my, cur_w as f32, cur_h as f32)
+                let ed_bar_hit = if sb_bar_hit { false } else { editor_scrollbar_hit(&st.ed, mx, my, cur_w as f32, cur_h as f32) }
+                let ed_hbar_hit = if sb_bar_hit || ed_bar_hit { false } else { editor_hscrollbar_hit(&st.ed, mx, my, cur_w as f32, cur_h as f32) }
+                let git_bar_hit = if sb_bar_hit || ed_bar_hit || ed_hbar_hit { 0i32 } else { git_log_scrollbar_hit_at(&st.ed, mx, my, cur_w as f32, cur_h as f32) }
+                if sb_bar_hit {
+                    let g = sidebar_scrollbar_geom(&st.ed, cur_h as f32)
+                    st.scroll_drag_grab = scrollbar_grab_offset(&g, my)
+                    st.scroll_drag_mode = 1i32
+                    let off = scrollbar_offset_for_y(&g, my, st.scroll_drag_grab)
+                    if st.ed.set_sidebar_scroll(off, g.max_scroll) {
+                        changed = true
+                    }
+                    st.dragging = false
+                } else if ed_bar_hit {
+                    let g = editor_scrollbar_geom(&st.ed, cur_w as f32, cur_h as f32)
+                    st.scroll_drag_grab = scrollbar_grab_offset(&g, my)
+                    st.scroll_drag_mode = 2i32
+                    let off = scrollbar_offset_for_y(&g, my, st.scroll_drag_grab)
+                    let delta = off as i64 - st.ed.viewport_top as i64
+                    if st.ed.scroll_by(delta) {
+                        changed = true
+                    }
+                    st.dragging = false
+                } else if ed_hbar_hit {
+                    let g = editor_hscrollbar_geom(&st.ed, cur_w as f32, cur_h as f32)
+                    st.scroll_drag_grab = hscrollbar_grab_offset(&g, mx)
+                    st.scroll_drag_mode = 3i32
+                    let off = hscrollbar_offset_for_x(&g, mx, st.scroll_drag_grab)
+                    if st.ed.set_h_scroll(off, g.max_scroll) {
+                        changed = true
+                    }
+                    if st.ed.set_scroll_hover(SCROLL_HOVER_EDITOR) {
+                        changed = true
+                    }
+                    if st.ed.set_scrollbar_hover(SCROLL_HOVER_EDITOR_H) {
+                        changed = true
+                    }
+                    st.dragging = false
+                } else if git_bar_hit == SCROLL_HOVER_GIT_BRANCH {
+                    let g = git_log_branch_scrollbar_geom(&st.ed, cur_w as f32, cur_h as f32)
+                    st.scroll_drag_grab = scrollbar_grab_offset(&g, my)
+                    st.scroll_drag_mode = 4i32
+                    let off = scrollbar_offset_for_y(&g, my, st.scroll_drag_grab)
+                    if st.ed.git_log_set_branch_scroll(off, g.max_scroll) {
+                        changed = true
+                    }
+                    if st.ed.set_scroll_hover(SCROLL_HOVER_GIT_BRANCH) {
+                        changed = true
+                    }
+                    if st.ed.set_scrollbar_hover(SCROLL_HOVER_GIT_BRANCH) {
+                        changed = true
+                    }
+                    st.dragging = false
+                } else if git_bar_hit == SCROLL_HOVER_GIT_COMMITS {
+                    let g = git_log_commit_scrollbar_geom(&st.ed, cur_w as f32, cur_h as f32)
+                    st.scroll_drag_grab = scrollbar_grab_offset(&g, my)
+                    st.scroll_drag_mode = 5i32
+                    let off = scrollbar_offset_for_y(&g, my, st.scroll_drag_grab)
+                    if st.ed.git_log_set_scroll(off, g.max_scroll) {
+                        changed = true
+                    }
+                    if st.ed.set_scroll_hover(SCROLL_HOVER_GIT_COMMITS) {
+                        changed = true
+                    }
+                    if st.ed.set_scrollbar_hover(SCROLL_HOVER_GIT_COMMITS) {
+                        changed = true
+                    }
+                    st.dragging = false
+                } else if git_bar_hit == SCROLL_HOVER_GIT_DETAIL {
+                    let g = git_log_detail_scrollbar_geom(&st.ed, cur_w as f32, cur_h as f32)
+                    st.scroll_drag_grab = scrollbar_grab_offset(&g, my)
+                    st.scroll_drag_mode = 6i32
+                    let off = scrollbar_offset_for_y(&g, my, st.scroll_drag_grab)
+                    if st.ed.git_log_set_detail_scroll(off, g.max_scroll) {
+                        changed = true
+                    }
+                    if st.ed.set_scroll_hover(SCROLL_HOVER_GIT_DETAIL) {
+                        changed = true
+                    }
+                    if st.ed.set_scrollbar_hover(SCROLL_HOVER_GIT_DETAIL) {
+                        changed = true
+                    }
+                    st.dragging = false
+                } else {
+                    if st.ed.clear_ime() {
+                        request_ime_cancel()
+                        changed = true
+                    }
+                    let target = hit_test_in_height(&st.ed, mx, my, cur_w as f32, cur_h as f32)
+                    match target {
+                        HitTarget::StatusGitLog => {
+                            st.dragging = false
+                            let _ = st.ed.dispatch_action("git_log_toggle")
                             changed = true
                         }
-                        dragging = false
-                    } else if ed_bar_hit {
-                        let g = editor_scrollbar_geom(&ed, cur_w as f32, cur_h as f32)
-                        scroll_drag_grab = scrollbar_grab_offset(&g, my)
-                        scroll_drag_mode = 2i32
-                        let off = scrollbar_offset_for_y(&g, my, scroll_drag_grab)
-                        let delta = off as i64 - ed.viewport_top as i64
-                        if ed.scroll_by(delta) {
+                        HitTarget::StatusTerminal => {
+                            st.dragging = false
+                            let _ = st.ed.dispatch_action("terminal_toggle")
                             changed = true
                         }
-                        dragging = false
-                    } else if ed_hbar_hit {
-                        let g = editor_hscrollbar_geom(&ed, cur_w as f32, cur_h as f32)
-                        scroll_drag_grab = hscrollbar_grab_offset(&g, mx)
-                        scroll_drag_mode = 3i32
-                        let off = hscrollbar_offset_for_x(&g, mx, scroll_drag_grab)
-                        if ed.set_h_scroll(off, g.max_scroll) {
+                        HitTarget::SidebarScmToggle => {
+                            st.dragging = false
+                            st.ed.git_log_filter_focus = false
+                            let _ = st.ed.dispatch_action("git_source_control")
+                            let _ = st.ed.set_chrome_hover(chrome_hover_at(&st.ed, mx, my))
+                            let _ = st.ed.set_tab_hover(-1i32)
                             changed = true
                         }
-                        if ed.set_scroll_hover(SCROLL_HOVER_EDITOR) {
+                        HitTarget::SidebarToggle => {
+                            st.dragging = false
+                            st.ed.git_log_filter_focus = false
+                            let _ = st.ed.dispatch_action("toggle_sidebar")
+                            let _ = st.ed.set_chrome_hover(chrome_hover_at(&st.ed, mx, my))
+                            let _ = st.ed.set_tab_hover(-1i32)
                             changed = true
                         }
-                        if ed.set_scrollbar_hover(SCROLL_HOVER_EDITOR_H) {
-                            changed = true
-                        }
-                        dragging = false
-                    } else if git_bar_hit == SCROLL_HOVER_GIT_BRANCH {
-                        let g = git_log_branch_scrollbar_geom(&ed, cur_w as f32, cur_h as f32)
-                        scroll_drag_grab = scrollbar_grab_offset(&g, my)
-                        scroll_drag_mode = 4i32
-                        let off = scrollbar_offset_for_y(&g, my, scroll_drag_grab)
-                        if ed.git_log_set_branch_scroll(off, g.max_scroll) {
-                            changed = true
-                        }
-                        if ed.set_scroll_hover(SCROLL_HOVER_GIT_BRANCH) {
-                            changed = true
-                        }
-                        if ed.set_scrollbar_hover(SCROLL_HOVER_GIT_BRANCH) {
-                            changed = true
-                        }
-                        dragging = false
-                    } else if git_bar_hit == SCROLL_HOVER_GIT_COMMITS {
-                        let g = git_log_commit_scrollbar_geom(&ed, cur_w as f32, cur_h as f32)
-                        scroll_drag_grab = scrollbar_grab_offset(&g, my)
-                        scroll_drag_mode = 5i32
-                        let off = scrollbar_offset_for_y(&g, my, scroll_drag_grab)
-                        if ed.git_log_set_scroll(off, g.max_scroll) {
-                            changed = true
-                        }
-                        if ed.set_scroll_hover(SCROLL_HOVER_GIT_COMMITS) {
-                            changed = true
-                        }
-                        if ed.set_scrollbar_hover(SCROLL_HOVER_GIT_COMMITS) {
-                            changed = true
-                        }
-                        dragging = false
-                    } else if git_bar_hit == SCROLL_HOVER_GIT_DETAIL {
-                        let g = git_log_detail_scrollbar_geom(&ed, cur_w as f32, cur_h as f32)
-                        scroll_drag_grab = scrollbar_grab_offset(&g, my)
-                        scroll_drag_mode = 6i32
-                        let off = scrollbar_offset_for_y(&g, my, scroll_drag_grab)
-                        if ed.git_log_set_detail_scroll(off, g.max_scroll) {
-                            changed = true
-                        }
-                        if ed.set_scroll_hover(SCROLL_HOVER_GIT_DETAIL) {
-                            changed = true
-                        }
-                        if ed.set_scrollbar_hover(SCROLL_HOVER_GIT_DETAIL) {
-                            changed = true
-                        }
-                        dragging = false
-                    } else {
-                        if ed.clear_ime() {
-                            let _ = ime_cancel(window)
-                            changed = true
-                        }
-                        let target = hit_test_in_height(&ed, mx, my, cur_w as f32, cur_h as f32)
-                        match target {
-                            HitTarget::StatusGitLog => {
-                                dragging = false
-                                let _ = ed.dispatch_action("git_log_toggle")
-                                changed = true
-                            }
-                            HitTarget::StatusTerminal => {
-                                dragging = false
-                                let _ = ed.dispatch_action("terminal_toggle")
-                                changed = true
-                            }
-                            HitTarget::SidebarFilesToggle => {
-                                dragging = false
-                                ed.git_log_filter_focus = false
-                                if ed.sidebar_git {
-                                    let _ = ed.dispatch_action("git_source_control")
+                        HitTarget::ScmFile(idx) => {
+                            st.dragging = false
+                            st.ed.editor_focused = false
+                            st.ed.git_log_filter_focus = false
+                            if idx < st.ed.git.files.len() {
+                                let rel = st.ed.git.files[idx].path
+                                let abs = git_abs_path(st.ed.workspace.root, rel)
+                                let opened: usize? = st.ed.open_file(abs) or { let msg = e; st.ed.status = msg; changed = true; None }
+                                match opened {
+                                    Some(_) => { changed = true }
+                                    None => {}
                                 }
-                                let _ = ed.set_chrome_hover(chrome_hover_at(&ed, mx, my))
-                                let _ = ed.set_tab_hover(-1i32)
+                            }
+                        }
+                        HitTarget::ScmBranch => {
+                            st.dragging = false
+                            st.ed.editor_focused = false
+                            st.ed.git_log_filter_focus = false
+                            let _ = st.ed.git_log_toggle_action()
+                            changed = true
+                        }
+                        HitTarget::ScmCommit => {
+                            st.dragging = false
+                            st.ed.editor_focused = false
+                            st.ed.git_log_filter_focus = false
+                            let h = st.ed.git_latest.hash
+                            if h.len() > 0usize {
+                                let _ = st.ed.open_git_log_for_hash(h)
                                 changed = true
                             }
-                            HitTarget::SidebarScmToggle => {
-                                dragging = false
-                                ed.git_log_filter_focus = false
-                                if !ed.sidebar_git {
-                                    let _ = ed.dispatch_action("git_source_control")
+                        }
+                        HitTarget::ScmWorktree(_) | HitTarget::ScmStatic => {
+                            st.dragging = false
+                            changed = false
+                        }
+                        HitTarget::InlineBlame => {
+                            st.dragging = false
+                            st.ed.git_log_filter_focus = false
+                            let ib_hash = st.ed.current_inline_blame_hash()
+                            if ib_hash.len() > 0usize {
+                                let opened = st.ed.open_git_log_for_hash(ib_hash)
+                                if opened {
+                                    st.ed.editor_focused = false
+                                    changed = true
                                 }
-                                let _ = ed.set_chrome_hover(chrome_hover_at(&ed, mx, my))
-                                let _ = ed.set_tab_hover(-1i32)
+                            }
+                        }
+                        HitTarget::GitLogPanel => {
+                            st.dragging = false
+                            st.ed.editor_focused = false
+                            changed = false
+                        }
+                        HitTarget::GitLogClose => {
+                            st.dragging = false
+                            st.ed.git_log_filter_focus = false
+                            let _ = st.ed.git_log_toggle_action()
+                            changed = true
+                        }
+                        HitTarget::GitLogRefresh => {
+                            st.dragging = false
+                            st.ed.editor_focused = false
+                            st.ed.git_log_filter_focus = false
+                            st.ed.refresh_git()
+                            changed = true
+                        }
+                        HitTarget::GitLogFilter => {
+                            st.dragging = false
+                            st.ed.editor_focused = false
+                            st.ed.terminal_blur()
+                            st.ed.git_log_filter_focus = true
+                            changed = true
+                        }
+                        HitTarget::GitLogBranch(bi) => {
+                            st.dragging = false
+                            st.ed.git_log_filter_focus = false
+                            if bi < 0i64 {
+                                st.ed.git_log_set_branch("")
+                                changed = true
+                            } else if (bi as usize) < st.ed.git_branches.len() {
+                                let bn = st.ed.git_branches[bi as usize].name
+                                st.ed.git_log_set_branch(bn)
                                 changed = true
                             }
-                            HitTarget::SidebarToggle => {
-                                dragging = false
-                                ed.git_log_filter_focus = false
-                                let _ = ed.dispatch_action("toggle_sidebar")
-                                let _ = ed.set_chrome_hover(chrome_hover_at(&ed, mx, my))
-                                let _ = ed.set_tab_hover(-1i32)
+                        }
+                        HitTarget::SidebarFilesToggle => {
+                            st.dragging = false
+                            st.ed.git_log_filter_focus = false
+                            if st.ed.sidebar_git {
+                                let _ = st.ed.dispatch_action("git_source_control")
+                            }
+                            let _ = st.ed.set_chrome_hover(chrome_hover_at(&st.ed, mx, my))
+                            let _ = st.ed.set_tab_hover(-1i32)
+                            changed = true
+                        }
+                        HitTarget::SidebarScmToggle => {
+                            st.dragging = false
+                            st.ed.git_log_filter_focus = false
+                            if !st.ed.sidebar_git {
+                                let _ = st.ed.dispatch_action("git_source_control")
+                            }
+                            let _ = st.ed.set_chrome_hover(chrome_hover_at(&st.ed, mx, my))
+                            let _ = st.ed.set_tab_hover(-1i32)
+                            changed = true
+                        }
+                        HitTarget::GitLogCommit(row) => {
+                            st.dragging = false
+                            st.ed.editor_focused = false
+                            st.ed.git_log_filter_focus = false
+                            if row < st.ed.git_log_view.len() {
+                                let gi = st.ed.git_log_view[row]
+                                let hash = st.ed.git_commits[gi].hash
+                                let _ = st.ed.git_log_select_commit(hash)
                                 changed = true
                             }
-                            HitTarget::ScmFile(idx) => {
-                                dragging = false
-                                ed.editor_focused = false
-                                ed.git_log_filter_focus = false
-                                if idx < ed.git.files.len() {
-                                    let rel = ed.git.files[idx].path
-                                    let abs = git_abs_path(ed.workspace.root, rel)
-                                    let opened: usize? = ed.open_file(abs) or { let msg = e; ed.status = msg; changed = true; None }
+                        }
+                        HitTarget::TabClose(idx) => {
+                            st.dragging = false
+                            let _ = st.ed.close_tab_at(idx)
+                            let _ = st.ed.set_tab_hover(-1i32)
+                            let _ = st.ed.set_tab_close_hover(tab_close_hit(&st.ed, mx, my) as i32)
+                            changed = true
+                        }
+                        HitTarget::NewTab => {
+                            st.dragging = false
+                            st.ed.git_log_filter_focus = false
+                            let _ = st.ed.new_untitled()
+                            st.ed.editor_focused = true
+                            changed = true
+                        }
+                        HitTarget::Sidebar(idx) => {
+                            st.dragging = false
+                            st.ed.git_log_filter_focus = false
+                            st.ed.editor_focused = false
+                            if idx < st.ed.workspace.tree.len() {
+                                let ent_path = st.ed.workspace.tree[idx].path
+                                let ent_is_dir = st.ed.workspace.tree[idx].is_dir
+                                if ent_is_dir {
+                                    let opened = st.ed.workspace.toggle_expanded(ent_path)
+                                    st.ed.refresh_tree()
+                                    let sb_max = sidebar_max_scroll(&st.ed, cur_h as f32)
+                                    let sb_cur = st.ed.sidebar_scroll
+                                    let _ = st.ed.set_sidebar_scroll(sb_cur, sb_max)
+                                    if opened {
+                                        st.ed.status = "Expanded " + ent_path
+                                    } else {
+                                        st.ed.status = "Collapsed " + ent_path
+                                    }
+                                    let _ = st.ed.set_sidebar_hover(sidebar_hover_index(&st.ed, mx, my, cur_w as f32, cur_h as f32))
+                                    changed = true
+                                } else {
+                                    let opened: usize? = st.ed.open_file(ent_path) or { let msg = e; st.ed.status = msg; changed = true; None }
                                     match opened {
                                         Some(_) => { changed = true }
                                         None => {}
                                     }
                                 }
                             }
-                            HitTarget::ScmBranch => {
-                                dragging = false
-                                ed.editor_focused = false
-                                ed.git_log_filter_focus = false
-                                let _ = ed.git_log_toggle_action()
-                                changed = true
-                            }
-                            HitTarget::ScmCommit => {
-                                dragging = false
-                                ed.editor_focused = false
-                                ed.git_log_filter_focus = false
-                                let h = ed.git_latest.hash
-                                if h.len() > 0usize {
-                                    let _ = ed.open_git_log_for_hash(h)
-                                    changed = true
-                                }
-                            }
-                            HitTarget::ScmWorktree(_) | HitTarget::ScmStatic => {
-                                dragging = false
-                                changed = false
-                            }
-                            HitTarget::InlineBlame => {
-                                dragging = false
-                                ed.git_log_filter_focus = false
-                                let ib_hash = ed.current_inline_blame_hash()
-                                if ib_hash.len() > 0usize {
-                                    let opened = ed.open_git_log_for_hash(ib_hash)
-                                    if opened {
-                                        ed.editor_focused = false
-                                        changed = true
-                                    }
-                                }
-                            }
-                            HitTarget::GitLogPanel => {
-                                dragging = false
-                                ed.editor_focused = false
-                                changed = false
-                            }
-                            HitTarget::GitLogClose => {
-                                dragging = false
-                                ed.git_log_filter_focus = false
-                                let _ = ed.git_log_toggle_action()
-                                changed = true
-                            }
-                            HitTarget::GitLogRefresh => {
-                                dragging = false
-                                ed.editor_focused = false
-                                ed.git_log_filter_focus = false
-                                ed.refresh_git()
-                                changed = true
-                            }
-                            HitTarget::GitLogFilter => {
-                                dragging = false
-                                ed.editor_focused = false
-                                ed.terminal_blur()
-                                ed.git_log_filter_focus = true
-                                changed = true
-                            }
-                            HitTarget::GitLogBranch(bi) => {
-                                dragging = false
-                                ed.git_log_filter_focus = false
-                                if bi < 0i64 {
-                                    ed.git_log_set_branch("")
-                                    changed = true
-                                } else if (bi as usize) < ed.git_branches.len() {
-                                    let bn = ed.git_branches[bi as usize].name
-                                    ed.git_log_set_branch(bn)
-                                    changed = true
-                                }
-                            }
-                            HitTarget::GitLogCommit(row) => {
-                                dragging = false
-                                ed.editor_focused = false
-                                ed.git_log_filter_focus = false
-                                if row < ed.git_log_view.len() {
-                                    let gi = ed.git_log_view[row]
-                                    let hash = ed.git_commits[gi].hash
-                                    let _ = ed.git_log_select_commit(hash)
-                                    changed = true
-                                }
-                            }
-                            HitTarget::TabClose(idx) => {
-                                dragging = false
-                                let _ = ed.close_tab_at(idx)
-                                let _ = ed.set_tab_hover(-1i32)
-                                let _ = ed.set_tab_close_hover(tab_close_hit(&ed, mx, my) as i32)
-                                changed = true
-                            }
-                            HitTarget::NewTab => {
-                                dragging = false
-                                ed.git_log_filter_focus = false
-                                let _ = ed.new_untitled()
-                                ed.editor_focused = true
-                                changed = true
-                            }
-                            HitTarget::Sidebar(idx) => {
-                                dragging = false
-                                ed.git_log_filter_focus = false
-                                ed.editor_focused = false
-                                if idx < ed.workspace.tree.len() {
-                                    let ent_path = ed.workspace.tree[idx].path
-                                    let ent_is_dir = ed.workspace.tree[idx].is_dir
-                                    if ent_is_dir {
-                                        let opened = ed.workspace.toggle_expanded(ent_path)
-                                        ed.refresh_tree()
-                                        let sb_max = sidebar_max_scroll(&ed, cur_h as f32)
-                                        let sb_cur = ed.sidebar_scroll
-                                        let _ = ed.set_sidebar_scroll(sb_cur, sb_max)
-                                        if opened {
-                                            ed.status = "Expanded " + ent_path
-                                        } else {
-                                            ed.status = "Collapsed " + ent_path
-                                        }
-                                        // 展开/折叠会改变扁平行索引，按当前指针位置重算悬停行。
-                                        let _ = ed.set_sidebar_hover(sidebar_hover_index(&ed, mx, my, cur_w as f32, cur_h as f32))
-                                        changed = true
-                                    } else {
-                                        let opened: usize? = ed.open_file(ent_path) or { let msg = e; ed.status = msg; changed = true; None }
-                                        match opened {
-                                            Some(_) => { changed = true }
-                                            None => {}
-                                        }
-                                    }
-                                }
-                            }
-                            HitTarget::Tab(idx) => {
-                                dragging = false
-                                ed.git_log_filter_focus = false
-                                if ed.switch_to(idx) {
-                                    changed = true
-                                }
-                            }
-                            HitTarget::FoldToggle(line) => {
-                                dragging = false
-                                ed.terminal_blur()
-                                ed.git_log_filter_focus = false
-                                ed.editor_focused = true
-                                if ed.toggle_fold_line(line) {
-                                    changed = true
-                                }
-                            }
-                            HitTarget::Editor(pos) => {
-                                ed.terminal_blur()
-                                ed.git_log_filter_focus = false
-                                ed.editor_focused = true
-                                let click_now = monotonic_ms()
-                                let click_count = next_click_count(click_prev_ms, click_prev_x, click_prev_y, click_prev_count, click_now, mx, my)
-                                click_prev_ms = click_now
-                                click_prev_x = mx
-                                click_prev_y = my
-                                click_prev_count = click_count
-                                let in_gutter = editor_gutter_hit(&ed, mx, my, cur_w as f32)
-                                drag_select_mode = 0i32
-                                let mut selected_by_click = false
-                                if in_gutter || click_count == 3i32 {
-                                    // 行号栏点击或编辑区三击：选中整行（含行尾换行符），可继续按行拖选。
-                                    drag_line_anchor = pos.line
-                                    drag_select_mode = 3i32
-                                    if ed.select_line_at(pos.line) {
-                                        dragging = true
-                                        changed = true
-                                        selected_by_click = true
-                                    }
-                                } else if click_count == 2i32 {
-                                    // 双击选词（英文/数字/下划线、汉字、假名等同类字符区间），可继续按词拖选。
-                                    let wb = ed.word_bounds_at(pos.line, pos.col)
-                                    drag_word_line = wb.line
-                                    drag_word_start_col = wb.start_col
-                                    drag_word_end_col = wb.end_col
-                                    drag_select_mode = 2i32
-                                    if ed.select_word_at(pos.line, pos.col) {
-                                        dragging = true
-                                        changed = true
-                                        selected_by_click = true
-                                    }
-                                }
-                                if !selected_by_click {
-                                    if ed.click_at(pos.line, pos.col) {
-                                        dragging = true
-                                        drag_select_mode = 0i32
-                                        changed = true
-                                    } else {
-                                        dragging = false
-                                    }
-                                }
-                            }
-                            HitTarget::None => {
-                                dragging = false
-                                // 沉浸式顶栏空白处：用最近一次按下事件启动 AppKit 原生窗口拖动。
-                                if chrome_drag_at(&ed, mx, my, cur_w as f32) {
-                                    let _ = window_begin_drag(window)
-                                }
-                            }
-                            _ => { dragging = false }
                         }
-                    }
-                }
-            } else if kind == MOUSE_DOWN && button == MOUSE_BUTTON_RIGHT {
-                if !ed.settings_open && !ed.is_palette_open() {
-                    let tab_r = tab_index_at(&ed, mx, my)
-                    if tab_r >= 0i64 {
-                        if ed.open_tab_menu(tab_r as i32, mx, my) {
-                            changed = true
+                        HitTarget::Tab(idx) => {
+                            st.dragging = false
+                            st.ed.git_log_filter_focus = false
+                            if st.ed.switch_to(idx) {
+                                changed = true
+                            }
                         }
-                    }
-                }
-            } else if kind == MOUSE_MOVE && scroll_drag_mode == 0i32 {
-                let move_region = scroll_hover_region_at(&ed, mx, my, cur_w as f32, cur_h as f32)
-                if ed.set_scroll_hover(move_region) {
-                    changed = true
-                }
-                let move_thumb = scrollbar_thumb_hover_at(&ed, mx, my, cur_w as f32, cur_h as f32)
-                if ed.set_scrollbar_hover(move_thumb) {
-                    changed = true
-                }
-                let move_chrome = chrome_hover_at(&ed, mx, my)
-                if ed.set_chrome_hover(move_chrome) {
-                    changed = true
-                }
-                let move_tab = tab_hover_at(&ed, mx, my)
-                if ed.set_tab_hover(move_tab) {
-                    changed = true
-                }
-                let move_close = tab_close_hit(&ed, mx, my) as i32
-                if ed.set_tab_close_hover(move_close) {
-                    changed = true
-                }
-                let mut move_tab_hover = -1i32
-                let mut move_tab_close_hover = -1i32
-                let mut move_new_hover = false
-                if terminal_is_visible(&ed) {
-                    move_tab_hover = terminal_tab_hover_at(&ed, mx, my, cur_h as f32)
-                    move_tab_close_hover = terminal_tab_close_hit(&ed, mx, my, cur_h as f32) as i32
-                    move_new_hover = terminal_new_tab_hit(&ed, mx, my, cur_h as f32)
-                }
-                if ed.terminal_tab_hover != move_tab_hover {
-                    ed.terminal_tab_hover = move_tab_hover
-                    changed = true
-                }
-                if ed.terminal_tab_close_hover != move_tab_close_hover {
-                    ed.terminal_tab_close_hover = move_tab_close_hover
-                    changed = true
-                }
-                if ed.terminal_new_hover != move_new_hover {
-                    ed.terminal_new_hover = move_new_hover
-                    changed = true
-                }
-                let move_status = status_hover_at_ed(&ed, mx, my, cur_w as f32, cur_h as f32)
-                if ed.set_status_hover(move_status) {
-                    changed = true
-                }
-                let move_gutter = editor_gutter_hit(&ed, mx, my, cur_w as f32)
-                if ed.set_gutter_hover(move_gutter) {
-                    changed = true
-                }
-                if !dragging {
-                    let hover_idx = sidebar_hover_index(&ed, mx, my, cur_w as f32, cur_h as f32)
-                    if ed.set_sidebar_hover(hover_idx) {
-                        changed = true
-                    }
-                    let ib_hover = inline_blame_hit_at(&ed, mx, my, cur_w as f32)
-                    if ed.set_inline_blame_hover(ib_hover, mx, my) {
-                        changed = true
-                    }
-                }
-            } else if kind == MOUSE_DRAG && scroll_drag_mode != 0i32 {
-                if scroll_drag_mode == 1i32 {
-                    if ed.set_scroll_hover(1i32) {
-                        changed = true
-                    }
-                    if ed.set_scrollbar_hover(1i32) {
-                        changed = true
-                    }
-                    let g = sidebar_scrollbar_geom(&ed, cur_h as f32)
-                    let off = scrollbar_offset_for_y(&g, my, scroll_drag_grab)
-                    if ed.set_sidebar_scroll(off, g.max_scroll) {
-                        changed = true
-                    }
-                } else if scroll_drag_mode == 2i32 {
-                    if ed.set_scroll_hover(SCROLL_HOVER_EDITOR) {
-                        changed = true
-                    }
-                    if ed.set_scrollbar_hover(SCROLL_HOVER_EDITOR) {
-                        changed = true
-                    }
-                    let g = editor_scrollbar_geom(&ed, cur_w as f32, cur_h as f32)
-                    let off = scrollbar_offset_for_y(&g, my, scroll_drag_grab)
-                    let delta = off as i64 - ed.viewport_top as i64
-                    if ed.scroll_by(delta) {
-                        changed = true
-                    }
-                } else if scroll_drag_mode == 4i32 {
-                    if ed.set_scroll_hover(SCROLL_HOVER_GIT_BRANCH) {
-                        changed = true
-                    }
-                    if ed.set_scrollbar_hover(SCROLL_HOVER_GIT_BRANCH) {
-                        changed = true
-                    }
-                    let g = git_log_branch_scrollbar_geom(&ed, cur_w as f32, cur_h as f32)
-                    let off = scrollbar_offset_for_y(&g, my, scroll_drag_grab)
-                    if ed.git_log_set_branch_scroll(off, g.max_scroll) {
-                        changed = true
-                    }
-                } else if scroll_drag_mode == 5i32 {
-                    if ed.set_scroll_hover(SCROLL_HOVER_GIT_COMMITS) {
-                        changed = true
-                    }
-                    if ed.set_scrollbar_hover(SCROLL_HOVER_GIT_COMMITS) {
-                        changed = true
-                    }
-                    let g = git_log_commit_scrollbar_geom(&ed, cur_w as f32, cur_h as f32)
-                    let off = scrollbar_offset_for_y(&g, my, scroll_drag_grab)
-                    if ed.git_log_set_scroll(off, g.max_scroll) {
-                        changed = true
-                    }
-                } else if scroll_drag_mode == 6i32 {
-                    if ed.set_scroll_hover(SCROLL_HOVER_GIT_DETAIL) {
-                        changed = true
-                    }
-                    if ed.set_scrollbar_hover(SCROLL_HOVER_GIT_DETAIL) {
-                        changed = true
-                    }
-                    let g = git_log_detail_scrollbar_geom(&ed, cur_w as f32, cur_h as f32)
-                    let off = scrollbar_offset_for_y(&g, my, scroll_drag_grab)
-                    if ed.git_log_set_detail_scroll(off, g.max_scroll) {
-                        changed = true
-                    }
-                } else {
-                    if ed.set_scroll_hover(SCROLL_HOVER_EDITOR) {
-                        changed = true
-                    }
-                    if ed.set_scrollbar_hover(SCROLL_HOVER_EDITOR_H) {
-                        changed = true
-                    }
-                    let g = editor_hscrollbar_geom(&ed, cur_w as f32, cur_h as f32)
-                    let off = hscrollbar_offset_for_x(&g, mx, scroll_drag_grab)
-                    if ed.set_h_scroll(off, g.max_scroll) {
-                        changed = true
-                    }
-                }
-            } else if kind == MOUSE_DRAG && dragging {
-                // 拖到编辑区上下边缘外时逐事件滚动一行，再按钳制后的位置扩展选区。
-                let top_y = lines_top()
-                let bottom_y = top_y + (ed.viewport_lines as f32) * LINE_HEIGHT
-                if my > bottom_y {
-                    if ed.scroll_by(1i64) {
-                        changed = true
-                    }
-                } else if my < top_y {
-                    if ed.scroll_by(-1i64) {
-                        changed = true
-                    }
-                }
-                match editor_drag_pos_at_in(&ed, mx, my, cur_w as f32) {
-                    Some(pos) => {
-                        let mut moved_sel = false
-                        if drag_select_mode == 3i32 {
-                            moved_sel = ed.extend_line_selection_to(drag_line_anchor, pos.line)
-                        } else if drag_select_mode == 2i32 {
-                            moved_sel = ed.extend_word_selection_to(drag_word_line, drag_word_start_col, drag_word_end_col, pos)
-                        } else {
-                            moved_sel = ed.extend_selection_to(pos)
+                        HitTarget::FoldToggle(line) => {
+                            st.dragging = false
+                            st.ed.terminal_blur()
+                            st.ed.git_log_filter_focus = false
+                            st.ed.editor_focused = true
+                            if st.ed.toggle_fold_line(line) {
+                                changed = true
+                            }
                         }
-                        if moved_sel {
-                            changed = true
+                        HitTarget::Editor(pos) => {
+                            st.ed.terminal_blur()
+                            st.ed.git_log_filter_focus = false
+                            st.ed.editor_focused = true
+                            let click_now = monotonic_ms()
+                            let click_count = next_click_count(st.click_prev_ms, st.click_prev_x, st.click_prev_y, st.click_prev_count, click_now, mx, my)
+                            st.click_prev_ms = click_now
+                            st.click_prev_x = mx
+                            st.click_prev_y = my
+                            st.click_prev_count = click_count
+                            let in_gutter = editor_gutter_hit(&st.ed, mx, my, cur_w as f32)
+                            st.drag_select_mode = 0i32
+                            let mut selected_by_click = false
+                            if in_gutter || click_count == 3i32 {
+                                st.drag_line_anchor = pos.line
+                                st.drag_select_mode = 3i32
+                                if st.ed.select_line_at(pos.line) {
+                                    st.dragging = true
+                                    changed = true
+                                    selected_by_click = true
+                                }
+                            } else if click_count == 2i32 {
+                                let wb = st.ed.word_bounds_at(pos.line, pos.col)
+                                st.drag_word_line = wb.line
+                                st.drag_word_start_col = wb.start_col
+                                st.drag_word_end_col = wb.end_col
+                                st.drag_select_mode = 2i32
+                                if st.ed.select_word_at(pos.line, pos.col) {
+                                    st.dragging = true
+                                    changed = true
+                                    selected_by_click = true
+                                }
+                            }
+                            if !selected_by_click {
+                                if st.ed.click_at(pos.line, pos.col) {
+                                    st.dragging = true
+                                    st.drag_select_mode = 0i32
+                                    changed = true
+                                } else {
+                                    st.dragging = false
+                                }
+                            }
                         }
+                        HitTarget::None => {
+                            st.dragging = false
+                            if chrome_drag_at(&st.ed, mx, my, cur_w as f32) {
+                                request_window_drag()
+                            }
+                        }
+                        _ => { st.dragging = false }
                     }
-                    None => {}
                 }
-            } else if kind == MOUSE_UP {
-                dragging = false
-                scroll_drag_mode = 0i32
-                let up_region = scroll_hover_region_at(&ed, mx, my, cur_w as f32, cur_h as f32)
-                if ed.set_scroll_hover(up_region) {
+            }
+        } else if mkind == MOUSE_DOWN && button == MOUSE_BUTTON_RIGHT {
+            if !st.ed.settings_open && !st.ed.is_palette_open() {
+                let tab_r = tab_index_at(&st.ed, mx, my)
+                if tab_r >= 0i64 {
+                    if st.ed.open_tab_menu(tab_r as i32, mx, my) {
+                        changed = true
+                    }
+                }
+            }
+        } else if mkind == MOUSE_MOVE && st.scroll_drag_mode == 0i32 {
+            let move_region = scroll_hover_region_at(&st.ed, mx, my, cur_w as f32, cur_h as f32)
+            if st.ed.set_scroll_hover(move_region) {
+                changed = true
+            }
+            let move_thumb = scrollbar_thumb_hover_at(&st.ed, mx, my, cur_w as f32, cur_h as f32)
+            if st.ed.set_scrollbar_hover(move_thumb) {
+                changed = true
+            }
+            let move_chrome = chrome_hover_at(&st.ed, mx, my)
+            if st.ed.set_chrome_hover(move_chrome) {
+                changed = true
+            }
+            let move_tab = tab_hover_at(&st.ed, mx, my)
+            if st.ed.set_tab_hover(move_tab) {
+                changed = true
+            }
+            let move_close = tab_close_hit(&st.ed, mx, my) as i32
+            if st.ed.set_tab_close_hover(move_close) {
+                changed = true
+            }
+            let mut move_tab_hover = -1i32
+            let mut move_tab_close_hover = -1i32
+            let mut move_new_hover = false
+            if terminal_is_visible(&st.ed) {
+                move_tab_hover = terminal_tab_hover_at(&st.ed, mx, my, cur_h as f32)
+                move_tab_close_hover = terminal_tab_close_hit(&st.ed, mx, my, cur_h as f32) as i32
+                move_new_hover = terminal_new_tab_hit(&st.ed, mx, my, cur_h as f32)
+            }
+            if st.ed.terminal_tab_hover != move_tab_hover {
+                st.ed.terminal_tab_hover = move_tab_hover
+                changed = true
+            }
+            if st.ed.terminal_tab_close_hover != move_tab_close_hover {
+                st.ed.terminal_tab_close_hover = move_tab_close_hover
+                changed = true
+            }
+            if st.ed.terminal_new_hover != move_new_hover {
+                st.ed.terminal_new_hover = move_new_hover
+                changed = true
+            }
+            let move_status = status_hover_at_ed(&st.ed, mx, my, cur_w as f32, cur_h as f32)
+            if st.ed.set_status_hover(move_status) {
+                changed = true
+            }
+            let move_gutter = editor_gutter_hit(&st.ed, mx, my, cur_w as f32)
+            if st.ed.set_gutter_hover(move_gutter) {
+                changed = true
+            }
+            if !st.dragging {
+                let hover_idx = sidebar_hover_index(&st.ed, mx, my, cur_w as f32, cur_h as f32)
+                if st.ed.set_sidebar_hover(hover_idx) {
                     changed = true
                 }
-                let up_thumb = scrollbar_thumb_hover_at(&ed, mx, my, cur_w as f32, cur_h as f32)
-                if ed.set_scrollbar_hover(up_thumb) {
-                    changed = true
-                }
-                let up_chrome = chrome_hover_at(&ed, mx, my)
-                if ed.set_chrome_hover(up_chrome) {
-                    changed = true
-                }
-                let up_tab = tab_hover_at(&ed, mx, my)
-                if ed.set_tab_hover(up_tab) {
-                    changed = true
-                }
-                let up_close = tab_close_hit(&ed, mx, my) as i32
-                if ed.set_tab_close_hover(up_close) {
-                    changed = true
-                }
-                let up_status = status_hover_at_ed(&ed, mx, my, cur_w as f32, cur_h as f32)
-                if ed.set_status_hover(up_status) {
-                    changed = true
-                }
-                let up_gutter = editor_gutter_hit(&ed, mx, my, cur_w as f32)
-                if ed.set_gutter_hover(up_gutter) {
+                let ib_hover = inline_blame_hit_at(&st.ed, mx, my, cur_w as f32)
+                if st.ed.set_inline_blame_hover(ib_hover, mx, my) {
                     changed = true
                 }
             }
-            if changed {
+        } else if mkind == MOUSE_DRAG && st.scroll_drag_mode != 0i32 {
+            if st.scroll_drag_mode == 1i32 {
+                if st.ed.set_scroll_hover(1i32) {
+                    changed = true
+                }
+                if st.ed.set_scrollbar_hover(1i32) {
+                    changed = true
+                }
+                let g = sidebar_scrollbar_geom(&st.ed, cur_h as f32)
+                let off = scrollbar_offset_for_y(&g, my, st.scroll_drag_grab)
+                if st.ed.set_sidebar_scroll(off, g.max_scroll) {
+                    changed = true
+                }
+            } else if st.scroll_drag_mode == 2i32 {
+                if st.ed.set_scroll_hover(SCROLL_HOVER_EDITOR) {
+                    changed = true
+                }
+                if st.ed.set_scrollbar_hover(SCROLL_HOVER_EDITOR) {
+                    changed = true
+                }
+                let g = editor_scrollbar_geom(&st.ed, cur_w as f32, cur_h as f32)
+                let off = scrollbar_offset_for_y(&g, my, st.scroll_drag_grab)
+                let delta = off as i64 - st.ed.viewport_top as i64
+                if st.ed.scroll_by(delta) {
+                    changed = true
+                }
+            } else if st.scroll_drag_mode == 4i32 {
+                if st.ed.set_scroll_hover(SCROLL_HOVER_GIT_BRANCH) {
+                    changed = true
+                }
+                if st.ed.set_scrollbar_hover(SCROLL_HOVER_GIT_BRANCH) {
+                    changed = true
+                }
+                let g = git_log_branch_scrollbar_geom(&st.ed, cur_w as f32, cur_h as f32)
+                let off = scrollbar_offset_for_y(&g, my, st.scroll_drag_grab)
+                if st.ed.git_log_set_branch_scroll(off, g.max_scroll) {
+                    changed = true
+                }
+            } else if st.scroll_drag_mode == 5i32 {
+                if st.ed.set_scroll_hover(SCROLL_HOVER_GIT_COMMITS) {
+                    changed = true
+                }
+                if st.ed.set_scrollbar_hover(SCROLL_HOVER_GIT_COMMITS) {
+                    changed = true
+                }
+                let g = git_log_commit_scrollbar_geom(&st.ed, cur_w as f32, cur_h as f32)
+                let off = scrollbar_offset_for_y(&g, my, st.scroll_drag_grab)
+                if st.ed.git_log_set_scroll(off, g.max_scroll) {
+                    changed = true
+                }
+            } else if st.scroll_drag_mode == 6i32 {
+                if st.ed.set_scroll_hover(SCROLL_HOVER_GIT_DETAIL) {
+                    changed = true
+                }
+                if st.ed.set_scrollbar_hover(SCROLL_HOVER_GIT_DETAIL) {
+                    changed = true
+                }
+                let g = git_log_detail_scrollbar_geom(&st.ed, cur_w as f32, cur_h as f32)
+                let off = scrollbar_offset_for_y(&g, my, st.scroll_drag_grab)
+                if st.ed.git_log_set_detail_scroll(off, g.max_scroll) {
+                    changed = true
+                }
+            } else {
+                if st.ed.set_scroll_hover(SCROLL_HOVER_EDITOR) {
+                    changed = true
+                }
+                if st.ed.set_scrollbar_hover(SCROLL_HOVER_EDITOR_H) {
+                    changed = true
+                }
+                let g = editor_hscrollbar_geom(&st.ed, cur_w as f32, cur_h as f32)
+                let off = hscrollbar_offset_for_x(&g, mx, st.scroll_drag_grab)
+                if st.ed.set_h_scroll(off, g.max_scroll) {
+                    changed = true
+                }
+            }
+        } else if mkind == MOUSE_DRAG && st.dragging {
+            let top_y = lines_top()
+            let bottom_y = top_y + (st.ed.viewport_lines as f32) * LINE_HEIGHT
+            if my > bottom_y {
+                if st.ed.scroll_by(1i64) {
+                    changed = true
+                }
+            } else if my < top_y {
+                if st.ed.scroll_by(-1i64) {
+                    changed = true
+                }
+            }
+            match editor_drag_pos_at_in(&st.ed, mx, my, cur_w as f32) {
+                Some(pos) => {
+                    let mut moved_sel = false
+                    if st.drag_select_mode == 3i32 {
+                        moved_sel = st.ed.extend_line_selection_to(st.drag_line_anchor, pos.line)
+                    } else if st.drag_select_mode == 2i32 {
+                        moved_sel = st.ed.extend_word_selection_to(st.drag_word_line, st.drag_word_start_col, st.drag_word_end_col, pos)
+                    } else {
+                        moved_sel = st.ed.extend_selection_to(pos)
+                    }
+                    if moved_sel {
+                        changed = true
+                    }
+                }
+                None => {}
+            }
+        } else if mkind == MOUSE_UP {
+            st.dragging = false
+            st.scroll_drag_mode = 0i32
+            let up_region = scroll_hover_region_at(&st.ed, mx, my, cur_w as f32, cur_h as f32)
+            if st.ed.set_scroll_hover(up_region) {
+                changed = true
+            }
+            let up_thumb = scrollbar_thumb_hover_at(&st.ed, mx, my, cur_w as f32, cur_h as f32)
+            if st.ed.set_scrollbar_hover(up_thumb) {
+                changed = true
+            }
+            let up_chrome = chrome_hover_at(&st.ed, mx, my)
+            if st.ed.set_chrome_hover(up_chrome) {
+                changed = true
+            }
+            let up_tab = tab_hover_at(&st.ed, mx, my)
+            if st.ed.set_tab_hover(up_tab) {
+                changed = true
+            }
+            let up_close = tab_close_hit(&st.ed, mx, my) as i32
+            if st.ed.set_tab_close_hover(up_close) {
+                changed = true
+            }
+            let up_status = status_hover_at_ed(&st.ed, mx, my, cur_w as f32, cur_h as f32)
+            if st.ed.set_status_hover(up_status) {
+                changed = true
+            }
+            let up_gutter = editor_gutter_hit(&st.ed, mx, my, cur_w as f32)
+            if st.ed.set_gutter_hover(up_gutter) {
+                changed = true
+            }
+        }
+        if changed {
+            render_needed = true
+        }
+    } else if kind == EVENT_SCROLL && st.ed.tab_menu.open {
+        // 标签右键菜单打开时吞掉滚轮，不滚动下方区域。
+    } else if kind == EVENT_SCROLL && st.ed.settings_open {
+        let precise = ev.scroll_precise
+        let raw_dy = ev.scroll_dy
+        let alt_wheel = (ev.modifiers & MOD_ALT) != 0
+        if precise {
+            st.settings_scroll_acc.reset()
+        }
+        let v_delta_px = wheel_scroll_px(raw_dy, precise, SETTINGS_ROW_H, alt_wheel)
+        let step = st.settings_scroll_acc.push_px(v_delta_px)
+        if step != 0 {
+            if st.ed.settings_scroll_by(step as f32) {
                 render_needed = true
             }
-        } else if ev == EVENT_SCROLL && ed.tab_menu.open {
-            // 标签右键菜单打开时吞掉滚轮，不滚动下方区域。
-        } else if ev == EVENT_SCROLL && ed.settings_open {
-            let precise = event_scroll_precise(window) != 0
-            let raw_dy = event_scroll_dy(window)
-            let alt_wheel = (event_modifiers(window) & MOD_ALT) != 0
-            if precise {
-                settings_scroll_acc.reset()
-            }
-            let v_delta_px = wheel_scroll_px(raw_dy, precise, SETTINGS_ROW_H, alt_wheel)
-            let step = settings_scroll_acc.push_px(v_delta_px)
-            if step != 0 {
-                if ed.settings_scroll_by(step as f32) {
-                    render_needed = true
-                }
-            }
-        } else if ev == EVENT_SCROLL {
-            let precise = event_scroll_precise(window) != 0
-            let raw_dy = event_scroll_dy(window)
-            let wheel_dx = event_scroll_dx(window)
-            let wheel_x = event_mouse_x(window) as f32
-            let wheel_y = event_mouse_y(window) as f32
-            let wheel_mods = event_modifiers(window)
-            let shift_wheel = (wheel_mods & MOD_SHIFT) != 0
-            let alt_wheel = (wheel_mods & MOD_ALT) != 0
-            // 滚轮按鼠标悬停位置路由到指针下方的窗格，与键盘焦点无关（终端不再需要先聚焦才能滚）。
-            let wheel_region = wheel_region_at(&ed, wheel_x, wheel_y, cur_w as f32, cur_h as f32)
-            if wheel_region != last_wheel_region {
-                last_wheel_region = wheel_region
-                scroll_acc.reset()
-                h_scroll_acc = 0.0f32
-                term_scroll_acc = 0.0f32
-            }
-            let pointer_in_editor = wheel_region == WHEEL_REGION_EDITOR
-            let mut h_scrolled = false
-            let mut glide_target = GLIDE_TARGET_NONE
-            let mut glide_delta_px = 0.0f32
-            if precise {
-                wheel_glide.clear()
-                glide_acc.reset()
-            }
-            // 纵向逻辑像素增量（正数向下）；Shift+滚轮/横向轮需转横向时置 0。
-            let mut v_delta_px = wheel_scroll_px(raw_dy, precise, LINE_HEIGHT, alt_wheel)
-            if pointer_in_editor {
-                let h_max = editor_h_max_scroll(&ed, cur_w as f32)
-                let abs_dx = if wheel_dx < 0.0f32 { -wheel_dx } else { wheel_dx }
-                let abs_dy = if raw_dy < 0.0f32 { -raw_dy } else { raw_dy }
-                if shift_wheel && wheel_dx == 0.0f32 && !precise {
-                    // 鼠标滚轮按住 Shift：竖直格数按横向字符步长（每格 3 个字符宽）滚动，同样走平滑过渡。
+        }
+    } else if kind == EVENT_SCROLL {
+        let precise = ev.scroll_precise
+        let raw_dy = ev.scroll_dy
+        let wheel_dx = ev.scroll_dx
+        let wheel_x = ev.mouse_x
+        let wheel_y = ev.mouse_y
+        let wheel_mods = ev.modifiers
+        let cur_w = st.cur_w
+        let cur_h = st.cur_h
+        let shift_wheel = (wheel_mods & MOD_SHIFT) != 0
+        let alt_wheel = (wheel_mods & MOD_ALT) != 0
+        let wheel_region = wheel_region_at(&st.ed, wheel_x, wheel_y, cur_w as f32, cur_h as f32)
+        if wheel_region != st.last_wheel_region {
+            st.last_wheel_region = wheel_region
+            st.scroll_acc.reset()
+            st.h_scroll_acc = 0.0f32
+            st.term_scroll_acc = 0.0f32
+        }
+        let pointer_in_editor = wheel_region == WHEEL_REGION_EDITOR
+        let mut h_scrolled = false
+        let mut glide_target = GLIDE_TARGET_NONE
+        let mut glide_delta_px = 0.0f32
+        if precise {
+            st.wheel_glide.clear()
+            st.glide_acc.reset()
+        }
+        let mut v_delta_px = wheel_scroll_px(raw_dy, precise, LINE_HEIGHT, alt_wheel)
+        if pointer_in_editor {
+            let h_max = editor_h_max_scroll(&st.ed, cur_w as f32)
+            let abs_dx = if wheel_dx < 0.0f32 { -wheel_dx } else { wheel_dx }
+            let abs_dy = if raw_dy < 0.0f32 { -raw_dy } else { raw_dy }
+            if shift_wheel && wheel_dx == 0.0f32 && !precise {
+                glide_target = GLIDE_TARGET_EDITOR_H
+                glide_delta_px = wheel_line_px(-raw_dy, CHAR_WIDTH, alt_wheel)
+                v_delta_px = 0.0f32
+            } else if wheel_dx != 0.0f32 && abs_dx > abs_dy {
+                if precise {
+                    st.h_scroll_acc = st.h_scroll_acc + wheel_dx
+                    let mut hstep = st.h_scroll_acc as i64
+                    st.h_scroll_acc = st.h_scroll_acc - (hstep as f32)
+                    if hstep != 0 {
+                        h_scrolled = st.ed.scroll_horizontal_by(-hstep, h_max)
+                    }
+                } else {
                     glide_target = GLIDE_TARGET_EDITOR_H
-                    glide_delta_px = wheel_line_px(-raw_dy, CHAR_WIDTH, alt_wheel)
-                    v_delta_px = 0.0f32
-                } else if wheel_dx != 0.0f32 && abs_dx > abs_dy {
-                    // 横向滚动/触控板横向滑动：按事件主方向只滚横向，避免斜向滚动时左右抖动。
-                    if precise {
-                        h_scroll_acc = h_scroll_acc + wheel_dx
-                        let mut hstep = h_scroll_acc as i64
-                        h_scroll_acc = h_scroll_acc - (hstep as f32)
-                        if hstep != 0 {
-                            h_scrolled = ed.scroll_horizontal_by(-hstep, h_max)
-                        }
-                    } else {
-                        glide_target = GLIDE_TARGET_EDITOR_H
-                        glide_delta_px = -wheel_line_px(wheel_dx, CHAR_WIDTH, alt_wheel)
-                    }
-                    v_delta_px = 0.0f32
-                } else if wheel_dx != 0.0f32 {
-                    // 竖直为主方向：忽略伴生的横向分量，并清掉旧的横向余量。
-                    h_scroll_acc = 0.0f32
+                    glide_delta_px = -wheel_line_px(wheel_dx, CHAR_WIDTH, alt_wheel)
                 }
+                v_delta_px = 0.0f32
+            } else if wheel_dx != 0.0f32 {
+                st.h_scroll_acc = 0.0f32
             }
-            if !precise && glide_target == GLIDE_TARGET_NONE && (wheel_region == WHEEL_REGION_SIDEBAR || wheel_region == WHEEL_REGION_EDITOR) && v_delta_px != 0.0f32 {
-                glide_target = if wheel_region == WHEEL_REGION_SIDEBAR { GLIDE_TARGET_SIDEBAR } else { GLIDE_TARGET_EDITOR }
-                glide_delta_px = v_delta_px
+        }
+        if !precise && glide_target == GLIDE_TARGET_NONE && (wheel_region == WHEEL_REGION_SIDEBAR || wheel_region == WHEEL_REGION_EDITOR) && v_delta_px != 0.0f32 {
+            glide_target = if wheel_region == WHEEL_REGION_SIDEBAR { GLIDE_TARGET_SIDEBAR } else { GLIDE_TARGET_EDITOR }
+            glide_delta_px = v_delta_px
+        }
+        let mut term_lines = 0i32
+        let mut v_step = 0i32
+        if wheel_region == WHEEL_REGION_TERMINAL {
+            if st.wheel_glide.active {
+                let old_target = st.wheel_glide.target
+                let rest = st.wheel_glide.rest()
+                if rest != 0.0f32 {
+                    let _ = apply_glide_px(&mut st.ed, &mut st.glide_acc, old_target, rest, cur_w, cur_h)
+                }
+                st.glide_acc.reset()
+                st.wheel_glide.clear()
             }
-            let mut term_lines = 0i32
-            let mut v_step = 0i32
-            if wheel_region == WHEEL_REGION_TERMINAL {
-                if wheel_glide.active {
-                    let old_target = wheel_glide.target
-                    let rest = wheel_glide.rest()
-                    if rest != 0.0f32 {
-                        let _ = apply_glide_px(&mut ed, &mut glide_acc, old_target, rest, cur_w, cur_h)
-                    }
-                    glide_acc.reset()
-                    wheel_glide.clear()
-                }
-                let lines_f = if precise {
-                    (-raw_dy) / PRECISE_LINE_PX
-                } else {
-                    (-raw_dy) * WHEEL_LINES
-                } + term_scroll_acc
-                term_lines = lines_f as i32
-                term_scroll_acc = lines_f - (term_lines as f32)
-            } else if glide_target != GLIDE_TARGET_NONE {
-                let now_ms = monotonic_ms()
-                let mut start_new = true
-                if wheel_glide.active {
-                    if wheel_glide.target == glide_target {
-                        if wheel_glide.extend(glide_delta_px, now_ms, WHEEL_GLIDE_MS) {
-                            start_new = false
-                        }
-                    } else {
-                        let old_target = wheel_glide.target
-                        let rest = wheel_glide.rest()
-                        if rest != 0.0f32 {
-                            let _ = apply_glide_px(&mut ed, &mut glide_acc, old_target, rest, cur_w, cur_h)
-                        }
-                        glide_acc.reset()
-                        wheel_glide.clear()
-                    }
-                }
-                if start_new {
-                    wheel_glide.start(glide_target, glide_delta_px, now_ms, WHEEL_GLIDE_MS)
-                    glide_mx = wheel_x
-                    glide_my = wheel_y
-                }
+            let lines_f = if precise {
+                (-raw_dy) / PRECISE_LINE_PX
             } else {
-                if wheel_glide.active {
-                    // 精确滚动或滚轮移到无平滑过渡的区域：先结算旧过渡剩余位移再结束。
-                    let old_target = wheel_glide.target
-                    let rest = wheel_glide.rest()
-                    if rest != 0.0f32 {
-                        let _ = apply_glide_px(&mut ed, &mut glide_acc, old_target, rest, cur_w, cur_h)
+                (-raw_dy) * WHEEL_LINES
+            } + st.term_scroll_acc
+            term_lines = lines_f as i32
+            st.term_scroll_acc = lines_f - (term_lines as f32)
+        } else if glide_target != GLIDE_TARGET_NONE {
+            let glide_now = monotonic_ms()
+            let mut start_new = true
+            if st.wheel_glide.active {
+                if st.wheel_glide.target == glide_target {
+                    if st.wheel_glide.extend(glide_delta_px, glide_now, WHEEL_GLIDE_MS) {
+                        start_new = false
                     }
-                    glide_acc.reset()
-                    wheel_glide.clear()
-                }
-                v_step = scroll_acc.push_px(v_delta_px)
-            }
-            let mut term_wheel_sent = false
-            let wheel_hover = ed.set_scroll_hover(scroll_hover_region_at(&ed, wheel_x, wheel_y, cur_w as f32, cur_h as f32))
-            let wheel_thumb = ed.set_scrollbar_hover(scrollbar_thumb_hover_at(&ed, wheel_x, wheel_y, cur_w as f32, cur_h as f32))
-            let scroll_hover_changed = wheel_hover || wheel_thumb
-            let wti = ed.terminal_active
-            let mut wheel_term_focused = false
-            if wti < ed.terminals.len() && ed.terminals[wti].visible && ed.terminals[wti].focused {
-                wheel_term_focused = true
-            }
-            if term_lines != 0 && wheel_region == WHEEL_REGION_TERMINAL && wheel_term_focused {
-                let term_top = terminal_top(cur_h as f32)
-                let wk = if term_lines < 0 { 3i32 } else { 4i32 }
-                if wheel_y >= term_top && wheel_y < workspace_height(cur_h as f32) && terminal_panel_mouse_at(&mut ed.terminals[wti], wk, 0i32, wheel_x - editor_origin_x(&ed), wheel_y, term_top, 0i32) {
-                    term_wheel_sent = true
+                } else {
+                    let old_target = st.wheel_glide.target
+                    let rest = st.wheel_glide.rest()
+                    if rest != 0.0f32 {
+                        let _ = apply_glide_px(&mut st.ed, &mut st.glide_acc, old_target, rest, cur_w, cur_h)
+                    }
+                    st.glide_acc.reset()
+                    st.wheel_glide.clear()
                 }
             }
-            let mut scrolled = false
-            if term_wheel_sent {
-                scrolled = true
-            } else if wheel_region == WHEEL_REGION_GIT_LOG {
-                // Git 日志三列都是按行索引滚动：先把滚轮增量折算成逻辑行数并用独立累积器凑整行，
-                // 不能把像素步长 v_step 直接当行数（否则一次滚轮会跳几十/几百行）。
-                let area = git_log_area_at(&ed, wheel_x, wheel_y, cur_w as f32, cur_h as f32)
-                let mut row_h = GIT_LOG_ROW_H
+            if start_new {
+                st.wheel_glide.start(glide_target, glide_delta_px, glide_now, WHEEL_GLIDE_MS)
+                st.glide_mx = wheel_x
+                st.glide_my = wheel_y
+            }
+        } else {
+            if st.wheel_glide.active {
+                let old_target = st.wheel_glide.target
+                let rest = st.wheel_glide.rest()
+                if rest != 0.0f32 {
+                    let _ = apply_glide_px(&mut st.ed, &mut st.glide_acc, old_target, rest, cur_w, cur_h)
+                }
+                st.glide_acc.reset()
+                st.wheel_glide.clear()
+            }
+            v_step = st.scroll_acc.push_px(v_delta_px)
+        }
+        let mut term_wheel_sent = false
+        let wheel_hover = st.ed.set_scroll_hover(scroll_hover_region_at(&st.ed, wheel_x, wheel_y, cur_w as f32, cur_h as f32))
+        let wheel_thumb = st.ed.set_scrollbar_hover(scrollbar_thumb_hover_at(&st.ed, wheel_x, wheel_y, cur_w as f32, cur_h as f32))
+        let scroll_hover_changed = wheel_hover || wheel_thumb
+        let wti = st.ed.terminal_active
+        let mut wheel_term_focused = false
+        if wti < st.ed.terminals.len() && st.ed.terminals[wti].visible && st.ed.terminals[wti].focused {
+            wheel_term_focused = true
+        }
+        if term_lines != 0 && wheel_region == WHEEL_REGION_TERMINAL && wheel_term_focused {
+            let term_top = terminal_top(cur_h as f32)
+            let wk = if term_lines < 0 { 3i32 } else { 4i32 }
+            if wheel_y >= term_top && wheel_y < workspace_height(cur_h as f32) && terminal_panel_mouse_at(&mut st.ed.terminals[wti], wk, 0i32, wheel_x - editor_origin_x(&st.ed), wheel_y, term_top, 0i32) {
+                term_wheel_sent = true
+            }
+        }
+        let mut scrolled = false
+        if term_wheel_sent {
+            scrolled = true
+        } else if wheel_region == WHEEL_REGION_GIT_LOG {
+            let area = git_log_area_at(&st.ed, wheel_x, wheel_y, cur_w as f32, cur_h as f32)
+            let mut row_h = GIT_LOG_ROW_H
+            if area == GIT_LOG_AREA_BRANCH {
+                row_h = GIT_LOG_BRANCH_ROW_H
+            } else if area == GIT_LOG_AREA_DETAIL {
+                row_h = GIT_LOG_DETAIL_ROW_H
+            }
+            if st.git_log_scroll_area != area {
+                st.git_log_scroll_acc.reset()
+                st.git_log_scroll_area = area
+            }
+            let row_delta_f = wheel_scroll_rows(raw_dy, precise, LINE_HEIGHT, row_h, alt_wheel)
+            let row_step = st.git_log_scroll_acc.push_px(row_delta_f)
+            if row_step != 0 {
                 if area == GIT_LOG_AREA_BRANCH {
-                    row_h = GIT_LOG_BRANCH_ROW_H
+                    let vis = git_log_branch_visible_rows(&st.ed, cur_h as f32)
+                    scrolled = st.ed.git_log_scroll_branch_by_visible(row_step as i64, vis)
                 } else if area == GIT_LOG_AREA_DETAIL {
-                    row_h = GIT_LOG_DETAIL_ROW_H
-                }
-                if git_log_scroll_area != area {
-                    git_log_scroll_acc.reset()
-                    git_log_scroll_area = area
-                }
-                let row_delta_f = wheel_scroll_rows(raw_dy, precise, LINE_HEIGHT, row_h, alt_wheel)
-                let row_step = git_log_scroll_acc.push_px(row_delta_f)
-                if row_step != 0 {
-                    if area == GIT_LOG_AREA_BRANCH {
-                        let vis = git_log_branch_visible_rows(&ed, cur_h as f32)
-                        scrolled = ed.git_log_scroll_branch_by_visible(row_step as i64, vis)
-                    } else if area == GIT_LOG_AREA_DETAIL {
-                        let vis = git_log_detail_visible_rows(&ed, cur_h as f32)
-                        let total = git_log_detail_row_count(&ed)
-                        scrolled = ed.git_log_scroll_detail_by_visible(row_step as i64, vis, total)
-                    } else {
-                        let vis = git_log_commit_visible_rows(&ed, cur_h as f32)
-                        scrolled = ed.git_log_scroll_by_visible(row_step as i64, vis)
-                    }
-                }
-            } else if wheel_region == WHEEL_REGION_TERMINAL {
-                if term_lines != 0 {
-                    terminal_panel_scroll(&mut ed.terminals[wti], term_lines)
-                    scrolled = true
-                }
-            } else if glide_target != GLIDE_TARGET_NONE && wheel_glide.active {
-                scrolled = true
-            } else if v_step != 0 {
-                if wheel_region == WHEEL_REGION_SIDEBAR {
-                    let max_scroll = sidebar_max_scroll(&ed, cur_h as f32)
-                    let did_scroll = ed.scroll_sidebar_by(v_step, max_scroll)
-                    // 滚轮滚动后同一指针位置指向别的行，重算悬停高亮。
-                    let _ = ed.set_sidebar_hover(sidebar_hover_index(&ed, wheel_x, wheel_y, cur_w as f32, cur_h as f32))
-                    scrolled = did_scroll
-                } else if wheel_region == WHEEL_REGION_EDITOR {
-                    scrolled = ed.scroll_by_px(v_step as f32, LINE_HEIGHT)
-                }
-            }
-            if (scrolled || h_scrolled) && ed.caret_focused() {
-                // 只有实际发生滚动才重置插入符闪烁；无溢出的文件/侧栏里空滚滚轮不打断闪烁。
-                last_blink_ms = monotonic_ms()
-                if !ed.cursor_blink_on {
-                    ed.cursor_blink_on = true
-                    blink_redraw_needed = true
-                }
-            }
-            if scrolled || h_scrolled || scroll_hover_changed {
-                render_needed = true
-            }
-        } else if ev == EVENT_NONE {
-            // wait_event 超时：每 WATCH_INTERVAL_MS 轮询一次文件监视，无变化不重绘。
-            let now = monotonic_ms()
-            if now - last_watch_ms >= WATCH_INTERVAL_MS {
-                last_watch_ms = now
-                let watch_changed = ed.poll_watch()
-                let svc_changed = tick_services(&mut ed)
-                if watch_changed || svc_changed {
-                    render_needed = true
-                }
-            }
-            // 参照 Winc Hot Exit：约每秒检查会话签名，变化时增量刷新会话与脏文档备份。
-            if now - last_session_ms >= 1000i64 {
-                last_session_ms = now
-                let sig = session_signature(&ed)
-                if sig != last_session_sig {
-                    last_session_sig = sig
-                    let _ = session_flush(&ed, session_dir)
-                }
-            }
-            // 空闲节拍：插入符相位翻转（无文档/终端聚焦/IME 组合时只更新时间戳，不闪烁）。
-            if now - last_blink_ms >= CURSOR_BLINK_MS {
-                last_blink_ms = now
-                if ed.caret_focused() && ed.has_active() && ed.ime_preedit.len() == 0 {
-                    ed.cursor_blink_on = !ed.cursor_blink_on
-                    render_needed = true
-                }
-            }
-        }
-        if blink_redraw_needed {
-            render_needed = true
-        }
-        // 侧栏折叠/展开过渡动画：按时间推进进度，变化时触发重绘。
-        let mut sidebar_anim_finishing = false
-        let sidebar_anim_was_active = ed.sidebar_anim_active
-        let sidebar_anim_step = ed.step_sidebar_anim(monotonic_ms())
-        if sidebar_anim_step {
-            render_needed = true
-            if sidebar_anim_was_active && !ed.sidebar_anim_active {
-                sidebar_anim_finishing = true
-            }
-        }
-        if ed.lsp_enabled {
-            if ed.lsp_tick() {
-                render_needed = true
-            }
-        }
-        if wheel_glide.active && running {
-            let now_glide = monotonic_ms()
-            let (gdelta, gdone) = wheel_glide.take_step(now_glide)
-            let gtarget = wheel_glide.target
-            if gdelta != 0.0f32 {
-                let did_glide = apply_glide_px(&mut ed, &mut glide_acc, gtarget, gdelta, cur_w, cur_h)
-                if did_glide && gtarget == GLIDE_TARGET_SIDEBAR {
-                    let hover_idx = sidebar_hover_index(&ed, glide_mx, glide_my, cur_w as f32, cur_h as f32)
-                    let _ = ed.set_sidebar_hover(hover_idx)
-                }
-            }
-            if gdone {
-                wheel_glide.clear()
-            }
-            render_needed = true
-        }
-        // 实时 FPS HUD：每轮主循环采样一次（内部按最小帧间隔节流），显示文本变化时重绘。
-        if running && hud_tick(&mut hud, monotonic_ms()) {
-            render_needed = true
-        }
-        // 终端独立岛切换会改变编辑器可用高度：可见性变化时重算视口行数并重绘。
-        let term_visible_now = terminal_is_visible(&ed)
-        if term_visible_now != last_term_visible {
-            last_term_visible = term_visible_now
-            let _ = ed.set_viewport_lines(viewport_lines_for_ed(&ed, cur_h as f32))
-            render_needed = true
-        }
-        if render_needed && running {
-            // Git 日志面板打开动画期间保持展开态行数：编辑区/侧栏高度由 transition 收缩裁剪，
-            // 若立刻按最终（扣掉日志岛）行数重算会让底部行瞬间消失出现空白。
-            let git_log_opening = ed.git_log_visible && (view_motion_active(&view_motion) || ed.git_log_visible != last_git_log_visible)
-            if git_log_opening {
-                let _ = ed.set_viewport_lines(viewport_lines_for_ed_expanded(&ed, cur_h as f32))
-            } else {
-                let _ = ed.set_viewport_lines(viewport_lines_for_ed(&ed, cur_h as f32))
-            }
-            last_git_log_visible = ed.git_log_visible
-            let motion_before = view_motion_active(&view_motion)
-            ed.ensure_git_blame()
-            let use_fast_anim = (ed.sidebar_anim_active || sidebar_anim_finishing) && sidebar_anim_fast_eligible(&ed, cur_w as f32) && !view_motion_active(&view_motion)
-            if use_fast_anim {
-                // 侧栏动画快速路径：裁切缓存底图 + 局部重绘叠加层，避免每帧整窗重绘文本。
-                last_frame_ms = monotonic_ms()
-                let off = render_sidebar_anim_frame(&mut ed, cur_w as f32, cur_h as f32, cur_scale, &mut acache, &hud)
-                let backing_stride = acache.backing.width * 4
-                let win_pw = (cur_w as f32 * cur_scale).ceil() as i32
-                let win_ph = (cur_h as f32 * cur_scale).ceil() as i32
-                let off_bytes = (off as i64 * 4i64) as usize
-                let _ = present_frame_rgba(window, &acache.backing.pixels[off_bytes..], win_pw, win_ph, backing_stride)
-                last_present_ms = monotonic_ms()
-            } else {
-                let now_render = monotonic_ms()
-                let mut queued = EVENT_NONE
-                let mut should_present = false
-                if now_render - last_present_ms >= 8i64 {
-                    should_present = true
+                    let vis = git_log_detail_visible_rows(&st.ed, cur_h as f32)
+                    let total = git_log_detail_row_count(&st.ed)
+                    scrolled = st.ed.git_log_scroll_detail_by_visible(row_step as i64, vis, total)
                 } else {
-                    let next_ev = poll_event(window)
-                    if next_ev == EVENT_NONE {
-                        should_present = true
-                    } else {
-                        queued = next_ev
-                    }
-                }
-                if should_present {
-                    last_frame_ms = monotonic_ms()
-                    let out = render_frame_motion_cached_hud(&ed, cur_w as f32, cur_h as f32, cur_scale, monotonic_ms(), &mut view_motion, &mut fstate, &mut fbmp, &hud)
-                    if out.redrawn {
-                        let bw = fbmp.width
-                        let bh = fbmp.height
-                        let _ = present_frame_rgba(window, &fbmp.pixels[..], bw, bh, bw * 4)
-                    }
-                    last_present_ms = monotonic_ms()
-                }
-                if queued != EVENT_NONE {
-                    pending_ev = queued
+                    let vis = git_log_commit_visible_rows(&st.ed, cur_h as f32)
+                    scrolled = st.ed.git_log_scroll_by_visible(row_step as i64, vis)
                 }
             }
-            if motion_before && !view_motion_active(&view_motion) && ed.git_log_visible {
-                if ed.set_viewport_lines(viewport_lines_for_ed(&ed, cur_h as f32)) {
-                    force_render_next = true
-                }
+        } else if wheel_region == WHEEL_REGION_TERMINAL {
+            if term_lines != 0 {
+                terminal_panel_scroll(&mut st.ed.terminals[wti], term_lines)
+                scrolled = true
+            }
+        } else if glide_target != GLIDE_TARGET_NONE && st.wheel_glide.active {
+            scrolled = true
+        } else if v_step != 0 {
+            if wheel_region == WHEEL_REGION_SIDEBAR {
+                let max_scroll = sidebar_max_scroll(&st.ed, cur_h as f32)
+                let did_scroll = st.ed.scroll_sidebar_by(v_step, max_scroll)
+                let _ = st.ed.set_sidebar_hover(sidebar_hover_index(&st.ed, wheel_x, wheel_y, cur_w as f32, cur_h as f32))
+                scrolled = did_scroll
+            } else if wheel_region == WHEEL_REGION_EDITOR {
+                scrolled = st.ed.scroll_by_px(v_step as f32, LINE_HEIGHT)
             }
         }
-    }
-    log("事件循环退出，开始清理")
-    plugin_shutdown_all(&mut ed)
-    if ed.lsp_enabled {
-        ed.lsp_stop(true)
-    }
-    let mut ti = 0usize
-    while ti < ed.terminals.len() {
-        if ed.terminals[ti].handle != null {
-            @terminal_panel::terminal_panel_kill(&mut ed.terminals[ti])
+        if (scrolled || h_scrolled) && st.ed.caret_focused() {
+            st.last_blink_ms = monotonic_ms()
+            if !st.ed.cursor_blink_on {
+                st.ed.cursor_blink_on = true
+                blink_redraw_needed = true
+            }
         }
-        ti = ti + 1usize
+        if scrolled || h_scrolled || scroll_hover_changed {
+            render_needed = true
+        }
     }
-    let _ = window_destroy(window)
-    log("清理完成")
-    return ed
+    if blink_redraw_needed {
+        render_needed = true
+    }
+    if render_needed {
+        st.last_frame_ms = now
+    }
+    return EventOutcome { redraw: render_needed, quit: quit_now }
+}
+
+/// 运行真实窗口事件循环：接入 lxui 统一运行时（热重载自动保留 LincState）。
+/// 返回值：普通模式返回退出时状态文本；热模块初始化期只注册根状态并返回哨兵串。
+/// `x`/`y` 为窗口外框左上角屏幕坐标（`Option::None` 时默认居中）。
+const LINC_HOT_BOOT_SENTINEL: str = "__LINC_HOT_BOOT__"
+
+pub fn run_window(ed: Editor, width: i32, height: i32, x: i32?, y: i32?, boot_lsp: str, boot_remote: str, boot_terminal: bool): str {
+    init_log()
+    init_window_chrome()
+    g_final_status = ""
+    g_quit_state = new_quit_state()
+    g_quit_state.set_intercept(true)
+    g_quit_state.set_on_quit(linc_on_quit)
+    g_fstate = frame_state_new()
+    g_fbmp = frame_bitmap_new()
+    g_motion = view_motion_state_new()
+    g_acache = sidebar_anim_cache_new()
+    let now = monotonic_ms()
+    let mut settings_view_h = height as f32
+    let state = LincState {
+        ed: ed,
+        cur_w: width,
+        cur_h: height,
+        cur_scale: 1.0f32,
+        booted: false,
+        boot_lsp: boot_lsp,
+        boot_remote: boot_remote,
+        boot_terminal: boot_terminal,
+        dragging: false,
+        drag_select_mode: 0i32,
+        drag_word_line: 0usize,
+        drag_word_start_col: 0usize,
+        drag_word_end_col: 0usize,
+        drag_line_anchor: 0usize,
+        click_prev_ms: 0i64,
+        click_prev_x: 0.0f32,
+        click_prev_y: 0.0f32,
+        click_prev_count: 0i32,
+        scroll_drag_mode: 0i32,
+        scroll_drag_grab: 0.0f32,
+        scroll_acc: ScrollAccumulator::new(),
+        git_log_scroll_acc: ScrollAccumulator::new(),
+        git_log_scroll_area: -1i32,
+        h_scroll_acc: 0.0f32,
+        h_wheel_acc: 0.0f32,
+        term_scroll_acc: 0.0f32,
+        last_wheel_region: -1i32,
+        wheel_glide: WheelGlide::new(),
+        glide_acc: ScrollAccumulator::new(),
+        glide_mx: 0.0f32,
+        glide_my: 0.0f32,
+        settings_scroll_dragging: false,
+        settings_drag_grab: 0.0f32,
+        settings_scroll_acc: ScrollAccumulator::new(),
+        last_frame_ms: now,
+        last_watch_ms: now,
+        session_dir: session_data_dir(),
+        last_session_ms: now,
+        last_session_sig: 0u64,
+        caret_focused: false,
+        last_blink_ms: now,
+        last_present_ms: now,
+        last_term_visible: false,
+        last_git_log_visible: false,
+        force_render_next: false,
+        sidebar_anim_finishing: false,
+    }
+    let _ = settings_view_h
+    let mut st = state
+    st.last_session_sig = session_signature(&st.ed)
+    st.last_session_ms = now
+    st.last_term_visible = terminal_is_visible(&st.ed)
+    st.last_git_log_visible = st.ed.git_log_visible
+    st.caret_focused = st.ed.caret_focused()
+    st.ed.window_active = true
+    let mut cfg = window_config_default()
+    cfg.title = "Linc"
+    cfg.width = width
+    cfg.height = height
+    cfg.x = x
+    cfg.y = y
+    let ran = lxui::app_runtime::run_app_window_custom(st, linc_build_view, linc_on_event, linc_on_tick, linc_render_custom, cfg)
+    if !ran {
+        return LINC_HOT_BOOT_SENTINEL
+    }
+    log("窗口循环返回")
+    return g_final_status
 }

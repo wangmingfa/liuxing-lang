@@ -1358,10 +1358,12 @@ enum HotTy {
     Usize,
     F32,
     F64,
+    Char,
     Str,
     ResourceId,
     Option(Box<HotTy>),
     Vec(Box<HotTy>),
+    Bytes,
     Set(Box<HotTy>),
     Map(Box<HotTy>, Box<HotTy>),
     Tuple(Vec<HotTy>),
@@ -1378,7 +1380,13 @@ impl HotTy {
                         let inner = HotTy::from_ast(&args[0])?;
                         return Ok(match last {
                             "Option" => HotTy::Option(Box::new(inner)),
-                            "Vec" => HotTy::Vec(Box::new(inner)),
+                            "Vec" => {
+                                if matches!(inner, HotTy::U8) {
+                                    HotTy::Bytes
+                                } else {
+                                    HotTy::Vec(Box::new(inner))
+                                }
+                            }
                             _ => HotTy::Set(Box::new(inner)),
                         });
                     }
@@ -1412,6 +1420,7 @@ impl HotTy {
                     "usize" => HotTy::Usize,
                     "f32" => HotTy::F32,
                     "f64" => HotTy::F64,
+                    "char" => HotTy::Char,
                     "str" => HotTy::Str,
                     "ResourceId" | "lx::hot::ResourceId" | "core::hot::ResourceId" => {
                         HotTy::ResourceId
@@ -1448,6 +1457,7 @@ impl HotTy {
             HotTy::Usize => "usize".to_string(),
             HotTy::F32 => "f32".to_string(),
             HotTy::F64 => "f64".to_string(),
+            HotTy::Char => "char".to_string(),
             HotTy::Str => "str".to_string(),
             HotTy::ResourceId => "lx::hot::ResourceId".to_string(),
             HotTy::Option(inner) => {
@@ -1459,6 +1469,7 @@ impl HotTy {
                 }
             }
             HotTy::Vec(inner) => format!("Vec<{}>", inner.lx_type()),
+            HotTy::Bytes => "Vec<u8>".to_string(),
             HotTy::Set(inner) => format!("Set<{}>", inner.lx_type()),
             HotTy::Map(k, v) => format!("Map<{}, {}>", k.lx_type(), v.lx_type()),
             HotTy::Tuple(items) => {
@@ -1483,10 +1494,11 @@ impl HotTy {
             | HotTy::U64
             | HotTy::Usize => "0".to_string(),
             HotTy::F32 | HotTy::F64 => "0.0".to_string(),
+            HotTy::Char => "'\\0'".to_string(),
             HotTy::Str => "\"\"".to_string(),
             HotTy::ResourceId => "lx::hot::ResourceId::new(0)".to_string(),
             HotTy::Option(_) => "None".to_string(),
-            HotTy::Vec(_) => "Vec::new()".to_string(),
+            HotTy::Vec(_) | HotTy::Bytes => "Vec::new()".to_string(),
             HotTy::Set(_) => "Set::new()".to_string(),
             HotTy::Map(_, _) => "Map::new()".to_string(),
             HotTy::Tuple(_) | HotTy::Named(_) => return None,
@@ -1520,6 +1532,7 @@ impl HotGen {
             }
             HotTy::F32 => format!("lx::hot::Encoder::from_f32({val})"),
             HotTy::F64 => format!("lx::hot::Encoder::from_f64({val})"),
+            HotTy::Char => format!("lx::hot::Encoder::from_u64((({val} as u32) as u64))"),
             HotTy::Str => format!("lx::hot::Encoder::from_str({val})"),
             HotTy::ResourceId => format!("lx::hot::Encoder::from_u64({val}.id())"),
             HotTy::Option(inner) => {
@@ -1529,6 +1542,7 @@ impl HotGen {
                     "match &{val} {{\n    Some({b}) => lx::hot::Encoder::some({inner_expr}),\n    None => lx::hot::Encoder::none()\n}}"
                 )
             }
+            HotTy::Bytes => format!("lx::hot::Encoder::from_bytes(&{val}[..])"),
             HotTy::Vec(inner) => {
                 let out = self.fresh("vec");
                 let i = self.fresh("i");
@@ -1595,6 +1609,7 @@ impl HotGen {
             HotTy::Usize => format!("(({v}.as_u64() or {{ raise e }}) as usize)"),
             HotTy::F32 => format!("{v}.as_f32() or {{ raise e }}"),
             HotTy::F64 => format!("{v}.as_f64() or {{ raise e }}"),
+            HotTy::Char => format!("((({v}.as_u64() or {{ raise e }}) as u32) as char)"),
             HotTy::Str => format!("{v}.as_str() or {{ raise e }}"),
             HotTy::ResourceId => {
                 format!("lx::hot::ResourceId::new({v}.as_u64() or {{ raise e }})")
@@ -1608,6 +1623,7 @@ impl HotGen {
                     "{{\n    let {d} = {v}\n    let {some} = {d}.option_some() or {{ raise e }}\n    if {some} {{\n        let {inner_d} = {d}.option_value() or {{ raise e }}\n        Some({inner_e})\n    }} else {{\n        None\n    }}\n}}"
                 )
             }
+            HotTy::Bytes => format!("{v}.as_bytes() or {{ raise e }}"),
             HotTy::Vec(inner) => {
                 let out = self.fresh("vec");
                 let n = self.fresh("n");

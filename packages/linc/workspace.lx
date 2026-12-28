@@ -8,6 +8,7 @@ use core::path::clean
 use core::path::is_absolute
 use core::path::join_path
 
+#[derive(Hot)]
 pub struct TreeEntry {
     pub name: str,
     pub path: str,
@@ -17,6 +18,7 @@ pub struct TreeEntry {
     pub depth: usize,
 }
 
+#[derive(Hot)]
 pub struct Workspace {
     pub root: str,
     pub files: Vec<str>,

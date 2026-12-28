@@ -3,6 +3,7 @@
 // `Position.col` 按 Unicode 码点计数（不是字节偏移）；文本缓冲层的字节换算在
 // `text.lx` 内完成。选区保留锚点与光标两端，便于后续支持反向选择与扩展选区。
 
+#[derive(Hot)]
 pub copy struct Position {
     pub line: usize,
     pub col: usize,
@@ -44,6 +45,7 @@ impl Position {
     }
 }
 
+#[derive(Hot)]
 pub copy struct Selection {
     pub anchor: Position,
     pub cursor: Position,

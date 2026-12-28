@@ -13,6 +13,12 @@ use lxpf::process::proc_terminate
 use lxpf::process::proc_write
 use lxpf::process::proc_sandbox_kind
 use lxpf::process::proc_abs_path
+use lxui::resource::ResourceHandle
+use lxui::resource::resource_is_none
+use lxui::resource::resource_lookup
+use lxui::resource::resource_none
+use lxui::resource::resource_register
+use lxui::resource::resource_release
 
 let mut PLUGIN_TITLES: Vec<(str, str)> = Vec::new()
 
@@ -39,6 +45,7 @@ pub fn plugin_title_lookup(id: str): str {
     return ""
 }
 
+#[derive(Hot)]
 pub struct PluginCommand {
     pub id: str,
     pub title: str,
@@ -46,6 +53,7 @@ pub struct PluginCommand {
     pub group: str,
 }
 
+#[derive(Hot)]
 pub struct PluginDecoration {
     pub path: str,
     pub line: usize,
@@ -53,6 +61,7 @@ pub struct PluginDecoration {
     pub text: str,
 }
 
+#[derive(Hot)]
 pub struct PFrame {
     pub buf: Vec<u8>,
 }
@@ -205,6 +214,7 @@ pub fn pframe_take(frame: &mut PFrame): str? raise str {
     return Some(body)
 }
 
+#[derive(Hot)]
 pub struct PluginInstance {
     pub id: str,
     pub name: str,
@@ -215,7 +225,7 @@ pub struct PluginInstance {
     pub activation: str,
     pub capabilities: Vec<str>,
     pub contributes: Vec<PluginCommand>,
-    pub proc: Ptr<()>,
+    pub proc: ResourceHandle,
     pub alive: bool,
     pub initialized: bool,
     pub crashed: bool,
@@ -229,6 +239,7 @@ pub struct PluginInstance {
     pub pending_ticks: i64,
 }
 
+#[derive(Hot)]
 pub struct PluginHost {
     pub plugins: Vec<PluginInstance>,
     pub timeout_ms: i64,
@@ -297,12 +308,17 @@ pub fn plugin_quote(s: str): str {
 }
 
 pub fn plugin_write_raw(inst: &mut PluginInstance, text: str): bool {
-    if inst.proc == null || !inst.alive {
+    if resource_is_none(inst.proc) || !inst.alive {
+        inst.last_error = "plugin process not running"
+        return false
+    }
+    let p = resource_lookup(inst.proc)
+    if p == null {
         inst.last_error = "plugin process not running"
         return false
     }
     let bs = text.to_bytes()
-    let n = proc_write(inst.proc, &bs[..])
+    let n = proc_write(p, &bs[..])
     if n < 0i64 {
         inst.last_error = "plugin write failed"
         return false
@@ -318,7 +334,14 @@ pub fn plugin_send_frame(inst: &mut PluginInstance, json_text: str): bool {
 pub fn plugin_read_message(inst: &mut PluginInstance, wait_ms: i32): str? raise str {
     // 先看是否已有完整消息
     match pframe_take(&mut inst.frame) or { { raise e } } { Some(m) => { return Some(m) }, None => {} }
-    if inst.proc == null || !inst.alive {
+    if resource_is_none(inst.proc) || !inst.alive {
+        return None
+    }
+    let p = resource_lookup(inst.proc)
+    if p == null {
+        inst.alive = false
+        inst.last_error = "plugin process gone"
+        inst.proc = resource_none()
         return None
     }
     let mut buf: Vec<u8> = Vec::filled(8192usize, 0u8)
@@ -328,7 +351,7 @@ pub fn plugin_read_message(inst: &mut PluginInstance, wait_ms: i32): str? raise 
         guard = guard + 1usize
         let t = if first { wait_ms } else { 0i32 }
         first = false
-        let n = proc_read(inst.proc, &mut buf[..], t)
+        let n = proc_read(p, &mut buf[..], t)
         if n > 0i64 {
             let k = n as usize
             pframe_push(&mut inst.frame, &buf[0..k])
@@ -338,8 +361,9 @@ pub fn plugin_read_message(inst: &mut PluginInstance, wait_ms: i32): str? raise 
             inst.alive = false
             inst.crashed = inst.status != "shutdown"
             inst.last_error = "plugin process exited"
-            let _ = proc_close(inst.proc)
-            inst.proc = null
+            let _ = proc_close(p)
+            resource_release(inst.proc)
+            inst.proc = resource_none()
             return None
         }
         break
@@ -348,10 +372,14 @@ pub fn plugin_read_message(inst: &mut PluginInstance, wait_ms: i32): str? raise 
 }
 
 pub fn plugin_spawn_instance(inst: &mut PluginInstance): bool {
-    if inst.proc != null {
-        let _ = proc_terminate(inst.proc)
-        let _ = proc_close(inst.proc)
-        inst.proc = null
+    if !resource_is_none(inst.proc) {
+        let old = resource_lookup(inst.proc)
+        if old != null {
+            let _ = proc_terminate(old)
+            let _ = proc_close(old)
+        }
+        resource_release(inst.proc)
+        inst.proc = resource_none()
     }
     inst.frame = pframe_new()
     inst.alive = false
@@ -371,7 +399,7 @@ pub fn plugin_spawn_instance(inst: &mut PluginInstance): bool {
         inst.status = "spawn-failed"
         return false
     }
-    inst.proc = p
+    inst.proc = resource_register("proc", "plugin", p)
     inst.alive = true
     inst.next_id = 1i64
     // 握手：initialize 请求
@@ -384,10 +412,14 @@ pub fn plugin_spawn_instance(inst: &mut PluginInstance): bool {
 }
 
 pub fn plugin_kill_instance(inst: &mut PluginInstance) {
-    if inst.proc != null {
-        let _ = proc_terminate(inst.proc)
-        let _ = proc_close(inst.proc)
-        inst.proc = null
+    if !resource_is_none(inst.proc) {
+        let p = resource_lookup(inst.proc)
+        if p != null {
+            let _ = proc_terminate(p)
+            let _ = proc_close(p)
+        }
+        resource_release(inst.proc)
+        inst.proc = resource_none()
     }
     inst.alive = false
     inst.status = "stopped"

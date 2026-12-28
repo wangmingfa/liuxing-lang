@@ -61,11 +61,13 @@ pub const PREVIEW_LINE_TABLE_HEADER: i32 = 7
 pub const PREVIEW_LINE_WARNING: i32 = 8
 pub const PREVIEW_LINE_META: i32 = 9
 
+#[derive(Hot)]
 pub copy struct PreviewLine {
     pub kind: i32,
     pub text: str,
 }
 
+#[derive(Hot)]
 pub struct PreviewDoc {
     pub kind: i32,
     pub title: str,

@@ -26,7 +26,9 @@ use @selection::Position
 use core::json::Json
 use core::json::parse
 use core::json::clone_json
+use lxui::resource::resource_none
 use lxpf::process::proc_is_alive
+use lxui::resource::resource_is_none
 
 // ============================================================================
 // manifest 解析
@@ -225,7 +227,7 @@ pub fn plugin_parse_manifest(text: str, dir: str): PluginInstance? {
         activation: activation,
         capabilities: caps,
         contributes: contributes,
-        proc: null,
+        proc: resource_none(),
         alive: false,
         initialized: false,
         crashed: false,
@@ -648,7 +650,7 @@ fn pl_next_id(inst: &mut PluginInstance): i64 {
 }
 
 fn pl_send_notification(inst: &mut PluginInstance, method: str, params_json: str) {
-    if inst.proc == null || !inst.alive {
+    if resource_is_none(inst.proc) || !inst.alive {
         return
     }
     let msg = "{\"jsonrpc\":\"2.0\",\"method\":" + plugin_quote(method) + ",\"params\":" + params_json + "}"

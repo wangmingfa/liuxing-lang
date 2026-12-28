@@ -33,6 +33,7 @@ pub fn position_after(start: Position, text: str): Position {
     return Position::new(start.line + last, parts[last].len_chars())
 }
 
+#[derive(Hot)]
 pub struct TextBuffer {
     pub lines: Vec<str>,
 }
