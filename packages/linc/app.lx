@@ -46,6 +46,7 @@ use @session::session_flush
 use @session::session_quit_request
 use @session::session_signature
 use @view::chrome_center_y
+use @view::TRAFFIC_LIGHT_X
 use @view::editor_drag_pos_at_in
 use @view::editor_pos_at_in
 use @view::editor_origin_x
@@ -155,8 +156,9 @@ use lxpf::window::window_scale
 use lxpf::window::window_set_traffic_lights_current
 use lxui::log::log
 use lxui::log::set_log_sink
-use lxui::window_chrome::center_traffic_lights
+use lxui::window_chrome::center_traffic_lights_at
 use lxui::window_chrome::set_traffic_light_applier
+use lxui::window_chrome::TRAFFIC_LIGHT_DEFAULT_SPACING
 use lxui::quit::is_quit_shortcut
 use lxui::quit::new_quit_state
 use lxui::quit::QuitState
@@ -390,8 +392,9 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
         return ed
     }
     log("窗口创建完成")
-    // 交通灯对齐顶栏统一垂直中心（与右侧标签胶囊中心同高：TABS_TOP 10 + 28/2 = 24），默认 x=7、spacing=20。
-    let _ = center_traffic_lights(chrome_center_y())
+    // 交通灯对齐顶栏统一垂直中心（与右侧标签胶囊中心同高：TABS_TOP 10 + 28/2 = 24）；
+    // 左缘 x 取 TRAFFIC_LIGHT_X，与文件树展开/折叠箭头列左对齐，spacing=20。
+    let _ = center_traffic_lights_at(TRAFFIC_LIGHT_X, chrome_center_y(), TRAFFIC_LIGHT_DEFAULT_SPACING)
     apply_app_icon()
     log("应用图标设置完成")
     install_app_menu()
@@ -620,6 +623,10 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 if !vim_owned {
                     key_changed = handle_key_event(&mut ed, code, shift, ctrl, alt, cmd, text)
                 }
+            }
+            // 编辑区 Cmd/Ctrl+C/X：Editor 只更新内部剪贴板，这里桥接到系统剪贴板供其他应用粘贴。
+            if !term_active && (clip == CLIPBOARD_COPY || clip == CLIPBOARD_CUT) && (cmd || ctrl) && key_changed && ed.clipboard.len() > 0 {
+                let _ = clipboard_write(ed.clipboard)
             }
             if key_changed {
                 let _ = tick_services(&mut ed)
@@ -1065,6 +1072,10 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             }
         }
         if blink_redraw_needed {
+            render_needed = true
+        }
+        // 侧栏折叠/展开过渡动画：按时间推进进度，变化时触发重绘。
+        if ed.step_sidebar_anim(monotonic_ms()) {
             render_needed = true
         }
         if ed.lsp_enabled {

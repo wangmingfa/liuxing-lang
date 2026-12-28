@@ -161,6 +161,8 @@ use linc::view::status_cursor_text
 use linc::view::status_file_format_text
 use linc::view::status_path_text
 use linc::view::status_right_text
+use linc::view::token_color
+use linc::syntax::TokenKind
 use linc::view::hit_test
 use linc::view::hit_test_in
 use linc::view::hit_test_in_height
@@ -599,7 +601,23 @@ fn check_editor_mouse_drag_selection() {
     assert(ed.extend_selection_to(Position::new(3, 0)))
     assert(ed.docs[0].selected_text() == "\n")
 
-    // 选区高亮：选中格背景与未选中时不同，未选中格保持原样。
+    // 点击最后一行以下的空白编辑区：命中钳制到末行并可折叠选区。
+    assert(ed.select_range(Position::new(0, 0), Position::new(0, 5)))
+    assert(!ed.docs[0].selection.is_empty())
+    let blank_row = (ed.viewport_lines - 1usize) as f32
+    let blank_y = top + LINE_HEIGHT * blank_row + 1.0f32
+    match hit_test_in_height(&ed, text_x + 1.0f32, blank_y, 320.0f32, 200.0f32) {
+        HitTarget::Editor(bpos) => {
+            assert(bpos.line == 3usize)
+            assert(ed.click_at(bpos.line, bpos.col))
+            assert(ed.docs[0].selection.is_empty())
+        }
+        _ => {
+            assert(false)
+        }
+    }
+
+    // 选区高亮：选中文字有背景色；选区存在时隐藏整行淡底色，未选中区域露出普通编辑区背景。
     assert(ed.click_at(0usize, 0usize))
     let plain = render_frame(&ed, 320.0f32, 200.0f32, 1.0f32)
     assert(ed.click_at(0usize, 1usize))
@@ -611,7 +629,11 @@ fn check_editor_mouse_drag_selection() {
     let si = (py * 320usize + sel_x) * 4usize
     let ui = (py * 320usize + unsel_x) * 4usize
     assert(!(plain.pixels[si] == selected.pixels[si] && plain.pixels[si + 1] == selected.pixels[si + 1] && plain.pixels[si + 2] == selected.pixels[si + 2]))
-    assert(plain.pixels[ui] == selected.pixels[ui] && plain.pixels[ui + 1] == selected.pixels[ui + 1] && plain.pixels[ui + 2] == selected.pixels[ui + 2])
+    // 未选中格：整行背景已隐藏，颜色与非当前行的空白区域一致，且不同于无选区时的当前行底色。
+    let blank_y = (top + LINE_HEIGHT * 2.0f32 + 1.0f32) as i64 as usize
+    let ui_blank = (blank_y * 320usize + unsel_x) * 4usize
+    assert(!(plain.pixels[ui] == selected.pixels[ui] && plain.pixels[ui + 1] == selected.pixels[ui + 1] && plain.pixels[ui + 2] == selected.pixels[ui + 2]))
+    assert(selected.pixels[ui] == selected.pixels[ui_blank] && selected.pixels[ui + 1] == selected.pixels[ui_blank + 1] && selected.pixels[ui + 2] == selected.pixels[ui_blank + 2])
 }
 
 fn check_keymap_text_modifiers() {
@@ -3927,6 +3949,50 @@ fn check_status_bar() {
     assert(max_x >= 620i64)
 }
 
+fn syntax_color_is(r: f32, g: f32, b: f32, hex: u32): bool {
+    let er = (((hex >> 16) & 0xFF) as f32) / 255.0f32
+    let eg = (((hex >> 8) & 0xFF) as f32) / 255.0f32
+    let eb = ((hex & 0xFF) as f32) / 255.0f32
+    return r == er && g == eg && b == eb
+}
+
+/// 语法配色回归：暗色对齐 Winc「暮紫」One Dark 色板，亮色对齐「晨雾」对应色相。
+fn check_syntax_colors() {
+    let dark = theme_for(THEME_DARK)
+    let kw = token_color(TokenKind::Keyword, &dark)
+    assert(syntax_color_is(kw.r, kw.g, kw.b, 0xc678dd))
+    let fnc = token_color(TokenKind::Function, &dark)
+    assert(syntax_color_is(fnc.r, fnc.g, fnc.b, 0x61afef))
+    let ty = token_color(TokenKind::Type, &dark)
+    assert(syntax_color_is(ty.r, ty.g, ty.b, 0xe5c07b))
+    let bi = token_color(TokenKind::Builtin, &dark)
+    assert(syntax_color_is(bi.r, bi.g, bi.b, 0xe5c07b))
+    let br = token_color(TokenKind::Brace, &dark)
+    assert(syntax_color_is(br.r, br.g, br.b, 0xe5c07b))
+    let st = token_color(TokenKind::StringLit, &dark)
+    assert(syntax_color_is(st.r, st.g, st.b, 0x98c379))
+    let nu = token_color(TokenKind::Number, &dark)
+    assert(syntax_color_is(nu.r, nu.g, nu.b, 0xd19a66))
+    let cm = token_color(TokenKind::Comment, &dark)
+    assert(syntax_color_is(cm.r, cm.g, cm.b, 0x8993a5))
+    let dc = token_color(TokenKind::Decorator, &dark)
+    assert(syntax_color_is(dc.r, dc.g, dc.b, 0x56b6c2))
+    let id = token_color(TokenKind::Identifier, &dark)
+    assert(syntax_color_is(id.r, id.g, id.b, 0xabb2bf))
+    let pu = token_color(TokenKind::Punctuation, &dark)
+    assert(syntax_color_is(pu.r, pu.g, pu.b, 0xabb2bf))
+    let light = theme_for(THEME_LIGHT)
+    let lkw = token_color(TokenKind::Keyword, &light)
+    assert(syntax_color_is(lkw.r, lkw.g, lkw.b, 0xa325a1))
+    let lfn = token_color(TokenKind::Function, &light)
+    assert(syntax_color_is(lfn.r, lfn.g, lfn.b, 0x2f5bbb))
+    let lid = token_color(TokenKind::Identifier, &light)
+    assert(syntax_color_is(lid.r, lid.g, lid.b, 0x383a42))
+    let contrast = theme_for(THEME_CONTRAST)
+    let ckw = token_color(TokenKind::Keyword, &contrast)
+    assert(syntax_color_is(ckw.r, ckw.g, ckw.b, 0xc678dd))
+}
+
 fn main() {
     check_horizontal_scroll()
     check_tabs()
@@ -3934,6 +4000,7 @@ fn main() {
     check_tabs_layout()
     check_immersive_chrome()
     check_status_bar()
+    check_syntax_colors()
     check_editing_selection_clipboard()
     check_find_scroll_sidebar()
     check_click_and_scroll_edges()

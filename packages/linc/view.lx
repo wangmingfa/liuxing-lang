@@ -1078,11 +1078,14 @@ pub fn editor_pos_at_in(ed: &Editor, x: f32, y: f32, window_width: f32): Positio
     if row < 0i64 || row >= (ed.viewport_lines as i64) + extra {
         return None
     }
-    let line = ed.viewport_top + row as usize
-    if line >= ed.docs[ed.workspace.active].line_count() {
-        return None
+    let doc = &ed.docs[ed.workspace.active]
+    let total = doc.line_count()
+    let mut line = ed.viewport_top + row as usize
+    if line >= total {
+        // 点击最后一行以下的空白编辑区：落到末行（列按字符宽度换算），同时折叠选区/移动光标。
+        line = total - 1usize
     }
-    let src = ed.docs[ed.workspace.active].buffer.line(line)
+    let src = doc.buffer.line(line)
     let h_off = if window_width > 0.0f32 { editor_visible_h_scroll(ed, window_width) } else { ed.h_scroll_x }
     let col = col_at_x_in_line(src, x - line_text_x(ed) + h_off as f32)
     return Some(Position::new(line, col))
@@ -1187,21 +1190,52 @@ fn line_label(line_no: usize): str {
     return to_string(line_no as i64)
 }
 
-fn token_color(kind: TokenKind, theme: &Theme): Color {
+/// 暗色/高对比度主题的语法色板，对齐 Winc 深色主题「暮紫」：
+/// 紫色关键字、蓝色函数、黄色类型与花括号、绿色字符串、橙色数字、灰蓝注释。
+fn syntax_color_dark(kind: TokenKind): Color {
     return match kind {
-        TokenKind::Keyword => theme.accent,
-        TokenKind::Identifier => theme.foreground,
-        TokenKind::Number => theme.warning,
-        TokenKind::StringLit => theme.success,
-        TokenKind::CharLit => theme.success,
-        TokenKind::Comment => theme.muted_foreground,
-        TokenKind::Punctuation => theme.foreground,
-        TokenKind::Whitespace => theme.foreground,
-        TokenKind::Type => theme.success,
-        TokenKind::Builtin => theme.accent,
-        TokenKind::Decorator => theme.warning,
-        TokenKind::DocComment => theme.muted_foreground,
+        TokenKind::Keyword => Color::hex(0xc678dd),
+        TokenKind::Identifier => Color::hex(0xabb2bf),
+        TokenKind::Function => Color::hex(0x61afef),
+        TokenKind::Number => Color::hex(0xd19a66),
+        TokenKind::StringLit => Color::hex(0x98c379),
+        TokenKind::CharLit => Color::hex(0x98c379),
+        TokenKind::Comment => Color::hex(0x8993a5),
+        TokenKind::Punctuation => Color::hex(0xabb2bf),
+        TokenKind::Whitespace => Color::hex(0xabb2bf),
+        TokenKind::Type => Color::hex(0xe5c07b),
+        TokenKind::Builtin => Color::hex(0xe5c07b),
+        TokenKind::Decorator => Color::hex(0x56b6c2),
+        TokenKind::DocComment => Color::hex(0x8993a5),
+        TokenKind::Brace => Color::hex(0xe5c07b),
     }
+}
+
+/// 亮色主题的语法色板，对齐 Winc 浅色主题「晨雾」的对应色相。
+fn syntax_color_light(kind: TokenKind): Color {
+    return match kind {
+        TokenKind::Keyword => Color::hex(0xa325a1),
+        TokenKind::Identifier => Color::hex(0x383a42),
+        TokenKind::Function => Color::hex(0x2f5bbb),
+        TokenKind::Number => Color::hex(0x9a4900),
+        TokenKind::StringLit => Color::hex(0x336c33),
+        TokenKind::CharLit => Color::hex(0x336c33),
+        TokenKind::Comment => Color::hex(0x737378),
+        TokenKind::Punctuation => Color::hex(0x383a42),
+        TokenKind::Whitespace => Color::hex(0x383a42),
+        TokenKind::Type => Color::hex(0x825800),
+        TokenKind::Builtin => Color::hex(0x825800),
+        TokenKind::Decorator => Color::hex(0x016693),
+        TokenKind::DocComment => Color::hex(0x737378),
+        TokenKind::Brace => Color::hex(0x825800),
+    }
+}
+
+pub fn token_color(kind: TokenKind, theme: &Theme): Color {
+    if theme.background.r >= 0.5f32 {
+        return syntax_color_light(kind)
+    }
+    return syntax_color_dark(kind)
 }
 
 fn plain_span_widget(text: str, color: Color, size: f32): Widget {
@@ -1833,8 +1867,10 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     let mut caret_prefix_width: f32 = 0.0f32
     let mut cursor_visible: bool = false
     let mut current_line_visible: bool = false
+    let mut selection_active: bool = false
     if ed.has_active() {
         let doc = &ed.docs[ed.workspace.active]
+        selection_active = !doc.selection.is_empty()
         cursor_line = doc.selection.cursor.line
         let caret_src = doc.buffer.line(cursor_line)
         let mut caret_visual_prefix = caret_src[..byte_index_of_col(caret_src, doc.selection.cursor.col)]
@@ -2080,8 +2116,9 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     let h_px = (h_off as f32 * scale + 0.5f32) as i32
     let editor_view_w = editor_scroll_width(ed, width)
     let mut ed_stack: Vec<Widget> = Vec::new()
-    if current_line_visible {
-        // 当前行淡色背景铺满编辑区（含 gutter），作为 stack 底层先于文字绘制。
+    if current_line_visible && !selection_active {
+        // 当前行淡色背景铺满编辑区（含 gutter），作为 stack 底层先于文字绘制；
+        // 存在选区时隐藏整行底色，只保留选中文字自身的选区背景色。
         let line_top = ((cursor_line - ed.viewport_top) as f32) * LINE_HEIGHT - view_off
         ed_stack.push(single(ui`<boxed absolute left="0" right="0" top="${line_top}" h="${LINE_HEIGHT}" bg="${theme.accent.alpha(CURRENT_LINE_ALPHA)}"/>`))
     }

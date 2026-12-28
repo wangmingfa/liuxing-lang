@@ -835,3 +835,19 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **注意**：在 `examples/interaction_check/main.lx` 顶部新增任何 `use` 都会触发该大文件（约 260 个导入）的 `error[LX0308]` 代码生成异常（`or` 的左侧类型实参推断失败），因此新增符号改用模块全路径 `linc::view::...` 引用，避免改动导入区。
 - **回归**：`interaction_check::check_immersive_chrome` 覆盖左对齐常量、折叠动画起点（进度 1.0、`tabs_left` 仍为展开值）→ 半程（0<p<1 且中间帧可渲染）→ 终点（进度 0、`active=false`、`tabs_left == CHROME_TABS_LEFT_HIDDEN`）与再次展开完成；临时探针导出 5 帧确认侧栏裁剪与编辑器平滑让位。
 - **验证**：`lx check packages/linc` 43 通过；`interaction_check=ok`、`model_check=ok`；`lx fmt --check` 通过；无头 1000×660 快照确认行留白与箭头列位置。
+
+## 42. 2026-12-28 语法配色对齐 Winc「暮紫」（One Dark）色板
+
+- **需求**：同一份 `main.lx` 在 Winc 中文字配色更柔和好看；用户指定带红框的 Winc 截图为参考。像素采样确认该配色对应上游 `DEEIX-AI/Winc` 深色主题「暮紫」（`crates/winc-theme/src/palettes.rs::DUSK_TOKEN`）：正文 `#abb2bf`、关键字 `#c678dd`、函数 `#61afef`、类型/内建/花括号 `#e5c07b`、字符串 `#98c379`、数字 `#d19a66`、注释 `#8993a5`、属性/装饰器 `#56b6c2`；亮色主题取同文件「晨雾」（`MIST_TOKEN`）对应色相。
+- **词法分类（`packages/linc/syntax.lx`）**：新增 `TokenKind::Function` 与 `TokenKind::Brace`。参照 Winc 词法角色规则：`fn` 后的标识符、以及下一个非空白字符为 `(` 的标识符归为 `Function`（函数定义与调用均蓝色）；`{`/`}` 归为 `Brace`；关键字/内建/类型优先级不变；`kind_name` 返回 `function`/`brace`。
+- **视图着色（`packages/linc/view.lx`）**：`token_color(kind, theme)` 改为按主题背景明暗选择语法色板（暗色含高对比度用「暮紫」，亮色用「晨雾」），不再复用 UI 的 accent/success/warning 语义色；新增 `syntax_color_dark`/`syntax_color_light` 两个穷举映射并导出 `token_color` 供回归校验。未改编辑区/侧栏背景与 UI 主题配置。
+- **回归**：`model_check::check_syntax` 增加 `fn demo_text(...) { return log(x) }` 的 `Function`（定义/调用）与 `Brace` 分类及 `kind_name` 断言；`interaction_check::check_syntax_colors` 断言暗色关键字/函数/类型/内建/花括号/字符串/数字/注释/装饰器/标识符/标点与亮色关键字/函数/标识符及高对比度回退色值；同步 `packages/linc/README.md`。
+
+## 41. 2026-12-28 选区交互修复（空白点击折叠、隐藏整行底色、Cmd+C/X 写系统剪贴板）
+
+- **问题**：选中文本后点击最后一行以下的空白编辑区无法取消选区；选中文本时当前行整行淡底色仍然显示，看起来像整行选中；编辑区按 Cmd+C/Cmd+X 只更新内部 `ed.clipboard`，没有写入系统剪贴板，无法粘贴到其他应用。
+- **修复**：
+  - `packages/linc/view.lx::editor_pos_at_in`：编辑区内行号超过文档末行时钳制到末行（列按字符宽度换算为末行列），使下方空白区点击命中 `HitTarget::Editor`，经 `Editor.click_at` 移动光标并折叠选区；编辑区外（行号超过视口可见行）仍返回 `None`。
+  - `packages/linc/view.lx::build_shell`：记录 `selection_active = !doc.selection.is_empty()`，存在选区时跳过当前行整行淡底色 `boxed`，仅保留 `apply_selection_bg` 给选中文字本身的选区背景色。
+  - `packages/linc/app.lx` `EVENT_KEY`：编辑区非终端分支在 `handle_key_event` 成功处理 Cmd/Ctrl+C/X（`clipboard_action_for` 命中 copy/cut 且 `key_changed`、内部剪贴板非空）后调用 `clipboard_write(ed.clipboard)` 桥接系统剪贴板；终端分支保持原有直写逻辑。
+- **回归**：`interaction_check::check_editor_mouse_drag_selection` 新增点击末行以下空白命中末行并折叠选区断言；像素断言更新为选区存在时当前行空白区域恢复普通编辑区底色（与空白行一致）且无选区时仍有当前行底色；`interaction_check=ok`、`lx check packages/linc` 43 通过。
