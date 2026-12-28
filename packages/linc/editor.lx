@@ -109,6 +109,13 @@ use @git::empty_git_blame
 use @git::empty_git_status
 use @git::git_blame
 use @git::git_blame_line_text
+use @git::git_blame_time_text
+use @git::git_branches
+use @git::git_commit_body
+use @git::git_commit_files
+use @git::git_log_branch_full
+use @git::git_stashes
+use @git::git_worktrees
 use @git::find_git_file
 use @git::git_abs_path
 use @git::git_commit
@@ -124,8 +131,13 @@ use @git::git_status_summary
 use @git::git_unstage
 use @git::rel_to_root
 use @git::GitBlame
+use @git::GitBlameCommit
+use @git::GitBranchInfo
 use @git::GitCommit
+use @git::GitCommitFileInfo
+use @git::GitCommitInfo
 use @git::GitFile
+use @git::GitWorktreeInfo
 use @git::GitStatus
 use @lsp::code_action_params
 use @lsp::completion_params
@@ -470,6 +482,29 @@ pub struct Editor {
     pub git_blame: GitBlame,
     pub git_blame_path: str,
     pub git_blame_base: Vec<str>,
+    /// Git 面板状态（参照 Winc）：左侧 Source Control 视图、底部 Git 日志面板与提交详情。
+    pub sidebar_git: bool,
+    pub git_log_visible: bool,
+    pub git_log_filter_focus: bool,
+    pub git_log_query: str,
+    pub git_log_branch: str,
+    pub git_log_scroll: usize,
+    pub git_log_selected: str,
+    pub git_commits: Vec<GitCommitInfo>,
+    pub git_log_view: Vec<usize>,
+    pub git_branches: Vec<GitBranchInfo>,
+    pub git_worktrees: Vec<GitWorktreeInfo>,
+    pub git_stashes: Vec<str>,
+    pub git_latest: GitCommit,
+    pub git_log_body: str,
+    pub git_log_files: Vec<GitCommitFileInfo>,
+    pub git_log_detail_hash: str,
+    pub git_log_file_selected: i64,
+    /// 内联 blame 悬停提示（Winc hover 完整提交信息），坐标由 app 鼠标移动更新。
+    pub inline_blame_hover_hash: str,
+    pub inline_blame_hover_text: str,
+    pub inline_blame_hover_x: f32,
+    pub inline_blame_hover_y: f32,
     /// M6 预览分栏：开关状态与当前文档的派生预览数据。
     pub preview_visible: bool,
     pub preview_doc: PreviewDoc,
@@ -566,6 +601,27 @@ impl Editor {
             git_blame: empty_git_blame(),
             git_blame_path: "",
             git_blame_base: Vec::new(),
+            sidebar_git: false,
+            git_log_visible: false,
+            git_log_filter_focus: false,
+            git_log_query: "",
+            git_log_branch: "",
+            git_log_scroll: 0usize,
+            git_log_selected: "",
+            git_commits: Vec::new(),
+            git_log_view: Vec::new(),
+            git_branches: Vec::new(),
+            git_worktrees: Vec::new(),
+            git_stashes: Vec::new(),
+            git_latest: GitCommit { hash: "", date: "", subject: "" },
+            git_log_body: "",
+            git_log_files: Vec::new(),
+            git_log_detail_hash: "",
+            git_log_file_selected: -1i64,
+            inline_blame_hover_hash: "",
+            inline_blame_hover_text: "",
+            inline_blame_hover_x: 0.0f32,
+            inline_blame_hover_y: 0.0f32,
             preview_visible: false,
             preview_doc: empty_preview(),
             terminal: terminal_panel_new(),
@@ -2534,6 +2590,49 @@ impl Editor {
                 return true
             }
         }
+        if self.git_log_visible && self.git_log_filter_focus {
+            match key {
+                Key::Escape => {
+                    self.git_log_filter_focus = false
+                    return true
+                },
+                Key::Enter => {
+                    self.git_log_filter_focus = false
+                    return true
+                },
+                Key::Backspace => { return self.git_log_filter_backspace() },
+                Key::Up => { return self.git_log_select_delta(-1i64) },
+                Key::Down => { return self.git_log_select_delta(1i64) },
+                Key::Space => { return self.git_log_filter_input(" ") },
+                Key::Ch { c } => {
+                    let mut cs: Vec<char> = Vec::new()
+                    cs.push(c)
+                    return self.git_log_filter_input(str::from_chars(cs))
+                },
+                _ => { return false },
+            }
+        }
+        if self.git_log_visible {
+            match key {
+                Key::Escape => {
+                    self.git_log_visible = false
+                    self.git_log_filter_focus = false
+                    self.status = "Git 日志已关闭"
+                    return true
+                },
+                Key::Up => {
+                    if !self.editor_focused {
+                        return self.git_log_select_delta(-1i64)
+                    }
+                },
+                Key::Down => {
+                    if !self.editor_focused {
+                        return self.git_log_select_delta(1i64)
+                    }
+                },
+                _ => {}
+            }
+        }
         if !self.has_active() {
             return false
         }
@@ -2631,6 +2730,7 @@ impl Editor {
             self.git = empty_git_status()
         }
         self.refresh_git_blame()
+        self.refresh_git_panels()
     }
 
     /// 重新读取活动文档的逐行 blame；未命名/二进制/远端/非仓库安全跳过。
@@ -2724,6 +2824,396 @@ impl Editor {
             return ""
         }
         return self.inline_blame_text_for_line(doc.selection.cursor.line, unix_sec())
+    }
+
+    /// 当前行内联 blame 归属的提交（未提交/无归属返回 None）；供鼠标悬停与点击跳转日志。
+    fn current_inline_blame_commit(&self): GitBlameCommit? {
+        if !self.has_active() || !self.git_blame.available {
+            return None
+        }
+        let doc = &self.docs[self.workspace.active]
+        if !doc.selection.is_empty() || doc.path.len() == 0usize || doc.binary_preview || doc.path != self.git_blame_path {
+            return None
+        }
+        let mut line = doc.selection.cursor.line
+        if doc.is_dirty() {
+            let old_n = self.git_blame_base.len()
+            let new_n = doc.buffer.lines.len()
+            if old_n == 0usize || new_n == 0usize {
+                return None
+            }
+            let mut p = 0usize
+            while p < old_n && p < new_n && self.git_blame_base[p] == doc.buffer.lines[p] {
+                p = p + 1usize
+            }
+            let mut sfx = 0usize
+            while sfx + p < old_n && sfx + p < new_n && self.git_blame_base[old_n - 1usize - sfx] == doc.buffer.lines[new_n - 1usize - sfx] {
+                sfx = sfx + 1usize
+            }
+            if line < p {
+                line = line
+            } else if line >= new_n - sfx {
+                line = old_n - (new_n - line)
+            } else {
+                return None
+            }
+        }
+        if line >= self.git_blame.lines.len() {
+            return None
+        }
+        let ci = self.git_blame.lines[line]
+        if ci < 0i64 || ci >= self.git_blame.commits.len() as i64 {
+            return None
+        }
+        let c = self.git_blame.commits[ci as usize]
+        if c.uncommitted {
+            return None
+        }
+        return Some(c)
+    }
+
+    /// 当前行内联 blame 归属提交的完整 hash；无归属返回空串。
+    fn current_inline_blame_hash(&self): str {
+        let h = match self.current_inline_blame_commit() {
+            Some(c) => c.hash,
+            None => "",
+        }
+        if h.len() == 0usize {
+            return ""
+        }
+        return h + ""
+    }
+
+    /// 鼠标悬停在内联 blame 上时记录提示内容与位置；离开时清除。返回是否变化。
+    fn set_inline_blame_hover(&mut self, hovered: bool, x: f32, y: f32): bool {
+        if hovered {
+            let copt = self.current_inline_blame_commit()
+            match copt {
+                Some(c) => {
+                    let mut short = c.hash
+                    if c.hash.len() >= 7usize {
+                        short = c.hash[..7]
+                    }
+                    let text = c.summary + "\n" + c.author + " · " + git_blame_time_text(c.author_time, c.author_offset, unix_sec()) + " · " + short
+                    let changed = self.inline_blame_hover_hash != c.hash || self.inline_blame_hover_text != text || self.inline_blame_hover_x != x || self.inline_blame_hover_y != y
+                    self.inline_blame_hover_hash = c.hash
+                    self.inline_blame_hover_text = text
+                    self.inline_blame_hover_x = x
+                    self.inline_blame_hover_y = y
+                    return changed
+                }
+                None => {}
+            }
+        }
+        if self.inline_blame_hover_hash.len() > 0usize || self.inline_blame_hover_text.len() > 0usize {
+            self.inline_blame_hover_hash = ""
+            self.inline_blame_hover_text = ""
+            return true
+        }
+        return false
+    }
+
+    // ------------------------------------------------------------------------
+    // Git 面板（左侧 Source Control + 底部 Git 日志/提交详情，参照 Winc）
+    // ------------------------------------------------------------------------
+
+    fn git_panels_clear(&mut self) {
+        self.git_commits = Vec::new()
+        self.git_log_view = Vec::new()
+        self.git_branches = Vec::new()
+        self.git_worktrees = Vec::new()
+        self.git_stashes = Vec::new()
+        self.git_log_selected = ""
+        self.git_log_body = ""
+        self.git_log_files = Vec::new()
+        self.git_log_detail_hash = ""
+        self.git_log_file_selected = -1i64
+        self.git_log_scroll = 0usize
+    }
+
+    fn rebuild_git_log_view(&mut self) {
+        let q = self.git_log_query.to_lower()
+        let mut view: Vec<usize> = Vec::new()
+        let mut i = 0usize
+        while i < self.git_commits.len() {
+            let c = self.git_commits[i]
+            let mut ok = true
+            if q.len() > 0usize {
+                ok = c.subject.to_lower().contains(q) || c.hash.to_lower().contains(q) || c.short_hash.to_lower().contains(q) || c.author.to_lower().contains(q)
+            }
+            if ok {
+                view.push(i)
+            }
+            i = i + 1usize
+        }
+        self.git_log_view = view
+        if self.git_log_selected.len() == 0usize && self.git_log_view.len() > 0usize {
+            self.git_log_selected = self.git_commits[self.git_log_view[0]].hash
+        }
+    }
+
+    fn git_log_select_commit(&mut self, hash: str) {
+        self.git_log_selected = hash
+        if hash.len() == 0usize {
+            self.git_log_body = ""
+            self.git_log_files = Vec::new()
+            self.git_log_detail_hash = ""
+            self.git_log_file_selected = -1i64
+            return
+        }
+        let root = self.workspace.root
+        self.git_log_detail_hash = hash
+        self.git_log_body = git_commit_body(root, hash)
+        self.git_log_files = git_commit_files(root, hash)
+        self.git_log_file_selected = if self.git_log_files.len() > 0usize { 0i64 } else { -1i64 }
+    }
+
+    fn refresh_git_panels(&mut self) {
+        if !git_repo_detect(self.workspace.root) {
+            self.git_panels_clear()
+            return
+        }
+        let root = self.workspace.root
+        if !self.git_log_visible && !self.sidebar_git {
+            return
+        }
+        self.git_branches = git_branches(root)
+        self.git_worktrees = git_worktrees(root)
+        self.git_stashes = git_stashes(root)
+        let latest = git_log(root, "")
+        if latest.len() > 0usize {
+            self.git_latest = latest[0]
+        } else {
+            self.git_latest = GitCommit { hash: "", date: "", subject: "" }
+        }
+        let commits = git_log_branch_full(root, self.git_log_branch, 200i64)
+        self.git_commits = commits
+        self.rebuild_git_log_view()
+        if self.git_log_view.len() == 0usize {
+            self.git_log_selected = ""
+            self.git_log_body = ""
+            self.git_log_files = Vec::new()
+            self.git_log_detail_hash = ""
+            self.git_log_file_selected = -1i64
+            return
+        }
+        let mut found = false
+        if self.git_log_selected.len() > 0usize {
+            let mut vi = 0usize
+            while vi < self.git_log_view.len() {
+                if self.git_commits[self.git_log_view[vi]].hash == self.git_log_selected {
+                    found = true
+                }
+                vi = vi + 1usize
+            }
+        }
+        if !found {
+            self.git_log_selected = self.git_commits[self.git_log_view[0]].hash
+            self.git_log_scroll = 0usize
+        }
+        let sel = self.git_log_selected
+        self.git_log_select_commit(sel)
+    }
+
+    /// 选择 Git 日志分支筛选（空串=全部分支），重载提交列表并保留/重选提交。
+    fn git_log_set_branch(&mut self, branch: str): bool {
+        if self.git_log_branch == branch {
+            return false
+        }
+        self.git_log_branch = branch
+        self.git_log_scroll = 0usize
+        self.git_log_selected = ""
+        self.refresh_git_panels()
+        if branch.len() > 0usize {
+            self.status = "Git 日志: 分支 " + branch
+        } else {
+            self.status = "Git 日志: 全部分支"
+        }
+        return true
+    }
+
+    fn git_log_filter_changed(&mut self): bool {
+        let prev = self.git_log_selected
+        self.rebuild_git_log_view()
+        if self.git_log_view.len() == 0usize {
+            self.git_log_selected = ""
+            self.git_log_body = ""
+            self.git_log_files = Vec::new()
+            self.git_log_detail_hash = ""
+            self.git_log_file_selected = -1i64
+            return true
+        }
+        let mut found = false
+        let mut vi = 0usize
+        while vi < self.git_log_view.len() {
+            if self.git_commits[self.git_log_view[vi]].hash == prev {
+                found = true
+            }
+            vi = vi + 1usize
+        }
+        if !found {
+            self.git_log_scroll = 0usize
+            let h = self.git_commits[self.git_log_view[0]].hash
+            self.git_log_select_commit(h)
+        }
+        return true
+    }
+
+    fn git_log_filter_input(&mut self, text: str): bool {
+        self.git_log_query = self.git_log_query + text
+        return self.git_log_filter_changed()
+    }
+
+    fn git_log_filter_backspace(&mut self): bool {
+        if self.git_log_query.len_chars() == 0usize {
+            return false
+        }
+        let mut cs: Vec<char> = self.git_log_query.chars().collect()
+        let _ = cs.pop()
+        self.git_log_query = str::from_chars(cs)
+        return self.git_log_filter_changed()
+    }
+
+    fn git_log_select_delta(&mut self, delta: i64): bool {
+        if self.git_log_view.len() == 0usize {
+            return false
+        }
+        let mut cur = 0i64
+        let mut vi = 0usize
+        while vi < self.git_log_view.len() {
+            if self.git_commits[self.git_log_view[vi]].hash == self.git_log_selected {
+                cur = vi as i64
+            }
+            vi = vi + 1usize
+        }
+        let mut nxt = cur + delta
+        if nxt < 0i64 { nxt = 0i64 }
+        if nxt >= self.git_log_view.len() as i64 { nxt = (self.git_log_view.len() - 1usize) as i64 }
+        let idx = self.git_log_view[nxt as usize]
+        let h = self.git_commits[idx].hash
+        self.git_log_select_commit(h)
+        let nxt_usize = nxt as usize
+        if nxt_usize < self.git_log_scroll {
+            self.git_log_scroll = nxt_usize
+        } else if nxt_usize >= self.git_log_scroll + 8usize {
+            self.git_log_scroll = nxt_usize - 7usize
+        }
+        return true
+    }
+
+    fn git_log_scroll_by_visible(&mut self, delta: i64, visible_rows: usize): bool {
+        if !self.git_log_visible || self.git_log_view.len() == 0usize {
+            return false
+        }
+        let mut vis = visible_rows
+        if vis < 1usize { vis = 1usize }
+        let maxv = if self.git_log_view.len() > vis { self.git_log_view.len() - vis } else { 0usize }
+        let cur = self.git_log_scroll as i64
+        let mut nxt = cur + delta
+        if nxt < 0i64 { nxt = 0i64 }
+        if nxt > maxv as i64 { nxt = maxv as i64 }
+        if nxt == cur {
+            return false
+        }
+        self.git_log_scroll = nxt as usize
+        return true
+    }
+
+    fn git_log_scroll_by(&mut self, delta: i64): bool {
+        if !self.git_log_visible || self.git_log_view.len() == 0usize {
+            return false
+        }
+        let cur = self.git_log_scroll as i64
+        let mut nxt = cur + delta
+        if nxt < 0i64 { nxt = 0i64 }
+        let maxv = self.git_log_view.len() as i64
+        if nxt > maxv { nxt = maxv }
+        if nxt == cur {
+            return false
+        }
+        self.git_log_scroll = nxt as usize
+        return true
+    }
+
+    fn git_log_toggle_action(&mut self): bool {
+        if self.git_log_visible {
+            self.git_log_visible = false
+            self.git_log_filter_focus = false
+            self.inline_blame_hover_hash = ""
+            self.inline_blame_hover_text = ""
+            self.status = "Git 日志已关闭"
+            return true
+        }
+        if !git_repo_detect(self.workspace.root) {
+            self.status = "Not a git repository"
+            return false
+        }
+        self.git_log_visible = true
+        self.git_log_filter_focus = false
+        self.editor_focused = false
+        if self.terminal.visible {
+            self.terminal.visible = false
+            self.terminal.focused = false
+        }
+        self.refresh_git()
+        self.status = "Git 日志"
+        return true
+    }
+
+    fn git_source_control_action(&mut self): bool {
+        if self.sidebar_git {
+            self.sidebar_git = false
+            self.status = "Explorer"
+            return true
+        }
+        if !git_repo_detect(self.workspace.root) {
+            self.status = "Not a git repository"
+            return false
+        }
+        self.sidebar_git = true
+        if !self.show_sidebar {
+            self.toggle_sidebar()
+        }
+        self.refresh_git()
+        self.status = "Source Control"
+        return true
+    }
+
+    fn open_git_log_for_hash(&mut self, hash: str): bool {
+        if hash.len() == 0usize || !git_repo_detect(self.workspace.root) {
+            return false
+        }
+        self.git_log_visible = true
+        self.git_log_filter_focus = false
+        if self.terminal.visible {
+            self.terminal.visible = false
+            self.terminal.focused = false
+        }
+        self.git_log_branch = ""
+        self.git_log_query = ""
+        self.refresh_git()
+        let mut found = false
+        let mut vi = 0usize
+        while vi < self.git_log_view.len() {
+            let h = self.git_commits[self.git_log_view[vi]].hash
+            if h == hash {
+                self.git_log_select_commit(h)
+                self.git_log_selected = h
+                self.git_log_scroll = vi
+                found = true
+            }
+            vi = vi + 1usize
+        }
+        if found {
+            let mut short = hash
+            if hash.len() >= 7usize {
+                short = hash[..7]
+            }
+            self.status = "Git 日志: " + short
+        } else {
+            self.status = "Git 日志中未找到提交"
+        }
+        return found
     }
 
     fn git_open_file(&mut self, abs_path: str): bool {
@@ -2983,16 +3473,22 @@ impl Editor {
             return true
         }
         if self.terminal.handle != null && self.terminal.alive {
+            self.git_log_visible = false
+            self.git_log_filter_focus = false
             self.terminal.visible = true
             self.terminal.focused = true
             self.status = "Terminal shown"
             return true
         }
+        self.git_log_visible = false
+        self.git_log_filter_focus = false
         let sh = self.terminal_shell
         return self.terminal_start_with(sh)
     }
 
     fn terminal_new_action(&mut self): bool {
+        self.git_log_visible = false
+        self.git_log_filter_focus = false
         let sh = self.terminal_shell
         return self.terminal_start_with(sh)
     }
@@ -3358,6 +3854,12 @@ impl Editor {
         }
         if action == "git_refresh" {
             return self.git_refresh_action()
+        }
+        if action == "git_log_toggle" {
+            return self.git_log_toggle_action()
+        }
+        if action == "git_source_control" {
+            return self.git_source_control_action()
         }
         if action == "preview_toggle" {
             return self.preview_toggle_action()

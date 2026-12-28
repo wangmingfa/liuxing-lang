@@ -34,6 +34,7 @@ use @search::count_matches
 use @session::session_data_dir
 use @session::session_restore
 use @textfont::setup_default_font
+use @view::viewport_lines_for_ed
 use @theme::normalize_theme_name
 use @theme::THEME_CONTRAST
 use @theme::THEME_DARK
@@ -498,6 +499,25 @@ fn main() {
                 let _ = ed.dispatch_action(rest)
             } else if k == "PluginTick" {
                 let _ = plugin_tick(&mut ed, 120)
+            } else if k == "GitLogToggle" {
+                let _ = ed.dispatch_action("git_log_toggle")
+            } else if k == "GitSourceControl" {
+                let _ = ed.dispatch_action("git_source_control")
+            } else if k == "GitLogRefresh" {
+                let _ = ed.dispatch_action("git_refresh")
+            } else if k.starts_with("GitLogFilter:") {
+                let rest = k[13..]
+                ed.git_log_filter_focus = true
+                let _ = ed.git_log_filter_input(rest)
+            } else if k == "GitLogDown" {
+                let _ = ed.git_log_select_delta(1i64)
+            } else if k == "GitLogUp" {
+                let _ = ed.git_log_select_delta(-1i64)
+            } else if k == "InlineBlameHover" {
+                ed.ensure_git_blame()
+                let _ = ed.set_inline_blame_hover(true, 320.0f32, 52.0f32)
+            } else if k == "InlineBlameLeave" {
+                let _ = ed.set_inline_blame_hover(false, 0.0f32, 0.0f32)
             } else if k == "RemoteDisconnect" {
                 let _ = ed.dispatch_action("remote_disconnect")
             } else if k == "RemoteReconnect" {
@@ -533,6 +553,7 @@ fn main() {
         let _ = log_stderr(
             "linc: 开始渲染 " + to_string(width as i64) + "x" + to_string(height as i64) + " 快照…",
         )
+        let _ = ed.set_viewport_lines(viewport_lines_for_ed(&ed, height as f32))
         ed.ensure_git_blame()
         let bmp = @view::render_frame(&ed, width, height, 1.0)
         let _ = log_stderr("linc: 渲染完成，开始编码 PNG（大图较慢，下面输出进度）…")

@@ -53,6 +53,8 @@ pub const CMD_GIT_STAGE: str = "git_stage"
 pub const CMD_GIT_COMMIT: str = "git_commit"
 pub const CMD_GIT_HISTORY: str = "git_history"
 pub const CMD_GIT_REFRESH: str = "git_refresh"
+pub const CMD_GIT_LOG_TOGGLE: str = "git_log_toggle"
+pub const CMD_GIT_SOURCE_CONTROL: str = "git_source_control"
 pub const CMD_PREVIEW_TOGGLE: str = "preview_toggle"
 pub const CMD_PREVIEW_REFRESH: str = "preview_refresh"
 pub const CMD_TERMINAL_TOGGLE: str = "terminal_toggle"
@@ -100,6 +102,8 @@ pub fn command_ids(): Vec<str> {
     out.push(CMD_GIT_STAGE)
     out.push(CMD_GIT_COMMIT)
     out.push(CMD_GIT_HISTORY)
+    out.push(CMD_GIT_LOG_TOGGLE)
+    out.push(CMD_GIT_SOURCE_CONTROL)
     out.push(CMD_GIT_REFRESH)
     out.push(CMD_PREVIEW_TOGGLE)
     out.push(CMD_PREVIEW_REFRESH)
@@ -155,6 +159,8 @@ pub fn command_title(id: str): str {
         "git_commit" => "Git: Commit Staged…",
         "git_history" => "Git: File History",
         "git_refresh" => "Git: Refresh Status",
+        "git_log_toggle" => "Git: Toggle Log Panel",
+        "git_source_control" => "Git: Toggle Source Control",
         "preview_toggle" => "Preview: Toggle Split",
         "preview_refresh" => "Preview: Refresh",
         "terminal_toggle" => "Terminal: Toggle Panel",
@@ -201,6 +207,8 @@ pub fn command_hint(id: str): str {
         "git_stage" => "⌥S",
         "git_commit" => "⌥M",
         "git_history" => "⌥L",
+        "git_log_toggle" => "⌥⇧L",
+        "git_source_control" => "⌥⇧G",
         "preview_toggle" => "⇧⌘V",
         "preview_refresh" => "⌥⇧V",
         "terminal_toggle" => "⌘`",

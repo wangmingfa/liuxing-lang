@@ -69,6 +69,8 @@ pub fn action_ids(): Vec<str> {
     out.push("git_stage")
     out.push("git_commit")
     out.push("git_history")
+    out.push("git_log_toggle")
+    out.push("git_source_control")
     out.push("preview_toggle")
     out.push("preview_refresh")
     out.push("terminal_toggle")
@@ -83,7 +85,7 @@ pub fn action_ids(): Vec<str> {
 
 pub fn is_known_action(action: str): bool {
     return match action {
-        "save" | "close" | "reopen" | "undo" | "redo" | "find_next" | "toggle_sidebar" | "quick_open" | "command_palette" | "project_search" | "project_replace" | "theme_dark" | "theme_light" | "theme_contrast" | "copy" | "cut" | "paste" | "select_all" | "cycle_theme" | "replace_all" | "panel_case" | "panel_word" | "panel_regex" | "lsp_completion" | "lsp_hover" | "lsp_definition" | "lsp_rename" | "lsp_format" | "lsp_code_action" | "lsp_cancel" | "lsp_next_diagnostic" | "lsp_prev_diagnostic" | "lsp_diagnostics" | "lsp_signature" | "lsp_document_symbols" | "lsp_workspace_symbols" | "lsp_inlay_hints" | "git_status" | "git_diff" | "git_stage" | "git_commit" | "git_history" | "preview_toggle" | "preview_refresh" | "terminal_toggle" | "terminal_new" | "terminal_close" | "terminal_clear" | "vim_toggle" | "remote_disconnect" | "remote_reconnect" | "lx_run" | "lx_check" => true,
+        "save" | "close" | "reopen" | "undo" | "redo" | "find_next" | "toggle_sidebar" | "quick_open" | "command_palette" | "project_search" | "project_replace" | "theme_dark" | "theme_light" | "theme_contrast" | "copy" | "cut" | "paste" | "select_all" | "cycle_theme" | "replace_all" | "panel_case" | "panel_word" | "panel_regex" | "lsp_completion" | "lsp_hover" | "lsp_definition" | "lsp_rename" | "lsp_format" | "lsp_code_action" | "lsp_cancel" | "lsp_next_diagnostic" | "lsp_prev_diagnostic" | "lsp_diagnostics" | "lsp_signature" | "lsp_document_symbols" | "lsp_workspace_symbols" | "lsp_inlay_hints" | "git_status" | "git_diff" | "git_stage" | "git_commit" | "git_history" | "git_log_toggle" | "git_source_control" | "preview_toggle" | "preview_refresh" | "terminal_toggle" | "terminal_new" | "terminal_close" | "terminal_clear" | "vim_toggle" | "remote_disconnect" | "remote_reconnect" | "lx_run" | "lx_check" => true,
         _ => false,
     }
 }
@@ -147,6 +149,8 @@ pub fn default_keymap(): Keymap {
     b.push(mk("git_stage", false, true, false, "s"))
     b.push(mk("git_commit", false, true, false, "m"))
     b.push(mk("git_history", false, true, false, "l"))
+    b.push(mk("git_log_toggle", false, true, true, "l"))
+    b.push(mk("git_source_control", false, true, true, "g"))
     b.push(mk("preview_toggle", true, false, true, "v"))
     b.push(mk("preview_refresh", false, true, true, "v"))
     b.push(mk("terminal_toggle", true, false, false, "`"))

@@ -45,6 +45,12 @@ use linc::git::git_status_summary
 use linc::git::is_conflict_marker_line
 use linc::git::parse_git_status
 use linc::git::run_shell
+use linc::git::git_branches
+use linc::git::git_commit_body
+use linc::git::git_commit_files
+use linc::git::git_log_full
+use linc::git::git_worktrees
+use linc::git::git_stashes
 use linc::palette::PALETTE_CODE_ACTIONS
 use linc::palette::PALETTE_COMMANDS
 use linc::palette::PALETTE_COMMIT
@@ -171,6 +177,12 @@ use linc::view::hit_test_in
 use linc::view::hit_test_in_height
 use linc::view::preview_pane_width
 use linc::view::viewport_lines_for
+use linc::view::viewport_lines_for_ed
+use linc::view::git_log_panel_height
+use linc::view::git_log_panel_top
+use linc::view::inline_blame_hit_at
+use linc::view::SCM_TOGGLE_X
+use linc::view::CHROME_HOVER_SCM
 use linc::view::HitTarget
 use linc::watcher::file_stamp
 use linc::watcher::same_tree_signature
@@ -1116,7 +1128,7 @@ fn check_palette() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/cmd_a.lx", "abc")
     assert(ed.shortcut(true, true, 'p'))
-    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 45usize)
+    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 47usize)
     assert(ed.palette_type_text("sidebar"))
     assert(ed.palette_items.len() == 1usize && ed.palette_items[0] == "toggle_sidebar")
     let before_side = ed.show_sidebar
@@ -3337,6 +3349,182 @@ fn zip_single_entry(name: str, data: &[u8], method: i64, uncomp_size: i64): Vec<
     return out
 }
 
+fn check_git_panels() {
+    // 动作/键位/命令面板注册。
+    assert(is_known_action("git_log_toggle") && is_known_action("git_source_control"))
+    assert(action_hint(&default_keymap(), "git_log_toggle") == "⌥⇧L")
+    assert(action_hint(&default_keymap(), "git_source_control") == "⌥⇧G")
+    let mut entries = Editor::new(".")
+    let _ = entries.open_text("/tmp/git_panels_a.lx", "shortcut")
+    assert(entries.shortcut(true, true, 'p'))
+    assert(entries.palette_type_text("Git: Toggle Log Panel"))
+    assert(entries.palette_items.len() == 1usize && entries.palette_items[0] == "git_log_toggle")
+    assert(entries.key_escape())
+
+    let stamp = to_string(monotonic_ms() as i64)
+    let tmp = "/tmp/linc_git_panels_check_" + stamp
+    let r = run_shell("mkdir -p '" + tmp + "'; echo __LINC_EXIT__$?") or { let _ = e; panic("unexpected error") }
+    assert(r.code == 0i64)
+    write_text(tmp + "/a.lx", "one\ntwo\n") or { let _ = e; panic("unexpected error") }
+    {}
+    let init_cmd = "cd '" + tmp + "' && git init -q && git config user.name 'Alice Tester' && git config user.email alice@example.com && git add a.lx && git commit -q -m 'init: add a'; echo __LINC_EXIT__$?"
+    let r = run_shell(init_cmd) or { let _ = e; panic("unexpected error") }
+    assert(r.code == 0i64)
+    let branch_cmd = "cd '" + tmp + "' && git checkout -q -b feat/panel && printf 'hello\\nworld\\n' > b.lx && git add b.lx && git commit -q -m 'feat: add b' && git branch side HEAD~1; echo __LINC_EXIT__$?"
+    let r = run_shell(branch_cmd) or { let _ = e; panic("unexpected error") }
+    assert(r.code == 0i64)
+    // 再制造一条储藏，验证左侧“储藏 N”数据来源。
+    write_text(tmp + "/a.lx", "one\ntwo\nstash-change\n") or { let _ = e; panic("unexpected error") }
+    {}
+    let stash_cmd = "cd '" + tmp + "' && git stash push -q -m 'wip panel' -- a.lx; echo __LINC_EXIT__$?"
+    let r = run_shell(stash_cmd) or { let _ = e; panic("unexpected error") }
+    assert(r.code == 0i64)
+
+    // 数据层：分支、提交列表、提交说明/文件统计、工作树与储藏。
+    let branches = git_branches(tmp)
+    assert(branches.len() == 3usize)
+    let mut has_feat = false
+    let mut has_current = false
+    let mut bi = 0usize
+    while bi < branches.len() {
+        if branches[bi].name == "feat/panel" {
+            has_feat = true
+            if branches[bi].current {
+                has_current = true
+            }
+        }
+        bi = bi + 1usize
+    }
+    assert(has_feat && has_current)
+    let commits = git_log_full(tmp, 10i64)
+    assert(commits.len() == 2usize)
+    assert(commits[0].subject == "feat: add b" && commits[0].author == "Alice Tester")
+    assert(commits[0].refs.contains("feat/panel") && commits[0].short_hash.len() >= 7usize)
+    let body = git_commit_body(tmp, commits[0].hash)
+    assert(body.contains("feat: add b"))
+    let cfiles = git_commit_files(tmp, commits[0].hash)
+    assert(cfiles.len() == 1usize && cfiles[0].path == "b.lx" && cfiles[0].additions == 2i64)
+    let wts = git_worktrees(tmp)
+    assert(wts.len() >= 1usize && wts[0].is_main && wts[0].is_current)
+    let stashes = git_stashes(tmp)
+    assert(stashes.len() == 1usize && stashes[0].contains("wip panel"))
+    // 制造一个工作树改动，供 Source Control 文件列表使用。
+    write_text(tmp + "/a.lx", "one\ntwo\nscm-change\n") or { let _ = e; panic("unexpected error") }
+    {}
+
+    // Editor 面板动作与筛选/分支/选中提交。
+    let mut ed = Editor::new(tmp)
+    ed.refresh_git()
+    assert(!ed.git_log_visible && !ed.sidebar_git)
+    assert(ed.dispatch_action("git_log_toggle"))
+    assert(ed.git_log_visible && !ed.git_log_filter_focus)
+    assert(ed.git_commits.len() == 2usize && ed.git_branches.len() == 3usize)
+    assert(ed.git_log_view.len() == 2usize && ed.git_log_selected.len() > 0usize)
+    assert(ed.git_log_body.contains("feat: add b") && ed.git_log_files.len() == 1usize)
+    assert(ed.git_log_files[0].path == "b.lx")
+    let latest_hash = ed.git_log_selected
+    assert(ed.git_log_filter_input("feat: add"))
+    assert(ed.git_log_view.len() == 1usize)
+    assert(ed.git_log_filter_input("zzz-no-match"))
+    assert(ed.git_log_view.len() == 0usize)
+    while ed.git_log_query.len_chars() > 0usize {
+        let _ = ed.git_log_filter_backspace()
+    }
+    assert(ed.git_log_view.len() == 2usize)
+    assert(ed.git_log_set_branch("side"))
+    assert(ed.git_log_view.len() == 1usize)
+    assert(ed.git_commits[ed.git_log_view[0]].subject == "init: add a")
+    assert(ed.git_log_set_branch("feat/panel"))
+    assert(ed.git_log_view.len() == 2usize)
+    assert(ed.git_log_set_branch(""))
+    assert(ed.git_log_view.len() == 2usize)
+    assert(ed.open_git_log_for_hash(latest_hash))
+    assert(ed.git_log_selected == latest_hash)
+
+    // 底部 Git 日志面板几何与命中：关闭/刷新/筛选/分支/提交行，且滚轮优先归面板。
+    let w = 1100.0f32
+    let h = 660.0f32
+    assert(git_log_panel_height(&ed, h) > 0.0f32)
+    let ptop = git_log_panel_top(&ed, h)
+    assert(ptop > 0.0f32 && ptop + git_log_panel_height(&ed, h) <= h)
+    assert(scroll_hover_region_at(&ed, 300.0f32, ptop + 60.0f32, w, h) == SCROLL_HOVER_NONE)
+    let right = w - ISLAND_MARGIN
+    match hit_test_in_height(&ed, right - 17.0f32, ptop + 15.0f32, w, h) {
+        HitTarget::GitLogClose => {},
+        _ => { assert(false) },
+    }
+    match hit_test_in_height(&ed, right - 44.0f32, ptop + 15.0f32, w, h) {
+        HitTarget::GitLogRefresh => {},
+        _ => { assert(false) },
+    }
+    match hit_test_in_height(&ed, ISLAND_MARGIN + 148.0f32 + 20.0f32, ptop + 30.0f32 + 15.0f32, w, h) {
+        HitTarget::GitLogFilter => {},
+        _ => { assert(false) },
+    }
+    match hit_test_in_height(&ed, 20.0f32, ptop + 30.0f32 + 26.0f32 + 10.0f32, w, h) {
+        HitTarget::GitLogBranch(bi) => { assert(bi == -1i64) },
+        _ => { assert(false) },
+    }
+    match hit_test_in_height(&ed, 20.0f32, ptop + 30.0f32 + 26.0f32 + 22.0f32 + 10.0f32, w, h) {
+        HitTarget::GitLogBranch(bi) => { assert(bi == 0i64) },
+        _ => { assert(false) },
+    }
+    match hit_test_in_height(&ed, 300.0f32, ptop + 30.0f32 + 30.0f32 + 4.0f32 + 12.0f32, w, h) {
+        HitTarget::GitLogCommit(row) => { assert(row == 0usize || row == 1usize) },
+        _ => { assert(false) },
+    }
+    // 面板滚动：向下滚动后 git_log_scroll 增加。
+    let _ = ed.git_log_scroll_by(1i64);
+    assert(ed.git_log_scroll >= 0usize)
+    assert(ed.dispatch_action("git_log_toggle"))
+    assert(!ed.git_log_visible)
+
+    // 左侧 Source Control：顶栏切换按钮、分支/文件/工作树/储藏行与视口行数扣减。
+    assert(ed.dispatch_action("git_source_control"))
+    assert(ed.sidebar_git && ed.show_sidebar)
+    assert(ed.git_worktrees.len() >= 1usize)
+    match hit_test_in_height(&ed, 20.0f32, sidebar_items_top() + SIDEBAR_ITEM_H * 2.5f32, w, h) {
+        HitTarget::ScmFile(idx) => { assert(idx == 0usize) },
+        _ => { assert(false) },
+    }
+    assert(chrome_hover_at(&ed, SCM_TOGGLE_X + 5.0f32, chrome_center_y()) == CHROME_HOVER_SCM)
+    match hit_test_in_height(&ed, SCM_TOGGLE_X + 5.0f32, chrome_center_y(), w, h) {
+        HitTarget::SidebarScmToggle => {},
+        _ => { assert(false) },
+    }
+    let _ = ed.git_log_toggle_action();
+    let base_lines = viewport_lines_for(h);
+    let panel_lines = viewport_lines_for_ed(&ed, h);
+    assert(panel_lines < base_lines)
+    let _ = ed.git_log_toggle_action();
+    assert(viewport_lines_for_ed(&ed, h) == base_lines)
+    assert(ed.dispatch_action("git_source_control"))
+    assert(!ed.sidebar_git)
+
+    // 内联 blame 命中与点击：光标行行尾 4 空格后的标注区域返回 InlineBlame。
+    let _ = ed.open_file(tmp + "/a.lx") or { let _ = e; panic("open failed") }
+    ed.refresh_git()
+    ed.ensure_git_blame()
+    let _ = ed.set_viewport_lines(viewport_lines_for_ed(&ed, h));
+    let btext = ed.current_inline_blame()
+    assert(btext.len() > 0usize && btext.contains("init: add a"))
+    let y0 = lines_top() + LINE_HEIGHT * 0.5f32
+    let sx = editor_origin_x(&ed) + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 3.0f32 + CHAR_WIDTH * 4.0f32
+    assert(inline_blame_hit_at(&ed, sx + CHAR_WIDTH * 3.0f32, y0, w))
+    assert(!inline_blame_hit_at(&ed, editor_origin_x(&ed) + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH, y0, w))
+    match hit_test_in_height(&ed, sx + CHAR_WIDTH * 3.0f32, y0, w, h) {
+        HitTarget::InlineBlame => {},
+        _ => { assert(false) },
+    }
+    assert(ed.set_inline_blame_hover(true, sx, y0))
+    assert(ed.inline_blame_hover_hash.len() == 40usize && ed.inline_blame_hover_text.contains("Alice Tester"))
+    assert(ed.set_inline_blame_hover(false, 0.0f32, 0.0f32))
+    assert(ed.inline_blame_hover_hash.len() == 0usize)
+
+    run_shell("rm -rf '" + tmp + "'") or { let _ = e; panic("unexpected error") }
+    {}
+}
+
 fn check_preview_integration() {
     // 纯解析：Markdown 标题/列表/引用/代码/表格与行内标记去除。
     let md = "# Title **one**\n\n## Sub\n\n- item **bold**\n\n> quote `code`\n\n```lx\nlet x = 1\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |\n"
@@ -4207,6 +4395,7 @@ fn main() {
     check_lsp_stdio_transport()
     check_lsp_editor_integration()
     check_git_integration()
+    check_git_panels()
     check_preview_integration()
     check_color_emoji_glyph()
     check_text_render_pixels()

@@ -911,7 +911,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - `packages/linc/editor.lx`：`Editor` 新增 `git_blame`/`git_blame_path`/`git_blame_base`；`refresh_git_blame`/`ensure_git_blame` 按活动文档路径懒加载（未命名、二进制预览、远端工作区、非仓库、未跟踪文件安全跳过并记录尝试路径，避免每帧重复调用 git）；`inline_blame_text_for_line` 做脏文档前后缀映射，`current_inline_blame` 仅在单光标无选区时返回当前行文案；保存/提交/`git_refresh` 经 `refresh_git` 刷新缓存，外部重载（`poll_watch`）后令缓存过期。
   - `packages/linc/view.lx`：编辑行渲染在正文（含 LSP inlay hints/插件装饰）后追加 4 个空格 + blame 文本 span，使用 `inline_blame_color`（暗色 `#737d8f`、亮色沿用 `theme.muted_foreground`）；冲突标记行不叠加；有选区时由 `current_inline_blame` 返回空串隐藏。
   - `packages/linc/app.lx` / `main.lx`：窗口循环渲染前与无头快照渲染前调用 `ed.ensure_git_blame()`，切换标签无需每次手动触发。
-- **边界**：仅对本地工作区内已跟踪文件生效；blame 随文件打开/切换/保存/提交同步调用一次（大文件首次切换可能有短暂阻塞）；行尾标注属于行富文本的一部分，会随编辑区横向滚动且不按 Winc 的视口右侧裁剪/省略号截断；暂未实现悬停完整提交详情与点击跳转日志提交，也未增加配置开关。
+- **边界**：仅对本地工作区内已跟踪文件生效；blame 随文件打开/切换/保存/提交同步调用一次（大文件首次切换可能有短暂阻塞）；行尾标注属于行富文本的一部分，会随编辑区横向滚动且不按 Winc 的视口右侧裁剪/省略号截断；悬停完整提交详情与点击跳转日志提交已由 §49 补齐；未增加配置开关。
 - **回归**：`interaction_check::check_git_integration` 增加 `parse_git_blame` 组首/续行解析、已提交/未提交文案、刚刚/N 分钟前/今天/昨天/跨日日期时间断言，以及真实临时仓库中打开文件后当前行 blame、提交后刷新、脏文档插入行后改动行显示「尚未提交的更改」且后续未改行仍保留原提交的断言；无头快照确认暗色当前行末尾淡灰 blame 排版。
 ## 48. 2026-12-28 顶栏对齐复核与标签宽度改按真实字宽
 
@@ -919,3 +919,29 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **根因**：`tab_text_width_13` 按每字符固定 7.3pt 估算宽度（中文 13pt），`"untitled *"` 预留 73pt，而 13pt 比例字体实际渲染约 54pt，多出的 ~19pt 全堆在文字与右侧 `×` 之间，标签胶囊也偏宽（131pt）。
 - **修复**：`packages/linc/view.lx` 的 `tab_text_width_13` 改为 `lxui::font::text_width(s, 13.0f32, 1.0f32)`（与 `rich-spans` 渲染共用同一前进宽度表；真实 GUI 启动由 `textfont::setup_default_font` 登记 SF Pro 比例度量，未登记环境回退 0.6em）。标签宽度 `untitled *` 131pt → 114pt，文字到 `×` 空档收窄到与左间距对称；`tab_width_at`/`tab_x_at`/`tab_close_hit`/`new_tab_x` 同源自动同步。
 - **验证**：探针渲染两标签（`main.lx` + 脏 `untitled *`）前后对照（131→114pt）；`interaction_check=ok`、`model_check=ok`、`lx check packages/linc` 43 通过、`lx fmt --check` 通过。
+
+
+## 49. 2026-12-28 Linc 对齐 Winc Git 工作流：Source Control 侧栏、底部 Git 日志面板与内联 blame 悬停/点击
+
+- **需求**：承接 Winc Git 截图对齐，补齐 Linc 缺少的两个常驻面板——左侧 Source Control 视图与底部 Git 日志面板，并把已有当前行内联 blame 的悬停详情与点击跳转接入日志提交；术语仍严格区分上游 Winc 与本项目 Linc。
+- **参考 Winc 截图**：Source Control 侧栏自上而下为分支行、`更改 N`（无改动时显示“暂无待提交的更改”）、文件改动列表、`工作树 N`（主工作树/当前/目录已不存在等状态）、`储藏 N`、底部最近提交摘要（subject + 日期，点击进入日志）；Git 日志面板在编辑区与状态栏之间横跨侧栏与编辑区全宽，分为三列：左列“分支”含“全部分支”与本地分支树（当前分支标记），中列“按说明或提交号筛选”与 `N 个提交` 列表（提交图圆点、短 hash、subject、分支胶囊、作者、相对时间），右列提交详情（`提交 <short>`、说明、正文摘要、作者/邮箱、相对时间、父提交、所在分支、`更改了 N 个文件 +A -D` 与逐文件增删统计）。
+- **数据层（`packages/linc/git.lx`）**：
+  - 新增 `GitCommitInfo { hash, short_hash, author, email, author_time, author_offset, parents, refs, subject }` 与 `git_log_branch_full(root, branch, limit)`：空分支使用 `git log --exclude=refs/stash --all --no-color --format=%H%x09... -n LIMIT`（排除 `refs/stash`，避免储藏提交混入日志列表），指定分支使用 `git log '<branch>' ...`；`git_log_full` 为全分支包装。
+  - `git_commit_body`（`show -s --format=%B`）、`git_commit_files`（`show --numstat --format=`，解析 path/additions/deletions/binary）与 `GitCommitFileInfo`。
+  - `git_branches`：`for-each-ref --sort=-committerdate --format='%(HEAD)%09%(refname:short)%09%(objectname:short)' refs/heads`（格式串经 `sh_quote` 引用，且 for-each-ref 的制表符占位为 `%09` 而非 `%x09`）返回当前标记与 tip。
+  - `git_worktrees` 解析 `git worktree list --porcelain` 为 `GitWorktreeInfo { path, name, branch, is_main, is_current, prunable, detached }`；`git_stashes` 用 `git stash list --format=%gd%x09%gs` 返回储藏行。
+- **Editor 状态与动作（`packages/linc/editor.lx`）**：新增 `sidebar_git`、`git_log_visible`、`git_log_filter_focus`、`git_log_query`、`git_log_branch`、`git_log_scroll`、`git_log_selected`、`git_commits`、`git_log_view`、`git_branches`、`git_worktrees`、`git_stashes`、`git_latest`、`git_log_body`、`git_log_files`、`git_log_detail_hash`、`git_log_file_selected` 与内联 blame 悬停字段 `inline_blame_hover_hash/text/x/y`；`refresh_git` 末尾调用 `refresh_git_panels`（仅仓库且面板可见时刷新），`rebuild_git_log_view` 按说明/hash/短 hash/作者做大小写无关子串过滤；`git_log_set_branch`/`git_log_filter_input`/`git_log_filter_backspace`/`git_log_select_delta`（上下选中并在越过 8 行窗口时滚动）/`git_log_scroll_by_visible`（按面板可见行数钳制）；`git_log_toggle_action` 打开时隐藏终端并把焦点移出编辑区，`git_source_control_action` 开启时自动展开侧栏，`open_git_log_for_hash` 清空分支/筛选并定位提交；`current_inline_blame_commit`/`current_inline_blame_hash`/`set_inline_blame_hover` 复用脏文档前后缀行映射，悬停文案为“summary\n作者 · 相对时间 · 7 位短 hash”。打开终端会关闭 Git 日志面板，避免底部重叠。
+- **视图与命中（`packages/linc/view.lx`）**：
+  - 新增常量 `SCM_TOGGLE_X=178`/`SCM_TOGGLE_SIZE=20`/`GIT_LOG_HEADER_H=30`/`GIT_LOG_FILTER_H=30`/`GIT_LOG_ROW_H=24`/`GIT_LOG_BRANCH_W=148`/`GIT_LOG_BRANCH_ROW_H=22`；`viewport_lines_for_ed` 在日志面板可见时从编辑区可用高度扣除面板高度（面板高度约为窗口 40% 并钳制在 200..320，保留上方编辑区）。
+  - 顶栏：侧栏标题在 `EXPLORER` / `SOURCE CONTROL` 间切换，并在侧栏岛右侧绘制可点击 `git_branch` 图标按钮（悬停加浅底、激活为 accent），对应 `CHROME_HOVER_SCM` 与 `HitTarget::SidebarScmToggle`。
+  - Source Control 侧栏：`scm_rows` 生成扁平行（`SCM_BRANCH`/`SCM_SECTION_CHANGES`/`SCM_FILE`/`SCM_SECTION_WORKTREES`/`SCM_WORKTREE`/`SCM_SECTION_STASH`/`SCM_STASH`/`SCM_COMMIT`/`SCM_EMPTY`），`build_scm_nodes` 渲染分支行（accent 分支图标 + 分支名 + chevron）、更改文件列表（状态字母与颜色、相对路径）、工作树（主工作树/分支名/当前/目录已不存在）、储藏（`history` 图标 + 储藏说明）、最近提交（`git_commit` 图标 + subject + 日期）及空状态“暂无待提交的更改”；侧栏内容高度与命中行索引同步改用 `scm_rows`。
+  - Git 日志面板：`build_git_log_panel` 以 workspace 内绝对定位覆盖层绘制，头部为 `Git 日志` + 刷新/关闭按钮；左列“分支”+“全部分支”+本地分支（`当前` 标签）；中列筛选框（聚焦时显示 accent 光标）与 `N 个提交`，提交行含圆点、短 hash、subject、分支胶囊、作者、相对时间；右列显示选中提交的说明、正文首两行摘要、作者邮箱、相对时间、父提交、所在分支、`更改了 N 个文件 +A -D` 与可见文件行的增删统计；无匹配时显示“没有匹配的提交”。
+  - 命中与滚动：`hit_test_in_height` 在面板区域优先返回 `GitLogClose`/`GitLogRefresh`/`GitLogFilter`/`GitLogBranch(i64)`（`-1` 为全部分支）/`GitLogCommit(usize)`/`GitLogPanel`；侧栏在 `sidebar_git` 下返回 `ScmFile`/`ScmBranch`/`ScmCommit`/`ScmWorktree`/`ScmStatic`；面板区域内禁用侧栏/编辑器滚动条与横向滚动条命中；`inline_blame_hit_at` 按当前行行尾 4 空格后的标注矩形判定并返回 `HitTarget::InlineBlame`。
+  - 内联 blame 悬停提示框：仅在单光标、无选区、无 palette/LSP 浮层且日志面板隐藏时，在壳树最上层叠加绝对定位圆角双行卡片（截断 summary 与“作者 · 时间 · 短 hash”），位置随指针并钳制在窗口内。
+- **app / keymap / main / palette / keys**：
+  - `app.lx`：首帧、resize 与每次重绘前用 `viewport_lines_for_ed` 同步 `Editor.viewport_lines`；鼠标按下分派新增 Source Control/Git 日志/内联 blame 命中（文件行调用 `git_abs_path` + `open_file`，分支行打开日志，最近提交/内联 blame 调用 `open_git_log_for_hash`，筛选框进入过滤焦点，提交行/分支/关闭/刷新更新 Editor 状态）；鼠标移动悬停内联 blame 调用 `set_inline_blame_hover`，按任意键与点击清除悬停；滚轮在面板区域走 `git_log_scroll_by_visible` 并按面板可见行数钳制；面板焦点下非 Cmd 普通按键不把焦点抢回编辑区。
+  - `keymap.lx`：筛选框聚焦时字符/退格/上下/Enter/Esc 全部路由到 `git_log_filter_input*`/`git_log_select_delta`/退焦点；日志面板聚焦但筛选未聚焦时上下键选择提交、Esc 关闭、普通字符不落入编辑区。
+  - `keys.lx`/`palette.lx`：注册 `git_log_toggle`/`git_source_control` 动作与 `⌥⇧L`/`⌥⇧G` 默认快捷键；命令面板注册 `Git: Toggle Log Panel`/`Git: Toggle Source Control`（避免 `sidebar` 关键字与既有 `Toggle Sidebar` 筛选冲突）。
+  - `main.lx`：无头模式渲染前同步 `viewport_lines_for_ed`；`--keys` 新增 `GitLogToggle`/`GitSourceControl`/`GitLogRefresh`/`GitLogFilter:<text>`/`GitLogDown`/`GitLogUp`/`InlineBlameHover`/`InlineBlameLeave` 供快照与回归驱动。
+- **边界（本批未做，留待后续）**：Git 日志右列文件列表暂为只读统计，未接入双击打开提交差异；未做复制提交 hash、分支搜索/路径/作者/日期下拉筛选、右键菜单；Source Control 的工作树与储藏项仅展示状态，未做切换工作树/stash 应用或弹出；面板采用底部覆盖层停靠，不是可拖拽分栏。
+- **回归**：`interaction_check::check_git_panels` 覆盖动作/键位/命令注册、临时仓库的分支/提交详情/文件统计/工作树/储藏数据、Editor 日志筛选/分支切换/按 hash 打开、面板几何与关闭/刷新/筛选/分支/提交行命中、滚轮区域排除、Source Control 文件行与顶栏切换按钮命中、编辑区可见行数扣减、内联 blame 命中/悬停内容/清除；既有 `check_palette` 命令数更新为 47；无头快照复核 Git 日志面板、Source Control 侧栏与内联 blame 悬停卡片的暗色排版。

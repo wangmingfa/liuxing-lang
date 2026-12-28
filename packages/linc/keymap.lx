@@ -88,6 +88,51 @@ pub fn handle_key_event(
     cmd: bool,
     text: str,
 ): bool {
+    // Git 日志面板筛选框聚焦时，字符/退格/方向键/回车/Esc 全部路由到筛选输入，不落到编辑区。
+    if ed.git_log_visible && ed.git_log_filter_focus && !cmd && !ctrl && !alt {
+        if code == 53 || code == 36 || code == 76 {
+            if code == 53 || code == 36 || code == 76 {
+                if ed.git_log_filter_focus {
+                    ed.git_log_filter_focus = false
+                    return true
+                }
+            }
+        }
+        if code == 51 {
+            return ed.git_log_filter_backspace()
+        }
+        if code == 125 {
+            return ed.git_log_select_delta(1i64)
+        }
+        if code == 126 {
+            return ed.git_log_select_delta(-1i64)
+        }
+        if text.len() > 0 && code != 48 {
+            return ed.git_log_filter_input(text)
+        }
+        if code != 48 {
+            return false
+        }
+    }
+    // Git 日志面板打开且焦点不在编辑区时，上下键选择提交、Esc 关闭面板。
+    if ed.git_log_visible && !ed.editor_focused && !ed.is_palette_open() && !cmd && !ctrl && !alt {
+        if code == 125 {
+            return ed.git_log_select_delta(1i64)
+        }
+        if code == 126 {
+            return ed.git_log_select_delta(-1i64)
+        }
+        if code == 53 {
+            ed.git_log_visible = false
+            ed.git_log_filter_focus = false
+            ed.status = "Git 日志已关闭"
+            return true
+        }
+        if text.len() > 0 && code != 48 {
+            // 面板焦点下不把普通字符落到编辑区，避免误输入。
+            return false
+        }
+    }
     // Tab（macOS 键码 48）：参照 Winc，Ctrl/Cmd+Tab 切换标签，无修饰 Tab 缩进、
     // Shift+Tab 反缩进；走 Editor.handle_key 以保留浮层 Tab 切换输入框/补全接受行为。
     if code == 48 {

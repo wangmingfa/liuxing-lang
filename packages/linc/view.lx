@@ -11,6 +11,8 @@ use @fileicons::file_icon_name
 use @fileicons::folder_icon_color
 use @fileicons::folder_icon_name
 use @git::git_status_summary
+use @git::git_blame_time_text
+use @git::GitCommitInfo
 use @git::is_conflict_marker_line
 use @lsp::format_diagnostic
 use @palette::command_title
@@ -117,6 +119,7 @@ pub const CHROME_TOGGLE_SIZE: f32 = 24.0f32
 pub const CHROME_HOVER_NONE: i32 = 0i32
 pub const CHROME_HOVER_TOGGLE: i32 = 1i32
 pub const CHROME_HOVER_NEW_TAB: i32 = 2i32
+pub const CHROME_HOVER_SCM: i32 = 3i32
 /// 侧栏隐藏时标签栏的起始 x：让开交通灯与折叠按钮（约 104px）。
 pub const CHROME_TABS_LEFT_HIDDEN: f32 = 104.0f32
 pub const SIDEBAR_WIDTH: f32 = 200.0f32
@@ -130,6 +133,15 @@ pub const SIDEBAR_ROW_PAD_R: f32 = 4.0f32
 /// 与文件树展开/折叠箭头列左对齐；改动上述三个常量时需同步此值（常量初值不能引用其他常量）。
 pub const TRAFFIC_LIGHT_X: f32 = 12.0f32
 pub const SIDEBAR_ITEM_H: f32 = 24.0f32
+/// 顶栏右侧 Source Control 切换按钮（位于 EXPLORER/SOURCE CONTROL 标题右侧、侧栏岛内）。
+pub const SCM_TOGGLE_X: f32 = 178.0f32
+pub const SCM_TOGGLE_SIZE: f32 = 20.0f32
+/// 底部 Git 日志面板（参照 Winc）：面板高度、行高与列宽。
+pub const GIT_LOG_HEADER_H: f32 = 30.0f32
+pub const GIT_LOG_FILTER_H: f32 = 30.0f32
+pub const GIT_LOG_ROW_H: f32 = 24.0f32
+pub const GIT_LOG_BRANCH_W: f32 = 148.0f32
+pub const GIT_LOG_BRANCH_ROW_H: f32 = 22.0f32
 /// 标签胶囊高度（在顶栏内垂直居中）与宽度约束；宽度按文件名长度自适应（Winc 风格）。
 pub const TAB_BAR_HEIGHT: f32 = 28.0f32
 pub const TAB_MIN_W: f32 = 96.0f32
@@ -278,15 +290,194 @@ pub fn viewport_lines_for(height: f32): usize {
     return (avail / LINE_HEIGHT) as usize
 }
 
+/// 底部 Git 日志面板可见时按缩小后的编辑区高度计算可见行数。
+pub fn viewport_lines_for_ed(ed: &Editor, height: f32): usize {
+    let mut avail = main_content_height(height) - EDITOR_PAD * 2.0f32
+    if ed.git_log_visible {
+        avail = avail - git_log_panel_height(ed, height)
+    }
+    if avail <= LINE_HEIGHT {
+        return 1usize
+    }
+    return (avail / LINE_HEIGHT) as usize
+}
+
+/// 底部 Git 日志面板高度（0=隐藏；高度约 40% 窗口并钳制在 200..320，保留上方编辑区）。
+pub fn git_log_panel_height(ed: &Editor, height: f32): f32 {
+    if !ed.git_log_visible {
+        return 0.0f32
+    }
+    let mut h = height * 0.40f32
+    if h > 320.0f32 { h = 320.0f32 }
+    if h < 200.0f32 { h = 200.0f32 }
+    let max_h = height - STATUS_HEIGHT - 180.0f32
+    if h > max_h { h = max_h }
+    if h < 120.0f32 { h = 120.0f32 }
+    return h
+}
+
+pub fn git_log_panel_top(ed: &Editor, height: f32): f32 {
+    let h = git_log_panel_height(ed, height)
+    return workspace_height(height) - h
+}
+
+pub fn git_log_panel_hit(ed: &Editor, x: f32, y: f32, height: f32): bool {
+    if !ed.git_log_visible {
+        return false
+    }
+    let ws_h = workspace_height(height)
+    let top = git_log_panel_top(ed, height)
+    return x >= 0.0f32 && y >= top && y < ws_h
+}
+
+fn git_log_center_x0(): f32 {
+    return ISLAND_MARGIN + GIT_LOG_BRANCH_W
+}
+
+pub fn git_log_detail_w(width: f32): f32 {
+    let mut w = width * 0.32f32
+    if w > 320.0f32 { w = 320.0f32 }
+    if w < 220.0f32 { w = 220.0f32 }
+    return w
+}
+
+fn git_log_detail_x(width: f32): f32 {
+    return width - ISLAND_MARGIN - git_log_detail_w(width)
+}
+
+fn git_log_rows_y0(ed: &Editor, height: f32): f32 {
+    return git_log_panel_top(ed, height) + GIT_LOG_HEADER_H + GIT_LOG_FILTER_H + 4.0f32
+}
+
+fn git_log_branch_y0(ed: &Editor, height: f32): f32 {
+    return git_log_panel_top(ed, height) + GIT_LOG_HEADER_H + 26.0f32
+}
+
+/// Git 日志面板内部命中：关闭/刷新/筛选项/分支列/提交行；空白处返回 GitLogPanel 以吞掉点击。
+fn git_log_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32): HitTarget {
+    let right = width - ISLAND_MARGIN
+    let top = git_log_panel_top(ed, height)
+    if y >= top + 3.0f32 && y < top + 27.0f32 {
+        if x >= right - 28.0f32 && x < right - 6.0f32 {
+            return HitTarget::GitLogClose
+        }
+        if x >= right - 56.0f32 && x < right - 32.0f32 {
+            return HitTarget::GitLogRefresh
+        }
+    }
+    let cx0 = git_log_center_x0()
+    let dx = git_log_detail_x(width)
+    if x >= cx0 && x < dx && y >= top + GIT_LOG_HEADER_H && y < top + GIT_LOG_HEADER_H + GIT_LOG_FILTER_H {
+        return HitTarget::GitLogFilter
+    }
+    if x >= ISLAND_MARGIN && x < cx0 {
+        let rel = y - git_log_branch_y0(ed, height)
+        if rel >= 0.0f32 {
+            let idx = (rel / GIT_LOG_BRANCH_ROW_H) as i64
+            if idx == 0i64 {
+                return HitTarget::GitLogBranch(-1i64)
+            }
+            let bi = idx - 1i64
+            if bi >= 0i64 && bi < ed.git_branches.len() as i64 {
+                return HitTarget::GitLogBranch(bi)
+            }
+        }
+        return HitTarget::GitLogPanel
+    }
+    if x >= cx0 && x < dx {
+        let rel = y - git_log_rows_y0(ed, height)
+        if rel >= 0.0f32 {
+            let row = (rel / GIT_LOG_ROW_H) as i64 + ed.git_log_scroll as i64
+            if row >= 0i64 && row < ed.git_log_view.len() as i64 {
+                return HitTarget::GitLogCommit(row as usize)
+            }
+        }
+    }
+    return HitTarget::GitLogPanel
+}
+
+/// 左侧 Source Control 视图的扁平行列表（分支行/更改/文件/工作树/储藏/最近提交）。
+pub fn scm_rows(ed: &Editor): Vec<ScmRow> {
+    let mut rows: Vec<ScmRow> = Vec::new()
+    rows.push(ScmRow { kind: SCM_BRANCH, index: 0usize })
+    rows.push(ScmRow { kind: SCM_SECTION_CHANGES, index: ed.git.files.len() })
+    if ed.git.files.len() == 0usize {
+        rows.push(ScmRow { kind: SCM_EMPTY, index: 0usize })
+    } else {
+        let mut fi = 0usize
+        while fi < ed.git.files.len() {
+            rows.push(ScmRow { kind: SCM_FILE, index: fi })
+            fi = fi + 1usize
+        }
+    }
+    rows.push(ScmRow { kind: SCM_SECTION_WORKTREES, index: ed.git_worktrees.len() })
+    let mut wi = 0usize
+    while wi < ed.git_worktrees.len() {
+        rows.push(ScmRow { kind: SCM_WORKTREE, index: wi })
+        wi = wi + 1usize
+    }
+    rows.push(ScmRow { kind: SCM_SECTION_STASH, index: ed.git_stashes.len() })
+    let mut si = 0usize
+    while si < ed.git_stashes.len() {
+        rows.push(ScmRow { kind: SCM_STASH, index: si })
+        si = si + 1usize
+    }
+    if ed.git_latest.hash.len() > 0usize {
+        rows.push(ScmRow { kind: SCM_COMMIT, index: 0usize })
+    }
+    return rows
+}
+
+fn sidebar_scm_row_count(ed: &Editor): usize {
+    return scm_rows(ed).len()
+}
+
+pub fn sidebar_scm_toggle_hit(ed: &Editor, x: f32, y: f32): bool {
+    if sidebar_progress(ed) < 0.86f32 {
+        return false
+    }
+    let top = chrome_center_y() - SCM_TOGGLE_SIZE * 0.5f32
+    return x >= SCM_TOGGLE_X && x < SCM_TOGGLE_X + SCM_TOGGLE_SIZE && y >= top && y < top + SCM_TOGGLE_SIZE
+}
+
 /// 点击命中目标。
 pub copy enum HitTarget {
     None,
     SidebarToggle,
+    SidebarScmToggle,
     Tab(usize),
     TabClose(usize),
     NewTab,
     Sidebar(usize),
+    ScmFile(usize),
+    ScmBranch,
+    ScmCommit,
+    ScmWorktree(usize),
+    ScmStatic,
+    InlineBlame,
+    GitLogPanel,
+    GitLogClose,
+    GitLogRefresh,
+    GitLogFilter,
+    GitLogBranch(i64),
+    GitLogCommit(usize),
     Editor(Position),
+}
+
+/// 左侧 Source Control 行类型（与 `scm_rows` 一致）。
+pub const SCM_BRANCH: i32 = 0i32
+pub const SCM_SECTION_CHANGES: i32 = 1i32
+pub const SCM_FILE: i32 = 2i32
+pub const SCM_SECTION_WORKTREES: i32 = 3i32
+pub const SCM_WORKTREE: i32 = 4i32
+pub const SCM_SECTION_STASH: i32 = 5i32
+pub const SCM_STASH: i32 = 6i32
+pub const SCM_COMMIT: i32 = 7i32
+pub const SCM_EMPTY: i32 = 8i32
+
+pub copy struct ScmRow {
+    pub kind: i32,
+    pub index: usize,
 }
 
 /// 坐标换算：侧栏可见行（文件树扁平行，含滚动偏移）。`height > 0` 时排除视口下方区域。
@@ -302,7 +493,11 @@ pub fn sidebar_index_at_height(ed: &Editor, x: f32, y: f32, height: f32): i64 {
         return -1i64
     }
     let idx = (rel / SIDEBAR_ITEM_H) as i64
-    if idx < 0i64 || idx >= ed.workspace.tree.len() as i64 {
+    let mut count = ed.workspace.tree.len()
+    if ed.sidebar_git {
+        count = sidebar_scm_row_count(ed)
+    }
+    if idx < 0i64 || idx >= count as i64 {
         return -1i64
     }
     return idx
@@ -437,6 +632,9 @@ pub fn chrome_hover_at(ed: &Editor, x: f32, y: f32): i32 {
     if new_tab_hit(ed, x, y) {
         return CHROME_HOVER_NEW_TAB
     }
+    if sidebar_scm_toggle_hit(ed, x, y) {
+        return CHROME_HOVER_SCM
+    }
     return CHROME_HOVER_NONE
 }
 
@@ -454,7 +652,7 @@ pub fn chrome_drag_at(ed: &Editor, x: f32, y: f32, width: f32): bool {
     if y < 0.0f32 || y >= CHROME_EVENT_H || x < 0.0f32 || (width > 0.0f32 && x >= width) {
         return false
     }
-    if chrome_toggle_hit(x, y) || new_tab_hit(ed, x, y) || tab_index_at(ed, x, y) >= 0i64 {
+    if chrome_toggle_hit(x, y) || sidebar_scm_toggle_hit(ed, x, y) || new_tab_hit(ed, x, y) || tab_index_at(ed, x, y) >= 0i64 {
         return false
     }
     return true
@@ -494,6 +692,9 @@ pub fn sidebar_scroll_height(height: f32): f32 {
 
 /// 侧栏文件树内容高度（每项固定 `SIDEBAR_ITEM_H`，列间距 0）。
 pub fn sidebar_content_height(ed: &Editor): f32 {
+    if ed.sidebar_git {
+        return (sidebar_scm_row_count(ed) as f32) * SIDEBAR_ITEM_H
+    }
     return (ed.workspace.tree.len() as f32) * SIDEBAR_ITEM_H
 }
 
@@ -605,6 +806,9 @@ pub fn terminal_top(height: f32): f32 {
 
 /// 鼠标坐标所在的滚动区域；仅当该区域确实有滚动溢出时返回对应区域，否则返回 0。
 pub fn scroll_hover_region_at(ed: &Editor, x: f32, y: f32, width: f32, height: f32): i32 {
+    if git_log_panel_hit(ed, x, y, height) {
+        return SCROLL_HOVER_NONE
+    }
     if ed.show_sidebar && in_sidebar_x(x) && y >= sidebar_items_top() && y < sidebar_items_top() + sidebar_scroll_height(height) {
         if sidebar_max_scroll(ed, height) > 0i32 {
             return SCROLL_HOVER_SIDEBAR
@@ -802,6 +1006,9 @@ pub fn editor_hscrollbar_geom(ed: &Editor, width: f32, height: f32): HScrollbarG
 
 /// 坐标是否落在编辑区横向滚动条轨道上（有横向溢出时）。
 pub fn editor_hscrollbar_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32): bool {
+    if git_log_panel_hit(ed, x, y, height) {
+        return false
+    }
     let g = editor_hscrollbar_geom(ed, width, height)
     if g.max_scroll <= 0i32 {
         return false
@@ -839,6 +1046,9 @@ pub fn hscrollbar_offset_for_x(g: &HScrollbarGeom, x: f32, grab: f32): i32 {
 
 /// 坐标是否落在侧栏滚动条轨道上（有溢出时）。
 pub fn sidebar_scrollbar_hit(ed: &Editor, x: f32, y: f32, height: f32): bool {
+    if git_log_panel_hit(ed, x, y, height) {
+        return false
+    }
     if !ed.show_sidebar || sidebar_progress(ed) < 1.0f32 {
         return false
     }
@@ -851,6 +1061,9 @@ pub fn sidebar_scrollbar_hit(ed: &Editor, x: f32, y: f32, height: f32): bool {
 
 /// 坐标是否落在编辑区滚动条轨道上（有溢出时）。
 pub fn editor_scrollbar_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32): bool {
+    if git_log_panel_hit(ed, x, y, height) {
+        return false
+    }
     let g = editor_scrollbar_geom(ed, width, height)
     if g.max_scroll <= 0i32 {
         return false
@@ -860,6 +1073,9 @@ pub fn editor_scrollbar_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32
 
 /// 鼠标是否悬停在滚动条滑块上（含悬停加宽后的左侧 2px 区域）；返回对应区域。
 pub fn scrollbar_thumb_hover_at(ed: &Editor, x: f32, y: f32, width: f32, height: f32): i32 {
+    if git_log_panel_hit(ed, x, y, height) {
+        return SCROLL_HOVER_NONE
+    }
     let extra = SCROLLBAR_HOVER_W - SCROLLBAR_W
     if ed.show_sidebar && sidebar_progress(ed) >= 1.0f32 {
         let sg = sidebar_scrollbar_geom(ed, height)
@@ -1142,11 +1358,43 @@ pub fn hit_test_in(ed: &Editor, x: f32, y: f32, window_width: f32): HitTarget {
     return hit_test_in_height(ed, x, y, window_width, 0.0f32)
 }
 
+/// 内联 blame 文本命中（当前行行尾 4 空格之后到标注末尾）；只有光标行可见且存在标注时为真。
+pub fn inline_blame_hit_at(ed: &Editor, x: f32, y: f32, window_width: f32): bool {
+    if !ed.has_active() {
+        return false
+    }
+    let blame = ed.current_inline_blame()
+    if blame.len() == 0usize {
+        return false
+    }
+    let doc = &ed.docs[ed.workspace.active]
+    let line = doc.selection.cursor.line
+    if line < ed.viewport_top {
+        return false
+    }
+    let row = line - ed.viewport_top
+    if row >= ed.viewport_lines + 1usize {
+        return false
+    }
+    let row_top = lines_top() + (row as f32) * LINE_HEIGHT - editor_view_offset_px(ed)
+    if y < row_top || y >= row_top + LINE_HEIGHT {
+        return false
+    }
+    let h_off = if window_width > 0.0f32 { editor_visible_h_scroll(ed, window_width) } else { ed.h_scroll_x }
+    let src = doc.buffer.line(line)
+    let start_x = line_text_x(ed) - (h_off as f32) + text_advance_width(src) + text_advance_width("    ")
+    let w = text_advance_width(blame)
+    return x >= start_x - 2.0f32 && x <= start_x + w + 2.0f32
+}
+
 /// 带窗口高度的统一命中测试：侧栏命中会排除视口下方（状态栏等）区域。
 pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window_height: f32): HitTarget {
     if y >= 0.0f32 && y < CHROME_EVENT_H {
         if chrome_toggle_hit(x, y) {
             return HitTarget::SidebarToggle
+        }
+        if sidebar_scm_toggle_hit(ed, x, y) {
+            return HitTarget::SidebarScmToggle
         }
         let close_idx = tab_close_hit(ed, x, y)
         if close_idx >= 0i64 {
@@ -1161,8 +1409,31 @@ pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window
         }
         return HitTarget::None
     }
+    if window_height > 0.0f32 && git_log_panel_hit(ed, x, y, window_height) {
+        return git_log_hit(ed, x, y, window_width, window_height)
+    }
     let side = sidebar_index_at_height(ed, x, y, window_height)
     if side >= 0i64 {
+        if ed.sidebar_git {
+            let rows = scm_rows(ed)
+            let ri = side as usize
+            if ri < rows.len() {
+                let r = rows[ri]
+                if r.kind == SCM_FILE {
+                    return HitTarget::ScmFile(r.index)
+                }
+                if r.kind == SCM_COMMIT {
+                    return HitTarget::ScmCommit
+                }
+                if r.kind == SCM_BRANCH {
+                    return HitTarget::ScmBranch
+                }
+                if r.kind == SCM_WORKTREE {
+                    return HitTarget::ScmWorktree(r.index)
+                }
+                return HitTarget::ScmStatic
+            }
+        }
         return HitTarget::Sidebar(side as usize)
     }
     if window_width > 0.0f32 {
@@ -1176,7 +1447,13 @@ pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window
         return HitTarget::Tab(tab as usize)
     }
     let target = match editor_pos_at_in(ed, x, y, window_width) {
-        Some(pos) => HitTarget::Editor(pos),
+        Some(pos) => {
+            if inline_blame_hit_at(ed, x, y, window_width) {
+                HitTarget::InlineBlame
+            } else {
+                HitTarget::Editor(pos)
+            }
+        },
         None => HitTarget::None,
     }
     return target
@@ -1712,9 +1989,24 @@ fn build_chrome(ed: &Editor, theme: &Theme): Widget {
             ea = 1.0f32
         }
         let mut label_kids: Vec<Widget> = Vec::new()
-        label_kids.push(plain_span_widget("EXPLORER", theme.muted_foreground.alpha(ea), 11.0f32))
+        let side_title = if ed.sidebar_git { "SOURCE CONTROL" } else { "EXPLORER" }
+        let side_title_size = if ed.sidebar_git { 9.0f32 } else { 11.0f32 }
+        label_kids.push(plain_span_widget(side_title, theme.muted_foreground.alpha(ea), side_title_size))
         let label_top = center_y - CHROME_H * 0.5f32
-        kids.push(single(ui`<container direction="row" absolute left="102" top="${label_top}" w="88" h="${CHROME_H}">...${label_kids}</container>`))
+        kids.push(single(ui`<container direction="row" absolute left="98" top="${label_top}" w="78" h="${CHROME_H}" overflow_hidden>...${label_kids}</container>`))
+    }
+    // 侧栏 Source Control / Explorer 视图切换按钮（参照 Winc 的分支/源码管理入口）。
+    if sp >= 0.86f32 {
+        let scm_hovered = ed.chrome_hover == CHROME_HOVER_SCM
+        let mut scm_bg: Color? = None
+        if scm_hovered {
+            scm_bg = Some(theme.foreground.alpha(0.08f32))
+        }
+        let scm_color = if ed.sidebar_git { theme.accent } else if scm_hovered { theme.foreground } else { theme.muted_foreground }
+        let scm_top = center_y - SCM_TOGGLE_SIZE * 0.5f32
+        kids.push(single(ui`<container direction="row" absolute left="${SCM_TOGGLE_X}" top="${scm_top}" w="${SCM_TOGGLE_SIZE}" h="${SCM_TOGGLE_SIZE}" justify_center items_center rounded="5" bg="${scm_bg}">
+            <icon src="git_branch" size="14" text_color="${scm_color}"/>
+        </container>`))
     }
 
     let mut tx = tabs_left(ed)
@@ -1818,51 +2110,414 @@ pub fn status_right_text(ed: &Editor): str {
     return cursor + "   " + status_file_format_text(ed)
 }
 
+fn git_first_ref(refs: str): str {
+    if refs.len() == 0usize {
+        return ""
+    }
+    let parts: Vec<str> = refs.split(", ").collect()
+    if parts.len() == 0usize {
+        return ""
+    }
+    let mut raw = parts[0].trim()
+    if raw.starts_with("tag: ") {
+        raw = raw[5..]
+    }
+    if raw.starts_with("origin/") {
+        raw = raw[7..]
+    }
+    return raw
+}
+
+fn git_find_commit(ed: &Editor, hash: str): GitCommitInfo? {
+    let mut i = 0usize
+    while i < ed.git_commits.len() {
+        let c = ed.git_commits[i]
+        if c.hash == hash {
+            return Some(c)
+        }
+        i = i + 1usize
+    }
+    return None
+}
+
+fn git_first_parent_short(parents: str): str {
+    if parents.len() == 0usize {
+        return ""
+    }
+    let parts: Vec<str> = parents.split(" ").collect()
+    if parts.len() == 0usize {
+        return ""
+    }
+    let p = parts[0]
+    if p.len() >= 7usize {
+        return p[..7]
+    }
+    return p
+}
+
+fn git_body_extra(body: str, subject: str): str {
+    let lines: Vec<str> = body.split("\n").collect()
+    let mut out = ""
+    let mut i = 1usize
+    while i < lines.len() && out.len() < 80usize {
+        let line = lines[i].trim()
+        if line.len() > 0usize && line != subject {
+            if out.len() > 0usize {
+                out = out + " · "
+            }
+            out = out + line
+        }
+        i = i + 1usize
+    }
+    return ellipsize_chars(out, 46usize)
+}
+
+fn ellipsize_chars(s: str, max_chars: usize): str {
+    let cs: Vec<char> = s.chars().collect()
+    if cs.len() <= max_chars {
+        return s
+    }
+    let mut out = ""
+    let mut i = 0usize
+    let stop = if max_chars > 1usize { max_chars - 1usize } else { 0usize }
+    while i < stop {
+        let mut one: Vec<char> = Vec::new()
+        one.push(cs[i])
+        out = out + str::from_chars(one)
+        i = i + 1usize
+    }
+    return out + "…"
+}
+
+fn scm_stash_label(raw: str): str {
+    let parts: Vec<str> = raw.split("\t").collect()
+    if parts.len() >= 2usize {
+        return parts[1]
+    }
+    return raw
+}
+
+/// 左侧 Source Control 视图（参照 Winc）：分支行、更改列表、工作树、储藏与最近提交入口。
+fn build_scm_nodes(ed: &Editor, theme: &Theme): Vec<Widget> {
+    let mut nodes: Vec<Widget> = Vec::new()
+    let rows = scm_rows(ed)
+    let mut ri = 0usize
+    while ri < rows.len() {
+        let row = rows[ri]
+        let hovered = ed.sidebar_hover == ri as i32
+        let mut row_bg: Color? = None
+        if hovered {
+            row_bg = Some(theme.foreground.alpha(0.06f32))
+        }
+        let mut kids: Vec<Widget> = Vec::new()
+        if row.kind == SCM_BRANCH {
+            let branch = if ed.git.branch.len() > 0usize { ed.git.branch } else { "main" }
+            kids.push(single(ui`<icon src="git_branch" size="14" text_color="${theme.accent}"/>`))
+            kids.push(plain_span_widget(branch, theme.foreground, 13.0f32))
+            kids.push(single(ui`<icon src="chevron_down" size="12" text_color="${theme.muted_foreground}"/>`))
+        } else if row.kind == SCM_SECTION_CHANGES {
+            kids.push(plain_span_widget("更改  " + to_string(row.index as i64), theme.muted_foreground, 10.5f32))
+        } else if row.kind == SCM_EMPTY {
+            kids.push(plain_span_widget("暂无待提交的更改", theme.muted_foreground.alpha(0.8f32), 11.5f32))
+        } else if row.kind == SCM_FILE {
+            let fi = row.index
+            if fi < ed.git.files.len() {
+                let f = ed.git.files[fi]
+                let mut mark = f.worktree_status
+                if f.conflicted {
+                    mark = "!"
+                } else if f.index_status == "?" || f.worktree_status == "?" {
+                    mark = "U"
+                } else if f.index_status != " " && f.index_status != "" {
+                    mark = f.index_status
+                }
+                let mark_color = if mark == "U" { Color::hex(0x61afef) } else if mark == "!" { Color::hex(0xe06c75) } else { theme.warning }
+                kids.push(plain_span_widget(mark, mark_color, 11.0f32))
+                kids.push(plain_span_widget(ellipsize_chars(f.path, 23usize), theme.foreground, 11.5f32))
+            }
+        } else if row.kind == SCM_SECTION_WORKTREES {
+            kids.push(plain_span_widget("工作树  " + to_string(row.index as i64), theme.muted_foreground, 10.5f32))
+        } else if row.kind == SCM_WORKTREE {
+            let wi = row.index
+            if wi < ed.git_worktrees.len() {
+                let wt = ed.git_worktrees[wi]
+                let icon_name = if wt.is_main { "git_branch" } else { "git_fork" }
+                kids.push(single(ui`<icon src="${icon_name}" size="13" text_color="${theme.muted_foreground}"/>`))
+                let mut label = wt.name
+                if wt.is_main {
+                    label = "主工作树"
+                } else if wt.branch.len() > 0usize {
+                    label = wt.branch
+                }
+                kids.push(plain_span_widget(ellipsize_chars(label, 13usize), if wt.is_current { theme.foreground } else { theme.muted_foreground }, 11.5f32))
+                let mut tag = ""
+                if wt.prunable {
+                    tag = "目录已不存在"
+                } else if wt.is_current {
+                    tag = "当前"
+                } else if wt.is_main && wt.branch.len() > 0usize {
+                    tag = wt.branch
+                }
+                if tag.len() > 0usize {
+                    kids.push(plain_span_widget(ellipsize_chars(tag, 10usize), if wt.prunable { Color::hex(0x6b7280) } else { theme.muted_foreground.alpha(0.75f32) }, 10.0f32))
+                }
+            }
+        } else if row.kind == SCM_SECTION_STASH {
+            kids.push(plain_span_widget("储藏  " + to_string(row.index as i64), theme.muted_foreground, 10.5f32))
+        } else if row.kind == SCM_STASH {
+            let si = row.index
+            if si < ed.git_stashes.len() {
+                kids.push(single(ui`<icon src="history" size="13" text_color="${theme.muted_foreground}"/>`))
+                kids.push(plain_span_widget(ellipsize_chars(scm_stash_label(ed.git_stashes[si]), 18usize), theme.muted_foreground, 11.0f32))
+            }
+        } else if row.kind == SCM_COMMIT {
+            kids.push(single(ui`<icon src="git_commit" size="13" text_color="${theme.accent}"/>`))
+            kids.push(plain_span_widget(ellipsize_chars(ed.git_latest.subject, 14usize), theme.foreground, 11.0f32))
+            kids.push(plain_span_widget(ed.git_latest.date, theme.muted_foreground.alpha(0.8f32), 9.5f32))
+        }
+        let pad_l = if row.kind == SCM_FILE || row.kind == SCM_WORKTREE || row.kind == SCM_STASH { 14.0f32 } else { 6.0f32 }
+        nodes.push(single(ui`<container direction="row" w_fill h="${SIDEBAR_ITEM_H}" pl="${pad_l}" pr="${SIDEBAR_ROW_PAD_R}" gap="4" items_center rounded="6" bg="${row_bg}">...${kids}</container>`))
+        ri = ri + 1usize
+    }
+    return nodes
+}
+
+/// 底部 Git 日志面板（参照 Winc 截图）：左侧分支树、中间提交列表+筛选、右侧提交详情与文件统计。
+fn build_git_log_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Widget {
+    let ph = git_log_panel_height(ed, height)
+    let pt = git_log_panel_top(ed, height)
+    let pw = width - ISLAND_MARGIN * 2.0f32
+    let now = unix_sec()
+    let mut header_kids: Vec<Widget> = Vec::new()
+    header_kids.push(single(ui`<icon src="git_commit" size="14" text_color="${theme.accent}"/>`))
+    header_kids.push(plain_span_widget("Git 日志", theme.foreground, 12.0f32))
+    header_kids.push(single(ui`<container w_fill h="1"/>`))
+    let refresh_bg = theme.foreground.alpha(0.06f32)
+    header_kids.push(single(ui`<container direction="row" w="22" h="20" justify_center items_center rounded="4" bg="${refresh_bg}">
+        <icon src="refresh" size="12" text_color="${theme.muted_foreground}"/>
+    </container>`))
+    let close_bg = theme.foreground.alpha(0.06f32)
+    header_kids.push(single(ui`<container direction="row" w="22" h="20" justify_center items_center rounded="4" bg="${close_bg}">
+        <icon src="close" size="12" text_color="${theme.muted_foreground}"/>
+    </container>`))
+    let header = single(ui`<container direction="row" w_fill h="${GIT_LOG_HEADER_H}" pl="10" pr="8" gap="6" items_center bg="${theme.surface.mix(&theme.foreground, 0.04f32)}">...${header_kids}</container>`)
+
+    // 左列：全部分支 + 本地分支树
+    let mut left_kids: Vec<Widget> = Vec::new()
+    let mut branch_head: Vec<Widget> = Vec::new()
+    branch_head.push(plain_span_widget("分支", theme.muted_foreground, 10.0f32))
+    left_kids.push(single(ui`<container direction="row" h="20" pl="4" items_center>...${branch_head}</container>`))
+    let all_sel = ed.git_log_branch.len() == 0usize
+    let mut all_bg: Color? = None
+    if all_sel { all_bg = Some(theme.selection) }
+    let mut all_kids: Vec<Widget> = Vec::new()
+    all_kids.push(single(ui`<icon src="git_branch" size="12" text_color="${if all_sel { theme.accent } else { theme.muted_foreground }}"/>`))
+    all_kids.push(plain_span_widget("全部分支", if all_sel { theme.foreground } else { theme.muted_foreground }, 11.0f32))
+    left_kids.push(single(ui`<container direction="row" w_fill h="${GIT_LOG_BRANCH_ROW_H}" pl="4" pr="4" gap="5" items_center rounded="4" bg="${all_bg}">...${all_kids}</container>`))
+    let mut bi = 0usize
+    while bi < ed.git_branches.len() {
+        let br = ed.git_branches[bi]
+        let sel = ed.git_log_branch == br.name
+        let mut bg: Color? = None
+        if sel { bg = Some(theme.selection) }
+        let mut bk: Vec<Widget> = Vec::new()
+        if br.current {
+            bk.push(single(ui`<boxed w="5" h="5" bg="${theme.accent}" rounded="3"/>`))
+        } else {
+            bk.push(single(ui`<boxed w="5" h="5" bg="${theme.muted_foreground.alpha(0.4f32)}" rounded="3"/>`))
+        }
+        bk.push(plain_span_widget(ellipsize_chars(br.name, 14usize), if sel || br.current { theme.foreground } else { theme.muted_foreground }, 10.5f32))
+        if br.current {
+            bk.push(single(ui`<container w_fill h="1"/>`))
+            bk.push(plain_span_widget("当前", theme.accent, 9.0f32))
+        }
+        left_kids.push(single(ui`<container direction="row" w_fill h="${GIT_LOG_BRANCH_ROW_H}" pl="4" pr="4" gap="5" items_center rounded="4" bg="${bg}">...${bk}</container>`))
+        bi = bi + 1usize
+    }
+    let left_col = single(ui`<container direction="column" w="${GIT_LOG_BRANCH_W}" h_fill p="6" gap="0" overflow_hidden>...${left_kids}</container>`)
+
+    // 中列：筛选框 + 提交列表
+    let mut flt_kids: Vec<Widget> = Vec::new()
+    flt_kids.push(single(ui`<icon src="search" size="12" text_color="${theme.muted_foreground}"/>`))
+    if ed.git_log_query.len() == 0usize {
+        flt_kids.push(plain_span_widget("按说明或提交号筛选", theme.muted_foreground.alpha(0.75f32), 10.5f32))
+    } else {
+        flt_kids.push(plain_span_widget(ed.git_log_query, theme.foreground, 10.5f32))
+    }
+    if ed.git_log_filter_focus {
+        flt_kids.push(plain_span_widget("▏", theme.accent, 11.0f32))
+    }
+    let flt_bg = if ed.git_log_filter_focus { theme.background } else { theme.background.mix(&theme.foreground, 0.04f32) }
+    let flt_box = single(ui`<container direction="row" w_fill h="22" pl="7" pr="6" gap="5" items_center rounded="5" bg="${flt_bg}">...${flt_kids}</container>`)
+    let mut frow: Vec<Widget> = Vec::new()
+    frow.push(flt_box)
+    frow.push(plain_span_widget(to_string(ed.git_log_view.len() as i64) + " 个提交", theme.muted_foreground, 10.0f32))
+    let filter_row = single(ui`<container direction="row" w_fill h="${GIT_LOG_FILTER_H}" pl="8" pr="8" gap="7" items_center>...${frow}</container>`)
+
+    let mut list_kids: Vec<Widget> = Vec::new()
+    let avail_h = ph - GIT_LOG_HEADER_H - GIT_LOG_FILTER_H - 8.0f32
+    let mut max_rows = (avail_h / GIT_LOG_ROW_H) as usize
+    if max_rows < 1usize { max_rows = 1usize }
+    let mut vi = ed.git_log_scroll
+    let mut shown = 0usize
+    while vi < ed.git_log_view.len() && shown < max_rows {
+        let gi = ed.git_log_view[vi]
+        let c = ed.git_commits[gi]
+        let sel = c.hash == ed.git_log_selected
+        let mut rbg: Color? = None
+        if sel { rbg = Some(theme.selection) }
+        let mut rk: Vec<Widget> = Vec::new()
+        let dot_color = if sel { theme.accent } else { theme.muted_foreground.alpha(0.55f32) }
+        rk.push(single(ui`<boxed w="6" h="6" bg="${dot_color}" rounded="3"/>`))
+        rk.push(plain_span_widget(c.short_hash, theme.muted_foreground, 10.0f32))
+        rk.push(plain_span_widget(ellipsize_chars(c.subject, 34usize), if sel { theme.foreground } else { theme.foreground.mix(&theme.muted_foreground, 0.3f32) }, 11.0f32))
+        let rf = git_first_ref(c.refs)
+        if rf.len() > 0usize {
+            let mut pk: Vec<Widget> = Vec::new()
+            pk.push(plain_span_widget(ellipsize_chars(rf, 14usize), theme.accent, 9.0f32))
+            rk.push(single(ui`<container direction="row" h="16" pl="4" pr="4" items_center rounded="4" bg="${theme.accent.alpha(0.16f32)}">...${pk}</container>`))
+        }
+        rk.push(single(ui`<container w_fill h="1"/>`))
+        rk.push(plain_span_widget(ellipsize_chars(c.author, 10usize), theme.muted_foreground, 10.0f32))
+        rk.push(plain_span_widget(git_blame_time_text(c.author_time, c.author_offset, now), theme.muted_foreground, 10.0f32))
+        list_kids.push(single(ui`<container direction="row" w_fill h="${GIT_LOG_ROW_H}" pl="5" pr="5" gap="6" items_center rounded="4" bg="${rbg}">...${rk}</container>`))
+        vi = vi + 1usize
+        shown = shown + 1usize
+    }
+    if list_kids.len() == 0usize {
+        list_kids.push(plain_span_widget("没有匹配的提交", theme.muted_foreground, 11.0f32))
+    }
+    let commit_list = single(ui`<container direction="column" w_fill h_fill pl="4" pr="4" gap="0" overflow_hidden>...${list_kids}</container>`)
+    let mut center_kids: Vec<Widget> = Vec::new()
+    center_kids.push(filter_row)
+    center_kids.push(commit_list)
+    let center_col = single(ui`<container direction="column" w_fill h_fill gap="0">...${center_kids}</container>`)
+
+    // 右列：提交详情 + 改动文件列表
+    let mut detail_kids: Vec<Widget> = Vec::new()
+    let copt = git_find_commit(ed, ed.git_log_selected)
+    match copt {
+        Some(c) => {
+            detail_kids.push(plain_span_widget("提交  " + c.short_hash, theme.muted_foreground, 10.0f32))
+            detail_kids.push(plain_span_widget(ellipsize_chars(c.subject, 36usize), theme.foreground, 12.0f32))
+            let extra = git_body_extra(ed.git_log_body, c.subject)
+            if extra.len() > 0usize {
+                detail_kids.push(plain_span_widget(extra, theme.muted_foreground, 10.0f32))
+            }
+            detail_kids.push(plain_span_widget(ellipsize_chars(c.author + " <" + c.email + ">", 40usize), theme.muted_foreground, 10.0f32))
+            detail_kids.push(plain_span_widget(git_blame_time_text(c.author_time, c.author_offset, now), theme.muted_foreground, 10.0f32))
+            let par = git_first_parent_short(c.parents)
+            if par.len() > 0usize {
+                detail_kids.push(plain_span_widget("父提交  " + par, theme.muted_foreground, 10.0f32))
+            }
+            if c.refs.len() > 0usize {
+                detail_kids.push(plain_span_widget("所在分支  " + ellipsize_chars(c.refs, 30usize), theme.accent, 10.0f32))
+            }
+            let mut adds = 0i64
+            let mut dels = 0i64
+            let mut fi = 0usize
+            while fi < ed.git_log_files.len() {
+                adds = adds + ed.git_log_files[fi].additions
+                dels = dels + ed.git_log_files[fi].deletions
+                fi = fi + 1usize
+            }
+            let mut sum_k: Vec<Widget> = Vec::new()
+            sum_k.push(plain_span_widget("更改了 " + to_string(ed.git_log_files.len() as i64) + " 个文件  ", theme.muted_foreground, 10.5f32))
+            sum_k.push(plain_span_widget("+" + to_string(adds), Color::hex(0x98c379), 10.5f32))
+            sum_k.push(plain_span_widget(" -" + to_string(dels), Color::hex(0xe06c75), 10.5f32))
+            detail_kids.push(single(ui`<container direction="row" w_fill h="18" gap="2" items_center>...${sum_k}</container>`))
+            let files_avail = ph - GIT_LOG_HEADER_H - 150.0f32
+            let mut max_files = (files_avail / 18.0f32) as usize
+            if max_files < 1usize { max_files = 1usize }
+            let mut fi2 = 0usize
+            while fi2 < ed.git_log_files.len() && fi2 < max_files {
+                let f = ed.git_log_files[fi2]
+                let mut fk: Vec<Widget> = Vec::new()
+                fk.push(single(ui`<icon src="${file_icon_name(f.path)}" size="12" text_color="${file_icon_color(f.path, theme)}"/>`))
+                fk.push(plain_span_widget(ellipsize_chars(f.path, 26usize), theme.foreground, 10.5f32))
+                fk.push(single(ui`<container w_fill h="1"/>`))
+                if f.binary {
+                    fk.push(plain_span_widget("bin", theme.muted_foreground, 9.5f32))
+                } else {
+                    if f.additions > 0i64 {
+                        fk.push(plain_span_widget("+" + to_string(f.additions), Color::hex(0x98c379), 10.0f32))
+                    }
+                    if f.deletions > 0i64 {
+                        fk.push(plain_span_widget("-" + to_string(f.deletions), Color::hex(0xe06c75), 10.0f32))
+                    }
+                }
+                detail_kids.push(single(ui`<container direction="row" w_fill h="17" pl="2" pr="2" gap="4" items_center rounded="3">...${fk}</container>`))
+                fi2 = fi2 + 1usize
+            }
+        },
+        None => {
+            detail_kids.push(plain_span_widget("选择一个提交查看详情", theme.muted_foreground, 11.0f32))
+        },
+    }
+    let detail_col = single(ui`<container direction="column" w="${git_log_detail_w(width)}" h_fill p="10" gap="3" overflow_hidden>...${detail_kids}</container>`)
+
+    let mut body_kids: Vec<Widget> = Vec::new()
+    body_kids.push(left_col)
+    body_kids.push(single(ui`<boxed w="1" h_fill bg="${theme.border}"/>`))
+    body_kids.push(center_col)
+    body_kids.push(single(ui`<boxed w="1" h_fill bg="${theme.border}"/>`))
+    body_kids.push(detail_col)
+    let body = single(ui`<container direction="row" w_fill h_fill gap="0">...${body_kids}</container>`)
+    let mut panel_kids: Vec<Widget> = Vec::new()
+    panel_kids.push(header)
+    panel_kids.push(body)
+    return single(ui`<container direction="column" absolute left="${ISLAND_MARGIN}" top="${pt}" w="${pw}" h="${ph - 4.0f32}" p="0" gap="0" bg="${theme.surface}" rounded="6" overflow_hidden>...${panel_kids}</container>`)
+}
+
 pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     let theme = theme_for(ed.theme_name)
     let editor_sel = editor_selection_color(ed.theme_name, &theme)
 
     let mut file_nodes: Vec<Widget> = Vec::new()
-    let mut fi = 0usize
-    while fi < ed.workspace.tree.len() {
-        let ent = &ed.workspace.tree[fi]
-        let active = ed.has_active() && ed.workspace.active_path() == ent.path
-        let mut row_pad = SIDEBAR_ROW_PAD_L
-        let mut di = 0usize
-        while di < ent.depth {
-            row_pad = row_pad + 12.0f32
-            di = di + 1usize
-        }
-        let mut row_kids: Vec<Widget> = Vec::new()
-        if ent.is_dir {
-            let expanded = ed.workspace.is_expanded(ent.path)
-            let chevron = if expanded { "chevron_down" } else { "chevron_right" }
-            row_kids.push(single(ui`<icon src="${chevron}" size="16" text_color="${theme.muted_foreground}"/>`))
-            // 文件夹图标区分展开（folder_open）与折叠（folder），与 Winc 文件树一致。
-            row_kids.push(single(ui`<icon src="${folder_icon_name(expanded)}" size="16" text_color="${folder_icon_color(&theme)}"/>`))
-        } else {
-            // 文件行留出与展开箭头等宽的占位，使文件图标与文件夹图标同列、名字同列。
-            row_pad = row_pad + 18.0f32
-            let mono = file_icon_monogram(ent.name)
-            if mono.len() > 0usize {
-                row_kids.push(file_monogram_widget(mono, file_icon_color(ent.name, &theme)))
-            } else {
-                row_kids.push(single(ui`<icon src="${file_icon_name(ent.name)}" size="16" text_color="${file_icon_color(ent.name, &theme)}"/>`))
+    if ed.sidebar_git {
+        file_nodes = build_scm_nodes(ed, &theme)
+    } else {
+        let mut fi = 0usize
+        while fi < ed.workspace.tree.len() {
+            let ent = &ed.workspace.tree[fi]
+            let active = ed.has_active() && ed.workspace.active_path() == ent.path
+            let mut row_pad = SIDEBAR_ROW_PAD_L
+            let mut di = 0usize
+            while di < ent.depth {
+                row_pad = row_pad + 12.0f32
+                di = di + 1usize
             }
+            let mut row_kids: Vec<Widget> = Vec::new()
+            if ent.is_dir {
+                let expanded = ed.workspace.is_expanded(ent.path)
+                let chevron = if expanded { "chevron_down" } else { "chevron_right" }
+                row_kids.push(single(ui`<icon src="${chevron}" size="16" text_color="${theme.muted_foreground}"/>`))
+                // 文件夹图标区分展开（folder_open）与折叠（folder），与 Winc 文件树一致。
+                row_kids.push(single(ui`<icon src="${folder_icon_name(expanded)}" size="16" text_color="${folder_icon_color(&theme)}"/>`))
+            } else {
+                // 文件行留出与展开箭头等宽的占位，使文件图标与文件夹图标同列、名字同列。
+                row_pad = row_pad + 18.0f32
+                let mono = file_icon_monogram(ent.name)
+                if mono.len() > 0usize {
+                    row_kids.push(file_monogram_widget(mono, file_icon_color(ent.name, &theme)))
+                } else {
+                    row_kids.push(single(ui`<icon src="${file_icon_name(ent.name)}" size="16" text_color="${file_icon_color(ent.name, &theme)}"/>`))
+                }
+            }
+            row_kids.push(plain_span_widget(ent.name, theme.foreground, 13.0f32))
+            let mut row_bg: Color? = None
+            if active {
+                row_bg = Some(theme.selection)
+            } else if ed.sidebar_hover == fi as i32 {
+                // 参考 Winc 文件树 hover：非选中行叠加约 6% 前景色的圆角浅底，选中行保持主题蓝底优先。
+                row_bg = Some(theme.foreground.alpha(0.06f32))
+            }
+            file_nodes.push(single(ui`<container direction="row" w_fill h="${SIDEBAR_ITEM_H}" pl="${row_pad}" pr="${SIDEBAR_ROW_PAD_R}" gap="2" rounded="6" bg="${row_bg}">...${row_kids}</container>`))
+            fi = fi + 1
         }
-        row_kids.push(plain_span_widget(ent.name, theme.foreground, 13.0f32))
-        let mut row_bg: Color? = None
-        if active {
-            row_bg = Some(theme.selection)
-        } else if ed.sidebar_hover == fi as i32 {
-            // 参考 Winc 文件树 hover：非选中行叠加约 6% 前景色的圆角浅底，选中行保持主题蓝底优先。
-            row_bg = Some(theme.foreground.alpha(0.06f32))
+        if file_nodes.len() == 0 {
+            file_nodes.push(plain_span_widget("No files", theme.muted_foreground, 12.0f32))
         }
-        file_nodes.push(single(ui`<container direction="row" w_fill h="${SIDEBAR_ITEM_H}" pl="${row_pad}" pr="${SIDEBAR_ROW_PAD_R}" gap="2" rounded="6" bg="${row_bg}">...${row_kids}</container>`))
-        fi = fi + 1
-    }
-    if file_nodes.len() == 0 {
-        file_nodes.push(plain_span_widget("No files", theme.muted_foreground, 12.0f32))
     }
 
     let mut side_children: Vec<Widget> = Vec::new()
@@ -2245,6 +2900,9 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
         let eh_radius = eh_h * 0.5f32
         ws_kids.push(single(ui`<boxed absolute left="${eh_geom.thumb_x}" top="${eh_y}" w="${eh_geom.thumb_w}" h="${eh_h}" bg="${eh_color}" rounded="${eh_radius}"/>`))
     }
+    if ed.git_log_visible {
+        ws_kids.push(build_git_log_panel(ed, width, height, &theme))
+    }
     let mut chrome_kids: Vec<Widget> = Vec::new()
     chrome_kids.push(build_chrome(ed, &theme))
     ws_kids.push(single(ui`<container absolute left="0" top="0" w="${width}" h="${CHROME_EVENT_H}">...${chrome_kids}</container>`))
@@ -2260,7 +2918,36 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     shell_children.push(workspace)
     shell_children.push(status_bar)
 
-    let root = single(ui`<container w="${width}" h="${height}" p="0" gap="0" bg="${theme.background}">...${shell_children}</container>`)
+    let mut root: Widget = single(ui`<container w="${width}" h="${height}" p="0" gap="0" bg="${theme.background}">...${shell_children}</container>`)
+    if ed.inline_blame_hover_hash.len() > 0usize && ed.inline_blame_hover_text.len() > 0usize && ed.palette_kind == PALETTE_NONE && !ed.lsp_completion_open && !ed.git_log_visible {
+        let lines: Vec<str> = ed.inline_blame_hover_text.split("\n").collect()
+        let mut tk: Vec<Widget> = Vec::new()
+        if lines.len() > 0usize {
+            tk.push(plain_span_widget(ellipsize_chars(lines[0], 46usize), theme.foreground, 12.0f32))
+        }
+        if lines.len() > 1usize {
+            tk.push(plain_span_widget(ellipsize_chars(lines[1], 58usize), theme.muted_foreground, 10.5f32))
+        }
+        let mut tx = ed.inline_blame_hover_x + 10.0f32
+        let mut ty = ed.inline_blame_hover_y + 18.0f32
+        if tx + 340.0f32 > width {
+            tx = width - 348.0f32
+        }
+        if tx < 8.0f32 {
+            tx = 8.0f32
+        }
+        if ty + 54.0f32 > height - 30.0f32 {
+            ty = ed.inline_blame_hover_y - 60.0f32
+        }
+        if ty < 8.0f32 {
+            ty = 8.0f32
+        }
+        let tip = single(ui`<container direction="column" absolute left="${tx}" top="${ty}" w="340" h="52" p="7" gap="3" bg="${theme.surface.mix(&theme.foreground, 0.10f32)}" rounded="6" overflow_hidden>...${tk}</container>`)
+        let mut stack_kids: Vec<Widget> = Vec::new()
+        stack_kids.push(root)
+        stack_kids.push(tip)
+        return single(ui`<container direction="stack" w="${width}" h="${height}">...${stack_kids}</container>`)
+    }
     if ed.palette_kind != PALETTE_NONE {
         let mut stack_kids: Vec<Widget> = Vec::new()
         stack_kids.push(root)

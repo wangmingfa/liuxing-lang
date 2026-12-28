@@ -87,6 +87,10 @@ use @view::hit_test_in
 use @view::hit_test_in_height
 use @view::render_frame_cached_hud
 use @view::viewport_lines_for
+use @view::viewport_lines_for_ed
+use @view::inline_blame_hit_at
+use @view::git_log_panel_hit
+use @git::git_abs_path
 use @view::HitTarget
 use @watcher::WATCH_INTERVAL_MS
 use lxpf::clipboard::clipboard_read
@@ -191,6 +195,9 @@ const CURSOR_BLINK_MS: i64 = 530i64
 
 /// 指针位置对应的侧栏悬停行索引；不在侧栏文件树视口内或侧栏隐藏时返回 -1。
 fn sidebar_hover_index(ed: &Editor, mx: f32, my: f32, height: f32): i32 {
+    if git_log_panel_hit(ed, mx, my, height) {
+        return -1i32
+    }
     if !ed.show_sidebar || !in_sidebar_x(mx) {
         return -1i32
     }
@@ -410,7 +417,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
     let mut cur_h = height
     let mut cur_scale = window_scale(window)
     if cur_scale <= 0.0f32 { cur_scale = 1.0f32 }
-    let _ = ed.set_viewport_lines(viewport_lines_for(cur_h as f32))
+    let _ = ed.set_viewport_lines(viewport_lines_for_ed(&ed, cur_h as f32))
     let mut fstate = frame_state_new()
     let mut fbmp = frame_bitmap_new()
     // 右上角实时 FPS HUD：首帧显示占位文本，事件循环每轮按时间节拍采样，窗口满后刷新。
@@ -541,7 +548,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 cur_w = fw
                 cur_h = fh
                 cur_scale = fs
-                let _ = ed.set_viewport_lines(viewport_lines_for(cur_h as f32))
+                let _ = ed.set_viewport_lines(viewport_lines_for_ed(&ed, cur_h as f32))
                 let sb_max = sidebar_max_scroll(&ed, cur_h as f32)
                 let sb_cur = ed.sidebar_scroll
                 let _ = ed.set_sidebar_scroll(sb_cur, sb_max)
@@ -585,7 +592,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             let cmd = (mods & MOD_CMD) != 0
             let text = event_text(window)
             // 编辑类按键（非 Cmd 快捷键、浮层未打开）把焦点带回编辑区，插入符随之恢复。
-            if !cmd && !ed.is_palette_open() {
+            if !cmd && !ed.is_palette_open() && !ed.git_log_filter_focus && !(ed.git_log_visible && !ed.editor_focused) {
                 ed.editor_focused = true
             }
             let clip = clipboard_action_for(&ed, code, shift, ctrl, alt, cmd)
@@ -646,6 +653,9 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             if key_changed {
                 let _ = tick_services(&mut ed)
             }
+            if ed.set_inline_blame_hover(false, 0.0f32, 0.0f32) {
+                key_changed = true
+            }
             if key_changed || ime_was {
                 render_needed = true
             }
@@ -680,6 +690,9 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 }
             }
             if kind == MOUSE_DOWN && button == MOUSE_BUTTON_LEFT {
+                if ed.set_inline_blame_hover(false, 0.0f32, 0.0f32) {
+                    changed = true
+                }
                 let down_region = scroll_hover_region_at(&ed, mx, my, cur_w as f32, cur_h as f32)
                 if ed.set_scroll_hover(down_region) {
                     changed = true
@@ -747,12 +760,116 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                         }
                         let target = hit_test_in_height(&ed, mx, my, cur_w as f32, cur_h as f32)
                         match target {
+                            HitTarget::SidebarScmToggle => {
+                                dragging = false
+                                ed.git_log_filter_focus = false
+                                let _ = ed.dispatch_action("git_source_control")
+                                let _ = ed.set_chrome_hover(chrome_hover_at(&ed, mx, my))
+                                let _ = ed.set_tab_hover(-1i32)
+                                changed = true
+                            }
                             HitTarget::SidebarToggle => {
                                 dragging = false
+                                ed.git_log_filter_focus = false
                                 let _ = ed.dispatch_action("toggle_sidebar")
                                 let _ = ed.set_chrome_hover(chrome_hover_at(&ed, mx, my))
                                 let _ = ed.set_tab_hover(-1i32)
                                 changed = true
+                            }
+                            HitTarget::ScmFile(idx) => {
+                                dragging = false
+                                ed.editor_focused = false
+                                ed.git_log_filter_focus = false
+                                if idx < ed.git.files.len() {
+                                    let rel = ed.git.files[idx].path
+                                    let abs = git_abs_path(ed.workspace.root, rel)
+                                    let opened: usize? = ed.open_file(abs) or { let msg = e; ed.status = msg; changed = true; None }
+                                    match opened {
+                                        Some(_) => { changed = true }
+                                        None => {}
+                                    }
+                                }
+                            }
+                            HitTarget::ScmBranch => {
+                                dragging = false
+                                ed.editor_focused = false
+                                ed.git_log_filter_focus = false
+                                let _ = ed.git_log_toggle_action()
+                                changed = true
+                            }
+                            HitTarget::ScmCommit => {
+                                dragging = false
+                                ed.editor_focused = false
+                                ed.git_log_filter_focus = false
+                                let h = ed.git_latest.hash
+                                if h.len() > 0usize {
+                                    let _ = ed.open_git_log_for_hash(h)
+                                    changed = true
+                                }
+                            }
+                            HitTarget::ScmWorktree(_) | HitTarget::ScmStatic => {
+                                dragging = false
+                                changed = false
+                            }
+                            HitTarget::InlineBlame => {
+                                dragging = false
+                                ed.git_log_filter_focus = false
+                                let ib_hash = ed.current_inline_blame_hash()
+                                if ib_hash.len() > 0usize {
+                                    let opened = ed.open_git_log_for_hash(ib_hash)
+                                    if opened {
+                                        ed.editor_focused = false
+                                        changed = true
+                                    }
+                                }
+                            }
+                            HitTarget::GitLogPanel => {
+                                dragging = false
+                                ed.editor_focused = false
+                                changed = false
+                            }
+                            HitTarget::GitLogClose => {
+                                dragging = false
+                                ed.git_log_filter_focus = false
+                                let _ = ed.git_log_toggle_action()
+                                changed = true
+                            }
+                            HitTarget::GitLogRefresh => {
+                                dragging = false
+                                ed.editor_focused = false
+                                ed.git_log_filter_focus = false
+                                ed.refresh_git()
+                                changed = true
+                            }
+                            HitTarget::GitLogFilter => {
+                                dragging = false
+                                ed.editor_focused = false
+                                ed.terminal.focused = false
+                                ed.git_log_filter_focus = true
+                                changed = true
+                            }
+                            HitTarget::GitLogBranch(bi) => {
+                                dragging = false
+                                ed.git_log_filter_focus = false
+                                if bi < 0i64 {
+                                    ed.git_log_set_branch("")
+                                    changed = true
+                                } else if (bi as usize) < ed.git_branches.len() {
+                                    let bn = ed.git_branches[bi as usize].name
+                                    ed.git_log_set_branch(bn)
+                                    changed = true
+                                }
+                            }
+                            HitTarget::GitLogCommit(row) => {
+                                dragging = false
+                                ed.editor_focused = false
+                                ed.git_log_filter_focus = false
+                                if row < ed.git_log_view.len() {
+                                    let gi = ed.git_log_view[row]
+                                    let hash = ed.git_commits[gi].hash
+                                    let _ = ed.git_log_select_commit(hash)
+                                    changed = true
+                                }
                             }
                             HitTarget::TabClose(idx) => {
                                 dragging = false
@@ -762,12 +879,14 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                             }
                             HitTarget::NewTab => {
                                 dragging = false
+                                ed.git_log_filter_focus = false
                                 let _ = ed.new_untitled()
                                 ed.editor_focused = true
                                 changed = true
                             }
                             HitTarget::Sidebar(idx) => {
                                 dragging = false
+                                ed.git_log_filter_focus = false
                                 ed.editor_focused = false
                                 if idx < ed.workspace.tree.len() {
                                     let ent_path = ed.workspace.tree[idx].path
@@ -797,12 +916,14 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                             }
                             HitTarget::Tab(idx) => {
                                 dragging = false
+                                ed.git_log_filter_focus = false
                                 if ed.switch_to(idx) {
                                     changed = true
                                 }
                             }
                             HitTarget::Editor(pos) => {
                                 ed.terminal.focused = false
+                                ed.git_log_filter_focus = false
                                 ed.editor_focused = true
                                 let click_now = monotonic_ms()
                                 let click_count = next_click_count(click_prev_ms, click_prev_x, click_prev_y, click_prev_count, click_now, mx, my)
@@ -875,6 +996,10 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 if !dragging {
                     let hover_idx = sidebar_hover_index(&ed, mx, my, cur_h as f32)
                     if ed.set_sidebar_hover(hover_idx) {
+                        changed = true
+                    }
+                    let ib_hover = inline_blame_hit_at(&ed, mx, my, cur_w as f32)
+                    if ed.set_inline_blame_hover(ib_hover, mx, my) {
                         changed = true
                     }
                 }
@@ -980,9 +1105,10 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             let alt_wheel = (wheel_mods & MOD_ALT) != 0
             let editor_left = editor_origin_x(&ed) + 8.0f32
             let editor_right = editor_left + editor_scroll_width(&ed, cur_w as f32)
-            let pointer_in_editor = wheel_x >= editor_left && wheel_x < editor_right && wheel_y >= lines_top() && wheel_y < lines_top() + editor_scroll_height(cur_h as f32)
+            let wheel_over_git_log = git_log_panel_hit(&ed, wheel_x, wheel_y, cur_h as f32)
+            let pointer_in_editor = !wheel_over_git_log && wheel_x >= editor_left && wheel_x < editor_right && wheel_y >= lines_top() && wheel_y < lines_top() + editor_scroll_height(cur_h as f32)
             let terminal_takes_wheel = ed.terminal.visible && ed.terminal.focused
-            let over_sidebar = ed.show_sidebar && in_sidebar_x(wheel_x) && wheel_y >= sidebar_items_top() && wheel_y < sidebar_items_top() + sidebar_scroll_height(cur_h as f32)
+            let over_sidebar = !wheel_over_git_log && ed.show_sidebar && in_sidebar_x(wheel_x) && wheel_y >= sidebar_items_top() && wheel_y < sidebar_items_top() + sidebar_scroll_height(cur_h as f32)
             let mut h_scrolled = false
             let mut glide_target = GLIDE_TARGET_NONE
             let mut glide_delta_px = 0.0f32
@@ -1021,7 +1147,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             }
             if precise {
                 wheel_glide.clear()
-            } else if glide_target == GLIDE_TARGET_NONE && !terminal_takes_wheel && v_delta_px != 0.0f32 {
+            } else if glide_target == GLIDE_TARGET_NONE && !terminal_takes_wheel && !wheel_over_git_log && v_delta_px != 0.0f32 {
                 glide_target = if over_sidebar { GLIDE_TARGET_SIDEBAR } else { GLIDE_TARGET_EDITOR }
                 glide_delta_px = v_delta_px
             }
@@ -1074,6 +1200,13 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             let mut scrolled = false
             if term_wheel_sent {
                 scrolled = true
+            } else if wheel_over_git_log {
+                if v_step != 0 {
+                    let panel_h = @view::git_log_panel_height(&ed, cur_h as f32)
+                    let mut vis = ((panel_h - 68.0f32) / 24.0f32) as usize
+                    if vis < 1usize { vis = 1usize }
+                    scrolled = ed.git_log_scroll_by_visible(v_step as i64, vis)
+                }
             } else if term_lines != 0 && terminal_takes_wheel {
                 terminal_panel_scroll(&mut ed.terminal, term_lines)
                 scrolled = true
@@ -1163,6 +1296,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             render_needed = true
         }
         if render_needed && running {
+            let _ = ed.set_viewport_lines(viewport_lines_for_ed(&ed, cur_h as f32))
             ed.ensure_git_blame()
             let now_render = monotonic_ms()
             let mut queued = EVENT_NONE

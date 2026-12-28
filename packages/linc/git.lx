@@ -807,3 +807,297 @@ pub fn git_blame_line_text(blame: &GitBlame, line: usize, now: i64): str {
     let sum = if c.summary.len() > 0usize { " · " + c.summary } else { "" }
     return who + ", " + git_blame_time_text(c.author_time, c.author_offset, now) + sum
 }
+
+// ---------------------------------------------------------------------------
+// Git 面板数据层：完整提交列表/详情文件、分支、工作树与储藏（参照 Winc Git 面板）
+// ---------------------------------------------------------------------------
+
+pub copy struct GitCommitInfo {
+    pub hash: str,
+    pub short_hash: str,
+    pub author: str,
+    pub email: str,
+    pub author_time: i64,
+    pub author_offset: i64,
+    pub parents: str,
+    pub refs: str,
+    pub subject: str,
+}
+
+pub copy struct GitBranchInfo {
+    pub name: str,
+    pub current: bool,
+    pub tip: str,
+}
+
+pub copy struct GitWorktreeInfo {
+    pub path: str,
+    pub name: str,
+    pub branch: str,
+    pub is_main: bool,
+    pub is_current: bool,
+    pub prunable: bool,
+    pub detached: bool,
+}
+
+pub copy struct GitCommitFileInfo {
+    pub path: str,
+    pub additions: i64,
+    pub deletions: i64,
+    pub binary: bool,
+}
+
+fn git_path_basename(path: str): str {
+    let parts: Vec<str> = path.split("/").collect()
+    if parts.len() == 0usize {
+        return path
+    }
+    return parts[parts.len() - 1usize]
+}
+
+fn git_trim_ref_prefix(refs: str): str {
+    let mut out = refs.trim()
+    if out.starts_with("HEAD -> ") {
+        out = out[8..]
+    }
+    return out
+}
+
+/// 读取最近 `limit` 条提交（`branch` 为空时用 `--all` 展示所有分支提交；指定分支则过滤该分支）。
+pub fn git_log_branch_full(root: str, branch: str, limit: i64): Vec<GitCommitInfo> {
+    let mut out: Vec<GitCommitInfo> = Vec::new()
+    let mut lim = limit
+    if lim <= 0i64 {
+        lim = 1i64
+    }
+    let fmt = "--no-color --format=%H%x09%h%x09%an%x09%ae%x09%at%x09%az%x09%P%x09%D%x09%s -n "
+    let mut args = "log --exclude=refs/stash --all " + fmt + to_string(lim)
+    if branch.len() > 0usize {
+        args = "log " + sh_quote(branch) + " " + fmt + to_string(lim)
+    }
+    let r_opt: GitCommandResult? = run_git(root, args) or { let _ = e; None }
+    match r_opt {
+        Some(r) => {
+            if r.code != 0i64 {
+                return out
+            }
+            let lines: Vec<str> = r.output.split("\n").collect()
+            let mut i = 0usize
+            while i < lines.len() {
+                let line = lines[i].trim_end()
+                if line.len() > 0usize {
+                    let parts: Vec<str> = line.split("\t").collect()
+                    if parts.len() >= 9usize {
+                        let mut at = parse_i64_digits(parts[4])
+                        if at < 0i64 {
+                            at = 0i64
+                        }
+                        out.push(GitCommitInfo {
+                            hash: parts[0],
+                            short_hash: parts[1],
+                            author: parts[2],
+                            email: parts[3],
+                            author_time: at,
+                            author_offset: parse_tz_offset(parts[5].trim()),
+                            parents: parts[6],
+                            refs: git_trim_ref_prefix(parts[7]),
+                            subject: parts[8],
+                        })
+                    }
+                }
+                i = i + 1usize
+            }
+        }
+        None => {}
+    }
+    return out
+}
+
+pub fn git_log_full(root: str, limit: i64): Vec<GitCommitInfo> {
+    return git_log_branch_full(root, "", limit)
+}
+
+/// 某次提交的完整提交说明（`%B`，含标题与正文，去除尾部空行）。
+pub fn git_commit_body(root: str, hash: str): str {
+    if hash.len() == 0usize {
+        return ""
+    }
+    let r_opt: GitCommandResult? = run_git(root, "show -s --format=%B " + sh_quote(hash)) or { let _ = e; None }
+    match r_opt {
+        Some(r) => {
+            if r.code != 0i64 {
+                return ""
+            }
+            return r.output.trim_end()
+        }
+        None => {}
+    }
+    return ""
+}
+
+/// 某次提交改动的文件与增删行数（`--numstat`）。
+pub fn git_commit_files(root: str, hash: str): Vec<GitCommitFileInfo> {
+    let mut out: Vec<GitCommitFileInfo> = Vec::new()
+    if hash.len() == 0usize {
+        return out
+    }
+    let r_opt: GitCommandResult? = run_git(root, "show --numstat --format= " + sh_quote(hash)) or { let _ = e; None }
+    match r_opt {
+        Some(r) => {
+            if r.code != 0i64 {
+                return out
+            }
+            let lines: Vec<str> = r.output.split("\n").collect()
+            let mut i = 0usize
+            while i < lines.len() {
+                let line = lines[i].trim_end()
+                if line.len() > 0usize {
+                    let parts: Vec<str> = line.split("\t").collect()
+                    if parts.len() >= 3usize {
+                        let mut binary = false
+                        let mut adds = 0i64
+                        let mut dels = 0i64
+                        if parts[0] == "-" {
+                            binary = true
+                        } else {
+                            adds = parse_i64_digits(parts[0])
+                            if adds < 0i64 { adds = 0i64 }
+                            dels = parse_i64_digits(parts[1])
+                            if dels < 0i64 { dels = 0i64 }
+                        }
+                        out.push(GitCommitFileInfo { path: parts[2], additions: adds, deletions: dels, binary: binary })
+                    }
+                }
+                i = i + 1usize
+            }
+        }
+        None => {}
+    }
+    return out
+}
+
+/// 本地分支列表（按最近提交时间倒序；`%x09` 分隔 HEAD 标记/短名/短 commit）。
+pub fn git_branches(root: str): Vec<GitBranchInfo> {
+    let mut out: Vec<GitBranchInfo> = Vec::new()
+    let fmt = sh_quote("--format=%(HEAD)%09%(refname:short)%09%(objectname:short)")
+    let r_opt: GitCommandResult? = run_git(root, "for-each-ref --sort=-committerdate " + fmt + " refs/heads") or { let _ = e; None }
+    match r_opt {
+        Some(r) => {
+            if r.code != 0i64 {
+                return out
+            }
+            let lines: Vec<str> = r.output.split("\n").collect()
+            let mut i = 0usize
+            while i < lines.len() {
+                let line = lines[i].trim_end()
+                if line.len() > 0usize {
+                    let parts: Vec<str> = line.split("\t").collect()
+                    if parts.len() >= 3usize {
+                        out.push(GitBranchInfo { name: parts[1], current: parts[0].trim() == "*", tip: parts[2] })
+                    }
+                }
+                i = i + 1usize
+            }
+        }
+        None => {}
+    }
+    return out
+}
+
+fn git_toplevel(root: str): str {
+    let r_opt: GitCommandResult? = run_git(root, "rev-parse --show-toplevel") or { let _ = e; None }
+    match r_opt {
+        Some(r) => {
+            if r.code != 0i64 {
+                return ""
+            }
+            return r.output.trim()
+        }
+        None => {}
+    }
+    return ""
+}
+
+/// 工作树列表（`git worktree list --porcelain`；首项为主工作树，按 toplevel 判定当前）。
+pub fn git_worktrees(root: str): Vec<GitWorktreeInfo> {
+    let mut out: Vec<GitWorktreeInfo> = Vec::new()
+    let top = git_toplevel(root)
+    let r_opt: GitCommandResult? = run_git(root, "worktree list --porcelain") or { let _ = e; None }
+    match r_opt {
+        Some(r) => {
+            if r.code != 0i64 {
+                return out
+            }
+            let lines: Vec<str> = r.output.split("\n").collect()
+            let mut path = ""
+            let mut branch = ""
+            let mut detached = false
+            let mut prunable = false
+            let mut in_block = false
+            let mut i = 0usize
+            while i <= lines.len() {
+                let line = if i < lines.len() { lines[i].trim_end() } else { "" }
+                if line.len() == 0usize {
+                    if in_block && path.len() > 0usize {
+                        let mut main = out.len() == 0usize
+                        out.push(GitWorktreeInfo {
+                            path: path,
+                            name: git_path_basename(path),
+                            branch: branch,
+                            is_main: main,
+                            is_current: top.len() > 0usize && path == top,
+                            prunable: prunable,
+                            detached: detached,
+                        })
+                    }
+                    path = ""
+                    branch = ""
+                    detached = false
+                    prunable = false
+                    in_block = false
+                } else if line.starts_with("worktree ") {
+                    path = line[9..].trim()
+                    in_block = true
+                } else if line.starts_with("branch ") {
+                    let b = line[7..].trim()
+                    if b.starts_with("refs/heads/") {
+                        branch = b[11..]
+                    } else {
+                        branch = b
+                    }
+                } else if line == "detached" {
+                    detached = true
+                } else if line.starts_with("prunable") {
+                    prunable = true
+                }
+                i = i + 1usize
+            }
+        }
+        None => {}
+    }
+    return out
+}
+
+/// 储藏列表（每项 `stash@{n}: message`）。
+pub fn git_stashes(root: str): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    let r_opt: GitCommandResult? = run_git(root, "stash list --format=%gd%x09%gs") or { let _ = e; None }
+    match r_opt {
+        Some(r) => {
+            if r.code != 0i64 {
+                return out
+            }
+            let lines: Vec<str> = r.output.split("\n").collect()
+            let mut i = 0usize
+            while i < lines.len() {
+                let line = lines[i].trim_end()
+                if line.len() > 0usize {
+                    out.push(line)
+                }
+                i = i + 1usize
+            }
+        }
+        None => {}
+    }
+    return out
+}
