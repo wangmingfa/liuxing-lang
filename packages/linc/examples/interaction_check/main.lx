@@ -221,8 +221,6 @@ use linc::tab_menu::TAB_MENU_ACT_COPY_PATH
 use linc::tab_menu::TAB_MENU_ACT_COPY_REL_PATH
 use linc::tab_menu::TAB_MENU_ACT_REOPEN
 use linc::tab_menu::TAB_MENU_ACT_SAVE
-use linc::tab_menu::TAB_MENU_GROUP_H
-use linc::tab_menu::TAB_MENU_KIND_GROUP
 use linc::tab_menu::TAB_MENU_KIND_ITEM
 use linc::tab_menu::TAB_MENU_KIND_SEP
 use linc::tab_menu::TAB_MENU_PAD
@@ -5582,51 +5580,48 @@ fn check_tab_context_menu() {
     assert(ed.open_text(pb, "B") == 1usize)
     assert(ed.open_text(pc, "C") == 2usize)
 
-    // 菜单项与分组：标签(4 项) / 文件(3 项) / 已关闭(1 项)，组标题与分隔线不可选。
+    // 菜单项：仅三组动作 + 组间横线分隔（无分类标题行），分隔线不可选。
     let items = ed.tab_menu_items(1usize)
-    assert(items.len() == 13usize)
-    assert(items[0].kind == TAB_MENU_KIND_GROUP && items[0].label == "标签")
-    assert(items[1].kind == TAB_MENU_KIND_ITEM && items[1].action == TAB_MENU_ACT_CLOSE && items[1].label == "关闭" && items[1].enabled)
-    assert(items[1].hint == "⌘W")
-    assert(items[2].action == TAB_MENU_ACT_CLOSE_OTHERS && items[2].label == "关闭其他标签" && items[2].enabled)
-    assert(items[3].action == TAB_MENU_ACT_CLOSE_RIGHT && items[3].label == "关闭右侧标签" && items[3].enabled)
-    assert(items[4].action == TAB_MENU_ACT_CLOSE_ALL && items[4].label == "关闭全部标签" && items[4].enabled)
-    assert(items[5].kind == TAB_MENU_KIND_SEP)
-    assert(items[6].kind == TAB_MENU_KIND_GROUP && items[6].label == "文件")
-    assert(items[7].action == TAB_MENU_ACT_SAVE && items[7].label == "保存" && items[7].enabled && items[7].hint == "⌘S")
-    assert(items[8].action == TAB_MENU_ACT_COPY_PATH && items[8].label == "复制路径" && items[8].enabled)
-    assert(items[9].action == TAB_MENU_ACT_COPY_REL_PATH && items[9].label == "复制相对路径" && items[9].enabled)
-    assert(items[10].kind == TAB_MENU_KIND_SEP)
-    assert(items[11].kind == TAB_MENU_KIND_GROUP && items[11].label == "已关闭")
-    assert(items[12].action == TAB_MENU_ACT_REOPEN && items[12].label == "重新打开关闭的标签" && !items[12].enabled && items[12].hint == "⇧⌘T")
+    assert(items.len() == 10usize)
+    assert(items[0].kind == TAB_MENU_KIND_ITEM && items[0].action == TAB_MENU_ACT_CLOSE && items[0].label == "关闭" && items[0].enabled)
+    assert(items[0].hint == "⌘W")
+    assert(items[1].action == TAB_MENU_ACT_CLOSE_OTHERS && items[1].label == "关闭其他标签" && items[1].enabled)
+    assert(items[2].action == TAB_MENU_ACT_CLOSE_RIGHT && items[2].label == "关闭右侧标签" && items[2].enabled)
+    assert(items[3].action == TAB_MENU_ACT_CLOSE_ALL && items[3].label == "关闭全部标签" && items[3].enabled)
+    assert(items[4].kind == TAB_MENU_KIND_SEP)
+    assert(items[5].action == TAB_MENU_ACT_SAVE && items[5].label == "保存" && items[5].enabled && items[5].hint == "⌘S")
+    assert(items[6].action == TAB_MENU_ACT_COPY_PATH && items[6].label == "复制路径" && items[6].enabled)
+    assert(items[7].action == TAB_MENU_ACT_COPY_REL_PATH && items[7].label == "复制相对路径" && items[7].enabled)
+    assert(items[8].kind == TAB_MENU_KIND_SEP)
+    assert(items[9].action == TAB_MENU_ACT_REOPEN && items[9].label == "重新打开关闭的标签" && !items[9].enabled && items[9].hint == "⇧⌘T")
 
     // 边界禁用态：最后一个标签禁「关闭右侧」；单标签禁「关闭其他/关闭右侧」；未命名标签禁复制路径。
     let last_items = ed.tab_menu_items(2usize)
-    assert(last_items[3].action == TAB_MENU_ACT_CLOSE_RIGHT && !last_items[3].enabled)
+    assert(last_items[2].action == TAB_MENU_ACT_CLOSE_RIGHT && !last_items[2].enabled)
     let mut solo = Editor::new(tmp)
     let _ = solo.open_text(pa, "A")
     let s_items = solo.tab_menu_items(0usize)
-    assert(s_items[1].enabled && !s_items[2].enabled && !s_items[3].enabled)
+    assert(s_items[0].enabled && !s_items[1].enabled && !s_items[2].enabled)
     let unt = solo.new_untitled()
     let u_items = solo.tab_menu_items(unt)
-    assert(!u_items[8].enabled && !u_items[9].enabled && u_items[7].enabled)
-    assert(u_items[1].action == TAB_MENU_ACT_CLOSE && u_items[1].enabled)
+    assert(!u_items[6].enabled && !u_items[7].enabled && u_items[5].enabled)
+    assert(u_items[0].action == TAB_MENU_ACT_CLOSE && u_items[0].enabled)
 
-    // 几何：总高 = 12 + 3*22 + 8*28 + 2*9 = 320；越界时贴右/上翻并留 4pt 边距。
-    assert(tab_menu_height(&items) == 320.0f32)
+    // 几何：总高 = 12 + 8*28 + 2*9 = 254；越界时贴右/上翻并留 4pt 边距。
+    assert(tab_menu_height(&items) == 254.0f32)
     let rect = tab_menu_rect(100.0f32, 80.0f32, 960.0f32, 640.0f32, &items)
-    assert(rect.x == 100.0f32 && rect.y == 80.0f32 && rect.w == 212.0f32 && rect.h == 320.0f32)
+    assert(rect.x == 100.0f32 && rect.y == 80.0f32 && rect.w == 212.0f32 && rect.h == 254.0f32)
     let near = tab_menu_rect(900.0f32, 600.0f32, 960.0f32, 640.0f32, &items)
-    assert(near.x == 960.0f32 - 212.0f32 - 4.0f32 && near.y == 600.0f32 - 320.0f32)
+    assert(near.x == 960.0f32 - 212.0f32 - 4.0f32 && near.y == 600.0f32 - 254.0f32)
     let tiny = tab_menu_rect(2.0f32, 2.0f32, 200.0f32, 800.0f32, &items)
     assert(tiny.x == 4.0f32 && tiny.y == 4.0f32)
-    // 行命中：分组标题/动作项/面板外。
-    let group_y = rect.y + TAB_MENU_PAD + 4.0f32
-    let close_y = rect.y + TAB_MENU_PAD + TAB_MENU_GROUP_H + TAB_MENU_ROW_H * 0.5f32
-    let reopen_y = rect.y + TAB_MENU_PAD + TAB_MENU_GROUP_H + TAB_MENU_ROW_H * 4.0f32 + TAB_MENU_SEP_H + TAB_MENU_GROUP_H + TAB_MENU_ROW_H * 3.0f32 + TAB_MENU_SEP_H + TAB_MENU_GROUP_H + TAB_MENU_ROW_H * 0.5f32
-    assert(tab_menu_row_at(&items, &rect, rect.x + 20.0f32, group_y) == 0i32)
-    assert(tab_menu_row_at(&items, &rect, rect.x + 20.0f32, close_y) == 1i32)
-    assert(tab_menu_row_at(&items, &rect, rect.x + 20.0f32, reopen_y) == 12i32)
+    // 行命中：分隔线/动作项/面板外。
+    let sep_y = rect.y + TAB_MENU_PAD + TAB_MENU_ROW_H * 4.0f32 + 4.0f32
+    let close_y = rect.y + TAB_MENU_PAD + TAB_MENU_ROW_H * 0.5f32
+    let reopen_y = rect.y + TAB_MENU_PAD + TAB_MENU_ROW_H * 4.0f32 + TAB_MENU_SEP_H + TAB_MENU_ROW_H * 3.0f32 + TAB_MENU_SEP_H + TAB_MENU_ROW_H * 0.5f32
+    assert(tab_menu_row_at(&items, &rect, rect.x + 20.0f32, sep_y) == 4i32)
+    assert(tab_menu_row_at(&items, &rect, rect.x + 20.0f32, close_y) == 0i32)
+    assert(tab_menu_row_at(&items, &rect, rect.x + 20.0f32, reopen_y) == 9i32)
     assert(tab_menu_row_at(&items, &rect, rect.x - 5.0f32, close_y) == -1i32)
     assert(tab_menu_contains(&rect, rect.x + 1.0f32, rect.y + 1.0f32) && !tab_menu_contains(&rect, rect.x + rect.w, rect.y))
     assert(tab_menu_relative_path(tmp, pb) == "src/b.lx")
@@ -5639,29 +5634,29 @@ fn check_tab_context_menu() {
     assert(ed.tab_menu_open && ed.tab_menu_index == 1i32 && ed.tab_menu_hover == -1i32)
     assert(!ed.open_tab_menu(9i32, 120.0f32, 30.0f32))
     let mrect = tab_menu_rect(120.0f32, 30.0f32, 960.0f32, 640.0f32, &items)
-    let m_close_y = mrect.y + TAB_MENU_PAD + TAB_MENU_GROUP_H + TAB_MENU_ROW_H * 0.5f32
-    let m_reopen_y = mrect.y + 300.0f32
-    assert(mrect.y + 6.0f32 + 22.0f32 + 112.0f32 + 9.0f32 + 22.0f32 + 84.0f32 + 9.0f32 + 22.0f32 + 14.0f32 == m_reopen_y)
+    let m_close_y = mrect.y + TAB_MENU_PAD + TAB_MENU_ROW_H * 0.5f32
+    let m_reopen_y = mrect.y + TAB_MENU_PAD + TAB_MENU_ROW_H * 4.0f32 + TAB_MENU_SEP_H + TAB_MENU_ROW_H * 3.0f32 + TAB_MENU_SEP_H + TAB_MENU_ROW_H * 0.5f32
+    assert(mrect.y + 6.0f32 + 112.0f32 + 9.0f32 + 84.0f32 + 9.0f32 + 14.0f32 == m_reopen_y)
     assert(ed.tab_menu_action_at(mrect.x + 20.0f32, m_close_y, 960.0f32, 640.0f32) == TAB_MENU_ACT_CLOSE)
-    assert(ed.tab_menu_action_at(mrect.x + 20.0f32, mrect.y + TAB_MENU_PAD + 4.0f32, 960.0f32, 640.0f32) == 0i32)
+    assert(ed.tab_menu_action_at(mrect.x + 20.0f32, mrect.y + TAB_MENU_PAD + TAB_MENU_ROW_H * 4.0f32 + 4.0f32, 960.0f32, 640.0f32) == 0i32)
     assert(ed.tab_menu_action_at(mrect.x + 20.0f32, m_reopen_y, 960.0f32, 640.0f32) == 0i32)
     assert(ed.tab_menu_action_at(mrect.x - 10.0f32, m_close_y, 960.0f32, 640.0f32) == 0i32)
     assert(ed.tab_menu_contains_pt(mrect.x + 20.0f32, m_close_y, 960.0f32, 640.0f32))
     assert(!ed.tab_menu_contains_pt(mrect.x - 10.0f32, m_close_y, 960.0f32, 640.0f32))
     assert(ed.tab_menu_update_hover(mrect.x + 20.0f32, m_close_y, 960.0f32, 640.0f32))
-    assert(ed.tab_menu_hover == 1i32)
+    assert(ed.tab_menu_hover == 0i32)
     assert(!ed.tab_menu_update_hover(mrect.x + 20.0f32, m_close_y, 960.0f32, 640.0f32))
     // 悬停禁用项（未关闭过标签时「重新打开关闭的标签」置灰）不高亮。
     assert(ed.tab_menu_update_hover(mrect.x + 20.0f32, m_reopen_y, 960.0f32, 640.0f32))
     assert(ed.tab_menu_hover == -1i32)
 
-    // 键盘：Down 跳过组标题/分隔线选中首个启用项，Down/Up 在启用项间移动，Enter 执行「关闭」。
+    // 键盘：Down 跳过分隔线选中首个启用项，Down/Up 在启用项间移动，Enter 执行「关闭」。
+    assert(handle_key_event(&mut ed, 125, false, false, false, false, ""))
+    assert(ed.tab_menu_hover == 0i32)
     assert(handle_key_event(&mut ed, 125, false, false, false, false, ""))
     assert(ed.tab_menu_hover == 1i32)
-    assert(handle_key_event(&mut ed, 125, false, false, false, false, ""))
-    assert(ed.tab_menu_hover == 2i32)
     assert(handle_key_event(&mut ed, 126, false, false, false, false, ""))
-    assert(ed.tab_menu_hover == 1i32)
+    assert(ed.tab_menu_hover == 0i32)
     assert(handle_key_event(&mut ed, 36, false, false, false, false, ""))
     assert(!ed.tab_menu_open && ed.tab_menu_index == -1i32)
     assert(ed.docs.len() == 2usize && ed.docs[0].text() == "A" && ed.docs[1].text() == "C")
@@ -5678,7 +5673,7 @@ fn check_tab_context_menu() {
 
     // 重新打开关闭的标签（关闭后「已关闭」组启用）。
     let items2 = ed.tab_menu_items(0usize)
-    assert(items2[12].action == TAB_MENU_ACT_REOPEN && items2[12].enabled)
+    assert(items2[9].action == TAB_MENU_ACT_REOPEN && items2[9].enabled)
     assert(ed.open_tab_menu(0i32, 120.0f32, 30.0f32))
     assert(ed.tab_menu_execute(TAB_MENU_ACT_REOPEN))
     assert(!ed.tab_menu_open && ed.docs.len() == 3usize)
@@ -5751,7 +5746,7 @@ fn check_tab_context_menu() {
     assert(ed_v.open_tab_menu(0i32, 140.0f32, 30.0f32))
     let vitems = ed_v.tab_menu_items(0usize)
     let vrect = tab_menu_rect(140.0f32, 30.0f32, w, h, &vitems)
-    let vclose_y = vrect.y + TAB_MENU_PAD + TAB_MENU_GROUP_H + TAB_MENU_ROW_H * 0.5f32
+    let vclose_y = vrect.y + TAB_MENU_PAD + TAB_MENU_ROW_H * 0.5f32
     assert(ed_v.tab_menu_action_at(vrect.x + 20.0f32, vclose_y, w, h) == TAB_MENU_ACT_CLOSE)
     let menu = render_frame(&ed_v, w, h, 1.0f32)
     let mut inside_diff = 0i64
@@ -5780,7 +5775,7 @@ fn check_tab_context_menu() {
     // 悬停「关闭」行：该行高亮背景像素变化，其余菜单标题区域基本不变。
     assert(ed_v.tab_menu_update_hover(vrect.x + 20.0f32, vclose_y, w, h))
     let hov = render_frame(&ed_v, w, h, 1.0f32)
-    let row_top = (vrect.y + TAB_MENU_PAD + TAB_MENU_GROUP_H) as i64 + 4i64
+    let row_top = (vrect.y + TAB_MENU_PAD) as i64 + 4i64
     let row_bot = row_top + 20i64
     let mut row_diff = 0i64
     let mut ry = row_top

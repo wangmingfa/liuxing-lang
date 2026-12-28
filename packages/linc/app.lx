@@ -869,7 +869,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                     }
                     menu_changed = true
                 } else if ed.tab_menu_contains_pt(mx, my, ww, wh) {
-                    // 点在菜单内边距/分组标题/禁用项上：吞掉点击并保持菜单打开。
+                    // 点在菜单内边距/分隔线/禁用项上：吞掉点击并保持菜单打开。
                 } else {
                     let _ = ed.close_tab_menu()
                     menu_changed = true

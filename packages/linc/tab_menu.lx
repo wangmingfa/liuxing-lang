@@ -6,14 +6,12 @@
 pub const TAB_MENU_W: f32 = 212.0f32
 pub const TAB_MENU_PAD: f32 = 6.0f32
 pub const TAB_MENU_ROW_H: f32 = 28.0f32
-pub const TAB_MENU_GROUP_H: f32 = 22.0f32
 pub const TAB_MENU_SEP_H: f32 = 9.0f32
 pub const TAB_MENU_RADIUS: f32 = 8.0f32
 pub const TAB_MENU_EDGE: f32 = 4.0f32
 
-/// 菜单行类型：可选动作项、分组标题、分组分隔线。
+/// 菜单行类型：可选动作项、分组分隔线。
 pub const TAB_MENU_KIND_ITEM: i32 = 0i32
-pub const TAB_MENU_KIND_GROUP: i32 = 1i32
 pub const TAB_MENU_KIND_SEP: i32 = 2i32
 
 /// 菜单动作标识（与 `TabMenuItem.action` 对应）。
@@ -27,7 +25,7 @@ pub const TAB_MENU_ACT_COPY_PATH: i32 = 6i32
 pub const TAB_MENU_ACT_COPY_REL_PATH: i32 = 7i32
 pub const TAB_MENU_ACT_REOPEN: i32 = 8i32
 
-/// 标签右键菜单的一行：分隔线/分组标题不可执行，动作项可禁用。
+/// 标签右键菜单的一行：分隔线不可执行，动作项可禁用。
 pub struct TabMenuItem {
     pub kind: i32,
     pub action: i32,
@@ -45,9 +43,6 @@ pub struct TabMenuRect {
 }
 
 pub fn tab_menu_row_height(kind: i32): f32 {
-    if kind == TAB_MENU_KIND_GROUP {
-        return TAB_MENU_GROUP_H
-    }
     if kind == TAB_MENU_KIND_SEP {
         return TAB_MENU_SEP_H
     }
@@ -97,7 +92,7 @@ pub fn tab_menu_contains(rect: &TabMenuRect, x: f32, y: f32): bool {
     return x >= rect.x && x < rect.x + rect.w && y >= rect.y && y < rect.y + rect.h
 }
 
-/// 命中菜单行：返回 `items` 下标（含分组标题/分隔线/禁用项），面板外或内边距返回 -1。
+/// 命中菜单行：返回 `items` 下标（含分隔线/禁用项），面板外或内边距返回 -1。
 pub fn tab_menu_row_at(items: &Vec<TabMenuItem>, rect: &TabMenuRect, x: f32, y: f32): i32 {
     if !tab_menu_contains(rect, x, y) {
         return -1i32
