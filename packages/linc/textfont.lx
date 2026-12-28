@@ -22,7 +22,9 @@ use lxui::paint::has_platform_glyph_style
 use lxui::paint::register_color_em_glyph
 use lxui::paint::register_em_glyph
 use lxui::paint::register_glyph_em_family
+use lxui::paint::register_sized_glyph_family
 use lxui::paint::set_glyph_provider
+use lxui::paint::set_sized_glyph_provider
 
 /// lxui 字形族编号：1 = 界面比例字体，2 = 等宽字体（0 为共享字形）。
 const FAMILY_UI: i8 = 1i8
@@ -34,7 +36,17 @@ const BASE_PT_26_6: i32 = 768
 const EM_PX: i32 = 64
 /// 光栅化字号按 64px em 传入（26.6 定点 = 64 * 64）。
 const RASTER_SIZE_26_6: i32 = 4096
+/// 字形位图右侧额外留出的像素（em=64px 坐标）：等宽格宽度按 advance 四舍五入后，
+/// 字母右竖笔/悬垂会略超出推进宽度，例如 SF Mono 的 `d` 右侧竖笔在 38px 宽位图里会被裁掉一半。
+const GLYPH_PAD_RIGHT: i32 = 4i32
 
+let mut mono_font: Ptr<lxpf::font::Font> = null
+let mut ui_font: Ptr<lxpf::font::Font> = null
+let mut mono_gh: i32 = 0
+let mut mono_baseline_px: f32 = 0.0f32
+let mut ui_gh: i32 = 0
+let mut ui_baseline_px: f32 = 0.0f32
+let mut ui_ratios: Vec<f32> = Vec::new()
 let mut cjk_font: Ptr<lxpf::font::Font> = null
 let mut cjk_gh: i32 = 0
 let mut cjk_baseline_px: f32 = 0.0f32
@@ -49,21 +61,34 @@ pub fn clear_proportional_advance_metrics() {
     clear_proportional_advance_table()
 }
 
-/// 为字体注册 ASCII 0x20..0x7E 的原生光栅字形并销毁字体句柄。
+/// 为字体注册 ASCII 0x20..0x7E 的原生光栅字形（保留字体句柄供按目标像素字号直接光栅化）。
 /// `fixed_ratio > 0` 时按固定比例（等宽 0.6em）填格；否则按真实前进宽度逐字定宽并
 /// 登记到 lxui 比例度量表（比例 = advance / em）。成功返回 true。
-fn register_ascii_font_and_destroy(font: Ptr<lxpf::font::Font>, family: i8, fixed_ratio: f32): bool {
+fn register_ascii_font(font: Ptr<lxpf::font::Font>, family: i8, fixed_ratio: f32): Ptr<lxpf::font::Font> {
     let h26 = font_text_height(font, "Hg")
     let asc26 = font_text_ascent(font, "Hg")
     if h26 <= 0 || asc26 <= 0 {
         let _ = font_destroy(font)
-        return false
+        return null
     }
     // 行高/ascent 从 12pt 基准换算到 em=64px 的位图坐标：
     // 26.6 的 pt 像素数 = value / 64，再乘 64/12 = value / 12。
     let line_px = (h26 as f32) / BASE_PT
     let gh = ((line_px + 0.999f32) as i32) + 1
     let baseline_px = (asc26 as f32) / BASE_PT
+    if family == FAMILY_MONO {
+        mono_gh = gh
+        mono_baseline_px = baseline_px
+    } else if family == FAMILY_UI {
+        ui_gh = gh
+        ui_baseline_px = baseline_px
+        ui_ratios.truncate(0)
+        let mut ri = 0usize
+        while ri < 127usize {
+            ui_ratios.push(0.0f32)
+            ri = ri + 1
+        }
+    }
     let mut cp: i32 = 32
     while cp <= 126 {
         let mut cs: Vec<char> = Vec::new()
@@ -85,6 +110,9 @@ fn register_ascii_font_and_destroy(font: Ptr<lxpf::font::Font>, family: i8, fixe
         if gw < 2 {
             gw = 2
         }
+        // 位图宽度包含右侧透明留白，避免字形右侧笔画出界被 CoreText 裁剪；
+        // lxui 绘制时按 em 比例缩放位图宽（而不是拉伸到格宽），留白不会改变字形比例。
+        gw = gw + GLYPH_PAD_RIGHT
         let need = (gw as i64) * (gh as i64)
         let mut buf: Vec<u8> = Vec::new()
         let mut n: i64 = 0
@@ -97,12 +125,14 @@ fn register_ascii_font_and_destroy(font: Ptr<lxpf::font::Font>, family: i8, fixe
             let _ = register_glyph_em_family(cp, family, 0, false, gw, gh, EM_PX as f32, baseline_px, &buf[..])
             if fixed_ratio <= 0.0f32 {
                 let _ = register_proportional_advance(cp as u32, ratio)
+                if family == FAMILY_UI && (cp as usize) < 127usize {
+                    ui_ratios[cp as usize] = ratio
+                }
             }
         }
         cp = cp + 1
     }
-    let _ = font_destroy(font)
-    return true
+    return font
 }
 
 /// 注册 ASCII 0x20..0x7E 的原生光栅字形，并挂上按需 CJK 字形提供器。
@@ -115,7 +145,8 @@ pub fn setup_default_font(): bool {
     if mono == null {
         return false
     }
-    if !register_ascii_font_and_destroy(mono, FAMILY_MONO, 0.6f32) {
+    mono_font = register_ascii_font(mono, FAMILY_MONO, 0.6f32)
+    if mono_font == null {
         return false
     }
 
@@ -124,7 +155,10 @@ pub fn setup_default_font(): bool {
         ui = font_load("/System/Library/Fonts/Helvetica.ttc")
     }
     if ui != null {
-        let _ = register_ascii_font_and_destroy(ui, FAMILY_UI, 0.0f32)
+        let mut uf = register_ascii_font(ui, FAMILY_UI, 0.0f32)
+        if uf != null {
+            ui_font = uf
+        }
     }
 
     cjk_font = font_load("/System/Library/Fonts/Hiragino Sans GB.ttc")
@@ -145,6 +179,7 @@ pub fn setup_default_font(): bool {
         }
     }
     set_glyph_provider(register_missing_glyph)
+    set_sized_glyph_provider(rasterize_sized_glyph)
     return true
 }
 
@@ -172,6 +207,71 @@ fn try_register_color_emoji(cp: i32, s: str): bool {
         i = i + 4
     }
     return false
+}
+
+/// 按目标像素字号光栅化单个码点并注册到 lxui 的 sized 字形缓存。
+fn rasterize_sized_with_font(cp: i32, family: i8, weight: i32, italic: bool, px: i32, ratio: f32, gh_em: i32, base_em: f32) {
+    if gh_em <= 0 || base_em <= 0.0f32 || ratio <= 0.0f32 || cp < 0 {
+        return
+    }
+    let mut gw = (ratio * (px as f32) + 0.5f32) as i32 + 2
+    if gw < 2 {
+        gw = 2
+    }
+    let mut gh = (gh_em as f32 * (px as f32) / (EM_PX as f32) + 0.999f32) as i32
+    if gh < 1 {
+        gh = 1
+    }
+    let need = (gw as i64) * (gh as i64)
+    let mut buf: Vec<u8> = Vec::new()
+    let mut n: i64 = 0
+    while n < need {
+        buf.push(0u8)
+        n = n + 1
+    }
+    let mut cs: Vec<char> = Vec::new()
+    cs.push(cp as u32 as char)
+    let s = str::from_chars(cs)
+    let sz = px * 64
+    let mut rr = -1
+    if family == FAMILY_MONO {
+        rr = font_rasterize(mono_font, s, sz, &mut buf[..], gw, gh)
+    } else if family == FAMILY_UI {
+        rr = font_rasterize(ui_font, s, sz, &mut buf[..], gw, gh)
+    } else {
+        rr = font_rasterize(cjk_font, s, sz, &mut buf[..], gw, gh)
+    }
+    if rr == 0 {
+        let bp = base_em * (px as f32) / (EM_PX as f32)
+        let _ = register_sized_glyph_family(cp, family, weight, italic, px, gw, gh, bp, &buf[..])
+    }
+}
+
+/// 按目标像素字号直接光栅化字形（平台字体 hinting 在真实字号下渲染）：
+/// 供 lxui 在小字号绘制时跳过 64px 大图降采样，避免 `d` 等细竖笔被采样变细/裁掉。
+fn rasterize_sized_glyph(cp: i32, family: i8, weight: i32, italic: bool, px: i32) {
+    if italic || weight != 0 || px <= 0 {
+        return
+    }
+    if family == FAMILY_MONO {
+        if mono_font != null {
+            rasterize_sized_with_font(cp, family, weight, italic, px, 0.6f32, mono_gh, mono_baseline_px)
+        }
+        return
+    }
+    if family == FAMILY_UI {
+        if ui_font == null || cp < 0 || (cp as usize) >= ui_ratios.len() {
+            return
+        }
+        let ratio = ui_ratios[cp as usize]
+        if ratio > 0.0f32 {
+            rasterize_sized_with_font(cp, family, weight, italic, px, ratio, ui_gh, ui_baseline_px)
+        }
+        return
+    }
+    if cjk_font != null {
+        rasterize_sized_with_font(cp, family, weight, italic, px, 1.0f32, cjk_gh, cjk_baseline_px)
+    }
 }
 
 /// 按需把非 ASCII 码点（中文/全角标点/符号/emoji）用中文字体光栅化成 em 口径全角字形并注册；

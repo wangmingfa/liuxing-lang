@@ -3973,6 +3973,42 @@ fn check_mono_glyph_families() {
     assert(bright <= 240usize)
 }
 
+/// 编辑区等宽细竖笔回归：13px 文本在 2x 下直接按目标字号光栅化并按物理像素对齐，
+/// `d` 的右竖笔应形成中心满亮、左右两侧均有抗锯齿的连续 3 列，而不是一侧整列丢失的
+/// “被劈半”竖线（旧路径左列亮度增量约 36，新路径约 49/132/79）。
+fn check_mono_stem_pixels() {
+    if !setup_default_font() {
+        return
+    }
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/linc_mono_stem_check.lx", "        d  \n")
+    ed.docs[0].set_caret(Position::new(0usize, 12usize))
+    ed.show_sidebar = false
+    let bmp = render_frame(&ed, 400.0f32, 120.0f32, 2.0f32)
+    let x0 = ((editor_origin_x(&ed) + EDITOR_PAD + LINE_TEXT_OFFSET) * 2.0f32) as i64
+    let y0 = (lines_top() * 2.0f32) as i64
+    let bx = x0 + 118i64
+    let mut cols: Vec<i32> = Vec::new()
+    let mut xx = bx + 18i64
+    while xx <= bx + 20i64 {
+        let mut best = 0i32
+        let mut yy = y0 + 4i64
+        while yy < y0 + 9i64 {
+            let i = ((yy * (bmp.width as i64) + xx) * 4i64) as usize
+            let r = bmp.pixels[i] as i32
+            if r > best {
+                best = r
+            }
+            yy = yy + 1i64
+        }
+        cols.push(best - 39i32)
+        xx = xx + 1i64
+    }
+    assert(cols[1] >= 120i32)
+    assert(cols[0] >= 45i32 && cols[2] >= 45i32)
+    assert(cols[0] * 10i32 >= cols[2] * 5i32)
+}
+
 /// 沉浸式顶栏回归：侧栏折叠按钮、自适应标签胶囊、活动标签关闭 ×、+ 与空白拖拽区。
 fn check_immersive_chrome() {
     let mut ed = Editor::new(".")
@@ -4519,5 +4555,6 @@ fn main() {
     check_color_emoji_glyph()
     check_text_render_pixels()
     check_mono_glyph_families()
+    check_mono_stem_pixels()
     println("interaction_check=ok")
 }

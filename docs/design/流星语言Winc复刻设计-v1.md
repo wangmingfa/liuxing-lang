@@ -958,3 +958,13 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **交互（`editor.lx` / `app.lx`）**：`Editor` 新增 `status_hover` 与 `set_status_hover`；鼠标按下先判 `status_terminal_hit` → `dispatch_action("terminal_toggle")`，移动/松开同步 `set_status_hover`；终端聚焦、DEC 鼠标上报与滚轮上报加 `y < workspace_height` 上界，避免吞掉状态栏点击；主循环检测 `terminal.visible` 变化时 `set_viewport_lines(viewport_lines_for(&ed, cur_h))` 并重绘；`terminal_toggle_action` 显示时 `editor_focused=false`，隐藏时把焦点还给编辑器。
 - **回归**：`interaction_check::check_terminal_island` 断言 `editor_scroll_height` 减少 `TERMINAL_PANEL_H + ISLAND_GAP`、`viewport_lines_for` 变少、`status_terminal_hit` 边界与 `HitTarget::StatusTerminal` 命中、`status_hover` 钳制、两岛缝隙为窗口底色而终端岛内为岛底色、状态栏图标在隐藏/可见/悬停三态像素变化、`terminal_toggle` 收起后焦点与行数恢复。
 - **验证**：`lx check packages/linc` 43 通过、`interaction_check=ok`、`check-quick.sh linc` 全绿；无头快照 `--headless --terminal --width 1100 --height 700` 确认终端为独立圆角岛、两岛间露出窗口底色、状态栏最右侧终端图标可见。
+
+## 51. 2026-12-28 编辑区文字渲染修复：按目标字号直接光栅化 + 物理像素对齐（参照 Winc）
+
+- **问题**（用户截图 Winc 左 / Linc 右对比）：Linc 编辑区 13px 等宽字形的细竖笔（尤其 `d` 右侧竖笔）看起来像被劈掉一半。旧路径统一按 `EM_PX=64` 将 SF Mono 光栅化成大位图，再由 `lxui::paint.rasterize_scaled_glyph` 缩成目标尺寸；缩放缓存把任意宽高强行压成 `bucket×bucket` 方形桶，绘制时最近邻采样到格宽，窄竖笔在特定亚像素位置会退化成「一列满亮 + 一列半亮/偶发丢列」。Winc 在实际字号下由 CoreText 光栅化字形，`d` 的竖笔约为 2 列满亮 + 半亮抗锯齿边，笔画完整饱满。
+- **修复**：
+  - `packages/lxui/paint.lx`：新增 `SizedGlyph` 与按 `(码点, 字体族, 字重, 斜体, 目标像素字号 px)` 建键的 sized 字形缓存（上限 8192）；新增 `set_sized_glyph_provider` / `clear_sized_glyph_provider` / `register_sized_glyph_family`，`clear_glyph_cache` 同步清空 sized 缓存。`paint_glyph_bitmap` 优先查找目标字号 `px=(cell_h+0.5) as i32` 的 sized 字形；未命中时调用提供器光栅化；绘制时把 `gx=x.round()`、`gy=draw_y.round()` 对齐到物理像素整数格，再做一次双线性采样/混合，避免再次半像素模糊把细竖笔摊成两列半透明像素。斜体、粗体与镜像字形仍走原 em 路径。`rasterize_scaled_glyph` 的桶缩小改为按 `tw×th` 面积平均（盒式滤波），em 兜底也不再把宽形压成方形；em 快速路径的绘制宽度改为按 `gw` 与 em 比例缩放，保留右侧留白而不拉伸字形。
+  - `packages/linc/textfont.lx`：`register_ascii_font` 不再销毁字体句柄，保留 SF Mono / SF Pro 字体指针与行高、基线、比例前进宽度；新增 `rasterize_sized_with_font` / `rasterize_sized_glyph`，按 `px*64`（26.6 定点）的实际字号调用 CoreText 光栅化，把位图注册到 sized 缓存；`setup_default_font` 末尾调用 `set_sized_glyph_provider(rasterize_sized_glyph)`。中文/共享字族 0 也走 CJK 字体 sized 路径；ASCII em 位图预留 `GLYPH_PAD_RIGHT=4` 防止右侧悬垂被裁剪。
+- **像素结果**（2x，SF Mono，13px，渲染 `"        d  "` 的 `d` 上部竖笔）：旧路径左/中/右亮度增量约 `36 / 132 / 79`，左缘抗锯齿列明显偏弱；新路径约 `49 / 132 / 79`，形成中心满亮、两侧均有抗锯齿的连续 3 列，`d` 竖笔不再被劈掉一侧；不同前置空格数（0–12）下结果一致。
+- **回归**：`packages/linc/examples/interaction_check/main.lx` 新增 `check_mono_stem_pixels`，在 400×120、scale=2 下渲染 8 空格 + `d`，扫描竖笔高度带断言中心列满亮、左右抗锯齿列均 ≥45 且左右比例不低于 1:2；旧实现因左列 36 无法通过。`interaction_check=ok`。
+- **文档**：同步 `packages/linc/README.md`、`packages/lxui/README.md` 字形缓存说明。
