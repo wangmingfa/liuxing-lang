@@ -1,0 +1,395 @@
+// lxui 统一应用运行时（第一阶段）：类型擦除应用槽、统一帧管线与内置 HotApp ABI v1 导出。
+//
+// 应用只需要：
+//   #[derive(Hot)] struct S { ... }        // 根状态可快照
+//   fn view(ctx: &mut BuildCtx, s: &mut S, rt: &mut ThemeRuntime): Widget
+//   fn main() { lxui::run_app(S { ... }, view) }
+// 普通运行与热模块共享同一状态机；`lx dev` / `lx dev-host` 下由本模块内置的
+// lx_hot_* 导出驱动，应用不出现任何热重载专用代码。
+//
+// 阶段边界：帧管线已打通 build_frame_themed + dispatch + render_widget 与 ABI 的
+// init/event/frame/save/restore/retire；窗口/事件循环接管在 lxpf 后端接入后补齐，
+// 框架持久状态（InputState/ThemeRuntime/过渡/HUD）的快照编码暂只覆盖应用根状态。
+
+use @bitmap::Bitmap
+use @dispatch::dispatch
+use @event::Event
+use @event::InputState
+use @event::Key
+use @event::MouseButton
+use @layout::BuildCtx
+use @layout::build_frame_themed
+use @paint::render_widget
+use @theme::Theme
+use @theme::ThemeRuntime
+use @widget::Widget
+use lx::hot::HotState
+
+/// 类型擦除的应用对象：运行时只通过这个接口持有根状态并重建视图。
+pub trait App {
+    fn build_view(&mut self, ctx: &mut BuildCtx, rt: &mut ThemeRuntime): Widget
+    /// 应用根状态的完整快照（含 LXHOT001 外壳）。
+    fn snapshot(&self): Vec<u8>
+    /// 用快照原地恢复根状态；失败返回 false 且保持原值。
+    fn restore(&mut self, bytes: &[u8]): bool
+}
+
+struct AppWrapper<S: HotState> {
+    state: S,
+    build_fn: fn(&mut BuildCtx, &mut S, &mut ThemeRuntime): Widget,
+}
+
+impl<S: HotState> App for AppWrapper<S> {
+    fn build_view(&mut self, ctx: &mut BuildCtx, rt: &mut ThemeRuntime): Widget {
+        return self.build_fn(ctx, &mut self.state, rt)
+    }
+
+    fn snapshot(&self): Vec<u8> {
+        return self.state.hot_to_snapshot()
+    }
+
+    fn restore(&mut self, bytes: &[u8]): bool {
+        return self.state.hot_restore(bytes)
+    }
+}
+
+struct AppSlot {
+    inner: dyn App,
+}
+
+impl AppSlot {
+    fn build_view(&mut self, ctx: &mut BuildCtx, rt: &mut ThemeRuntime): Widget {
+        return self.inner.build_view(ctx, rt)
+    }
+
+    fn snapshot(&self): Vec<u8> {
+        return self.inner.snapshot()
+    }
+
+    fn restore(&mut self, bytes: &[u8]): bool {
+        return self.inner.restore(bytes)
+    }
+}
+
+struct RuntimeSlot {
+    app: AppSlot,
+    input: InputState,
+    theme: ThemeRuntime,
+    width: f32,
+    height: f32,
+    events: Vec<Event>,
+    quit_requested: bool,
+}
+
+let mut g_slots: Vec<RuntimeSlot> = Vec::new()
+/// `lx_hot_init` 调用 `lx_hot_boot` 跑应用 main 时置 true：`run_app` 只注册根状态并返回。
+let mut g_hot_booting: bool = false
+
+fn build_dyn_app(ctx: &mut BuildCtx, app: &mut AppSlot, rt: &mut ThemeRuntime): Widget {
+    return app.build_view(ctx, rt)
+}
+
+/// 统一应用入口：注册根状态 `state` 与每帧构建函数 `build`。
+/// 热模块初始化（`lx_hot_init` → `lx_hot_boot`）期间立即返回；普通运行下当前由外部
+/// 驱动 `app_runtime_frame`，后续由 lxpf 窗口后端接管事件循环。
+pub fn run_app<S: HotState>(state: S, build: fn(&mut BuildCtx, &mut S, &mut ThemeRuntime): Widget) {
+    let wrapper: AppWrapper<S> = AppWrapper { state: state, build_fn: build }
+    let boxed: dyn App = Box::new(wrapper)
+    g_slots.push(RuntimeSlot {
+        app: AppSlot { inner: boxed },
+        input: InputState::new(),
+        theme: ThemeRuntime::new(Theme::light()),
+        width: 800.0f32,
+        height: 600.0f32,
+        events: Vec::new(),
+        quit_requested: false,
+    })
+    if g_hot_booting {
+        return
+    }
+}
+
+/// 向当前应用排队一个 lxui 事件（普通模式宿主/测试驱动用）。
+pub fn push_event(ev: Event) {
+    if g_slots.len() == 0 {
+        return
+    }
+    g_slots[0].events.push(ev)
+}
+
+/// 运行一帧：构建 → 派发 → 稳定重建 → 绘制为预乘 RGBA8 位图。
+fn render_slot(slot: &mut RuntimeSlot): Bitmap {
+    let mut ctx = BuildCtx::new(slot.width, slot.height)
+    let first = build_frame_themed(&mut ctx, &mut slot.app, &mut slot.theme, build_dyn_app)
+    let mut root = first.0
+    let tree = first.1
+    let _ = dispatch(&mut slot.input, &mut root, &tree, &slot.events)
+    slot.events.clear()
+    let mut pass = 1
+    while (slot.input.fired || slot.theme.is_dirty()) && pass < 6 {
+        let empty: Vec<Event> = Vec::new()
+        let pair = build_frame_themed(&mut ctx, &mut slot.app, &mut slot.theme, build_dyn_app)
+        let mut r2 = pair.0
+        let t2 = pair.1
+        let _ = dispatch(&mut slot.input, &mut r2, &t2, &empty)
+        pass = pass + 1
+    }
+    let final_pair = build_frame_themed(&mut ctx, &mut slot.app, &mut slot.theme, build_dyn_app)
+    let final_root = final_pair.0
+    let final_tree = final_pair.1
+    let theme = slot.theme.theme()
+    let bg = theme.background
+    return render_widget(&final_root, slot.width, slot.height, bg, &theme, 1.0f32)
+}
+
+/// 驱动当前应用渲染一帧（headless 测试/宿主帧循环共用）。
+pub fn app_runtime_frame(width: f32, height: f32): Bitmap {
+    if g_slots.len() == 0 {
+        return Bitmap::new(0, 0)
+    }
+    let slot = &mut g_slots[0]
+    if width > 0.0f32 {
+        slot.width = width
+    }
+    if height > 0.0f32 {
+        slot.height = height
+    }
+    return render_slot(slot)
+}
+
+// ---- C ABI 薄访问器（由包内 ffi/hot_abi.c 提供，应用无需声明） ----
+
+#[ffi(symbol = "lx_hot_boot")]
+extern fn lx_hot_boot();
+
+#[ffi(symbol = "lxui_hot_cfg_abi_version", borrow = ["cfg"])]
+extern fn cfg_abi_version(cfg: Ptr<()>): i32;
+#[ffi(symbol = "lxui_hot_cfg_width", borrow = ["cfg"])]
+extern fn cfg_width(cfg: Ptr<()>): i32;
+#[ffi(symbol = "lxui_hot_cfg_height", borrow = ["cfg"])]
+extern fn cfg_height(cfg: Ptr<()>): i32;
+#[ffi(symbol = "lxui_hot_cfg_scale", borrow = ["cfg"])]
+extern fn cfg_scale(cfg: Ptr<()>): f32;
+
+#[ffi(symbol = "lxui_hot_result_set", borrow = ["out"])]
+extern fn result_set(out: Ptr<()>, code: i32);
+
+#[ffi(symbol = "lxui_hot_event_kind", borrow = ["ev"])]
+extern fn event_kind(ev: Ptr<()>): u32;
+#[ffi(symbol = "lxui_hot_event_flags", borrow = ["ev"])]
+extern fn event_flags(ev: Ptr<()>): u32;
+#[ffi(symbol = "lxui_hot_event_x", borrow = ["ev"])]
+extern fn event_x(ev: Ptr<()>): f32;
+#[ffi(symbol = "lxui_hot_event_y", borrow = ["ev"])]
+extern fn event_y(ev: Ptr<()>): f32;
+#[ffi(symbol = "lxui_hot_event_key", borrow = ["ev"])]
+extern fn event_key(ev: Ptr<()>): u32;
+#[ffi(symbol = "lxui_hot_event_width", borrow = ["ev"])]
+extern fn event_width(ev: Ptr<()>): i32;
+#[ffi(symbol = "lxui_hot_event_height", borrow = ["ev"])]
+extern fn event_height(ev: Ptr<()>): i32;
+#[ffi(symbol = "lxui_hot_event_delta", borrow = ["ev"])]
+extern fn event_delta(ev: Ptr<()>): f32;
+
+#[ffi(symbol = "lxui_hot_desc_width", borrow = ["desc"])]
+extern fn desc_width(desc: Ptr<()>): i32;
+#[ffi(symbol = "lxui_hot_desc_height", borrow = ["desc"])]
+extern fn desc_height(desc: Ptr<()>): i32;
+#[ffi(symbol = "lxui_hot_desc_scale", borrow = ["desc"])]
+extern fn desc_scale(desc: Ptr<()>): f32;
+#[ffi(symbol = "lxui_hot_desc_time_ms", borrow = ["desc"])]
+extern fn desc_time_ms(desc: Ptr<()>): u64;
+
+#[ffi(symbol = "lxui_hot_frame_info_set", borrow = ["out"])]
+extern fn frame_info_set(
+    out: Ptr<()>, width: i32, height: i32, scale: f32, dirty: i32, present_ms: u64
+);
+
+#[ffi(symbol = "lxui_hot_read_bytes", borrow = ["src"])]
+extern fn read_bytes(src: Ptr<()>, len: u64): Vec<u8>;
+
+#[ffi(symbol = "lxui_hot_save_alloc", borrow = ["buf", "len", "data"])]
+extern fn save_alloc(buf: Ptr<()>, len: Ptr<()>, data: &[u8]): i32;
+
+#[ffi(symbol = "lxui_hot_save_free", borrow = ["buf"])]
+extern fn save_free(buf: Ptr<()>, len: i64);
+
+#[ffi(symbol = "lxui_hot_blit_rgba", borrow = ["dst", "src"])]
+extern fn blit_rgba(dst: Ptr<()>, dst_bytes: u64, src: &[u8]): i32;
+
+fn ensure_booted() {
+    if g_slots.len() > 0 {
+        return
+    }
+    g_hot_booting = true
+    lx_hot_boot()
+    g_hot_booting = false
+}
+
+fn map_key(code: u32): Key {
+    if code == 13u32 {
+        return Key::Enter
+    }
+    if code == 27u32 {
+        return Key::Escape
+    }
+    if code == 9u32 {
+        return Key::Tab
+    }
+    if code == 8u32 {
+        return Key::Backspace
+    }
+    if code == 127u32 {
+        return Key::Delete
+    }
+    if code == 37u32 {
+        return Key::Left
+    }
+    if code == 38u32 {
+        return Key::Up
+    }
+    if code == 39u32 {
+        return Key::Right
+    }
+    if code == 40u32 {
+        return Key::Down
+    }
+    return Key::Ch { c: code as char }
+}
+
+#[export(symbol = "lx_hot_abi_version")]
+pub fn lxui_hot_abi_version_impl(): i32 {
+    return 1
+}
+
+#[export(symbol = "lx_hot_init")]
+pub fn lxui_hot_init_impl(cfg: Ptr<()>, state: Ptr<()>, state_len: u64, out: Ptr<()>): i32 {
+    ensure_booted()
+    if g_slots.len() == 0 {
+        result_set(out, 1)
+        return 1
+    }
+    if cfg_abi_version(cfg) != 1 {
+        result_set(out, 2)
+        return 2
+    }
+    let w = cfg_width(cfg)
+    let h = cfg_height(cfg)
+    let sc = cfg_scale(cfg)
+    let _ = sc
+    if w > 0 {
+        g_slots[0].width = w as f32
+    }
+    if h > 0 {
+        g_slots[0].height = h as f32
+    }
+    if state_len > 0u64 {
+        let bytes = read_bytes(state, state_len)
+        let ok = g_slots[0].app.restore(&bytes[..])
+        if !ok {
+            result_set(out, 3)
+            return 3
+        }
+    }
+    result_set(out, 0)
+    return 0
+}
+
+#[export(symbol = "lx_hot_event")]
+pub fn lxui_hot_event_impl(ev: Ptr<()>) {
+    if g_slots.len() == 0 {
+        return
+    }
+    let kind = event_kind(ev)
+    if kind == 1u32 {
+        g_slots[0].quit_requested = true
+        return
+    }
+    if kind == 2u32 {
+        let w = event_width(ev)
+        let h = event_height(ev)
+        if w > 0 {
+            g_slots[0].width = w as f32
+        }
+        if h > 0 {
+            g_slots[0].height = h as f32
+        }
+        return
+    }
+    if kind == 3u32 {
+        let flags = event_flags(ev)
+        let action = flags & 255u32
+        let x = event_x(ev)
+        let y = event_y(ev)
+        if action == 0u32 {
+            g_slots[0].events.push(Event::Move { x: x, y: y, time: 0.0f64 })
+        } else if action == 1u32 {
+            g_slots[0].events.push(Event::Press { button: MouseButton::Left, x: x, y: y, time: 0.0f64 })
+        } else if action == 2u32 {
+            g_slots[0].events.push(Event::Release { button: MouseButton::Left, x: x, y: y, time: 0.0f64 })
+        } else if action == 3u32 {
+            let dy = event_delta(ev)
+            g_slots[0].events.push(Event::Wheel { dx: 0.0f32, dy: dy })
+        }
+        return
+    }
+    if kind == 4u32 {
+        let key = map_key(event_key(ev))
+        g_slots[0].events.push(Event::KeyDown { key: key })
+    }
+}
+
+#[export(symbol = "lx_hot_frame")]
+pub fn lxui_hot_frame_impl(desc: Ptr<()>, rgba: Ptr<()>, bytes: u64, out: Ptr<()>): i32 {
+    if g_slots.len() == 0 {
+        return 1
+    }
+    let w = desc_width(desc)
+    let h = desc_height(desc)
+    let sc = desc_scale(desc)
+    if w <= 0 || h <= 0 {
+        return 2
+    }
+    g_slots[0].width = w as f32
+    g_slots[0].height = h as f32
+    let bmp = app_runtime_frame(w as f32, h as f32)
+    let rc = blit_rgba(rgba, bytes, &bmp.pixels[..])
+    if rc != 0 {
+        return 3
+    }
+    let now_ms = desc_time_ms(desc)
+    frame_info_set(out, w, h, sc, 1, now_ms)
+    return 0
+}
+
+#[export(symbol = "lx_hot_save_state")]
+pub fn lxui_hot_save_state_impl(buf: Ptr<()>, len: Ptr<()>): i32 {
+    if g_slots.len() == 0 {
+        return 1
+    }
+    let snap = g_slots[0].app.snapshot()
+    return save_alloc(buf, len, &snap[..])
+}
+
+#[export(symbol = "lx_hot_free_snapshot")]
+pub fn lxui_hot_free_snapshot_impl(buf: Ptr<()>, len: u64) {
+    save_free(buf, len as i64)
+}
+
+#[export(symbol = "lx_hot_restore_state")]
+pub fn lxui_hot_restore_state_impl(buf: Ptr<()>, len: u64): i32 {
+    if g_slots.len() == 0 {
+        return 1
+    }
+    let bytes = read_bytes(buf, len)
+    let ok = g_slots[0].app.restore(&bytes[..])
+    if !ok {
+        return 3
+    }
+    return 0
+}
+
+#[export(symbol = "lx_hot_retire")]
+pub fn lxui_hot_retire_impl(transferred: i32) {
+    let _ = transferred
+}
