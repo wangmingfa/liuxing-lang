@@ -1047,3 +1047,10 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - 滚动条样式复用侧栏/编辑区口径：默认隐藏，鼠标悬停对应滚动列时显示 6px 胶囊滑块，悬停滑块加宽到 8px 并变色，可按住拖拽；`scroll_hover`/`scrollbar_hover` 区域上限扩展到 6，新增 `SCROLL_HOVER_GIT_BRANCH=4`、`SCROLL_HOVER_GIT_COMMITS=5`、`SCROLL_HOVER_GIT_DETAIL=6`。
 - **交互（`app.lx`）**：滚轮先经 `git_log_area_at` 按列分流——分支列滚分支、详情列滚详情、中间提交列滚提交；鼠标按下新增 `git_log_scrollbar_hit_at` 分支，按对应轨道设置 `scroll_drag_mode=4/5/6` 与 `scrollbar_grab_offset`，拖拽按 `scrollbar_offset_for_y` 更新偏移并保持滑块悬停；列区域判定排除面板标题与筛选框。
 - **回归**：`interaction_check::check_git_panels` 断言无溢出时三列 `max_scroll==0`；构造分支/提交/文件溢出后分别验证三列按可见行滚动与偏移钳制、列区域命中、滑块悬停命中（含滚动偏移变化后的几何）、轨道/滑块命中返回对应 `SCROLL_HOVER_GIT_*`；`lx check packages/linc`、`interaction_check=ok`、`check-quick.sh linc` 通过。
+
+## 58. 2026-12-28 移除当前行行号左侧 `>` 标记
+
+- **需求**：用户反馈编辑区当前行行号左侧有一个 `>` 标记，希望去掉。
+- **实现**：`packages/linc/view.lx` 的 gutter 前缀生成不再按 `li == cursor_line` 切换 `"> "`，改为所有行统一使用两列空白 `"  " + diag_mark + prefix + " "`；保留两列宽度不收缩，确保当前行切换时行号与正文列位置不漂移，诊断标记（`✕`/`!`/`·`）与行号仍按原位置绘制。
+- **回归**：`packages/linc/examples/interaction_check/main.lx::check_ui_scrollbar_cursor_menu` 新增当前行 gutter 前两列像素扫描断言，确保其中不出现亮色 `>` 字形像素，同时保留既有的 gutter 等宽与光标右侧无正文像素断言。
+- **验证**：`interaction_check=ok`、`lx check packages/linc` 43 通过、`check-quick.sh linc` 全绿、改过文档 `--verify-output` 通过。

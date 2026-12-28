@@ -493,6 +493,10 @@ pub struct Editor {
     pub git_log_query: str,
     pub git_log_branch: str,
     pub git_log_scroll: usize,
+    /// 左侧分支列滚动行偏移（含“全部分支”行）。
+    pub git_log_branch_scroll: usize,
+    /// 右侧提交详情列滚动行偏移。
+    pub git_log_detail_scroll: usize,
     pub git_log_selected: str,
     pub git_commits: Vec<GitCommitInfo>,
     pub git_log_view: Vec<usize>,
@@ -612,6 +616,8 @@ impl Editor {
             git_log_query: "",
             git_log_branch: "",
             git_log_scroll: 0usize,
+            git_log_branch_scroll: 0usize,
+            git_log_detail_scroll: 0usize,
             git_log_selected: "",
             git_commits: Vec::new(),
             git_log_view: Vec::new(),
@@ -2348,14 +2354,14 @@ impl Editor {
         return true
     }
 
-    /// 设置鼠标所在滚动区域（0=无，1=侧栏，2=编辑区）；返回是否变化。
+    /// 设置鼠标所在滚动区域（0=无，1=侧栏，2=编辑区，4/5/6=Git 日志分支/提交/详情列）；返回是否变化。
     fn set_scroll_hover(&mut self, region: i32): bool {
         let mut next = region
         if next < 0i32 {
             next = 0i32
         }
-        if next > 2i32 {
-            next = 2i32
+        if next > 6i32 {
+            next = 6i32
         }
         if next == self.scroll_hover {
             return false
@@ -2364,14 +2370,14 @@ impl Editor {
         return true
     }
 
-    /// 设置鼠标悬停的滚动条滑块区域（0=无，1=侧栏，2=编辑区纵向，3=编辑区横向）；返回是否变化。
+    /// 设置鼠标悬停的滚动条滑块区域（0=无，1=侧栏，2=编辑区纵向，3=编辑区横向，4/5/6=Git 日志三列）；返回是否变化。
     fn set_scrollbar_hover(&mut self, region: i32): bool {
         let mut next = region
         if next < 0i32 {
             next = 0i32
         }
-        if next > 3i32 {
-            next = 3i32
+        if next > 6i32 {
+            next = 6i32
         }
         if next == self.scrollbar_hover {
             return false
@@ -2950,6 +2956,8 @@ impl Editor {
         self.git_log_detail_hash = ""
         self.git_log_file_selected = -1i64
         self.git_log_scroll = 0usize
+        self.git_log_branch_scroll = 0usize
+        self.git_log_detail_scroll = 0usize
     }
 
     fn rebuild_git_log_view(&mut self) {
@@ -2974,6 +2982,9 @@ impl Editor {
     }
 
     fn git_log_select_commit(&mut self, hash: str) {
+        if hash != self.git_log_selected {
+            self.git_log_detail_scroll = 0usize
+        }
         self.git_log_selected = hash
         if hash.len() == 0usize {
             self.git_log_body = ""
@@ -3052,6 +3063,7 @@ impl Editor {
         }
         self.git_log_branch = branch
         self.git_log_scroll = 0usize
+        self.git_log_branch_scroll = 0usize
         self.git_log_selected = ""
         self.refresh_git_panels()
         if branch.len() > 0usize {
@@ -3146,6 +3158,86 @@ impl Editor {
             return false
         }
         self.git_log_scroll = nxt as usize
+        return true
+    }
+
+    /// 分支列滚轮滚动（按可视行数钳制，含“全部分支”行）。
+    fn git_log_scroll_branch_by_visible(&mut self, delta: i64, visible_rows: usize): bool {
+        if !self.git_log_visible || self.git_branches.len() == 0usize {
+            return false
+        }
+        let mut vis = visible_rows
+        if vis < 1usize { vis = 1usize }
+        let total = 1usize + self.git_branches.len()
+        let maxv = if total > vis { total - vis } else { 0usize }
+        let mut cur = self.git_log_branch_scroll
+        if cur > maxv { cur = maxv }
+        let mut nxt = cur as i64 + delta
+        if nxt < 0i64 { nxt = 0i64 }
+        if nxt > maxv as i64 { nxt = maxv as i64 }
+        if nxt as usize == self.git_log_branch_scroll {
+            return false
+        }
+        self.git_log_branch_scroll = nxt as usize
+        return true
+    }
+
+    /// 详情列滚轮滚动（按可视行数与总行数钳制）。
+    fn git_log_scroll_detail_by_visible(&mut self, delta: i64, visible_rows: usize, total_rows: usize): bool {
+        if !self.git_log_visible || total_rows == 0usize {
+            return false
+        }
+        let mut vis = visible_rows
+        if vis < 1usize { vis = 1usize }
+        let maxv = if total_rows > vis { total_rows - vis } else { 0usize }
+        let mut cur = self.git_log_detail_scroll
+        if cur > maxv { cur = maxv }
+        let mut nxt = cur as i64 + delta
+        if nxt < 0i64 { nxt = 0i64 }
+        if nxt > maxv as i64 { nxt = maxv as i64 }
+        if nxt as usize == self.git_log_detail_scroll {
+            return false
+        }
+        self.git_log_detail_scroll = nxt as usize
+        return true
+    }
+
+    /// 分支列滚动条拖拽：直接设置行偏移。
+    fn git_log_set_branch_scroll(&mut self, offset: i32, max_scroll: i32): bool {
+        let mut off = offset
+        if off < 0i32 { off = 0i32 }
+        if off > max_scroll { off = max_scroll }
+        if off < 0i32 { off = 0i32 }
+        if off as usize == self.git_log_branch_scroll {
+            return false
+        }
+        self.git_log_branch_scroll = off as usize
+        return true
+    }
+
+    /// 提交列表滚动条拖拽：直接设置行偏移。
+    fn git_log_set_scroll(&mut self, offset: i32, max_scroll: i32): bool {
+        let mut off = offset
+        if off < 0i32 { off = 0i32 }
+        if off > max_scroll { off = max_scroll }
+        if off < 0i32 { off = 0i32 }
+        if off as usize == self.git_log_scroll {
+            return false
+        }
+        self.git_log_scroll = off as usize
+        return true
+    }
+
+    /// 详情列滚动条拖拽：直接设置行偏移。
+    fn git_log_set_detail_scroll(&mut self, offset: i32, max_scroll: i32): bool {
+        let mut off = offset
+        if off < 0i32 { off = 0i32 }
+        if off > max_scroll { off = max_scroll }
+        if off < 0i32 { off = 0i32 }
+        if off as usize == self.git_log_detail_scroll {
+            return false
+        }
+        self.git_log_detail_scroll = off as usize
         return true
     }
 

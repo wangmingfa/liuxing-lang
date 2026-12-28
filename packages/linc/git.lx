@@ -154,16 +154,7 @@ fn trailing_marker_code(line: str): i64 {
     return parse_i64_digits(rest)
 }
 
-/// 执行一条 shell 命令并捕获 stdout/stderr（最多读 400 次，每次 4KB；同步阻塞）。
-pub fn run_shell(command: str): GitCommandResult raise str {
-    let p = proc_spawn(command)
-    if p == null {
-        let reason = proc_last_error()
-        if reason.len() == 0 {
-            raise "无法启动子进程"
-        }
-        raise "无法启动子进程: " + reason
-    }
+fn read_and_close_proc(p: Ptr<()>): str {
     let mut buf: Vec<u8> = Vec::new()
     let mut i = 0usize
     while i < 4096usize {
@@ -194,6 +185,10 @@ pub fn run_shell(command: str): GitCommandResult raise str {
         loops = loops + 1usize
     }
     let _ = proc_close(p)
+    return text
+}
+
+fn parse_shell_output(text: str): GitCommandResult {
     let mut code = -1i64
     let lines: Vec<str> = text.split("\n").collect()
     let mut marker_line = lines.len()
@@ -221,9 +216,27 @@ pub fn run_shell(command: str): GitCommandResult raise str {
     return GitCommandResult { code: code, output: out }
 }
 
-fn run_git(root: str, args: str): GitCommandResult raise str {
+/// 执行一条 shell 命令并捕获 stdout/stderr（最多读 400 次，每次 4KB；同步阻塞）。
+pub fn run_shell(command: str): GitCommandResult raise str {
+    let p = proc_spawn(command)
+    if p == null {
+        let reason = proc_last_error()
+        if reason.len() == 0 {
+            raise "无法启动子进程"
+        }
+        raise "无法启动子进程: " + reason
+    }
+    let text = read_and_close_proc(p)
+    return parse_shell_output(text)
+}
+
+fn git_shell_command(root: str, args: str): str {
     let cmd = "cd " + sh_quote(root) + " || { echo \"cd failed\"; echo __LINC_EXIT__1; exit 1; }; git " + args + " 2>&1; echo __LINC_EXIT__$?"
-    return run_shell(cmd)
+    return cmd
+}
+
+fn run_git(root: str, args: str): GitCommandResult raise str {
+    return run_shell(git_shell_command(root, args))
 }
 
 fn parse_ahead_behind(s: str, status: &mut GitStatus) {
@@ -847,6 +860,12 @@ pub copy struct GitCommitFileInfo {
     pub binary: bool,
 }
 
+/// 一次 `git show` 同时取提交正文与 numstat 文件统计，供 Git 日志详情面板使用。
+pub struct GitCommitDetail {
+    pub body: str,
+    pub files: Vec<GitCommitFileInfo>,
+}
+
 fn git_path_basename(path: str): str {
     let parts: Vec<str> = path.split("/").collect()
     if parts.len() == 0usize {
@@ -863,9 +882,7 @@ fn git_trim_ref_prefix(refs: str): str {
     return out
 }
 
-/// 读取最近 `limit` 条提交（`branch` 为空时用 `--all` 展示所有分支提交；指定分支则过滤该分支）。
-pub fn git_log_branch_full(root: str, branch: str, limit: i64): Vec<GitCommitInfo> {
-    let mut out: Vec<GitCommitInfo> = Vec::new()
+fn git_log_branch_full_args(branch: str, limit: i64): str {
     let mut lim = limit
     if lim <= 0i64 {
         lim = 1i64
@@ -875,42 +892,87 @@ pub fn git_log_branch_full(root: str, branch: str, limit: i64): Vec<GitCommitInf
     if branch.len() > 0usize {
         args = "log " + sh_quote(branch) + " " + fmt + to_string(lim)
     }
-    let r_opt: GitCommandResult? = run_git(root, args) or { let _ = e; None }
+    return args
+}
+
+fn parse_git_log_branch_full_output(output: str): Vec<GitCommitInfo> {
+    let mut out: Vec<GitCommitInfo> = Vec::new()
+    let lines: Vec<str> = output.split("\n").collect()
+    let mut i = 0usize
+    while i < lines.len() {
+        let line = lines[i].trim_end()
+        if line.len() > 0usize {
+            let parts: Vec<str> = line.split("\t").collect()
+            if parts.len() >= 9usize {
+                let mut at = parse_i64_digits(parts[4])
+                if at < 0i64 {
+                    at = 0i64
+                }
+                out.push(GitCommitInfo {
+                    hash: parts[0],
+                    short_hash: parts[1],
+                    author: parts[2],
+                    email: parts[3],
+                    author_time: at,
+                    author_offset: parse_tz_offset(parts[5].trim()),
+                    parents: parts[6],
+                    refs: git_trim_ref_prefix(parts[7]),
+                    subject: parts[8],
+                })
+            }
+        }
+        i = i + 1usize
+    }
+    return out
+}
+
+/// 读取最近 `limit` 条提交（`branch` 为空时用 `--all` 展示所有分支提交；指定分支则过滤该分支）。
+pub fn git_log_branch_full(root: str, branch: str, limit: i64): Vec<GitCommitInfo> {
+    let r_opt: GitCommandResult? = run_git(root, git_log_branch_full_args(branch, limit)) or { let _ = e; None }
     match r_opt {
         Some(r) => {
             if r.code != 0i64 {
-                return out
+                return Vec::new()
             }
-            let lines: Vec<str> = r.output.split("\n").collect()
-            let mut i = 0usize
-            while i < lines.len() {
-                let line = lines[i].trim_end()
-                if line.len() > 0usize {
-                    let parts: Vec<str> = line.split("\t").collect()
-                    if parts.len() >= 9usize {
-                        let mut at = parse_i64_digits(parts[4])
-                        if at < 0i64 {
-                            at = 0i64
-                        }
-                        out.push(GitCommitInfo {
-                            hash: parts[0],
-                            short_hash: parts[1],
-                            author: parts[2],
-                            email: parts[3],
-                            author_time: at,
-                            author_offset: parse_tz_offset(parts[5].trim()),
-                            parents: parts[6],
-                            refs: git_trim_ref_prefix(parts[7]),
-                            subject: parts[8],
-                        })
-                    }
-                }
-                i = i + 1usize
-            }
+            return parse_git_log_branch_full_output(r.output)
         }
         None => {}
     }
-    return out
+    return Vec::new()
+}
+
+/// Git 日志面板一次刷新需要的分支列表与提交列表。
+pub struct GitLogPanelData {
+    pub branches: Vec<GitBranchInfo>,
+    pub commits: Vec<GitCommitInfo>,
+}
+
+/// 并发启动“分支列表”与“提交日志”两个 git 子进程并收集结果，避免打开面板时串行等待两份进程启动。
+pub fn git_log_panel_data(root: str, branch: str, limit: i64): GitLogPanelData {
+    let pb = proc_spawn(git_shell_command(root, git_branches_args()))
+    let pl = proc_spawn(git_shell_command(root, git_log_branch_full_args(branch, limit)))
+    if pb != null && pl != null {
+        let tb = read_and_close_proc(pb)
+        let tl = read_and_close_proc(pl)
+        let rb = parse_shell_output(tb)
+        let rl = parse_shell_output(tl)
+        let mut branches: Vec<GitBranchInfo> = Vec::new()
+        if rb.code == 0i64 {
+            branches = parse_git_branches_output(rb.output)
+        }
+        let mut commits: Vec<GitCommitInfo> = Vec::new()
+        if rl.code == 0i64 {
+            commits = parse_git_log_branch_full_output(rl.output)
+        }
+        return GitLogPanelData { branches: branches, commits: commits }
+    }
+    if pb != null {
+        let _ = proc_close(pb)
+    }
+    if pl != null {
+        let _ = proc_close(pl)
+    }
+    return GitLogPanelData { branches: git_branches(root), commits: git_log_branch_full(root, branch, limit) }
 }
 
 pub fn git_log_full(root: str, limit: i64): Vec<GitCommitInfo> {
@@ -935,40 +997,72 @@ pub fn git_commit_body(root: str, hash: str): str {
     return ""
 }
 
+fn parse_git_numstat_lines(text: str): Vec<GitCommitFileInfo> {
+    let mut out: Vec<GitCommitFileInfo> = Vec::new()
+    let lines: Vec<str> = text.split("\n").collect()
+    let mut i = 0usize
+    while i < lines.len() {
+        let line = lines[i].trim_end()
+        if line.len() > 0usize {
+            let parts: Vec<str> = line.split("\t").collect()
+            if parts.len() >= 3usize {
+                let mut binary = false
+                let mut adds = 0i64
+                let mut dels = 0i64
+                if parts[0] == "-" {
+                    binary = true
+                } else {
+                    adds = parse_i64_digits(parts[0])
+                    if adds < 0i64 { adds = 0i64 }
+                    dels = parse_i64_digits(parts[1])
+                    if dels < 0i64 { dels = 0i64 }
+                }
+                out.push(GitCommitFileInfo { path: parts[2], additions: adds, deletions: dels, binary: binary })
+            }
+        }
+        i = i + 1usize
+    }
+    return out
+}
+
 /// 某次提交改动的文件与增删行数（`--numstat`）。
 pub fn git_commit_files(root: str, hash: str): Vec<GitCommitFileInfo> {
-    let mut out: Vec<GitCommitFileInfo> = Vec::new()
     if hash.len() == 0usize {
-        return out
+        return Vec::new()
     }
     let r_opt: GitCommandResult? = run_git(root, "show --numstat --format= " + sh_quote(hash)) or { let _ = e; None }
     match r_opt {
         Some(r) => {
             if r.code != 0i64 {
+                return Vec::new()
+            }
+            return parse_git_numstat_lines(r.output)
+        }
+        None => {}
+    }
+    return Vec::new()
+}
+
+/// 一次 git 调用同时取提交说明正文与改动文件统计。
+pub fn git_commit_detail(root: str, hash: str): GitCommitDetail {
+    let marker = "__LINC_DETAIL_SPLIT__"
+    let mut out = GitCommitDetail { body: "", files: Vec::new() }
+    if hash.len() == 0usize {
+        return out
+    }
+    let r_opt: GitCommandResult? = run_git(root, "show --format=%B" + marker + " --numstat " + sh_quote(hash)) or { let _ = e; None }
+    match r_opt {
+        Some(r) => {
+            if r.code != 0i64 {
                 return out
             }
-            let lines: Vec<str> = r.output.split("\n").collect()
-            let mut i = 0usize
-            while i < lines.len() {
-                let line = lines[i].trim_end()
-                if line.len() > 0usize {
-                    let parts: Vec<str> = line.split("\t").collect()
-                    if parts.len() >= 3usize {
-                        let mut binary = false
-                        let mut adds = 0i64
-                        let mut dels = 0i64
-                        if parts[0] == "-" {
-                            binary = true
-                        } else {
-                            adds = parse_i64_digits(parts[0])
-                            if adds < 0i64 { adds = 0i64 }
-                            dels = parse_i64_digits(parts[1])
-                            if dels < 0i64 { dels = 0i64 }
-                        }
-                        out.push(GitCommitFileInfo { path: parts[2], additions: adds, deletions: dels, binary: binary })
-                    }
-                }
-                i = i + 1usize
+            let idx = r.output.index_of(marker)
+            if idx >= 0i64 {
+                let cut = idx as usize
+                out.body = r.output[..cut].trim_end()
+                out.files = parse_git_numstat_lines(r.output[cut + marker.len()..])
+            } else {
+                out.body = r.output.trim_end()
             }
         }
         None => {}
@@ -977,31 +1071,40 @@ pub fn git_commit_files(root: str, hash: str): Vec<GitCommitFileInfo> {
 }
 
 /// 本地分支列表（按最近提交时间倒序；`%x09` 分隔 HEAD 标记/短名/短 commit）。
-pub fn git_branches(root: str): Vec<GitBranchInfo> {
-    let mut out: Vec<GitBranchInfo> = Vec::new()
+fn git_branches_args(): str {
     let fmt = sh_quote("--format=%(HEAD)%09%(refname:short)%09%(objectname:short)")
-    let r_opt: GitCommandResult? = run_git(root, "for-each-ref --sort=-committerdate " + fmt + " refs/heads") or { let _ = e; None }
+    return "for-each-ref --sort=-committerdate " + fmt + " refs/heads"
+}
+
+fn parse_git_branches_output(output: str): Vec<GitBranchInfo> {
+    let mut out: Vec<GitBranchInfo> = Vec::new()
+    let lines: Vec<str> = output.split("\n").collect()
+    let mut i = 0usize
+    while i < lines.len() {
+        let line = lines[i].trim_end()
+        if line.len() > 0usize {
+            let parts: Vec<str> = line.split("\t").collect()
+            if parts.len() >= 3usize {
+                out.push(GitBranchInfo { name: parts[1], current: parts[0].trim() == "*", tip: parts[2] })
+            }
+        }
+        i = i + 1usize
+    }
+    return out
+}
+
+pub fn git_branches(root: str): Vec<GitBranchInfo> {
+    let r_opt: GitCommandResult? = run_git(root, git_branches_args()) or { let _ = e; None }
     match r_opt {
         Some(r) => {
             if r.code != 0i64 {
-                return out
+                return Vec::new()
             }
-            let lines: Vec<str> = r.output.split("\n").collect()
-            let mut i = 0usize
-            while i < lines.len() {
-                let line = lines[i].trim_end()
-                if line.len() > 0usize {
-                    let parts: Vec<str> = line.split("\t").collect()
-                    if parts.len() >= 3usize {
-                        out.push(GitBranchInfo { name: parts[1], current: parts[0].trim() == "*", tip: parts[2] })
-                    }
-                }
-                i = i + 1usize
-            }
+            return parse_git_branches_output(r.output)
         }
         None => {}
     }
-    return out
+    return Vec::new()
 }
 
 fn git_toplevel(root: str): str {

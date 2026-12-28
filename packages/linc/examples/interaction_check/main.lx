@@ -2033,10 +2033,26 @@ fn check_ui_scrollbar_cursor_menu() {
     let _ = ged.set_viewport_lines(viewport_lines_for(200.0f32))
     ged.docs[0].set_caret(Position::new(0usize, 1usize))
     let gb = render_frame(&ged, 320.0f32, 200.0f32, 1.0f32)
-    // 跳过白色插入符（宽 2）及其抗锯齿边缘，再确认右侧没有正文像素。
     let gx0 = (editor_origin_x(&ged) + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH + 4.0f32) as i64
     let gy0 = (lines_top() + 1.0f32) as i64
     let gy1 = (lines_top() + LINE_HEIGHT - 1.0f32) as i64
+    // 行号左侧不再绘制当前行 `>` 标记：当前行前两列字符宽区域不得出现亮色字形像素。
+    let mark_x0 = (editor_origin_x(&ged) + EDITOR_PAD + 1.0f32) as i64
+    let mark_x1 = (editor_origin_x(&ged) + EDITOR_PAD + CHAR_WIDTH * 2.0f32 - 2.0f32) as i64
+    let mut my = gy0
+    while my < gy1 {
+        let mut mx = mark_x0
+        while mx < mark_x1 {
+            let mi = ((my * (gb.width as i64) + mx) * 4i64) as usize
+            let mr = gb.pixels[mi]
+            let mg = gb.pixels[mi + 1]
+            let mb = gb.pixels[mi + 2]
+            assert(!(mr > 120u8 && mg > 120u8 && mb > 120u8))
+            mx = mx + 1i64
+        }
+        my = my + 1i64
+    }
+    // 跳过白色插入符（宽 2）及其抗锯齿边缘，再确认右侧没有正文像素。
     let mut gy = gy0
     while gy < gy1 {
         let mut gx = gx0

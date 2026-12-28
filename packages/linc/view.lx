@@ -3498,11 +3498,11 @@ fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32, inc
             let src = doc.buffer.line(li)
             let toks = tokenize_line_in(src, &mut st)
             let prefix = line_label(li + 1)
-            let mark = if li == cursor_line { "> " } else { "  " }
             let sev = ed.diagnostic_severity_at(li)
             let diag_mark = if sev == 1i64 { "✕" } else if sev == 2i64 { "!" } else if sev > 0i64 { "·" } else { " " }
             let mut spans: Vec<TextSpan> = Vec::new()
-            let prefix_text = mark + diag_mark + prefix + " "
+            // 行号左侧固定保留 2 列空白，不再为当前行绘制 `>` 标记；保持所有行 gutter 等宽，避免行号/正文漂移。
+            let prefix_text = "  " + diag_mark + prefix + " "
             let gutter = ui`<span text="${prefix_text}" color="${theme.muted_foreground}"/>`
             let mut gspans: Vec<TextSpan> = Vec::new()
             for g in gutter {
