@@ -896,3 +896,20 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **样式**：22px 高半透明深色胶囊 + 1px 细边框 + 11px 等宽文字，随 linc 当前主题（暗/亮/高对比度）适配；贴窗口右上角（右 10、顶 7），覆盖在顶栏标签区域之上但不移动/不压缩标签、编辑区与状态栏。
 - **回归**：`packages/linc/examples/interaction_check/main.lx` 新增 `check_hud_overlay`：以 20ms 节拍驱动 1s 窗口断言 `50 FPS`；对比 `render_frame` 与 `render_frame_hud`（640×400）统计差异像素，断言差异全部落在右上角 HUD 区域（`x >= w-100 && y < 40`，>200 像素）且其余区域逐像素一致（证明浮层不挤压其他区域），并校验 `HUD_RIGHT==10`/`HUD_TOP==7`；`examples/interaction_check/lx.toml` 通过 `linc::lxui::hud` 引用 HUD 状态。
 - **文档**：同步 `packages/lxui/README.md`、`packages/linc/README.md`、lxui 设计稿 §7.193 与本节。
+
+## 47. 2026-12-28 当前行行尾内联 Git blame（参照 Winc）
+
+- **需求**：点击/移动光标到代码某一行时，该行代码末尾显示对应的 Git 提交信息（上游 Winc 的 `git_inline_blame`）。
+- **Winc 口径**（上游 `crates/winc-app/src/app/git/blame.rs`、`view/editor/area/line.rs`、`app/git/log/time.rs`）：
+  - 仅活动文档、单光标且无选区时显示；行尾空 4 个小字符宽后以小号淡灰字（「暮紫」`text_dim=#737d8f`）绘制。
+  - 已提交行格式 `作者, 时间 · 提交说明`；工作区未提交/新增行显示「尚未提交的更改」。
+  - 时间：0..60 秒「刚刚」、60..3600 秒「N 分钟前」、同一作者时区本地日为「今天 HH:MM」、前一日为「昨天 HH:MM」、同年更早「M月D日」、跨年「Y年M月D日」。
+  - 脏文档不重新执行 git：按保存基线逐行比较公共前缀/后缀，未改动行沿用原提交，中间改动/新增行显示「尚未提交的更改」。
+- **实现**：
+  - `packages/linc/git.lx`：新增 `GitBlameCommit`/`GitBlame`/`empty_git_blame`、`parse_git_blame`（解析 `git blame --line-porcelain`，兼容组首行 4 段与同组续行 3 段，相邻相同提交复用条目）、`git_blame`（`run_git` 同步读取工作区 blame，失败/未跟踪/无提交返回不可用）、`git_blame_time_text`（作者时区偏移 + `core::time::utc_from_sec` 格式化）、`git_blame_line_text`（作者缺省 `Unknown`，未提交行固定本地化文案）。
+  - `packages/linc/document.lx`：新增 `saved_lines()` 暴露保存基线分行快照（与 `buffer.lines` 同口径，含末尾换行空行），供脏文档行位移映射。
+  - `packages/linc/editor.lx`：`Editor` 新增 `git_blame`/`git_blame_path`/`git_blame_base`；`refresh_git_blame`/`ensure_git_blame` 按活动文档路径懒加载（未命名、二进制预览、远端工作区、非仓库、未跟踪文件安全跳过并记录尝试路径，避免每帧重复调用 git）；`inline_blame_text_for_line` 做脏文档前后缀映射，`current_inline_blame` 仅在单光标无选区时返回当前行文案；保存/提交/`git_refresh` 经 `refresh_git` 刷新缓存，外部重载（`poll_watch`）后令缓存过期。
+  - `packages/linc/view.lx`：编辑行渲染在正文（含 LSP inlay hints/插件装饰）后追加 4 个空格 + blame 文本 span，使用 `inline_blame_color`（暗色 `#737d8f`、亮色沿用 `theme.muted_foreground`）；冲突标记行不叠加；有选区时由 `current_inline_blame` 返回空串隐藏。
+  - `packages/linc/app.lx` / `main.lx`：窗口循环渲染前与无头快照渲染前调用 `ed.ensure_git_blame()`，切换标签无需每次手动触发。
+- **边界**：仅对本地工作区内已跟踪文件生效；blame 随文件打开/切换/保存/提交同步调用一次（大文件首次切换可能有短暂阻塞）；行尾标注属于行富文本的一部分，会随编辑区横向滚动且不按 Winc 的视口右侧裁剪/省略号截断；暂未实现悬停完整提交详情与点击跳转日志提交，也未增加配置开关。
+- **回归**：`interaction_check::check_git_integration` 增加 `parse_git_blame` 组首/续行解析、已提交/未提交文案、刚刚/N 分钟前/今天/昨天/跨日日期时间断言，以及真实临时仓库中打开文件后当前行 blame、提交后刷新、脏文档插入行后改动行显示「尚未提交的更改」且后续未改行仍保留原提交的断言；无头快照确认暗色当前行末尾淡灰 blame 排版。

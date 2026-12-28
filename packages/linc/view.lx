@@ -1252,6 +1252,14 @@ pub fn token_color(kind: TokenKind, theme: &Theme): Color {
     return syntax_color_dark(kind)
 }
 
+/// 行尾内联 blame 的淡灰文字色：暗色取 Winc「暮紫」text_dim #737d8f，亮色沿用主题次要前景。
+fn inline_blame_color(theme: &Theme): Color {
+    if theme.background.r < 0.5f32 {
+        return Color::hex(0x737d8f)
+    }
+    return theme.muted_foreground
+}
+
 fn plain_span_widget(text: str, color: Color, size: f32): Widget {
     let mut spans: Vec<TextSpan> = Vec::new()
     let frag = ui`<span text="${text}" color="${color}"/>`
@@ -1885,6 +1893,7 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     let mut current_line_visible: bool = false
     let mut selection_active: bool = false
     if ed.has_active() {
+        let inline_blame = ed.current_inline_blame()
         let doc = &ed.docs[ed.workspace.active]
         selection_active = !doc.selection.is_empty()
         cursor_line = doc.selection.cursor.line
@@ -2106,6 +2115,12 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
                     ms.push(sp)
                 }
                 spans = ms
+            } else if li == cursor_line && inline_blame.len() > 0usize {
+                // 参照 Winc：当前行正文行尾隔开 4 个小字符宽绘制淡灰色提交信息（作者, 时间 · 说明）。
+                let bf = ui`<span text="${"    " + inline_blame}" color="${inline_blame_color(&theme)}"/>`
+                for sp in bf {
+                    spans.push(sp)
+                }
             }
             line_nodes.push(single(ui`<rich-spans size="13" wrap="false" mono>...${spans}</rich-spans>`))
             li = li + 1
