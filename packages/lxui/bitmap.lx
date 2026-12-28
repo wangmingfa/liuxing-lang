@@ -209,6 +209,63 @@ impl Bitmap {
         }
     }
 
+    /// 半透明/任意 alpha 纯色的整块 source-over 填充（调用方保证整数矩形）：
+    /// 预计算一次预乘颜色，内部循环直接整数混合，避免逐像素重复 premultiplied/over。
+    fn fill_over_rect(&mut self, mut x0: i32, mut y0: i32, mut x1: i32, mut y1: i32, color: Color) {
+        if x0 < self.clip_x0 { x0 = self.clip_x0 }
+        if y0 < self.clip_y0 { y0 = self.clip_y0 }
+        if x1 > self.clip_x1 { x1 = self.clip_x1 }
+        if y1 > self.clip_y1 { y1 = self.clip_y1 }
+        if x1 <= x0 || y1 <= y0 {
+            return
+        }
+        let p = color.premultiplied()
+        let sa = clamp01(p.3)
+        if sa <= 0.0f32 {
+            return
+        }
+        if sa >= 1.0f32 {
+            self.fill_solid_rect(x0, y0, x1, y1, color)
+            return
+        }
+        // 与 blend_pixel + over 的 f32 运算顺序保持一致，避免整数近似造成 1 级色差。
+        let sr = clamp01(p.0)
+        let sg = clamp01(p.1)
+        let sb = clamp01(p.2)
+        let inv = 1.0f32 - sa
+        let bw = self.width
+        let mut yy = y0
+        while yy < y1 {
+            let mut i = (((yy as i64) * (bw as i64) + (x0 as i64)) * 4) as usize
+            let mut xx = x0
+            while xx < x1 {
+                let dr = self.pixels[i] as f32 / 255.0f32
+                let dg = self.pixels[i + 1] as f32 / 255.0f32
+                let db = self.pixels[i + 2] as f32 / 255.0f32
+                let da = self.pixels[i + 3] as f32 / 255.0f32
+                let mut rr = ((sr + dr * inv) * 255.0f32 + 0.5f32) as i32
+                let mut gg = ((sg + dg * inv) * 255.0f32 + 0.5f32) as i32
+                let mut bb = ((sb + db * inv) * 255.0f32 + 0.5f32) as i32
+                let mut aa = ((sa + da * inv) * 255.0f32 + 0.5f32) as i32
+                if rr < 0 { rr = 0 }
+                if gg < 0 { gg = 0 }
+                if bb < 0 { bb = 0 }
+                if aa < 0 { aa = 0 }
+                if rr > 255 { rr = 255 }
+                if gg > 255 { gg = 255 }
+                if bb > 255 { bb = 255 }
+                if aa > 255 { aa = 255 }
+                self.pixels[i] = rr as u8
+                self.pixels[i + 1] = gg as u8
+                self.pixels[i + 2] = bb as u8
+                self.pixels[i + 3] = aa as u8
+                i = i + 4
+                xx = xx + 1
+            }
+            yy = yy + 1
+        }
+    }
+
     /// 用纯色清空。
     fn clear(&mut self, color: Color) {
         let p = color.premultiplied()

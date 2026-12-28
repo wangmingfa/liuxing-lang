@@ -24491,6 +24491,39 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                 s.replace_range(pos..pos + head.len(), &repl);
             }
         }
+        // `#[export(symbol = "...")]`：在 lx 函数定义后补一个精确 C 符号的薄包装，
+        // 让共享库宿主（如 lx-dev-host）能按稳定 ABI 名 dlsym。包装与函数同 TU，
+        // 不依赖 split 单元之间的符号布局；默认可见性由 `-fvisibility=hidden` 隐藏。
+        if let Some(sym) = f.attrs.iter().find(|a| a.name == "export").and_then(|a| {
+            a.kv.iter().find_map(|(k, v)| match (k.as_str(), v) {
+                ("symbol", crate::ast::FfiVal::Str(v)) => Some(v.clone()),
+                _ => None,
+            })
+        }) {
+            let mut decls: Vec<String> = Vec::new();
+            let mut args: Vec<String> = Vec::new();
+            for (i, p) in f.params.iter().enumerate() {
+                let pname = p.name.clone().unwrap_or_else(|| format!("_lx_arg{i}"));
+                let pty = sig
+                    .params
+                    .get(i)
+                    .map(|t| t.c())
+                    .unwrap_or_else(|| "void *".to_string());
+                decls.push(format!("{pty} {pname}"));
+                args.push(pname);
+            }
+            let call = format!("lx_{cname}({})", args.join(", "));
+            let ret_c = sig.ret.c();
+            let body = if ret_c == "void" {
+                format!("    {call};\n")
+            } else {
+                format!("    return {call};\n")
+            };
+            s.push_str(&format!(
+                "#if defined(_WIN32)\n__declspec(dllexport)\n#else\n__attribute__((visibility(\"default\")))\n#endif\n{ret_c} {sym}({}) {{\n{body}}}\n\n",
+                decls.join(", ")
+            ));
+        }
         self.unwind_byval = saved_byval;
         self.unwind_addr = saved_addr;
         self.unwind_vol = RefCell::new(saved_vol);

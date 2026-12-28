@@ -1,6 +1,6 @@
 # Liuxing 核心语言规范：语法与类型系统
 
-v1.36（新增 `#[derive(Hot)]` 自动快照编解码：为非泛型具名 struct/enum 生成 `lx_hot_encode`/`lx_hot_decode`/`lx_hot_to_bytes`/`lx_hot_from_bytes`，覆盖标量、`Option`、`Vec`、`Set`、`Map`、`ResourceId`、嵌套具名类型与枚举（unit/tuple/struct 变体）；解码按字段名读取、未知字段跳过、新增字段补零值/空容器/`None`，字段类型变化与未知变体报 `HotError`；§6.23 同步；并沿 v1.35 的 `lx::hot` 模块）
+v1.37（新增 `#[export(symbol = "...")]` 顶层函数 C 符号导出属性：为共享库热模块等场景生成精确 C ABI 包装，只允许非 extern、非泛型、无 `raise` 的顶层函数，签名限标量/`bool`/`char`/`Ptr<T>` 与指向它们的引用，`symbol` 须为合法 C 标识符且不得与 `lx_<函数名>` 生成符号同名（`LX0320`））+ v1.36（新增 `#[derive(Hot)]` 自动快照编解码：为非泛型具名 struct/enum 生成 `lx_hot_encode`/`lx_hot_decode`/`lx_hot_to_bytes`/`lx_hot_from_bytes`，覆盖标量、`Option`、`Vec`、`Set`、`Map`、`ResourceId`、嵌套具名类型与枚举（unit/tuple/struct 变体）；解码按字段名读取、未知字段跳过、新增字段补零值/空容器/`None`，字段类型变化与未知变体报 `HotError`；§6.23 同步；并沿 v1.35 的 `lx::hot` 模块）
 
 v1.35（标准库新增 `lx::hot` 热重载快照编码模块：`core/hot.lx` 以 `lx::hot` 命名空间注入（不暴露 `core::hot`），保留名新增 `lx`；提供小端 TLV 编码 `Encoder` / 解码 `Decoder`、快照头 `encode_snapshot`/`decode_snapshot`、`HotError`、`ResourceId`/`ResourceRegistry` 与浮点位模式运行库 helper `lx_hot_f{32,64}_{bits,from_bits}`；兼容策略为按字段名读取、未知字段跳过、缺失字段由调用方补默认；§6.23 与 22.reference 同步）
 
@@ -44,6 +44,7 @@ v1.20（v1.20 落地 TLS 服务端阶段 2a：`TlsServerConfig::set_alpn(protoco
 
 | 版本 | 内容 |
 |---|---|
+| v1.37 | 新增 `#[export(symbol = "...")]` 顶层函数 C 符号导出属性（共享库/热模块入口）：生成默认可见性的精确 C 符号包装，签名限标量/`bool`/`char`/`Ptr<T>` 与指向它们的引用，非 extern/非泛型/无 `raise`，`symbol` 不得与 `lx_<函数名>` 生成符号同名（`LX0320`） |
 | v1.36 | 新增 `#[derive(Hot)]` 自动快照编解码（`lx_hot_encode`/`lx_hot_decode`/`lx_hot_to_bytes`/`lx_hot_from_bytes`），支持标量/Option/Vec/Set/Map/ResourceId/嵌套具名类型与枚举三形态；按字段名兼容、缺失字段零值/空容器/None 补全、类型变化与未知变体报 HotError |
 | v1.35 | 新增热重载快照编码模块 `lx::hot`（源文件 `core/hot.lx`，保留命名空间 `lx`，不注册 `core::hot`）：TLV 值帧/object/seq/set/map/enum/option/ref、`Encoder`/`Decoder`、字段名兼容读取、`encode_snapshot`/`decode_snapshot`、`HotError`、`ResourceId`/`ResourceRegistry` |
 | v1.34 | 整数 `/` 与 `%` 运行期检查：全部整数宽度零除数 panic `整数除法: 除数为零`、有符号 `MIN / -1` 与 `MIN % -1` panic `整数除法: 溢出`（`lx_panic_raise`，可 `catch`、未捕获退出码 101，不再是 C UB/SIGFPE）；浮点 `/` 与 `%` 不检查 |
@@ -332,6 +333,11 @@ bound          = path ;
 `Hash` 的字段限标量或已实现 `Hash` 的具名类型，其它类型报 `LX0315`；`Json` 支持 bool/整数/浮点/`str`/`Json`/`Option`/`Vec` 及已派生 `Json` 的具名类型；`Hot` 生成 `lx::hot` 快照编解码方法（详见 §6.23）。
 未知/重复/空列表/缺括号的 derive 报 `LX0310`；`#[derive(...)]` 只能用在 `struct`/`enum` 前，其它位置报 `LX0281`。
 合成 `impl` 不进入 `lx doc` 输出；与手写方法同名冲突按重复定义 `LX0231`。
+
+`#[export(symbol = "...")]` 写在顶层函数前，把 lx 函数导出为精确的 C ABI 符号（共享库热模块等宿主入口使用；
+代码生成在函数定义后补一个同 TU 的薄包装，配合 `-fvisibility=hidden` 只暴露导出符号）。只能用于非 `extern`、非泛型、
+无 `raise` 效应的顶层函数；形参/返回值限 `bool`/`char`/整数/浮点/`Ptr<T>` 与指向它们的引用，其它类型报 `LX0320`。
+`symbol` 必须是合法 C 标识符；若与 lx 函数生成的 C 符号 `lx_<函数名>` 同名，编译期报 `LX0320` 要求改名。
 
 ## 3.2 语句
 

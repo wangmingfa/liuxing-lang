@@ -176,12 +176,13 @@ lx — Liuxing 编译器（流星）
                          error 用例退出码 1、warning 用例退出码 0（快照里声明），
                          符合算通过（汇总显示 `Snapshots N matched`）。
                          首次：先 touch `<文件>.lx.snap` 再 `lx check --update <文件>.lx`。
-  build [<文件.lx|包目录>] [-o <可执行>] [--emit-c] [--c <输出.c>] [--split] [--locked] [--bin <名字>] [--target <os-arch>] [--sysroot <路径>] [--cc <编译器>]
+  build [<文件.lx|包目录>] [-o <可执行>] [--emit-c] [--c <输出.c>] [--split] [--dev-module] [--locked] [--bin <名字>] [--target <os-arch>] [--sysroot <路径>] [--cc <编译器>]
         生成可执行文件，默认放在源文件同目录、与源文件同名（Windows 上补 .exe）
         给目录（含 lx.toml）或什么都不给时按该目录的 [[bin]] 选入口（只有一个直接用，多个要 --bin）
         -o <名字>          指定可执行文件名或路径（别名 --out）
         --emit-c          只生成 C99 源码（默认 <同名>.c），不编译（别名 --emit）
         --c <路径>        同 --emit-c 并指定输出路径（与 --split 同用时是输出目录）
+        --dev-module     产出共享库（.dylib/.so/.dll），只导出 #[export] 符号
         --split          每个模块单独出一个 .o 再链接（C14）：产物是
                          lx_rt.h/.c + lx_prog.h + 每模块一个 u_<模块>.c
                          与 --emit-c 同用时，--c <目录> 表示输出目录
@@ -2578,6 +2579,7 @@ fn build_split_files(
     out: Option<String>,
     emit_c: bool,
     run: bool,
+    dev_module: bool,
     prog_args: &[String],
     c_out: Option<String>,
     target: Option<&str>,
@@ -2663,7 +2665,8 @@ fn build_split_files(
     // 未改动的模块直接复用 `.o`，改 A 模块只重编 A 的单元；链接产物也按对象键
     // 缓存，未改源码时整个构建不再调用 cc。
     let cache = BuildCache::new();
-    let spec = build_spec_for(Some(path), target, cc_override, sysroot);
+    let mut spec = build_spec_for(Some(path), target, cc_override, sysroot);
+    apply_dev_module_flags(&mut spec, dev_module);
     if let Some(hint) = spec.cross_toolchain_hint() {
         eprintln!("{hint}");
     }
@@ -2789,14 +2792,17 @@ fn build_split_files(
             Some(p) => std::path::PathBuf::from(p),
             None => {
                 let mut p = src_path.with_extension("");
-                if tgt.os == "windows" {
+                if dev_module {
+                    p = p.with_extension(dev_module_ext(&tgt.os));
+                } else if tgt.os == "windows" {
                     p = p.with_extension("exe");
                 }
                 p
             }
         }
     };
-    let link_spec = build_spec_for(Some(path), target, cc_override, sysroot);
+    let mut link_spec = build_spec_for(Some(path), target, cc_override, sysroot);
+    apply_dev_module_flags(&mut link_spec, dev_module);
     let ffi_keys = ffi_source_keys(&link_spec);
     match compile_ffi_sources(&link_spec) {
         Ok(v) => objs.extend(v),
@@ -2829,7 +2835,11 @@ fn build_split_files(
         return code;
     }
     let _ = std::fs::remove_dir_all(&dir);
-    println!("{path}: 已生成可执行 → {}", exe_path.display());
+    if dev_module {
+        println!("{path}: 已生成热模块 → {}", exe_path.display());
+    } else {
+        println!("{path}: 已生成可执行 → {}", exe_path.display());
+    }
     0
 }
 
@@ -2868,6 +2878,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     let mut out: Option<String> = None; // -o：可执行文件名/路径
     let mut c_out: Option<String> = None; // --c：C 源码输出路径
     let mut emit_c = false; // 只吐 C，不编译
+    let mut dev_module = false; // 热模块：链接为共享库并导出 #[export] 符号
     let mut split = false; // C14：每个模块单独出 .o
     let mut locked = false; // C16：只校验 lx.lock，不自动更新
     let mut bin: Option<String> = None; // 选 [[bin]] 里的哪个入口
@@ -2883,6 +2894,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         match args[i].as_str() {
             "--emit-c" | "--emit" => emit_c = true,
             "--split" => split = true,
+            "--dev-module" => dev_module = true,
             "--locked" => locked = true,
             "--c" => {
                 emit_c = true;
@@ -2992,6 +3004,14 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         eprintln!("error: `run` 不接受 `--c`/`--emit-c`/`-o`；要留产物请用 `lx build`");
         return 2;
     }
+    if dev_module && run {
+        eprintln!("error: `--dev-module` 只能用于 `lx build`（产出共享库，不直接运行）");
+        return 2;
+    }
+    if dev_module && emit_c {
+        eprintln!("error: `--dev-module` 不能与 `--emit-c`/`--c` 同时使用");
+        return 2;
+    }
     if is_markdown(path) {
         eprintln!("error: `build` 不支持 Markdown 文件；`.md` 请用 `lx check` 或 `lx run`");
         return 2;
@@ -3061,6 +3081,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
                 out.clone(),
                 emit_c,
                 run,
+                dev_module,
                 prog_args,
                 c_out.clone(),
                 target.as_deref(),
@@ -3148,6 +3169,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
                 out.clone(),
                 emit_c,
                 run,
+                dev_module,
                 prog_args,
                 c_out.clone(),
                 target.as_deref(),
@@ -3209,7 +3231,9 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
             Some(p) => std::path::PathBuf::from(p),
             None => {
                 let mut p = src_path.with_extension("");
-                if tgt.os == "windows" {
+                if dev_module {
+                    p = p.with_extension(dev_module_ext(&tgt.os));
+                } else if tgt.os == "windows" {
                     p = p.with_extension("exe");
                 }
                 p
@@ -3217,12 +3241,13 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         }
     };
 
-    let spec = build_spec_for(
+    let mut spec = build_spec_for(
         Some(path),
         target.as_deref(),
         cc_flag.as_deref(),
         sysroot.as_deref(),
     );
+    apply_dev_module_flags(&mut spec, dev_module);
     if let Some(hint) = spec.cross_toolchain_hint() {
         eprintln!("{hint}");
     }
@@ -3354,7 +3379,11 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         code
     } else {
         let _ = std::fs::remove_dir_all(&dir);
-        println!("{path}: 已生成可执行文件 → {}", exe_path.display());
+        if dev_module {
+            println!("{path}: 已生成热模块 → {}", exe_path.display());
+        } else {
+            println!("{path}: 已生成可执行文件 → {}", exe_path.display());
+        }
         0
     }
 }
@@ -3617,6 +3646,29 @@ fn target_cmd(args: &[String]) -> u8 {
         None => println!("sysroot: (none)"),
     }
     0
+}
+
+/// 热模块（`lx build --dev-module`）的共享库扩展名。
+fn dev_module_ext(os: &str) -> &'static str {
+    match os {
+        "macos" => "dylib",
+        "windows" => "dll",
+        _ => "so",
+    }
+}
+
+/// 给热模块追加共享库编译/链接参数：隐藏所有默认符号（只留 `#[export]` 的
+/// default visibility 包装），并按目标平台改为动态库链接。
+fn apply_dev_module_flags(spec: &mut BuildSpec, dev_module: bool) {
+    if !dev_module {
+        return;
+    }
+    spec.cflags.push("-fvisibility=hidden".to_string());
+    match spec.target.os.as_str() {
+        "macos" => spec.ldflags.push("-dynamiclib".to_string()),
+        "windows" => spec.ldflags.push("-shared".to_string()),
+        _ => spec.ldflags.push("-shared".to_string()),
+    }
 }
 
 /// FFI 阶段 1：把入口文件所在包 `lx.toml` 的 `[[ffi]]` 配置（外部 C 源与

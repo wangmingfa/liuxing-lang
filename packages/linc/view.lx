@@ -2380,6 +2380,10 @@ pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window
     if fold_line >= 0i64 {
         return HitTarget::FoldToggle(fold_line as usize)
     }
+    let fold_ell = fold_ellipsis_hit_at(ed, x, y, window_width)
+    if fold_ell >= 0i64 {
+        return HitTarget::FoldToggle(fold_ell as usize)
+    }
     let target = match editor_pos_at_in(ed, x, y, window_width) {
         Some(pos) => {
             if inline_blame_hit_at(ed, x, y, window_width) {
@@ -2391,6 +2395,45 @@ pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window
         None => HitTarget::None,
     }
     return target
+}
+
+/// 折叠省略号命中：折叠行正文末尾的灰色 “...” 胶囊，点击展开该折叠段。
+pub fn fold_ellipsis_hit_at(ed: &Editor, x: f32, y: f32, window_width: f32): i64 {
+    if !ed.has_active() || y < lines_top() {
+        return -1i64
+    }
+    if window_width > 0.0f32 {
+        let pw = preview_pane_width(ed, window_width)
+        if pw > 0.0f32 && x >= preview_pane_left(ed, window_width) {
+            return -1i64
+        }
+    }
+    let view_off = editor_view_offset_px(ed)
+    let extra = if view_off > 0.01f32 { 1i64 } else { 0i64 }
+    let row = ((y - lines_top() + view_off) / LINE_HEIGHT) as i64
+    if row < 0i64 || row >= (ed.viewport_lines as i64) + extra {
+        return -1i64
+    }
+    let doc = &ed.docs[ed.workspace.active]
+    let first = fold_visible_first_line(doc, ed.viewport_top)
+    let line_i = fold_line_at_visible_row(doc, first, row)
+    if line_i < 0i64 {
+        return -1i64
+    }
+    let line = line_i as usize
+    if !doc.is_folded(line) {
+        return -1i64
+    }
+    let src = doc.buffer.line(line)
+    let h_off = if window_width > 0.0f32 { editor_visible_h_scroll(ed, window_width) } else { ed.h_scroll_x }
+    let text_end_x = line_text_x(ed) + text_advance_width(src) - (h_off as f32)
+    // 前导两空格 + “...” code 胶囊（左右各 3pt 内边距），命中区略放宽。
+    let ex0 = text_end_x + 1.0f32
+    let ex1 = text_end_x + CHAR_WIDTH * 2.0f32 + text_advance_width("...") + 10.0f32
+    if x < ex0 || x > ex1 {
+        return -1i64
+    }
+    return line_i
 }
 
 /// 兼容旧调用（无窗口宽，不裁剪预览分栏）。
@@ -4257,6 +4300,17 @@ fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32, inc
                     sel_bg_nodes.push(single(ui`<boxed style="${sb_style}"/>`))
                 }
             }
+            if doc.is_folded(li) && !is_conflict_marker_line(src.trim_end()) {
+                // 折叠省略号：灰色圆角小胶囊，点击整段可展开（命中见 fold_ellipsis_hit_at）。
+                let lead = ui`<span text="  " color="${theme.muted_foreground}"/>`
+                for sp in lead {
+                    spans.push(sp)
+                }
+                let cf = ui`<span text="..." color="${theme.muted_foreground}" background="${theme.foreground.alpha(0.12f32)}" kind="code"/>`
+                for sp in cf {
+                    spans.push(sp)
+                }
+            }
             if ed.lsp_inlay_hints.len() > 0usize {
                 let mut hi = 0usize
                 while hi < ed.lsp_inlay_hints.len() {
@@ -4283,12 +4337,6 @@ fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32, inc
                         }
                     }
                     di = di + 1usize
-                }
-            }
-            if doc.is_folded(li) {
-                let cf = ui`<span text="  ..." color="${theme.muted_foreground}"/>`
-                for sp in cf {
-                    spans.push(sp)
                 }
             }
             if is_conflict_marker_line(src.trim_end()) {
@@ -4612,17 +4660,13 @@ pub fn view_motion_active(state: &ViewMotionState): bool {
 /// 带壳过渡动画的 damage 渲染共享实现：build → apply_transitions → layout/damage 绘制；
 /// 帧末把当前值树交给下一帧 `prev`。节点出现/消失由 `<transition>` 声明驱动。
 fn render_root_motion_cached(mut root: Widget, width: f32, height: f32, scale: f32, now_ms: i64, motion_state: &mut ViewMotionState, state: &mut FrameState, bmp: &mut Bitmap, theme: &Theme): FrameOutput {
-    let t0 = monotonic_ms()
     let mut prev = match motion_state.prev {
         Some(p) => p,
         None => Widget::container(Style::default(), Vec::new()),
     }
     let active = apply_transitions(&mut motion_state.trans, &mut prev, &mut root, now_ms, true)
-    let t1 = monotonic_ms()
     motion_state.active = active
     let out = render_root_cached(&root, width, height, scale, state, bmp, theme)
-    let t2 = monotonic_ms()
-    print("motion transitions=" + to_string(t1-t0) + " render=" + to_string(t2-t1) + "\n")
     motion_state.prev = Some(root)
     return out
 }

@@ -219,6 +219,21 @@ pub enum Ty {
 /// M8：内建挂起源名单——真挂起传染与 await 判定都以此为种子。
 /// codegen 侧有一份同名名单（`compute_suspending`），
 /// 两边不一致时 LX0251 fail loud。
+/// `#[export]` 的签名限制：只允许可直接映射为 C ABI 值与指针的类型。
+fn export_abi_ty_ok(t: &Ty) -> bool {
+    fn scalar(t: &Ty) -> bool {
+        matches!(
+            t,
+            Ty::Bool | Ty::Char | Ty::Int(_) | Ty::Float(_) | Ty::Ptr(_)
+        )
+    }
+    match t {
+        Ty::Unit | Ty::Bool | Ty::Char | Ty::Int(_) | Ty::Float(_) | Ty::Ptr(_) => true,
+        Ty::Ref { inner, .. } => scalar(inner),
+        _ => false,
+    }
+}
+
 pub(crate) fn is_suspend_origin(name: &str) -> bool {
     matches!(
         name,
@@ -3211,6 +3226,21 @@ impl Checker {
                             f.span,
                         );
                     }
+                    let exports: Vec<&Attr> =
+                        f.attrs.iter().filter(|a| a.name == "export").collect();
+                    if !exports.is_empty() {
+                        self.analyze_export(f, &generics, &exports, &params, &ret);
+                        if !err.is_pure() {
+                            self.err_at(
+                                "LX0355",
+                                format!(
+                                    "`#[export]` 函数 `{}` 不能声明 `raise` 效应：跨 C ABI 的错误必须走返回值或显式 `Ptr` 协议",
+                                    f.name
+                                ),
+                                f.span,
+                            );
+                        }
+                    }
                     let ffi = self.analyze_ffi(f, &params, &ret);
                     self.cur_bounds = saved_bounds;
                     let (param_names, param_labels, param_defaults) = param_meta(&f.params);
@@ -4870,6 +4900,119 @@ impl Checker {
     ///
     /// 同时负责 P13 的可见性/符号去重：同一 symbol 多处声明只登记一次 C 声明，
     /// 异签名映射同一 symbol 报 LX0324。
+    /// `#[export(symbol = "...")]`：把顶层函数导出为精确 C 符号。只接受
+    /// 非 extern、非泛型、FFI 友好的标量/指针签名，供共享库热模块等宿主调用。
+    fn analyze_export(
+        &mut self,
+        f: &FnDecl,
+        generics: &[String],
+        attrs: &[&Attr],
+        params: &[Ty],
+        ret: &Ty,
+    ) {
+        if f.is_extern {
+            self.err_at(
+                "LX0320",
+                "`#[export(...)]` 不能用在 `extern fn` 上（它声明的是外部导入）",
+                f.span,
+            );
+            return;
+        }
+        if !generics.is_empty() {
+            self.err_at(
+                "LX0320",
+                format!(
+                    "`#[export]` 函数 `{}` 不支持泛型参数：C 符号没有泛型",
+                    f.name
+                ),
+                f.span,
+            );
+        }
+        if attrs.len() > 1 {
+            for a in attrs.iter().skip(1) {
+                self.err_at(
+                    "LX0320",
+                    format!("函数 `{}` 只能写一次 `#[export(...)]`", f.name),
+                    a.span,
+                );
+            }
+        }
+        let mut has_symbol = false;
+        let mut symbol_name: Option<String> = None;
+        if let Some(a) = attrs.first() {
+            for (k, v) in &a.kv {
+                match k.as_str() {
+                    "symbol" => match v {
+                        crate::ast::FfiVal::Str(s) if is_c_ident(s) => {
+                            has_symbol = true;
+                            symbol_name = Some(s.clone());
+                        }
+                        crate::ast::FfiVal::Str(s) => self.err_at(
+                            "LX0320",
+                            format!("`symbol = \"{s}\"` 不是合法的 C 标识符"),
+                            a.span,
+                        ),
+                        crate::ast::FfiVal::List(_) => self.err_at(
+                            "LX0320",
+                            "`symbol` 需要一个字符串标量，如 `symbol = \"lx_hot_abi_version\"`",
+                            a.span,
+                        ),
+                    },
+                    other => self.err_at(
+                        "LX0320",
+                        format!("`#[export(...)]` 不认识键 `{other}`（只支持 `symbol`）"),
+                        a.span,
+                    ),
+                }
+            }
+            if !has_symbol {
+                self.err_at(
+                    "LX0320",
+                    "`#[export(...)]` 需要 `symbol = \"...\"` 指定导出的 C 符号名",
+                    a.span,
+                );
+            } else if let Some(sym) = &symbol_name {
+                if *sym == format!("lx_{}", f.name) {
+                    self.err_at(
+                        "LX0320",
+                        format!(
+                            "`#[export]` 符号 `{sym}` 与 lx 函数 `{}` 生成的 C 符号同名；请修改 lx 函数名或 `symbol`",
+                            f.name
+                        ),
+                        a.span,
+                    );
+                }
+            }
+        }
+        let mut abi_ok = true;
+        for (i, p) in params.iter().enumerate() {
+            if !export_abi_ty_ok(p) {
+                self.err_at(
+                    "LX0320",
+                    format!(
+                        "`#[export]` 函数 `{}` 的第 {} 个形参类型不能直接跨 C ABI；只支持标量、`bool`、`char`、`Ptr<T>` 与指向它们的引用",
+                        f.name,
+                        i + 1
+                    ),
+                    f.span,
+                );
+                abi_ok = false;
+            }
+        }
+        if !export_abi_ty_ok(ret) {
+            self.err_at(
+                "LX0320",
+                format!(
+                    "`#[export]` 函数 `{}` 的返回类型不能直接跨 C ABI；只支持标量、`bool`、`char`、`Ptr<T>`、`()` 与指向它们的引用",
+                    f.name
+                ),
+                f.span,
+            );
+            abi_ok = false;
+        }
+        let _ = abi_ok;
+    }
+
     fn analyze_ffi(&mut self, f: &FnDecl, params: &[Ty], ret: &Ty) -> Option<FfiInfo> {
         let attrs: Vec<&Attr> = f.attrs.iter().filter(|a| a.name == "ffi").collect();
         if !f.is_extern {
@@ -5698,6 +5841,16 @@ impl Checker {
             || f.params
                 .iter()
                 .any(|p| p.ty.as_ref().is_some_and(type_has_poly_ast));
+        if impl_target.is_some() && f.attrs.iter().any(|a| a.name == "export") {
+            self.err_at(
+                "LX0320",
+                format!(
+                    "方法 `{}` 不能写 `#[export(...)]`：只有顶层函数能导出 C 符号",
+                    f.name
+                ),
+                f.span,
+            );
+        }
         if !decl_eff.is_pure() {
             // 自由函数的 LX0355 已在登记处报过；这里只补方法上的 `#[ffi]`。
             if impl_target.is_some() && (f.is_extern || f.attrs.iter().any(|a| a.name == "ffi")) {

@@ -2345,8 +2345,10 @@ impl Editor {
             }
             self.docs[idx].selection = Selection::caret(Position::new(line, col))
             self.docs[idx].clear_preferred()
+            // 仅当光标被折叠区间吞没并移回折叠行时才重新保证可见；
+            // 光标未移动时保持原视口（含亚行滚动偏移），避免折叠时整页轻微跳动。
+            self.ensure_cursor_visible()
         }
-        self.ensure_cursor_visible()
         return true
     }
 

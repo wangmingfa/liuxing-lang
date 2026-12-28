@@ -47,3 +47,5 @@
 - [linc-sidebar-anim-60fps-v1.md](linc-sidebar-anim-60fps-v1.md)：Linc 侧栏折叠动画 HUD 只有 30 FPS——整帧重绘 35–38ms + 16ms 等待；改为虚拟加宽底图横向裁切 + 局部叠加/干净条带还原 + 13ms 动画节拍，快速帧 7–9ms、稳态 ~70 FPS，附残影与 lx 借用/Theme 插值等坑。
 - [linc-git-log-open-lag-v1.md](linc-git-log-open-lag-v1.md)：Linc 打开 Git 日志面板卡顿——11 个串行 git 子进程/重复 git show/每个 overflow_hidden 建离屏图层；改为按需刷新 + 并发分支与日志 + 单次详情 + 详情缓存 + 去裁剪层，首次打开 1353ms→176ms、首帧 121ms→49ms、滚动 116ms→15ms。
 - [linc-fold-gutter-width-v1.md](linc-fold-gutter-width-v1.md)：Linc 折叠箭头遇到四位数行号被 gutter 裁掉；直接加宽 `LINE_TEXT_OFFSET` 会挤压 320 宽测试窗口导致插入符/对齐线采样越界，改为按行号位数动态减一列前导空白，保持 54.6 gutter 等宽不溢出。
+- [linc-fold-jitter-ellipsis-v1.md](linc-fold-jitter-ellipsis-v1.md)：Linc 折叠后代码轻微跳动——`toggle_fold_line` 无条件 `ensure_cursor_visible()` 把平滑滚动亚行偏移清零；改为仅光标被隐藏时保证可见，并记录折叠行省略号灰底胶囊样式与点击展开命中实现。
+- [lxui-damage-anim-raster-v1.md](lxui-damage-anim-raster-v1.md)：Git 日志面板开合动画 45–53ms/帧的根因与优化——damage 节点分类与矩形对称差脏区、`Bitmap::fill_over_rect`、圆角矩形三条整数矩形块填充，实测降至 16–21ms/帧（1440×900@2x），附残留记录错位边界。

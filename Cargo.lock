@@ -103,8 +103,13 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "fs2",
+ "lx-dev-host",
  "sha2",
 ]
+
+[[package]]
+name = "lx-dev-host"
+version = "0.1.0"
 
 [[package]]
 name = "miniz_oxide"

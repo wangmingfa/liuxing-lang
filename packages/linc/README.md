@@ -244,10 +244,12 @@ cargo test -p lx --test linc
 - **Git 日志面板底边锚定高度展开动画（2026-12-28）**：面板根容器改为 `overflow_hidden` 无圆角容器，圆角岛背景移到绝对定位子节点随当前高度 `h_fill` 伸缩（落稳走 `clip_direct` 快路径）；`<transition prop="height, top" duration="170ms" enter="height=0 top=${pb}" ...>` 让 `height 0→ph` 与 `top pb→pt` 同步插值、底边保持不动，面板高度逐步向上展开（替代旧版只改 opacity/translate_y 的方案）；`interaction_check::check_git_log_open_animation` 用顶/中/底三探针断言 0/30/85/170ms 高度增长与底边锚定、落稳不重绘、关闭立即收起。
 
 
+- **折叠抖动修复与省略号胶囊点击展开（2026-12-28）**：`editor.lx::toggle_fold_line` 仅在光标被折叠区间隐藏时调用 `ensure_cursor_visible()`，避免光标停在视口顶行且存在 `viewport_frac_px` 时折叠重置亚行偏移导致整页跳动；`view.lx` 折叠行尾省略号改为 `kind="code"` + `foreground.alpha(0.12)` 的灰色圆角胶囊（并置于 LSP inlay hints/插件装饰之前），新增 `fold_ellipsis_hit_at` 与 `hit_test_in` 映射为 `HitTarget::FoldToggle(line)`，点击胶囊即可展开；`interaction_check::check_code_folding_and_indent_guides` 补充视口保持、命中与灰底像素断言。
 - **折叠图标平滑滚动对齐修复（2026-12-28）**：删除独立 stack 叠层（`lxui` stack 分支不应用自身 `scroll_y` 给绝对定位子节点，导致有 `viewport_frac_px` 时图标比代码/行号低至多一行）；改为把绝对定位 `<icon>` 直接放入 `gutter_nodes` 行号列滚动容器，与行号文本共享同一 `scroll_y`；`interaction_check::check_code_folding_and_indent_guides` 增加 `viewport_frac_px=9.5` 断言：可折叠行行带内图标亮像素 >5、下一行行带为 0。
 
 
 - **Git 日志面板开合上方同步压缩动画（2026-12-28）**：`view.lx` 给面板 `<transition key=901>` 补 `exit="height=0 top=pb"` 退场，并给主编辑岛背景、侧栏岛背景、内容行、右列编辑区分别挂 `prop="height" duration="170ms" easing="ease-out"` 过渡（key 902–905），开合时上方文件列表/编辑区高度与面板同进度压缩/回弹；新增 `viewport_lines_for_ed_expanded` 让 `app.lx` 在打开动画期间保留展开态行数、结束时回填最终行数，关闭时新行随高度回弹逐步露出；`check_git_log_open_animation` 改为开合各阶段间隙像素探针。
+- **Git 日志开合动画性能优化（2026-12-28）**：`packages/lxui/damage.lx` 将节点分为纯色实心盒/透明裁剪容器/透明非裁剪容器，`node_look` 不再混入祖先 `clip_sig`，几何变化走旧新矩形对称差条带脏区；`bitmap.lx` 新增 `fill_over_rect` 半透明整块整数混合，`raster.lx` 的 `fill_rect` 半透明内部与 `fill_rounded_rect` 除四角外三条整数矩形走块填充，SDF 只算四角/亚像素边缘；1440×900@2x Git 日志 170ms 开合动画由约 45–53ms/帧降至约 16–21ms/帧。
 
 设计文档：`../../docs/design/流星语言Winc复刻设计-v1.md`；缺口看板：`../../.agents/TASKS.md`。
 

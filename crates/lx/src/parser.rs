@@ -1043,6 +1043,62 @@ impl Parser<'_, '_> {
                     args,
                     kv: Vec::new(),
                 });
+            } else if name == "export" {
+                // `#[export(symbol = "lx_hot_abi_version")]`：把顶层 lx 函数导出为
+                // 精确的 C ABI 符号（用于热模块等共享库入口；只接受 `symbol = "..."`）。
+                if !self.eat(&Tok::LParen) {
+                    self.diags.push(Diag::new(
+                        "LX0320",
+                        "`#[export(...)]` 需要括号里的 `symbol = \"...\"`，如 `#[export(symbol = \"lx_hot_abi_version\")]`",
+                        span,
+                    ));
+                    return Err(PErr { span });
+                }
+                let mut kv: Vec<(String, crate::ast::FfiVal)> = Vec::new();
+                loop {
+                    if self.eat(&Tok::RParen) {
+                        break;
+                    }
+                    let key = self.ident("export 参数名")?;
+                    self.expect(Tok::Eq, "`=`")?;
+                    match self.tok().clone() {
+                        Tok::Str(v) => {
+                            self.bump();
+                            if kv.iter().any(|(k, _)| *k == key) {
+                                self.diags.push(Diag::new(
+                                    "LX0320",
+                                    format!("`#[export(...)]` 的键 `{key}` 重复了"),
+                                    span,
+                                ));
+                                return Err(PErr { span });
+                            }
+                            kv.push((key, crate::ast::FfiVal::Str(v)));
+                        }
+                        _ => {
+                            self.diags.push(Diag::new(
+                                "LX0320",
+                                "`#[export(...)]` 的值必须是字符串字面量",
+                                self.span(),
+                            ));
+                            return Err(PErr { span });
+                        }
+                    }
+                    if self.eat(&Tok::Comma) {
+                        if self.eat(&Tok::RParen) {
+                            break;
+                        }
+                        continue;
+                    }
+                    self.expect(Tok::RParen, "`)`")?;
+                    break;
+                }
+                self.expect(Tok::RBracket, "`]`")?;
+                out.push(Attr {
+                    span,
+                    name,
+                    args: Vec::new(),
+                    kv,
+                });
             } else if name == "ffi" {
                 // `#[ffi(abi = "c", symbol = "abs", borrow = ["s"], owned = ["p"])]`
                 // ——FFI 稿 v1.2 阶段 1b，P1=A。只认 `key = 值`，值必须是字符串字面量

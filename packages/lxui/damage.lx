@@ -1188,9 +1188,6 @@ pub fn render_frame(state: &mut FrameState, bmp: &mut Bitmap, root: &Widget, tre
                     } else if cur.kind == prev.kind && cur.kind == 3u8 && cur.look == prev.look {
                         // 透明非裁剪结构容器自身不绘制；子节点各自负责自身脏区。
                     } else {
-                        if cur.ink.height > 40.0f32 || cur.ink.width > 600.0f32 {
-                            print("big i=" + to_string(i as i64) + " k=" + to_string(cur.kind as i64) + "/" + to_string(prev.kind as i64) + " cur=" + to_string(cur.ink.x as i64) + "," + to_string(cur.ink.y as i64) + " " + to_string(cur.ink.width as i64) + "x" + to_string(cur.ink.height as i64) + " prev=" + to_string(prev.ink.x as i64) + "," + to_string(prev.ink.y as i64) + " " + to_string(prev.ink.width as i64) + "x" + to_string(prev.ink.height as i64) + " look=" + to_string(if cur.look == prev.look { 1 } else { 0 }) + "\n")
-                        }
                         damaged = damaged + rect_area(&cur.ink)
                         dirty = dirty.union(&cur.ink)
                         if !rect_eq(&cur.ink, &prev.ink) {
@@ -1217,7 +1214,6 @@ pub fn render_frame(state: &mut FrameState, bmp: &mut Bitmap, root: &Widget, tre
         } else {
             // 脏矩形（逻辑坐标）外扩 2px 后转设备像素，先清成主题背景再裁剪重绘。
             let dr = dirty.inset(-2.0f32, -2.0f32)
-            print("dirty " + to_string(dr.y as i64) + ".." + to_string((dr.y + dr.height) as i64) + " x " + to_string(dr.x as i64) + ".." + to_string((dr.x + dr.width) as i64))
             let mut x0 = (dr.x * scale).floor() as i32
             let mut y0 = (dr.y * scale).floor() as i32
             let mut x1 = (dr.right() * scale).ceil() as i32

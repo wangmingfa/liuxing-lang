@@ -63,18 +63,16 @@ pub fn fill_rect(bmp: &mut Bitmap, rect: &Rect, color: Color) {
         bmp.fill_solid_rect(x0, y0, x1, y1, color)
         return
     }
-    // 不透明矩形的内部像素覆盖度为 1：直接按块写入，只对亚像素边界逐像素混合。
-    let mut fx0 = x1
-    let mut fx1 = x1
-    let mut fy0 = y1
-    let mut fy1 = y1
-    if color.a >= 1.0f32 {
-        fx0 = imax(x0, rect.x.ceil() as i32)
-        fx1 = imin(x1, rect.right().floor() as i32)
-        fy0 = imax(y0, rect.y.ceil() as i32)
-        fy1 = imin(y1, rect.bottom().floor() as i32)
-        if fx0 < fx1 && fy0 < fy1 {
+    // 内部像素覆盖度为 1：整块快速写入/混合，只对亚像素边界逐像素计算覆盖度。
+    let fx0 = imax(x0, rect.x.ceil() as i32)
+    let fx1 = imin(x1, rect.right().floor() as i32)
+    let fy0 = imax(y0, rect.y.ceil() as i32)
+    let fy1 = imin(y1, rect.bottom().floor() as i32)
+    if fx0 < fx1 && fy0 < fy1 {
+        if color.a >= 1.0f32 {
             bmp.fill_solid_rect(fx0, fy0, fx1, fy1, color)
+        } else {
+            bmp.fill_over_rect(fx0, fy0, fx1, fy1, color)
         }
     }
     let has_interior = fx0 < fx1 && fy0 < fy1
@@ -148,19 +146,40 @@ pub fn fill_rounded_rect(bmp: &mut Bitmap, rect: &Rect, radius: f32, color: Colo
     if x0 >= x1 || y0 >= y1 {
         return
     }
-    // 大圆角矩形（窗口岛背景等）中间主体整片覆盖度为 1：先整块写入，
-    // SDF 只算四角/边缘的少量像素，避免每帧对数百万像素做 sqrt。
-    let mut sx0 = x0
-    let mut sx1 = x0
-    let mut sy0 = y0
-    let mut sy1 = y0
-    if color.a >= 1.0f32 && r >= 1.0f32 {
-        sx0 = imax(x0, rect.x.ceil() as i32)
-        sx1 = imin(x1, rect.right().floor() as i32)
-        sy0 = imax(y0, (rect.y + r).ceil() as i32)
-        sy1 = imin(y1, (rect.bottom() - r).floor() as i32)
-        if sx0 < sx1 && sy0 < sy1 {
-            bmp.fill_solid_rect(sx0, sy0, sx1, sy1, color)
+    // 圆角矩形的整片覆盖区（除四个 r×r 角块外）覆盖度恒为 1：按三条互不重叠的
+    // 整数矩形整块填充/混合，SDF 只算四角少量像素；半透明大背景也能避开逐像素 sqrt。
+    let full_x0 = imax(x0, rect.x.ceil() as i32)
+    let full_x1 = imin(x1, rect.right().floor() as i32)
+    let full_y0 = imax(y0, rect.y.ceil() as i32)
+    let full_y1 = imin(y1, rect.bottom().floor() as i32)
+    let cx0 = imax(x0, (rect.x + r).ceil() as i32)
+    let cx1 = imin(x1, (rect.right() - r).floor() as i32)
+    let cy0 = imax(y0, (rect.y + r).ceil() as i32)
+    let cy1 = imin(y1, (rect.bottom() - r).floor() as i32)
+    let fill_solid = color.a >= 1.0f32
+    if r >= 1.0f32 && cx0 < cx1 && cy0 < cy1 {
+        // A：中间竖条（全高）
+        if full_y0 < full_y1 {
+            if fill_solid {
+                bmp.fill_solid_rect(cx0, full_y0, cx1, full_y1, color)
+            } else {
+                bmp.fill_over_rect(cx0, full_y0, cx1, full_y1, color)
+            }
+        }
+        // B/C：左右中段（补圆角之外、竖条之外的整片区域）
+        if full_x0 < cx0 {
+            if fill_solid {
+                bmp.fill_solid_rect(full_x0, cy0, cx0, cy1, color)
+            } else {
+                bmp.fill_over_rect(full_x0, cy0, cx0, cy1, color)
+            }
+        }
+        if cx1 < full_x1 {
+            if fill_solid {
+                bmp.fill_solid_rect(cx1, cy0, full_x1, cy1, color)
+            } else {
+                bmp.fill_over_rect(cx1, cy0, full_x1, cy1, color)
+            }
         }
     }
     let mut y = y0
@@ -169,9 +188,19 @@ pub fn fill_rounded_rect(bmp: &mut Bitmap, rect: &Rect, radius: f32, color: Colo
         let qy = (py - cy).abs() - (hy - r)
         let mut x = x0
         while x < x1 {
-            if x == sx0 && y >= sy0 && y < sy1 && sx0 < sx1 {
-                x = sx1
+            if y >= full_y0 && y < full_y1 && x >= cx0 && x < cx1 && cx0 < cx1 && cy0 < cy1 {
+                x = cx1
                 continue
+            }
+            if y >= cy0 && y < cy1 && cx0 < cx1 && cy0 < cy1 {
+                if x >= full_x0 && x < cx0 {
+                    x = cx0
+                    continue
+                }
+                if x >= cx1 && x < full_x1 {
+                    x = full_x1
+                    continue
+                }
             }
             let px = x as f32 + 0.5f32
             let qx = (px - cx).abs() - (hx - r)

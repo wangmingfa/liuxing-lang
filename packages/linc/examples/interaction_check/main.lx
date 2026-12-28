@@ -5067,6 +5067,28 @@ fn check_code_folding_and_indent_guides() {
         sy = sy + 1i64
     }
     assert(icon_diff > 5i64)
+    // 折叠行右侧省略号：灰色圆角胶囊 + 点击命中展开（fold_ellipsis_hit_at / hit_test_in）。
+    let ell_y = lines_top() + LINE_HEIGHT * 0.5f32
+    let ell_base = editor_origin_x(&hed) + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 8.0f32
+    let ell_x = ell_base + CHAR_WIDTH * 3.5f32
+    assert(linc::view::fold_ellipsis_hit_at(&hed, ell_x, ell_y, 320.0f32) == 0i64)
+    match hit_test_in(&hed, ell_x, ell_y, 320.0f32) {
+        HitTarget::FoldToggle(line) => assert(line == 0usize),
+        _ => assert(false),
+    }
+    // 胶囊左侧内边距处应出现灰底（与同一行空白编辑区背景明显不同），不是纯文本省略号。
+    let pad_x = (ell_base + CHAR_WIDTH * 2.0f32 - 1.0f32) as i64
+    let pad_y = (lines_top() + LINE_HEIGHT * 0.5f32) as i64
+    let pad_i = ((pad_y * (hb2.width as i64) + pad_x) * 4i64) as usize
+    let bg_x = (hb2.width as i64) - 12i64
+    let bg_i = ((pad_y * (hb2.width as i64) + bg_x) * 4i64) as usize
+    let badge_diff = (hb2.pixels[pad_i] as i64 - hb2.pixels[bg_i] as i64).abs() + (hb2.pixels[pad_i + 1] as i64 - hb2.pixels[bg_i + 1] as i64).abs() + (hb2.pixels[pad_i + 2] as i64 - hb2.pixels[bg_i + 2] as i64).abs()
+    assert(badge_diff > 10i64)
+    // 点击省略号后折叠段展开，下一任意点击位置回落为普通编辑定位。
+    assert(hed.toggle_fold_line(0usize))
+    assert(!hed.docs[0].is_folded(0usize))
+    assert(linc::view::fold_ellipsis_hit_at(&hed, ell_x, ell_y, 320.0f32) < 0i64)
+    assert(hed.toggle_fold_line(0usize))
     assert(hed.set_gutter_hover(false))
     let hb3 = render_frame(&hed, 320.0f32, 200.0f32, 1.0f32)
     let mut after_hidden = 0i64
@@ -5151,6 +5173,32 @@ fn check_code_folding_and_indent_guides() {
     let roff = ((gy_px * (gb.width as i64) + ref_x) * 4i64) as usize
     ref_r = gb.pixels[roff] as i64
     assert(max_r > ref_r + 2i64)
+    // 折叠不应重置平滑滚动亚行偏移：光标停在视口顶行但不在折叠区间时，折叠后视口保持原位。
+    let mut jtext = ""
+    let mut jli = 0usize
+    while jli < 14usize {
+        if jli == 8usize {
+            jtext = jtext + "fn f() {\n"
+        } else if jli == 9usize {
+            jtext = jtext + "    let q = 1\n"
+        } else if jli == 10usize {
+            jtext = jtext + "}\n"
+        } else {
+            jtext = jtext + "let v = 1\n"
+        }
+        jli = jli + 1usize
+    }
+    let mut jed = Editor::new(".")
+    let _ = jed.open_text("/tmp/fold_jitter.lx", jtext)
+    let _ = jed.set_viewport_lines(10usize)
+    jed.docs[0].set_caret(Position::new(2usize, 0usize))
+    jed.viewport_top = 2usize
+    jed.viewport_frac_px = 5.5f32
+    assert(jed.toggle_fold_line(8usize))
+    assert(jed.docs[0].is_folded(8usize))
+    assert(jed.viewport_top == 2usize)
+    assert(jed.viewport_frac_px > 5.0f32 && jed.viewport_frac_px < 6.0f32)
+
 }
 
 fn syntax_color_is(r: f32, g: f32, b: f32, hex: u32): bool {
