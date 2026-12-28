@@ -7,6 +7,10 @@
 use std::ffi::{c_void, CString};
 use std::path::{Path, PathBuf};
 
+pub mod platform;
+pub mod window_host;
+pub use window_host::{window_supported, HotWindowHost};
+
 pub const LX_HOT_ABI_VERSION: u32 = 1;
 pub const LX_HOT_OK: i32 = 0;
 pub const LX_HOT_ERR_GENERIC: i32 = 1;
@@ -314,8 +318,11 @@ impl HotModule {
                 desc.width, desc.height
             )));
         }
-        let need = (desc.width as usize)
-            .checked_mul(desc.height as usize)
+        let scale = if desc.scale > 0.0 { desc.scale } else { 1.0 };
+        let pw = ((desc.width as f32) * scale).ceil() as usize;
+        let ph = ((desc.height as f32) * scale).ceil() as usize;
+        let need = pw
+            .checked_mul(ph)
             .and_then(|n| n.checked_mul(4))
             .ok_or_else(|| HotHostError::Invalid("帧尺寸溢出".to_string()))?;
         if rgba.len() < need {

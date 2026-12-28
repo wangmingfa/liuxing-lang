@@ -1,8 +1,9 @@
 //! `lx dev`：开发模式文件监视 + 增量构建 + 进程级热重启（M1）。
 //!
-//! 当前阶段目标是先把通用开发循环跑通：监视目标包及本地依赖源码，变化后防抖、
-//! 调用现有 `lx build` 增量构建到临时产物，构建成功才优雅重启旧进程；构建失败
-//! 或保存到一半时继续保留旧实例。热模块（状态保持热重载）在后续阶段接入。
+//! 监视目标包及本地依赖源码，变化后防抖并增量构建：
+//! - 依赖 `lxui` 的统一运行时应用：产出带版本号的热模块，由 lx-dev-host 窗口宿主持有
+//!   窗口/事件循环/帧缓冲，构建成功事务式热切换并保留应用内存状态；构建失败保留旧实例；
+//! - 普通程序：构建可执行文件并进程级重启；构建失败保留旧进程。
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -68,8 +69,9 @@ fn usage() -> &'static str {
     "\
 lx dev [<文件|包目录>] [--split] [--locked] [--bin <名字>] [--target <os-arch>] [--sysroot <路径>] [--cc <编译器>] [-- <程序参数...>]
 
-开发模式：监视目标与本地依赖源码，变化后增量构建，构建成功后重启运行中的程序。
-构建失败只打印诊断并保留旧进程；Ctrl-C 统一回收子进程组。
+开发模式：监视目标与本地依赖源码，变化后增量构建。
+依赖 lxui 统一运行时的应用走窗口热模块模式（状态保持、窗口不重建）；普通程序构建成功后重启运行中的进程。
+构建失败只打印诊断并保留旧实例；Ctrl-C 统一回收。
 选项与 `lx build`/`lx run` 同名参数一致；`--` 之后全部透传给被运行程序。
 环境变量：LX_DEV_POLL_MS（轮询间隔，默认 80）、LX_DEV_DEBOUNCE_MS（防抖，默认 100）。
 "
@@ -320,6 +322,194 @@ fn build_dev_exe(spec: &DevSpec, exe: &Path) -> bool {
     }
 }
 
+/// 目标包（含本地 path 依赖）是否使用 lxui 统一运行时：用于自动选择热模块窗口宿主模式。
+fn uses_lxui(entry: &str) -> bool {
+    if let Ok(graph) = crate::manifest::load_graph_with(entry, false) {
+        for pkg in &graph.pkgs {
+            if pkg.name == "lxui" {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn build_dev_module(spec: &DevSpec, out: &Path) -> bool {
+    let mut args: Vec<String> = vec![
+        "build".to_string(),
+        spec.entry.clone(),
+        "--dev-module".to_string(),
+        "-o".to_string(),
+        out.to_string_lossy().to_string(),
+    ];
+    if spec.split {
+        args.push("--split".to_string());
+    }
+    if spec.locked {
+        args.push("--locked".to_string());
+    }
+    if let Some(t) = &spec.target {
+        args.push("--target".to_string());
+        args.push(t.clone());
+    }
+    if let Some(s) = &spec.sysroot {
+        args.push("--sysroot".to_string());
+        args.push(s.clone());
+    }
+    if let Some(c) = &spec.cc {
+        args.push("--cc".to_string());
+        args.push(c.clone());
+    }
+    let exe_path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("lx"));
+    // 热模块构建暂关闭前端缓存：当前前端缓存复用 `#[derive(Hot)]` 根状态所在文件时，
+    // 改动后二次构建会在派生代码上误报 LX0308；关闭后每次按源码重解析，保证热切换可靠。
+    match Command::new(exe_path)
+        .args(&args)
+        .env("LX_NO_FRONTEND_CACHE", "1")
+        .stdin(Stdio::null())
+        .status()
+    {
+        Ok(status) => status.success(),
+        Err(e) => {
+            log_err(&format!("无法启动热模块构建子进程: {e}"));
+            false
+        }
+    }
+}
+
+/// 热模块窗口模式：后台线程监视并构建带版本号的热模块，主线程运行窗口宿主；
+/// 每次构建成功通过通道把新模块路径交给宿主事务式 `handoff`，窗口与内存状态保持。
+fn run_hot(spec: &DevSpec, poll: Duration, debounce: Duration, temp_dir: &Path) -> u8 {
+    use std::sync::mpsc;
+    let (tx, rx) = mpsc::channel::<PathBuf>();
+    let spec_bg = spec.clone();
+    let temp_bg = temp_dir.to_path_buf();
+    let roots = watch_roots(&spec.entry);
+    let snap = snapshot_roots(&roots);
+    let title = Path::new(&spec.entry)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("lxui")
+        .to_string();
+    log(&format!(
+        "hot module mode (lxui unified runtime): watching {} ({} files)",
+        spec.entry,
+        snap.len()
+    ));
+    let builder = std::thread::Builder::new()
+        .name("lx-dev-watch".to_string())
+        .spawn(move || {
+            let mut roots = roots;
+            let mut snap = snap;
+            let mut need_build = true;
+            let mut pending_change: Option<Instant> = None;
+            let mut build_ok_once = false;
+            let mut seq: u32 = 0;
+            loop {
+                if INTERRUPTED.load(Ordering::SeqCst) {
+                    break;
+                }
+                let current = snapshot_roots(&roots);
+                if current != snap {
+                    snap = current;
+                    pending_change = Some(Instant::now());
+                }
+                let should_build = need_build
+                    || pending_change
+                        .map(|t| t.elapsed() >= debounce)
+                        .unwrap_or(false);
+                if should_build {
+                    need_build = false;
+                    pending_change = None;
+                    log("change detected, rebuilding hot module");
+                    let t0 = Instant::now();
+                    seq += 1;
+                    let out =
+                        temp_bg.join(format!("hot-{seq}.{}", std::env::consts::DLL_EXTENSION));
+                    let ok = build_dev_module(&spec_bg, &out);
+                    roots = watch_roots(&spec_bg.entry);
+                    snap = snapshot_roots(&roots);
+                    if ok {
+                        log(&format!(
+                            "built hot module in {} ms",
+                            t0.elapsed().as_millis()
+                        ));
+                        if tx.send(out).is_err() {
+                            break;
+                        }
+                        build_ok_once = true;
+                    } else if build_ok_once {
+                        log_err("build failed, keeping previous instance");
+                    } else {
+                        log_err("build failed, waiting for changes");
+                    }
+                }
+                std::thread::sleep(poll);
+            }
+        })
+        .expect("无法启动 lx-dev 监视线程");
+
+    let mut host: Option<lx_dev_host::HotWindowHost> = None;
+    let mut next_path: Option<PathBuf> = None;
+    loop {
+        if INTERRUPTED.load(Ordering::SeqCst) {
+            break;
+        }
+        loop {
+            match rx.try_recv() {
+                Ok(p) => next_path = Some(p),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => break,
+            }
+        }
+        if host.is_none() {
+            if next_path.is_none() {
+                match rx.recv_timeout(Duration::from_millis(50)) {
+                    Ok(p) => next_path = Some(p),
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            if let Some(p) = next_path.take() {
+                log("opening window host");
+                match lx_dev_host::HotWindowHost::open(&p, &title, 800, 600) {
+                    Ok(h) => {
+                        log(&format!("window host started ({})", p.display()));
+                        host = Some(h);
+                    }
+                    Err(e) => {
+                        log_err(&format!("热模块窗口宿主启动失败: {e}"));
+                    }
+                }
+            }
+        } else {
+            if let Some(p) = next_path.take() {
+                if let Some(h) = host.as_mut() {
+                    match h.handoff(&p) {
+                        Ok(()) => log(&format!("reloaded ({})", p.display())),
+                        Err(e) => log_err(&format!("热切换失败，保留旧模块: {e}")),
+                    }
+                }
+            }
+            if let Some(h) = host.as_mut() {
+                match h.pump_once(16) {
+                    Ok(true) => break,
+                    Ok(false) => {}
+                    Err(e) => {
+                        log_err(&format!("窗口宿主运行失败: {e}"));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    drop(host);
+    INTERRUPTED.store(true, Ordering::SeqCst);
+    let _ = builder.join();
+    log("stopped");
+    0
+}
+
 fn spawn_child(exe: &Path, spec: &DevSpec) -> Result<Child, String> {
     let mut cmd = Command::new(exe);
     cmd.args(&spec.prog_args);
@@ -422,6 +612,9 @@ pub fn run(args: &[String]) -> u8 {
         return 1;
     }
     let _temp_guard = TempDevDir(temp_dir.clone());
+    if uses_lxui(&spec.entry) && lx_dev_host::window_supported() {
+        return run_hot(&spec, poll, debounce, &temp_dir);
+    }
     let stem = Path::new(&spec.entry)
         .file_stem()
         .and_then(|s| s.to_str())

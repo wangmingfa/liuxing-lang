@@ -332,6 +332,11 @@ const WORK_STACK_SIZE: usize = 2 * 1024 * 1024;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // `lx dev` 的 lxui 热模式会在进程内创建原生窗口，macOS AppKit 要求在主线程初始化；
+    // dev 本身只做监视/拉起构建子进程，不需要编译器的大栈工作线程。
+    if matches!(args.first().map(String::as_str), Some("dev")) {
+        return ExitCode::from(dev::run(&args[1..]));
+    }
     match std::thread::Builder::new()
         .stack_size(WORK_STACK_SIZE)
         .spawn({
@@ -2620,8 +2625,13 @@ fn build_split_files(
         (
             "lx_rt.c".into(),
             format!(
-                "#include \"lx_rt.h\"\n\n{}",
-                extract_sites_table(&files.rt_source).0
+                "#include \"lx_rt.h\"\n\n{}{}",
+                extract_sites_table(&files.rt_source).0,
+                if dev_module {
+                    "\nextern void lx_init_globals(void);\n__attribute__((constructor)) static void lx_hot_module_ctor(void) {\n    lx_runtime_init();\n    lx_init_globals();\n    lx_gc_tls_init();\n}\n"
+                } else {
+                    ""
+                }
             ),
         ),
         (
@@ -3303,6 +3313,9 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         ps.push_str(&c_src[at + marker.len()..]);
         ps.push_str("\n");
         ps.push_str(&sites);
+        if dev_module {
+            ps.push_str(DEV_MODULE_CTOR_C);
+        }
         if let Err(e) = std::fs::write(&prog_c, &ps) {
             eprintln!("error: 写入 `{}` 失败: {e}", prog_c.display());
             return 1;
@@ -3310,11 +3323,15 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         prog_src = ps;
     } else {
         // 兜底：没有切分标记（理论不达）就按旧口径整文件编译
-        if let Err(e) = std::fs::write(&prog_c, &c_src) {
+        let mut whole = c_src.clone();
+        if dev_module {
+            whole.push_str(DEV_MODULE_CTOR_C);
+        }
+        if let Err(e) = std::fs::write(&prog_c, &whole) {
             eprintln!("error: 写入 `{}` 失败: {e}", prog_c.display());
             return 1;
         }
-        prog_src = c_src.clone();
+        prog_src = whole;
     }
 
     let mut objs: Vec<std::path::PathBuf> = Vec::new();
@@ -3659,6 +3676,19 @@ fn dev_module_ext(os: &str) -> &'static str {
 
 /// 给热模块追加共享库编译/链接参数：隐藏所有默认符号（只留 `#[export]` 的
 /// default visibility 包装），并按目标平台改为动态库链接。
+/// 热模块（共享库）自动初始化 C 片段：dlopen 不执行 `main`，而 lx 全局变量、
+/// GC 主线程槽和运行库初始化原本在 `main` 入口完成；没有构造器时导出函数一访问
+/// 全局就会 panic。该构造器只在 `--dev-module` 注入，普通可执行不受影响。
+const DEV_MODULE_CTOR_C: &str = r#"
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(_WIN32)
+__attribute__((constructor)) static void lx_hot_module_ctor(void) {
+    lx_runtime_init();
+    lx_init_globals();
+    lx_gc_tls_init();
+}
+#endif
+"#;
+
 fn apply_dev_module_flags(spec: &mut BuildSpec, dev_module: bool) {
     if !dev_module {
         return;
@@ -3688,13 +3718,48 @@ fn build_spec_for(
     }
     if let Some(entry) = entry {
         let dir = paths::parent(entry);
-        if let Ok(m) = manifest::load_dir(&dir) {
-            for e in &m.ffi {
-                spec.merge_entry(e);
-            }
+        // 递归收集入口包及其本地路径依赖的 `[[ffi]]`：像 lxpf/lxui 这类库包
+        // 自己声明的 C 适配层，使用时不需要每个下游应用重复抄写 source/ldflags。
+        // 先收集再合并；按 canonical path 去重，兼容应用显式重复声明同一 C 源
+        // （例如 Linc 既依赖 lxpf 又自己写了 `../lxpf/ffi/platform.c`）。
+        let mut visited = std::collections::BTreeSet::new();
+        let mut entries = Vec::new();
+        collect_package_ffi(&dir, &mut visited, &mut entries);
+        for e in &entries {
+            spec.merge_entry(e);
         }
+        let mut seen_src = std::collections::BTreeSet::new();
+        spec.sources.retain(|src| {
+            let key = std::fs::canonicalize(src)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| src.clone());
+            seen_src.insert(key)
+        });
     }
     spec
+}
+
+/// 递归收集包目录及其本地路径依赖的 `[[ffi]]` 条目（防依赖环）。
+fn collect_package_ffi(
+    dir: &str,
+    visited: &mut std::collections::BTreeSet<String>,
+    out: &mut Vec<crate::buildcfg::FfiEntry>,
+) {
+    let key = std::fs::canonicalize(dir)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| dir.to_string());
+    if !visited.insert(key) {
+        return;
+    }
+    let Ok(m) = manifest::load_dir(dir) else {
+        return;
+    };
+    out.extend(m.ffi.iter().cloned());
+    for dep in m.deps.values() {
+        if let Some(p) = dep.path() {
+            collect_package_ffi(p, visited, out);
+        }
+    }
 }
 
 /// 编译 `[[ffi]] source` 列出的外部 C 源为 `.o`（带 stage 0 缓存：
