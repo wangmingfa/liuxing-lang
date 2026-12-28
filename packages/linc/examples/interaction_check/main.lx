@@ -671,6 +671,60 @@ fn check_editor_mouse_drag_selection() {
     assert(multi.pixels[rbottom1] == multi.pixels[rbottom1_bg] && multi.pixels[rbottom1 + 1] == multi.pixels[rbottom1_bg + 1] && multi.pixels[rbottom1 + 2] == multi.pixels[rbottom1_bg + 2])
 }
 
+fn check_editor_multi_click_selection() {
+    // 连击计数：400ms 内且位移 <4px 记 2/3 击，第 4 次重新从 1 开始；超时或位移过大回到单击。
+    assert(linc::editor::next_click_count(0i64, 100.0f32, 50.0f32, 0i32, 1000i64, 100.0f32, 50.0f32) == 1i32)
+    assert(linc::editor::next_click_count(1000i64, 100.0f32, 50.0f32, 1i32, 1250i64, 103.0f32, 52.0f32) == 2i32)
+    assert(linc::editor::next_click_count(1250i64, 103.0f32, 52.0f32, 2i32, 1500i64, 101.0f32, 49.0f32) == 3i32)
+    assert(linc::editor::next_click_count(1500i64, 101.0f32, 49.0f32, 3i32, 1700i64, 101.0f32, 49.0f32) == 1i32)
+    assert(linc::editor::next_click_count(1500i64, 101.0f32, 49.0f32, 2i32, 1901i64, 101.0f32, 49.0f32) == 1i32)
+    assert(linc::editor::next_click_count(1500i64, 101.0f32, 49.0f32, 2i32, 1600i64, 105.0f32, 49.0f32) == 1i32)
+
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/multi_click.lx", "alpha beta_1 方法阿萨德噶事  end\nsecond line\nthird")
+    // 双击：英文/数字/下划线组成一个词，连续汉字成一个词，行尾/词尾边界选择左侧词。
+    assert(ed.select_word_at(0usize, 8usize))
+    assert(ed.docs[0].selected_text() == "beta_1")
+    assert(ed.select_word_at(0usize, 15usize))
+    assert(ed.docs[0].selected_text() == "方法阿萨德噶事")
+    assert(ed.select_word_at(0usize, 5usize))
+    assert(ed.docs[0].selected_text() == "alpha")
+    assert(ed.select_word_at(1usize, 8usize))
+    assert(ed.docs[0].selected_text() == "line")
+
+    // 双击后按词拖选：向右扩到目标词尾，向左以原词尾为锚扩到目标词首。
+    assert(ed.select_word_at(0usize, 8usize))
+    assert(ed.extend_word_selection_to(0usize, 6usize, 12usize, Position::new(0usize, 24usize)))
+    assert(ed.docs[0].selected_text() == "beta_1 方法阿萨德噶事  end")
+    assert(ed.select_word_at(0usize, 8usize))
+    assert(ed.extend_word_selection_to(0usize, 6usize, 12usize, Position::new(0usize, 3usize)))
+    assert(ed.docs[0].selected_text() == "alpha beta_1")
+
+    // 三击/点击行号栏选中整行（含行尾换行符；末行到行末），并可按行拖选。
+    assert(ed.select_line_at(0usize))
+    assert(ed.docs[0].selected_text() == "alpha beta_1 方法阿萨德噶事  end\n")
+    assert(ed.select_line_at(1usize))
+    assert(ed.docs[0].selected_text() == "second line\n")
+    assert(ed.select_line_at(2usize))
+    assert(ed.docs[0].selected_text() == "third")
+    assert(ed.extend_line_selection_to(0usize, 1usize))
+    assert(ed.docs[0].selected_text() == "alpha beta_1 方法阿萨德噶事  end\nsecond line\n")
+    assert(ed.extend_line_selection_to(2usize, 1usize))
+    assert(ed.docs[0].selected_text() == "second line\nthird")
+
+    // 行号栏命中：正文左侧到行号栏右缘才算行号栏，正文区内不算。
+    let mut ged = Editor::new(".")
+    let _ = ged.open_text("/tmp/gutter_click.lx", "one\ntwo")
+    ged.show_sidebar = false
+    ged.viewport_lines = viewport_lines_for(200.0f32)
+    ged.viewport_top = 0
+    let gx = editor_origin_x(&ged) + EDITOR_PAD + 2.0f32
+    let tx = editor_origin_x(&ged) + EDITOR_PAD + LINE_TEXT_OFFSET
+    let gy = lines_top() + 2.0f32
+    assert(linc::view::editor_gutter_hit(&ged, gx, gy, 320.0f32))
+    assert(!linc::view::editor_gutter_hit(&ged, tx + 2.0f32, gy, 320.0f32))
+}
+
 fn check_keymap_text_modifiers() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/key_a.lx", "abc")
@@ -4049,6 +4103,7 @@ fn main() {
     check_no_overflow_scroll_is_noop()
     check_editor_smooth_wheel_scroll()
     check_editor_mouse_drag_selection()
+    check_editor_multi_click_selection()
     check_mouse_hit_test()
     check_ui_scrollbar_cursor_menu()
     check_sidebar_tree_expand()

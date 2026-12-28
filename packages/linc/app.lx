@@ -10,6 +10,7 @@
 //   `lxui::damage` 帧缓存：无变化不重绘/不送帧，相关变化才重绘并送帧。
 
 use @editor::Editor
+use @editor::next_click_count
 use @keymap::clipboard_action_for
 use @keymap::handle_key_event
 use @plugin::plugin_execute_command
@@ -48,6 +49,7 @@ use @session::session_signature
 use @view::chrome_center_y
 use @view::TRAFFIC_LIGHT_X
 use @view::editor_drag_pos_at_in
+use @view::editor_gutter_hit
 use @view::editor_pos_at_in
 use @view::editor_origin_x
 use @view::editor_scrollbar_geom
@@ -421,6 +423,15 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
     }
     log("进入事件循环")
     let mut dragging = false
+    let mut drag_select_mode = 0i32
+    let mut drag_word_line = 0usize
+    let mut drag_word_start_col = 0usize
+    let mut drag_word_end_col = 0usize
+    let mut drag_line_anchor = 0usize
+    let mut click_prev_ms = 0i64
+    let mut click_prev_x = 0.0f32
+    let mut click_prev_y = 0.0f32
+    let mut click_prev_count = 0i32
     let mut scroll_drag_mode = 0i32
     let mut scroll_drag_grab = 0.0f32
     let mut scroll_acc = ScrollAccumulator::new()
@@ -789,9 +800,45 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                             HitTarget::Editor(pos) => {
                                 ed.terminal.focused = false
                                 ed.editor_focused = true
-                                if ed.click_at(pos.line, pos.col) {
-                                    dragging = true
-                                    changed = true
+                                let click_now = monotonic_ms()
+                                let click_count = next_click_count(click_prev_ms, click_prev_x, click_prev_y, click_prev_count, click_now, mx, my)
+                                click_prev_ms = click_now
+                                click_prev_x = mx
+                                click_prev_y = my
+                                click_prev_count = click_count
+                                let in_gutter = editor_gutter_hit(&ed, mx, my, cur_w as f32)
+                                drag_select_mode = 0i32
+                                let mut selected_by_click = false
+                                if in_gutter || click_count == 3i32 {
+                                    // 行号栏点击或编辑区三击：选中整行（含行尾换行符），可继续按行拖选。
+                                    drag_line_anchor = pos.line
+                                    drag_select_mode = 3i32
+                                    if ed.select_line_at(pos.line) {
+                                        dragging = true
+                                        changed = true
+                                        selected_by_click = true
+                                    }
+                                } else if click_count == 2i32 {
+                                    // 双击选词（英文/数字/下划线、汉字、假名等同类字符区间），可继续按词拖选。
+                                    let wb = ed.word_bounds_at(pos.line, pos.col)
+                                    drag_word_line = wb.line
+                                    drag_word_start_col = wb.start_col
+                                    drag_word_end_col = wb.end_col
+                                    drag_select_mode = 2i32
+                                    if ed.select_word_at(pos.line, pos.col) {
+                                        dragging = true
+                                        changed = true
+                                        selected_by_click = true
+                                    }
+                                }
+                                if !selected_by_click {
+                                    if ed.click_at(pos.line, pos.col) {
+                                        dragging = true
+                                        drag_select_mode = 0i32
+                                        changed = true
+                                    } else {
+                                        dragging = false
+                                    }
                                 }
                             }
                             HitTarget::None => {
@@ -881,7 +928,15 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 }
                 match editor_drag_pos_at_in(&ed, mx, my, cur_w as f32) {
                     Some(pos) => {
-                        if ed.extend_selection_to(pos) {
+                        let mut moved_sel = false
+                        if drag_select_mode == 3i32 {
+                            moved_sel = ed.extend_line_selection_to(drag_line_anchor, pos.line)
+                        } else if drag_select_mode == 2i32 {
+                            moved_sel = ed.extend_word_selection_to(drag_word_line, drag_word_start_col, drag_word_end_col, pos)
+                        } else {
+                            moved_sel = ed.extend_selection_to(pos)
+                        }
+                        if moved_sel {
                             changed = true
                         }
                     }

@@ -11,6 +11,7 @@ use @config::Config
 use core::json::Json
 use lxpf::dialog::file_dialog_save
 use @document::Document
+use @document::WordBounds
 use @fileio::read_bytes
 use @fileio::read_text
 use @fileio::write_text
@@ -204,6 +205,31 @@ pub copy struct LspDiagnosticEntry {
 fn is_word_char(c: char): bool {
     let u = c as u32
     return (u >= 48u32 && u <= 57u32) || (u >= 65u32 && u <= 90u32) || (u >= 97u32 && u <= 122u32) || u == 95u32
+}
+
+/// 连击时间窗口（毫秒）与位置容差（逻辑像素），对齐 Winc `DOUBLE_CLICK` 与鼠标 `repeat_slop`。
+pub const DOUBLE_CLICK_MS: i64 = 400i64
+pub const CLICK_SLOP: f32 = 4.0f32
+
+/// 记录一次点击并返回连击次数：1 单击、2 双击、3 三击，连续第 4 次重新从 1 开始。
+/// 与上一次点击间隔小于 400ms 且横纵位移都小于 4px 才算连击。
+pub fn next_click_count(last_ms: i64, last_x: f32, last_y: f32, last_count: i32, now_ms: i64, x: f32, y: f32): i32 {
+    if last_count <= 0i32 {
+        return 1i32
+    }
+    let dt = now_ms - last_ms
+    let mut dx = x - last_x
+    if dx < 0.0f32 {
+        dx = -dx
+    }
+    let mut dy = y - last_y
+    if dy < 0.0f32 {
+        dy = -dy
+    }
+    if dt >= 0i64 && dt < DOUBLE_CLICK_MS && dx < CLICK_SLOP && dy < CLICK_SLOP {
+        return last_count % 3i32 + 1i32
+    }
+    return 1i32
 }
 
 fn lsp_diagnostic_tag(severity: i64): str {
@@ -2004,6 +2030,88 @@ impl Editor {
         self.docs[idx].move_to(Position::new(line, col), false)
         self.ensure_cursor_visible()
         return true
+    }
+
+    /// 返回指定位置的选词范围（无活动文档时返回空范围）。
+    fn word_bounds_at(&self, line: usize, col: usize): WordBounds {
+        if !self.has_active() {
+            return WordBounds { line: 0usize, start_col: 0usize, end_col: 0usize }
+        }
+        let idx = self.workspace.active
+        return self.docs[idx].word_bounds_at(Position::new(line, col))
+    }
+
+    /// 鼠标双击：选中 `(line, col)` 所在单词/同类字符区间。
+    fn select_word_at(&mut self, line: usize, col: usize): bool {
+        if !self.has_active() {
+            return false
+        }
+        let idx = self.workspace.active
+        let wb = self.docs[idx].word_bounds_at(Position::new(line, col))
+        self.docs[idx].select_range(Position::new(wb.line, wb.start_col), Position::new(wb.line, wb.end_col))
+        self.ensure_cursor_visible()
+        return true
+    }
+
+    /// 双击后拖选：以最初双击选中的词为锚，按词扩展/收缩选区（口径同 Winc `drag_select`）。
+    fn extend_word_selection_to(&mut self, origin_line: usize, origin_start_col: usize, origin_end_col: usize, cursor: Position): bool {
+        if !self.has_active() {
+            return false
+        }
+        let idx = self.workspace.active
+        let p = self.docs[idx].buffer.clamp_position(cursor)
+        let wb = self.docs[idx].word_bounds_at(p)
+        if p.line < origin_line || (p.line == origin_line && p.col < origin_start_col) {
+            self.docs[idx].select_range(Position::new(origin_line, origin_end_col), Position::new(wb.line, wb.start_col))
+        } else {
+            self.docs[idx].select_range(Position::new(origin_line, origin_start_col), Position::new(wb.line, wb.end_col))
+        }
+        self.ensure_cursor_visible()
+        return true
+    }
+
+    /// 选中从 `anchor_line` 到 `active_line` 的整段行（含每行行尾换行符；末行到行末）。
+    fn select_lines(&mut self, anchor_line: usize, active_line: usize): bool {
+        if !self.has_active() {
+            return false
+        }
+        let idx = self.workspace.active
+        let total = self.docs[idx].line_count()
+        if total == 0usize {
+            return false
+        }
+        let mut a = anchor_line
+        if a >= total {
+            a = total - 1usize
+        }
+        let mut b = active_line
+        if b >= total {
+            b = total - 1usize
+        }
+        let mut first = a
+        let mut last = b
+        if first > last {
+            let tmp = first
+            first = last
+            last = tmp
+        }
+        let start = Position::new(first, 0usize)
+        let mut end = Position::new(last, self.docs[idx].buffer.line(last).len_chars())
+        if last + 1usize < total {
+            end = Position::new(last + 1usize, 0usize)
+        }
+        self.docs[idx].select_range(start, end)
+        return true
+    }
+
+    /// 鼠标三击或点击行号栏：选中整行（含行尾换行符）。
+    fn select_line_at(&mut self, line: usize): bool {
+        return self.select_lines(line, line)
+    }
+
+    /// 三击/行号栏点击后拖选：按锚点行到当前行选中整段行。
+    fn extend_line_selection_to(&mut self, anchor_line: usize, active_line: usize): bool {
+        return self.select_lines(anchor_line, active_line)
     }
 
     /// 窗口尺寸变化后更新可见行数并保证光标仍在视口内。

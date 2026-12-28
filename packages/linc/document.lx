@@ -15,6 +15,15 @@ use @text::position_after
 use @text::TextBuffer
 use @workspace::short_name
 
+/// 双击选词范围（同行内码点列，`end_col` 不含）。参照 Winc `movement::word_at`：
+/// 按字符类别（空白 / 标点 / 英文数字下划线 / 汉字 / 假名 / 谚文）取包含位置的最长同类区间，
+/// 光标紧跟在词后且当前字符非词时选择左侧的词。
+pub copy struct WordBounds {
+    pub line: usize,
+    pub start_col: usize,
+    pub end_col: usize,
+}
+
 pub struct Document {
     pub path: str,
     pub language: str,
@@ -283,6 +292,37 @@ impl Document {
         let c = self.buffer.clamp_position(cursor)
         self.selection = Selection::between(a, c)
         self.preferred_active = false
+    }
+
+    /// 位置所在词（同类字符区间）的范围。用于双击选词与按词拖选。
+    fn word_bounds_at(&self, pos: Position): WordBounds {
+        let p = self.buffer.clamp_position(pos)
+        let src = self.buffer.line(p.line)
+        let cs: Vec<char> = src.chars().collect()
+        let len = cs.len()
+        if len == 0usize {
+            return WordBounds { line: p.line, start_col: 0usize, end_col: 0usize }
+        }
+        let mut col = p.col
+        if col > len {
+            col = len
+        }
+        let left_word = col > 0usize && word_class_is_word(word_class_of(cs[col - 1usize]))
+        let right_word = col < len && word_class_is_word(word_class_of(cs[col]))
+        let mut at = col
+        if col == len || (left_word && !right_word) {
+            at = col - 1usize
+        }
+        let class = word_class_of(cs[at])
+        let mut start = at
+        while start > 0usize && word_char_same_class(cs[start - 1usize], class) {
+            start = start - 1usize
+        }
+        let mut end = at + 1usize
+        while end < len && word_char_same_class(cs[end], class) {
+            end = end + 1usize
+        }
+        return WordBounds { line: p.line, start_col: start, end_col: end }
     }
 
     fn selected_text(&self): str {
@@ -913,6 +953,51 @@ fn shift_pos_sub(p: Position, deltas: &Vec<usize>): Position {
         }
     }
     return p
+}
+
+/// 字符的词类别编号：0 空白、1 标点、2 英文/数字/下划线、3 汉字、4 平假名、5 片假名、6 谚文。
+/// 口径对齐 Winc `movement::word_class`：汉字/假名/谚文各成一类，其余字母数字算词，其余算标点。
+fn word_class_of(c: char): i32 {
+    let u = c as u32
+    if u == 32u32 || (u >= 9u32 && u <= 13u32) || u == 0xA0u32 || (u >= 0x2000u32 && u <= 0x200Au32) || u == 0x202Fu32 || u == 0x205Fu32 || u == 0x3000u32 {
+        return 0i32
+    }
+    if (u >= 48u32 && u <= 57u32) || (u >= 65u32 && u <= 90u32) || (u >= 97u32 && u <= 122u32) || u == 95u32 {
+        return 2i32
+    }
+    if (u >= 0xFF10u32 && u <= 0xFF19u32) || (u >= 0xFF21u32 && u <= 0xFF3Au32) || (u >= 0xFF41u32 && u <= 0xFF5Au32) {
+        return 2i32
+    }
+    if (u >= 0x4E00u32 && u <= 0x9FFFu32) || (u >= 0x3400u32 && u <= 0x4DBFu32) || (u >= 0xF900u32 && u <= 0xFAFFu32) || (u >= 0x20000u32 && u <= 0x3FFFFu32) || u == 0x3005u32 || u == 0x3007u32 || (u >= 0x3021u32 && u <= 0x3029u32) || (u >= 0x3038u32 && u <= 0x303Bu32) {
+        return 3i32
+    }
+    if u >= 0x3040u32 && u <= 0x309Fu32 {
+        return 4i32
+    }
+    if (u >= 0x30A0u32 && u <= 0x30FFu32) || (u >= 0x31F0u32 && u <= 0x31FFu32) || (u >= 0xFF66u32 && u <= 0xFF9Fu32) {
+        return 5i32
+    }
+    if (u >= 0x1100u32 && u <= 0x11FFu32) || (u >= 0x3130u32 && u <= 0x318Fu32) || (u >= 0xA960u32 && u <= 0xA97Fu32) || (u >= 0xAC00u32 && u <= 0xD7FFu32) {
+        return 6i32
+    }
+    return 1i32
+}
+
+fn word_class_is_word(class: i32): bool {
+    return class != 0i32 && class != 1i32
+}
+
+/// 组合声调/变音等附着字符跟随前一个字符归入同一词，不单独断开。
+fn word_char_attached(c: char): bool {
+    let u = c as u32
+    return (u >= 0x0300u32 && u <= 0x036Fu32) || (u >= 0x1AB0u32 && u <= 0x1AFFu32) || (u >= 0x1DC0u32 && u <= 0x1DFFu32) || (u >= 0x20D0u32 && u <= 0x20FFu32) || (u >= 0xFE20u32 && u <= 0xFE2Fu32) || u == 0x200Du32 || u == 0xFE0Fu32
+}
+
+fn word_char_same_class(c: char, class: i32): bool {
+    if word_char_attached(c) {
+        return true
+    }
+    return word_class_of(c) == class
 }
 
 fn language_for_path(path: str): str {

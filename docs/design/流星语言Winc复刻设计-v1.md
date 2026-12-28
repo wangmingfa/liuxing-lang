@@ -872,3 +872,17 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - `packages/linc/view.lx::build_shell` 取 `editor_sel = editor_selection_color(ed.theme_name, &theme)`，用于选区圆角底层与 IME 预编辑选区底色。
 - **回归**：`interaction_check::check_syntax_colors` 断言暗色 `#3e4451`、亮色 `#e5e5e6`、高对比度等于主题选区色；`check_editor_mouse_drag_selection` 对选区内部像素精确断言为 `#3e4451`。
 - **验证**：`lx check packages/linc` 43 通过；`interaction_check=ok`；`lx fmt --check` 通过。
+
+## 45. 2026-12-28 编辑区鼠标双击选词、三击/行号栏选整行与按词/按行拖选
+
+- **参考 Winc**（`crates/winc-app/src/app/input/mouse/click.rs`、`regions.rs::click_editor`、`drag.rs`、`crates/winc-core/src/editing/movement.rs::word_at`）：
+  - 连击窗口 `DOUBLE_CLICK=400ms`、鼠标位置容差 `repeat_slop=4px`；连击次数按 1→2→3→1 循环，第 4 次重新从单击开始。
+  - 双击：选中点击位置的“同类字符区间”。词类分空白、标点、英文/数字/下划线、汉字、平假名、片假名、谚文；`_` 归入英文词，连续汉字整体成词，组合附着字符跟随前一类；光标紧跟在词后且右侧字符非词时选中左侧词。
+  - 三击或点击行号栏：选中整行，范围含行尾换行符（末行到行末）；行号栏点击不受连击次数限制。
+  - 双击后按住拖动按词扩展/收缩选区：向右从原词首选到目标词尾，向左从原词尾选到目标词首；三击/行号栏后按住拖动按整段行选择（原锚点行到当前行，含末行换行符）。
+- **实现**：
+  - `packages/linc/document.lx`：新增 `WordBounds` 与 `Document::word_bounds_at(pos)`，以及对齐 Winc 的字符分类 `word_class_of`、附着字符合并 `word_char_attached`。
+  - `packages/linc/editor.lx`：新增 `DOUBLE_CLICK_MS`/`CLICK_SLOP`、`next_click_count(...)`，以及 `word_bounds_at`、`select_word_at`、`extend_word_selection_to`、`select_lines`、`select_line_at`、`extend_line_selection_to`。行选择不做 `ensure_cursor_visible`，避免三击可见区末行时因选区终点落在下一行而把视口滚走。
+  - `packages/linc/view.lx`：新增 `editor_gutter_hit(ed, x, y, window_width)`，判定行号栏区域（编辑内容左内边距至正文左缘，且纵向命中可见编辑行）。
+  - `packages/linc/app.lx`：事件循环新增最近点击时间/位置/次数状态与拖选模式（0 字符、2 词、3 行）；`HitTarget::Editor` 按下时计算连击次数并分派单击定位、双击选词、三击或行号栏选整行，记录拖选锚点；`MOUSE_DRAG` 按模式调用按词/按行/按字符扩展选区，保留原有上下边缘自动滚动。
+- **回归**：`interaction_check::check_editor_multi_click_selection` 覆盖连击计数（400ms/4px/3→1 循环）、英文/数字下划线选词、连续汉字选词、词尾边界选左词、按词左右拖选、整行选择（含换行/末行）、按行拖选、行号栏命中与正文区排除；`interaction_check=ok`。

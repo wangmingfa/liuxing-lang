@@ -1084,6 +1084,21 @@ pub fn editor_pos_at_in(ed: &Editor, x: f32, y: f32, window_width: f32): Positio
     return Some(Position::new(line, col))
 }
 
+/// 编辑区行号栏命中：位于编辑区左侧内边距到正文左缘之间，且纵向落在可见编辑行（含末行下方空白）上。
+/// 行号栏点击与三击编辑区同样选中整行（对齐 Winc）。
+pub fn editor_gutter_hit(ed: &Editor, x: f32, y: f32, window_width: f32): bool {
+    if !ed.has_active() || ed.viewport_lines == 0usize {
+        return false
+    }
+    let left = editor_origin_x(ed) + EDITOR_PAD
+    let right = line_text_x(ed)
+    if x < left || x >= right {
+        return false
+    }
+    return editor_pos_at_in(ed, x, y, window_width).is_some()
+}
+
+/// 拖拽选区坐标换算：允许指针拖出编辑区，行钳制到视口内、列钳制到行尾。
 /// 拖拽选区坐标换算：允许指针拖出编辑区，行钳制到视口内、列钳制到行尾。
 /// 仍会排除右侧预览分栏，避免拖到预览区时误改选区。
 pub fn editor_drag_pos_at_in(ed: &Editor, x: f32, y: f32, window_width: f32): Position? {
