@@ -2903,23 +2903,26 @@ fn app_runtime_builds_hot_dev_module_without_app_code() {
     );
     std::fs::write(dir.join("lx.toml"), toml).unwrap();
     let main_src = r#"use lxui::app_runtime::run_app
+use lxui::app_runtime::set_hud_enabled
 use lxui::layout::BuildCtx
 use lxui::theme::ThemeRuntime
 use lxui::widget::Widget
 use lxui::style::Style
 
 #[derive(Hot)]
-struct DemoState { count: i32, name: str }
+struct DemoState { count: i32, name: str, theme_seen: f32 }
 
 fn view(ctx: &mut BuildCtx, st: &mut DemoState, rt: &mut ThemeRuntime): Widget {
     st.count = st.count + 1
+    st.theme_seen = rt.system_scale
+    rt.system_scale = rt.system_scale + 1.0f32
     let _ = ctx
-    let _ = rt
     return Widget::container(Style::default().w_fill().h_fill(), Vec::new())
 }
 
 fn main() {
-    run_app(DemoState { count: 42, name: "linc" }, view)
+    run_app(DemoState { count: 42, name: "linc", theme_seen: 0.0f32 }, view)
+    set_hud_enabled(true)
 }
 "#;
     std::fs::write(dir.join("main.lx"), main_src).unwrap();
@@ -2936,11 +2939,85 @@ fn main() {
         "热模块构建失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     let ext = std::env::consts::DLL_EXTENSION;
-    let module = dir.join(format!("main.{ext}"));
+    let module_path = dir.join(format!("main.{ext}"));
     assert!(
-        module.exists(),
+        module_path.exists(),
         "缺少热模块 {}，stdout:\n{stdout}",
-        module.display()
+        module_path.display()
     );
+
+    #[cfg(unix)]
+    {
+        use lx_dev_host::{HotModule, LxHotConfig, LxHotFrameDesc};
+        let hot = HotModule::load(&module_path).expect("加载 lxui 热模块失败");
+        let cfg = LxHotConfig {
+            width: 64,
+            height: 48,
+            scale: 1.0,
+            ..LxHotConfig::default()
+        };
+        hot.init(&cfg, None).expect("初始化 lxui 热运行时失败");
+        let mut rgba = vec![0u8; 64 * 48 * 4];
+        let desc = LxHotFrameDesc {
+            width: 64,
+            height: 48,
+            scale: 1.0,
+            clear: 0,
+            time_ms: 0,
+        };
+        let s0 = hot.save_state().expect("首次快照失败");
+        hot.frame(&desc, &mut rgba).expect("首帧失败");
+        let first_pixel = [rgba[0], rgba[1], rgba[2], rgba[3]];
+        assert!(
+            rgba.chunks_exact(4).any(|px| px != first_pixel),
+            "开启 HUD 后帧中应出现右上角浮层像素"
+        );
+        let s1 = hot.save_state().expect("首帧后快照失败");
+        assert_ne!(s0, s1, "应用与主题状态应随帧变化进入快照");
+        let mut last = s1.clone();
+        let mut t = 20u64;
+        while t <= 540u64 {
+            let d2 = LxHotFrameDesc { time_ms: t, ..desc };
+            hot.frame(&d2, &mut rgba).expect("计时帧失败");
+            t = t + 20u64;
+        }
+        let s2 = hot.save_state().expect("计时帧后快照失败");
+        assert_ne!(last, s2, "HUD 帧时间与 FPS 统计应随帧变化进入快照");
+        last = s2.clone();
+        hot.frame(&desc, &mut rgba).expect("末帧失败");
+        assert_ne!(
+            last,
+            hot.save_state().expect("末帧后快照失败"),
+            "帧推进应持续进入快照"
+        );
+        hot.restore_state(&s0).expect("恢复根快照失败");
+        let s3 = hot.save_state().expect("恢复后快照失败");
+        assert_eq!(s3, s0, "应用根状态 + 主题/尺寸/输入框架状态应完整恢复");
+        let ev = lx_dev_host::LxHotEvent {
+            kind: lx_dev_host::LX_HOT_EV_POINTER,
+            flags: lx_dev_host::LX_HOT_POINTER_DOWN,
+            x: 12.0,
+            y: 10.0,
+            ..Default::default()
+        };
+        hot.event(&ev);
+        hot.frame(&desc, &mut rgba).expect("指针事件帧失败");
+        let s_ev = hot.save_state().expect("事件后快照失败");
+        assert_ne!(s_ev, s0, "输入稳定状态应随事件进入快照");
+        hot.restore_state(&s0).expect("恢复事件前快照失败");
+        assert_eq!(
+            hot.save_state().expect("恢复事件前快照后保存失败"),
+            s0,
+            "输入框架状态应随根快照完整恢复"
+        );
+        let bad = [1u8, 2, 3, 4];
+        let err = hot.restore_state(&bad).expect_err("坏快照应拒绝");
+        assert!(matches!(
+            err,
+            lx_dev_host::HotHostError::Module { code: 3, .. }
+        ));
+        let s4 = hot.save_state().expect("坏快照后快照失败");
+        assert_eq!(s4, s0, "坏快照失败后应保留旧状态");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

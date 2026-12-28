@@ -8,15 +8,24 @@
 // lx_hot_* 导出驱动，应用不出现任何热重载专用代码。
 //
 // 阶段边界：帧管线已打通 build_frame_themed + dispatch + render_widget 与 ABI 的
-// init/event/frame/save/restore/retire；窗口/事件循环接管在 lxpf 后端接入后补齐，
-// 框架持久状态（InputState/ThemeRuntime/过渡/HUD）的快照编码暂只覆盖应用根状态。
+// init/event/frame/save/restore/retire；根快照已包含应用根状态 S + 框架持久状态
+// （ThemeRuntime、逻辑尺寸、InputState 稳定子集、HudState/开关）；窗口/事件循环接管与
+// 过渡状态编码待 lxpf 后端和后续迁移补齐。
 
 use @bitmap::Bitmap
 use @dispatch::dispatch
 use @event::Event
+use @event::copy_ids
+use @event::copy_opt
 use @event::InputState
 use @event::Key
 use @event::MouseButton
+use @hud::HudState
+use @hud::HUD_DEFAULT_RIGHT
+use @hud::HUD_DEFAULT_TOP
+use @hud::hud_overlay_state
+use @hud::hud_state_new
+use @hud::hud_tick
 use @layout::BuildCtx
 use @layout::build_frame_themed
 use @paint::render_widget
@@ -32,6 +41,44 @@ pub trait App {
     fn snapshot(&self): Vec<u8>
     /// 用快照原地恢复根状态；失败返回 false 且保持原值。
     fn restore(&mut self, bytes: &[u8]): bool
+}
+
+/// 跨热重载保留的输入状态子集：只包含稳定状态，帧内边沿与函数指针不入快照。
+#[derive(Hot)]
+struct InputPersist {
+    px: f32,
+    py: f32,
+    buttons: i32,
+    hover: Vec<u64>,
+    prev_hover: Vec<u64>,
+    focus: u64?,
+    prev_focus: u64?,
+    press: u64?,
+    press_secondary: u64?,
+    press_middle: u64?,
+    clicks: u32,
+    click_id: u64?,
+    click_time: f64,
+    toggles: Vec<u64>,
+    clipboard: str,
+    zoom: f32,
+    modal_active: bool,
+    modal_id: u64?,
+    modal_prev_focus: u64?,
+    frame: u64,
+    replay_frame: u64,
+}
+
+/// lxui 统一运行时的根快照：应用根状态字节 + 框架持久状态（主题/尺寸/输入子集/HUD）。
+#[derive(Hot)]
+struct RuntimeSnapshot {
+    app: Vec<u8>,
+    theme: ThemeRuntime,
+    width: f32,
+    height: f32,
+    input: InputPersist,
+    hud: HudState,
+    hud_enabled: bool,
 }
 
 struct AppWrapper<S: HotState> {
@@ -79,6 +126,8 @@ struct RuntimeSlot {
     height: f32,
     events: Vec<Event>,
     quit_requested: bool,
+    hud: HudState,
+    hud_enabled: bool,
 }
 
 let mut g_slots: Vec<RuntimeSlot> = Vec::new()
@@ -103,10 +152,28 @@ pub fn run_app<S: HotState>(state: S, build: fn(&mut BuildCtx, &mut S, &mut Them
         height: 600.0f32,
         events: Vec::new(),
         quit_requested: false,
+        hud: hud_state_new(),
+        hud_enabled: false,
     })
     if g_hot_booting {
         return
     }
+}
+
+/// 开关统一运行时的悬浮 HUD（实时 FPS）。开关状态与 FPS 统计随根快照保留。
+pub fn set_hud_enabled(enabled: bool) {
+    if g_slots.len() == 0 {
+        return
+    }
+    g_slots[0].hud_enabled = enabled
+}
+
+/// 查询悬浮 HUD 是否开启。
+pub fn hud_enabled(): bool {
+    if g_slots.len() == 0 {
+        return false
+    }
+    return g_slots[0].hud_enabled
 }
 
 /// 向当前应用排队一个 lxui 事件（普通模式宿主/测试驱动用）。
@@ -118,7 +185,9 @@ pub fn push_event(ev: Event) {
 }
 
 /// 运行一帧：构建 → 派发 → 稳定重建 → 绘制为预乘 RGBA8 位图。
-fn render_slot(slot: &mut RuntimeSlot): Bitmap {
+/// `now_ms` 驱动框架 HUD 的 FPS 采样；开启 HUD 时在右上角叠加不挤压布局的浮层。
+fn render_slot(slot: &mut RuntimeSlot, now_ms: i64): Bitmap {
+    let _ = hud_tick(&mut slot.hud, now_ms)
     let mut ctx = BuildCtx::new(slot.width, slot.height)
     let first = build_frame_themed(&mut ctx, &mut slot.app, &mut slot.theme, build_dyn_app)
     let mut root = first.0
@@ -139,11 +208,23 @@ fn render_slot(slot: &mut RuntimeSlot): Bitmap {
     let final_tree = final_pair.1
     let theme = slot.theme.theme()
     let bg = theme.background
+    if slot.hud_enabled {
+        let mut kids: Vec<Widget> = Vec::new()
+        kids.push(final_root)
+        kids.push(hud_overlay_state(&slot.hud, &theme, HUD_DEFAULT_RIGHT, HUD_DEFAULT_TOP))
+        let stacked = Widget::stack(kids)
+        return render_widget(&stacked, slot.width, slot.height, bg, &theme, 1.0f32)
+    }
     return render_widget(&final_root, slot.width, slot.height, bg, &theme, 1.0f32)
 }
 
 /// 驱动当前应用渲染一帧（headless 测试/宿主帧循环共用）。
 pub fn app_runtime_frame(width: f32, height: f32): Bitmap {
+    return app_runtime_frame_at(width, height, monotonic_ms())
+}
+
+/// 指定时间戳驱动一帧（宿主帧调度/热重载 ABI 用来精确推进 HUD 与动画）。
+pub fn app_runtime_frame_at(width: f32, height: f32, now_ms: i64): Bitmap {
     if g_slots.len() == 0 {
         return Bitmap::new(0, 0)
     }
@@ -154,7 +235,78 @@ pub fn app_runtime_frame(width: f32, height: f32): Bitmap {
     if height > 0.0f32 {
         slot.height = height
     }
-    return render_slot(slot)
+    return render_slot(slot, now_ms)
+}
+
+fn slot_snapshot(slot: &RuntimeSlot): Vec<u8> {
+    let input = InputPersist {
+        px: slot.input.px,
+        py: slot.input.py,
+        buttons: slot.input.buttons,
+        hover: copy_ids(&slot.input.hover),
+        prev_hover: copy_ids(&slot.input.prev_hover),
+        focus: copy_opt(&slot.input.focus),
+        prev_focus: copy_opt(&slot.input.prev_focus),
+        press: copy_opt(&slot.input.press),
+        press_secondary: copy_opt(&slot.input.press_secondary),
+        press_middle: copy_opt(&slot.input.press_middle),
+        clicks: slot.input.clicks,
+        click_id: copy_opt(&slot.input.click_id),
+        click_time: slot.input.click_time,
+        toggles: copy_ids(&slot.input.toggles),
+        clipboard: slot.input.clipboard,
+        zoom: slot.input.zoom,
+        modal_active: slot.input.modal_active,
+        modal_id: copy_opt(&slot.input.modal_id),
+        modal_prev_focus: copy_opt(&slot.input.modal_prev_focus),
+        frame: slot.input.frame,
+        replay_frame: slot.input.replay_frame,
+    }
+    let snap = RuntimeSnapshot {
+        app: slot.app.snapshot(),
+        theme: slot.theme,
+        width: slot.width,
+        height: slot.height,
+        input: input,
+        hud: slot.hud,
+        hud_enabled: slot.hud_enabled,
+    }
+    return snap.hot_to_snapshot()
+}
+
+fn slot_restore(slot: &mut RuntimeSlot, bytes: &[u8]): bool {
+    let snap = RuntimeSnapshot::lx_hot_from_bytes(bytes) or { return false }
+    let ok = slot.app.restore(&snap.app[..])
+    if !ok {
+        return false
+    }
+    slot.theme = snap.theme
+    slot.width = snap.width
+    slot.height = snap.height
+    slot.input.px = snap.input.px
+    slot.input.py = snap.input.py
+    slot.input.buttons = snap.input.buttons
+    slot.input.hover = snap.input.hover
+    slot.input.prev_hover = snap.input.prev_hover
+    slot.input.focus = snap.input.focus
+    slot.input.prev_focus = snap.input.prev_focus
+    slot.input.press = snap.input.press
+    slot.input.press_secondary = snap.input.press_secondary
+    slot.input.press_middle = snap.input.press_middle
+    slot.input.clicks = snap.input.clicks
+    slot.input.click_id = snap.input.click_id
+    slot.input.click_time = snap.input.click_time
+    slot.input.toggles = snap.input.toggles
+    slot.input.clipboard = snap.input.clipboard
+    slot.input.zoom = snap.input.zoom
+    slot.input.modal_active = snap.input.modal_active
+    slot.input.modal_id = snap.input.modal_id
+    slot.input.modal_prev_focus = snap.input.modal_prev_focus
+    slot.input.frame = snap.input.frame
+    slot.input.replay_frame = snap.input.replay_frame
+    slot.hud = snap.hud
+    slot.hud_enabled = snap.hud_enabled
+    return true
 }
 
 // ---- C ABI 薄访问器（由包内 ffi/hot_abi.c 提供，应用无需声明） ----
@@ -285,7 +437,7 @@ pub fn lxui_hot_init_impl(cfg: Ptr<()>, state: Ptr<()>, state_len: u64, out: Ptr
     }
     if state_len > 0u64 {
         let bytes = read_bytes(state, state_len)
-        let ok = g_slots[0].app.restore(&bytes[..])
+        let ok = slot_restore(&mut g_slots[0], &bytes[..])
         if !ok {
             result_set(out, 3)
             return 3
@@ -352,12 +504,12 @@ pub fn lxui_hot_frame_impl(desc: Ptr<()>, rgba: Ptr<()>, bytes: u64, out: Ptr<()
     }
     g_slots[0].width = w as f32
     g_slots[0].height = h as f32
-    let bmp = app_runtime_frame(w as f32, h as f32)
+    let now_ms = desc_time_ms(desc)
+    let bmp = app_runtime_frame_at(w as f32, h as f32, now_ms as i64)
     let rc = blit_rgba(rgba, bytes, &bmp.pixels[..])
     if rc != 0 {
         return 3
     }
-    let now_ms = desc_time_ms(desc)
     frame_info_set(out, w, h, sc, 1, now_ms)
     return 0
 }
@@ -367,7 +519,7 @@ pub fn lxui_hot_save_state_impl(buf: Ptr<()>, len: Ptr<()>): i32 {
     if g_slots.len() == 0 {
         return 1
     }
-    let snap = g_slots[0].app.snapshot()
+    let snap = slot_snapshot(&g_slots[0])
     return save_alloc(buf, len, &snap[..])
 }
 
@@ -382,7 +534,7 @@ pub fn lxui_hot_restore_state_impl(buf: Ptr<()>, len: u64): i32 {
         return 1
     }
     let bytes = read_bytes(buf, len)
-    let ok = g_slots[0].app.restore(&bytes[..])
+    let ok = slot_restore(&mut g_slots[0], &bytes[..])
     if !ok {
         return 3
     }
