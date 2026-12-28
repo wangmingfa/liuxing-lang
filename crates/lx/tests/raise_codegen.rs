@@ -109,3 +109,11 @@ fn raise_or_compound_runs() {
 fn raise_pure_adapter_runs() {
     assert_eq!(run_core("raise_adapter.lx"), "4\n12\n6\n12\n8\n-2\n12\n");
 }
+
+#[test]
+fn raise_iter_consumers_run() {
+    assert_eq!(
+        run_core("raise_iter_consumers.lx"),
+        "12\ntrue\ntrue\n3\n2\n30\n2\n1\n11\n-1\nerr_fe\ntrue\nfalse\n1\n0\n-1\n0\n0\n-1\n"
+    );
+}

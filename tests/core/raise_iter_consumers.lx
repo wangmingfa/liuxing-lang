@@ -1,0 +1,43 @@
+// 急切 Iter 消费端接受抛错回调回归（错误路径设计稿 v2 §5.5）。
+fn bad(x: i32): i32 raise str {
+    if x < 0 { raise "neg" }
+    x * 2
+}
+fn maybe_ten(x: i32): i32? raise str {
+    if x < 0 { raise "neg" }
+    if x > 2 { Some(x * 10) } else { let n: i32? = None; n }
+}
+fn run_ok() {
+    let mut v: Vec<i32> = Vec::new();
+    v.push(1); v.push(2); v.push(3);
+    println(v.iter().fold(0, (a, x) => a + bad(x)) or { let _ = e; -1 })
+    v.iter().for_each((x) => { let _ = bad(x) }) or { let _ = e; () }
+    println(v.iter().any((x) => bad(x) > 4) or { let _ = e; false })
+    println(v.iter().all((x) => bad(x) > 1) or { let _ = e; false })
+    println((v.iter().find((x) => bad(x) > 4) or { let _ = e; let n: i32? = None; n }) or -1)
+    println((v.iter().position((x) => bad(x) > 4) or { let _ = e; let n: usize? = None; n }) or 99)
+    println((v.iter().find_map(maybe_ten) or { let _ = e; let n: i32? = None; n }) or -1)
+    let parts = (v.iter().partition((x) => bad(x) > 2) or { let _ = e; let z1: Vec<i32> = Vec::new(); let z2: Vec<i32> = Vec::new(); (z1, z2) })
+    println(parts.0.len())
+    println(parts.1.len())
+    println((v.iter().reduce((a, b) => a + bad(b)) or { let _ = e; let n: i32? = None; n }) or -1)
+}
+fn run_err() {
+    let mut n: Vec<i32> = Vec::new();
+    n.push(1); n.push(-2); n.push(3);
+    println(n.iter().fold(0, (a, x) => a + bad(x)) or { let _ = e; -1 })
+    n.iter().for_each((x) => { let _ = bad(x) }) or { let _ = e; println("err_fe") }
+    println(n.iter().any((x) => bad(x) > 0) or { let _ = e; false })
+    println(n.iter().all((x) => bad(x) > 0) or { let _ = e; false })
+    println((n.iter().find((x) => bad(x) > 0) or { let _ = e; let q: i32? = None; q }) or -1)
+    println((n.iter().position((x) => bad(x) > 0) or { let _ = e; let q: usize? = None; q }) or 99)
+    println((n.iter().find_map(maybe_ten) or { let _ = e; let q: i32? = None; q }) or -1)
+    let parts = (n.iter().partition((x) => bad(x) > 2) or { let _ = e; let z1: Vec<i32> = Vec::new(); let z2: Vec<i32> = Vec::new(); (z1, z2) })
+    println(parts.0.len())
+    println(parts.1.len())
+    println((n.iter().reduce((a, b) => a + bad(b)) or { let _ = e; let q: i32? = None; q }) or -1)
+}
+fn main() {
+    run_ok();
+    run_err();
+}

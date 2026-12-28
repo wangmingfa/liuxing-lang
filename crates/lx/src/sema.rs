@@ -17151,11 +17151,18 @@ impl Checker {
                         if args.len() != 1 {
                             self.err("LX0210", "`map` 需要 1 个闭包参数");
                         }
-                        // 与 Vec::map 同一套反推：结果元素类型取自闭包体
-                        let out = args
+                        // 惰性适配器暂不携带错误位：先按 raise? 推断效应，若会抛错则
+                        // 明确报 LX0351（而不是让 codegen 按纯回调误读 Result）。
+                        let (out, eff) = args
                             .first()
-                            .map(|a| self.closure_ret_of(a, &[elem.clone()], name))
-                            .unwrap_or(Ty::Error);
+                            .map(|a| self.closure_ret_eff_of(a, &[elem.clone()], name, Eff::Poly))
+                            .unwrap_or((Ty::Error, Eff::Pure));
+                        if matches!(eff, Eff::Raise(_)) {
+                            self.err(
+                                "LX0351",
+                                "`Iter::map` 是惰性适配器，暂不支持抛错闭包；请先 `collect()` 后用 `Vec::map`（已支持 raise），或改用急切消费端 `for_each`/`fold`/`find` 等",
+                            );
+                        }
                         return Ty::Named {
                             name: "Iter".into(),
                             args: vec![out],
@@ -17180,10 +17187,16 @@ impl Checker {
                         if args.len() != 1 {
                             self.err("LX0210", "`flat_map` 需要 1 个闭包参数");
                         }
-                        let ret = args
+                        let (ret, eff) = args
                             .first()
-                            .map(|a| self.closure_ret_of(a, &[elem.clone()], name))
-                            .unwrap_or(Ty::Error);
+                            .map(|a| self.closure_ret_eff_of(a, &[elem.clone()], name, Eff::Poly))
+                            .unwrap_or((Ty::Error, Eff::Pure));
+                        if matches!(eff, Eff::Raise(_)) {
+                            self.err(
+                                "LX0351",
+                                "`Iter::flat_map` 是惰性适配器，暂不支持抛错闭包；请把抛错逻辑移到急切消费端（`for_each`/`fold`/`find` 等）里，或先用纯闭包摊平",
+                            );
+                        }
                         let out = match &ret {
                             Ty::Named { name: n2, args: a2 } if n2 == "Iter" && a2.len() == 1 => {
                                 a2[0].clone()
@@ -17209,16 +17222,17 @@ impl Checker {
                         if args.len() != 1 {
                             self.err("LX0210", "`filter` 需要 1 个闭包参数");
                         }
-                        let want = Ty::Fn {
-                            is_mut: false,
-                            params: vec![elem.clone()],
-                            ret: Box::new(Ty::Bool),
-                            err: Eff::Pure,
-                        };
                         if let Some(a) = args.first() {
-                            let at = self.expr(a, Some(&want));
-                            if !self.fn_shape_ok(&at, &want) {
+                            let (ret, eff) =
+                                self.closure_ret_eff_of(a, &[elem.clone()], name, Eff::Poly);
+                            if !ret.is_error() && !self.compatible(&ret, &Ty::Bool) {
                                 self.err("LX0211", "`filter` 需要一个 `fn(T): bool` 闭包");
+                            }
+                            if matches!(eff, Eff::Raise(_)) {
+                                self.err(
+                                    "LX0351",
+                                    "`Iter::filter` 是惰性适配器，暂不支持抛错闭包；请先 `collect()` 后用 `Vec::filter`（已支持 raise），或改用急切消费端 `for_each`/`fold`/`find` 等",
+                                );
                             }
                         }
                         return Ty::Named {
@@ -17373,14 +17387,13 @@ impl Checker {
                             return Ty::Error;
                         }
                         let acc = self.expr(&args[0], None);
-                        let want = Ty::Fn {
-                            is_mut: false,
-                            params: vec![acc.clone(), elem.clone()],
-                            ret: Box::new(acc.clone()),
-                            err: Eff::Pure,
-                        };
-                        let at = self.expr(&args[1], Some(&want));
-                        if !self.fn_shape_ok(&at, &want) {
+                        let (ret, eff) = self.closure_ret_eff_of(
+                            &args[1],
+                            &[acc.clone(), elem.clone()],
+                            name,
+                            Eff::Poly,
+                        );
+                        if !ret.is_error() && !self.compatible(&ret, &acc) {
                             self.err(
                                 "LX0211",
                                 format!(
@@ -17390,69 +17403,56 @@ impl Checker {
                                 ),
                             );
                         }
+                        if let Eff::Raise(e) = eff {
+                            self.pending_call_err = Some(*e);
+                        }
                         return acc;
                     }
-                    "for_each" => {
-                        if args.len() != 1 {
-                            self.err("LX0210", "`for_each` 需要 1 个闭包参数");
-                        }
-                        let want = Ty::Fn {
-                            is_mut: false,
-                            params: vec![elem.clone()],
-                            ret: Box::new(Ty::Unit),
-                            err: Eff::Pure,
-                        };
-                        if let Some(a) = args.first() {
-                            let at = self.expr(a, Some(&want));
-                            if !self.fn_shape_ok(&at, &want) {
-                                self.err("LX0211", "`for_each` 需要一个 `fn(T)` 闭包");
-                            }
-                        }
-                        return Ty::Unit;
-                    }
-                    "any" | "all" => {
+                    "for_each" | "any" | "all" => {
                         if args.len() != 1 {
                             self.err("LX0210", format!("`{name}` 需要 1 个闭包参数"));
+                            return Ty::Unit;
                         }
-                        let want = Ty::Fn {
-                            is_mut: false,
-                            params: vec![elem.clone()],
-                            ret: Box::new(Ty::Bool),
-                            err: Eff::Pure,
+                        let want_ret = if name == "for_each" {
+                            Ty::Unit
+                        } else {
+                            Ty::Bool
                         };
-                        if let Some(a) = args.first() {
-                            let at = self.expr(a, Some(&want));
-                            if !self.fn_shape_ok(&at, &want) {
-                                self.err("LX0211", format!("`{name}` 需要一个 `fn(T): bool` 闭包"));
-                            }
+                        let (ret, eff) =
+                            self.closure_ret_eff_of(&args[0], &[elem.clone()], name, Eff::Poly);
+                        if !ret.is_error() && !self.compatible(&ret, &want_ret) {
+                            self.err(
+                                "LX0211",
+                                if name == "for_each" {
+                                    "`for_each` 需要一个 `fn(T)` 闭包".to_string()
+                                } else {
+                                    format!("`{name}` 需要一个 `fn(T): bool` 闭包")
+                                },
+                            );
                         }
-                        return Ty::Bool;
+                        if let Eff::Raise(e) = eff {
+                            self.pending_call_err = Some(*e);
+                        }
+                        return want_ret;
                     }
                     // ---- Iter 消费与适配（对齐 Rust Iterator 同名语义）----
-                    "find" | "position" | "take_while" | "skip_while" => {
+                    "find" | "position" => {
                         if args.len() != 1 {
                             self.err("LX0210", format!("`{name}` 需要 1 个闭包参数"));
+                            return Ty::Error;
                         }
-                        let want = Ty::Fn {
-                            is_mut: false,
-                            params: vec![elem.clone()],
-                            ret: Box::new(Ty::Bool),
-                            err: Eff::Pure,
-                        };
-                        if let Some(a) = args.first() {
-                            let at = self.expr(a, Some(&want));
-                            if !self.fn_shape_ok(&at, &want) {
-                                self.err("LX0211", format!("`{name}` 需要一个 `fn(T): bool` 闭包"));
-                            }
+                        let (ret, eff) =
+                            self.closure_ret_eff_of(&args[0], &[elem.clone()], name, Eff::Poly);
+                        if !ret.is_error() && !self.compatible(&ret, &Ty::Bool) {
+                            self.err("LX0211", format!("`{name}` 需要一个 `fn(T): bool` 闭包"));
+                        }
+                        if let Eff::Raise(e) = eff {
+                            self.pending_call_err = Some(*e);
                         }
                         return match name {
                             "position" => Ty::Named {
                                 name: "Option".into(),
                                 args: vec![Ty::Int(IntTy::Usize)],
-                            },
-                            "take_while" | "skip_while" => Ty::Named {
-                                name: "Iter".into(),
-                                args: vec![elem],
                             },
                             _ => Ty::Named {
                                 name: "Option".into(),
@@ -17460,15 +17460,43 @@ impl Checker {
                             },
                         };
                     }
+                    // 谓词驱动的惰性适配器：与 map/filter 一样暂不携带错误位。
+                    "take_while" | "skip_while" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", format!("`{name}` 需要 1 个闭包参数"));
+                        }
+                        if let Some(a) = args.first() {
+                            let (ret, eff) =
+                                self.closure_ret_eff_of(a, &[elem.clone()], name, Eff::Poly);
+                            if !ret.is_error() && !self.compatible(&ret, &Ty::Bool) {
+                                self.err("LX0211", format!("`{name}` 需要一个 `fn(T): bool` 闭包"));
+                            }
+                            if matches!(eff, Eff::Raise(_)) {
+                                self.err(
+                                    "LX0351",
+                                    format!(
+                                        "`Iter::{name}` 是惰性适配器，暂不支持抛错闭包；请先用纯谓词筛选，或在急切消费端（`for_each`/`fold`/`find` 等）里抛错"
+                                    ),
+                                );
+                            }
+                        }
+                        return Ty::Named {
+                            name: "Iter".into(),
+                            args: vec![elem],
+                        };
+                    }
                     "find_map" => {
                         if args.len() != 1 {
                             self.err("LX0210", "`find_map` 需要 1 个闭包参数");
                             return Ty::Error;
                         }
-                        let ret = args
+                        let (ret, eff) = args
                             .first()
-                            .map(|a| self.closure_ret_of(a, &[elem.clone()], name))
-                            .unwrap_or(Ty::Error);
+                            .map(|a| self.closure_ret_eff_of(a, &[elem.clone()], name, Eff::Poly))
+                            .unwrap_or((Ty::Error, Eff::Pure));
+                        if let Eff::Raise(e) = eff {
+                            self.pending_call_err = Some(*e);
+                        }
                         let u = match &ret {
                             Ty::Named { name: n2, args: a2 } if n2 == "Option" && a2.len() == 1 => {
                                 a2[0].clone()
@@ -17494,16 +17522,14 @@ impl Checker {
                         if args.len() != 1 {
                             self.err("LX0210", "`partition` 需要 1 个闭包参数");
                         }
-                        let want = Ty::Fn {
-                            is_mut: false,
-                            params: vec![elem.clone()],
-                            ret: Box::new(Ty::Bool),
-                            err: Eff::Pure,
-                        };
                         if let Some(a) = args.first() {
-                            let at = self.expr(a, Some(&want));
-                            if !self.fn_shape_ok(&at, &want) {
+                            let (ret, eff) =
+                                self.closure_ret_eff_of(a, &[elem.clone()], name, Eff::Poly);
+                            if !ret.is_error() && !self.compatible(&ret, &Ty::Bool) {
                                 self.err("LX0211", "`partition` 需要一个 `fn(T): bool` 闭包");
+                            }
+                            if let Eff::Raise(e) = eff {
+                                self.pending_call_err = Some(*e);
                             }
                         }
                         let v = Ty::Named {
@@ -17516,16 +17542,18 @@ impl Checker {
                         if args.len() != 1 {
                             self.err("LX0210", "`reduce` 需要 1 个闭包参数");
                         }
-                        let want = Ty::Fn {
-                            is_mut: false,
-                            params: vec![elem.clone(), elem.clone()],
-                            ret: Box::new(elem.clone()),
-                            err: Eff::Pure,
-                        };
                         if let Some(a) = args.first() {
-                            let at = self.expr(a, Some(&want));
-                            if !self.fn_shape_ok(&at, &want) {
+                            let (ret, eff) = self.closure_ret_eff_of(
+                                a,
+                                &[elem.clone(), elem.clone()],
+                                name,
+                                Eff::Poly,
+                            );
+                            if !ret.is_error() && !self.compatible(&ret, &elem) {
                                 self.err("LX0211", "`reduce` 需要一个 `fn(T, T): T` 闭包");
+                            }
+                            if let Eff::Raise(e) = eff {
+                                self.pending_call_err = Some(*e);
                             }
                         }
                         return Ty::Named {

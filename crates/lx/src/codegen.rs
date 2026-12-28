@@ -48071,6 +48071,37 @@ static void __N___clear(__N__ *m) {
                 self.block_id += 1;
                 let id = self.block_id;
                 let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
+                let call_ret = match &ft {
+                    Some(CTy::Closure { ret, .. }) => (**ret).clone(),
+                    _ => acc.clone(),
+                };
+                if let Some((res_named, _ok_ty, err_ty)) = self.cty_result_parts(&call_ret) {
+                    let Some(out_res) =
+                        self.instantiate_enum("Result", &[acc.clone(), err_ty.clone()])
+                    else {
+                        self.err("LX0251", "内建 `Result<T, E>` 实例化失败", span);
+                        return Some(("0".into(), Some(CTy::Unit)));
+                    };
+                    let call = self.closure_call(
+                        &format!("_f{id}"),
+                        &ft,
+                        &params,
+                        &res_named,
+                        &[format!("_acc{id}"), format!("_x{id}")],
+                    );
+                    return Some((
+                        format!(
+                            "__extension__ ({{ lx_closure _f{id} = {fc}; {hdecl} \
+                             {} _acc{id} = {ic}; {e} _x{id}; {out_res} _res{id}; _res{id}.tag = 0; \
+                             while (LX_IT_NEXT({hv}, &_x{id})) {{ {res_named} _c{id} = {call}; \
+                             if (_c{id}.tag != 0) {{ _res{id}.tag = 1; _res{id}.u.Err.f0 = _c{id}.u.Err.f0; break; }} \
+                             _acc{id} = _c{id}.u.Ok.f0; }} \
+                             if (_res{id}.tag == 0) {{ _res{id}.u.Ok.f0 = _acc{id}; }} _res{id}; }})",
+                            acc.c()
+                        ),
+                        Some(CTy::Named(out_res)),
+                    ));
+                }
                 let call = self.closure_call(
                     &format!("_f{id}"),
                     &ft,
@@ -48109,6 +48140,65 @@ static void __N___clear(__N__ *m) {
                 self.block_id += 1;
                 let id = self.block_id;
                 let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
+                let call_ret = match &ft {
+                    Some(CTy::Closure { ret, .. }) => (**ret).clone(),
+                    _ => cret.clone(),
+                };
+                if let Some((res_named, _ok_ty, err_ty)) = self.cty_result_parts(&call_ret) {
+                    let Some(out_res) =
+                        self.instantiate_enum("Result", &[cret.clone(), err_ty.clone()])
+                    else {
+                        self.err("LX0251", "内建 `Result<T, E>` 实例化失败", span);
+                        return Some(("0".into(), Some(CTy::Unit)));
+                    };
+                    let call = self.closure_call(
+                        &format!("_f{id}"),
+                        &ft,
+                        std::slice::from_ref(&elem),
+                        &res_named,
+                        &[format!("_x{id}")],
+                    );
+                    let (ok_init, inner, ok_tail) = match name {
+                        "for_each" => (
+                            String::new(),
+                            format!(
+                                "{res_named} _c{id} = {call}; \
+                                 if (_c{id}.tag != 0) {{ _res{id}.tag = 1; _res{id}.u.Err.f0 = _c{id}.u.Err.f0; break; }}"
+                            ),
+                            "if (_res{id}.tag == 0) { _res{id}.u.Ok.f0 = 0; }".to_string(),
+                        ),
+                        "any" => (
+                            "bool _ok{id} = false; ".to_string(),
+                            format!(
+                                "{res_named} _c{id} = {call}; \
+                                 if (_c{id}.tag != 0) {{ _res{id}.tag = 1; _res{id}.u.Err.f0 = _c{id}.u.Err.f0; break; }} \
+                                 if (_c{id}.u.Ok.f0) {{ _ok{id} = true; break; }}"
+                            ),
+                            "if (_res{id}.tag == 0) { _res{id}.u.Ok.f0 = _ok{id}; }".to_string(),
+                        ),
+                        _ => (
+                            "bool _ok{id} = true; ".to_string(),
+                            format!(
+                                "{res_named} _c{id} = {call}; \
+                                 if (_c{id}.tag != 0) {{ _res{id}.tag = 1; _res{id}.u.Err.f0 = _c{id}.u.Err.f0; break; }} \
+                                 if (!_c{id}.u.Ok.f0) {{ _ok{id} = false; break; }}"
+                            ),
+                            "if (_res{id}.tag == 0) { _res{id}.u.Ok.f0 = _ok{id}; }".to_string(),
+                        ),
+                    };
+                    let ids = id.to_string();
+                    let ok_init = ok_init.replace("{id}", &ids);
+                    let inner = inner.replace("{id}", &ids);
+                    let ok_tail = ok_tail.replace("{id}", &ids);
+                    return Some((
+                        format!(
+                            "__extension__ ({{ lx_closure _f{id} = {fc}; {hdecl} \
+                             {e} _x{id}; {out_res} _res{id}; _res{id}.tag = 0; {ok_init}\
+                             while (LX_IT_NEXT({hv}, &_x{id})) {{ {inner} }} {ok_tail} _res{id}; }})"
+                        ),
+                        Some(CTy::Named(out_res)),
+                    ));
+                }
                 let call = self.closure_call(
                     &format!("_f{id}"),
                     &ft,
@@ -48174,13 +48264,6 @@ static void __N___clear(__N__ *m) {
                 self.block_id += 1;
                 let id = self.block_id;
                 let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
-                let call = self.closure_call(
-                    &format!("_f{id}"),
-                    &ft,
-                    std::slice::from_ref(&elem),
-                    "bool",
-                    &[format!("_x{id}")],
-                );
                 let (idx_init, idx_step, some_expr) = if name == "position" {
                     (
                         format!("uint64_t _i{id} = 0; "),
@@ -48194,6 +48277,44 @@ static void __N___clear(__N__ *m) {
                         format!("_r{id}.u.Some.f0 = _x{id};"),
                     )
                 };
+                let call_ret = match &ft {
+                    Some(CTy::Closure { ret, .. }) => (**ret).clone(),
+                    _ => CTy::Bool,
+                };
+                if let Some((res_named, _ok_ty, err_ty)) = self.cty_result_parts(&call_ret) {
+                    let Some(out_res) =
+                        self.instantiate_enum("Result", &[CTy::Named(opt.clone()), err_ty.clone()])
+                    else {
+                        self.err("LX0251", "内建 `Result<T, E>` 实例化失败", span);
+                        return Some(("0".into(), Some(CTy::Unit)));
+                    };
+                    let call = self.closure_call(
+                        &format!("_f{id}"),
+                        &ft,
+                        std::slice::from_ref(&elem),
+                        &res_named,
+                        &[format!("_x{id}")],
+                    );
+                    return Some((
+                        format!(
+                            "__extension__ ({{ lx_closure _f{id} = {fc}; {hdecl} \
+                             {idx_init}{e} _x{id}; {opt} _r{id}; _r{id}.tag = {none}; \
+                             {out_res} _res{id}; _res{id}.tag = 0; \
+                             while (LX_IT_NEXT({hv}, &_x{id})) {{ {res_named} _c{id} = {call}; \
+                             if (_c{id}.tag != 0) {{ _res{id}.tag = 1; _res{id}.u.Err.f0 = _c{id}.u.Err.f0; break; }} \
+                             if (_c{id}.u.Ok.f0) {{ _r{id}.tag = {some}; {some_expr} break; }}{idx_step} }} \
+                             if (_res{id}.tag == 0) {{ _res{id}.u.Ok.f0 = _r{id}; }} _res{id}; }})"
+                        ),
+                        Some(CTy::Named(out_res)),
+                    ));
+                }
+                let call = self.closure_call(
+                    &format!("_f{id}"),
+                    &ft,
+                    std::slice::from_ref(&elem),
+                    "bool",
+                    &[format!("_x{id}")],
+                );
                 return Some((
                     format!(
                         "__extension__ ({{ lx_closure _f{id} = {fc}; {hdecl} \
@@ -48217,9 +48338,15 @@ static void __N___clear(__N__ *m) {
                         ret: Box::new(CTy::Unit),
                     }),
                 );
-                let ret = match &ft {
+                let call_ret = match &ft {
                     Some(CTy::Closure { ret, .. }) => (**ret).clone(),
                     _ => CTy::Unit,
+                };
+                // 抛错回调返回 `Result<Option<U>, E>`，先剥掉 Result 外壳再找 U。
+                let result_parts = self.cty_result_parts(&call_ret);
+                let ret = match &result_parts {
+                    Some((_rn, ok, _e)) => ok.clone(),
+                    None => call_ret.clone(),
                 };
                 let u = match &ret {
                     CTy::Named(n) if n.starts_with("Option__") => self
@@ -48240,6 +48367,34 @@ static void __N___clear(__N__ *m) {
                 self.block_id += 1;
                 let id = self.block_id;
                 let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
+                if let Some((res_named, _ok_ty, err_ty)) = result_parts {
+                    let Some(out_res) =
+                        self.instantiate_enum("Result", &[CTy::Named(opt.clone()), err_ty.clone()])
+                    else {
+                        self.err("LX0251", "内建 `Result<T, E>` 实例化失败", span);
+                        return Some(("0".into(), Some(CTy::Unit)));
+                    };
+                    let call = self.closure_call(
+                        &format!("_f{id}"),
+                        &ft,
+                        std::slice::from_ref(&elem),
+                        &res_named,
+                        &[format!("_x{id}")],
+                    );
+                    return Some((
+                        format!(
+                            "__extension__ ({{ lx_closure _f{id} = {fc}; {hdecl} \
+                             {e} _x{id}; {opt} _r{id}; {opt} _t{id}; _r{id}.tag = {none}; \
+                             {out_res} _res{id}; _res{id}.tag = 0; \
+                             while (LX_IT_NEXT({hv}, &_x{id})) {{ {res_named} _c{id} = {call}; \
+                             if (_c{id}.tag != 0) {{ _res{id}.tag = 1; _res{id}.u.Err.f0 = _c{id}.u.Err.f0; break; }} \
+                             _t{id} = _c{id}.u.Ok.f0; \
+                             if (_t{id}.tag == {some}) {{ _r{id} = _t{id}; break; }} }} \
+                             if (_res{id}.tag == 0) {{ _res{id}.u.Ok.f0 = _r{id}; }} _res{id}; }})"
+                        ),
+                        Some(CTy::Named(out_res)),
+                    ));
+                }
                 let call = self.closure_call(
                     &format!("_f{id}"),
                     &ft,
@@ -48273,6 +48428,46 @@ static void __N___clear(__N__ *m) {
                 self.block_id += 1;
                 let id = self.block_id;
                 let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
+                let vname = self.ensure_vec(&elem);
+                let ts = vec![
+                    CTy::Vec(Box::new(elem.clone())),
+                    CTy::Vec(Box::new(elem.clone())),
+                ];
+                let tname = self.ensure_tuple(&ts);
+                let call_ret = match &ft {
+                    Some(CTy::Closure { ret, .. }) => (**ret).clone(),
+                    _ => CTy::Bool,
+                };
+                if let Some((res_named, _ok_ty, err_ty)) = self.cty_result_parts(&call_ret) {
+                    let Some(out_res) =
+                        self.instantiate_enum("Result", &[CTy::Tuple(ts.clone()), err_ty.clone()])
+                    else {
+                        self.err("LX0251", "内建 `Result<T, E>` 实例化失败", span);
+                        return Some(("0".into(), Some(CTy::Unit)));
+                    };
+                    let call = self.closure_call(
+                        &format!("_f{id}"),
+                        &ft,
+                        std::slice::from_ref(&elem),
+                        &res_named,
+                        &[format!("_x{id}")],
+                    );
+                    return Some((
+                        format!(
+                            "__extension__ ({{ lx_closure _f{id} = {fc}; {hdecl} \
+                             {vname} _a{id} = {vname}_new(); {vname} _b{id} = {vname}_new(); \
+                             {out_res} _res{id}; _res{id}.tag = 0; \
+                             {e} _x{id}; while (LX_IT_NEXT({hv}, &_x{id})) {{ \
+                             {res_named} _c{id} = {call}; \
+                             if (_c{id}.tag != 0) {{ _res{id}.tag = 1; _res{id}.u.Err.f0 = _c{id}.u.Err.f0; break; }} \
+                             if (_c{id}.u.Ok.f0) {{ {vname}_push(&_a{id}, _x{id}); }} \
+                             else {{ {vname}_push(&_b{id}, _x{id}); }} }} \
+                             if (_res{id}.tag == 0) {{ {tname} _t{id}; _t{id}.f0 = _a{id}; _t{id}.f1 = _b{id}; _res{id}.u.Ok.f0 = _t{id}; }} \
+                             _res{id}; }})"
+                        ),
+                        Some(CTy::Named(out_res)),
+                    ));
+                }
                 let call = self.closure_call(
                     &format!("_f{id}"),
                     &ft,
@@ -48280,12 +48475,6 @@ static void __N___clear(__N__ *m) {
                     "bool",
                     &[format!("_x{id}")],
                 );
-                let vname = self.ensure_vec(&elem);
-                let ts = vec![
-                    CTy::Vec(Box::new(elem.clone())),
-                    CTy::Vec(Box::new(elem.clone())),
-                ];
-                let tname = self.ensure_tuple(&ts);
                 return Some((
                     format!(
                         "__extension__ ({{ lx_closure _f{id} = {fc}; {hdecl} \
@@ -48317,6 +48506,39 @@ static void __N___clear(__N__ *m) {
                 self.block_id += 1;
                 let id = self.block_id;
                 let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
+                let call_ret = match &ft {
+                    Some(CTy::Closure { ret, .. }) => (**ret).clone(),
+                    _ => elem.clone(),
+                };
+                if let Some((res_named, _ok_ty, err_ty)) = self.cty_result_parts(&call_ret) {
+                    let Some(out_res) =
+                        self.instantiate_enum("Result", &[CTy::Named(opt.clone()), err_ty.clone()])
+                    else {
+                        self.err("LX0251", "内建 `Result<T, E>` 实例化失败", span);
+                        return Some(("0".into(), Some(CTy::Unit)));
+                    };
+                    let call = self.closure_call(
+                        &format!("_f{id}"),
+                        &ft,
+                        &[elem.clone(), elem.clone()],
+                        &res_named,
+                        &[format!("_a{id}"), format!("_x{id}")],
+                    );
+                    return Some((
+                        format!(
+                            "__extension__ ({{ lx_closure _f{id} = {fc}; {hdecl} \
+                             {e} _x{id}; {opt} _r{id}; _r{id}.tag = {none}; \
+                             {out_res} _res{id}; _res{id}.tag = 0; \
+                             if (LX_IT_NEXT({hv}, &_x{id})) {{ {e} _a{id} = _x{id}; \
+                             while (LX_IT_NEXT({hv}, &_x{id})) {{ {res_named} _c{id} = {call}; \
+                             if (_c{id}.tag != 0) {{ _res{id}.tag = 1; _res{id}.u.Err.f0 = _c{id}.u.Err.f0; break; }} \
+                             _a{id} = _c{id}.u.Ok.f0; }} \
+                             if (_res{id}.tag == 0) {{ _r{id}.tag = {some}; _r{id}.u.Some.f0 = _a{id}; }} }} \
+                             if (_res{id}.tag == 0) {{ _res{id}.u.Ok.f0 = _r{id}; }} _res{id}; }})"
+                        ),
+                        Some(CTy::Named(out_res)),
+                    ));
+                }
                 let call = self.closure_call(
                     &format!("_f{id}"),
                     &ft,
@@ -48409,6 +48631,25 @@ static void __N___clear(__N__ *m) {
                 ));
             }
             _ => {}
+        }
+        None
+    }
+
+    /// 若类型是 `Result<Ok, Err>` 的实例，返回 `(枚举名, Ok 类型, Err 类型)`。
+    fn cty_result_parts(&self, t: &CTy) -> Option<(String, CTy, CTy)> {
+        if let CTy::Named(en) = t {
+            if self
+                .inst_base
+                .get(en)
+                .map(|b| b == "Result")
+                .unwrap_or(false)
+            {
+                if let Some(args) = self.inst_args.get(en) {
+                    if args.len() == 2 {
+                        return Some((en.clone(), args[0].clone(), args[1].clone()));
+                    }
+                }
+            }
         }
         None
     }
