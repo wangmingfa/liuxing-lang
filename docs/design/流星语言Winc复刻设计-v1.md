@@ -1220,3 +1220,12 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **状态与事件（`packages/linc/editor.lx` / `app.lx`）**：`Editor` 新增 `tab_close_hover: i32`（-1=无）与 `set_tab_close_hover`；`app.lx` 在鼠标移动/抬起时以 `tab_close_hit` 同步（变化才触发重绘），点击 `HitTarget::TabClose(idx)` 关闭后按指针新位置重算悬停，避免残留高亮。
 - **回归**：`interaction_check::check_immersive_chrome` 断言非活动标签右端也命中各自 `TabClose`、两个标签右端均存在 × 图标像素、悬停 tab 0 的关闭按钮区域变化 >120 像素且 tab 1 关闭按钮逐像素不变、移出后恢复原帧。
 - **验证**：`lx check packages/linc` 46 passed、`interaction_check=ok`、改动 `.lx` 的 `lx fmt --check`、`cargo fmt --all --check`。
+
+## 77. 2026-12-28 侧栏顶部改为文件/Git 双图标切换（参照 Winc）
+
+- **需求**：用户截图圈出 Linc 侧栏顶部的 `EXPLORER` 文本与右侧单个 Git 切换按钮，要求参照 Winc 活动栏改成两个图标在文件与 Git 视图间切换。
+- **实现（`packages/linc/view.lx` / `packages/linc/app.lx`）**：
+  - 删除 `build_chrome_at` 中的 `EXPLORER`/`SOURCE CONTROL` 文本标题与单个 `git_branch` 按钮；在折叠按钮右侧（`SIDEBAR_VIEW_X=98`，垂直中心 `chrome_center_y()=24`）绘制外层圆角 8 的胶囊底（`foreground.alpha(0.05)`，内边距 2pt）和两个并排 24×24 圆角 6 按钮（间隔 2pt）：`files` 图标表示文件（Explorer），`git_branch` 图标表示 Git（Source Control）。
+  - 当前视图按钮底 `foreground.alpha(0.12)`、图标前景亮色；非当前视图图标 `muted_foreground`、悬停时提亮为 `foreground` 并叠加 `foreground.alpha(0.08)` 底。侧栏展开进度 `<0.86` 时不绘制，避免动画中途挤入标签区。
+  - 常量 `SIDEBAR_VIEW_X=98`/`SIDEBAR_VIEW_SIZE=24`/`SIDEBAR_VIEW_GAP=2`/`SIDEBAR_VIEW_PAD=2`/`SCM_TOGGLE_X=124`/`SCM_TOGGLE_SIZE=24`；新增 `CHROME_HOVER_FILES`、`sidebar_files_toggle_hit`、`HitTarget::SidebarFilesToggle`，`chrome_hover_at`/`chrome_drag_at`/`hit_test_in_height` 均纳入双按钮。`app.lx` 点击文件按钮仅在当前为 Git 时切回 Explorer（复用 `git_source_control` toggle 动作），点击 Git 按钮仅在当前为 Explorer 时切入 Source Control，点击当前视图按钮不再反向切换。
+- **回归**：`interaction_check::check_git_panels` 断言文件按钮 hover=`CHROME_HOVER_FILES`/命中 `SidebarFilesToggle`、Git 按钮 hover=`CHROME_HOVER_SCM`/命中 `SidebarScmToggle`，并渲染 900×600 帧断言两个图标槽位均有可见图标像素；无头 960×600 快照确认双图标胶囊位置与视觉。

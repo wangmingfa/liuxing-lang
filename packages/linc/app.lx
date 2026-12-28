@@ -1103,10 +1103,22 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                                 let _ = ed.dispatch_action("terminal_toggle")
                                 changed = true
                             }
+                            HitTarget::SidebarFilesToggle => {
+                                dragging = false
+                                ed.git_log_filter_focus = false
+                                if ed.sidebar_git {
+                                    let _ = ed.dispatch_action("git_source_control")
+                                }
+                                let _ = ed.set_chrome_hover(chrome_hover_at(&ed, mx, my))
+                                let _ = ed.set_tab_hover(-1i32)
+                                changed = true
+                            }
                             HitTarget::SidebarScmToggle => {
                                 dragging = false
                                 ed.git_log_filter_focus = false
-                                let _ = ed.dispatch_action("git_source_control")
+                                if !ed.sidebar_git {
+                                    let _ = ed.dispatch_action("git_source_control")
+                                }
                                 let _ = ed.set_chrome_hover(chrome_hover_at(&ed, mx, my))
                                 let _ = ed.set_tab_hover(-1i32)
                                 changed = true

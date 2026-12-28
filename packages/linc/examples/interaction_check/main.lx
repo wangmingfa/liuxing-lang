@@ -194,7 +194,10 @@ use linc::view::GIT_LOG_BRANCH_MIN_W
 use linc::view::GIT_LOG_BRANCH_MAX_W
 use linc::view::inline_blame_hit_at
 use linc::view::SCM_TOGGLE_X
+use linc::view::SIDEBAR_VIEW_X
+use linc::view::SIDEBAR_VIEW_SIZE
 use linc::view::CHROME_HOVER_SCM
+use linc::view::CHROME_HOVER_FILES
 use linc::view::HitTarget
 use linc::settings::shortcut_groups
 use linc::settings::settings_row_count
@@ -3865,11 +3868,59 @@ fn check_git_panels() {
         HitTarget::ScmFile(idx) => { assert(idx == 0usize) },
         _ => { assert(false) },
     }
-    assert(chrome_hover_at(&ed, SCM_TOGGLE_X + 5.0f32, chrome_center_y()) == CHROME_HOVER_SCM)
-    match hit_test_in_height(&ed, SCM_TOGGLE_X + 5.0f32, chrome_center_y(), w, h) {
+    // 侧栏视图切换参照 Winc：文件/Git 两个图标按钮并排，分别命中与切换视图。
+    let files_cx = SIDEBAR_VIEW_X + SIDEBAR_VIEW_SIZE * 0.5f32
+    let git_cx = SCM_TOGGLE_X + SIDEBAR_VIEW_SIZE * 0.5f32
+    assert(chrome_hover_at(&ed, files_cx, chrome_center_y()) == CHROME_HOVER_FILES)
+    match hit_test_in_height(&ed, files_cx, chrome_center_y(), w, h) {
+        HitTarget::SidebarFilesToggle => {},
+        _ => { assert(false) },
+    }
+    assert(chrome_hover_at(&ed, git_cx, chrome_center_y()) == CHROME_HOVER_SCM)
+    match hit_test_in_height(&ed, git_cx, chrome_center_y(), w, h) {
         HitTarget::SidebarScmToggle => {},
         _ => { assert(false) },
     }
+    // 渲染断言：两个图标槽位都有可见图标像素，且 Git 激活态与文件激活态在按钮槽位像素不同。
+    let vb_git = render_frame(&ed, w, h, 1.0f32)
+    let mut files_px = 0i64
+    let mut git_px = 0i64
+    let mut vy0 = (chrome_center_y() - 10.0f32) as i64
+    let vy1 = (chrome_center_y() + 10.0f32) as i64
+    while vy0 <= vy1 {
+        let mut vx = (SIDEBAR_VIEW_X + 3.0f32) as i64
+        while vx <= (SIDEBAR_VIEW_X + SIDEBAR_VIEW_SIZE - 3.0f32) as i64 {
+            let oi = ((vy0 * (vb_git.width as i64) + vx) * 4i64) as usize
+            if vb_git.pixels[oi] > 90u8 && vb_git.pixels[oi + 1] > 90u8 && vb_git.pixels[oi + 2] > 90u8 {
+                files_px = files_px + 1i64
+            }
+            vx = vx + 1i64
+        }
+        vx = (SCM_TOGGLE_X + 3.0f32) as i64
+        while vx <= (SCM_TOGGLE_X + SIDEBAR_VIEW_SIZE - 3.0f32) as i64 {
+            let oi = ((vy0 * (vb_git.width as i64) + vx) * 4i64) as usize
+            if vb_git.pixels[oi] > 90u8 && vb_git.pixels[oi + 1] > 90u8 && vb_git.pixels[oi + 2] > 90u8 {
+                git_px = git_px + 1i64
+            }
+            vx = vx + 1i64
+        }
+        vy0 = vy0 + 1i64
+    }
+    assert(files_px > 2i64 && git_px > 2i64)
+    let mut git_active_px = 0i64
+    vy0 = (chrome_center_y() - 10.0f32) as i64
+    while vy0 <= vy1 {
+        let mut vx = (SCM_TOGGLE_X + 3.0f32) as i64
+        while vx <= (SCM_TOGGLE_X + SIDEBAR_VIEW_SIZE - 3.0f32) as i64 {
+            let oi = ((vy0 * (vb_git.width as i64) + vx) * 4i64) as usize
+            if vb_git.pixels[oi] > 90u8 && vb_git.pixels[oi + 1] > 90u8 && vb_git.pixels[oi + 2] > 90u8 {
+                git_active_px = git_active_px + 1i64
+            }
+            vx = vx + 1i64
+        }
+        vy0 = vy0 + 1i64
+    }
+    assert(git_active_px > 2i64)
     let _ = ed.git_log_toggle_action();
     let base_lines = viewport_lines_for(h);
     let panel_lines = viewport_lines_for_ed(&ed, h);

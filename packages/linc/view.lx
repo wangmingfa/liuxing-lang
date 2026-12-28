@@ -179,6 +179,7 @@ pub const CHROME_HOVER_NONE: i32 = 0i32
 pub const CHROME_HOVER_TOGGLE: i32 = 1i32
 pub const CHROME_HOVER_NEW_TAB: i32 = 2i32
 pub const CHROME_HOVER_SCM: i32 = 3i32
+pub const CHROME_HOVER_FILES: i32 = 4i32
 /// 侧栏隐藏时标签栏的起始 x：让开交通灯与折叠按钮（约 104px）。
 pub const CHROME_TABS_LEFT_HIDDEN: f32 = 104.0f32
 pub const SIDEBAR_WIDTH: f32 = 200.0f32
@@ -192,9 +193,15 @@ pub const SIDEBAR_ROW_PAD_R: f32 = 4.0f32
 /// 与文件树展开/折叠箭头列左对齐；改动上述三个常量时需同步此值（常量初值不能引用其他常量）。
 pub const TRAFFIC_LIGHT_X: f32 = 12.0f32
 pub const SIDEBAR_ITEM_H: f32 = 24.0f32
-/// 顶栏右侧 Source Control 切换按钮（位于 EXPLORER/SOURCE CONTROL 标题右侧、侧栏岛内）。
-pub const SCM_TOGGLE_X: f32 = 178.0f32
-pub const SCM_TOGGLE_SIZE: f32 = 20.0f32
+/// 侧栏视图切换按钮组（参照 Winc 活动栏图标）：文件与 Git 两个并排图标按钮，位于折叠按钮右侧。
+pub const SIDEBAR_VIEW_X: f32 = 98.0f32
+pub const SIDEBAR_VIEW_SIZE: f32 = 24.0f32
+/// 两个图标按钮之间的水平间距与整组外层胶囊内边距。
+pub const SIDEBAR_VIEW_GAP: f32 = 2.0f32
+pub const SIDEBAR_VIEW_PAD: f32 = 2.0f32
+/// Git 图标按钮左缘（= SIDEBAR_VIEW_X + SIDEBAR_VIEW_SIZE + SIDEBAR_VIEW_GAP = 124）。
+pub const SCM_TOGGLE_X: f32 = 124.0f32
+pub const SCM_TOGGLE_SIZE: f32 = 24.0f32
 /// 底部 Git 日志面板（参照 Winc）：面板高度、行高与列宽。
 pub const GIT_LOG_HEADER_H: f32 = 30.0f32
 pub const GIT_LOG_FILTER_H: f32 = 30.0f32
@@ -775,6 +782,14 @@ fn sidebar_scm_row_count(ed: &Editor): usize {
     return scm_rows(ed).len()
 }
 
+pub fn sidebar_files_toggle_hit(ed: &Editor, x: f32, y: f32): bool {
+    if sidebar_progress(ed) < 0.86f32 {
+        return false
+    }
+    let top = chrome_center_y() - SIDEBAR_VIEW_SIZE * 0.5f32
+    return x >= SIDEBAR_VIEW_X && x < SIDEBAR_VIEW_X + SIDEBAR_VIEW_SIZE && y >= top && y < top + SIDEBAR_VIEW_SIZE
+}
+
 pub fn sidebar_scm_toggle_hit(ed: &Editor, x: f32, y: f32): bool {
     if sidebar_progress(ed) < 0.86f32 {
         return false
@@ -787,6 +802,7 @@ pub fn sidebar_scm_toggle_hit(ed: &Editor, x: f32, y: f32): bool {
 pub copy enum HitTarget {
     None,
     SidebarToggle,
+    SidebarFilesToggle,
     SidebarScmToggle,
     Tab(usize),
     TabClose(usize),
@@ -1003,6 +1019,9 @@ pub fn chrome_hover_at(ed: &Editor, x: f32, y: f32): i32 {
     if new_tab_hit(ed, x, y) {
         return CHROME_HOVER_NEW_TAB
     }
+    if sidebar_files_toggle_hit(ed, x, y) {
+        return CHROME_HOVER_FILES
+    }
     if sidebar_scm_toggle_hit(ed, x, y) {
         return CHROME_HOVER_SCM
     }
@@ -1023,7 +1042,7 @@ pub fn chrome_drag_at(ed: &Editor, x: f32, y: f32, width: f32): bool {
     if y < 0.0f32 || y >= CHROME_EVENT_H || x < 0.0f32 || (width > 0.0f32 && x >= width) {
         return false
     }
-    if chrome_toggle_hit(x, y) || sidebar_scm_toggle_hit(ed, x, y) || new_tab_hit(ed, x, y) || tab_index_at(ed, x, y) >= 0i64 {
+    if chrome_toggle_hit(x, y) || sidebar_files_toggle_hit(ed, x, y) || sidebar_scm_toggle_hit(ed, x, y) || new_tab_hit(ed, x, y) || tab_index_at(ed, x, y) >= 0i64 {
         return false
     }
     return true
@@ -2467,6 +2486,9 @@ pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window
         if chrome_toggle_hit(x, y) {
             return HitTarget::SidebarToggle
         }
+        if sidebar_files_toggle_hit(ed, x, y) {
+            return HitTarget::SidebarFilesToggle
+        }
         if sidebar_scm_toggle_hit(ed, x, y) {
             return HitTarget::SidebarScmToggle
         }
@@ -3105,32 +3127,56 @@ fn build_chrome_at(ed: &Editor, theme: &Theme, x_shift: f32): Widget {
         <icon src="${toggle_icon}" size="16" text_color="${toggle_color}"/>
     </container>`))
 
-    // EXPLORER 标题随侧栏展开进度淡入；侧栏岛太窄放不下标题（进度 < 0.86）时不画，避免压到右岛标签。
+    // 侧栏视图切换：参照 Winc 活动栏的图标组，用「文件 / Git」两个并排图标在 EXPLORER 与
+    // Source Control 之间切换；图标组随侧栏展开进度淡入，窄于 0.86 时不画。
     let sp = sidebar_progress(ed)
     if sp >= 0.86f32 {
-        let mut ea = (sp - 0.86f32) / 0.14f32
-        if ea > 1.0f32 {
-            ea = 1.0f32
+        let mut view_kids: Vec<Widget> = Vec::new()
+        let files_hovered = ed.chrome_hover == CHROME_HOVER_FILES
+        let mut files_bg: Color? = None
+        if ed.sidebar_git == false {
+            files_bg = Some(theme.foreground.alpha(0.12f32))
+        } else if files_hovered {
+            files_bg = Some(theme.foreground.alpha(0.08f32))
         }
-        let mut label_kids: Vec<Widget> = Vec::new()
-        let side_title = if ed.sidebar_git { "SOURCE CONTROL" } else { "EXPLORER" }
-        let side_title_size = if ed.sidebar_git { 9.0f32 } else { 11.0f32 }
-        label_kids.push(plain_span_widget(side_title, theme.muted_foreground.alpha(ea), side_title_size))
-        let label_top = center_y - CHROME_H * 0.5f32
-        kids.push(single(ui`<container direction="row" absolute left="${98.0f32 + x_shift}" top="${label_top}" w="78" h="${CHROME_H}" overflow_hidden>...${label_kids}</container>`))
-    }
-    // 侧栏 Source Control / Explorer 视图切换按钮（参照 Winc 的分支/源码管理入口）。
-    if sp >= 0.86f32 {
+        let files_color = if ed.sidebar_git == false {
+            theme.foreground
+        } else if files_hovered {
+            theme.foreground
+        } else {
+            theme.muted_foreground
+        }
+        let btn_top = center_y - SIDEBAR_VIEW_SIZE * 0.5f32
+        let group_left = SIDEBAR_VIEW_X - SIDEBAR_VIEW_PAD
+        let group_w = SIDEBAR_VIEW_SIZE * 2.0f32 + SIDEBAR_VIEW_GAP + SIDEBAR_VIEW_PAD * 2.0f32
+        let group_top = center_y - SIDEBAR_VIEW_SIZE * 0.5f32 - SIDEBAR_VIEW_PAD
+        let group_h = SIDEBAR_VIEW_SIZE + SIDEBAR_VIEW_PAD * 2.0f32
+        view_kids.push(single(ui`<boxed absolute left="${group_left + x_shift}" top="${group_top}" w="${group_w}" h="${group_h}" rounded="8" bg="${theme.foreground.alpha(0.05f32)}"/>`))
+        view_kids.push(single(ui`<container direction="row" absolute left="${SIDEBAR_VIEW_X + x_shift}" top="${btn_top}" w="${SIDEBAR_VIEW_SIZE}" h="${SIDEBAR_VIEW_SIZE}" justify_center items_center rounded="6" bg="${files_bg}">
+            <icon src="files" size="15" text_color="${files_color}"/>
+        </container>`))
         let scm_hovered = ed.chrome_hover == CHROME_HOVER_SCM
         let mut scm_bg: Color? = None
-        if scm_hovered {
+        if ed.sidebar_git {
+            scm_bg = Some(theme.foreground.alpha(0.12f32))
+        } else if scm_hovered {
             scm_bg = Some(theme.foreground.alpha(0.08f32))
         }
-        let scm_color = if ed.sidebar_git { theme.accent } else if scm_hovered { theme.foreground } else { theme.muted_foreground }
-        let scm_top = center_y - SCM_TOGGLE_SIZE * 0.5f32
-        kids.push(single(ui`<container direction="row" absolute left="${SCM_TOGGLE_X + x_shift}" top="${scm_top}" w="${SCM_TOGGLE_SIZE}" h="${SCM_TOGGLE_SIZE}" justify_center items_center rounded="5" bg="${scm_bg}">
-            <icon src="git_branch" size="14" text_color="${scm_color}"/>
+        let scm_color = if ed.sidebar_git {
+            theme.foreground
+        } else if scm_hovered {
+            theme.foreground
+        } else {
+            theme.muted_foreground
+        }
+        view_kids.push(single(ui`<container direction="row" absolute left="${SCM_TOGGLE_X + x_shift}" top="${btn_top}" w="${SCM_TOGGLE_SIZE}" h="${SCM_TOGGLE_SIZE}" justify_center items_center rounded="6" bg="${scm_bg}">
+            <icon src="git_branch" size="15" text_color="${scm_color}"/>
         </container>`))
+        let mut vi = 0usize
+        while vi < view_kids.len() {
+            kids.push(view_kids[vi])
+            vi = vi + 1usize
+        }
     }
 
     // 标签栏复用公共控件 tab_bar.lx：与终端面板同一套自适应宽度、胶囊渲染与“+”按钮。
