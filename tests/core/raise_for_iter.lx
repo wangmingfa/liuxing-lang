@@ -1,0 +1,78 @@
+// `for x in 可失败迭代器` 的自动上抛与清理回归（错误路径设计稿 v2 §5.5）。
+fn bad(x: i32): i32 raise str {
+    if x < 0 { raise "neg" }
+    x * 2
+}
+fn sum_ok(v: &Vec<i32>): i32 raise str {
+    let mut s: i32 = 0;
+    for x in v.iter().map((a) => bad(a)) { s += x }
+    s
+}
+fn sum_fail(v: &Vec<i32>): i32 raise str {
+    let mut s: i32 = 0;
+    defer println("defer");
+    errdefer println("errdefer");
+    for x in v.iter().map((a) => bad(a)) {
+        println(x);
+        s += x;
+    }
+    s
+}
+fn sum_filter(v: &Vec<i32>): i32 raise str {
+    let mut s: i32 = 0;
+    for x in v.iter().filter((a) => bad(a) > 3) { s += x }
+    s
+}
+fn sum_idx(v: &Vec<i32>): i32 raise str {
+    let mut s: i32 = 0;
+    for i, x in v.iter().map((a) => bad(a)) { s += x + (i as i32) }
+    s
+}
+fn break_ok(v: &Vec<i32>): i32 raise str {
+    let mut s: i32 = 0;
+    for x in v.iter().map((a) => bad(a)) {
+        if x > 2 { break }
+        s += x;
+    }
+    s
+}
+fn cont_err(v: &Vec<i32>): i32 raise str {
+    let mut s: i32 = 0;
+    for x in v.iter().map((a) => bad(a)) {
+        if x < 0 { continue }
+        s += x;
+    }
+    s
+}
+async fn asum(v: &Vec<i32>): i32 raise str {
+    let mut s: i32 = 0;
+    for x in v.iter().map((a) => bad(a)) { s += x }
+    s
+}
+async fn main() {
+    let mut v: Vec<i32> = Vec::new();
+    v.push(1); v.push(2);
+    println(sum_ok(&v) or { let _ = e; -1 });
+    println(sum_filter(&v) or { let _ = e; -1 });
+    println(sum_idx(&v) or { let _ = e; -1 });
+    println(cont_err(&v) or { let _ = e; -1 });
+    println(asum(&v).await or { let _ = e; -1 });
+    let mut vb: Vec<i32> = Vec::new();
+    vb.push(2); vb.push(-1);
+    println(break_ok(&vb) or { let _ = e; -1 });
+    println(sum_ok(&vb) or { println("berr:" + e); -6 });
+    let f: fn(&Vec<i32>): i32 raise str = (xs) => {
+        let mut s: i32 = 0;
+        for x in xs.iter().map((a) => bad(a)) { s += x }
+        s
+    };
+    println(f(&v) or { let _ = e; -1 });
+    println(f(&vb) or { println("ferr:" + e); -2 });
+    let mut w: Vec<i32> = Vec::new();
+    w.push(1); w.push(-2); w.push(3);
+    println(sum_fail(&w) or { println("caught:" + e); -3 });
+    println(sum_filter(&w) or { println("ferr:" + e); -4 });
+    println(sum_idx(&w) or { println("ierr:" + e); -5 });
+    println(cont_err(&w) or { println("cerr:" + e); -7 });
+    println(asum(&w).await or { println("aerr:" + e); -8 });
+}
