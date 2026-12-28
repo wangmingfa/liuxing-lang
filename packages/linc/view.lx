@@ -195,10 +195,19 @@ pub const HUD_RIGHT: f32 = 10.0f32
 pub const HUD_TOP: f32 = 7.0f32
 pub const TERMINAL_PANEL_H: f32 = 200.0f32
 pub const SEP_WIDTH: f32 = 1.0f32
-pub const LINE_TEXT_OFFSET: f32 = 54.6f32
+/// 行号栏总宽：前 6 列为行号/诊断区，最后 2 列（15.6px）为折叠图标槽，
+/// 使 14px 图标视觉左右各留约 4.3px 空白，不贴行号也不贴正文。
+pub const LINE_TEXT_OFFSET: f32 = 62.4f32
 pub const CHAR_WIDTH: f32 = 7.8f32
 /// 编辑区正文点阵字号（与 `<rich-spans size="13">` 一致，用于插入符垂直居中）。
 pub const EDITOR_FONT_SIZE: f32 = 13.0f32
+/// 行号栏折叠按钮图标（lxui chevron）：14px，居中于最后两列折叠图标槽；
+/// 视觉图形（24 视口 x/y 6..18）落在槽内居中的约 7px 宽范围，左右各留约 4.3px。
+pub const FOLD_ICON_SIZE: f32 = 14.0f32
+/// 折叠图标槽中心 = `LINE_TEXT_OFFSET(62.4) - CHAR_WIDTH(7.8)`，图标盒左缘再减 `14*0.5`。
+pub const FOLD_ICON_LEFT: f32 = 47.6f32
+/// `(LINE_HEIGHT(15.6) - FOLD_ICON_SIZE(14)) * 0.5`，图标盒在行高内垂直居中。
+pub const FOLD_ICON_TOP_PAD: f32 = 0.8f32
 /// 插入符尺寸：高度比字号略矮，上下留白后与正文点阵字形垂直居中。
 pub const CARET_WIDTH: f32 = 2.0f32
 pub const CARET_HEIGHT: f32 = 12.0f32
@@ -1773,7 +1782,7 @@ pub fn editor_visual_row(ed: &Editor, line: usize): i64 {
     return fold_visible_row_offset(doc, first, line)
 }
 
-/// 行号栏折叠箭头命中：位于可见行 gutter 最右一字符列且该行可折叠时返回行号，否则 -1。
+/// 行号栏折叠按钮命中：位于可见行 gutter 最右折叠列（图标视觉区域）且该行可折叠时返回行号，否则 -1。
 pub fn fold_toggle_hit_at(ed: &Editor, x: f32, y: f32, window_width: f32): i64 {
     if !ed.has_active() || y < lines_top() {
         return -1i64
@@ -1785,7 +1794,8 @@ pub fn fold_toggle_hit_at(ed: &Editor, x: f32, y: f32, window_width: f32): i64 {
         }
     }
     let gutter_left = editor_origin_x(ed) + EDITOR_PAD
-    let x0 = gutter_left + LINE_TEXT_OFFSET - CHAR_WIDTH
+    // 命中区覆盖最后两列折叠图标槽（含图标左右留白），行号区仍归整行选择。
+    let x0 = gutter_left + LINE_TEXT_OFFSET - CHAR_WIDTH * 2.0f32
     let x1 = gutter_left + LINE_TEXT_OFFSET
     if x < x0 || x > x1 {
         return -1i64
@@ -3648,6 +3658,7 @@ fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32, inc
 
     let mut line_nodes: Vec<Widget> = Vec::new()
     let mut gutter_nodes: Vec<Widget> = Vec::new()
+    let mut fold_icon_nodes: Vec<Widget> = Vec::new()
     let mut guide_nodes: Vec<Widget> = Vec::new()
     let mut sel_bg_nodes: Vec<Widget> = Vec::new()
     let view_off = editor_view_offset_px(ed)
@@ -3710,21 +3721,24 @@ fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32, inc
             let sev = ed.diagnostic_severity_at(li)
             let diag_mark = if sev == 1i64 { "✕" } else if sev == 2i64 { "!" } else if sev > 0i64 { "·" } else { " " }
             let fold_end = doc.fold_end_for(li)
-            let fold_mark = if fold_end > li as i64 {
-                if doc.is_folded(li) { ">" } else { "v" }
-            } else {
-                " "
-            }
+            let can_fold = fold_end > li as i64
             let mut spans: Vec<TextSpan> = Vec::new()
-            // 行号右对齐，末尾一列固定显示折叠箭头（不可折叠时留空）；三位以内行号前留 2 列，四位数前留 1 列，保持 gutter 等宽不溢出。
+            // 行号右对齐，末尾两列保留给折叠图标（文本用 2 个空格占位保持 8 列 gutter 等宽）；
+            // 三位以内行号前留 2 列，四位数前留 1 列，正文左缘不随折叠按钮显隐漂移。
             let lead = if prefix.len() <= 3usize { "  " } else { " " }
-            let prefix_text = lead + diag_mark + prefix + fold_mark
+            let prefix_text = lead + diag_mark + prefix + "  "
             let gutter = ui`<span text="${prefix_text}" color="${theme.muted_foreground}"/>`
             let mut gspans: Vec<TextSpan> = Vec::new()
             for g in gutter {
                 gspans.push(g)
             }
             gutter_nodes.push(single(ui`<rich-spans size="13" wrap="false" mono>...${gspans}</rich-spans>`))
+            // 折叠按钮改为图标：默认隐藏，仅鼠标悬停行号栏时按可折叠行显示（展开=chevron_down，折叠=chevron_right）。
+            if can_fold && ed.gutter_hover {
+                let fold_icon = if doc.is_folded(li) { "chevron_right" } else { "chevron_down" }
+                let fold_top = (row_i as f32) * LINE_HEIGHT + FOLD_ICON_TOP_PAD
+                fold_icon_nodes.push(single(ui`<icon src="${fold_icon}" size="${FOLD_ICON_SIZE}" absolute="true" left="${FOLD_ICON_LEFT}" top="${fold_top}" text_color="${theme.muted_foreground}"/>`))
+            }
             if src.trim().len() > 0usize {
                 guide_indent = line_indent_cols(src)
             }
@@ -3958,6 +3972,10 @@ fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32, inc
     ed_stack.push(single(ui`<container absolute left="${LINE_TEXT_OFFSET}" top="0" right="0" h_fill overflow_hidden scroll_both="true" scroll_x="${h_px}" scroll_y="${v_px}">...${line_nodes}</container>`))
     if gutter_nodes.len() > 0usize {
         ed_stack.push(single(ui`<container absolute left="0" top="0" w="${LINE_TEXT_OFFSET}" h_fill overflow_hidden scroll_both="true" scroll_x="0" scroll_y="${v_px}">...${gutter_nodes}</container>`))
+    }
+    // 折叠图标叠在行号栏之上，跟随同一 scroll_y 偏移；未悬停 gutter 时列表为空不增加节点。
+    if fold_icon_nodes.len() > 0usize {
+        ed_stack.push(single(ui`<container direction="stack" absolute left="0" top="0" w="${LINE_TEXT_OFFSET}" h_fill overflow_hidden scroll_both="true" scroll_x="0" scroll_y="${v_px}">...${fold_icon_nodes}</container>`))
     }
     if cursor_visible {
         let caret_x = LINE_TEXT_OFFSET + caret_prefix_width - (h_off as f32)

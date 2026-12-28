@@ -1105,3 +1105,14 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **缩进对齐线（`view.lx`）**：每个可见行按 `line_indent_cols`（空行沿用上一非空行缩进）计算缩进，从第 4 列起每 4 列在正文与选区底层之前绘制一条 1px 宽、行高、`theme.foreground.alpha(0.14)` 的绝对定位竖线，并放入与正文同几何的滚动容器随横纵滚动偏移。
 - **回归与验证**：`packages/linc/examples/interaction_check/main.lx::check_code_folding_and_indent_guides` 断言 `fold_end_for` 范围、折叠隐藏行与可见行映射、gutter 折叠命中、点击第二可见行映射到真实行、展开恢复、光标在隐藏区间折叠后回退到折叠起始行，以及缩进 8 空格行第 4 列对齐线像素亮度高于邻近背景。`lx check packages/linc` 44 项通过、`interaction_check=ok`、`check-quick.sh linc` 全绿。
 - **边界**：折叠区间基于缩进启发式（混合闭合/开启行如 `} else {` 不整体并入上层折叠）；暂只支持点击 gutter 折叠标记，不提供键盘折叠快捷键；折叠状态按行号存续，复杂增删行后失效起始行会被清理。
+
+## 64. 2026-12-28 折叠按钮改为悬停显示的 chevron 图标
+
+- **需求**：用户反馈行号栏折叠按钮 `v`/`>` 文本观感不够好，要求改成图标、默认不显示，鼠标悬停行号栏区域时才显示。
+- **状态与事件（`packages/linc/editor.lx` / `app.lx`）**：`Editor` 新增 `gutter_hover: bool` 与 `set_gutter_hover(hovered)`（仅状态变化时返回 true）；`app.lx` 在 `MOUSE_MOVE` 与 `MOUSE_UP` 中用既有 `editor_gutter_hit`（行号栏左侧内边距到正文左缘）同步该状态，进入/离开行号栏即触发重绘。
+- **渲染（`packages/linc/view.lx`）**：
+  - gutter 文本不再拼 `v`/`>`，末尾折叠列改为空格占位，保持 7 列等宽与 `LINE_TEXT_OFFSET=54.6` 不变，正文与插入符不随按钮显隐漂移。
+  - 新增 `FOLD_ICON_SIZE=14`、`FOLD_ICON_LEFT=43.7`、`FOLD_ICON_TOP_PAD=0.8`：仅在 `ed.gutter_hover && doc.fold_end_for(li) > li` 时为可折叠可见行生成 `<icon src="chevron_down|chevron_right">`，绝对定位到同一 `scroll_y` 的 gutter 叠层容器中；图标视觉 chevron 中心对齐原折叠列中心（24 视口 x/y 6..18 换算后落在最右 7.8px 列内，14px 盒子右缘超出部分被 gutter 裁剪但不裁到笔画）。未悬停时 `fold_icon_nodes` 为空，不新增节点。
+  - 命中区沿用 `fold_toggle_hit_at` 的最右折叠列（覆盖图标实际视觉范围），点击逻辑不变；折叠状态切换时图标在 `chevron_down` 与 `chevron_right` 间变化。
+- **回归**：`interaction_check::check_code_folding_and_indent_guides` 新增折叠列像素断言——默认状态亮色像素数为 0；`set_gutter_hover(true)` 后出现图标像素（>5）且重复设置返回 false；折叠第 0 行后同一区域像素差异 >5（`chevron_down`→`chevron_right`）；`set_gutter_hover(false)` 后恢复 0 亮色像素。`lx check`、`interaction_check=ok`、`check-quick.sh linc` 全绿（15.4s）、文档 `--verify-output` 通过。
+

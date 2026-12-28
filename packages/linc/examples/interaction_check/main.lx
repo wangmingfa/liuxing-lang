@@ -1102,6 +1102,7 @@ fn check_damage_redraw() {
 fn check_ime_composition() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/ime_a.lx", "abc")
+    ed.show_sidebar = false
     assert(ed.click_at(0usize, 1usize))
 
     // 开始组合：只更新预编辑，不改文档。
@@ -1909,6 +1910,7 @@ fn check_ui_scrollbar_cursor_menu() {
     // 编辑区绘制可见光标（暗色主题跟随前景白 #ffffff）；终端聚焦、应用失活、
     // 编辑区失焦或命令面板打开时隐藏。光标落在行尾空白处，避免与白色文字像素混淆。
     let mut ced = Editor::new(".")
+    ced.show_sidebar = false
     let _ = ced.open_text("/tmp/cursor_ui.lx", "abc\ndef\n")
     let _ = ced.set_viewport_lines(viewport_lines_for(200.0f32))
     ced.docs[0].set_caret(Position::new(0usize, 3usize))
@@ -1944,6 +1946,7 @@ fn check_ui_scrollbar_cursor_menu() {
 
     // 中文宽字符：插入符按字形前进宽度（全角 13px）落在“刚刚”之后，不再按固定半角宽度压在字上。
     let mut zed = Editor::new(".")
+    zed.show_sidebar = false
     let _ = zed.open_text("/tmp/zh_caret_ui.lx", "刚刚\n")
     let _ = zed.set_viewport_lines(viewport_lines_for(200.0f32))
     zed.docs[0].set_caret(Position::new(0usize, 2usize))
@@ -2033,6 +2036,7 @@ fn check_ui_scrollbar_cursor_menu() {
     // 聚焦行 gutter 必须与非聚焦行等宽（不能依赖字体里缺失的 `›`，否则行号漂移
     // 且正文右移，光标会压在右侧字符上）；光标右侧不应再有当前行的正文像素。
     let mut ged = Editor::new(".")
+    ged.show_sidebar = false
     let _ = ged.open_text("/tmp/gutter_ui.lx", "}\n")
     let _ = ged.set_viewport_lines(viewport_lines_for(200.0f32))
     ged.docs[0].set_caret(Position::new(0usize, 1usize))
@@ -4931,9 +4935,104 @@ fn check_code_folding_and_indent_guides() {
     assert(fed.toggle_fold_line(0usize))
     assert(fed.docs[0].selection.cursor.line == 0usize)
 
+    // 折叠按钮图标：默认不显示；只有鼠标悬停行号栏（gutter_hover）时才显示，
+    // 并随折叠状态切换 chevron_down / chevron_right。扫描 gutter 最后两列折叠图标槽，
+    // 并断言图标视觉左右各留 >=3px 空白（不贴行号也不贴正文）。
+    let mut hed = Editor::new(".")
+    let _ = hed.open_text("/tmp/fold_icon_ui.lx", text)
+    hed.show_sidebar = false
+    let _ = hed.set_viewport_lines(viewport_lines_for(200.0f32))
+    hed.docs[0].set_caret(Position::new(6usize, 0usize))
+    let slot_left = (editor_origin_x(&hed) + EDITOR_PAD + LINE_TEXT_OFFSET - CHAR_WIDTH * 2.0f32) as i64
+    let slot_right = (editor_origin_x(&hed) + EDITOR_PAD + LINE_TEXT_OFFSET) as i64
+    let fx0 = slot_left + 1i64
+    let fx1 = slot_right - 1i64
+    let fy0 = (lines_top() + 2.0f32) as i64
+    let fy1 = (lines_top() + LINE_HEIGHT - 2.0f32) as i64
+    let hb0 = render_frame(&hed, 320.0f32, 200.0f32, 1.0f32)
+    let mut hidden_bright = 0i64
+    let mut sy = fy0
+    while sy <= fy1 {
+        let mut sx = fx0
+        while sx <= fx1 {
+            let oi = ((sy * (hb0.width as i64) + sx) * 4i64) as usize
+            if hb0.pixels[oi] > 85u8 && hb0.pixels[oi + 1] > 85u8 && hb0.pixels[oi + 2] > 85u8 {
+                hidden_bright = hidden_bright + 1i64
+            }
+            sx = sx + 1i64
+        }
+        sy = sy + 1i64
+    }
+    assert(hidden_bright == 0i64)
+    assert(hed.set_gutter_hover(true))
+    assert(!hed.set_gutter_hover(true))
+    let hb1 = render_frame(&hed, 320.0f32, 200.0f32, 1.0f32)
+    let mut hover_bright = 0i64
+    let mut icon_left = fx1 + 1i64
+    let mut icon_right = fx0 - 1i64
+    sy = fy0
+    while sy <= fy1 {
+        let mut sx = fx0
+        while sx <= fx1 {
+            let oi = ((sy * (hb1.width as i64) + sx) * 4i64) as usize
+            if hb1.pixels[oi] > 85u8 && hb1.pixels[oi + 1] > 85u8 && hb1.pixels[oi + 2] > 85u8 {
+                hover_bright = hover_bright + 1i64
+                if sx < icon_left {
+                    icon_left = sx
+                }
+                if sx > icon_right {
+                    icon_right = sx
+                }
+            }
+            sx = sx + 1i64
+        }
+        sy = sy + 1i64
+    }
+    assert(hover_bright > 5i64)
+    // 图标视觉左右留白：不贴行号右缘（槽左）也不贴正文左缘（槽右）。
+    assert(icon_left - slot_left >= 3i64)
+    assert(slot_right - icon_right >= 3i64)
+    // 折叠后同一位置切换为 chevron_right，图标像素发生变化（行数/位置不变，仍保持左右留白）。
+    assert(hed.toggle_fold_line(0usize))
+    let hb2 = render_frame(&hed, 320.0f32, 200.0f32, 1.0f32)
+    let mut icon_diff = 0i64
+    sy = fy0
+    while sy <= fy1 {
+        let mut sx = fx0
+        while sx <= fx1 {
+            let oi = ((sy * (hb1.width as i64) + sx) * 4i64) as usize
+            let d0 = (hb1.pixels[oi] as i64) - (hb2.pixels[oi] as i64)
+            let d1 = (hb1.pixels[oi + 1] as i64) - (hb2.pixels[oi + 1] as i64)
+            let d2 = (hb1.pixels[oi + 2] as i64) - (hb2.pixels[oi + 2] as i64)
+            if d0 < - 8i64 || d0 > 8i64 || d1 < - 8i64 || d1 > 8i64 || d2 < - 8i64 || d2 > 8i64 {
+                icon_diff = icon_diff + 1i64
+            }
+            sx = sx + 1i64
+        }
+        sy = sy + 1i64
+    }
+    assert(icon_diff > 5i64)
+    assert(hed.set_gutter_hover(false))
+    let hb3 = render_frame(&hed, 320.0f32, 200.0f32, 1.0f32)
+    let mut after_hidden = 0i64
+    sy = fy0
+    while sy <= fy1 {
+        let mut sx = fx0
+        while sx <= fx1 {
+            let oi = ((sy * (hb3.width as i64) + sx) * 4i64) as usize
+            if hb3.pixels[oi] > 85u8 && hb3.pixels[oi + 1] > 85u8 && hb3.pixels[oi + 2] > 85u8 {
+                after_hidden = after_hidden + 1i64
+            }
+            sx = sx + 1i64
+        }
+        sy = sy + 1i64
+    }
+    assert(after_hidden == 0i64)
+
     // 缩进对齐线：第 1 行 8 空格缩进，应在第 4 列空白处绘制 1px 竖线（亮度高于邻近背景）。
     let mut ged = Editor::new(".")
     let _ = ged.open_text("/tmp/guide_ui.lx", "fn g() {\n        let x = 1\n}\n")
+    ged.show_sidebar = false
     let _ = ged.set_viewport_lines(10usize)
     let gb = render_frame(&ged, 320.0f32, 200.0f32, 1.0f32)
     let guide_abs_x = linc::view::editor_origin_x(&ged) + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 4.0f32
@@ -5008,49 +5107,93 @@ fn check_syntax_colors() {
 }
 
 fn main() {
+    println("check:check_horizontal_scroll")
     check_horizontal_scroll()
+    println("check:check_tabs")
     check_tabs()
+    println("check:check_new_untitled_files")
     check_new_untitled_files()
+    println("check:check_tabs_layout")
     check_tabs_layout()
+    println("check:check_immersive_chrome")
     check_immersive_chrome()
+    println("check:check_status_bar")
     check_status_bar()
+    println("check:check_terminal_island")
     check_terminal_island()
+    println("check:check_git_log_status_button")
     check_git_log_status_button()
+    println("check:check_hud_overlay")
     check_hud_overlay()
+    println("check:check_code_folding_and_indent_guides")
     check_code_folding_and_indent_guides()
+    println("check:check_syntax_colors")
     check_syntax_colors()
+    println("check:check_editing_selection_clipboard")
     check_editing_selection_clipboard()
+    println("check:check_find_scroll_sidebar")
     check_find_scroll_sidebar()
+    println("check:check_click_and_scroll_edges")
     check_click_and_scroll_edges()
+    println("check:check_no_overflow_scroll_is_noop")
     check_no_overflow_scroll_is_noop()
+    println("check:check_editor_smooth_wheel_scroll")
     check_editor_smooth_wheel_scroll()
+    println("check:check_editor_mouse_drag_selection")
     check_editor_mouse_drag_selection()
+    println("check:check_editor_multi_click_selection")
     check_editor_multi_click_selection()
+    println("check:check_mouse_hit_test")
     check_mouse_hit_test()
+    println("check:check_ui_scrollbar_cursor_menu")
     check_ui_scrollbar_cursor_menu()
+    println("check:check_sidebar_tree_expand")
     check_sidebar_tree_expand()
+    println("check:check_sidebar_hover_style")
     check_sidebar_hover_style()
+    println("check:check_file_icons")
     check_file_icons()
+    println("check:check_keymap_text_modifiers")
     check_keymap_text_modifiers()
+    println("check:check_tab_indent")
     check_tab_indent()
+    println("check:check_session_hot_exit")
     check_session_hot_exit()
+    println("check:check_scroll_and_clipboard_classification")
     check_scroll_and_clipboard_classification()
+    println("check:check_damage_redraw")
     check_damage_redraw()
+    println("check:check_ime_composition")
     check_ime_composition()
+    println("check:check_palette")
     check_palette()
+    println("check:check_theme_config")
     check_theme_config()
+    println("check:check_keymap_table")
     check_keymap_table()
+    println("check:check_file_watch")
     check_file_watch()
+    println("check:check_lsp_protocol")
     check_lsp_protocol()
+    println("check:check_lsp_stdio_transport")
     check_lsp_stdio_transport()
+    println("check:check_lsp_editor_integration")
     check_lsp_editor_integration()
+    println("check:check_git_integration")
     check_git_integration()
+    println("check:check_git_panels")
     check_git_panels()
+    println("check:check_git_log_open_animation")
     check_git_log_open_animation()
+    println("check:check_preview_integration")
     check_preview_integration()
+    println("check:check_color_emoji_glyph")
     check_color_emoji_glyph()
+    println("check:check_text_render_pixels")
     check_text_render_pixels()
+    println("check:check_mono_glyph_families")
     check_mono_glyph_families()
+    println("check:check_mono_stem_pixels")
     check_mono_stem_pixels()
     println("interaction_check=ok")
 }
