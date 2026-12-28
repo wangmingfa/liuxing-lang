@@ -19,8 +19,8 @@ use crate::lexer::{Tok, lex};
 use crate::lower::Lowered;
 use crate::module::SourceMap;
 
-const MAGIC: &[u8; 8] = b"LXFEC009";
-const MAGIC_Z: &[u8; 8] = b"LXFEZ009";
+const MAGIC: &[u8; 8] = b"LXFEC010";
+const MAGIC_Z: &[u8; 8] = b"LXFEZ010";
 
 struct Fnv64(u64);
 

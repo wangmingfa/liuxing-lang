@@ -1,0 +1,45 @@
+// 纯回调 → 具体 `fn(...): R raise E` 适配闭包回归（错误路径设计稿 v2 §5.5）。
+fn pure(x: i32): i32 { x + 1 }
+fn double(x: i32): i32 { x * 2 }
+fn bad(x: i32): i32 raise str {
+    if x < 0 { raise "neg" }
+    x + 10
+}
+
+fn apply(cb: fn(i32): i32 raise str, x: i32): i32 raise str { cb(x) }
+
+struct Holder { base: i32 }
+impl Holder {
+    fn apply_cb(&self, cb: fn(i32): i32 raise str, x: i32): i32 raise str {
+        let _ = self.base
+        cb(x)
+    }
+}
+
+fn main() {
+    // 命名纯函数
+    let a = apply(pure, 3) or { -1 }
+    println(a)
+    // 纯闭包字面量（无参数标注）
+    let b = apply((x) => x * 3, 4) or { -1 }
+    println(b)
+    // 局部纯函数变量
+    let f = pure
+    let c = apply(f, 5) or { -1 }
+    println(c)
+    // 方法形参位置
+    let h = Holder { base: 0 }
+    let d = h.apply_cb(double, 6) or { -1 }
+    println(d)
+    // 块表达式实参（表达式应只求值一次，结果正确）
+    let e = h.apply_cb({ let g = pure; g }, 7) or { -1 }
+    println(e)
+    // 实际会抛错的回调仍按正常错误路径被 `or` 接住
+    let g = apply(bad, -2) or {
+        let _ = e
+        -2
+    }
+    println(g)
+    let p = apply(bad, 2) or { -3 }
+    println(p)
+}

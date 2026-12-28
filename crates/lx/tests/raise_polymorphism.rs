@@ -55,3 +55,14 @@ fn poly_basic_compiles() {
     );
     assert!(ok, "out:\n{out}");
 }
+
+#[test]
+fn raise_fn_to_pure_callback_reports_lx0351() {
+    let (ok, out) = check(
+        "raise-to-pure",
+        "fn bad(x: i32): i32 raise str { if x < 0 { raise \"neg\" }; x }\n\
+         fn take(cb: fn(i32): i32, x: i32): i32 { cb(x) }\n\
+         fn main() { let d = take(bad, 1); println(d) }\n",
+    );
+    assert!(!ok && out.contains("LX0351"), "out:\n{out}");
+}

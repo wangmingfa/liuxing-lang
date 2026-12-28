@@ -36512,7 +36512,10 @@ static void __N___clear(__N__ *m) {
                 let ptr = format!("(({env_name}*)_env)->{n}");
                 self.cap_map
                     .insert(n.clone(), (format!("(*{ptr})"), t.clone()));
-                self.var_cell.insert(n.clone(), ptr);
+                self.var_cell.insert(n.clone(), ptr.clone());
+                // 闭包体里经变量调用被捕获的闭包（`cb(x)`）优先读 `var_expr`，
+                // 必须同步指向 env 字段，不能沿用外层 `_cell_*` 局部名。
+                self.var_expr.insert(n.clone(), format!("(*{ptr})"));
             }
         }
         // ② §5.1：闭包体自己那一层降落垫由 `gen_block_impl` 累加，

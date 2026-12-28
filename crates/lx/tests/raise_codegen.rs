@@ -104,3 +104,8 @@ fn raise_or_compound_runs() {
         "call L\ncall R\na err=R\n100\ncall L2\nb err=L2\n-1\ncall L3\ncall N\n3\ncall L4\ncall N2\nd err=inner2\n8\ncall P1\ncall P2\nq err=P2\ntrue\nr err=direct\n42\n"
     );
 }
+
+#[test]
+fn raise_pure_adapter_runs() {
+    assert_eq!(run_core("raise_adapter.lx"), "4\n12\n6\n12\n8\n-2\n12\n");
+}

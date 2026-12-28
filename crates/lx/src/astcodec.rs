@@ -118,6 +118,18 @@ impl<'a> Enc<'a> {
                 self.u8(6);
                 self.bool(*lift);
             }
+            Lowered::RaiseAdapter {
+                params,
+                ret,
+                err_ty,
+                inner,
+            } => {
+                self.u8(7);
+                self.vec(params, |e, t| e.ty(t));
+                self.ty(ret);
+                self.ty(err_ty);
+                self.opt(inner, |e, x| e.lowered(x));
+            }
         }
     }
 
@@ -1126,6 +1138,12 @@ impl<'a> Dec<'a> {
             4 => Lowered::OrBase(OrBase::Result),
             5 => Lowered::OrBase(OrBase::Option),
             6 => Lowered::RaiseOr { lift: self.bool()? },
+            7 => Lowered::RaiseAdapter {
+                params: self.vec(|d| Some(d.ty()?))?,
+                ret: self.ty()?,
+                err_ty: self.ty()?,
+                inner: self.opt(|d| Some(Box::new(d.lowered()?)))?,
+            },
             _ => return None,
         })
     }

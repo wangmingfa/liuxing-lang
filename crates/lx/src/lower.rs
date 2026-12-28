@@ -37,6 +37,15 @@ pub enum Lowered {
     /// 操作数降级成内部 `Result<T,E>` 再 match；`lift=true` 表示期待 `T?`，
     /// ok 臂需要包一层 `Option::Some`（兜底臂已按 `T?` 检查）。
     RaiseOr { lift: bool },
+    /// 纯函数值传入期待具体 `fn(...): R raise E` 的位置：lower 包一层
+    /// 适配闭包「调用原函数并把成功值包成 `Result::Ok`」，避免 C 层按
+    /// Result 返回约定误读纯函数返回值。`inner` 叠加同一节点已有的归一动作。
+    RaiseAdapter {
+        params: Vec<Type>,
+        ret: Type,
+        err_ty: Type,
+        inner: Option<Box<Lowered>>,
+    },
 }
 
 /// 从表里取出一个节点的归一动作，并剥掉可能叠在上面的 `Lift` 包装。
@@ -2078,6 +2087,108 @@ fn lower_expr_node(
 ) {
     let key = (e.span.start, e.span.end);
     let (lift_flag, action) = take_lowered(table, key);
+    // 纯函数 → `fn(...): R raise E` 的适配闭包：先把同节点已有动作（Args 等）落下去，
+    // 再把原表达式包成 `{ let __cb = <原表达式>; (参数...) : R raise E => __cb(参数...) }`。
+    if let Some(Lowered::RaiseAdapter {
+        params,
+        ret,
+        err_ty,
+        inner,
+    }) = action
+    {
+        if let Some(inner) = inner {
+            table.insert(key, *inner);
+            lower_expr_node(e, table, let_types, raise_sites);
+        }
+        let span = e.span;
+        // 纯闭包字面量直接补上具体 `raise E` 返回标注：lower_raise_model 会把
+        // 纯体尾包成 `Ok(...)`，无需再套适配闭包/捕获外层临时量。
+        if let ExprKind::Closure {
+            params: cps,
+            ret: cret,
+            ..
+        } = &mut e.kind
+        {
+            for (cp, t) in cps.iter_mut().zip(params.iter()) {
+                if cp.ty.is_none() {
+                    cp.ty = Some(t.clone());
+                }
+            }
+            if !matches!(
+                cret,
+                Some(Type::Raise {
+                    err: RaiseAnn::Concrete(_),
+                    ..
+                })
+            ) {
+                *cret = Some(Type::Raise {
+                    base: Box::new(ret),
+                    err: RaiseAnn::Concrete(Box::new(err_ty)),
+                });
+            }
+            return;
+        }
+        let cb_name = format!("__lx_ra_cb_{}_{}", span.start, span.end);
+        let orig = std::mem::replace(e, Expr::new(ExprKind::Tuple(Vec::new()), span));
+        let mut closure_params = Vec::with_capacity(params.len());
+        let mut call_args = Vec::with_capacity(params.len());
+        for (i, pty) in params.into_iter().enumerate() {
+            let pname = format!("__lx_ra_a{i}");
+            closure_params.push(Param {
+                name: Some(pname.clone()),
+                self_kind: None,
+                is_mut: false,
+                ty: Some(pty),
+                span,
+                label: false,
+                optional: false,
+                default: None,
+            });
+            call_args.push(Expr::new(ExprKind::Path(vec![pname]), span));
+        }
+        let call = Expr::new(
+            ExprKind::Call {
+                callee: Box::new(Expr::new(ExprKind::Path(vec![cb_name.clone()]), span)),
+                args: call_args,
+                labels: vec![None; closure_params.len()],
+            },
+            span,
+        );
+        let adapter_closure = Expr::new(
+            ExprKind::Closure {
+                params: closure_params,
+                ret: Some(Type::Raise {
+                    base: Box::new(ret),
+                    err: RaiseAnn::Concrete(Box::new(err_ty)),
+                }),
+                body: ClosureBody::Expr(Box::new(call)),
+            },
+            span,
+        );
+        let lets = Stmt {
+            kind: StmtKind::Let {
+                pat: Pat::Binding(cb_name, span),
+                ty: None,
+                init: orig,
+                is_mut: false,
+            },
+            span,
+        };
+        let ret_stmt = Stmt {
+            kind: StmtKind::Expr {
+                expr: adapter_closure,
+                semi: false,
+            },
+            span,
+        };
+        *e = Expr::new(
+            ExprKind::Block(Block {
+                stmts: vec![lets, ret_stmt],
+            }),
+            span,
+        );
+        return;
+    }
     // `or`：sema 已确定左侧基底；先递归归一下操作数/兜底块，再展开成普通 match
     if let (ExprKind::OrElse { .. }, Some(Lowered::OrBase(base))) = (&e.kind, &action) {
         let base = *base;
@@ -2261,7 +2372,8 @@ fn lower_expr_node(
                 | Some(Lowered::Block(_))
                 | Some(Lowered::Lift(_))
                 | Some(Lowered::OrBase(_))
-                | Some(Lowered::RaiseOr { .. }) => {
+                | Some(Lowered::RaiseOr { .. })
+                | Some(Lowered::RaiseAdapter { .. }) => {
                     // 不应出现在 struct 字面量上；按原字段遍历兜底。
                     for f in fields.iter_mut() {
                         if let Some(v) = &mut f.value {
@@ -2321,7 +2433,8 @@ fn lower_expr_node(
                 Some(Lowered::Fields(_))
                 | Some(Lowered::Lift(_))
                 | Some(Lowered::OrBase(_))
-                | Some(Lowered::RaiseOr { .. }) => {
+                | Some(Lowered::RaiseOr { .. })
+                | Some(Lowered::RaiseAdapter { .. }) => {
                     // 不应出现在调用点上；按原实参遍历兜底。
                     for a in args.iter_mut() {
                         lower_expr(a, table, let_types, raise_sites);

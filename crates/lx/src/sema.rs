@@ -11222,6 +11222,89 @@ impl Checker {
 
     /// 期望类型是 `T?`；如果表达式本身不是 `T?` 而是 `T`，标记提升并返回 `T?`。
     /// 只提升一层：`Option<T>` 不会被自动包成 `Option<Option<T>>`（嵌套要显式 `Some`）。
+    /// 纯函数值（`fn(...): R`）传到期待具体 `fn(...): R raise E` 的位置时，
+    /// 记录一个适配闭包（lower 负责包成返回 `Result::Ok(...)` 的闭包）。
+    fn maybe_record_raise_adapter(&mut self, e: &Expr, got: &Ty, expected: Option<&Ty>) {
+        let Some(want) = expected else {
+            return;
+        };
+        // 反向（raise E 函数值传到只接受纯回调的位置）不允许：C 层会把
+        // `Result<T,E>` 当 `T` 读，运行期直接崩；按设计稿报 LX0351 类错误。
+        if let (
+            Ty::Fn { err: Eff::Pure, .. },
+            Ty::Fn {
+                err: Eff::Raise(err),
+                ..
+            },
+        ) = (want, got)
+            && self.compatible(got, want)
+        {
+            self.err_at(
+                "LX0351",
+                format!(
+                    "可能 raise {} 的函数值不能当作纯回调传入；请在调用处用 `or {{ … }}` 就地处理错误，或把接收参数的函数类型改为具体 `raise {}`/`raise?`",
+                    err.render(),
+                    err.render()
+                ),
+                e.span,
+            );
+            return;
+        }
+        let (
+            Ty::Fn {
+                err: Eff::Raise(err),
+                params: want_params,
+                ret: want_ret,
+                is_mut: want_mut,
+                ..
+            },
+            Ty::Fn {
+                err: Eff::Pure,
+                is_mut: got_mut,
+                ..
+            },
+        ) = (want, got)
+        else {
+            return;
+        };
+        if *got_mut && !*want_mut {
+            return;
+        }
+        if !self.compatible(got, want) {
+            return;
+        }
+        let mut params = Vec::with_capacity(want_params.len());
+        for p in want_params {
+            match ty_to_ast(p) {
+                Some(t) => params.push(t),
+                None => return,
+            }
+        }
+        let Some(ret) = ty_to_ast(want_ret) else {
+            return;
+        };
+        let Some(err_ty) = ty_to_ast(err) else {
+            return;
+        };
+        let key = (e.span.start, e.span.end);
+        if matches!(
+            self.lowered.get(&key),
+            Some(crate::lower::Lowered::RaiseAdapter { .. })
+        ) {
+            return;
+        }
+        let inner = self.lowered.remove(&key).map(Box::new);
+        self.lowered.insert(
+            key,
+            crate::lower::Lowered::RaiseAdapter {
+                params,
+                ret,
+                err_ty,
+                inner,
+            },
+        );
+    }
+
     fn maybe_lift(&mut self, e: &Expr, ty: Ty, expected: Option<&Ty>) -> Ty {
         let Some(Ty::Named { name: en, args: ea }) = expected else {
             return ty;
@@ -11261,6 +11344,7 @@ impl Checker {
             }
         }
         let mut ty = self.fix_enum_expected(e, ty, expected);
+        self.maybe_record_raise_adapter(e, &ty, expected);
         let access_ty = ty.clone();
         if let Some((local, path)) = self.place_path(e) {
             // 经引用访问字段是“重借用”，不是移动句柄；移出非 Copy 字段则不允许。
@@ -11339,6 +11423,7 @@ impl Checker {
             }
         }
         let ty = self.fix_enum_expected(e, ty, expected);
+        self.maybe_record_raise_adapter(e, &ty, expected);
         let ty = self.maybe_lift(e, ty, expected);
         self.cur_span = saved;
         ty
