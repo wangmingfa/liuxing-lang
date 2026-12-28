@@ -3646,6 +3646,11 @@ fn check_immersive_chrome() {
     assert(tab_x_at(&ed, 2usize) == tab_x_at(&ed, 1usize) + w1 + TAB_GAP)
     assert(new_tab_x(&ed) == tab_x_at(&ed, 2usize) + w2 + TAB_GAP)
 
+    // 顶栏交通灯左缘与文件树展开/折叠箭头列左对齐（共用 linc::view::TRAFFIC_LIGHT_X）；
+    // 文件树行左右留白收紧为 linc::view::SIDEBAR_ROW_PAD_L / linc::view::SIDEBAR_ROW_PAD_R。
+    assert(linc::view::TRAFFIC_LIGHT_X == ISLAND_MARGIN + SIDEBAR_PAD + linc::view::SIDEBAR_ROW_PAD_L)
+    assert(SIDEBAR_PAD == 4.0f32 && linc::view::SIDEBAR_ROW_PAD_L == 2.0f32 && linc::view::SIDEBAR_ROW_PAD_R == 4.0f32)
+
     // 标签命中：按自适应宽度区分各标签。
     let tab_y = chrome_center_y()
     // 顶栏左侧（交通灯/折叠按钮/EXPLORER）与右侧标签胶囊共用同一垂直中心。
@@ -3700,12 +3705,25 @@ fn check_immersive_chrome() {
     assert(ed.close_tab_at(0usize))
     assert(ed.docs.len() == 1usize && ed.workspace.active == 0usize && ed.docs[0].text() == "b")
 
-    // 侧栏折叠：执行 toggle_sidebar 后标签左移到交通灯/折叠按钮右侧；
-    // 原侧栏区域不再拦点击，折叠按钮仍可展开。
+    // 侧栏折叠：toggle_sidebar 启动过渡动画（show_sidebar 立即翻转，进度逐帧缓动推进），
+    // 完成后标签左移到交通灯/折叠按钮右侧，原侧栏区域不再拦点击。
     assert(ed.show_sidebar)
     let visible = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
     assert(ed.dispatch_action("toggle_sidebar"))
     assert(!ed.show_sidebar)
+    // 动画起点仍为展开态：进度 1.0，需要逐帧推进才会收起。
+    assert(linc::view::sidebar_progress(&ed) == 1.0f32 && ed.sidebar_anim_active)
+    assert(tabs_left(&ed) == editor_origin_x(&ed) + 8.0f32)
+    let anim_mid = (monotonic_ms() as i64) + 100i64
+    assert(ed.step_sidebar_anim(anim_mid))
+    let mid_p = linc::view::sidebar_progress(&ed)
+    assert(mid_p > 0.0f32 && mid_p < 1.0f32)
+    // 中间帧可正常渲染（侧栏裁剪宽度随进度收缩）。
+    let mid_bmp = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
+    assert(mid_bmp.width == 480 && mid_bmp.height == 320)
+    assert(ed.step_sidebar_anim((monotonic_ms() as i64) + 250i64))
+    assert(linc::view::sidebar_progress(&ed) == 0.0f32 && !ed.sidebar_anim_active)
+    assert(!ed.step_sidebar_anim((monotonic_ms() as i64) + 260i64))
     assert(tabs_left(&ed) == CHROME_TABS_LEFT_HIDDEN)
     assert(tab_x_at(&ed, 0usize) == CHROME_TABS_LEFT_HIDDEN)
     assert(chrome_drag_at(&ed, CHROME_TABS_LEFT_HIDDEN - 2.0f32, tab_y, 480.0f32))
@@ -3731,7 +3749,10 @@ fn check_immersive_chrome() {
     }
     assert(tog_diff >= 8i32)
     assert(ed.dispatch_action("toggle_sidebar"))
-    assert(ed.show_sidebar && tabs_left(&ed) == editor_origin_x(&ed) + 8.5f32 - 0.5f32)
+    assert(ed.show_sidebar)
+    assert(ed.step_sidebar_anim((monotonic_ms() as i64) + 250i64))
+    assert(linc::view::sidebar_progress(&ed) == 1.0f32 && !ed.sidebar_anim_active)
+    assert(tabs_left(&ed) == editor_origin_x(&ed) + 8.5f32 - 0.5f32)
 
     // 标签样式像素：活动标签有圆角胶囊底色，非活动标签透明（与顶栏背景一致）；
     // 活动标签右端显示关闭 ×（该处存在图标像素），非活动标签对应位置是纯背景。

@@ -115,7 +115,15 @@ pub const CHROME_HOVER_NEW_TAB: i32 = 2i32
 /// 侧栏隐藏时标签栏的起始 x：让开交通灯与折叠按钮（约 104px）。
 pub const CHROME_TABS_LEFT_HIDDEN: f32 = 104.0f32
 pub const SIDEBAR_WIDTH: f32 = 200.0f32
-pub const SIDEBAR_PAD: f32 = 8.0f32
+/// 侧栏岛内边距（文件树行背景距岛左右/上缘的留白）。
+pub const SIDEBAR_PAD: f32 = 4.0f32
+/// 文件树行左内边距（深度 0，箭头列起点）：与顶栏交通灯左缘共用同一条竖直对齐线。
+pub const SIDEBAR_ROW_PAD_L: f32 = 2.0f32
+/// 文件树行右内边距。
+pub const SIDEBAR_ROW_PAD_R: f32 = 4.0f32
+/// 顶栏交通灯关闭按钮外框左缘 x：= ISLAND_MARGIN(6) + SIDEBAR_PAD(4) + SIDEBAR_ROW_PAD_L(2)，
+/// 与文件树展开/折叠箭头列左对齐；改动上述三个常量时需同步此值（常量初值不能引用其他常量）。
+pub const TRAFFIC_LIGHT_X: f32 = 12.0f32
 pub const SIDEBAR_ITEM_H: f32 = 24.0f32
 /// 标签胶囊高度（在顶栏内垂直居中）与宽度约束；宽度按文件名长度自适应（Winc 风格）。
 pub const TAB_BAR_HEIGHT: f32 = 28.0f32
@@ -162,13 +170,25 @@ pub const SCROLL_HOVER_EDITOR: i32 = 2i32
 /// 编辑区底部横向滚动条滑块悬停区域（仅用于 scrollbar_hover 加宽/变色）。
 pub const SCROLL_HOVER_EDITOR_H: i32 = 3i32
 
-/// 主编辑区岛的左边界（窗口坐标）：侧栏显示时 = 左边距 + 侧栏宽 + 岛间距，
-/// 隐藏时主岛铺到左边距。也是编辑区内容列的原点。
-pub fn editor_origin_x(ed: &Editor): f32 {
-    if ed.show_sidebar {
-        return ISLAND_MARGIN + SIDEBAR_WIDTH + ISLAND_GAP
+/// 侧栏当前展开进度（0=完全收起，1=完全展开）：过渡动画进行中取缓动值，否则跟随 show_sidebar。
+pub fn sidebar_progress(ed: &Editor): f32 {
+    let mut p = ed.sidebar_t
+    if !ed.sidebar_anim_active {
+        p = if ed.show_sidebar { 1.0f32 } else { 0.0f32 }
     }
-    return ISLAND_MARGIN
+    if p < 0.0f32 {
+        return 0.0f32
+    }
+    if p > 1.0f32 {
+        return 1.0f32
+    }
+    return p
+}
+
+/// 主编辑区岛的左边界（窗口坐标）：侧栏显示时 = 左边距 + 侧栏宽 + 岛间距，
+/// 隐藏时主岛铺到左边距。也是编辑区内容列的原点；过渡期间按侧栏进度插值。
+pub fn editor_origin_x(ed: &Editor): f32 {
+    return ISLAND_MARGIN + (SIDEBAR_WIDTH + ISLAND_GAP) * sidebar_progress(ed)
 }
 
 /// 主编辑区岛可用宽度（窗口坐标，扣掉左右外边距与侧栏岛）。
@@ -288,12 +308,11 @@ pub fn chrome_toggle_hit(x: f32, y: f32): bool {
     return x >= CHROME_TOGGLE_X && x < CHROME_TOGGLE_X + CHROME_TOGGLE_SIZE && y >= top && y < top + CHROME_TOGGLE_SIZE
 }
 
-/// 标签栏起始 x：侧栏显示时位于右岛内（距岛左 8pt），隐藏时让开交通灯与折叠按钮。
+/// 标签栏起始 x：侧栏显示时位于右岛内（距岛左 8pt），隐藏时让开交通灯与折叠按钮；
+/// 侧栏过渡期间在两者间随进度平滑插值。
 pub fn tabs_left(ed: &Editor): f32 {
-    if ed.show_sidebar {
-        return editor_origin_x(ed) + 8.0f32
-    }
-    return CHROME_TABS_LEFT_HIDDEN
+    let shifted = ISLAND_MARGIN + SIDEBAR_WIDTH + ISLAND_GAP + 8.0f32
+    return CHROME_TABS_LEFT_HIDDEN + (shifted - CHROME_TABS_LEFT_HIDDEN) * sidebar_progress(ed)
 }
 
 fn tab_text_width_13(s: str): f32 {
@@ -818,7 +837,7 @@ pub fn hscrollbar_offset_for_x(g: &HScrollbarGeom, x: f32, grab: f32): i32 {
 
 /// 坐标是否落在侧栏滚动条轨道上（有溢出时）。
 pub fn sidebar_scrollbar_hit(ed: &Editor, x: f32, y: f32, height: f32): bool {
-    if !ed.show_sidebar {
+    if !ed.show_sidebar || sidebar_progress(ed) < 1.0f32 {
         return false
     }
     let g = sidebar_scrollbar_geom(ed, height)
@@ -840,7 +859,7 @@ pub fn editor_scrollbar_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32
 /// 鼠标是否悬停在滚动条滑块上（含悬停加宽后的左侧 2px 区域）；返回对应区域。
 pub fn scrollbar_thumb_hover_at(ed: &Editor, x: f32, y: f32, width: f32, height: f32): i32 {
     let extra = SCROLLBAR_HOVER_W - SCROLLBAR_W
-    if ed.show_sidebar {
+    if ed.show_sidebar && sidebar_progress(ed) >= 1.0f32 {
         let sg = sidebar_scrollbar_geom(ed, height)
         if sg.max_scroll > 0i32 && x >= sg.track_x - extra && x <= sg.track_x + SCROLLBAR_W && y >= sg.thumb_y && y <= sg.thumb_y + sg.thumb_h {
             return SCROLL_HOVER_SIDEBAR
@@ -1636,9 +1655,15 @@ fn build_chrome(ed: &Editor, theme: &Theme): Widget {
         <icon src="${toggle_icon}" size="16" text_color="${toggle_color}"/>
     </container>`))
 
-    if ed.show_sidebar {
+    // EXPLORER 标题随侧栏展开进度淡入；侧栏岛太窄放不下标题（进度 < 0.86）时不画，避免压到右岛标签。
+    let sp = sidebar_progress(ed)
+    if sp >= 0.86f32 {
+        let mut ea = (sp - 0.86f32) / 0.14f32
+        if ea > 1.0f32 {
+            ea = 1.0f32
+        }
         let mut label_kids: Vec<Widget> = Vec::new()
-        label_kids.push(plain_span_widget("EXPLORER", theme.muted_foreground, 11.0f32))
+        label_kids.push(plain_span_widget("EXPLORER", theme.muted_foreground.alpha(ea), 11.0f32))
         let label_top = center_y - CHROME_H * 0.5f32
         kids.push(single(ui`<container direction="row" absolute left="102" top="${label_top}" w="88" h="${CHROME_H}">...${label_kids}</container>`))
     }
@@ -1752,7 +1777,7 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     while fi < ed.workspace.tree.len() {
         let ent = &ed.workspace.tree[fi]
         let active = ed.has_active() && ed.workspace.active_path() == ent.path
-        let mut row_pad = 10.0f32
+        let mut row_pad = SIDEBAR_ROW_PAD_L
         let mut di = 0usize
         while di < ent.depth {
             row_pad = row_pad + 12.0f32
@@ -1783,7 +1808,7 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
             // 参考 Winc 文件树 hover：非选中行叠加约 6% 前景色的圆角浅底，选中行保持主题蓝底优先。
             row_bg = Some(theme.foreground.alpha(0.06f32))
         }
-        file_nodes.push(single(ui`<container direction="row" w_fill h="${SIDEBAR_ITEM_H}" pl="${row_pad}" pr="8" gap="2" rounded="6" bg="${row_bg}">...${row_kids}</container>`))
+        file_nodes.push(single(ui`<container direction="row" w_fill h="${SIDEBAR_ITEM_H}" pl="${row_pad}" pr="${SIDEBAR_ROW_PAD_R}" gap="2" rounded="6" bg="${row_bg}">...${row_kids}</container>`))
         fi = fi + 1
     }
     if file_nodes.len() == 0 {
@@ -1798,7 +1823,6 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     let mut side_stack: Vec<Widget> = Vec::new()
     side_stack.push(side_content)
     side_children.push(single(ui`<container direction="stack" w_fill h_fill>...${side_stack}</container>`))
-    let sidebar = single(ui`<container gap="0" p="${SIDEBAR_PAD}" w="${SIDEBAR_WIDTH}" h_fill>...${side_children}</container>`)
 
     let mut line_nodes: Vec<Widget> = Vec::new()
     let mut gutter_nodes: Vec<Widget> = Vec::new()
@@ -2105,23 +2129,30 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
         island_h = 0.0f32
     }
     let island_color = island_background(&theme)
+    // 侧栏占位/岛背景宽度随折叠进度收缩（展开时=196pt 岛宽，含间隙占位 206pt）。
+    let sp = sidebar_progress(ed)
+    let side_island_w = SIDEBAR_WIDTH * sp
 
     // 工作区 stack：底层两块圆角岛背景 → 内容列 → 滚动条 → 顶栏覆盖层（交通灯/折叠/标签）。
     let mut ws_kids: Vec<Widget> = Vec::new()
-    if ed.show_sidebar {
-        ws_kids.push(single(ui`<boxed absolute left="${ISLAND_MARGIN}" top="${ISLAND_TOP}" w="${SIDEBAR_WIDTH}" h="${island_h}" bg="${island_color}" rounded="${ISLAND_RADIUS}"/>`))
+    if side_island_w > 0.0f32 {
+        ws_kids.push(single(ui`<boxed absolute left="${ISLAND_MARGIN}" top="${ISLAND_TOP}" w="${side_island_w}" h="${island_h}" bg="${island_color}" rounded="${ISLAND_RADIUS}"/>`))
     }
     ws_kids.push(single(ui`<boxed absolute left="${editor_origin_x(ed)}" top="${ISLAND_TOP}" w="${main_island_width(ed, width)}" h="${island_h}" bg="${island_color}" rounded="${ISLAND_RADIUS}"/>`))
 
     let content_h = ws_h - CHROME_H
     let mut content_kids: Vec<Widget> = Vec::new()
-    if ed.show_sidebar {
-        content_kids.push(sidebar)
+    if side_island_w > 0.0f32 {
+        // 侧栏内容保持固定 SIDEBAR_WIDTH 宽，外层占位宽随进度收缩并裁剪右侧；
+        // 占位宽含 ISLAND_GAP 的插值，与 editor_origin_x 完全一致（p=1 时=200+6，p=0 时=0）。
+        let mut side_wrap: Vec<Widget> = Vec::new()
+        side_wrap.push(single(ui`<container gap="0" p="${SIDEBAR_PAD}" w="${SIDEBAR_WIDTH}" h_fill>...${side_children}</container>`))
+        content_kids.push(single(ui`<container w="${(SIDEBAR_WIDTH + ISLAND_GAP) * sp}" h_fill overflow_hidden gap="0">...${side_wrap}</container>`))
     }
     content_kids.push(right_column)
-    ws_kids.push(single(ui`<container direction="row" absolute left="0" top="${CHROME_H}" w="${width}" h="${content_h}" pl="${ISLAND_MARGIN}" pr="${ISLAND_MARGIN}" gap="${ISLAND_GAP}">...${content_kids}</container>`))
+    ws_kids.push(single(ui`<container direction="row" absolute left="0" top="${CHROME_H}" w="${width}" h="${content_h}" pl="${ISLAND_MARGIN}" pr="${ISLAND_MARGIN}" gap="0">...${content_kids}</container>`))
 
-    if ed.show_sidebar && sb_geom.max_scroll > 0i32 && ed.scroll_hover == SCROLL_HOVER_SIDEBAR {
+    if sp >= 1.0f32 && ed.show_sidebar && sb_geom.max_scroll > 0i32 && ed.scroll_hover == SCROLL_HOVER_SIDEBAR {
         let mut sb_w = SCROLLBAR_W
         let mut sb_x = sb_geom.track_x
         let mut sb_color = theme.border_strong

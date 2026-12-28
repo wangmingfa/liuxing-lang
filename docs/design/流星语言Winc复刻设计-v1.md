@@ -823,3 +823,15 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - `packages/linc/app.lx`：非精确鼠标滚轮（纵向、Shift+横向、横向轮）改为启动/续接 `WheelGlide`，捕获起点所在滚动目标（侧栏/编辑区纵向/编辑区横向），每帧推进并应用到目标区域；编辑区直接喂入 f32 小数像素增量，侧栏/横向经 `ScrollAccumulator` 累积整数像素；触控板精确滚动清除过渡并保持即时滚动；键盘/输入法/菜单/窗口尺寸变化/鼠标按下取消过渡；滚动期间事件循环按 16ms 帧起点动态缩短 `wait_event` 超时，避免渲染耗时叠加固定 16ms 等待导致帧率腰斩。
   - `packages/linc/examples/interaction_check/main.lx`：补充曲线中点约 87.5%、终点收尾、同方向合并距离/延长时长、反向拒绝续接等断言。
 - **回归**：`interaction_check::check_scroll_and_clipboard_classification` 覆盖 `WheelGlide` 曲线、续接与清理；`interaction_check=ok`、`lx check packages/linc` 43 通过。
+
+## 41. 2026-12-28 侧栏行留白收紧、交通灯左对齐与折叠过渡动画
+
+- **需求**（用户截图标注）：① 文件树每一行距侧栏左右边缘的空白调小；② 交通灯与文件树展开/折叠按钮左对齐；③ 左侧面板折叠/展开时增加过渡动画。
+- **实现**：
+  - `packages/linc/view.lx`：`SIDEBAR_PAD` 8→4；新增 `SIDEBAR_ROW_PAD_L=2`（原基础行左内边距 10）与 `SIDEBAR_ROW_PAD_R=4`（原 `pr=8`），文件行仍额外 +18 与文件夹行图标列对齐；新增 `TRAFFIC_LIGHT_X=12`（常量初值不能引用其他常量，故写死为字面量并在注释标明 = `ISLAND_MARGIN`+`SIDEBAR_PAD`+`SIDEBAR_ROW_PAD_L`，测试断言三者相等）。
+  - 侧栏折叠动画：新增 `sidebar_progress(ed)`（动画中取 `Editor.sidebar_t`，否则跟随 `show_sidebar`）；`editor_origin_x`、`tabs_left`（104→220 线性插值）、侧栏岛背景宽 `SIDEBAR_WIDTH * p`、内容列占位宽 `(SIDEBAR_WIDTH + ISLAND_GAP) * p`（外层 `overflow_hidden` 裁剪，内层固定 `SIDEBAR_WIDTH` 宽）、`EXPLORER` 标题（p<0.86 不画、0.86..1 淡入）与侧栏滚动条（仅 p=1 时绘制/命中）全部随进度变化；内容列 `gap` 改为 0（间隙已含在占位宽插值内，与 `editor_origin_x` 严格一致）。
+  - `packages/linc/editor.lx`：`Editor` 新增 `sidebar_t`/`sidebar_anim_active`/`sidebar_anim_from`/`sidebar_anim_to`/`sidebar_anim_start_ms` 与 `SIDEBAR_ANIM_MS=180`；`toggle_sidebar` 从当前进度启动（连点可打断重来），新增 `sidebar_progress()` 与 `step_sidebar_anim(now_ms)`（easeInOutCubic，时间到达后置目标值并清 active 标志）；`apply_config` 同步重置动画状态。
+  - `packages/linc/app.lx`：交通灯改用 `center_traffic_lights_at(TRAFFIC_LIGHT_X, chrome_center_y(), TRAFFIC_LIGHT_DEFAULT_SPACING)`；事件循环每轮调用 `ed.step_sidebar_anim(monotonic_ms())`，进度变化时触发重绘（`wait_event` 16ms 超时轮询，帧率约 60fps）。
+- **注意**：在 `examples/interaction_check/main.lx` 顶部新增任何 `use` 都会触发该大文件（约 260 个导入）的 `error[LX0308]` 代码生成异常（`or` 的左侧类型实参推断失败），因此新增符号改用模块全路径 `linc::view::...` 引用，避免改动导入区。
+- **回归**：`interaction_check::check_immersive_chrome` 覆盖左对齐常量、折叠动画起点（进度 1.0、`tabs_left` 仍为展开值）→ 半程（0<p<1 且中间帧可渲染）→ 终点（进度 0、`active=false`、`tabs_left == CHROME_TABS_LEFT_HIDDEN`）与再次展开完成；临时探针导出 5 帧确认侧栏裁剪与编辑器平滑让位。
+- **验证**：`lx check packages/linc` 43 通过；`interaction_check=ok`、`model_check=ok`；`lx fmt --check` 通过；无头 1000×660 快照确认行留白与箭头列位置。
