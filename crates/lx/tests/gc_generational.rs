@@ -236,3 +236,78 @@ fn main() {\n\
     assert!(stat(&stderr, "minor") > 0, "应触发 minor：\n{stderr}");
     assert!(stat(&stderr, "major") > 0, "应触发 major：\n{stderr}");
 }
+
+#[test]
+fn call_arg_block_temp_is_rooted_during_sibling_gc() {
+    // 回归：`combine({ 块值 }, alloc_arg())` 中，块表达式交出的结构体在块内
+    // `lx_gc_scope_pop()` 之后只存在于 C 临时量里；后一个实参分配内存触发 GC
+    // 时若实参未登记根，其 `kids` 缓冲区会被回收，调用后读出损坏的 children 链。
+    // 现代码生成会把多实参调用逐项落临时量并 `lx_gc_push` 保活到调用返回。
+    let dir = temp_dir("callarg");
+    let p = dir.join("callarg.lx");
+    std::fs::write(
+        &p,
+        r#"struct Node {
+    kids: Vec<Node>,
+    tag: str,
+}
+
+fn make(n: i32, tag: str): Node {
+    let mut k: Vec<Node> = Vec::new()
+    if n > 0 {
+        k.push(make(n - 1, tag))
+    }
+    return Node { kids: k, tag: tag }
+}
+
+fn alloc_arg(): Node {
+    let mut v: Vec<str> = Vec::new()
+    let mut i = 0
+    while i < 80 {
+        v.push("padding-string-0123456789-" + to_string(i))
+        i = i + 1
+    }
+    return make(2, "second-" + to_string(v.len() as i64))
+}
+
+fn combine(a: Node, b: Node): Node {
+    return a
+}
+
+fn depth(n: &Node): i32 {
+    let mut i = 0usize
+    while i < n.kids.len() {
+        if n.kids.len() > 3usize {
+            return 999
+        }
+        return 1 + depth(&n.kids[i])
+    }
+    return 0
+}
+
+fn main() {
+    let mut i = 0
+    while i < 300 {
+        let r = combine({
+            let mut k: Vec<Node> = Vec::new()
+            k.push(make(1, "inner"))
+            Node { kids: k, tag: "block" }
+        }, alloc_arg())
+        if depth(&r) != 2 {
+            panic("call arg temp collected")
+        }
+        i = i + 1
+    }
+    println("ok")
+}
+"#,
+    )
+    .expect("写临时文件失败");
+    let (ok, stdout, stderr) = run_entry(
+        &p,
+        &[("LX_GC_NURSERY", "16384"), ("LX_GC_THRESHOLD", "131072")],
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ok, "运行失败\nstdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_eq!(stdout, "ok\n", "stderr:\n{stderr}");
+}

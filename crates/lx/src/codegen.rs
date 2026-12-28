@@ -45329,6 +45329,75 @@ static void __N___clear(__N__ *m) {
             Some(CTy::Str),
         )
     }
+    /// 把一次函数调用的实参逐项落成 C 临时量并登记为 GC 根，再发起调用。
+    ///
+    /// C 的实参求值顺序未指定，且先求值的 GC 托管实参（`str`、`Vec`、结构体，
+    /// 尤其是块表达式交出的值）在后续实参分配内存触发 GC 时只存在于 C 临时
+    /// 表达式里，根栈扫描不到，会被回收成悬垂指针（典型如 `ui!` 展开后
+    /// `container(0.0f, <块结果>, ..., new_tab_x(ed))`：块内 `v_children` 的
+    /// 根已在 `lx_gc_scope_pop()` 弹出，随后 `new_tab_x` 分配 `Vec<char>` 触发
+    /// GC，刚构造好的子 Widget 缓冲区被回收，布局时读出损坏的 children 链）。
+    /// 单实参调用或没有 GC 托管实参时保持原样，不增加生成代码体积。
+    fn gen_call_with_rooted_args(
+        &mut self,
+        callee: &str,
+        items: &[(String, CTy)],
+        ret: &CTy,
+    ) -> String {
+        let inline_call = |items: &[(String, CTy)]| {
+            let args = items
+                .iter()
+                .map(|(x, _)| x.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{callee}({args})")
+        };
+        let skip_wrap = items.len() <= 1
+            || matches!(ret, CTy::Array(..))
+            || items
+                .iter()
+                .any(|(_, t)| *t == CTy::Unit || matches!(t, CTy::Array(..)))
+            || !items.iter().any(|(_, t)| self.needs_root(t));
+        if skip_wrap {
+            // 返回 `()` 仍走统一形状；非 unit 的数组/无根场景同样原样内联
+            return inline_call(items);
+        }
+        self.block_id += 1;
+        let id = self.block_id;
+        let mut out = String::from("__extension__ ({\n");
+        let _ = writeln!(out, "    size_t _rt{id} = lx_gc_t.top;");
+        let mut names = Vec::with_capacity(items.len());
+        for (i, (x, t)) in items.iter().enumerate() {
+            let name = format!("_ar{id}_{i}");
+            match t {
+                CTy::Closure { .. } => {
+                    let _ = writeln!(out, "    lx_closure {name} = {x};");
+                }
+                _ => {
+                    let _ = writeln!(out, "    {} {name} = {x};", t.c());
+                }
+            }
+            if self.needs_root(t) {
+                let _ = writeln!(
+                    out,
+                    "    if (LX_GC_ON) lx_gc_push(&{name}, sizeof({name}) / sizeof(void *));"
+                );
+            }
+            names.push(name);
+        }
+        let call = format!("{callee}({})", names.join(", "));
+        if *ret == CTy::Unit {
+            let _ = writeln!(out, "    {call};");
+            let _ = writeln!(out, "    lx_gc_pop_to(_rt{id});");
+        } else {
+            let _ = writeln!(out, "    {} _rr{id} = {call};", ret.c());
+            let _ = writeln!(out, "    lx_gc_pop_to(_rt{id});");
+            let _ = writeln!(out, "    _rr{id};");
+        }
+        out.push_str("})");
+        out
+    }
+
     fn call_user_fn(
         &mut self,
         name: String,
@@ -45348,16 +45417,13 @@ static void __N___clear(__N__ *m) {
                 return ("0".to_string(), None);
             };
             let sig = self.fns[&cname].clone();
-            let mut out = format!("lx_{cname}(");
+            let mut items: Vec<(String, CTy)> = Vec::with_capacity(args.len());
             for (i, (a, (x, at))) in args.iter().zip(vals.into_iter()).enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
-                }
                 let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
                 let x = self.closure_arg(a, x, &at, &want);
-                out.push_str(&x);
+                items.push((x, want));
             }
-            out.push(')');
+            let out = self.gen_call_with_rooted_args(&format!("lx_{cname}"), &items, &sig.ret);
             return (out, Some(sig.ret));
         }
         let Some(sig) = self.fns.get(&name).cloned() else {
@@ -45471,18 +45537,15 @@ static void __N___clear(__N__ *m) {
             );
             return (code, Some(CTy::Future(Box::new(ret))));
         }
-        let mut out = format!("lx_{name}(");
+        let mut items: Vec<(String, CTy)> = Vec::with_capacity(args.len());
         for (i, a) in args.iter().enumerate() {
-            if i > 0 {
-                out.push_str(", ");
-            }
             let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
             // 期望类型先交给实参：闭包参数类型、整数字面量宽度都靠它推断
             let (x, at) = self.expr_expect(a, Some(want.clone()));
             let x = self.closure_arg(a, x, &at, &want);
-            out.push_str(&x);
+            items.push((x, want));
         }
-        out.push(')');
+        let out = self.gen_call_with_rooted_args(&format!("lx_{name}"), &items, &sig.ret);
         (out, Some(sig.ret))
     }
 
