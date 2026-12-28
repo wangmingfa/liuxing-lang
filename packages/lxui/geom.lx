@@ -1,6 +1,7 @@
 // 几何基础：浮点坐标/尺寸/矩形（按 P5=C 使用 f32）。
 
 /// 二维点。
+#[derive(Hot)]
 pub copy struct Point {
     pub x: f32,
     pub y: f32,
@@ -14,6 +15,7 @@ impl Point {
 }
 
 /// 宽高。
+#[derive(Hot)]
 pub copy struct Size {
     pub width: f32,
     pub height: f32,
@@ -27,6 +29,7 @@ impl Size {
 }
 
 /// 轴对齐矩形：左上角 `(x, y)` 加宽高。
+#[derive(Hot)]
 pub copy struct Rect {
     pub x: f32,
     pub y: f32,

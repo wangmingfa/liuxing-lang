@@ -272,7 +272,7 @@ fn main() {
 | `#[should_panic]` | 期待该测试发生 panic | 只能用在 `#[test]` 函数上 |
 | `#[snapshot]` | 快照测试（配 `--update` 生成快照） | 只能用在 `#[test]` 函数上 |
 | `#[ignore]` | 默认跳过该测试 | 只能用在 `#[test]` 函数上 |
-| `#[derive(Eq, Ord, Display, Hash, Json, Hot)]` | 为具名 `struct` / `enum` 展开等价的 `impl` | 非泛型、具名字段（`LX0311`）；`Ord` 仅 `struct`（`LX0249`）；`Eq` 字段限标量或已实现 `Eq`/`Ord` 的具名类型（`LX0244`）；`Json` 支持 bool/整数/浮点/str/Json/Option/Vec 及已派生 Json 的具名类型；`Hot` 生成 lx::hot 快照编解码方法（支持标量/Option/Vec/Set/Map/ResourceId/嵌套具名类型与枚举）并实现 `lx::hot::HotState`；只能用在类型前（`LX0281`） |
+| `#[derive(Eq, Ord, Display, Hash, Json, Hot)]` | 为具名 `struct` / `enum` 展开等价的 `impl` | 非泛型、具名字段（`LX0311`）；`Ord` 仅 `struct`（`LX0249`）；`Eq` 字段限标量或已实现 `Eq`/`Ord` 的具名类型（`LX0244`）；`Json` 支持 bool/整数/浮点/str/Json/Option/Vec 及已派生 Json 的具名类型；`Hot` 生成 lx::hot 快照编解码方法（支持标量/元组/Option/Vec/Set/Map/ResourceId/嵌套具名类型与枚举）并实现 `lx::hot::HotState`；只能用在类型前（`LX0281`） |
 | `#[export(symbol = "...")]` | 把顶层函数导出为精确 C 符号（共享库/热模块入口） | 只能用在顶层非 `extern` 函数（`LX0320`）；不支持泛型与 `raise`；签名限标量/`bool`/`char`/`Ptr<T>` 与指向它们的引用；`symbol` 须为合法 C 标识符且不能与 `lx_<函数名>` 生成符号同名 |
 
 其它写法会报 LX0280（未知属性）/ LX0281（用错位置）/ LX0282（不支持参数）/ LX0310（`#[derive(...)]` 列表未知、重复、为空或缺括号）/ LX0311（泛型或元组结构体不支持 derive）/ LX0320（`#[export(...)]` 用法或签名不合法）。

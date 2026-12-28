@@ -1364,6 +1364,7 @@ enum HotTy {
     Vec(Box<HotTy>),
     Set(Box<HotTy>),
     Map(Box<HotTy>, Box<HotTy>),
+    Tuple(Vec<HotTy>),
     Named(String),
 }
 
@@ -1418,6 +1419,16 @@ impl HotTy {
                     _ => HotTy::Named(rendered),
                 })
             }
+            Type::Tuple(items) => {
+                if items.is_empty() {
+                    return Err("不支持空元组类型 `()`".to_string());
+                }
+                let mut elems = Vec::new();
+                for item in items {
+                    elems.push(HotTy::from_ast(item)?);
+                }
+                Ok(HotTy::Tuple(elems))
+            }
             _ => Err(format!("`{}` 不受支持", ty.render())),
         }
     }
@@ -1450,6 +1461,10 @@ impl HotTy {
             HotTy::Vec(inner) => format!("Vec<{}>", inner.lx_type()),
             HotTy::Set(inner) => format!("Set<{}>", inner.lx_type()),
             HotTy::Map(k, v) => format!("Map<{}, {}>", k.lx_type(), v.lx_type()),
+            HotTy::Tuple(items) => {
+                let inner: Vec<String> = items.iter().map(|t| t.lx_type()).collect();
+                format!("({})", inner.join(", "))
+            }
             HotTy::Named(name) => name.clone(),
         }
     }
@@ -1474,7 +1489,7 @@ impl HotTy {
             HotTy::Vec(_) => "Vec::new()".to_string(),
             HotTy::Set(_) => "Set::new()".to_string(),
             HotTy::Map(_, _) => "Map::new()".to_string(),
-            HotTy::Named(_) => return None,
+            HotTy::Tuple(_) | HotTy::Named(_) => return None,
         })
     }
 }
@@ -1539,6 +1554,22 @@ impl HotGen {
                 format!(
                     "{{\n    let mut {out} = lx::hot::Encoder::map()\n    for {p} in {val}.pairs() {{\n        let lxh_k = {kx}\n        let lxh_v = {vx}\n        {out}.put_entry(lxh_k, lxh_v)\n    }}\n    {out}\n}}"
                 )
+            }
+            HotTy::Tuple(items) => {
+                let out = self.fresh("tup");
+                let tupv = self.fresh("tupv");
+                let mut body = format!(
+                    "{{\n    let {tupv} = &{val}\n    let mut {out} = lx::hot::Encoder::seq()\n"
+                );
+                for (idx, item) in items.iter().enumerate() {
+                    let elem = self.encode(item, &format!("{tupv}.{idx}"));
+                    let ev = self.fresh("te");
+                    body.push_str(&format!(
+                        "    let {ev} = {elem}\n    {out}.push_value({ev})\n"
+                    ));
+                }
+                body.push_str(&format!("    {out}\n}}"));
+                body
             }
             HotTy::Named(_) => format!("{val}.lx_hot_encode()"),
         }
@@ -1612,6 +1643,26 @@ impl HotGen {
                 format!(
                     "{{\n    {v}.expect_kind(lx::hot::TAG_MAP, \"map\") or {{ raise e }}\n    let {n} = {v}.len() or {{ raise e }}\n    let mut {out}: Map<{kt}, {vt}> = Map::new()\n    let mut {i}: usize = 0\n    while {i} < {n} {{\n        let ({kd}, {vd}) = {v}.entry({i}) or {{ raise e }}\n        let lxh_key: {kt} = {ke}\n        let lxh_val: {vt} = {ve}\n        let lxh_old = {out}.insert(lxh_key, lxh_val)\n        {i} = {i} + 1\n    }}\n    {out}\n}}"
                 )
+            }
+            HotTy::Tuple(items) => {
+                let n = self.fresh("n");
+                let mut body = format!(
+                    "{{\n    {v}.expect_kind(lx::hot::TAG_SEQ, \"tuple\") or {{ raise e }}\n    let {n} = {v}.len() or {{ raise e }}\n    if {n} != {}usize {{\n        raise lx::hot::HotError::new(\"hot: 元组长度不匹配\")\n    }}\n",
+                    items.len()
+                );
+                let mut vars = Vec::new();
+                for (idx, item) in items.iter().enumerate() {
+                    let d = self.fresh("td");
+                    let elem_e = self.decode(item, &format!("&{d}"));
+                    let elem_ty = item.lx_type();
+                    let var = self.fresh("tv");
+                    body.push_str(&format!(
+                        "    let {d} = {v}.index({idx}) or {{ raise e }}\n    let {var}: {elem_ty} = {elem_e}\n"
+                    ));
+                    vars.push(var);
+                }
+                body.push_str(&format!("    ({})\n}}", vars.join(", ")));
+                body
             }
             HotTy::Named(name) => format!("{name}::lx_hot_decode({v}) or {{ raise e }}"),
         }

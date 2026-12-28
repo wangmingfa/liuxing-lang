@@ -11,7 +11,7 @@
 // init/event/frame/save/restore/retire；根快照已包含应用根状态 S + 框架持久状态
 // （ThemeRuntime、逻辑尺寸/缩放、InputState 稳定子集、HudState/开关）；普通运行由本模块
 // 经 lxpf 接管窗口/事件循环/高 DPI 送帧，应用可用 run_app 或带事件/tick 回调的
-// run_app_window；过渡状态编码与 Linc 迁移仍待后续补齐。
+// run_app_window；声明式过渡由运行时自动推进且 TransitionState 随根快照保留；Linc 迁移仍待后续补齐。
 
 use @bitmap::Bitmap
 use @dispatch::dispatch
@@ -28,6 +28,11 @@ use @hud::hud_overlay_state
 use @hud::hud_state_new
 use @hud::hud_tick
 use @layout::BuildCtx
+use @motion::apply_transitions
+use @style::Style
+use @transition::TransitionState
+use @transition::transition_state_dup
+use @transition::transition_state_new
 use @layout::build_frame_themed
 use @paint::render_widget
 use @theme::Theme
@@ -173,6 +178,7 @@ struct RuntimeSnapshot {
     input: InputPersist,
     hud: HudState,
     hud_enabled: bool,
+    transition: TransitionState,
 }
 
 struct AppWrapper<S: HotState> {
@@ -255,6 +261,8 @@ struct RuntimeSlot {
     quit_requested: bool,
     hud: HudState,
     hud_enabled: bool,
+    transition: TransitionState,
+    prev_view: Widget?,
     window_title: str,
     window_width: i32,
     window_height: i32,
@@ -323,6 +331,8 @@ fn register_app<S: HotState>(
         quit_requested: false,
         hud: hud_state_new(),
         hud_enabled: false,
+        transition: transition_state_new(),
+        prev_view: None,
         window_title: title,
         window_width: cfg_w,
         window_height: cfg_h,
@@ -403,7 +413,7 @@ fn render_slot(slot: &mut RuntimeSlot, now_ms: i64): Bitmap {
         pass = pass + 1
     }
     let final_pair = build_frame_themed(&mut ctx, &mut slot.app, &mut slot.theme, build_dyn_app)
-    let final_root = final_pair.0
+    let mut final_root = final_pair.0
     let final_tree = final_pair.1
     let theme = slot.theme.theme()
     let bg = theme.background
@@ -411,14 +421,26 @@ fn render_slot(slot: &mut RuntimeSlot, now_ms: i64): Bitmap {
     if !(sc > 0.0f32) {
         sc = 1.0f32
     }
+    // lxui 统一运行时自动推进声明式过渡：上一帧值树只保存在运行时（不进入快照），
+    // TransitionState 随根快照编码，热切换后仍在途的属性/入场过渡可继续推进。
+    let mut prev = Widget::container(Style::default(), Vec::new())
+    match slot.prev_view {
+        Some(p) => { prev = p }
+        None => {}
+    }
+    let _ = apply_transitions(&mut slot.transition, &mut prev, &mut final_root, now_ms, true)
     if slot.hud_enabled {
         let mut kids: Vec<Widget> = Vec::new()
         kids.push(final_root)
         kids.push(hud_overlay_state(&slot.hud, &theme, HUD_DEFAULT_RIGHT, HUD_DEFAULT_TOP))
         let stacked = Widget::stack(kids)
-        return render_widget(&stacked, slot.width, slot.height, bg, &theme, sc)
+        let bmp = render_widget(&stacked, slot.width, slot.height, bg, &theme, sc)
+        slot.prev_view = Some(stacked)
+        return bmp
     }
-    return render_widget(&final_root, slot.width, slot.height, bg, &theme, sc)
+    let bmp = render_widget(&final_root, slot.width, slot.height, bg, &theme, sc)
+    slot.prev_view = Some(final_root)
+    return bmp
 }
 
 /// 驱动当前应用渲染一帧（headless 测试/宿主帧循环共用）。
@@ -492,6 +514,7 @@ fn slot_snapshot(slot: &RuntimeSlot): Vec<u8> {
         input: input,
         hud: slot.hud,
         hud_enabled: slot.hud_enabled,
+        transition: transition_state_dup(&slot.transition),
     }
     return snap.hot_to_snapshot()
 }
@@ -529,6 +552,8 @@ fn slot_restore(slot: &mut RuntimeSlot, bytes: &[u8]): bool {
     slot.input.replay_frame = snap.input.replay_frame
     slot.hud = snap.hud
     slot.hud_enabled = snap.hud_enabled
+    slot.transition = snap.transition
+    slot.prev_view = None
     return true
 }
 

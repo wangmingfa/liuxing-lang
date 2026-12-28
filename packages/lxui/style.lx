@@ -9,6 +9,7 @@ use @geom::Rect
 use @theme::Theme
 
 /// 尺寸规则。
+#[derive(Hot)]
 pub enum Sizing {
     /// 贴合内容。
     Fit,
@@ -33,6 +34,7 @@ impl Sizing {
 }
 
 /// 弹性布局方向。
+#[derive(Hot)]
 pub enum Direction {
     /// 从左到右。
     Row,
@@ -53,6 +55,7 @@ impl Direction {
 }
 
 /// 沿主轴或交叉轴的对齐方式。
+#[derive(Hot)]
 pub enum Align {
     Start,
     Center,
@@ -80,6 +83,7 @@ impl Align {
 }
 
 /// 矩形的一侧（浮层相对锚点/窗口的方位，对应 cpui `Side`）。
+#[derive(Hot)]
 pub enum Side {
     /// 上方。
     Top,
@@ -103,6 +107,7 @@ impl Side {
 }
 
 /// 浮层位置（对应 cpui `Place`）：浮层不占父节点流内空间。
+#[derive(Hot)]
 pub enum Place {
     /// 锚点矩形下方 4px、左对齐；下方没地方时翻到上方。
     Below(Rect),
@@ -136,6 +141,7 @@ impl Place {
 }
 
 /// 固定角标（对应 cpui `Pin`）：不占流内空间且不随父滚动。
+#[derive(Hot)]
 pub enum Pin {
     /// 距父节点右边 `right`、顶边 `top`。
     Right { right: f32, top: f32 },
@@ -154,6 +160,7 @@ impl Pin {
 
 /// 双栏布局模式（对应 cpui `PairLayout`）：`List` 让整列两子行共享标签列宽，
 /// `Row` 表示已由列表定好宽度的单行（自身不再分配）。
+#[derive(Hot)]
 pub enum PairLayout {
     /// 普通节点。
     None,
@@ -174,6 +181,7 @@ impl PairLayout {
 }
 
 /// 边框线型。
+#[derive(Hot)]
 pub enum BorderStyle {
     Solid,
     Dashed,
@@ -191,6 +199,7 @@ impl BorderStyle {
 }
 
 /// 四边距离（像素）。
+#[derive(Hot)]
 pub copy struct Edges {
     pub left: f32,
     pub right: f32,
@@ -211,6 +220,7 @@ impl Edges {
 }
 
 /// 绝对定位节点相对父节点四边的距离；未设置的边为 None。
+#[derive(Hot)]
 pub struct Inset {
     pub left: f32?,
     pub right: f32?,
@@ -250,6 +260,7 @@ impl Inset {
 }
 
 /// 四角圆角半径。
+#[derive(Hot)]
 pub copy struct Corners {
     pub top_left: f32,
     pub top_right: f32,
@@ -270,6 +281,7 @@ impl Corners {
 }
 
 /// 外阴影（模糊半径、向下偏移、颜色）。
+#[derive(Hot)]
 pub copy struct Shadow {
     pub blur: f32,
     pub offset: f32,
@@ -277,6 +289,7 @@ pub copy struct Shadow {
 }
 
 /// 单个盒阴影（可配置水平/垂直偏移与扩散）。
+#[derive(Hot)]
 pub copy struct BoxShadow {
     pub blur: f32,
     pub offset_x: f32,
@@ -318,12 +331,14 @@ impl BoxShadow {
 }
 
 /// 边框宽度与颜色。
+#[derive(Hot)]
 pub copy struct Border {
     pub width: f32,
     pub color: Color,
 }
 
 /// 背景渐变：线性（`kind = 0`，角度制）或径向（`kind = 1`），可选中间色与三个位置点。
+#[derive(Hot)]
 pub copy struct Gradient {
     pub kind: i32,
     pub angle: f32,
@@ -429,6 +444,7 @@ fn dup_color(c: &Color): Color {
 }
 
 /// 节点样式：布局 + 外观字段，方法名与 cpui `Style` 对齐。
+#[derive(Hot)]
 pub struct Style {
     pub direction: Direction,
     pub width: Sizing,

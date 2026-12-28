@@ -83,7 +83,7 @@ fn derived_hot_state_works_through_generic_trait_bound() {
     let src = r#"use lx::hot::HotState
 
 #[derive(Hot)]
-struct S { x: i32, name: str }
+struct S { x: i32, name: str, off: (f32, f32) }
 
 fn snap<T: HotState>(v: &T): Vec<u8> {
     return v.hot_to_snapshot()
@@ -94,11 +94,15 @@ fn restore<T: HotState>(v: &mut T, b: &[u8]): bool {
 }
 
 fn main() {
-    let a = S { x: 7, name: "hi" }
+    let a = S { x: 7, name: "hi", off: (1.5f32, 2.5f32) }
     let b = snap(&a)
-    let mut c = S { x: 0, name: "" }
+    let mut c = S { x: 0, name: "", off: (0.0f32, 0.0f32) }
     let ok = restore(&mut c, &b[..])
-    println(to_string(ok) + ":" + to_string(c.x) + ":" + c.name)
+    let mut offok = "n"
+    if c.off.0 == 1.5f32 && c.off.1 == 2.5f32 {
+        offok = "y"
+    }
+    println(to_string(ok) + ":" + to_string(c.x) + ":" + c.name + ":" + offok)
 }
 "#;
     std::fs::write(&path, src).unwrap();
@@ -111,5 +115,5 @@ fn main() {
     let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
-    assert_eq!(stdout, "true:7:hi\n", "stderr:\n{stderr}");
+    assert_eq!(stdout, "true:7:hi:y\n", "stderr:\n{stderr}");
 }

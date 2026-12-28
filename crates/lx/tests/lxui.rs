@@ -3157,6 +3157,124 @@ fn main() {
 }
 
 #[test]
+fn app_runtime_hot_snapshot_preserves_transition_state() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-hot-transition-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lxui = root.join("packages/lxui");
+    let toml = format!(
+        "[package]\nname = \"hot_trans\"\nversion = \"0.1.0\"\n\n[deps]\nlxui = {{ path = \"{}\" }}\n",
+        lxui.display()
+    );
+    std::fs::write(dir.join("lx.toml"), toml).unwrap();
+    let main_src = r#"use lxui::app_runtime::run_app_window
+use lxui::app_runtime::WindowConfig
+use lxui::app_runtime::HostEvent
+use lxui::app_runtime::EventOutcome
+use lxui::app_runtime::TickResult
+use lxui::dsl::column
+use lxui::dsl::container
+use lxui::dsl::single
+use lxui::dsl::transition
+use lxui::layout::BuildCtx
+use lxui::theme::ThemeRuntime
+use lxui::widget::Widget
+
+#[derive(Hot)]
+struct S { target: f32 }
+
+fn view(ctx: &mut BuildCtx, st: &mut S, rt: &mut ThemeRuntime): Widget {
+    let _ = ctx
+    let _ = rt
+    let w = st.target
+    return single(ui`<column w="200" h="100"><transition prop="width" duration="200ms" easing="linear"><container w="${w}" h="40"/></transition></column>`)
+}
+
+fn on_event(st: &mut S, ev: &HostEvent): EventOutcome {
+    if ev.kind == 2 && ev.key == 65 {
+        st.target = 80.0f32
+        return EventOutcome { redraw: true, quit: false }
+    }
+    return EventOutcome { redraw: false, quit: false }
+}
+
+fn on_tick(st: &mut S, now: i64): TickResult {
+    let _ = st
+    let _ = now
+    return TickResult { redraw: false, quit: false, wait_ms: 16 }
+}
+
+fn main() {
+    let cfg = WindowConfig { title: "hot trans", width: 64, height: 48, x: None, y: None }
+    run_app_window(S { target: 10.0f32 }, view, on_event, on_tick, cfg)
+}
+"#;
+    std::fs::write(dir.join("main.lx"), main_src).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("build")
+        .arg(dir.join("main.lx"))
+        .arg("--dev-module")
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "过渡热模块夹具构建失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let module_path = dir.join(format!("main.{}", std::env::consts::DLL_EXTENSION));
+    #[cfg(unix)]
+    {
+        use lx_dev_host::{HotModule, LX_HOT_EV_KEY, LxHotConfig, LxHotEvent, LxHotFrameDesc};
+        let hot = HotModule::load(&module_path).expect("加载热模块失败");
+        let cfg = LxHotConfig {
+            width: 64,
+            height: 48,
+            scale: 1.0,
+            ..LxHotConfig::default()
+        };
+        hot.init(&cfg, None).expect("初始化热模块失败");
+        let mut rgba = vec![0u8; 64 * 48 * 4];
+        let d0 = LxHotFrameDesc {
+            width: 64,
+            height: 48,
+            scale: 1.0,
+            clear: 0,
+            time_ms: 100,
+        };
+        hot.frame(&d0, &mut rgba).expect("首帧失败");
+        let text_key = b"A";
+        hot.event(&LxHotEvent {
+            kind: LX_HOT_EV_KEY,
+            key: 65,
+            text: text_key.as_ptr(),
+            text_len: text_key.len(),
+            ..Default::default()
+        });
+        hot.frame(&LxHotFrameDesc { time_ms: 200, ..d0 }, &mut rgba)
+            .expect("变更帧失败");
+        hot.frame(&LxHotFrameDesc { time_ms: 250, ..d0 }, &mut rgba)
+            .expect("过渡中帧失败");
+        let saved = hot.save_state().expect("过渡中快照失败");
+
+        // 新模块从过渡中快照恢复：TransitionState（进行中轨道/样式/进度）必须随根快照保留。
+        let hot2 = HotModule::load(&module_path).expect("加载第二热模块失败");
+        hot2.init(&cfg, Some(&saved[..]))
+            .expect("从过渡快照恢复失败");
+        let restored = hot2.save_state().expect("恢复后快照失败");
+        assert_eq!(saved, restored, "过渡状态应随 lxui 根快照完整恢复");
+        hot2.frame(&LxHotFrameDesc { time_ms: 300, ..d0 }, &mut rgba)
+            .expect("恢复后推进帧失败");
+        let advanced = hot2.save_state().expect("推进后快照失败");
+        assert_ne!(saved, advanced, "恢复后的过渡轨道应继续推进进度");
+        hot.retire(true);
+        hot2.retire(true);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn app_runtime_builds_hot_dev_module_without_app_code() {
     let root = repo_root();
     let dir = std::env::temp_dir().join(format!("lx-lxui-hot-{}", std::process::id()));

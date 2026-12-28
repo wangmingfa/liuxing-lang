@@ -62,6 +62,7 @@ pub const TRANSITION_KIND_ENTER: u8 = 1u8
 pub const TRANSITION_KIND_EXIT: u8 = 2u8
 
 /// 缓动曲线：`linear` / `ease-in` / `ease-out` / `ease-in-out`（缺省 `ease-out`）。
+#[derive(Hot)]
 pub copy enum TransitionEasing {
     Linear,
     EaseIn,
@@ -71,6 +72,7 @@ pub copy enum TransitionEasing {
 
 /// 解析后的过渡声明：可动画属性位图 + 时长（毫秒）+ 缓动 + 入场/退场覆盖样式。
 /// 含 `Style`（非 copy），复制时用 `dup()`。
+#[derive(Hot)]
 pub struct TransitionSpec {
     pub props: u32,
     pub duration_ms: f32,
@@ -808,6 +810,7 @@ pub fn transition_blend_style(from: &Style, to: &Style, target: &Style, t: f32, 
 
 /// 单个节点的过渡轨道：起点/目标样式快照、进度与声明参数，以及本帧是否仍出现
 /// （`last_seen` 等于当前帧号；未出现则被清理）。退场幽灵轨道由 `motion.lx` 推进。
+#[derive(Hot)]
 pub struct TransitionTrack {
     pub id: u64,
     pub from: Style,
@@ -825,6 +828,7 @@ pub struct TransitionTrack {
 
 /// 跨帧过渡状态：由宿主持有并在每帧布局前传给 `motion.lx::apply_transitions`；
 /// 时间按宿主传入的单调毫秒推进（同帧重复调用不推进）。
+#[derive(Hot)]
 pub struct TransitionState {
     pub tracks: Vec<TransitionTrack>,
     pub last_ms: i64,
@@ -841,6 +845,35 @@ pub fn transition_state_new(): TransitionState {
         has_time: false,
         dt_ms: 0.0f32,
         frame: 0i64,
+    }
+}
+
+/// 复制整份过渡状态（含每条轨道起止样式的深拷贝），供运行时快照/恢复使用。
+pub fn transition_state_dup(state: &TransitionState): TransitionState {
+    let mut tracks: Vec<TransitionTrack> = Vec::new()
+    let mut i: usize = 0
+    while i < state.tracks.len() {
+        let t = &state.tracks[i]
+        tracks.push(TransitionTrack {
+            id: t.id,
+            from: t.from.dup(),
+            to: t.to.dup(),
+            progress: t.progress,
+            duration_ms: t.duration_ms,
+            easing: t.easing,
+            props: t.props,
+            last_seen: t.last_seen,
+            kind: t.kind,
+            mask: t.mask,
+        })
+        i = i + 1
+    }
+    return TransitionState {
+        tracks: tracks,
+        last_ms: state.last_ms,
+        has_time: state.has_time,
+        dt_ms: state.dt_ms,
+        frame: state.frame,
     }
 }
 
