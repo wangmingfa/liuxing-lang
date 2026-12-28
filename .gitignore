@@ -79,3 +79,6 @@ __pycache__/
 !/examples/bench/moonbit/moon.mod
 !/examples/bench/moonbit/moon.pkg
 /examples/bench/moonbit/_build/
+
+# ---- 画布工具（miora）临时文件 ----
+*.miora
