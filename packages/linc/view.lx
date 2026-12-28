@@ -11,6 +11,7 @@ use @fileicons::file_icon_name
 use @fileicons::folder_icon_color
 use @fileicons::folder_icon_name
 use @git::git_status_summary
+use @git::git_repo_detect
 use @git::git_blame_time_text
 use @git::GitCommitInfo
 use @git::is_conflict_marker_line
@@ -158,11 +159,15 @@ pub const EDITOR_PAD: f32 = 8.0f32
 pub const EDITOR_GAP: f32 = 4.0f32
 pub const LINE_HEIGHT: f32 = 15.6f32
 pub const STATUS_HEIGHT: f32 = 24.0f32
-/// 状态栏最右侧终端图标入口的按钮尺寸（逻辑点；在 24pt 状态栏内垂直居中）。
+/// 状态栏右侧图标按钮尺寸（逻辑点；在 24pt 状态栏内垂直居中）。
 pub const STATUS_TERMINAL_SIZE: f32 = 22.0f32
-/// 状态栏 hover 区域：0=无，1=终端图标入口。
+pub const STATUS_GIT_LOG_SIZE: f32 = 22.0f32
+/// 状态栏右侧相邻图标按钮之间的间距（与右侧 row 分组 gap 一致）。
+pub const STATUS_ICON_GAP: f32 = 6.0f32
+/// 状态栏 hover 区域：0=无，1=终端图标入口，2=Git 日志图标入口。
 pub const STATUS_HOVER_NONE: i32 = 0i32
 pub const STATUS_HOVER_TERMINAL: i32 = 1i32
+pub const STATUS_HOVER_GIT_LOG: i32 = 2i32
 /// 右上角 HUD 浮层距窗口右缘/顶缘的距离（逻辑点）：与 22px 胶囊配合贴住右上角，
 /// 绝对定位不参与布局，不挤压顶栏标签、编辑区或状态栏。
 pub const HUD_RIGHT: f32 = 10.0f32
@@ -484,6 +489,7 @@ pub copy enum HitTarget {
     GitLogBranch(i64),
     GitLogCommit(usize),
     Editor(Position),
+    StatusGitLog,
     StatusTerminal,
 }
 
@@ -838,8 +844,39 @@ pub fn status_terminal_hit(x: f32, y: f32, width: f32, height: f32): bool {
     return x >= left && x < right && y >= top && y < top + STATUS_TERMINAL_SIZE
 }
 
+/// Git 日志图标入口是否显示：参照 Winc，仅当前工作区为 Git 仓库时显示。
+pub fn status_git_log_shown(ed: &Editor): bool {
+    if ed.remote.connected {
+        return false
+    }
+    return git_repo_detect(ed.workspace.root)
+}
+
+/// 状态栏 Git 日志图标入口的命中矩形（窗口坐标；位于终端图标左侧，与 Winc 状态栏顺序一致）。
+pub fn status_git_log_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32): bool {
+    if width <= 0.0f32 || height <= 0.0f32 || !status_git_log_shown(ed) {
+        return false
+    }
+    let term_left = width - ISLAND_MARGIN - STATUS_TERMINAL_SIZE
+    let right = term_left - STATUS_ICON_GAP
+    let left = right - STATUS_GIT_LOG_SIZE
+    let top = height - STATUS_HEIGHT + (STATUS_HEIGHT - STATUS_GIT_LOG_SIZE) * 0.5f32
+    return x >= left && x < right && y >= top && y < top + STATUS_GIT_LOG_SIZE
+}
+
 /// 状态栏 hover 区域（0=无，1=终端图标入口）。
 pub fn status_hover_at(x: f32, y: f32, width: f32, height: f32): i32 {
+    if status_terminal_hit(x, y, width, height) {
+        return STATUS_HOVER_TERMINAL
+    }
+    return STATUS_HOVER_NONE
+}
+
+/// 带编辑器状态的状态栏 hover 区域（Git 日志图标优先判定，其次终端图标）。
+pub fn status_hover_at_ed(ed: &Editor, x: f32, y: f32, width: f32, height: f32): i32 {
+    if status_git_log_hit(ed, x, y, width, height) {
+        return STATUS_HOVER_GIT_LOG
+    }
     if status_terminal_hit(x, y, width, height) {
         return STATUS_HOVER_TERMINAL
     }
@@ -1431,6 +1468,9 @@ pub fn inline_blame_hit_at(ed: &Editor, x: f32, y: f32, window_width: f32): bool
 
 /// 带窗口高度的统一命中测试：状态栏终端图标入口 > Git 日志面板 > 侧栏命中（排除视口下方区域）> 标签 > 编辑区。
 pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window_height: f32): HitTarget {
+    if window_height > 0.0f32 && status_git_log_hit(ed, x, y, window_width, window_height) {
+        return HitTarget::StatusGitLog
+    }
     if window_height > 0.0f32 && status_terminal_hit(x, y, window_width, window_height) {
         return HitTarget::StatusTerminal
     }
@@ -2980,10 +3020,22 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     if right_text.len() > 0usize {
         status_right_kids.push(status_span_widget(right_text, theme.muted_foreground, 12.0f32))
     }
+    // Git 日志面板图标入口（参考 Winc 状态栏 right 侧 history 图标，位于终端图标左侧）。
+    if status_git_log_shown(ed) {
+        let git_btn_hover = ed.status_hover == STATUS_HOVER_GIT_LOG
+        let mut git_btn_bg: Color? = None
+        if git_btn_hover {
+            git_btn_bg = Some(theme.foreground.alpha(0.08f32))
+        }
+        let git_btn_color = if ed.git_log_visible || git_btn_hover { theme.foreground } else { theme.muted_foreground }
+        status_right_kids.push(single(ui`<container direction="row" w="${STATUS_GIT_LOG_SIZE}" h="${STATUS_GIT_LOG_SIZE}" justify_center items_center rounded="6" bg="${git_btn_bg}">
+            <icon src="history" size="14" text_color="${git_btn_color}"/>
+        </container>`))
+    }
     status_right_kids.push(single(ui`<container direction="row" w="${STATUS_TERMINAL_SIZE}" h="${STATUS_TERMINAL_SIZE}" justify_center items_center rounded="6" bg="${term_btn_bg}">
         <icon src="terminal" size="14" text_color="${term_btn_color}"/>
     </container>`))
-    status_kids.push(single(ui`<container direction="row" items_center gap="6">...${status_right_kids}</container>`))
+    status_kids.push(single(ui`<container direction="row" items_center gap="${STATUS_ICON_GAP}">...${status_right_kids}</container>`))
     let status_style = Style::row().justify_between().items_center().pl(ISLAND_MARGIN).pr(ISLAND_MARGIN)
     let status_bar = single(ui`<container style="${status_style}" w_fill h="${STATUS_HEIGHT}">...${status_kids}</container>`)
 

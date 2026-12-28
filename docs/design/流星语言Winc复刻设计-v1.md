@@ -968,3 +968,16 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **像素结果**（2x，SF Mono，13px，渲染 `"        d  "` 的 `d` 上部竖笔）：旧路径左/中/右亮度增量约 `36 / 132 / 79`，左缘抗锯齿列明显偏弱；新路径约 `49 / 132 / 79`，形成中心满亮、两侧均有抗锯齿的连续 3 列，`d` 竖笔不再被劈掉一侧；不同前置空格数（0–12）下结果一致。
 - **回归**：`packages/linc/examples/interaction_check/main.lx` 新增 `check_mono_stem_pixels`，在 400×120、scale=2 下渲染 8 空格 + `d`，扫描竖笔高度带断言中心列满亮、左右抗锯齿列均 ≥45 且左右比例不低于 1:2；旧实现因左列 36 无法通过。`interaction_check=ok`。
 - **文档**：同步 `packages/linc/README.md`、`packages/lxui/README.md` 字形缓存说明。
+
+
+## 52. 2026-12-28 Linc 状态栏 Git 日志图标入口（参照 Winc）
+
+- **需求**：参照 Winc 底部状态栏右侧的 Git 日志历史图标，在 Linc 状态栏右下角增加 Git 日志面板触发图标，点击开关底部 Git 日志面板。
+- **Winc 口径**（`crates/winc-app/src/app/bar_buttons.rs::STATUS`、`crates/winc-app/src/view/bar_buttons.rs::draw_builtin`、`crates/winc-app/src/app/git/panel.rs::git_panel_button/click_git_panel_button`）：状态栏 `GitShowLog` 按钮位于 `ToggleTerminalPanel` 左侧，使用 `icons::history` 图标；仅当 Git 可用、存在仓库根且面板 docked 时显示；按钮尺寸与其它状态栏图标一致，普通状态 `text_muted`、面板打开时 `text` 高亮、悬停时 `text` + 按钮浅底；点击时面板已开则隐藏，否则切到面板焦点并打开日志。
+- **Linc 实现**：
+  - `packages/linc/view.lx`：导入 `git_repo_detect`；新增 `STATUS_GIT_LOG_SIZE=22.0`（与 `STATUS_TERMINAL_SIZE` 同尺寸）、`STATUS_ICON_GAP=6.0`、`STATUS_HOVER_GIT_LOG=2`；新增 `status_git_log_shown(ed)`（本地工作区 `.git` 存在且非远端连接）、`status_git_log_hit(ed, x, y, width, height)`（由状态栏右缘反推：终端按钮左缘 = `width - ISLAND_MARGIN - STATUS_TERMINAL_SIZE`，Git 按钮右缘 = 终端左缘 - `STATUS_ICON_GAP`，宽 `STATUS_GIT_LOG_SIZE`，纵向在 24pt 状态栏内居中）、`status_hover_at_ed`（Git 图标优先于终端图标）；`HitTarget` 增加 `StatusGitLog`，`hit_test_in_height` 在状态栏优先判定 Git 图标矩形。
+  - 状态栏右侧 row 分组在原有文本与终端图标之间插入 Git 图标按钮：`history` 图标 14px、圆角 6 的 22×22 容器；`git_log_visible` 或悬停时 `foreground`，否则 `muted_foreground`；悬停底色 `theme.foreground.alpha(0.08)`；两个图标按钮间距使用 `STATUS_ICON_GAP`（状态栏右侧 row `gap`）。
+  - `packages/linc/app.lx`：鼠标按下在进入常规命中前先算 `status_git_log_hit`/`status_terminal_hit` 两个布尔量（先计算再分支，避免 `&ed` 借用跨条件体触发 LX0217），Git 图标命中时 `dispatch_action("git_log_toggle")`；鼠标移动/松开改用 `status_hover_at_ed` 同步 `Editor.status_hover`；`HitTarget::StatusGitLog` 分支同样分派 `git_log_toggle`。`git_log_toggle_action` 复用既有逻辑：非仓库时返回 `Not a git repository`，打开日志时自动关闭终端岛，再次点击关闭日志。
+  - `packages/linc/editor.lx`：`set_status_hover` 上界从 1 放宽到 2（0 无 / 1 终端 / 2 Git 日志）。
+- **回归**：`interaction_check::check_git_log_status_button` 断言仓库内图标显示与矩形命中、矩形左/上/零尺寸不命中、与终端图标互不重叠、`status_hover_at_ed` 在 Git/终端/空白处分别返回 `STATUS_HOVER_GIT_LOG`/`STATUS_HOVER_TERMINAL`/`STATUS_HOVER_NONE`、`HitTarget::StatusGitLog` 命中；非 Git 临时工作区不显示也不命中；渲染像素验证打开日志前后图标区域由弱色变前景色、悬停出现浅底；终端已打开时点日志入口会关闭终端岛并打开日志，再次点击关闭。快照 `/tmp/linc-status-git-closed.png` 与 `/tmp/linc-status-git-open.png` 复核图标位于终端图标左侧、未挤压右侧文本。
+- **边界**：Linc 状态栏尚无全局 tooltip 机制，本批未加“显示/隐藏 Git 日志”悬停文字；远端工作区不显示该图标（Linc Git 集成当前仅本地工作区）。

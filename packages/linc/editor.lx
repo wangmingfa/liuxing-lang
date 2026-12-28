@@ -2394,14 +2394,14 @@ impl Editor {
         return true
     }
 
-    /// 设置状态栏 hover 区域（0=无，1=终端图标入口）；返回是否变化。
+    /// 设置状态栏 hover 区域（0=无，1=终端图标入口，2=Git 日志图标入口）；返回是否变化。
     fn set_status_hover(&mut self, region: i32): bool {
         let mut next = region
         if next < 0i32 {
             next = 0i32
         }
-        if next > 1i32 {
-            next = 1i32
+        if next > 2i32 {
+            next = 2i32
         }
         if next == self.status_hover {
             return false

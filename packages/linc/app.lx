@@ -83,8 +83,9 @@ use @view::SCROLL_HOVER_EDITOR_H
 use @view::terminal_top
 use @view::workspace_height
 use @view::status_terminal_hit
+use @view::status_git_log_hit
+use @view::status_hover_at_ed
 use @view::STATUS_HOVER_NONE
-use @view::STATUS_HOVER_TERMINAL
 use @view::frame_bitmap_new
 use @view::frame_state_new
 use @view::hit_test_in
@@ -706,7 +707,14 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 if ed.set_scrollbar_hover(down_thumb) {
                     changed = true
                 }
-                if status_terminal_hit(mx, my, cur_w as f32, cur_h as f32) {
+                let down_git_status = status_git_log_hit(&ed, mx, my, cur_w as f32, cur_h as f32)
+                let down_term_status = status_terminal_hit(mx, my, cur_w as f32, cur_h as f32)
+                if down_git_status {
+                    // 状态栏 Git 日志图标入口：点击切换底部 Git 日志面板（参考 Winc 状态栏 history 图标）。
+                    dragging = false
+                    let _ = ed.dispatch_action("git_log_toggle")
+                    changed = true
+                } else if down_term_status {
                     // 状态栏终端图标入口：点击切换终端独立岛（参考 Winc 状态栏终端图标）。
                     dragging = false
                     let _ = ed.dispatch_action("terminal_toggle")
@@ -770,6 +778,11 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                         }
                         let target = hit_test_in_height(&ed, mx, my, cur_w as f32, cur_h as f32)
                         match target {
+                            HitTarget::StatusGitLog => {
+                                dragging = false
+                                let _ = ed.dispatch_action("git_log_toggle")
+                                changed = true
+                            }
                             HitTarget::StatusTerminal => {
                                 dragging = false
                                 let _ = ed.dispatch_action("terminal_toggle")
@@ -1008,10 +1021,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 if ed.set_tab_hover(move_tab) {
                     changed = true
                 }
-                let mut move_status = STATUS_HOVER_NONE
-                if status_terminal_hit(mx, my, cur_w as f32, cur_h as f32) {
-                    move_status = STATUS_HOVER_TERMINAL
-                }
+                let move_status = status_hover_at_ed(&ed, mx, my, cur_w as f32, cur_h as f32)
                 if ed.set_status_hover(move_status) {
                     changed = true
                 }
@@ -1112,10 +1122,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 if ed.set_tab_hover(up_tab) {
                     changed = true
                 }
-                let mut up_status = STATUS_HOVER_NONE
-                if status_terminal_hit(mx, my, cur_w as f32, cur_h as f32) {
-                    up_status = STATUS_HOVER_TERMINAL
-                }
+                let up_status = status_hover_at_ed(&ed, mx, my, cur_w as f32, cur_h as f32)
                 if ed.set_status_hover(up_status) {
                     changed = true
                 }

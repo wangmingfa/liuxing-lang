@@ -255,9 +255,15 @@ use linc::view::workspace_height
 use linc::view::main_content_height
 use linc::view::editor_scroll_height
 use linc::view::status_terminal_hit
+use linc::view::status_git_log_hit
+use linc::view::status_git_log_shown
+use linc::view::status_hover_at_ed
 use linc::view::STATUS_TERMINAL_SIZE
+use linc::view::STATUS_GIT_LOG_SIZE
+use linc::view::STATUS_ICON_GAP
 use linc::view::STATUS_HOVER_NONE
 use linc::view::STATUS_HOVER_TERMINAL
+use linc::view::STATUS_HOVER_GIT_LOG
 use linc::view::tab_x_at
 use linc::view::tab_width_at
 use linc::view::new_tab_x
@@ -4412,6 +4418,92 @@ fn check_terminal_island() {
     assert(viewport_lines_for_ed(&ed, h) == lines_hidden)
 }
 
+/// 状态栏 Git 日志图标入口回归（参照 Winc 状态栏 history 图标）：仅仓库显示、位于终端图标左侧、
+/// 命中/悬停/点击切换日志面板与像素反馈。
+fn check_git_log_status_button() {
+    let w = 900.0f32
+    let h = 600.0f32
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/status-git-log.lx", "one\ntwo\n")
+    assert(status_git_log_shown(&ed))
+    let term_cx = w - ISLAND_MARGIN - STATUS_TERMINAL_SIZE * 0.5f32
+    let git_cx = term_cx - STATUS_TERMINAL_SIZE * 0.5f32 - STATUS_ICON_GAP - STATUS_GIT_LOG_SIZE * 0.5f32
+    let btn_y = h - STATUS_HEIGHT * 0.5f32
+    assert(status_git_log_hit(&ed, git_cx, btn_y, w, h))
+    assert(!status_git_log_hit(&ed, git_cx + STATUS_GIT_LOG_SIZE, btn_y, w, h))
+    assert(!status_git_log_hit(&ed, git_cx, btn_y - STATUS_HEIGHT, w, h))
+    assert(!status_git_log_hit(&ed, git_cx, btn_y, 0.0f32, 0.0f32))
+    assert(!status_terminal_hit(git_cx, btn_y, w, h))
+    assert(status_terminal_hit(term_cx, btn_y, w, h))
+    assert(status_hover_at_ed(&ed, git_cx, btn_y, w, h) == STATUS_HOVER_GIT_LOG)
+    assert(status_hover_at_ed(&ed, term_cx, btn_y, w, h) == STATUS_HOVER_TERMINAL)
+    assert(status_hover_at_ed(&ed, 10.0f32, btn_y, w, h) == STATUS_HOVER_NONE)
+    let mut got_git = false
+    match hit_test_in_height(&ed, git_cx, btn_y, w, h) {
+        HitTarget::StatusGitLog => { got_git = true }
+        _ => {}
+    }
+    assert(got_git)
+
+    // 非 Git 工作区不显示也不命中 Git 日志图标（参照 Winc 仅仓库中显示）。
+    let nonrepo = Editor::new("/tmp/linc-status-git-nonrepo")
+    assert(!status_git_log_shown(&nonrepo))
+    assert(!status_git_log_hit(&nonrepo, git_cx, btn_y, w, h))
+    let mut nonrepo_git_hit = false
+    match hit_test_in_height(&nonrepo, git_cx, btn_y, w, h) {
+        HitTarget::StatusGitLog => { nonrepo_git_hit = true }
+        _ => {}
+    }
+    assert(!nonrepo_git_hit)
+
+    // 点击图标切换日志面板：图标由弱色转为前景色，悬停出现浅底（图标矩形内像素变化）。
+    let closed = render_frame(&ed, w, h, 1.0f32)
+    assert(ed.dispatch_action("git_log_toggle"))
+    assert(ed.git_log_visible && !ed.terminal.visible)
+    let opened = render_frame(&ed, w, h, 1.0f32)
+    let icon_left = (w - ISLAND_MARGIN - STATUS_TERMINAL_SIZE - STATUS_ICON_GAP - STATUS_GIT_LOG_SIZE) as i64
+    let icon_right = (w - ISLAND_MARGIN - STATUS_TERMINAL_SIZE - STATUS_ICON_GAP) as i64
+    let mut icon_diff = 0i32
+    let mut iy = (h - STATUS_HEIGHT) as i64
+    while iy < h as i64 {
+        let mut ix = icon_left
+        while ix < icon_right {
+            let ii = ((iy * 900i64 + ix) * 4i64) as usize
+            if closed.pixels[ii] != opened.pixels[ii] || closed.pixels[ii + 1] != opened.pixels[ii + 1] || closed.pixels[ii + 2] != opened.pixels[ii + 2] {
+                icon_diff = icon_diff + 1i32
+            }
+            ix = ix + 1i64
+        }
+        iy = iy + 1i64
+    }
+    assert(icon_diff > 0i32)
+
+    assert(ed.set_status_hover(STATUS_HOVER_GIT_LOG))
+    let hovered = render_frame(&ed, w, h, 1.0f32)
+    let mut hover_diff = 0i32
+    iy = (h - STATUS_HEIGHT) as i64
+    while iy < h as i64 {
+        let mut ix = icon_left
+        while ix < icon_right {
+            let ii = ((iy * 900i64 + ix) * 4i64) as usize
+            if hovered.pixels[ii] != opened.pixels[ii] || hovered.pixels[ii + 1] != opened.pixels[ii + 1] || hovered.pixels[ii + 2] != opened.pixels[ii + 2] {
+                hover_diff = hover_diff + 1i32
+            }
+            ix = ix + 1i64
+        }
+        iy = iy + 1i64
+    }
+    assert(hover_diff > 0i32)
+    assert(ed.set_status_hover(STATUS_HOVER_NONE))
+    assert(ed.dispatch_action("git_log_toggle"))
+    assert(!ed.git_log_visible)
+    // 终端已打开时点 Git 日志入口会关闭终端岛并打开日志面板。
+    ed.terminal.visible = true
+    assert(ed.dispatch_action("git_log_toggle"))
+    assert(ed.git_log_visible && !ed.terminal.visible)
+    assert(ed.dispatch_action("git_log_toggle"))
+}
+
 /// HUD 浮层回归：FPS 文本统计 + 右上角悬浮（不挤压其他区域、不改动其余像素）。
 fn check_hud_overlay() {
     let mut ed = Editor::new(".")
@@ -4522,6 +4614,7 @@ fn main() {
     check_immersive_chrome()
     check_status_bar()
     check_terminal_island()
+    check_git_log_status_button()
     check_hud_overlay()
     check_syntax_colors()
     check_editing_selection_clipboard()
