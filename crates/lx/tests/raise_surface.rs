@@ -185,3 +185,28 @@ fn iter_lazy_adapters_accept_raising_closures() {
         );
     }
 }
+
+#[test]
+fn for_fallible_iter_effect_diagnostics() {
+    expect_err(
+        "for_iter_pure",
+        "fn bad(x: i32): i32 raise str {\n    if x < 0 { raise \"neg\" }\n    x * 2\n}\n\
+         fn g(v: &Vec<i32>): i32 {\n    let mut s: i32 = 0;\n    for x in v.iter().map((a) => bad(a)) { s += x }\n    s\n}\n\
+         fn main() { let mut v: Vec<i32> = Vec::new(); v.push(1); println(g(&v)) }\n",
+        "LX0351",
+    );
+    expect_err(
+        "for_iter_mismatch",
+        "fn bs(x: i32): i32 raise str {\n    if x < 0 { raise \"neg\" }\n    x\n}\n\
+         fn bi(x: i32): i32 raise i32 {\n    if x < 0 { raise 7 }\n    x\n}\n\
+         fn g(v: &Vec<i32>): i32 raise str {\n    let mut s: i32 = 0;\n    for x in v.iter().map((a) => bs(a)) { s += bi(x) }\n    s\n}\n\
+         fn main() { let mut v: Vec<i32> = Vec::new(); v.push(1); println(g(&v) or { let _ = e; -1 }) }\n",
+        "LX0352",
+    );
+    expect_ok(
+        "for_iter_ok",
+        "fn bad(x: i32): i32 raise str {\n    if x < 0 { raise \"neg\" }\n    x * 2\n}\n\
+         fn g(v: &Vec<i32>): i32 raise str {\n    let mut s: i32 = 0;\n    for x in v.iter().map((a) => bad(a)) { s += x }\n    s\n}\n\
+         fn main() { let mut v: Vec<i32> = Vec::new(); v.push(1); println(g(&v) or { let _ = e; -1 }) }\n",
+    );
+}

@@ -125,3 +125,24 @@ fn raise_iter_lazy_run() {
         "2\n4\n6\n12\n5\n2\n2\n3\n6\n6\n3\n3\n9\n6\n3\ncaught\n0\n-9\n0\n0\n0\n99\n"
     );
 }
+
+#[test]
+fn raise_poly_tail_run() {
+    assert_eq!(run_core("raise_poly_tail.lx"), "4\n4\n8\nneg\n-1\n");
+}
+
+#[test]
+fn async_timeout_inner_run() {
+    assert_eq!(
+        run_core("async_timeout_inner.lx"),
+        "7\ninner\n-2\nexpired\n-3\nrace:boom\n-4\nrace2:boom\n-5\n"
+    );
+}
+
+#[test]
+fn raise_for_iter_run() {
+    assert_eq!(
+        run_core("raise_for_iter.lx"),
+        "6\n2\n7\n6\n6\n0\nberr:neg\n-6\n6\nferr:neg\n-2\n2\ndefer\nerrdefer\ncaught:neg\n-3\nferr:neg\n-4\nierr:neg\n-5\ncerr:neg\n-7\naerr:neg\n-8\n"
+    );
+}

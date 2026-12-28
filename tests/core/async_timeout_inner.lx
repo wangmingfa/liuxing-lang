@@ -1,0 +1,41 @@
+// P3 D8：with_timeout / race 支持内层 Future 抛错。
+async fn bad(): i32 raise str {
+    raise "boom"
+}
+
+async fn ok(): i32 {
+    7
+}
+
+async fn slow_ok(): i32 {
+    sleep(20).await
+    9
+}
+
+async fn main() {
+    let a = with_timeout(deadline_in(1000), ok()).await or {
+        let _ = e
+        -1
+    }
+    println(a)
+    let b = with_timeout(deadline_in(1000), bad()).await or {
+        println("inner")
+        -2
+    }
+    println(b)
+    let c = with_timeout(deadline_in(5), slow_ok()).await or {
+        println("expired")
+        -3
+    }
+    println(c)
+    let d = race(bad(), slow_ok()).await or {
+        println("race:" + e)
+        -4
+    }
+    println(d)
+    let f = race(slow_ok(), bad()).await or {
+        println("race2:" + e)
+        -5
+    }
+    println(f)
+}

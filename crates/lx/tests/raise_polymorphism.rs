@@ -38,7 +38,6 @@ fn poly_scope_rejected_with_lx0354() {
     let (ok, out) = check(
         "scope",
         "trait T { fn f(cb: fn(): i32 raise?): i32 }\n\
-         fn g() raise str { let cb: fn(): i32 raise? = () => 1; let x = cb(); }\n\
          fn main() {}\n",
     );
     assert!(!ok && out.contains("LX0354"), "out:\n{out}");

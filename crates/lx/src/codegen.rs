@@ -2738,6 +2738,8 @@ fn generate_inner_full(
         .insert("Result".into(), builtin_result_enum());
     g.generic_enums
         .insert("Timeout".into(), builtin_timeout_enum());
+    g.generic_enums
+        .insert("TimeoutError".into(), builtin_timeout_error_enum());
     g.collect(prog);
     // B 项 Phase 1：只有真正带入口（用户 `main` 或 test/bench 驱动）的产物才裁剪；
     // 无 `main` 的生成会补一个空壳 `int main(void)`，原样保留全部函数更保守。
@@ -3711,6 +3713,35 @@ fn builtin_timeout_enum() -> EnumDecl {
             name: "Expired".into(),
             fields: VariantFields::Unit,
         }],
+    }
+}
+
+/// P3 D8：内层 Future 可失败时的超时错误 `TimeoutError<E> = Expired | Inner(E)`。
+fn builtin_timeout_error_enum() -> EnumDecl {
+    EnumDecl {
+        span: Span::default(),
+        attrs: Vec::new(),
+        is_pub: false,
+        is_copy: false,
+        is_unsafe_share: false,
+        name: "TimeoutError".into(),
+        generics: vec![GenericParam {
+            name: "E".into(),
+            bounds: Vec::new(),
+        }],
+        variants: vec![
+            VariantDecl {
+                name: "Expired".into(),
+                fields: VariantFields::Unit,
+            },
+            VariantDecl {
+                name: "Inner".into(),
+                fields: VariantFields::Tuple(vec![Type::Path {
+                    path: vec!["E".into()],
+                    args: Vec::new(),
+                }]),
+            },
+        ],
     }
 }
 
@@ -25548,10 +25579,22 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         )
     }
 
-    /// M8：`Result<T, Timeout>` 的 C 名。`instantiate_enum("Result", ..)` 的命名
-    /// 规律是 `Result__{mangle(T)}__{mangle(E)}`，`mangle(Named)` 带 `T` 前缀。
-    fn with_timeout_result_name(&self, t: &CTy) -> String {
-        format!("Result__{}__TTimeout", self.mangle(t))
+    /// P3 D8：`with_timeout` 的 Future 结果槽类型。内层可失败时是
+    /// `Result<T, TimeoutError<E>>`，纯内层仍是 `Result<T, Timeout>`。
+    fn with_timeout_result_cty(&mut self, inner: &CTy) -> Option<CTy> {
+        let parts = self.cty_result_parts(inner);
+        let (ok_ty, err_ct) = match &parts {
+            Some((_, ok, err)) => {
+                let en = self.instantiate_enum("TimeoutError", &[err.clone()])?;
+                (ok.clone(), CTy::Named(en))
+            }
+            None => {
+                let tn = self.instantiate_enum("Timeout", &[])?;
+                (inner.clone(), CTy::Named(tn))
+            }
+        };
+        let rn = self.instantiate_enum("Result", &[ok_ty, err_ct])?;
+        Some(CTy::Named(rn))
     }
 
     /// M8（§16.7）：`with_timeout(deadline, fut)` 的 future 构造。站点级 poll
@@ -25584,18 +25627,19 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         };
         let (d, _) = self.expr_expect(&args[0], Some(CTy::I64));
         let (fut, _) = self.expr(&args[1]);
-        let Some(tout_name) = self.instantiate_enum("Timeout", &[]) else {
-            self.err("LX0250", "内建 `Timeout` 枚举实例化失败", span);
+        // D8：内层 Future 自己抛错时，其结果槽是 `Result<T, E>`；外层错误
+        // 用 `TimeoutError<E> = Expired | Inner(E)` 把超时与内层错误并起来。
+        let inner_parts = self.cty_result_parts(&out);
+        let ok_ty = match &inner_parts {
+            Some((_, ok, _)) => ok.clone(),
+            None => out.clone(),
+        };
+        let Some(res) = self.with_timeout_result_cty(&out) else {
+            self.err("LX0250", "内建 `with_timeout` 结果类型实例化失败", span);
             return ("0".into(), None);
         };
-        let Some(res_name) = self.instantiate_enum("Result", &[out.clone(), CTy::Named(tout_name)])
-        else {
-            self.err("LX0250", "内建 `Result<T, Timeout>` 实例化失败", span);
-            return ("0".into(), None);
-        };
-        let res = CTy::Named(res_name);
         let ret_c = res.c();
-        let inner_c = out.c();
+        let ok_c = ok_ty.c();
         let id = self.next_wt_id();
         let scope = self.split_scope_prefix();
         let poll = format!("lx_wtpoll_{scope}{id}");
@@ -25653,14 +25697,48 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         );
         let _ = writeln!(body, "    if (_ret) {{");
         let _ = writeln!(body, "        {ret_c} *_r = ({ret_c} *)_ret;");
-        let _ = writeln!(body, "        _r->tag = 0;  /* Ok */");
-        if out == CTy::Unit {
-            let _ = writeln!(body, "        _r->u.Ok.f0 = 0;");
-        } else {
+        if let Some((inner_res_name, _, inner_err_ty)) = &inner_parts {
+            let ic = CTy::Named(inner_res_name.clone()).c();
+            let ie = inner_err_ty.c();
             let _ = writeln!(
                 body,
-                "        memcpy(&_r->u.Ok.f0, (char *)e->inner + sizeof(lx_future), sizeof({inner_c}));"
+                "        {ic} *_ir = ({ic} *)((char *)e->inner + sizeof(lx_future));"
             );
+            let _ = writeln!(body, "        if (_ir->tag == 0) {{");
+            let _ = writeln!(body, "            _r->tag = 0;  /* Ok */");
+            if ok_ty == CTy::Unit {
+                let _ = writeln!(body, "            _r->u.Ok.f0 = 0;");
+            } else {
+                let _ = writeln!(
+                    body,
+                    "            memcpy(&_r->u.Ok.f0, &_ir->u.Ok.f0, sizeof({ok_c}));"
+                );
+            }
+            let _ = writeln!(body, "        }} else {{");
+            let _ = writeln!(body, "            _r->tag = 1;  /* Err */");
+            let _ = writeln!(
+                body,
+                "            _r->u.Err.f0.tag = 1;  /* TimeoutError::Inner */"
+            );
+            if *inner_err_ty == CTy::Unit {
+                let _ = writeln!(body, "            _r->u.Err.f0.u.Inner.f0 = 0;");
+            } else {
+                let _ = writeln!(
+                    body,
+                    "            memcpy(&_r->u.Err.f0.u.Inner.f0, &_ir->u.Err.f0, sizeof({ie}));"
+                );
+            }
+            let _ = writeln!(body, "        }}");
+        } else {
+            let _ = writeln!(body, "        _r->tag = 0;  /* Ok */");
+            if ok_ty == CTy::Unit {
+                let _ = writeln!(body, "        _r->u.Ok.f0 = 0;");
+            } else {
+                let _ = writeln!(
+                    body,
+                    "        memcpy(&_r->u.Ok.f0, (char *)e->inner + sizeof(lx_future), sizeof({ok_c}));"
+                );
+            }
         }
         let _ = writeln!(body, "    }}");
         if self.needs_root(&res) {
@@ -25728,7 +25806,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
             }
             return ("0".into(), None);
         }
-        let out = match self.peek_ty(&args[0]) {
+        let a_out = match self.peek_ty(&args[0]) {
             Some(CTy::Future(out)) => *out,
             _ => {
                 self.err(
@@ -25742,6 +25820,22 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                 return ("0".into(), None);
             }
         };
+        let b_out = match self.peek_ty(&args[1]) {
+            Some(CTy::Future(out)) => *out,
+            _ => a_out.clone(),
+        };
+        // D8：任一分支可失败时，race 的 Future 结果槽统一成 `Result<T, E>`：
+        // 可失败分支的 Result 原样拷贝，纯分支要包装成 Ok。
+        let a_parts = self.cty_result_parts(&a_out);
+        let b_parts = self.cty_result_parts(&b_out);
+        let out = if a_parts.is_some() {
+            a_out.clone()
+        } else if b_parts.is_some() {
+            b_out.clone()
+        } else {
+            a_out.clone()
+        };
+        let out_parts = self.cty_result_parts(&out);
         let (fa, _) = self.expr(&args[0]);
         let (fb, _) = self.expr(&args[1]);
         let out_c = out.c();
@@ -25751,8 +25845,38 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         let id = self.next_wt_id();
         let scope = self.split_scope_prefix();
         let poll = format!("lx_racepoll_{scope}{id}");
-        let copy = |which: &str| -> String {
-            if is_unit {
+        let copy = |which: &str, branch_parts: &Option<(String, CTy, CTy)>| -> String {
+            if let Some((out_res_name, ok_ty, _)) = &out_parts {
+                let rc = CTy::Named(out_res_name.clone()).c();
+                if branch_parts.is_some() {
+                    if out_wb {
+                        format!(
+                            "        if (_ret) {{ memcpy(_ret, (char *)e->{which} + sizeof(lx_future), sizeof({rc})); lx_gc_wb_region(_ret, sizeof({out_sz})); }}"
+                        )
+                    } else {
+                        format!(
+                            "        if (_ret) memcpy(_ret, (char *)e->{which} + sizeof(lx_future), sizeof({rc}));"
+                        )
+                    }
+                } else {
+                    let ok_c = ok_ty.c();
+                    let set = if *ok_ty == CTy::Unit {
+                        format!("            _r->u.Ok.f0 = 0;")
+                    } else {
+                        format!(
+                            "            memcpy(&_r->u.Ok.f0, (char *)e->{which} + sizeof(lx_future), sizeof({ok_c}));"
+                        )
+                    };
+                    let mut x = format!(
+                        "        if (_ret) {{\n            {rc} *_r = ({rc} *)_ret;\n            _r->tag = 0;\n{set}\n"
+                    );
+                    if out_wb {
+                        let _ = writeln!(x, "            lx_gc_wb_region(_ret, sizeof({out_sz}));");
+                    }
+                    x.push_str("        }");
+                    x
+                }
+            } else if is_unit {
                 format!("        if (_ret) *(unsigned char *)_ret = 0;")
             } else if out_wb {
                 format!(
@@ -25764,8 +25888,8 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                 )
             }
         };
-        let ca = copy("a");
-        let cb = copy("b");
+        let ca = copy("a", &a_parts);
+        let cb = copy("b", &b_parts);
         let mut body = String::new();
         let _ = writeln!(
             body,
@@ -37615,16 +37739,32 @@ static void __N___clear(__N__ *m) {
                         "with_timeout" => {
                             let t = args.get(1).and_then(|a| self.peek_ty(a));
                             match t {
-                                Some(CTy::Future(out)) => Some(CTy::Future(Box::new(CTy::Named(
-                                    self.with_timeout_result_name(&out),
-                                )))),
+                                Some(CTy::Future(out)) => self
+                                    .with_timeout_result_cty(&out)
+                                    .map(|r| CTy::Future(Box::new(r))),
                                 _ => None,
                             }
                         }
-                        "race" => match args.first().and_then(|a| self.peek_ty(a)) {
-                            Some(f @ CTy::Future(_)) => Some(f),
-                            _ => None,
-                        },
+                        "race" => {
+                            let a = match args.first().and_then(|a| self.peek_ty(a)) {
+                                Some(CTy::Future(x)) => *x,
+                                _ => return None,
+                            };
+                            let b = match args.get(1).and_then(|a| self.peek_ty(a)) {
+                                Some(CTy::Future(x)) => *x,
+                                _ => return None,
+                            };
+                            let a_res = self.cty_result_parts(&a).is_some();
+                            let b_res = self.cty_result_parts(&b).is_some();
+                            let out = if a_res {
+                                a
+                            } else if b_res {
+                                b
+                            } else {
+                                a
+                            };
+                            Some(CTy::Future(Box::new(out)))
+                        }
                         "cleanup_total" | "cleanup_failures" | "cleanup_overflow"
                         | "cleanup_spilled" => Some(CTy::I32),
                         "cleanup_spill" => Some(CTy::Unit),

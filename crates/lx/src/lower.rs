@@ -180,6 +180,30 @@ fn rewrite_raise_ty(t: &mut Type) {
     }
 }
 
+fn type_has_poly_ast_lower(t: &Type) -> bool {
+    match t {
+        Type::Raise { base, err } => {
+            matches!(err, RaiseAnn::Poly)
+                || type_has_poly_ast_lower(base)
+                || matches!(err, RaiseAnn::Concrete(e) if type_has_poly_ast_lower(e))
+        }
+        Type::Path { args, .. } => args.iter().any(type_has_poly_ast_lower),
+        Type::Ref { inner, .. } => type_has_poly_ast_lower(inner),
+        Type::Array { elem, .. } => type_has_poly_ast_lower(elem),
+        Type::Slice(inner) => type_has_poly_ast_lower(inner),
+        Type::Tuple(ts) => ts.iter().any(type_has_poly_ast_lower),
+        Type::Fn { params, ret, .. } => {
+            params.iter().any(type_has_poly_ast_lower)
+                || ret.as_deref().is_some_and(type_has_poly_ast_lower)
+        }
+        Type::Dyn(parts) => parts.iter().any(|p| {
+            p.args.iter().any(type_has_poly_ast_lower)
+                || p.bindings.iter().any(|(_, t)| type_has_poly_ast_lower(t))
+        }),
+        Type::Never => false,
+    }
+}
+
 fn fn_raise_flag(ret: &Option<Type>) -> bool {
     matches!(
         ret,
@@ -506,6 +530,10 @@ fn lower_raise_model_impl(
 /// 按调用点解析出的 α 把 `raise?` 声明克隆成具体实例。
 /// `effect = None` → 纯实例（所有 `raise?` 折叠为纯类型）；
 /// `Some(E)` → `T raise E` 实例（`raise?` 替换成 `raise E`）。
+pub(crate) fn resolve_poly_ast_ty_pub(t: &mut Type, effect: &Option<Ty>) {
+    resolve_poly_ast_ty(t, effect);
+}
+
 fn resolve_poly_ast_ty(t: &mut Type, effect: &Option<Ty>) {
     match t {
         Type::Raise { base, err } => {
@@ -1728,7 +1756,8 @@ fn lower_stmt(
     // 泛型函数作值且调用点已反推类型：把合成的 `fn(...)` 标注补到 `let` 上。
     if let Some(t) = let_types.get(&s.span.start) {
         if let StmtKind::Let { ty, .. } = &mut s.kind {
-            if ty.is_none() {
+            // 局部 `raise?` 注解具体化后要覆盖原标注；泛型函数值仍是补空标注。
+            if ty.is_none() || ty.as_ref().is_some_and(type_has_poly_ast_lower) {
                 *ty = Some(t.clone());
             }
         }

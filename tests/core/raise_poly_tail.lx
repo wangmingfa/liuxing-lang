@@ -1,0 +1,36 @@
+// P3 收尾：`raise?` 支持局部变量注解、结构体字段与类型别名。
+fn bad(x: i32): i32 raise str {
+    if x < 0 {
+        raise "neg"
+    }
+    x * 2
+}
+
+fn pure(x: i32): i32 {
+    x + 1
+}
+
+struct Holder {
+    run: fn(i32): i32 raise?,
+}
+
+type Step = fn(i32): i32 raise?
+
+fn main() {
+    let a: Step = bad
+    println(a(2) or {
+        let _ = e
+        -1
+    })
+    let b: fn(i32): i32 raise? = pure
+    println(b(3))
+    let h = Holder { run: bad }
+    println(h.run(4) or {
+        let _ = e
+        -1
+    })
+    println(h.run(-4) or {
+        println(e)
+        -1
+    })
+}
