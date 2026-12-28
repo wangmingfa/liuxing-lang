@@ -851,3 +851,14 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - `packages/linc/view.lx::build_shell`：记录 `selection_active = !doc.selection.is_empty()`，存在选区时跳过当前行整行淡底色 `boxed`，仅保留 `apply_selection_bg` 给选中文字本身的选区背景色。
   - `packages/linc/app.lx` `EVENT_KEY`：编辑区非终端分支在 `handle_key_event` 成功处理 Cmd/Ctrl+C/X（`clipboard_action_for` 命中 copy/cut 且 `key_changed`、内部剪贴板非空）后调用 `clipboard_write(ed.clipboard)` 桥接系统剪贴板；终端分支保持原有直写逻辑。
 - **回归**：`interaction_check::check_editor_mouse_drag_selection` 新增点击末行以下空白命中末行并折叠选区断言；像素断言更新为选区存在时当前行空白区域恢复普通编辑区底色（与空白行一致）且无选区时仍有当前行底色；`interaction_check=ok`、`lx check packages/linc` 43 通过。
+
+## 43. 2026-12-28 选区背景圆角（参照 Winc）
+
+- **需求**：参照 Winc 为选中文本的背景色加上适当圆角，替代原先逐字符直角矩形拼接的选区底色。
+- **Winc 口径**（上游 `crates/winc-app/src/view/editor/caret.rs::draw_selection`、`crates/winc-theme/src/lib.rs`）：每行选区绘制一个高度等于行高的矩形，外露角半径 `RADIUS_SELECTION=4.0`；若相邻行选区覆盖该角（`other.x0 <= x+0.5 && other.x1 >= x-0.5`，取角点内缩 1px），则该角半径为 0，使跨行选区只在整体首尾外露端出现圆角；选区跨过行尾时额外延伸 `0.6 * cell` 宽表示换行符也被选中；选区色使用主题 `selection`。
+- **实现**：
+  - `packages/linc/view.lx`：新增 `SELECTION_RADIUS=4.0`、`SelLineSpan`、`selection_line_span(doc, li, start, end)` 与 `sel_span_covers`；`selection_line_span` 按行内码点列计算逻辑像素 `x0..x1`，跨行尾时追加 `text_advance_width(" ") * 0.6`。
+  - `build_shell` 移除原先经 `apply_selection_bg` 给 `TextSpan.background` 上色的做法（同时删除 `apply_selection_bg`/`select_frag`/`copy_bg` 与已无用的 `span_kind_code` 导入）；改为在文本行容器下方增加与正文同几何/同滚动偏移的选区底层容器，逐可见选区行用 `boxed` 绝对定位绘制圆角矩形。四角半径分别按上下相邻行选区是否覆盖 `x0+1`/`x1-1` 判定：被覆盖角为 0，否则 4；当前行 IME 组合中仍不绘制此行选区底色。
+  - 选区底层位于正文之下、当前行底色之上；存在选区时当前行淡底色仍按上一节逻辑隐藏。
+- **回归**：`interaction_check::check_editor_mouse_drag_selection` 在既有选区颜色/整行底色断言之外，新增空白字符文档上的像素断言：单行选区外露左上角像素与背景一致（圆角生效）、内部像素为选区色；跨两行选区第一行左下角与第二行左上角（被相邻行覆盖）保持选区色（直角），第二行左下角（外露端）与背景一致（圆角）。
+- **验证**：`lx check packages/linc` 43 通过；`interaction_check=ok`；`lx fmt --check` 通过。

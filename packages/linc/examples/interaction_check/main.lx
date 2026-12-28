@@ -623,8 +623,8 @@ fn check_editor_mouse_drag_selection() {
     assert(ed.click_at(0usize, 1usize))
     assert(ed.extend_selection_to(Position::new(0, 5)))
     let selected = render_frame(&ed, 320.0f32, 200.0f32, 1.0f32)
-    let py = (top + 1.0f32) as i64 as usize
-    let sel_x = (text_x + CHAR_WIDTH + 1.0f32) as i64 as usize
+    let py = (top + 2.0f32) as i64 as usize
+    let sel_x = (text_x + CHAR_WIDTH + 3.0f32) as i64 as usize
     let unsel_x = (text_x + CHAR_WIDTH * 8.0f32 + 1.0f32) as i64 as usize
     let si = (py * 320usize + sel_x) * 4usize
     let ui = (py * 320usize + unsel_x) * 4usize
@@ -634,6 +634,40 @@ fn check_editor_mouse_drag_selection() {
     let ui_blank = (blank_y * 320usize + unsel_x) * 4usize
     assert(!(plain.pixels[ui] == selected.pixels[ui] && plain.pixels[ui + 1] == selected.pixels[ui + 1] && plain.pixels[ui + 2] == selected.pixels[ui + 2]))
     assert(selected.pixels[ui] == selected.pixels[ui_blank] && selected.pixels[ui + 1] == selected.pixels[ui_blank + 1] && selected.pixels[ui + 2] == selected.pixels[ui_blank + 2])
+
+    // 选区圆角（参照 Winc）：单行外露角圆角、内部为选区色；跨行相邻覆盖的角保持直角。
+    let mut red = Editor::new(".")
+    let _ = red.open_text("/tmp/sel_round.lx", "   \n   ")
+    red.show_sidebar = false
+    red.viewport_lines = viewport_lines_for(200.0f32)
+    red.viewport_top = 0
+    let rtext_x = editor_origin_x(&red) + EDITOR_PAD + LINE_TEXT_OFFSET
+    let rtop = lines_top()
+    let rbg_x = (rtext_x + CHAR_WIDTH * 10.0f32) as i64 as usize
+    assert(red.select_range(Position::new(0usize, 0usize), Position::new(0usize, 2usize)))
+    let single = render_frame(&red, 320.0f32, 200.0f32, 1.0f32)
+    let rcorner_x = rtext_x as i64 as usize
+    let rtop_i = rtop as i64 as usize
+    let rbg0 = (rtop_i * 320usize + rbg_x) * 4usize
+    let rcorner = (rtop_i * 320usize + rcorner_x) * 4usize
+    let rinner = ((rtop_i + 1usize) * 320usize + rcorner_x + 2usize) * 4usize
+    assert(single.pixels[rcorner] == single.pixels[rbg0] && single.pixels[rcorner + 1] == single.pixels[rbg0 + 1] && single.pixels[rcorner + 2] == single.pixels[rbg0 + 2])
+    assert(!(single.pixels[rinner] == single.pixels[rbg0] && single.pixels[rinner + 1] == single.pixels[rbg0 + 1] && single.pixels[rinner + 2] == single.pixels[rbg0 + 2]))
+
+    assert(red.select_range(Position::new(0usize, 0usize), Position::new(1usize, 3usize)))
+    let multi = render_frame(&red, 320.0f32, 200.0f32, 1.0f32)
+    let rbottom0_i = (rtop + LINE_HEIGHT - 1.0f32) as i64 as usize
+    let rbottom0_bg = (rbottom0_i * 320usize + rbg_x) * 4usize
+    let rbottom0 = (rbottom0_i * 320usize + rcorner_x) * 4usize
+    assert(!(multi.pixels[rbottom0] == multi.pixels[rbottom0_bg] && multi.pixels[rbottom0 + 1] == multi.pixels[rbottom0_bg + 1] && multi.pixels[rbottom0 + 2] == multi.pixels[rbottom0_bg + 2]))
+    let rtop1_i = (rtop + LINE_HEIGHT) as i64 as usize + 1usize
+    let rtop1_bg = (rtop1_i * 320usize + rbg_x) * 4usize
+    let rtop1 = (rtop1_i * 320usize + rcorner_x) * 4usize
+    assert(!(multi.pixels[rtop1] == multi.pixels[rtop1_bg] && multi.pixels[rtop1 + 1] == multi.pixels[rtop1_bg + 1] && multi.pixels[rtop1 + 2] == multi.pixels[rtop1_bg + 2]))
+    let rbottom1_i = (rtop + LINE_HEIGHT * 2.0f32 - 1.0f32) as i64 as usize
+    let rbottom1_bg = (rbottom1_i * 320usize + rbg_x) * 4usize
+    let rbottom1 = (rbottom1_i * 320usize + rcorner_x) * 4usize
+    assert(multi.pixels[rbottom1] == multi.pixels[rbottom1_bg] && multi.pixels[rbottom1 + 1] == multi.pixels[rbottom1_bg + 1] && multi.pixels[rbottom1 + 2] == multi.pixels[rbottom1_bg + 2])
 }
 
 fn check_keymap_text_modifiers() {

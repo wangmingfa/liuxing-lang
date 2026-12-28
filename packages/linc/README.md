@@ -246,3 +246,5 @@ M7（终端、Vim、插件、SSH remote）设计稿见 [`docs/design/流星语�
 - **滚轮平滑过渡（2026-12-28）**：`scroll.lx` 新增 `WheelGlide`（`WHEEL_GLIDE_MS=125ms`、`WHEEL_GLIDE_SPEED=3`），对齐 Winc 的起步稍快、停下缓出曲线；非精确鼠标滚轮在 `app.lx` 改为逐帧推进，同方向续接剩余距离，反向/换目标重新开始，触控板精确滚动保持即时 1:1；滚动期间按帧起点缩短等待，编辑区直接使用 f32 亚行增量；`interaction_check` 覆盖曲线、合并续接与反向清理。
 
 - **选区交互修复（2026-12-28）**：点击末行以下空白编辑区命中钳制到末行并折叠选区；存在选区时隐藏当前行整行底色，只保留选中文字背景；编辑区 Cmd/Ctrl+C/X 将内部剪贴板写入系统剪贴板（`clipboard_write`），可粘贴到其他应用。
+
+- **选区背景圆角（2026-12-28，参照 Winc）**：选区底色由 `TextSpan.background` 改为正文下方独立的圆角矩形底层（`view.lx` 新增 `SELECTION_RADIUS=4.0`、`selection_line_span`、`sel_span_covers` 与同滚动偏移的选区底层容器）；每行选区矩形按 Winc 规则决定四角半径——相邻行选区覆盖的角置 0（跨行选区整体只在首尾外露端圆角），其余角半径 4；行尾选中换行符延伸 `0.6 * cell` 宽。移除 `apply_selection_bg`/`select_frag`/`copy_bg`；`interaction_check::check_editor_mouse_drag_selection` 增加单行圆角与跨行覆盖直角像素断言。
