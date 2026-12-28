@@ -874,6 +874,37 @@ int32_t lxpf_pty_is_alive(void* handle) {
 #endif
 }
 
+#ifndef _WIN32
+static void lxpf_pty_signal(pid_t pid, int sig) {
+    if (pid <= 0) return;
+    /* 子进程可能在 fork 后尚未完成 setsid：进程组信号会 ESRCH，需同时直接发给 pid。 */
+    kill(-pid, sig);
+    kill(pid, sig);
+}
+
+/* 非阻塞回收，最多等待约 tries*10ms；绝不无限阻塞在 waitpid 上。
+ * 返回 1 表示已回收（含进程不存在 ECHILD），0 表示超时仍未回收。 */
+static int lxpf_pty_reap_wait(LxpfPty* p, int tries) {
+    int st = 0;
+    for (int i = 0; i < tries; i++) {
+        pid_t r = waitpid(p->pid, &st, WNOHANG);
+        if (r != 0) {
+            if (r > 0) {
+                if (WIFEXITED(st)) p->exit_code = WEXITSTATUS(st);
+                else if (WIFSIGNALED(st)) p->exit_code = 128 + WTERMSIG(st);
+                else p->exit_code = -1;
+            } else {
+                p->exit_code = -1;
+            }
+            p->reaped = 1;
+            return 1;
+        }
+        poll(NULL, 0, 10);
+    }
+    return 0;
+}
+#endif
+
 int32_t lxpf_pty_terminate(void* handle) {
 #ifdef _WIN32
     LxpfPty* p = (LxpfPty*)handle;
@@ -890,37 +921,15 @@ int32_t lxpf_pty_terminate(void* handle) {
     LxpfPty* p = (LxpfPty*)handle;
     if (!p) return -1;
     if (!p->reaped) {
-        kill(-p->pid, SIGHUP);
-        kill(-p->pid, SIGTERM);
-        int st = 0;
-        int waited = 0;
-        for (int i = 0; i < 20; i++) {
-            pid_t r = waitpid(p->pid, &st, WNOHANG);
-            if (r != 0) {
-                waited = 1;
-                if (r > 0) {
-                    if (WIFEXITED(st)) p->exit_code = WEXITSTATUS(st);
-                    else if (WIFSIGNALED(st)) p->exit_code = 128 + WTERMSIG(st);
-                    else p->exit_code = -1;
-                } else {
-                    p->exit_code = -1;
-                }
-                p->reaped = 1;
-                break;
-            }
-            poll(NULL, 0, 10);
-        }
-        if (!waited) {
-            kill(-p->pid, SIGKILL);
-            int st2 = 0;
-            if (waitpid(p->pid, &st2, 0) > 0) {
-                if (WIFEXITED(st2)) p->exit_code = WEXITSTATUS(st2);
-                else if (WIFSIGNALED(st2)) p->exit_code = 128 + WTERMSIG(st2);
-                else p->exit_code = -1;
-            } else {
+        lxpf_pty_signal(p->pid, SIGHUP);
+        lxpf_pty_signal(p->pid, SIGTERM);
+        if (!lxpf_pty_reap_wait(p, 20)) {
+            lxpf_pty_signal(p->pid, SIGKILL);
+            if (!lxpf_pty_reap_wait(p, 100)) {
+                /* SIGKILL 已发；极端情况下不再阻塞 UI 线程，后续 close 兜底。 */
                 p->exit_code = -1;
+                p->reaped = 1;
             }
-            p->reaped = 1;
         }
     }
     if (p->fd >= 0) { close(p->fd); p->fd = -1; }
@@ -947,10 +956,11 @@ int32_t lxpf_pty_close(void* handle) {
     if (!p) return 0;
     if (p->fd >= 0) { close(p->fd); p->fd = -1; }
     if (!p->reaped) {
-        kill(-p->pid, SIGKILL);
-        int st = 0;
-        waitpid(p->pid, &st, 0);
-        p->reaped = 1;
+        lxpf_pty_signal(p->pid, SIGKILL);
+        if (!lxpf_pty_reap_wait(p, 100)) {
+            p->exit_code = -1;
+            p->reaped = 1;
+        }
     }
     free(p);
     return 0;

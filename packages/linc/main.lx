@@ -27,6 +27,7 @@ use @plugin::plugin_tick
 use @terminal_panel::terminal_panel_paste
 use @terminal_panel::terminal_panel_pump
 use @terminal_panel::terminal_panel_summary
+use @terminal_panel::terminal_panel_title
 use @terminal_panel::terminal_panel_write_text
 use @vim::vim_feed_text
 use @vim_state::vim_mode_name
@@ -471,21 +472,36 @@ fn main() {
                 let _ = ed.dispatch_action("terminal_close")
             } else if k == "TerminalClear" {
                 let _ = ed.dispatch_action("terminal_clear")
+            } else if k.starts_with("TerminalTab:") {
+                let idx = parse_step(k[12..])
+                if idx >= 0i64 {
+                    let _ = ed.terminal_switch_to(idx as usize)
+                }
+            } else if k.starts_with("TerminalCloseTab:") {
+                let idx = parse_step(k[17..])
+                if idx >= 0i64 {
+                    let _ = ed.terminal_close_at(idx as usize)
+                }
             } else if k == "TerminalPaste" {
                 let clip = ed.clipboard + ""
                 if clip.len() > 0 {
-                    let _ = terminal_panel_paste(&mut ed.terminal, clip)
+                    let ti = ed.terminal_active
+                    let _ = terminal_panel_paste(&mut ed.terminals[ti], clip)
                 }
             } else if k.starts_with("Term:") {
                 let rest = k[5..]
-                let _ = terminal_panel_write_text(&mut ed.terminal, rest)
+                let ti = ed.terminal_active
+                let _ = terminal_panel_write_text(&mut ed.terminals[ti], rest)
             } else if k == "TermEnter" {
-                let _ = terminal_panel_write_text(&mut ed.terminal, "\r")
+                let ti = ed.terminal_active
+                let _ = terminal_panel_write_text(&mut ed.terminals[ti], "\r")
             } else if k == "TermPump" {
-                let _ = terminal_panel_pump(&mut ed.terminal, 200)
+                let ti = ed.terminal_active
+                let _ = terminal_panel_pump(&mut ed.terminals[ti], 200)
             } else if k.starts_with("TermWait:") {
                 let ms = parse_step(k[9..]) as i32
-                let _ = terminal_panel_pump(&mut ed.terminal, ms)
+                let ti = ed.terminal_active
+                let _ = terminal_panel_pump(&mut ed.terminals[ti], ms)
             } else if k == "VimToggle" {
                 let _ = ed.dispatch_action("vim_toggle")
             } else if k == "VimEsc" {
@@ -619,9 +635,23 @@ fn main() {
     println("preview_kind=" + @preview::preview_kind_name(ed.preview_doc.kind))
     println("vim=" + if ed.vim_enabled { "on" } else { "off" })
     println("vim_mode=" + vim_mode_name(ed.vim.mode))
-    println("terminal=" + if ed.terminal.visible { "on" } else { "off" })
-    println("terminal_alive=" + to_string(ed.terminal.alive))
-    println("terminal_summary=" + terminal_panel_summary(&ed.terminal))
+    let oti = ed.terminal_active
+    let mut term_on = false
+    let mut term_alive = false
+    let mut term_summary = ""
+    let mut term_title = ""
+    if oti < ed.terminals.len() {
+        term_on = ed.terminals[oti].visible
+        term_alive = ed.terminals[oti].alive
+        term_summary = terminal_panel_summary(&ed.terminals[oti])
+        term_title = terminal_panel_title(&ed.terminals[oti])
+    }
+    println("terminal=" + if term_on { "on" } else { "off" })
+    println("terminal_alive=" + to_string(term_alive))
+    println("terminal_summary=" + term_summary)
+    println("terminal_tabs=" + to_string(ed.terminals.len() as i64))
+    println("terminal_active=" + to_string(ed.terminal_active as i64))
+    println("terminal_title=" + term_title)
     println("plugins=" + to_string(ed.plugin_host.plugins.len() as i64))
     println("plugin_summary=" + plugin_summary(&ed))
     let mut rstate = "local"
@@ -632,8 +662,12 @@ fn main() {
     }
     println("remote=" + rstate)
     println("png_bytes=" + to_string(png_bytes as i64))
-    if ed.terminal.handle != null {
-        @terminal_panel::terminal_panel_kill(&mut ed.terminal)
+    let mut ti = 0usize
+    while ti < ed.terminals.len() {
+        if ed.terminals[ti].handle != null {
+            @terminal_panel::terminal_panel_kill(&mut ed.terminals[ti])
+        }
+        ti = ti + 1usize
     }
     plugin_shutdown_all(&mut ed)
     if ed.lsp_enabled {

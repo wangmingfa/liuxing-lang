@@ -308,6 +308,15 @@ use linc::view::TERMINAL_PANEL_H
 use linc::view::terminal_top
 use linc::view::terminal_island_width
 use linc::view::terminal_island_body_height
+use linc::view::terminal_tab_bar_left
+use linc::view::terminal_tab_bar_top
+use linc::view::terminal_tab_index_at
+use linc::view::terminal_tab_close_hit
+use linc::view::terminal_new_tab_hit
+use linc::view::terminal_tab_hover_at
+use linc::view::tab_width_for
+use linc::terminal_panel::terminal_panel_new
+use linc::terminal_panel::terminal_panel_title
 use linc::view::main_island_width
 use linc::terminal::terminal_new
 use linc::terminal::terminal_feed
@@ -1989,10 +1998,10 @@ fn check_ui_scrollbar_cursor_menu() {
     let cy = (lines_top() + 1.0f32 + 5.0f32) as i32
     let ci = (((cy as i64) * (cb0.width as i64) + (cx as i64)) * 4i64) as usize
     assert(cb0.pixels[ci] == 255u8 && cb0.pixels[ci + 1] == 255u8 && cb0.pixels[ci + 2] == 255u8)
-    ced.terminal.focused = true
+    ced.terminals[ced.terminal_active].focused = true
     let cb1 = render_frame(&ced, 320.0f32, 200.0f32, 1.0f32)
     assert(!(cb1.pixels[ci] == 255u8 && cb1.pixels[ci + 1] == 255u8 && cb1.pixels[ci + 2] == 255u8))
-    ced.terminal.focused = false
+    ced.terminals[ced.terminal_active].focused = false
     ced.window_active = false
     let cb_inactive = render_frame(&ced, 320.0f32, 200.0f32, 1.0f32)
     assert(!(cb_inactive.pixels[ci] == 255u8 && cb_inactive.pixels[ci + 1] == 255u8 && cb_inactive.pixels[ci + 2] == 255u8))
@@ -3500,20 +3509,20 @@ fn check_wheel_hover_regions() {
     assert(wheel_region_at(&ed, 400.0f32, h - 5.0f32, w, h) == WHEEL_REGION_NONE)
 
     // 终端可见：悬停终端岛归终端（与 terminal.focused 无关）；聚焦终端时编辑区/侧栏仍按悬停归属。
-    ed.terminal.visible = true
+    ed.terminals[ed.terminal_active].visible = true
     let tt = terminal_top(h)
     let tx = editor_origin_x(&ed)
-    ed.terminal.focused = false
+    ed.terminals[ed.terminal_active].focused = false
     assert(wheel_region_at(&ed, tx + 30.0f32, tt + 30.0f32, w, h) == WHEEL_REGION_TERMINAL)
-    ed.terminal.focused = true
+    ed.terminals[ed.terminal_active].focused = true
     assert(wheel_region_at(&ed, tx + 30.0f32, tt + 30.0f32, w, h) == WHEEL_REGION_TERMINAL)
     assert(wheel_region_at(&ed, tx + 30.0f32, lines_top() + 10.0f32, w, h) == WHEEL_REGION_EDITOR)
     assert(wheel_region_at(&ed, ISLAND_MARGIN + 20.0f32, sidebar_items_top() + 10.0f32, w, h) == WHEEL_REGION_SIDEBAR)
     assert(wheel_region_at(&ed, 2.0f32, tt + 30.0f32, w, h) == WHEEL_REGION_NONE)
-    ed.terminal.focused = false
+    ed.terminals[ed.terminal_active].focused = false
 
     // 预览分栏打开：悬停预览区不把滚动透传给被遮住的编辑区。
-    ed.terminal.visible = false
+    ed.terminals[ed.terminal_active].visible = false
     ed.preview_visible = true
     let pw = preview_pane_width(&ed, w)
     assert(pw > 0.0f32)
@@ -4708,7 +4717,7 @@ fn check_terminal_island() {
     let h = 600.0f32
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/terminal-island.lx", "one\ntwo\nthree\nfour\n")
-    assert(!ed.terminal.visible)
+    assert(!ed.terminals[ed.terminal_active].visible)
     let lines_hidden = viewport_lines_for_ed(&ed, h)
     let scroll_hidden = editor_scroll_height(&ed, h)
     assert(scroll_hidden == main_content_height(&ed, h) - EDITOR_PAD * 2.0f32)
@@ -4741,7 +4750,7 @@ fn check_terminal_island() {
     assert(ed.set_status_hover(STATUS_HOVER_NONE))
 
     let hidden = render_frame(&ed, w, h, 1.0f32)
-    ed.terminal.visible = true
+    ed.terminals[ed.terminal_active].visible = true
     let lines_visible = viewport_lines_for_ed(&ed, h)
     let scroll_visible = editor_scroll_height(&ed, h)
     assert(lines_visible < lines_hidden)
@@ -4827,17 +4836,17 @@ fn check_terminal_island() {
     assert(hover_diff > 0i32)
     let _ = ed.set_status_hover(STATUS_HOVER_NONE)
     // 再次触发 terminal_toggle 收起终端岛：焦点还给编辑器，编辑区高度与可见行数恢复。
-    ed.terminal.visible = true
-    ed.terminal.focused = true
+    ed.terminals[ed.terminal_active].visible = true
+    ed.terminals[ed.terminal_active].focused = true
     ed.editor_focused = false
     assert(ed.dispatch_action("terminal_toggle"))
-    assert(!ed.terminal.visible && !ed.terminal.focused && ed.editor_focused)
+    assert(!ed.terminals[ed.terminal_active].visible && !ed.terminals[ed.terminal_active].focused && ed.editor_focused)
     assert(editor_scroll_height(&ed, h) == scroll_hidden)
     assert(viewport_lines_for_ed(&ed, h) == lines_hidden)
 
     // 终端尺寸按终端岛（非整窗）估算：行列落在岛内，canvas 高度不超出岛内文本区，
     // 避免整窗高度撑出大量不可见行（每帧全量逐字绘制）导致打开终端后整体卡顿。
-    ed.terminal.visible = true
+    ed.terminals[ed.terminal_active].visible = true
     let island_w = terminal_island_width(&ed, w)
     assert(island_w == main_island_width(&ed, w))
     let body_h = terminal_island_body_height()
@@ -4849,9 +4858,9 @@ fn check_terminal_island() {
     assert((trows as f32) * 16.0f32 <= body_h)
 
     // 终端内容变化必须被 damage 跟踪（canvas revision），否则终端输出不会触发重绘。
-    ed.terminal.model = terminal_new(tcols, trows, 2000usize)
-    ed.terminal.cols = tcols
-    ed.terminal.rows = trows
+    ed.terminals[ed.terminal_active].model = terminal_new(tcols, trows, 2000usize)
+    ed.terminals[ed.terminal_active].cols = tcols
+    ed.terminals[ed.terminal_active].rows = trows
     let mut cstate = frame_state_new()
     let mut cbmp = frame_bitmap_new()
     let first_t = render_frame_cached(&ed, w, h, 1.0f32, &mut cstate, &mut cbmp)
@@ -4859,9 +4868,80 @@ fn check_terminal_island() {
     let idle_t = render_frame_cached(&ed, w, h, 1.0f32, &mut cstate, &mut cbmp)
     assert(idle_t.damaged == 0.0f32)
     let bytes = "hi".to_bytes()
-    let _ = terminal_feed(&mut ed.terminal.model, &bytes[..])
+    let _ = terminal_feed(&mut ed.terminals[ed.terminal_active].model, &bytes[..])
     let changed_t = render_frame_cached(&ed, w, h, 1.0f32, &mut cstate, &mut cbmp)
     assert(changed_t.damaged > 0.0f32)
+}
+
+/// 终端多标签回归：复用公共标签栏 tab_bar 的几何/命中/渲染，标签切换/关闭/显示隐藏与槽位复用。
+fn check_terminal_tabs() {
+    let w = 900.0f32
+    let h = 600.0f32
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/terminal-tabs.lx", "one\n")
+    // 初始槽位未启动：标题回退 Terminal，终端不可见时标签栏不参与命中。
+    assert(ed.terminals.len() == 1usize)
+    assert(terminal_panel_title(&ed.terminals[0]) == "Terminal")
+    assert(terminal_tab_index_at(&ed, 0.0f32, 0.0f32, h) < 0i64)
+    ed.terminals[0].started = true
+    ed.terminals[0].visible = true
+    ed.terminals[0].focused = true
+    ed.terminals[0].shell = "/bin/sh"
+    ed.terminals[0].model.title = "build"
+    assert(terminal_panel_title(&ed.terminals[0]) == "build")
+    let mut second = terminal_panel_new()
+    second.started = true
+    second.visible = false
+    second.focused = false
+    second.shell = "/bin/zsh"
+    second.model.title = "shell"
+    ed.terminals.push(second)
+
+    // 标签几何与命中：宽度按标题自适应，第一个标签命中，活动标签右端关闭按钮命中。
+    let left = terminal_tab_bar_left(&ed)
+    let top = terminal_tab_bar_top(h)
+    let w0 = tab_width_for("build", false)
+    let w1 = tab_width_for("shell", false)
+    assert(terminal_tab_index_at(&ed, left + 4.0f32, top + 14.0f32, h) == 0i64)
+    assert(terminal_tab_hover_at(&ed, left + 4.0f32, top + 14.0f32, h) == 0i32)
+    assert(terminal_tab_hover_at(&ed, left + 4.0f32, top - 2.0f32, h) == -1i32)
+    assert(terminal_tab_close_hit(&ed, left + w0 - 12.0f32, top + 14.0f32, h) == 0i64)
+    // 所有终端标签常显关闭按钮（复用公共标签栏的常显 × 行为）。
+    assert(terminal_tab_close_hit(&ed, left + w0 + 2.0f32 + w1 - 12.0f32, top + 14.0f32, h) == 1i64)
+    assert(!terminal_new_tab_hit(&ed, left + w0 + 4.0f32, top + 14.0f32, h))
+    assert(terminal_new_tab_hit(&ed, left + w0 + 2.0f32 + w1 + 2.0f32 + 12.0f32, top + 14.0f32, h))
+
+    // 切换到第二个标签：活动/可见/焦点迁移到新标签，旧标签隐藏且失焦。
+    assert(ed.terminal_switch_to(1usize))
+    assert(ed.terminals[ed.terminal_active].visible && ed.terminals[ed.terminal_active].focused && !ed.editor_focused)
+    assert(!ed.terminals[0].visible && !ed.terminals[0].focused)
+    assert(ed.terminal_tab_hover == -1i32)
+
+    // 渲染两标签终端岛（复用公共标签栏）；悬停非活动标签时其胶囊底色变化。
+    let base = render_frame(&ed, w, h, 1.0f32)
+    ed.terminal_tab_hover = 0i32
+    let hovered = render_frame(&ed, w, h, 1.0f32)
+    let px = (left + w0 - 10.0f32) as i64
+    let py = (top + 14.0f32) as i64
+    let pi = ((py * 900i64 + px) * 4i64) as usize
+    assert(base.pixels[pi] != hovered.pixels[pi] || base.pixels[pi + 1] != hovered.pixels[pi + 1] || base.pixels[pi + 2] != hovered.pixels[pi + 2])
+
+    // 关闭非活动标签（索引 0）：活动标签索引前移到 0，焦点与可见性保持在剩余标签。
+    assert(ed.terminal_close_at(0usize))
+    assert(ed.terminals.len() == 1usize && ed.terminal_active == 0usize)
+    assert(ed.terminals[0].visible && ed.terminals[0].focused && ed.terminals[0].model.title == "shell")
+
+    // 关闭最后一个标签：隐藏终端岛、焦点还给编辑器、槽位复位供下次复用。
+    assert(ed.terminal_close_at(0usize))
+    assert(!ed.terminals[0].visible && !ed.terminals[0].focused && ed.editor_focused)
+    assert(!ed.terminals[0].started)
+
+    // 已启动标签隐藏后再次 terminal_toggle：只显示原标签，不新建会话。
+    ed.terminals[0].started = true
+    assert(ed.dispatch_action("terminal_toggle"))
+    assert(ed.terminals[0].visible && ed.terminals[0].focused && ed.terminals.len() == 1usize)
+    assert(ed.dispatch_action("terminal_toggle"))
+    assert(!ed.terminals[0].visible && ed.terminals.len() == 1usize)
 }
 
 /// 状态栏 Git 日志图标入口回归（参照 Winc 状态栏 history 图标）：仅仓库显示、位于终端图标左侧、
@@ -4979,7 +5059,7 @@ fn check_git_log_status_button() {
     // 点击图标切换日志面板：图标由弱色转为前景色，悬停出现浅底（图标矩形内像素变化）。
     let closed = render_frame(&ed, w, h, 1.0f32)
     assert(ed.dispatch_action("git_log_toggle"))
-    assert(ed.git_log_visible && !ed.terminal.visible)
+    assert(ed.git_log_visible && !ed.terminals[ed.terminal_active].visible)
     pump_editor_async(&mut ed)
     let opened = render_frame(&ed, w, h, 1.0f32)
     let icon_left = (w - ISLAND_MARGIN - STATUS_TERMINAL_SIZE - STATUS_ICON_GAP - STATUS_GIT_LOG_SIZE) as i64
@@ -5019,9 +5099,9 @@ fn check_git_log_status_button() {
     assert(ed.dispatch_action("git_log_toggle"))
     assert(!ed.git_log_visible)
     // 终端已打开时点 Git 日志入口会关闭终端岛并打开日志面板。
-    ed.terminal.visible = true
+    ed.terminals[ed.terminal_active].visible = true
     assert(ed.dispatch_action("git_log_toggle"))
-    assert(ed.git_log_visible && !ed.terminal.visible)
+    assert(ed.git_log_visible && !ed.terminals[ed.terminal_active].visible)
     assert(ed.dispatch_action("git_log_toggle"))
 }
 
@@ -5436,7 +5516,7 @@ fn check_settings_dialog() {
     assert(ed.palette_kind == PALETTE_COMMANDS)
     assert(handle_key_event(&mut ed, 43, false, false, false, true, ","))
     assert(ed.settings_open && ed.palette_kind == PALETTE_NONE)
-    assert(!ed.editor_focused && !ed.terminal.focused)
+    assert(!ed.editor_focused && !ed.terminals[ed.terminal_active].focused)
     // 打开态再按 Cmd+, 保持打开、不切换；普通字符与编辑快捷键全部吞掉，不改文档与键位。
     assert(!handle_key_event(&mut ed, 43, false, false, false, true, ","))
     assert(ed.settings_open)
@@ -5845,6 +5925,7 @@ fn main() {
     check_immersive_chrome()
     check_status_bar()
     check_terminal_island()
+    check_terminal_tabs()
     check_wheel_hover_regions()
     check_git_log_status_button()
     check_hud_overlay()

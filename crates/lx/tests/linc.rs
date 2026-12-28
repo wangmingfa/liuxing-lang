@@ -22,11 +22,16 @@ fn temp_dir(name: &str) -> PathBuf {
 }
 
 fn run_lx(args: &[&str]) -> (bool, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
-        .current_dir(repo_root())
-        .args(args)
-        .output()
-        .expect("启动 lx 失败");
+    run_lx_env(args, &[])
+}
+
+fn run_lx_env(args: &[&str], envs: &[(&str, &str)]) -> (bool, String, String) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lx"));
+    cmd.current_dir(repo_root()).args(args);
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().expect("启动 lx 失败");
     (
         out.status.success(),
         String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
@@ -664,6 +669,152 @@ fn linc_m7_terminal_cli_runs_pty_shell() {
         stdout
             .lines()
             .any(|l| l.starts_with("terminal_summary=") && l.contains("echo hi")),
+        "stdout:\n{stdout}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn linc_m7_terminal_tabs_switch_close_and_render() {
+    let dir = temp_dir("m7-term-tabs");
+    let png = dir.join("tabs.png");
+    let png_arg = png.to_string_lossy().into_owned();
+    let base_keys =
+        "Term:echo one,TermEnter,TermWait:400,TerminalNew,Term:echo two,TermEnter,TermWait:400";
+
+    // 新建第二个标签：两个 PTY 独立，活动标签切到新标签并渲染多标签 PNG。
+    let (ok, stdout, stderr) = run_lx(&[
+        "run",
+        "packages/linc/main.lx",
+        "--",
+        "--headless",
+        "--terminal",
+        "--shell",
+        "/bin/sh",
+        "--out",
+        &png_arg,
+        "--keys",
+        base_keys,
+    ]);
+    assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stdout.contains("terminal=on\n"), "stdout:\n{stdout}");
+    assert!(stdout.contains("terminal_tabs=2\n"), "stdout:\n{stdout}");
+    assert!(stdout.contains("terminal_active=1\n"), "stdout:\n{stdout}");
+    assert!(
+        stdout
+            .lines()
+            .any(|l| l.starts_with("terminal_summary=") && l.contains("echo two")),
+        "stdout:\n{stdout}"
+    );
+    assert!(png.exists(), "未生成多标签终端快照");
+    let (pw, ph) = png_dims(&png);
+    assert!(pw > 0 && ph > 0);
+
+    // 切回第一个标签：输出仍在各自的 PTY/模型里，互不串线。
+    let switch_keys = format!("{base_keys},TerminalTab:0");
+    let (ok, stdout, stderr) = run_lx(&[
+        "run",
+        "packages/linc/main.lx",
+        "--",
+        "--headless",
+        "--terminal",
+        "--shell",
+        "/bin/sh",
+        "--keys",
+        &switch_keys,
+    ]);
+    assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stdout.contains("terminal_active=0\n"), "stdout:\n{stdout}");
+    assert!(
+        stdout
+            .lines()
+            .any(|l| l.starts_with("terminal_summary=") && l.contains("echo one")),
+        "stdout:\n{stdout}"
+    );
+
+    // 关闭非活动标签 0：活动标签（原索引 1）前移到 0，输出与进程保持。
+    let close_keys = format!("{base_keys},TerminalCloseTab:0");
+    let (ok, stdout, stderr) = run_lx(&[
+        "run",
+        "packages/linc/main.lx",
+        "--",
+        "--headless",
+        "--terminal",
+        "--shell",
+        "/bin/sh",
+        "--keys",
+        &close_keys,
+    ]);
+    assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stdout.contains("terminal_tabs=1\n"), "stdout:\n{stdout}");
+    assert!(stdout.contains("terminal_active=0\n"), "stdout:\n{stdout}");
+    assert!(
+        stdout
+            .lines()
+            .any(|l| l.starts_with("terminal_summary=") && l.contains("echo two")),
+        "stdout:\n{stdout}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn linc_m7_terminal_default_shell_uses_shell_env_and_login() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("m7-term-shellenv");
+    let fake = dir.join("fake_shell.sh");
+    fs::write(&fake, "#!/bin/sh\necho \"shell-env-ok:$1\"\n").unwrap();
+    let mut perms = fs::metadata(&fake).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&fake, perms).unwrap();
+    let fake_arg = fake.to_string_lossy().into_owned();
+
+    // 未显式指定 --shell：按 $SHELL 选择用户 shell 并带 -l 登录参数（加载 .zshrc 的 starship）。
+    let (ok, stdout, stderr) = run_lx_env(
+        &[
+            "run",
+            "packages/linc/main.lx",
+            "--",
+            "--headless",
+            "--terminal",
+            "--keys",
+            "TermWait:600",
+        ],
+        &[("SHELL", &fake_arg)],
+    );
+    assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(
+        stdout
+            .lines()
+            .any(|l| l.starts_with("terminal_summary=") && l.contains("shell-env-ok:-l")),
+        "stdout:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("terminal_title=fake_shell.sh\n"),
+        "stdout:\n{stdout}"
+    );
+
+    // 显式 --shell 优先于 $SHELL，不启动 fake shell。
+    let (ok, stdout, stderr) = run_lx_env(
+        &[
+            "run",
+            "packages/linc/main.lx",
+            "--",
+            "--headless",
+            "--terminal",
+            "--shell",
+            "/bin/sh",
+            "--keys",
+            "TermWait:300",
+        ],
+        &[("SHELL", &fake_arg)],
+    );
+    assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(
+        !stdout
+            .lines()
+            .any(|l| l.starts_with("terminal_summary=") && l.contains("shell-env-ok")),
         "stdout:\n{stdout}"
     );
     let _ = fs::remove_dir_all(&dir);

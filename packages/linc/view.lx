@@ -104,6 +104,8 @@ use @theme::link_color
 use @theme::theme_for
 use @workspace::breadcrumb
 use @workspace::short_name
+use @tab_bar::TabItem
+use @terminal_panel::terminal_panel_title
 use @terminal::terminal_visible_lines
 use @terminal_paint::terminal_paint_callback
 use @terminal_paint::terminal_paint_revision
@@ -329,9 +331,17 @@ pub fn workspace_height(height: f32): f32 {
     return h
 }
 
+/// 终端独立岛当前是否可见。
+pub fn terminal_is_visible(ed: &Editor): bool {
+    if ed.terminal_active >= ed.terminals.len() {
+        return false
+    }
+    return ed.terminals[ed.terminal_active].visible
+}
+
 /// 终端独立岛占用的纵向空间（岛高 + 与主编辑岛之间的 ISLAND_GAP）；终端隐藏时为 0。
 pub fn terminal_reserve(ed: &Editor): f32 {
-    if !ed.terminal.visible {
+    if !terminal_is_visible(ed) {
         return 0.0f32
     }
     return TERMINAL_PANEL_H + ISLAND_GAP
@@ -377,6 +387,18 @@ fn island_background(theme: &Theme): Color {
 /// 标签栏顶部 y（在右岛内距岛顶 4pt）。
 fn tabs_top(): f32 {
     return TABS_TOP
+}
+
+/// 编辑区顶部标签宽度列表（与公共标签栏控件同一套宽度公式）。
+fn editor_tab_widths(ed: &Editor): Vec<f32> {
+    let mut widths: Vec<f32> = Vec::new()
+    let mut i = 0usize
+    while i < ed.docs.len() {
+        let name = ed.docs[i].display_name()
+        widths.push(tab_width_for(name, ed.docs[i].is_dirty()))
+        i = i + 1usize
+    }
+    return widths
 }
 
 /// 顶栏统一垂直中心 y（参照 Winc）：交通灯、折叠按钮、EXPLORER 与右侧标签胶囊中心对齐。
@@ -849,28 +871,88 @@ pub fn tabs_left(ed: &Editor): f32 {
     return CHROME_TABS_LEFT_HIDDEN + (shifted - CHROME_TABS_LEFT_HIDDEN) * sidebar_progress(ed)
 }
 
-fn tab_text_width_13(s: str): f32 {
-    // 标签文字是 13pt 比例字体（rich-spans），宽度按与渲染同一套前进宽度度量计算：
-    // `text_width` 返回物理像素，scale=1 即逻辑宽度。旧实现按 7.3pt/字符硬估算，
-    // 比真实字宽（约 5.4pt/字符）大 25%+，多出的宽度全堆在文字与关闭按钮 × 之间。
-    return text_width(s, 13.0f32, 1.0f32)
+/// 终端面板标签栏的窗口坐标（终端岛内边距 8pt；胶囊高 28pt）。
+pub fn terminal_tab_bar_left(ed: &Editor): f32 {
+    return editor_origin_x(ed) + 8.0f32
 }
 
-/// 单个标签胶囊宽度（Winc 风格按文件名自适应）：左侧文件图标 + 文件名 + 常显关闭按钮。
+pub fn terminal_tab_bar_top(height: f32): f32 {
+    return terminal_top(height) + 8.0f32
+}
+
+fn terminal_tab_widths(ed: &Editor): Vec<f32> {
+    let mut widths: Vec<f32> = Vec::new()
+    let mut i = 0usize
+    while i < ed.terminals.len() {
+        let label = terminal_panel_title(&ed.terminals[i])
+        widths.push(@tab_bar::tab_width_for(label, false))
+        i = i + 1usize
+    }
+    return widths
+}
+
+fn terminal_tab_items(ed: &Editor, theme: &Theme): Vec<TabItem> {
+    let mut items: Vec<TabItem> = Vec::new()
+    let mut i = 0usize
+    while i < ed.terminals.len() {
+        let active = i == ed.terminal_active
+        let label = terminal_panel_title(&ed.terminals[i])
+        let mut icon_color = theme.muted_foreground
+        if active {
+            icon_color = theme.accent
+        }
+        items.push(TabItem {
+            label: label,
+            active: active,
+            dirty: false,
+            monogram: "",
+            icon_name: "terminal",
+            icon_color: icon_color,
+        })
+        i = i + 1usize
+    }
+    return items
+}
+
+/// 终端标签命中：返回标签索引（窗口坐标），未命中 -1。
+pub fn terminal_tab_index_at(ed: &Editor, x: f32, y: f32, height: f32): i64 {
+    if !terminal_is_visible(ed) {
+        return -1i64
+    }
+    let widths = terminal_tab_widths(ed)
+    return @tab_bar::tab_index_at(&widths, terminal_tab_bar_left(ed), terminal_tab_bar_top(height), x, y)
+}
+
+/// 终端活动标签关闭（×）按钮命中。
+pub fn terminal_tab_close_hit(ed: &Editor, x: f32, y: f32, height: f32): i64 {
+    if !terminal_is_visible(ed) {
+        return -1i64
+    }
+    let widths = terminal_tab_widths(ed)
+    return @tab_bar::tab_close_hit(&widths, terminal_tab_bar_left(ed), terminal_tab_bar_top(height), x, y)
+}
+
+/// 终端标签栏尾部“+”按钮命中。
+pub fn terminal_new_tab_hit(ed: &Editor, x: f32, y: f32, height: f32): bool {
+    if !terminal_is_visible(ed) {
+        return false
+    }
+    let widths = terminal_tab_widths(ed)
+    return @tab_bar::new_tab_hit(&widths, terminal_tab_bar_left(ed), terminal_tab_bar_top(height), x, y)
+}
+
+/// 终端标签悬停索引（-1 = 不在任何终端标签上）。
+pub fn terminal_tab_hover_at(ed: &Editor, x: f32, y: f32, height: f32): i32 {
+    let idx = terminal_tab_index_at(ed, x, y, height)
+    if idx >= 0i64 {
+        return idx as i32
+    }
+    return -1i32
+}
+
+/// 单个标签胶囊宽度（委托公共标签栏控件 `tab_bar.lx`，与终端标签共用同一公式）。
 pub fn tab_width_for(name: str, dirty: bool): f32 {
-    let mut label = name
-    if dirty {
-        label = name + " *"
-    }
-    let mut w = TAB_PAD_L + TAB_ICON_W + TAB_INNER_GAP + tab_text_width_13(label) + TAB_PAD_R
-    w = w + TAB_INNER_GAP + TAB_CLOSE_W
-    if w < TAB_MIN_W {
-        w = TAB_MIN_W
-    }
-    if w > TAB_MAX_W {
-        w = TAB_MAX_W
-    }
-    return w
+    return @tab_bar::tab_width_for(name, dirty)
 }
 
 /// 第 idx 个标签的胶囊宽度（按当前文档名/活动态/脏标记）。
@@ -884,69 +966,33 @@ pub fn tab_width_at(ed: &Editor, idx: usize): f32 {
 
 /// 第 idx 个标签胶囊左边界（窗口坐标）。
 pub fn tab_x_at(ed: &Editor, idx: usize): f32 {
-    let mut x = tabs_left(ed)
-    let mut i = 0usize
-    while i < idx && i < ed.docs.len() {
-        x = x + tab_width_at(ed, i) + TAB_GAP
-        i = i + 1usize
-    }
-    return x
+    let widths = editor_tab_widths(ed)
+    return @tab_bar::tab_x_at(&widths, tabs_left(ed), idx)
 }
 
 /// 最后一个标签右侧的新建/打开标签（+）按钮左边界。
 pub fn new_tab_x(ed: &Editor): f32 {
-    let mut x = tabs_left(ed)
-    let mut i = 0usize
-    while i < ed.docs.len() {
-        x = x + tab_width_at(ed, i) + TAB_GAP
-        i = i + 1usize
-    }
-    return x
+    let widths = editor_tab_widths(ed)
+    return @tab_bar::new_tab_x(&widths, tabs_left(ed))
 }
 
 /// 坐标换算：标签栏第几个标签（按各自自适应宽度命中）。
 pub fn tab_index_at(ed: &Editor, x: f32, y: f32): i64 {
-    if y < tabs_top() || y >= tabs_top() + TAB_BAR_HEIGHT {
-        return -1i64
-    }
-    let mut tx = tabs_left(ed)
-    let mut idx = 0usize
-    while idx < ed.docs.len() {
-        let tw = tab_width_at(ed, idx)
-        if x >= tx && x < tx + tw {
-            return idx as i64
-        }
-        tx = tx + tw + TAB_GAP
-        idx = idx + 1usize
-    }
-    return -1i64
+    let widths = editor_tab_widths(ed)
+    return @tab_bar::tab_index_at(&widths, tabs_left(ed), tabs_top(), x, y)
 }
 
 /// 命中任意标签上的关闭（×）按钮：返回标签索引，否则 -1。
 /// 所有标签常显关闭按钮，命中区域为每个胶囊右端的 18×18 方块。
 pub fn tab_close_hit(ed: &Editor, x: f32, y: f32): i64 {
-    let cy = tabs_top() + (TAB_BAR_HEIGHT - TAB_CLOSE_H) * 0.5f32
-    if y < cy || y >= cy + TAB_CLOSE_H {
-        return -1i64
-    }
-    let mut idx = 0usize
-    while idx < ed.docs.len() {
-        let tx = tab_x_at(ed, idx)
-        let tw = tab_width_at(ed, idx)
-        let cx = tx + tw - TAB_PAD_R - TAB_CLOSE_W
-        if x >= cx && x < cx + TAB_CLOSE_W {
-            return idx as i64
-        }
-        idx = idx + 1usize
-    }
-    return -1i64
+    let widths = editor_tab_widths(ed)
+    return @tab_bar::tab_close_hit(&widths, tabs_left(ed), tabs_top(), x, y)
 }
 
 /// 标签尾部“+”按钮命中。
 pub fn new_tab_hit(ed: &Editor, x: f32, y: f32): bool {
-    let bx = new_tab_x(ed)
-    let top = tabs_top() + (TAB_BAR_HEIGHT - NEW_TAB_W) * 0.5f32
-    return x >= bx && x < bx + NEW_TAB_W && y >= top && y < top + NEW_TAB_W
+    let widths = editor_tab_widths(ed)
+    return @tab_bar::new_tab_hit(&widths, tabs_left(ed), tabs_top(), x, y)
 }
 
 /// 顶栏 hover 区域（0=无，1=折叠按钮，2=+ 按钮）。
@@ -1144,9 +1190,9 @@ pub fn terminal_island_width(ed: &Editor, width: f32): f32 {
     return main_island_width(ed, width)
 }
 
-/// 终端岛内文本区高度：岛高扣上下 8pt 内边距、标题行约 20pt 与 gap 4pt，用于估算 PTY 行数。
+/// 终端岛内文本区高度：岛高扣上下 8pt 内边距、28pt 标签栏与 gap 4pt，用于估算 PTY 行数。
 pub fn terminal_island_body_height(): f32 {
-    return TERMINAL_PANEL_H - 16.0f32 - 20.0f32 - 4.0f32
+    return TERMINAL_PANEL_H - 16.0f32 - TAB_BAR_HEIGHT - 4.0f32
 }
 
 /// 状态栏最右侧终端图标入口的命中矩形（窗口坐标）。
@@ -1213,7 +1259,7 @@ pub fn wheel_region_at(ed: &Editor, x: f32, y: f32, width: f32, height: f32): i3
     if git_log_panel_hit(ed, x, y, width, height) {
         return WHEEL_REGION_GIT_LOG
     }
-    if ed.terminal.visible {
+    if terminal_is_visible(ed) {
         let tx = editor_origin_x(ed)
         let tw = main_island_width(ed, width)
         if x >= tx && x < tx + tw && y >= terminal_top(height) && y < workspace_height(height) {
@@ -3014,25 +3060,23 @@ fn build_preview_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
 }
 
 fn build_terminal_panel(ed: &Editor, width: f32, theme: &Theme): Widget {
-    // M7 终端自绘：lxui `<canvas on_paint=...>` 按终端 cell 前景/背景/反显/光标绘制。
+    // M7 终端自绘：顶部复用公共标签栏控件（多终端标签 + “+”新建），正文用 `<canvas on_paint=...>` 绘制。
     let mut kids: Vec<Widget> = Vec::new()
-    let mut header = "TERMINAL"
-    if ed.terminal.shell.len() > 0 {
-        header = header + "  ·  " + ed.terminal.shell
+    let items = terminal_tab_items(ed, theme)
+    let bar_kids = @tab_bar::tab_bar_widgets(&items, 0.0f32, 0.0f32, ed.terminal_tab_hover, ed.terminal_tab_close_hover, ed.terminal_new_hover, theme)
+    kids.push(single(ui`<container direction="stack" w_fill h="${TAB_BAR_HEIGHT}" overflow_hidden>...${bar_kids}</container>`))
+    let ti = ed.terminal_active
+    if ti < ed.terminals.len() {
+        terminal_paint_sync(&ed.terminals[ti].model)
+        let sz = terminal_paint_size()
+        let mut body: Vec<Widget> = Vec::new()
+        let cw = sz.0
+        let ch = if sz.1 < 16.0f32 { 16.0f32 } else { sz.1 }
+        body.push(single(ui`<canvas w="${cw}" h="${ch}" revision="${terminal_paint_revision()}" on_paint="${terminal_paint_callback}"/>`))
+        kids.push(single(ui`<scroll w_fill h_fill overflow_hidden>...${body}</scroll>`))
+    } else {
+        kids.push(plain_span_widget("TERMINAL", theme.muted_foreground, 12.0f32))
     }
-    if ed.terminal.alive {
-        header = header + "  ·  running"
-    } else if ed.terminal.exit_note.len() > 0 {
-        header = header + "  ·  " + ed.terminal.exit_note
-    }
-    kids.push(plain_span_widget(header, theme.muted_foreground, 12.0f32))
-    terminal_paint_sync(&ed.terminal.model)
-    let sz = terminal_paint_size()
-    let mut body: Vec<Widget> = Vec::new()
-    let cw = sz.0
-    let ch = if sz.1 < 16.0f32 { 16.0f32 } else { sz.1 }
-    body.push(single(ui`<canvas w="${cw}" h="${ch}" revision="${terminal_paint_revision()}" on_paint="${terminal_paint_callback}"/>`))
-    kids.push(single(ui`<scroll w_fill h_fill overflow_hidden>...${body}</scroll>`))
     // 终端内容铺满独立岛（岛背景与圆角由 build_shell 的岛容器负责）。
     return single(ui`<container w_fill h_fill p="8" gap="4">...${kids}</container>`)
 }
@@ -3089,57 +3133,30 @@ fn build_chrome_at(ed: &Editor, theme: &Theme, x_shift: f32): Widget {
         </container>`))
     }
 
-    let mut tx = tabs_left(ed) + x_shift
+    // 标签栏复用公共控件 tab_bar.lx：与终端面板同一套自适应宽度、胶囊渲染与“+”按钮。
+    let mut items: Vec<TabItem> = Vec::new()
     let mut ti = 0usize
     while ti < ed.docs.len() {
         let name = ed.docs[ti].display_name()
         let active = ti == ed.workspace.active
         let dirty = ed.docs[ti].is_dirty()
-        let tw = tab_width_at(ed, ti)
-        let mut tab_kids: Vec<Widget> = Vec::new()
-        let mono = file_icon_monogram(name)
-        let icon_color = file_icon_color(name, theme)
-        if mono.len() > 0usize {
-            tab_kids.push(file_monogram_widget(mono, icon_color))
-        } else {
-            tab_kids.push(single(ui`<icon src="${file_icon_name(name)}" size="${TAB_ICON_W}" text_color="${icon_color}"/>`))
-        }
-        let label = if dirty { name + " *" } else { name }
-        let text_color = if active { theme.foreground } else { theme.muted_foreground }
-        tab_kids.push(plain_span_widget(label, text_color, 13.0f32))
-        let close_hovered = ed.tab_close_hover == ti as i32
-        let mut close_bg: Color? = None
-        let mut close_color = theme.muted_foreground
-        if close_hovered {
-            close_bg = Some(theme.foreground.alpha(0.12f32))
-            close_color = theme.foreground
-        }
-        tab_kids.push(single(ui`<container direction="row" w="${TAB_CLOSE_W}" h="${TAB_CLOSE_H}" justify_center items_center rounded="4" bg="${close_bg}">
-            <icon src="close" size="12" text_color="${close_color}"/>
-        </container>`))
-        let mut tab_bg: Color? = None
-        if active {
-            // Winc 风格：活动标签是略亮于顶栏的圆角胶囊，非活动标签透明并降低文字对比。
-            tab_bg = Some(theme.foreground.alpha(0.09f32))
-        } else if ed.tab_hover == ti as i32 {
-            tab_bg = Some(theme.foreground.alpha(0.045f32))
-        }
-        kids.push(single(ui`<container direction="row" absolute left="${tx}" top="${tabs_top()}" w="${tw}" h="${TAB_BAR_HEIGHT}" pl="${TAB_PAD_L}" pr="${TAB_PAD_R}" gap="${TAB_INNER_GAP}" items_center rounded="6" overflow_hidden bg="${tab_bg}">...${tab_kids}</container>`))
-        tx = tx + tw + TAB_GAP
+        items.push(TabItem {
+            label: name,
+            active: active,
+            dirty: dirty,
+            monogram: file_icon_monogram(name),
+            icon_name: file_icon_name(name),
+            icon_color: file_icon_color(name, theme),
+        })
         ti = ti + 1usize
     }
-
-    // 标签尾部的“+”按钮（参照 Winc：直接新建未命名临时文件并激活，不再打开快速选择）。
     let new_hovered = ed.chrome_hover == CHROME_HOVER_NEW_TAB
-    let mut new_bg: Color? = None
-    if new_hovered {
-        new_bg = Some(theme.foreground.alpha(0.08f32))
+    let tab_widgets = @tab_bar::tab_bar_widgets(&items, tabs_left(ed) + x_shift, tabs_top(), ed.tab_hover, ed.tab_close_hover, new_hovered, theme)
+    let mut twi = 0usize
+    while twi < tab_widgets.len() {
+        kids.push(tab_widgets[twi])
+        twi = twi + 1usize
     }
-    let new_color = if new_hovered { theme.foreground } else { theme.muted_foreground }
-    let new_top = tabs_top() + (TAB_BAR_HEIGHT - NEW_TAB_W) * 0.5f32
-    kids.push(single(ui`<container direction="row" absolute left="${new_tab_x(ed) + x_shift}" top="${new_top}" w="${NEW_TAB_W}" h="${NEW_TAB_W}" justify_center items_center rounded="6" bg="${new_bg}">
-        <icon src="plus" size="14" text_color="${new_color}"/>
-    </container>`))
 
     return single(ui`<container direction="stack" w_fill h="${CHROME_EVENT_H}" overflow_hidden>...${kids}</container>`)
 }
@@ -3831,7 +3848,7 @@ pub fn sidebar_anim_fast_eligible(ed: &Editor, width: f32): bool {
     if ed.lsp_completion_open || ed.lsp_hover.len() > 0usize || ed.lsp_signature.len() > 0usize {
         return false
     }
-    if ed.terminal.visible {
+    if terminal_is_visible(ed) {
         return false
     }
     if preview_pane_width(ed, width) > 0.0f32 {
@@ -4037,7 +4054,7 @@ fn build_anim_status_root(ed: &Editor, backing_w: f32, win_w: f32, height: f32, 
     if term_btn_hover {
         term_btn_bg = Some(theme.foreground.alpha(0.08f32))
     }
-    let term_btn_color = if ed.terminal.visible || term_btn_hover { theme.foreground } else { theme.muted_foreground }
+    let term_btn_color = if terminal_is_visible(ed) || term_btn_hover { theme.foreground } else { theme.muted_foreground }
     let mut status_right_kids: Vec<Widget> = Vec::new()
     let right_text = status_right_text(ed)
     if right_text.len() > 0usize {
@@ -4578,7 +4595,7 @@ fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32, inc
     </transition>`))
 
     // 终端独立岛：贴工作区底部，宽同主编辑岛，与主编辑岛之间隔 ISLAND_GAP，各自圆角 ISLAND_RADIUS。
-    if ed.terminal.visible {
+    if terminal_is_visible(ed) {
         let tt = terminal_top(height)
         let tx = editor_origin_x(ed)
         let tw = main_island_width(ed, width)
@@ -4656,7 +4673,7 @@ fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32, inc
     if term_btn_hover {
         term_btn_bg = Some(theme.foreground.alpha(0.08f32))
     }
-    let term_btn_color = if ed.terminal.visible || term_btn_hover { theme.foreground } else { theme.muted_foreground }
+    let term_btn_color = if terminal_is_visible(ed) || term_btn_hover { theme.foreground } else { theme.muted_foreground }
     let mut status_right_kids: Vec<Widget> = Vec::new()
     let right_text = status_right_text(ed)
     if right_text.len() > 0usize {

@@ -1,0 +1,202 @@
+// 公共标签栏控件：编辑器顶栏文件标签与终端面板多标签共用同一套几何、命中与胶囊渲染。
+//
+// 标签胶囊宽度按文字自适应（96~220pt），活动标签显示关闭按钮，尾部带“+”按钮；
+// 几何函数只看各标签宽度，渲染函数按 `TabItem` 数据生成绝对定位 Widget，供调用方嵌入各自容器。
+
+use lxui::color::Color
+use lxui::dsl::container
+use lxui::dsl::icon
+use lxui::dsl::rich_spans
+use lxui::dsl::single
+use lxui::dsl::span
+use lxui::font::text_width
+use lxui::theme::Theme
+use lxui::widget::TextSpan
+use lxui::widget::Widget
+
+pub const TAB_BAR_HEIGHT: f32 = 28.0f32
+pub const TAB_MIN_W: f32 = 96.0f32
+pub const TAB_MAX_W: f32 = 220.0f32
+pub const TAB_GAP: f32 = 2.0f32
+pub const TAB_PAD_L: f32 = 8.0f32
+pub const TAB_PAD_R: f32 = 6.0f32
+pub const TAB_ICON_W: f32 = 16.0f32
+pub const TAB_INNER_GAP: f32 = 5.0f32
+pub const TAB_CLOSE_W: f32 = 18.0f32
+pub const TAB_CLOSE_H: f32 = 18.0f32
+pub const NEW_TAB_W: f32 = 24.0f32
+
+/// 一个标签的展示数据：文件名/终端标题、活动态、脏标记与左侧图标。
+pub struct TabItem {
+    pub label: str,
+    pub active: bool,
+    pub dirty: bool,
+    pub monogram: str,
+    pub icon_name: str,
+    pub icon_color: Color,
+}
+
+fn tab_text_width_13(s: str): f32 {
+    return text_width(s, 13.0f32, 1.0f32)
+}
+
+/// 单个标签胶囊宽度（按标签文字自适应）：左侧图标 + 文本 + 常显关闭按钮（与 Winc 一致）。
+pub fn tab_width_for(label: str, dirty: bool): f32 {
+    let mut text = label
+    if dirty {
+        text = label + " *"
+    }
+    let mut w = TAB_PAD_L + TAB_ICON_W + TAB_INNER_GAP + tab_text_width_13(text) + TAB_PAD_R
+    w = w + TAB_INNER_GAP + TAB_CLOSE_W
+    if w < TAB_MIN_W {
+        w = TAB_MIN_W
+    }
+    if w > TAB_MAX_W {
+        w = TAB_MAX_W
+    }
+    return w
+}
+
+/// 第 idx 个标签胶囊左边界（相对传入的标签栏起点 left）。
+pub fn tab_x_at(widths: &Vec<f32>, left: f32, idx: usize): f32 {
+    let mut x = left
+    let mut i = 0usize
+    while i < idx && i < widths.len() {
+        x = x + widths[i] + TAB_GAP
+        i = i + 1usize
+    }
+    return x
+}
+
+/// 最后一个标签右侧的新建/打开标签（+）按钮左边界。
+pub fn new_tab_x(widths: &Vec<f32>, left: f32): f32 {
+    let mut x = left
+    let mut i = 0usize
+    while i < widths.len() {
+        x = x + widths[i] + TAB_GAP
+        i = i + 1usize
+    }
+    return x
+}
+
+/// 坐标命中：第几个标签（按各自自适应宽度），未命中返回 -1。
+pub fn tab_index_at(widths: &Vec<f32>, left: f32, top: f32, x: f32, y: f32): i64 {
+    if y < top || y >= top + TAB_BAR_HEIGHT {
+        return -1i64
+    }
+    let mut tx = left
+    let mut idx = 0usize
+    while idx < widths.len() {
+        let tw = widths[idx]
+        if x >= tx && x < tx + tw {
+            return idx as i64
+        }
+        tx = tx + tw + TAB_GAP
+        idx = idx + 1usize
+    }
+    return -1i64
+}
+
+/// 命中任意标签上的关闭（×）按钮：返回标签索引，否则 -1；所有标签常显关闭按钮。
+pub fn tab_close_hit(widths: &Vec<f32>, left: f32, top: f32, x: f32, y: f32): i64 {
+    let cy = top + (TAB_BAR_HEIGHT - TAB_CLOSE_H) * 0.5f32
+    if y < cy || y >= cy + TAB_CLOSE_H {
+        return -1i64
+    }
+    let mut idx = 0usize
+    while idx < widths.len() {
+        let tx = tab_x_at(widths, left, idx)
+        let tw = widths[idx]
+        let cx = tx + tw - TAB_PAD_R - TAB_CLOSE_W
+        if x >= cx && x < cx + TAB_CLOSE_W {
+            return idx as i64
+        }
+        idx = idx + 1usize
+    }
+    return -1i64
+}
+
+/// 标签尾部“+”按钮命中。
+pub fn new_tab_hit(widths: &Vec<f32>, left: f32, top: f32, x: f32, y: f32): bool {
+    let bx = new_tab_x(widths, left)
+    let by = top + (TAB_BAR_HEIGHT - NEW_TAB_W) * 0.5f32
+    return x >= bx && x < bx + NEW_TAB_W && y >= by && y < by + NEW_TAB_W
+}
+
+fn tab_span_widget(text: str, color: Color, size: f32): Widget {
+    let mut spans: Vec<TextSpan> = Vec::new()
+    let frag = ui`<span text="${text}" color="${color}"/>`
+    for sp in frag {
+        spans.push(sp)
+    }
+    return single(ui`<rich-spans size="${size}" wrap="false">...${spans}</rich-spans>`)
+}
+
+fn tab_monogram_widget(text: str, color: Color): Widget {
+    let size = if text.len() >= 3usize { 8.2f32 } else { 9.6f32 }
+    let mut spans: Vec<TextSpan> = Vec::new()
+    let frag = ui`<span text="${text}" color="${color}"/>`
+    for sp in frag {
+        spans.push(sp)
+    }
+    return single(ui`<container direction="row" w="16" h="16" justify_center items_center>
+        <rich-spans size="${size}" wrap="false" font_semibold>...${spans}</rich-spans>
+    </container>`)
+}
+
+/// 生成标签与尾部“+”按钮的绝对定位 Widget 列表（坐标相对标签栏容器起点 left/top）。
+/// 所有标签常显关闭按钮；`close_hover` 为悬停关闭按钮的标签索引（-1 表示无）。
+pub fn tab_bar_widgets(items: &Vec<TabItem>, left: f32, top: f32, hover: i32, close_hover: i32, new_hover: bool, theme: &Theme): Vec<Widget> {
+    let mut kids: Vec<Widget> = Vec::new()
+    let mut widths: Vec<f32> = Vec::new()
+    let mut ti = 0usize
+    while ti < items.len() {
+        widths.push(tab_width_for(items[ti].label, items[ti].dirty))
+        ti = ti + 1usize
+    }
+    ti = 0usize
+    while ti < items.len() {
+        let item = &items[ti]
+        let tw = widths[ti]
+        let tx = tab_x_at(&widths, left, ti)
+        let mut tab_kids: Vec<Widget> = Vec::new()
+        if item.monogram.len() > 0usize {
+            tab_kids.push(tab_monogram_widget(item.monogram, item.icon_color))
+        } else {
+            tab_kids.push(single(ui`<icon src="${item.icon_name}" size="${TAB_ICON_W}" text_color="${item.icon_color}"/>`))
+        }
+        let label = if item.dirty { item.label + " *" } else { item.label }
+        let text_color = if item.active { theme.foreground } else { theme.muted_foreground }
+        tab_kids.push(tab_span_widget(label, text_color, 13.0f32))
+        let close_hovered = close_hover == ti as i32
+        let mut close_bg: Color? = None
+        let mut close_color = theme.muted_foreground
+        if close_hovered {
+            close_bg = Some(theme.foreground.alpha(0.12f32))
+            close_color = theme.foreground
+        }
+        tab_kids.push(single(ui`<container direction="row" w="${TAB_CLOSE_W}" h="${TAB_CLOSE_H}" justify_center items_center rounded="4" bg="${close_bg}">
+            <icon src="close" size="12" text_color="${close_color}"/>
+        </container>`))
+        let mut tab_bg: Color? = None
+        if item.active {
+            // Winc 风格：活动标签是略亮于顶栏的圆角胶囊，非活动标签透明并降低文字对比。
+            tab_bg = Some(theme.foreground.alpha(0.09f32))
+        } else if hover == ti as i32 {
+            tab_bg = Some(theme.foreground.alpha(0.045f32))
+        }
+        kids.push(single(ui`<container direction="row" absolute left="${tx}" top="${top}" w="${tw}" h="${TAB_BAR_HEIGHT}" pl="${TAB_PAD_L}" pr="${TAB_PAD_R}" gap="${TAB_INNER_GAP}" items_center rounded="6" overflow_hidden bg="${tab_bg}">...${tab_kids}</container>`))
+        ti = ti + 1usize
+    }
+    let mut new_bg: Color? = None
+    if new_hover {
+        new_bg = Some(theme.foreground.alpha(0.08f32))
+    }
+    let new_color = if new_hover { theme.foreground } else { theme.muted_foreground }
+    let new_x = new_tab_x(&widths, left)
+    let new_top = top + (TAB_BAR_HEIGHT - NEW_TAB_W) * 0.5f32
+    kids.push(single(ui`<container direction="row" absolute left="${new_x}" top="${new_top}" w="${NEW_TAB_W}" h="${NEW_TAB_W}" justify_center items_center rounded="6" bg="${new_bg}">
+        <icon src="plus" size="14" text_color="${new_color}"/>
+    </container>`))
+    return kids
+}

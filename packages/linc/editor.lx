@@ -85,6 +85,7 @@ use @remote::remote_reconnect
 use @terminal_panel::TerminalPanel
 use @terminal::terminal_new
 use @terminal_panel::terminal_panel_new
+use @terminal_panel::terminal_panel_title
 use @terminal_panel::terminal_panel_start
 use @terminal_panel::terminal_panel_spawn_remote
 use @terminal_panel::terminal_panel_spawn_argv
@@ -586,8 +587,12 @@ pub struct Editor {
     /// M6 预览分栏：开关状态与当前文档的派生预览数据。
     pub preview_visible: bool,
     pub preview_doc: PreviewDoc,
-    /// M7-1c 终端面板与 M7-2 Vim 状态。
-    pub terminal: TerminalPanel,
+    /// M7-1c 终端多标签与 M7-2 Vim 状态：每个终端标签一个独立 PTY 会话。
+    pub terminals: Vec<TerminalPanel>,
+    pub terminal_active: usize,
+    pub terminal_tab_hover: i32,
+    pub terminal_tab_close_hover: i32,
+    pub terminal_new_hover: bool,
     pub terminal_shell: str,
     pub terminal_scrollback: usize,
     pub vim_enabled: bool,
@@ -605,6 +610,8 @@ impl Editor {
         if git_repo_detect(root) {
             initial_git = git_status(root)
         }
+        let mut initial_terminals: Vec<TerminalPanel> = Vec::new()
+        initial_terminals.push(terminal_panel_new())
         return Editor {
             workspace: Workspace::new(root),
             docs: Vec::new(),
@@ -727,7 +734,11 @@ impl Editor {
             inline_blame_hover_y: 0.0f32,
             preview_visible: false,
             preview_doc: empty_preview(),
-            terminal: terminal_panel_new(),
+            terminals: initial_terminals,
+            terminal_active: 0usize,
+            terminal_tab_hover: -1i32,
+            terminal_tab_close_hover: -1i32,
+            terminal_new_hover: false,
             terminal_shell: "",
             terminal_scrollback: 5000usize,
             vim_enabled: false,
@@ -1621,8 +1632,12 @@ impl Editor {
         if !self.editor_focused {
             return false
         }
-        if self.terminal.focused {
-            return false
+        let mut ti = 0usize
+        while ti < self.terminals.len() {
+            if self.terminals[ti].focused {
+                return false
+            }
+            ti = ti + 1usize
         }
         if self.settings_open {
             return false
@@ -1643,7 +1658,7 @@ impl Editor {
         let _ = self.close_palette()
         self.git_log_filter_focus = false
         let _ = self.lsp_close_completion()
-        self.terminal.focused = false
+        self.terminal_blur()
         self.editor_focused = false
         return true
     }
@@ -3922,10 +3937,7 @@ impl Editor {
         self.git_log_visible = true
         self.git_log_filter_focus = false
         self.editor_focused = false
-        if self.terminal.visible {
-            self.terminal.visible = false
-            self.terminal.focused = false
-        }
+        self.terminal_hide_all()
         // 只刷日志面板所需数据；不重跑 git status / 整文件 blame（活动文件未变时纯浪费）。
         self.git_log_pending_open_hash = ""
         self.refresh_git_panels()
@@ -3958,10 +3970,7 @@ impl Editor {
         }
         self.git_log_visible = true
         self.git_log_filter_focus = false
-        if self.terminal.visible {
-            self.terminal.visible = false
-            self.terminal.focused = false
-        }
+        self.terminal_hide_all()
         self.git_log_branch = ""
         self.git_log_query = ""
         self.git_log_selected = hash
@@ -4199,83 +4208,204 @@ impl Editor {
         return true
     }
 
+    fn terminal_hide_all(&mut self) {
+        let mut ti = 0usize
+        while ti < self.terminals.len() {
+            self.terminals[ti].visible = false
+            self.terminals[ti].focused = false
+            ti = ti + 1usize
+        }
+    }
+
+    /// 清除所有终端标签的键盘焦点（切回编辑区/打开浮层时调用）。
+    fn terminal_blur(&mut self) {
+        let mut ti = 0usize
+        while ti < self.terminals.len() {
+            self.terminals[ti].focused = false
+            ti = ti + 1usize
+        }
+    }
+
+    /// 聚焦当前活动终端标签（点击终端正文时调用）。
+    fn terminal_focus_active(&mut self) {
+        if self.terminal_active >= self.terminals.len() {
+            return
+        }
+        self.terminal_blur()
+        self.terminals[self.terminal_active].focused = true
+        self.editor_focused = false
+    }
+
+    fn terminal_activate(&mut self, idx: usize) {
+        if idx >= self.terminals.len() {
+            return
+        }
+        self.terminal_hide_all()
+        self.terminal_active = idx
+        self.terminals[idx].visible = true
+        self.terminals[idx].focused = true
+        self.editor_focused = false
+        self.terminal_tab_hover = -1i32
+        self.terminal_tab_close_hover = -1i32
+        self.terminal_new_hover = false
+    }
+
+    /// 选择新会话槽位：初始空白槽位复用，否则追加新标签。
+    fn terminal_fresh_slot(&mut self): usize {
+        if self.terminals.len() == 1usize && !self.terminals[0].started {
+            return 0usize
+        }
+        self.terminals.push(terminal_panel_new())
+        return self.terminals.len() - 1usize
+    }
+
     /// 终端面板动作：按终端岛内文本区尺寸（非整窗）同步 PTY 行列；
     /// 返回是否发生尺寸变化（调用方据此触发重绘）。
     fn terminal_sync_size(&mut self, width: usize, height: usize): bool {
-        if !self.terminal.visible {
+        if self.terminal_active >= self.terminals.len() || !self.terminals[self.terminal_active].visible {
             return false
         }
         let cols = terminal_cols_for_width(width)
         let rows = terminal_rows_for_height(height)
-        return terminal_panel_resize(&mut self.terminal, cols, rows)
+        return terminal_panel_resize(&mut self.terminals[self.terminal_active], cols, rows)
     }
 
-    fn terminal_start_with(&mut self, shell: str): bool {
+    fn terminal_start_at(&mut self, idx: usize, shell: str): bool {
+        if idx >= self.terminals.len() {
+            return false
+        }
         let cols = terminal_cols_for_width(960usize)
         let rows = terminal_rows_for_height(200usize)
-        let ok = terminal_panel_start(&mut self.terminal, shell, self.workspace.root, cols, rows, self.terminal_scrollback)
+        let root = self.workspace.root
+        let sb = self.terminal_scrollback
+        let ok = terminal_panel_start(&mut self.terminals[idx], shell, root, cols, rows, sb)
+        let started_shell = self.terminals[idx].shell
+        let note = self.terminals[idx].exit_note
+        self.terminal_activate(idx)
         if ok {
-            self.status = "Terminal started: " + self.terminal.shell
+            self.status = "Terminal started: " + started_shell
         } else {
-            self.status = "Terminal: " + self.terminal.exit_note
+            self.status = "Terminal: " + note
         }
         return ok
     }
 
     fn terminal_toggle_action(&mut self): bool {
-        if self.terminal.visible {
-            self.terminal.visible = false
-            self.terminal.focused = false
+        if self.terminal_active < self.terminals.len() && self.terminals[self.terminal_active].visible {
+            self.terminals[self.terminal_active].visible = false
+            self.terminals[self.terminal_active].focused = false
             // 终端独立岛收起后把焦点还给编辑器。
             self.editor_focused = true
             self.status = "Terminal hidden"
             return true
         }
-        if self.terminal.handle != null && self.terminal.alive {
-            self.git_log_visible = false
-            self.git_log_filter_focus = false
-            self.terminal.visible = true
-            self.terminal.focused = true
-            self.editor_focused = false
+        self.git_log_visible = false
+        self.git_log_filter_focus = false
+        let ti = self.terminal_active
+        if ti < self.terminals.len() && self.terminals[ti].started {
+            self.terminal_activate(ti)
             self.status = "Terminal shown"
             return true
         }
-        self.git_log_visible = false
-        self.git_log_filter_focus = false
         let sh = self.terminal_shell
-        return self.terminal_start_with(sh)
+        return self.terminal_start_at(ti, sh)
     }
 
     fn terminal_new_action(&mut self): bool {
         self.git_log_visible = false
         self.git_log_filter_focus = false
+        let idx = self.terminal_fresh_slot()
         let sh = self.terminal_shell
-        return self.terminal_start_with(sh)
+        return self.terminal_start_at(idx, sh)
     }
 
     /// 以 `ssh -tt` 在当前工作区启动远端终端；窗口尺寸变化经本地 PTY → ssh SIGWINCH 透传。
     fn terminal_start_remote(&mut self, host: str): bool {
+        let idx = self.terminal_fresh_slot()
         let cols = terminal_cols_for_width(960usize)
         let rows = terminal_rows_for_height(200usize)
-        let ok = terminal_panel_spawn_remote(&mut self.terminal, host, self.workspace.root, cols, rows, self.terminal_scrollback)
+        let root = self.workspace.root
+        let sb = self.terminal_scrollback
+        let ok = terminal_panel_spawn_remote(&mut self.terminals[idx], host, root, cols, rows, sb)
+        let note = self.terminals[idx].exit_note
+        self.terminal_activate(idx)
         if ok {
             self.status = "Remote terminal started"
         } else {
-            self.status = "Terminal: " + self.terminal.exit_note
+            self.status = "Terminal: " + note
         }
         return ok
     }
 
-    fn terminal_close_action(&mut self): bool {
-        if !self.terminal.visible && self.terminal.handle == null {
+    /// 切换到指定终端标签并聚焦它。
+    fn terminal_switch_to(&mut self, idx: usize): bool {
+        if idx >= self.terminals.len() {
             return false
         }
-        terminal_panel_kill(&mut self.terminal)
-        self.terminal.visible = false
-        self.terminal.focused = false
-        self.terminal.exit_note = "closed"
+        self.terminal_activate(idx)
+        let title = terminal_panel_title(&self.terminals[idx])
+        self.status = "Terminal: " + title
+        return true
+    }
+
+    /// 关闭指定终端标签：关闭后仍有其它标签时切到相邻标签，关闭最后一个时隐藏终端岛。
+    fn terminal_close_at(&mut self, idx: usize): bool {
+        if idx >= self.terminals.len() {
+            return false
+        }
+        let was_active = idx == self.terminal_active
+        let was_visible = self.terminals[self.terminal_active].visible
+        let was_focused = self.terminals[self.terminal_active].focused
+        terminal_panel_kill(&mut self.terminals[idx])
+        if self.terminals.len() <= 1usize {
+            self.terminals[idx].visible = false
+            self.terminals[idx].focused = false
+            self.terminals[idx].exit_note = "closed"
+            self.terminals[idx].started = false
+            self.editor_focused = true
+            self.terminal_tab_hover = -1i32
+            self.terminal_tab_close_hover = -1i32
+            self.terminal_new_hover = false
+            self.status = "Terminal closed"
+            return true
+        }
+        match self.terminals.remove(idx) {
+            Some(_) => {}
+            None => {}
+        }
+        let mut next_active = self.terminal_active
+        if idx < next_active {
+            next_active = next_active - 1usize
+        }
+        if next_active >= self.terminals.len() {
+            next_active = self.terminals.len() - 1usize
+        }
+        self.terminal_active = next_active
+        if was_active {
+            self.terminals[next_active].visible = was_visible
+            self.terminals[next_active].focused = was_focused
+            if was_visible && was_focused {
+                self.editor_focused = false
+            } else if !was_visible {
+                self.editor_focused = true
+            }
+        }
+        self.terminal_tab_hover = -1i32
+        self.terminal_tab_close_hover = -1i32
+        self.terminal_new_hover = false
         self.status = "Terminal closed"
         return true
+    }
+
+    fn terminal_close_action(&mut self): bool {
+        let idx = self.terminal_active
+        if idx >= self.terminals.len() {
+            return false
+        }
+        if !self.terminals[idx].visible && self.terminals[idx].handle == null {
+            return false
+        }
+        return self.terminal_close_at(idx)
     }
 
     /// 以 argv 启动 `lx run|check <活动 .lx 文件>` 并把终端面板切到输出；
@@ -4292,26 +4422,35 @@ impl Editor {
             self.status = "LX: active file is not .lx"
             return false
         }
+        let idx = self.terminal_active
         let cols = terminal_cols_for_width(960usize)
         let rows = terminal_rows_for_height(200usize)
         let mut argv: Vec<str> = Vec::new()
         argv.push("lx")
         argv.push(mode)
         argv.push(path)
-        let ok = terminal_panel_spawn_argv(&mut self.terminal, &argv, self.workspace.root, cols, rows, self.terminal_scrollback)
+        let root = self.workspace.root
+        let sb = self.terminal_scrollback
+        let ok = terminal_panel_spawn_argv(&mut self.terminals[idx], &argv, root, cols, rows, sb)
+        let note = self.terminals[idx].exit_note
+        self.terminal_activate(idx)
         if ok {
             self.status = "LX " + mode + ": " + path
         } else {
-            self.status = "LX " + mode + ": " + self.terminal.exit_note
+            self.status = "LX " + mode + ": " + note
         }
         return ok
     }
 
     fn terminal_clear_action(&mut self): bool {
-        if !self.terminal.visible {
+        let idx = self.terminal_active
+        if idx >= self.terminals.len() || !self.terminals[idx].visible {
             return false
         }
-        self.terminal.model = terminal_new(self.terminal.cols, self.terminal.rows, self.terminal.scrollback)
+        let c = self.terminals[idx].cols
+        let r = self.terminals[idx].rows
+        let sb = self.terminals[idx].scrollback
+        self.terminals[idx].model = terminal_new(c, r, sb)
         self.status = "Terminal cleared"
         return true
     }

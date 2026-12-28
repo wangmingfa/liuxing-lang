@@ -237,9 +237,10 @@
   `terminal_selection_text`/`terminal_scroll_view`/`terminal_scroll_to_bottom`。`model_check` 新增 8 组
   录制字节流快照回归（基础输出/自动换行/宽字符、SGR、光标与擦除/插入删除、回滚与滚动区、主备屏与
   光标保存/DEC 模式、OSC 与跨块序列、选区/resize/reset、自由函数入口）。
-- **M7-1c（12-23 已落地）**：新增 `packages/linc/terminal_panel.lx` 封装 `lxpf::pty` 会话（默认 `/bin/sh`，
+- **M7-1c（12-23 已落地，12-28 更新）**：新增 `packages/linc/terminal_panel.lx` 封装 `lxpf::pty` 会话（默认 shell 按
+  `terminal.shell` > `$SHELL` > `/bin/sh` 解析，未显式覆盖时以登录 shell `-l` 启动加载 starship 等用户配置，
   `start/spawn_argv/pump/write_text/write_bytes/paste/handle_key/resize/scroll/select/copy/clear_selection/
-  summary`），键盘转义覆盖 Enter/Tab/Backspace/Esc/方向/Home/End/PgUp/PgDn/Delete/Ctrl/Alt/IME 提交/括号粘贴；
+  summary/title`），键盘转义覆盖 Enter/Tab/Backspace/Esc/方向/Home/End/PgUp/PgDn/Delete/Ctrl/Alt/IME 提交/括号粘贴；
   `view.lx` 以 `ui` DSL 底部面板呈现终端（当前用 rich-spans 行回退，`<canvas>/on_paint` 位图自绘暂缺并在
   代码留 TODO + 看板登记），状态栏显示 `Terminal`；`app.lx` 接入终端焦点优先的键盘/IME/剪贴板/滚轮/尺寸
   同步/pump 与退出清理；`editor.lx`/`keys.lx`/`palette.lx`/`config.lx` 增加 `terminal_toggle`/`terminal_new`/
@@ -349,5 +350,6 @@
 - **Windows ConPTY**：`platform.c` 的 `_WIN32` 分支实现 `CreatePseudoConsole`/`ResizePseudoConsole`、管道读写、`PeekNamedPipe` 超时读、进程生命周期与关闭；本机 macOS 只能做非 Windows 语法检查，标注为 Windows 实机待验证。
 - **终端鼠标上报与窗口尺寸应答**：`terminal.lx` 解析 DEC 鼠标模式 9/1000/1002/1003 与 SGR 1006、UTF-8 1005、urxvt 1015 编码，新增 `terminal_mouse_report`/`terminal_mouse_enabled`/`terminal_take_replies`；解析 CSI 18/14/21/16 `t` 窗口/单元格尺寸查询与 CSI 5/6 `n` DSR 并写入 `replies`；`terminal_panel_pump` 自动把应答写回 PTY，窗口缩放经 `pty_resize`（本地）或本地 PTY → ssh SIGWINCH（远端）透传。`terminal_panel.lx` 新增 `terminal_panel_spawn_remote` 与 `terminal_panel_mouse_at`（窗口坐标→单元格→上报）；`app.lx` 将终端区域的按下/松开/拖拽/移动/滚轮接 `terminal_panel_mouse_at`（鼠标模式开启时滚轮优先上报，否则本地回滚）；`editor.lx`/`main.lx` 支持 `--remote ... --terminal` 直接启动 `ssh -tt` 终端；新增 `examples/m7_mouse_check/` 与 `linc.rs` 回归。
 - **插件 OS 级沙箱**：`lxpf::process` 新增 `proc_sandbox_kind`（macOS sandbox-exec 可用返回 1）与 `proc_abs_path`；`plugin_state.lx` 新增 `plugin_sandbox_profile`/`plugin_sandbox_argv`，macOS 启动插件时包装为 `/usr/bin/sandbox-exec -p <profile> <entry...>`，配置禁网络与全局写盘、仅 `fs.write` 允许写工作区根、未声明 `fs.read` 时禁读工作区根并保留插件目录读权限；`plugin.lx` 在发现插件时记录工作区根，路径经 realpath 规范化为绝对路径。新增 `examples/m7_plugin_sandbox/` 与 `linc.rs` 回归（profile、argv、真实 sandbox-exec 内外读写断言）。
+- **终端默认 shell 与多标签（12-28）**：默认 shell 改为 `terminal.shell` > `$SHELL` > `/bin/sh`，未显式覆盖时以 `-l` 登录交互 shell 启动（修复 macOS 只起 `/bin/sh` 显示 `sh-3.2$`、starship 提示符不生效）；抽离公共标签栏控件 `packages/linc/tab_bar.lx`（`TabItem`、自适应宽度、`tab_x_at`/`new_tab_x`/命中、`tab_bar_widgets` 胶囊渲染），编辑器顶栏与终端面板多标签共用；`Editor` 改 `terminals: Vec<TerminalPanel>` + `terminal_active`，支持新建/切换/关闭标签（每标签独立 PTY、后台持续 pump、关闭最后标签隐藏终端岛、关闭非活动标签自动修正活动索引）、标题优先 OSC 标题再回退 shell/ssh 标题；`app.lx` 鼠标标签点击/关闭/加号/悬停与键盘/IME/DEC 鼠标/滚轮路由到活动标签；`main.lx` 扩展 `TerminalTab:<n>`/`TerminalCloseTab:<n>` 与 `terminal_tabs=`/`terminal_active=`/`terminal_title=`；`platform.c` 修复 PTY terminate 竞态（同时向 pid 与进程组发信号 + 有界 WNOHANG 回收，见 `docs/pitfalls/pty-terminate-race-v1.md`）；`linc.rs` 与 `interaction_check::check_terminal_tabs` 补回归。
 - **仍保留边界**：Windows ConPTY 实机运行验证；`lxpf::process` 的 Windows 分支仍为 stub。
 

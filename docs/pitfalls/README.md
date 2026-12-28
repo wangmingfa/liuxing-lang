@@ -48,4 +48,5 @@
 - [linc-git-log-open-lag-v1.md](linc-git-log-open-lag-v1.md)：Linc 打开 Git 日志面板卡顿——11 个串行 git 子进程/重复 git show/每个 overflow_hidden 建离屏图层；改为按需刷新 + 并发分支与日志 + 单次详情 + 详情缓存 + 去裁剪层，首次打开 1353ms→176ms、首帧 121ms→49ms、滚动 116ms→15ms。
 - [linc-fold-gutter-width-v1.md](linc-fold-gutter-width-v1.md)：Linc 折叠箭头遇到四位数行号被 gutter 裁掉；直接加宽 `LINE_TEXT_OFFSET` 会挤压 320 宽测试窗口导致插入符/对齐线采样越界，改为按行号位数动态减一列前导空白，保持 54.6 gutter 等宽不溢出。
 - [linc-fold-jitter-ellipsis-v1.md](linc-fold-jitter-ellipsis-v1.md)：Linc 折叠后代码轻微跳动——`toggle_fold_line` 无条件 `ensure_cursor_visible()` 把平滑滚动亚行偏移清零；改为仅光标被隐藏时保证可见，并记录折叠行省略号灰底胶囊样式与点击展开命中实现。
+- [pty-terminate-race-v1.md](pty-terminate-race-v1.md)：Linc 多终端“新建标签后立即关闭/无头清理”卡死——lxpf 的 `pty_terminate` 只 `kill(-pid)`，子进程尚未 setsid 时信号落空后 `waitpid(pid,0)` 无限阻塞；改为同时向 pid 与进程组发信号 + 有界 `WNOHANG` 回收。
 - [lxui-damage-anim-raster-v1.md](lxui-damage-anim-raster-v1.md)：Git 日志面板开合动画 45–53ms/帧的根因与优化——damage 节点分类与矩形对称差脏区、`Bitmap::fill_over_rect`、圆角矩形三条整数矩形块填充，实测降至 16–21ms/帧（1440×900@2x），附残留记录错位边界。
