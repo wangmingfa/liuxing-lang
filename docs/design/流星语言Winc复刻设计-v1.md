@@ -1088,6 +1088,8 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 ## 62. 2026-12-28 Git 日志面板打开过渡动画（lxui `<transition>`）
 
+> 注：本节最初的「opacity 0→1 + translate_y 14→0」只改变画面上透明度/平移，根容器布局高度仍是 `ph`、主编辑岛也立即让位，打开观感不是高度展开；已由 §66 改为底边锚定的 `height/top` 展开动画，以下保留历史记录。
+
 - **需求**：用户要求「git 日志面板打开增加动画，可以使用 transition 标签」。
 - **实现（`packages/linc/view.lx`）**：
   - `build_git_log_panel` 返回的独立岛面板容器外层包一层声明式 `<transition prop="opacity, translate_y" duration="170ms" enter="opacity=0 translate_y=14" enter_duration="170ms" easing="ease-out" key="901">`，面板首次出现时从下方 14pt、全透明淡入并上滑落稳；`transition` 本身不产生布局节点，面板岛几何（左右 `ISLAND_MARGIN`、`island_background`、圆角、三列与滚动条）不变。
@@ -1115,4 +1117,23 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - 新增 `FOLD_ICON_SIZE=14`、`FOLD_ICON_LEFT=43.7`、`FOLD_ICON_TOP_PAD=0.8`：仅在 `ed.gutter_hover && doc.fold_end_for(li) > li` 时为可折叠可见行生成 `<icon src="chevron_down|chevron_right">`，绝对定位到同一 `scroll_y` 的 gutter 叠层容器中；图标视觉 chevron 中心对齐原折叠列中心（24 视口 x/y 6..18 换算后落在最右 7.8px 列内，14px 盒子右缘超出部分被 gutter 裁剪但不裁到笔画）。未悬停时 `fold_icon_nodes` 为空，不新增节点。
   - 命中区沿用 `fold_toggle_hit_at` 的最右折叠列（覆盖图标实际视觉范围），点击逻辑不变；折叠状态切换时图标在 `chevron_down` 与 `chevron_right` 间变化。
 - **回归**：`interaction_check::check_code_folding_and_indent_guides` 新增折叠列像素断言——默认状态亮色像素数为 0；`set_gutter_hover(true)` 后出现图标像素（>5）且重复设置返回 false；折叠第 0 行后同一区域像素差异 >5（`chevron_down`→`chevron_right`）；`set_gutter_hover(false)` 后恢复 0 亮色像素。`lx check`、`interaction_check=ok`、`check-quick.sh linc` 全绿（15.4s）、文档 `--verify-output` 通过。
+
+## 65. 2026-12-28 折叠图标左右留白优化（gutter 加宽至 8 列）
+
+- **现象**：§64 图标放在原 7 列 gutter 的最右 1 列（7.8px）里，14px 盒子的 chevron 视觉宽度约 7px，左右到行号右缘/正文左缘几乎贴边，观感拥挤。
+- **修改（`packages/linc/view.lx`）**：
+  - `LINE_TEXT_OFFSET` `54.6→62.4`（7 列→8 列，`62.4 = 8 * CHAR_WIDTH`）；行号/诊断区仍占前 6 列，最后 2 列（15.6px）作为折叠图标槽。
+  - gutter 文本末尾固定追加 2 个空格占位（`lead + diag_mark + prefix + "  "`），三位以内行号前留 2 列、四位数前留 1 列，总宽恒为 8 列，正文左缘不随图标显隐/折叠状态漂移。
+  - `FOLD_ICON_LEFT` `43.7→47.6`（槽中心 `LINE_TEXT_OFFSET - CHAR_WIDTH = 54.6`，再减 `FOLD_ICON_SIZE/2 = 7`）；14px 图标视觉（24 视口 x 6..18）落在 `51.1..58.1`，到槽左/槽右即行号右缘/正文左缘各留约 4.3px 空白；`FOLD_ICON_TOP_PAD=0.8` 保持行内垂直居中。
+  - `fold_toggle_hit_at` 命中区从最右 1 列扩到最右 2 列（`LINE_TEXT_OFFSET - CHAR_WIDTH * 2`..`LINE_TEXT_OFFSET`），覆盖整个图标槽与左右留白；行号区点击仍归整行选择。
+- **回归**：`interaction_check::check_code_folding_and_indent_guides` 的折叠槽像素扫描改为最后两列，并新增左右留白断言 `icon_left - slot_left >= 3`、`slot_right - icon_right >= 3`（默认隐藏、悬停显示、折叠换 `chevron_right`、移出隐藏断言保留）。因 gutter 加宽 7.8px，320px 窄窗下若干编辑器像素测试改为隐藏侧栏避免正文采样被裁切（对齐线、光标/中文光标/gutter、IME），`check_mono_stem_pixels` 采样列改用未截断 `x0f + 118.5` 消除 1px 截断偏差。`check-quick.sh linc` 全绿（18.5s）、`interaction_check=ok`、文档 `--verify-output` 通过；旧踩坑记录 `docs/pitfalls/linc-fold-gutter-width-v1.md` 已补后续说明。
+
+## 66. 2026-12-28 Git 日志面板改为底边锚定的高度逐步展开动画
+
+- **问题**：§62 的 `<transition prop="opacity, translate_y" enter="opacity=0 translate_y=14">` 只影响透明度/画面平移，面板根容器及其占位一开始就是完整高度 `ph`，用户反馈「依然没有过渡动画，要高度逐步变大的展开动画」。
+- **实现（`packages/linc/view.lx::build_git_log_panel`）**：
+  - 根容器保持最终几何目标 `absolute left=ISLAND_MARGIN top=pt w=pw h=ph`，加 `overflow_hidden="true"`，移除根上的 `bg`/`rounded`；圆角岛背景改为第一个绝对定位子节点 `<boxed absolute left="0" top="0" w_fill="true" h_fill="true" bg=island_background rounded=ISLAND_RADIUS>`，随根容器当前高度同步伸缩。根容器无圆角后，默认 opacity=1 的落稳帧绘制走 `clip_direct` 快路径，不会为整块面板每帧创建圆角裁剪离屏图层。
+  - `<transition prop="height, top" duration="170ms" enter="height=0 top=${pb}" enter_duration="170ms" easing="ease-out" key="901">`，其中 `pb = pt + ph` 为最终底边。`height`（0→ph）与 `top`（pb→pt）用同一缓动进度同步插值，任意时刻 `top + height = pb` 恒定，所以底边锚定不动、顶边持续上移、面板高度逐步变大；不再使用 `opacity`/`translate_y`。
+  - 过渡在 layout 前改写根容器固定高度/top（`apply_transitions`），根容器 `overflow_hidden` 裁掉尚未展开的内容；固定 `key="901"` 保持滚动条叠加层变化时节点身份稳定；关闭仍然立即收起。
+- **回归（`interaction_check::check_git_log_open_animation`）**：在面板右侧详情列 padding 内取顶部/中部/底部三个竖向像素探针（避免文字干扰）：打开首帧 0 高度三处都在面板外；30ms（ease-out 约 44%，顶边在 56% 处）中部仍在面板外而底部已被面板背景覆盖；85ms（约 87.5%，顶边在 12.5% 处）中部已覆盖但顶部仍在面板外；170ms 后顶部被覆盖、中部与 85ms 探针颜色一致、底部与 30ms 探针颜色一致（底边锚定），静止帧不重绘；关闭下一帧立即 inactive。`interaction_check=ok`、`check-quick.sh linc` 全绿（18.5s）、文档 `--verify-output` 通过。
 

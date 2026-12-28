@@ -3152,12 +3152,17 @@ fn build_git_log_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
     body_kids.push(detail_col)
     let body = single(ui`<container direction="row" w_fill h_fill gap="0">...${body_kids}</container>`)
     let mut panel_kids: Vec<Widget> = Vec::new()
+    // 圆角背景改成绝对定位子节点：根容器保持无圆角 + overflow_hidden，绘制走 clip_direct 快路径
+    //（避免整块圆角裁剪离屏图层拖慢每帧）；动画期间根容器高度变化时背景随 h_fill 同步裁剪。
+    panel_kids.push(single(ui`<boxed absolute left="0" top="0" w_fill="true" h_fill="true" bg="${island_background(theme)}" rounded="${ISLAND_RADIUS}"/>`))
     panel_kids.push(header)
     panel_kids.push(body)
-    // 打开动画交给 lxui 声明式 `<transition>`：面板首次出现时从下方 14pt、透明淡入并上滑到位；
+    // 打开动画交给 lxui 声明式 `<transition>`：底边锚定在最终底部（pb = pt + ph），
+    // 入场同时插值 height 0→ph 与 top pb→pt，使面板高度逐步变大、顶边上移展开；
     // 固定 key 保证 ws_kids 中其它叠加层（滚动条等）插入/移除时节点身份不变。
-    return single(ui`<transition prop="opacity, translate_y" duration="170ms" enter="opacity=0 translate_y=14" enter_duration="170ms" easing="ease-out" key="901">
-        <container direction="column" absolute left="${ISLAND_MARGIN}" top="${pt}" w="${pw}" h="${ph}" p="0" gap="0" bg="${island_background(theme)}" rounded="${ISLAND_RADIUS}">...${panel_kids}</container>
+    let pb = pt + ph
+    return single(ui`<transition prop="height, top" duration="170ms" enter="height=0 top=${pb}" enter_duration="170ms" easing="ease-out" key="901">
+        <container direction="column" absolute left="${ISLAND_MARGIN}" top="${pt}" w="${pw}" h="${ph}" p="0" gap="0" overflow_hidden="true">...${panel_kids}</container>
     </transition>`)
 }
 

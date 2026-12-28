@@ -4228,9 +4228,11 @@ fn check_mono_stem_pixels() {
     ed.docs[0].set_caret(Position::new(0usize, 12usize))
     ed.show_sidebar = false
     let bmp = render_frame(&ed, 400.0f32, 120.0f32, 2.0f32)
-    let x0 = ((editor_origin_x(&ed) + EDITOR_PAD + LINE_TEXT_OFFSET) * 2.0f32) as i64
+    let x0f = (editor_origin_x(&ed) + EDITOR_PAD + LINE_TEXT_OFFSET) * 2.0f32
+    let x0 = x0f as i64
     let y0 = (lines_top() * 2.0f32) as i64
-    let bx = x0 + 118i64
+    // 以未截断文本起点加半像素取整，避免 gutter 宽度小数变化导致扫描列整体偏 1px。
+    let bx = (x0f + 118.5f32) as i64
     let mut cols: Vec<i32> = Vec::new()
     let mut xx = bx + 18i64
     while xx <= bx + 20i64 {
@@ -4716,8 +4718,8 @@ fn check_terminal_island() {
 
 /// 状态栏 Git 日志图标入口回归（参照 Winc 状态栏 history 图标）：仅仓库显示、位于终端图标左侧、
 /// 命中/悬停/点击切换日志面板与像素反馈。
-/// Git 日志面板打开动画回归：`<transition>` 入场（opacity 0→1、translate_y 14→0）随帧推进，
-/// 打开首帧有动效且 mid 帧像素既不同于透明首帧也不同于终态，170ms 后落稳且静止帧不重绘。
+/// Git 日志面板打开动画回归：`<transition>` 底边锚定展开（height 0→ph、top pb→pt），
+/// 高度随帧逐步变大、顶边上移，170ms 后落稳且静止帧不重绘；关闭立即收起。
 fn check_git_log_open_animation() {
     let w = 900.0f32
     let h = 600.0f32
@@ -4730,21 +4732,50 @@ fn check_git_log_open_animation() {
     let base = render_frame_motion_cached(&ed, w, h, 1.0f32, 1000i64, &mut ms, &mut fs, &mut bmp)
     assert(base.redrawn && !view_motion_active(&ms))
     ed.git_log_visible = true
-    let enter0 = render_frame_motion_cached(&ed, w, h, 1.0f32, 1000i64, &mut ms, &mut fs, &mut bmp)
-    assert(enter0.redrawn && view_motion_active(&ms))
     let ph = git_log_panel_height(&ed, h)
     let ptop = git_log_panel_top(&ed, h)
-    let px = (w * 0.5f32) as i64
-    let py = (ptop + ph - 12.0f32) as i64
-    let pi = ((py * (bmp.width as i64) + px) * 4i64) as usize
-    let c0 = (bmp.pixels[pi] as i64) * 65536i64 + (bmp.pixels[pi + 1] as i64) * 256i64 + (bmp.pixels[pi + 2] as i64)
+    // 右侧详情列 padding 内取三个竖向探针：顶部（最终顶边下方 12px）、中部、底部（底边上方 6px）。
+    // 展开时底边固定，高度增长表现为：中部由「面板外背景」变「岛背景」，顶部要到后段才被覆盖。
+    let px = (w - ISLAND_MARGIN - 4.0f32) as i64
+    let py_top = (ptop + 12.0f32) as i64
+    let py_mid = (ptop + ph * 0.5f32) as i64
+    let py_bot = (ptop + ph - 6.0f32) as i64
+    let wi = bmp.width as i64
+    let enter0 = render_frame_motion_cached(&ed, w, h, 1.0f32, 1000i64, &mut ms, &mut fs, &mut bmp)
+    assert(enter0.redrawn && view_motion_active(&ms))
+    let i0t = ((py_top * wi + px) * 4i64) as usize
+    let i0m = ((py_mid * wi + px) * 4i64) as usize
+    let i0b = ((py_bot * wi + px) * 4i64) as usize
+    let c0t = (bmp.pixels[i0t] as i64) * 65536i64 + (bmp.pixels[i0t + 1] as i64) * 256i64 + (bmp.pixels[i0t + 2] as i64)
+    let c0m = (bmp.pixels[i0m] as i64) * 65536i64 + (bmp.pixels[i0m + 1] as i64) * 256i64 + (bmp.pixels[i0m + 2] as i64)
+    let c0b = (bmp.pixels[i0b] as i64) * 65536i64 + (bmp.pixels[i0b + 1] as i64) * 256i64 + (bmp.pixels[i0b + 2] as i64)
+    // 30ms：ease-out 进度约 44%，高度约 44% ph（顶边在 56% 处）→ 中部仍在面板外，底部已覆盖。
+    let early = render_frame_motion_cached(&ed, w, h, 1.0f32, 1030i64, &mut ms, &mut fs, &mut bmp)
+    assert(early.redrawn && view_motion_active(&ms))
+    let iem = ((py_mid * wi + px) * 4i64) as usize
+    let c_em = (bmp.pixels[iem] as i64) * 65536i64 + (bmp.pixels[iem + 1] as i64) * 256i64 + (bmp.pixels[iem + 2] as i64)
+    let ieb0 = ((py_bot * wi + px) * 4i64) as usize
+    let c_eb0 = (bmp.pixels[ieb0] as i64) * 65536i64 + (bmp.pixels[ieb0 + 1] as i64) * 256i64 + (bmp.pixels[ieb0 + 2] as i64)
+    assert(c_em == c0m && c_eb0 != c0b)
+    // 85ms：ease-out 进度约 87.5%，高度约 87.5% ph（顶边升到 12.5% 处）→ 中部已覆盖，顶部仍在外。
     let mid = render_frame_motion_cached(&ed, w, h, 1.0f32, 1085i64, &mut ms, &mut fs, &mut bmp)
     assert(mid.redrawn && view_motion_active(&ms))
-    let cm = (bmp.pixels[pi] as i64) * 65536i64 + (bmp.pixels[pi + 1] as i64) * 256i64 + (bmp.pixels[pi + 2] as i64)
+    let imt = ((py_top * wi + px) * 4i64) as usize
+    let imm = ((py_mid * wi + px) * 4i64) as usize
+    let cmt = (bmp.pixels[imt] as i64) * 65536i64 + (bmp.pixels[imt + 1] as i64) * 256i64 + (bmp.pixels[imt + 2] as i64)
+    let cmm = (bmp.pixels[imm] as i64) * 65536i64 + (bmp.pixels[imm + 1] as i64) * 256i64 + (bmp.pixels[imm + 2] as i64)
+    assert(cmt == c0t && cmm != c0m)
+    // 170ms 后落稳：顶部已被面板覆盖，中部与终态一致。
     let endf = render_frame_motion_cached(&ed, w, h, 1.0f32, 1200i64, &mut ms, &mut fs, &mut bmp)
     assert(endf.redrawn && !view_motion_active(&ms))
-    let ce = (bmp.pixels[pi] as i64) * 65536i64 + (bmp.pixels[pi + 1] as i64) * 256i64 + (bmp.pixels[pi + 2] as i64)
-    assert(c0 != ce && cm != ce && cm != c0)
+    let iet = ((py_top * wi + px) * 4i64) as usize
+    let iem2 = ((py_mid * wi + px) * 4i64) as usize
+    let ieb = ((py_bot * wi + px) * 4i64) as usize
+    let cet = (bmp.pixels[iet] as i64) * 65536i64 + (bmp.pixels[iet + 1] as i64) * 256i64 + (bmp.pixels[iet + 2] as i64)
+    let cem = (bmp.pixels[iem2] as i64) * 65536i64 + (bmp.pixels[iem2 + 1] as i64) * 256i64 + (bmp.pixels[iem2 + 2] as i64)
+    let ceb = (bmp.pixels[ieb] as i64) * 65536i64 + (bmp.pixels[ieb + 1] as i64) * 256i64 + (bmp.pixels[ieb + 2] as i64)
+    assert(cet != c0t && cet != cmt && cem != c0m && cem == cmm)
+    assert(c0b != ceb && c_eb0 == ceb)
     let idle = render_frame_motion_cached(&ed, w, h, 1.0f32, 1216i64, &mut ms, &mut fs, &mut bmp)
     assert(!view_motion_active(&ms) && !idle.redrawn && idle.damaged == 0.0f32)
     // 关闭不保留退场幽灵：面板收起后下一帧动画即结束。
@@ -5107,93 +5138,49 @@ fn check_syntax_colors() {
 }
 
 fn main() {
-    println("check:check_horizontal_scroll")
     check_horizontal_scroll()
-    println("check:check_tabs")
     check_tabs()
-    println("check:check_new_untitled_files")
     check_new_untitled_files()
-    println("check:check_tabs_layout")
     check_tabs_layout()
-    println("check:check_immersive_chrome")
     check_immersive_chrome()
-    println("check:check_status_bar")
     check_status_bar()
-    println("check:check_terminal_island")
     check_terminal_island()
-    println("check:check_git_log_status_button")
     check_git_log_status_button()
-    println("check:check_hud_overlay")
     check_hud_overlay()
-    println("check:check_code_folding_and_indent_guides")
     check_code_folding_and_indent_guides()
-    println("check:check_syntax_colors")
     check_syntax_colors()
-    println("check:check_editing_selection_clipboard")
     check_editing_selection_clipboard()
-    println("check:check_find_scroll_sidebar")
     check_find_scroll_sidebar()
-    println("check:check_click_and_scroll_edges")
     check_click_and_scroll_edges()
-    println("check:check_no_overflow_scroll_is_noop")
     check_no_overflow_scroll_is_noop()
-    println("check:check_editor_smooth_wheel_scroll")
     check_editor_smooth_wheel_scroll()
-    println("check:check_editor_mouse_drag_selection")
     check_editor_mouse_drag_selection()
-    println("check:check_editor_multi_click_selection")
     check_editor_multi_click_selection()
-    println("check:check_mouse_hit_test")
     check_mouse_hit_test()
-    println("check:check_ui_scrollbar_cursor_menu")
     check_ui_scrollbar_cursor_menu()
-    println("check:check_sidebar_tree_expand")
     check_sidebar_tree_expand()
-    println("check:check_sidebar_hover_style")
     check_sidebar_hover_style()
-    println("check:check_file_icons")
     check_file_icons()
-    println("check:check_keymap_text_modifiers")
     check_keymap_text_modifiers()
-    println("check:check_tab_indent")
     check_tab_indent()
-    println("check:check_session_hot_exit")
     check_session_hot_exit()
-    println("check:check_scroll_and_clipboard_classification")
     check_scroll_and_clipboard_classification()
-    println("check:check_damage_redraw")
     check_damage_redraw()
-    println("check:check_ime_composition")
     check_ime_composition()
-    println("check:check_palette")
     check_palette()
-    println("check:check_theme_config")
     check_theme_config()
-    println("check:check_keymap_table")
     check_keymap_table()
-    println("check:check_file_watch")
     check_file_watch()
-    println("check:check_lsp_protocol")
     check_lsp_protocol()
-    println("check:check_lsp_stdio_transport")
     check_lsp_stdio_transport()
-    println("check:check_lsp_editor_integration")
     check_lsp_editor_integration()
-    println("check:check_git_integration")
     check_git_integration()
-    println("check:check_git_panels")
     check_git_panels()
-    println("check:check_git_log_open_animation")
     check_git_log_open_animation()
-    println("check:check_preview_integration")
     check_preview_integration()
-    println("check:check_color_emoji_glyph")
     check_color_emoji_glyph()
-    println("check:check_text_render_pixels")
     check_text_render_pixels()
-    println("check:check_mono_glyph_families")
     check_mono_glyph_families()
-    println("check:check_mono_stem_pixels")
     check_mono_stem_pixels()
     println("interaction_check=ok")
 }
