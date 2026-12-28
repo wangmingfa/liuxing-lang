@@ -3540,6 +3540,86 @@ fn check_git_panels() {
         HitTarget::GitLogCommit(row) => { assert(row == 0usize || row == 1usize) },
         _ => { assert(false) },
     }
+    // 三列滚动条：无溢出不显示滑块；分支/提交/详情各自滚动并命中滚动条轨道与滑块悬停。
+    let bg0 = linc::view::git_log_branch_scrollbar_geom(&ed, w, h)
+    let cg0 = linc::view::git_log_commit_scrollbar_geom(&ed, w, h)
+    let dg0 = linc::view::git_log_detail_scrollbar_geom(&ed, w, h)
+    assert(bg0.max_scroll == 0i32 && cg0.max_scroll == 0i32 && dg0.max_scroll == 0i32)
+    let mut extra = 0usize
+    while extra < 12usize {
+        ed.git_branches.push(GitBranchInfo { name: "feat/scroll-" + to_string(extra as i64), current: false, tip: "" })
+        extra = extra + 1usize
+    }
+    let bvis = linc::view::git_log_branch_visible_rows(&ed, h)
+    let bg = linc::view::git_log_branch_scrollbar_geom(&ed, w, h)
+    assert(bg.max_scroll > 0i32 && bvis > 1usize)
+    let bm1 = ed.git_log_scroll_branch_by_visible(2i64, bvis)
+    assert(bm1 && ed.git_log_branch_scroll == 2usize)
+    let bm2 = ed.git_log_scroll_branch_by_visible(-1i64, bvis)
+    assert(bm2 && ed.git_log_branch_scroll == 1usize)
+    let bs1 = ed.git_log_set_branch_scroll(bg.max_scroll, bg.max_scroll)
+    assert(bs1 && ed.git_log_branch_scroll == bg.max_scroll as usize)
+    let bs2 = ed.git_log_set_branch_scroll(0i32, bg.max_scroll)
+    assert(bs2 && ed.git_log_branch_scroll == 0usize)
+    let bg_hov = linc::view::git_log_branch_scrollbar_geom(&ed, w, h)
+    assert(ed.set_scroll_hover(linc::view::SCROLL_HOVER_GIT_BRANCH))
+    assert(ed.set_scrollbar_hover(linc::view::SCROLL_HOVER_GIT_BRANCH))
+    assert(scroll_hover_region_at(&ed, ISLAND_MARGIN + 20.0f32, ptop + 30.0f32 + 26.0f32 + 10.0f32, w, h) == linc::view::SCROLL_HOVER_GIT_BRANCH)
+    assert(scrollbar_thumb_hover_at(&ed, bg_hov.track_x + 1.0f32, bg_hov.thumb_y + 1.0f32, w, h) == linc::view::SCROLL_HOVER_GIT_BRANCH)
+    assert(linc::view::git_log_scrollbar_hit_at(&ed, bg_hov.track_x + 1.0f32, bg_hov.thumb_y + 1.0f32, w, h) == linc::view::SCROLL_HOVER_GIT_BRANCH)
+    while ed.git_branches.len() > 3usize {
+        let _ = ed.git_branches.pop()
+    }
+    let mut extra_v = 0usize
+    while extra_v < 20usize {
+        ed.git_log_view.push(0usize)
+        extra_v = extra_v + 1usize
+    }
+    let cvis = linc::view::git_log_commit_visible_rows(&ed, h)
+    let cg = linc::view::git_log_commit_scrollbar_geom(&ed, w, h)
+    assert(cg.max_scroll > 0i32)
+    let cm1 = ed.git_log_scroll_by_visible(3i64, cvis)
+    assert(cm1 && ed.git_log_scroll == 3usize)
+    let cs1 = ed.git_log_set_scroll(cg.max_scroll, cg.max_scroll)
+    assert(cs1 && ed.git_log_scroll == cg.max_scroll as usize)
+    let cs2 = ed.git_log_set_scroll(0i32, cg.max_scroll)
+    assert(cs2 && ed.git_log_scroll == 0usize)
+    let cg_hov = linc::view::git_log_commit_scrollbar_geom(&ed, w, h)
+    assert(ed.set_scroll_hover(linc::view::SCROLL_HOVER_GIT_COMMITS))
+    assert(ed.set_scrollbar_hover(linc::view::SCROLL_HOVER_GIT_COMMITS))
+    assert(scroll_hover_region_at(&ed, cx0 + 40.0f32, ptop + 30.0f32 + 30.0f32 + 8.0f32, w, h) == linc::view::SCROLL_HOVER_GIT_COMMITS)
+    assert(scrollbar_thumb_hover_at(&ed, cg_hov.track_x + 1.0f32, cg_hov.thumb_y + 1.0f32, w, h) == linc::view::SCROLL_HOVER_GIT_COMMITS)
+    assert(linc::view::git_log_scrollbar_hit_at(&ed, cg_hov.track_x + 1.0f32, cg_hov.thumb_y + 1.0f32, w, h) == linc::view::SCROLL_HOVER_GIT_COMMITS)
+    while ed.git_log_view.len() > 2usize {
+        let _ = ed.git_log_view.pop()
+    }
+    let f0 = ed.git_log_files[0]
+    let mut extra_f = 0usize
+    while extra_f < 15usize {
+        ed.git_log_files.push(f0)
+        extra_f = extra_f + 1usize
+    }
+    let dvis = linc::view::git_log_detail_visible_rows(&ed, h)
+    let dtotal = linc::view::git_log_detail_row_count(&ed)
+    let dg = linc::view::git_log_detail_scrollbar_geom(&ed, w, h)
+    assert(dtotal > dvis && dg.max_scroll > 0i32)
+    let dm1 = ed.git_log_scroll_detail_by_visible(2i64, dvis, dtotal)
+    assert(dm1 && ed.git_log_detail_scroll == 2usize)
+    let ds1 = ed.git_log_set_detail_scroll(dg.max_scroll, dg.max_scroll)
+    assert(ds1 && ed.git_log_detail_scroll == dg.max_scroll as usize)
+    let ds2 = ed.git_log_set_detail_scroll(0i32, dg.max_scroll)
+    assert(ds2 && ed.git_log_detail_scroll == 0usize)
+    let dg_hov = linc::view::git_log_detail_scrollbar_geom(&ed, w, h)
+    assert(ed.set_scroll_hover(linc::view::SCROLL_HOVER_GIT_DETAIL))
+    assert(ed.set_scrollbar_hover(linc::view::SCROLL_HOVER_GIT_DETAIL))
+    assert(scroll_hover_region_at(&ed, w - ISLAND_MARGIN - 30.0f32, ptop + 30.0f32 + 40.0f32, w, h) == linc::view::SCROLL_HOVER_GIT_DETAIL)
+    assert(scrollbar_thumb_hover_at(&ed, dg_hov.track_x + 1.0f32, dg_hov.thumb_y + 1.0f32, w, h) == linc::view::SCROLL_HOVER_GIT_DETAIL)
+    assert(linc::view::git_log_scrollbar_hit_at(&ed, dg_hov.track_x + 1.0f32, dg_hov.thumb_y + 1.0f32, w, h) == linc::view::SCROLL_HOVER_GIT_DETAIL)
+    while ed.git_log_files.len() > 1usize {
+        let _ = ed.git_log_files.pop()
+    }
+    assert(ed.set_scroll_hover(linc::view::SCROLL_HOVER_NONE))
+    assert(ed.set_scrollbar_hover(linc::view::SCROLL_HOVER_NONE))
     // 面板滚动：向下滚动后 git_log_scroll 增加。
     let _ = ed.git_log_scroll_by(1i64);
     assert(ed.git_log_scroll >= 0usize)

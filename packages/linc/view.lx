@@ -157,6 +157,8 @@ pub const GIT_LOG_AUTHOR_W: f32 = 74.0f32
 pub const GIT_LOG_TIME_W: f32 = 62.0f32
 const GIT_LOG_DOT_W: f32 = 12.0f32
 pub const GIT_LOG_BRANCH_ROW_H: f32 = 22.0f32
+/// 提交详情/文件列表统一行高（用于可滚动详情区域的切片与滚动条几何）。
+pub const GIT_LOG_DETAIL_ROW_H: f32 = 19.0f32
 /// 标签胶囊高度（在顶栏内垂直居中）与宽度约束；宽度按文件名长度自适应（Winc 风格）。
 pub const TAB_BAR_HEIGHT: f32 = 28.0f32
 pub const TAB_MIN_W: f32 = 96.0f32
@@ -216,6 +218,15 @@ pub const SCROLL_HOVER_SIDEBAR: i32 = 1i32
 pub const SCROLL_HOVER_EDITOR: i32 = 2i32
 /// 编辑区底部横向滚动条滑块悬停区域（仅用于 scrollbar_hover 加宽/变色）。
 pub const SCROLL_HOVER_EDITOR_H: i32 = 3i32
+/// Git 日志面板三列各自的滚动区域：分支列、提交列表、提交详情。
+pub const SCROLL_HOVER_GIT_BRANCH: i32 = 4i32
+pub const SCROLL_HOVER_GIT_COMMITS: i32 = 5i32
+pub const SCROLL_HOVER_GIT_DETAIL: i32 = 6i32
+/// Git 日志面板列区域（用于滚轮路由）。
+pub const GIT_LOG_AREA_NONE: i32 = 0i32
+pub const GIT_LOG_AREA_BRANCH: i32 = 1i32
+pub const GIT_LOG_AREA_COMMIT: i32 = 2i32
+pub const GIT_LOG_AREA_DETAIL: i32 = 3i32
 
 /// 侧栏当前展开进度（0=完全收起，1=完全展开）：过渡动画进行中取缓动值，否则跟随 show_sidebar。
 pub fn sidebar_progress(ed: &Editor): f32 {
@@ -434,6 +445,131 @@ fn git_log_center_w(ed: &Editor, width: f32): f32 {
     return w
 }
 
+/// 左侧分支列一屏可显示的行数（含顶部“全部分支”行）。
+pub fn git_log_branch_visible_rows(ed: &Editor, height: f32): usize {
+    let ph = git_log_panel_height(ed, height)
+    if ph <= 0.0f32 {
+        return 1usize
+    }
+    let mut n = ((ph - GIT_LOG_HEADER_H - 12.0f32 - 20.0f32) / GIT_LOG_BRANCH_ROW_H) as usize
+    if n < 1usize {
+        n = 1usize
+    }
+    return n
+}
+
+/// 分支列总行数（全部分支 + 本地分支）。
+pub fn git_log_branch_total_rows(ed: &Editor): usize {
+    return 1usize + ed.git_branches.len()
+}
+
+/// 中间提交列表一屏可显示的行数。
+pub fn git_log_commit_visible_rows(ed: &Editor, height: f32): usize {
+    let ph = git_log_panel_height(ed, height)
+    if ph <= 0.0f32 {
+        return 1usize
+    }
+    let avail_h = ph - GIT_LOG_HEADER_H - GIT_LOG_FILTER_H - 8.0f32
+    let mut n = (avail_h / GIT_LOG_ROW_H) as usize
+    if n < 1usize {
+        n = 1usize
+    }
+    return n
+}
+
+/// 右侧详情列一屏可显示的行数。
+pub fn git_log_detail_visible_rows(ed: &Editor, height: f32): usize {
+    let ph = git_log_panel_height(ed, height)
+    if ph <= 0.0f32 {
+        return 1usize
+    }
+    let avail = ph - GIT_LOG_HEADER_H - 20.0f32
+    let mut n = (avail / GIT_LOG_DETAIL_ROW_H) as usize
+    if n < 1usize {
+        n = 1usize
+    }
+    return n
+}
+
+/// 详情列非文件类元信息行（提交 hash、说明、作者、时间、父提交、分支、统计摘要等）。
+fn git_log_detail_meta(ed: &Editor, c: GitCommitInfo, theme: &Theme, now: i64): (Vec<(str, Color, f32)>, i64) {
+    let mut lines: Vec<(str, Color, f32)> = Vec::new()
+    lines.push(("提交  " + c.short_hash, theme.muted_foreground, 10.0f32))
+    lines.push((ellipsize_chars(c.subject, 36usize), theme.foreground, 12.0f32))
+    let extra = git_body_extra(ed.git_log_body, c.subject)
+    if extra.len() > 0usize {
+        lines.push((extra, theme.muted_foreground, 10.0f32))
+    }
+    lines.push((ellipsize_chars(c.author + " <" + c.email + ">", 40usize), theme.muted_foreground, 10.0f32))
+    lines.push((git_blame_time_text(c.author_time, c.author_offset, now), theme.muted_foreground, 10.0f32))
+    let par = git_first_parent_short(c.parents)
+    if par.len() > 0usize {
+        lines.push(("父提交  " + par, theme.muted_foreground, 10.0f32))
+    }
+    if c.refs.len() > 0usize {
+        lines.push(("所在分支  " + ellipsize_chars(c.refs, 30usize), theme.accent, 10.0f32))
+    }
+    let summary_index = lines.len() as i64
+    lines.push(("", theme.muted_foreground, 10.5f32))
+    return (lines, summary_index)
+}
+
+/// 详情列总行数（元信息行 + 改动文件行；未选提交时只有提示行）。
+pub fn git_log_detail_row_count(ed: &Editor): usize {
+    let mut total = 1usize
+    let copt = git_find_commit(ed, ed.git_log_selected)
+    match copt {
+        Some(c) => {
+            let mut n = 5usize
+            if git_body_extra(ed.git_log_body, c.subject).len() > 0usize {
+                n = n + 1usize
+            }
+            if git_first_parent_short(c.parents).len() > 0usize {
+                n = n + 1usize
+            }
+            if c.refs.len() > 0usize {
+                n = n + 1usize
+            }
+            total = n + ed.git_log_files.len()
+        }
+        None => {}
+    }
+    return total
+}
+
+/// 鼠标在 Git 日志面板哪一列（仅体内有效区域，标题栏/筛选框返回 0）。
+pub fn git_log_area_at(ed: &Editor, x: f32, y: f32, width: f32, height: f32): i32 {
+    if !git_log_panel_hit(ed, x, y, width, height) {
+        return GIT_LOG_AREA_NONE
+    }
+    let top = git_log_panel_top(ed, height)
+    let ph = git_log_panel_height(ed, height)
+    let cx0 = git_log_center_x0(ed, width)
+    let dx = git_log_detail_x(width)
+    if x >= ISLAND_MARGIN && x < cx0 {
+        let y0 = git_log_branch_y0(ed, height)
+        let vis = git_log_branch_visible_rows(ed, height)
+        if y >= y0 && y < y0 + (vis as f32) * GIT_LOG_BRANCH_ROW_H {
+            return GIT_LOG_AREA_BRANCH
+        }
+        return GIT_LOG_AREA_NONE
+    }
+    if x >= cx0 && x < dx {
+        let y0 = git_log_rows_y0(ed, height)
+        if y >= y0 && y < top + ph - 4.0f32 {
+            return GIT_LOG_AREA_COMMIT
+        }
+        return GIT_LOG_AREA_NONE
+    }
+    if x >= dx && x < width - ISLAND_MARGIN {
+        if y >= top + GIT_LOG_HEADER_H && y < top + ph {
+            return GIT_LOG_AREA_DETAIL
+        }
+        return GIT_LOG_AREA_NONE
+    }
+    return GIT_LOG_AREA_NONE
+}
+
 fn git_log_rows_y0(ed: &Editor, height: f32): f32 {
     return git_log_panel_top(ed, height) + GIT_LOG_HEADER_H + GIT_LOG_FILTER_H
 }
@@ -462,7 +598,17 @@ fn git_log_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32): HitTarget 
     if x >= ISLAND_MARGIN && x < cx0 {
         let rel = y - git_log_branch_y0(ed, height)
         if rel >= 0.0f32 {
-            let idx = (rel / GIT_LOG_BRANCH_ROW_H) as i64
+            let vis = git_log_branch_visible_rows(ed, height)
+            let total = git_log_branch_total_rows(ed)
+            let mut max_scroll = 0usize
+            if total > vis {
+                max_scroll = total - vis
+            }
+            let mut s = ed.git_log_branch_scroll
+            if s > max_scroll {
+                s = max_scroll
+            }
+            let idx = (rel / GIT_LOG_BRANCH_ROW_H) as i64 + s as i64
             if idx == 0i64 {
                 return HitTarget::GitLogBranch(-1i64)
             }
@@ -968,6 +1114,16 @@ pub fn status_hover_at_ed(ed: &Editor, x: f32, y: f32, width: f32, height: f32):
 /// 鼠标坐标所在的滚动区域；仅当该区域确实有滚动溢出时返回对应区域，否则返回 0。
 pub fn scroll_hover_region_at(ed: &Editor, x: f32, y: f32, width: f32, height: f32): i32 {
     if git_log_panel_hit(ed, x, y, width, height) {
+        let area = git_log_area_at(ed, x, y, width, height)
+        if area == GIT_LOG_AREA_BRANCH && git_log_branch_scrollbar_geom(ed, width, height).max_scroll > 0i32 {
+            return SCROLL_HOVER_GIT_BRANCH
+        }
+        if area == GIT_LOG_AREA_COMMIT && git_log_commit_scrollbar_geom(ed, width, height).max_scroll > 0i32 {
+            return SCROLL_HOVER_GIT_COMMITS
+        }
+        if area == GIT_LOG_AREA_DETAIL && git_log_detail_scrollbar_geom(ed, width, height).max_scroll > 0i32 {
+            return SCROLL_HOVER_GIT_DETAIL
+        }
         return SCROLL_HOVER_NONE
     }
     if ed.show_sidebar && in_sidebar_x(x) && y >= sidebar_items_top() && y < sidebar_items_top() + sidebar_scroll_height_ed(ed, height) {
@@ -1058,6 +1214,92 @@ fn make_scrollbar_geom(rect_x: f32, rect_y: f32, rect_w: f32, rect_h: f32, conte
         max_scroll: max_scroll,
         offset: off,
     }
+}
+
+/// Git 日志左侧分支列滚动条几何（轨道贴分支列右缘）。
+pub fn git_log_branch_scrollbar_geom(ed: &Editor, width: f32, height: f32): ScrollbarGeom {
+    let ph = git_log_panel_height(ed, height)
+    if ph <= 0.0f32 {
+        return make_scrollbar_geom(0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0i32, 0i32, 0.0f32)
+    }
+    let vis = git_log_branch_visible_rows(ed, height)
+    let total = git_log_branch_total_rows(ed)
+    let mut max_scroll = 0usize
+    if total > vis {
+        max_scroll = total - vis
+    }
+    let mut off = ed.git_log_branch_scroll
+    if off > max_scroll {
+        off = max_scroll
+    }
+    let rw = git_log_branch_w(ed, width)
+    let rh = (vis as f32) * GIT_LOG_BRANCH_ROW_H
+    return make_scrollbar_geom(ISLAND_MARGIN, git_log_branch_y0(ed, height), rw, rh, total as f32, vis as f32, off as i32, max_scroll as i32, 0.0f32)
+}
+
+/// Git 日志中间提交列表滚动条几何（轨道贴列表列右缘）。
+pub fn git_log_commit_scrollbar_geom(ed: &Editor, width: f32, height: f32): ScrollbarGeom {
+    let ph = git_log_panel_height(ed, height)
+    if ph <= 0.0f32 {
+        return make_scrollbar_geom(0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0i32, 0i32, 0.0f32)
+    }
+    let vis = git_log_commit_visible_rows(ed, height)
+    let total = ed.git_log_view.len()
+    let mut max_scroll = 0usize
+    if total > vis {
+        max_scroll = total - vis
+    }
+    let mut off = ed.git_log_scroll
+    if off > max_scroll {
+        off = max_scroll
+    }
+    let cx0 = git_log_center_x0(ed, width)
+    let cw = git_log_center_w(ed, width)
+    let rh = (vis as f32) * GIT_LOG_ROW_H
+    return make_scrollbar_geom(cx0, git_log_rows_y0(ed, height), cw, rh, total as f32, vis as f32, off as i32, max_scroll as i32, 0.0f32)
+}
+
+/// Git 日志右侧提交详情滚动条几何（轨道贴详情列右缘）。
+pub fn git_log_detail_scrollbar_geom(ed: &Editor, width: f32, height: f32): ScrollbarGeom {
+    let ph = git_log_panel_height(ed, height)
+    if ph <= 0.0f32 {
+        return make_scrollbar_geom(0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0i32, 0i32, 0.0f32)
+    }
+    let vis = git_log_detail_visible_rows(ed, height)
+    let total = git_log_detail_row_count(ed)
+    let mut max_scroll = 0usize
+    if total > vis {
+        max_scroll = total - vis
+    }
+    let mut off = ed.git_log_detail_scroll
+    if off > max_scroll {
+        off = max_scroll
+    }
+    let dx = git_log_detail_x(width)
+    let dw = git_log_detail_w(width)
+    let top = git_log_panel_top(ed, height)
+    let rh = ph - GIT_LOG_HEADER_H
+    return make_scrollbar_geom(dx, top + GIT_LOG_HEADER_H, dw, rh, total as f32, vis as f32, off as i32, max_scroll as i32, 0.0f32)
+}
+
+/// 鼠标是否落在 Git 日志面板某一列的滚动条轨道上；返回对应 SCROLL_HOVER_GIT_* 或 0。
+pub fn git_log_scrollbar_hit_at(ed: &Editor, x: f32, y: f32, width: f32, height: f32): i32 {
+    if !ed.git_log_visible {
+        return SCROLL_HOVER_NONE
+    }
+    let dg = git_log_detail_scrollbar_geom(ed, width, height)
+    if dg.max_scroll > 0i32 && x >= dg.track_x - 2.0f32 && x <= dg.track_x + dg.track_w + 2.0f32 && y >= dg.track_y && y <= dg.track_y + dg.track_h {
+        return SCROLL_HOVER_GIT_DETAIL
+    }
+    let cg = git_log_commit_scrollbar_geom(ed, width, height)
+    if cg.max_scroll > 0i32 && x >= cg.track_x - 2.0f32 && x <= cg.track_x + cg.track_w + 2.0f32 && y >= cg.track_y && y <= cg.track_y + cg.track_h {
+        return SCROLL_HOVER_GIT_COMMITS
+    }
+    let bg = git_log_branch_scrollbar_geom(ed, width, height)
+    if bg.max_scroll > 0i32 && x >= bg.track_x - 2.0f32 && x <= bg.track_x + bg.track_w + 2.0f32 && y >= bg.track_y && y <= bg.track_y + bg.track_h {
+        return SCROLL_HOVER_GIT_BRANCH
+    }
+    return SCROLL_HOVER_NONE
 }
 
 /// 侧栏滚动条几何。
@@ -1234,10 +1476,22 @@ pub fn editor_scrollbar_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32
 
 /// 鼠标是否悬停在滚动条滑块上（含悬停加宽后的左侧 2px 区域）；返回对应区域。
 pub fn scrollbar_thumb_hover_at(ed: &Editor, x: f32, y: f32, width: f32, height: f32): i32 {
+    let extra = SCROLLBAR_HOVER_W - SCROLLBAR_W
     if git_log_panel_hit(ed, x, y, width, height) {
+        let bg = git_log_branch_scrollbar_geom(ed, width, height)
+        if bg.max_scroll > 0i32 && x >= bg.track_x - extra && x <= bg.track_x + SCROLLBAR_W && y >= bg.thumb_y && y <= bg.thumb_y + bg.thumb_h {
+            return SCROLL_HOVER_GIT_BRANCH
+        }
+        let cg = git_log_commit_scrollbar_geom(ed, width, height)
+        if cg.max_scroll > 0i32 && x >= cg.track_x - extra && x <= cg.track_x + SCROLLBAR_W && y >= cg.thumb_y && y <= cg.thumb_y + cg.thumb_h {
+            return SCROLL_HOVER_GIT_COMMITS
+        }
+        let dg = git_log_detail_scrollbar_geom(ed, width, height)
+        if dg.max_scroll > 0i32 && x >= dg.track_x - extra && x <= dg.track_x + SCROLLBAR_W && y >= dg.thumb_y && y <= dg.thumb_y + dg.thumb_h {
+            return SCROLL_HOVER_GIT_DETAIL
+        }
         return SCROLL_HOVER_NONE
     }
-    let extra = SCROLLBAR_HOVER_W - SCROLLBAR_W
     if ed.show_sidebar && sidebar_progress(ed) >= 1.0f32 {
         let sg = sidebar_scrollbar_geom(ed, height)
         if sg.max_scroll > 0i32 && x >= sg.track_x - extra && x <= sg.track_x + SCROLLBAR_W && y >= sg.thumb_y && y <= sg.thumb_y + sg.thumb_h {
@@ -2454,6 +2708,19 @@ fn build_scm_nodes(ed: &Editor, theme: &Theme): Vec<Widget> {
     return nodes
 }
 
+fn git_log_scrollbar_thumb(g: &ScrollbarGeom, widened: bool, theme: &Theme): Widget {
+    let mut w = SCROLLBAR_W
+    let mut x = g.track_x
+    let mut color = theme.border_strong
+    if widened {
+        w = SCROLLBAR_HOVER_W
+        x = g.track_x - (SCROLLBAR_HOVER_W - SCROLLBAR_W)
+        color = theme.border_strong.mix(&theme.muted_foreground, SCROLLBAR_HOVER_MIX)
+    }
+    let radius = w * 0.5f32
+    return single(ui`<boxed absolute left="${x}" top="${g.thumb_y}" w="${w}" h="${g.thumb_h}" bg="${color}" rounded="${radius}"/>`)
+}
+
 /// 底部 Git 日志面板（参照 Winc 截图）：左侧分支树、中间提交列表+筛选、右侧提交详情与文件统计。
 fn build_git_log_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Widget {
     let ph = git_log_panel_height(ed, height)
@@ -2482,35 +2749,49 @@ fn build_git_log_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
     let mut branch_head: Vec<Widget> = Vec::new()
     branch_head.push(plain_span_widget("分支", theme.muted_foreground, 10.0f32))
     left_kids.push(single(ui`<container direction="row" h="20" pl="4" items_center>...${branch_head}</container>`))
-    let all_sel = ed.git_log_branch.len() == 0usize
-    let mut all_bg: Color? = None
-    if all_sel { all_bg = Some(theme.selection) }
-    let mut all_kids: Vec<Widget> = Vec::new()
-    all_kids.push(single(ui`<icon src="git_branch" size="12" text_color="${if all_sel { theme.accent } else { theme.muted_foreground }}"/>`))
-    all_kids.push(plain_span_widget("全部分支", if all_sel { theme.foreground } else { theme.muted_foreground }, 11.0f32))
-    left_kids.push(single(ui`<container direction="row" w_fill h="${GIT_LOG_BRANCH_ROW_H}" pl="4" pr="4" gap="5" items_center rounded="4" bg="${all_bg}">...${all_kids}</container>`))
-    // 左侧分支列表按可视高度截断（面板不再走 overflow_hidden 裁剪图层，显式限制行数避免溢出到状态栏）。
-    let mut branch_budget = ((ph - GIT_LOG_HEADER_H - 12.0f32 - 20.0f32) / GIT_LOG_BRANCH_ROW_H) as usize
-    if branch_budget < 1usize { branch_budget = 1usize }
-    let mut bi = 0usize
-    while bi < ed.git_branches.len() && bi + 1usize < branch_budget {
-        let br = ed.git_branches[bi]
-        let sel = ed.git_log_branch == br.name
-        let mut bg: Color? = None
-        if sel { bg = Some(theme.selection) }
-        let mut bk: Vec<Widget> = Vec::new()
-        if br.current {
-            bk.push(single(ui`<boxed w="5" h="5" bg="${theme.accent}" rounded="3"/>`))
+    // 左侧分支列表按可视行数切片渲染（无 overflow_hidden 裁剪层；行数超出时由滚动条/滚轮滚动）。
+    let branch_vis = git_log_branch_visible_rows(ed, height)
+    let branch_total = git_log_branch_total_rows(ed)
+    let mut branch_max = 0usize
+    if branch_total > branch_vis {
+        branch_max = branch_total - branch_vis
+    }
+    let mut branch_scroll = ed.git_log_branch_scroll
+    if branch_scroll > branch_max {
+        branch_scroll = branch_max
+    }
+    let mut brow = branch_scroll
+    let mut bshown = 0usize
+    while brow < branch_total && bshown < branch_vis {
+        if brow == 0usize {
+            let all_sel = ed.git_log_branch.len() == 0usize
+            let mut all_bg: Color? = None
+            if all_sel { all_bg = Some(theme.selection) }
+            let mut all_kids: Vec<Widget> = Vec::new()
+            all_kids.push(single(ui`<icon src="git_branch" size="12" text_color="${if all_sel { theme.accent } else { theme.muted_foreground }}"/>`))
+            all_kids.push(plain_span_widget("全部分支", if all_sel { theme.foreground } else { theme.muted_foreground }, 11.0f32))
+            left_kids.push(single(ui`<container direction="row" w_fill h="${GIT_LOG_BRANCH_ROW_H}" pl="4" pr="4" gap="5" items_center rounded="4" bg="${all_bg}">...${all_kids}</container>`))
         } else {
-            bk.push(single(ui`<boxed w="5" h="5" bg="${theme.muted_foreground.alpha(0.4f32)}" rounded="3"/>`))
+            let bi = brow - 1usize
+            let br = ed.git_branches[bi]
+            let sel = ed.git_log_branch == br.name
+            let mut bg: Color? = None
+            if sel { bg = Some(theme.selection) }
+            let mut bk: Vec<Widget> = Vec::new()
+            if br.current {
+                bk.push(single(ui`<boxed w="5" h="5" bg="${theme.accent}" rounded="3"/>`))
+            } else {
+                bk.push(single(ui`<boxed w="5" h="5" bg="${theme.muted_foreground.alpha(0.4f32)}" rounded="3"/>`))
+            }
+            bk.push(plain_span_widget(ellipsize_chars(br.name, branch_fit), if sel || br.current { theme.foreground } else { theme.muted_foreground }, 10.5f32))
+            if br.current {
+                bk.push(single(ui`<container w_fill h="1"/>`))
+                bk.push(plain_span_widget("当前", theme.accent, 9.0f32))
+            }
+            left_kids.push(single(ui`<container direction="row" w_fill h="${GIT_LOG_BRANCH_ROW_H}" pl="4" pr="4" gap="5" items_center rounded="4" bg="${bg}">...${bk}</container>`))
         }
-        bk.push(plain_span_widget(ellipsize_chars(br.name, branch_fit), if sel || br.current { theme.foreground } else { theme.muted_foreground }, 10.5f32))
-        if br.current {
-            bk.push(single(ui`<container w_fill h="1"/>`))
-            bk.push(plain_span_widget("当前", theme.accent, 9.0f32))
-        }
-        left_kids.push(single(ui`<container direction="row" w_fill h="${GIT_LOG_BRANCH_ROW_H}" pl="4" pr="4" gap="5" items_center rounded="4" bg="${bg}">...${bk}</container>`))
-        bi = bi + 1usize
+        brow = brow + 1usize
+        bshown = bshown + 1usize
     }
     let left_col = single(ui`<container direction="column" w="${branch_w}" h_fill p="6" gap="0">...${left_kids}</container>`)
 
@@ -2590,46 +2871,66 @@ fn build_git_log_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
     center_kids.push(commit_list)
     let center_col = single(ui`<container direction="column" w_fill h_fill gap="0">...${center_kids}</container>`)
 
-    // 右列：提交详情 + 改动文件列表
+    // 右列：提交详情 + 改动文件列表；按可视行数切片，内容超出时由详情滚动条/滚轮滚动。
     let mut detail_kids: Vec<Widget> = Vec::new()
+    let detail_vis = git_log_detail_visible_rows(ed, height)
+    let detail_total = git_log_detail_row_count(ed)
+    let mut detail_max = 0usize
+    if detail_total > detail_vis {
+        detail_max = detail_total - detail_vis
+    }
+    let mut detail_scroll = ed.git_log_detail_scroll
+    if detail_scroll > detail_max {
+        detail_scroll = detail_max
+    }
+    let mut meta_lines: Vec<(str, Color, f32)> = Vec::new()
+    let mut summary_index = -1i64
+    let mut detail_has_commit = false
     let copt = git_find_commit(ed, ed.git_log_selected)
     match copt {
         Some(c) => {
-            detail_kids.push(plain_span_widget("提交  " + c.short_hash, theme.muted_foreground, 10.0f32))
-            detail_kids.push(plain_span_widget(ellipsize_chars(c.subject, 36usize), theme.foreground, 12.0f32))
-            let extra = git_body_extra(ed.git_log_body, c.subject)
-            if extra.len() > 0usize {
-                detail_kids.push(plain_span_widget(extra, theme.muted_foreground, 10.0f32))
-            }
-            detail_kids.push(plain_span_widget(ellipsize_chars(c.author + " <" + c.email + ">", 40usize), theme.muted_foreground, 10.0f32))
-            detail_kids.push(plain_span_widget(git_blame_time_text(c.author_time, c.author_offset, now), theme.muted_foreground, 10.0f32))
-            let par = git_first_parent_short(c.parents)
-            if par.len() > 0usize {
-                detail_kids.push(plain_span_widget("父提交  " + par, theme.muted_foreground, 10.0f32))
-            }
-            if c.refs.len() > 0usize {
-                detail_kids.push(plain_span_widget("所在分支  " + ellipsize_chars(c.refs, 30usize), theme.accent, 10.0f32))
-            }
-            let mut adds = 0i64
-            let mut dels = 0i64
-            let mut fi = 0usize
-            while fi < ed.git_log_files.len() {
-                adds = adds + ed.git_log_files[fi].additions
-                dels = dels + ed.git_log_files[fi].deletions
-                fi = fi + 1usize
-            }
-            let mut sum_k: Vec<Widget> = Vec::new()
-            sum_k.push(plain_span_widget("更改了 " + to_string(ed.git_log_files.len() as i64) + " 个文件  ", theme.muted_foreground, 10.5f32))
-            sum_k.push(plain_span_widget("+" + to_string(adds), Color::hex(0x98c379), 10.5f32))
-            sum_k.push(plain_span_widget(" -" + to_string(dels), Color::hex(0xe06c75), 10.5f32))
-            detail_kids.push(single(ui`<container direction="row" w_fill h="18" gap="2" items_center>...${sum_k}</container>`))
-            let body_avail = ph - GIT_LOG_HEADER_H - 20.0f32
-            let files_avail = body_avail - 150.0f32
-            let mut max_files = (files_avail / 20.0f32) as usize
-            if max_files < 1usize { max_files = 1usize }
-            let mut fi2 = 0usize
-            while fi2 < ed.git_log_files.len() && fi2 < max_files {
-                let f = ed.git_log_files[fi2]
+            detail_has_commit = true
+            let m = git_log_detail_meta(ed, c, theme, now)
+            meta_lines = m.0
+            summary_index = m.1
+        }
+        None => {
+            let mut hint_k: Vec<Widget> = Vec::new()
+            hint_k.push(plain_span_widget("选择一个提交查看详情", theme.muted_foreground, 11.0f32))
+            detail_kids.push(single(ui`<container direction="row" w_fill h="${GIT_LOG_DETAIL_ROW_H}" items_center>...${hint_k}</container>`))
+        }
+    }
+    if detail_has_commit {
+        let mut adds = 0i64
+        let mut dels = 0i64
+        let mut fi = 0usize
+        while fi < ed.git_log_files.len() {
+            adds = adds + ed.git_log_files[fi].additions
+            dels = dels + ed.git_log_files[fi].deletions
+            fi = fi + 1usize
+        }
+        let mut drow = detail_scroll
+        let mut dend = detail_scroll + detail_vis
+        if dend > detail_total {
+            dend = detail_total
+        }
+        while drow < dend {
+            if drow < meta_lines.len() {
+                if drow as i64 == summary_index {
+                    let mut sum_k: Vec<Widget> = Vec::new()
+                    sum_k.push(plain_span_widget("更改了 " + to_string(ed.git_log_files.len() as i64) + " 个文件  ", theme.muted_foreground, 10.5f32))
+                    sum_k.push(plain_span_widget("+" + to_string(adds), Color::hex(0x98c379), 10.5f32))
+                    sum_k.push(plain_span_widget(" -" + to_string(dels), Color::hex(0xe06c75), 10.5f32))
+                    detail_kids.push(single(ui`<container direction="row" w_fill h="${GIT_LOG_DETAIL_ROW_H}" gap="2" items_center>...${sum_k}</container>`))
+                } else {
+                    let ml = meta_lines[drow]
+                    let mut lk: Vec<Widget> = Vec::new()
+                    lk.push(plain_span_widget(ml.0, ml.1, ml.2))
+                    detail_kids.push(single(ui`<container direction="row" w_fill h="${GIT_LOG_DETAIL_ROW_H}" items_center>...${lk}</container>`))
+                }
+            } else {
+                let fidx = drow - meta_lines.len()
+                let f = ed.git_log_files[fidx]
                 let mut fk: Vec<Widget> = Vec::new()
                 fk.push(single(ui`<icon src="${file_icon_name(f.path)}" size="12" text_color="${file_icon_color(f.path, theme)}"/>`))
                 fk.push(plain_span_widget(ellipsize_chars(f.path, 26usize), theme.foreground, 10.5f32))
@@ -2644,15 +2945,12 @@ fn build_git_log_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
                         fk.push(plain_span_widget("-" + to_string(f.deletions), Color::hex(0xe06c75), 10.0f32))
                     }
                 }
-                detail_kids.push(single(ui`<container direction="row" w_fill h="17" pl="2" pr="2" gap="4" items_center rounded="3">...${fk}</container>`))
-                fi2 = fi2 + 1usize
+                detail_kids.push(single(ui`<container direction="row" w_fill h="${GIT_LOG_DETAIL_ROW_H}" pl="2" pr="2" gap="4" items_center rounded="3">...${fk}</container>`))
             }
-        },
-        None => {
-            detail_kids.push(plain_span_widget("选择一个提交查看详情", theme.muted_foreground, 11.0f32))
-        },
+            drow = drow + 1usize
+        }
     }
-    let detail_col = single(ui`<container direction="column" w="${git_log_detail_w(width)}" h_fill p="10" gap="3">...${detail_kids}</container>`)
+    let detail_col = single(ui`<container direction="column" w="${git_log_detail_w(width)}" h_fill p="10" gap="0">...${detail_kids}</container>`)
 
     let mut body_kids: Vec<Widget> = Vec::new()
     body_kids.push(left_col)
@@ -3541,6 +3839,19 @@ fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32, inc
     }
     if include_chrome && ed.git_log_visible {
         ws_kids.push(build_git_log_panel(ed, width, height, &theme))
+        // 日志面板三列各自的可滚动区域滚动条（悬停该列出现，拖拽/悬停滑块加宽变色，与侧栏/编辑区一致）。
+        let bg = git_log_branch_scrollbar_geom(ed, width, height)
+        if bg.max_scroll > 0i32 && (ed.scroll_hover == SCROLL_HOVER_GIT_BRANCH || ed.scrollbar_hover == SCROLL_HOVER_GIT_BRANCH) {
+            ws_kids.push(git_log_scrollbar_thumb(&bg, ed.scrollbar_hover == SCROLL_HOVER_GIT_BRANCH, &theme))
+        }
+        let cg = git_log_commit_scrollbar_geom(ed, width, height)
+        if cg.max_scroll > 0i32 && (ed.scroll_hover == SCROLL_HOVER_GIT_COMMITS || ed.scrollbar_hover == SCROLL_HOVER_GIT_COMMITS) {
+            ws_kids.push(git_log_scrollbar_thumb(&cg, ed.scrollbar_hover == SCROLL_HOVER_GIT_COMMITS, &theme))
+        }
+        let dg = git_log_detail_scrollbar_geom(ed, width, height)
+        if dg.max_scroll > 0i32 && (ed.scroll_hover == SCROLL_HOVER_GIT_DETAIL || ed.scrollbar_hover == SCROLL_HOVER_GIT_DETAIL) {
+            ws_kids.push(git_log_scrollbar_thumb(&dg, ed.scrollbar_hover == SCROLL_HOVER_GIT_DETAIL, &theme))
+        }
     }
     if include_chrome {
         let mut chrome_kids: Vec<Widget> = Vec::new()

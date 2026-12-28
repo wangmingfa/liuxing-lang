@@ -1035,3 +1035,15 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 | 常规编辑整帧（对照） | 28ms | 28ms |
 
 - **回归**：`interaction_check::check_git_panels` 补 `git_commit_detail` 正文/文件统计与独立 `git_commit_body`/`git_commit_files` 一致、`git_log_panel_data` 返回分支/提交条数、详情缓存命中（重复选中不覆盖已加载正文）断言；`lx check packages/linc` 44 项通过、`interaction_check=ok`、`check-quick.sh linc` 全绿；无头快照 `/tmp/linc-gitlog-perf.png` 确认圆角与列对齐未回归；踩坑记录见 `docs/pitfalls/linc-git-log-open-lag-v1.md`。
+
+## 57. 2026-12-28 Git 日志面板三列滚动条与分列滚动
+
+- **需求**：Git 日志面板中所有支持滚动的区域（左侧分支列、中间提交列表、右侧提交详情）都要有滚动条，并真正支持滚轮/拖拽滚动。
+- **不改性能前提**：延续 §56 结论，不在日志面板内重新引入 `overflow_hidden` 离屏裁剪层；分支列与详情列改为按各自滚动偏移切片渲染，只构建当前可见行；仍用固定行高显式计算可见行数。
+- **几何与状态（`view.lx` / `editor.lx`）**：
+  - 分支列：`git_log_branch_visible_rows(ed, height)` 与 `git_log_branch_total_rows(ed)`（含「全部分支」行），`Editor.git_log_branch_scroll`；`git_log_branch_scrollbar_geom` 轨道贴分支列右缘。分支行命中按 `row = rel/22 + branch_scroll` 映射到「全部分支」或 `GitBranchInfo` 索引，切换分支时滚动归零。
+  - 提交列：抽出 `git_log_commit_visible_rows(ed, height)` 供几何、滚轮与测试共用；`git_log_commit_scrollbar_geom` 轨道贴提交列右缘，沿用 `Editor.git_log_scroll`。
+  - 详情列：统一 19px 行高（`GIT_LOG_DETAIL_ROW_H`）、内边距 10/gap 0，`git_log_detail_meta` 组装作者/时间/父提交/分支/摘要/文件行，`git_log_detail_visible_rows` 与 `git_log_detail_row_count` 计算溢出，`Editor.git_log_detail_scroll`；`git_log_detail_scrollbar_geom` 轨道贴详情列（面板）右缘；选中不同提交时详情滚动归零。
+  - 滚动条样式复用侧栏/编辑区口径：默认隐藏，鼠标悬停对应滚动列时显示 6px 胶囊滑块，悬停滑块加宽到 8px 并变色，可按住拖拽；`scroll_hover`/`scrollbar_hover` 区域上限扩展到 6，新增 `SCROLL_HOVER_GIT_BRANCH=4`、`SCROLL_HOVER_GIT_COMMITS=5`、`SCROLL_HOVER_GIT_DETAIL=6`。
+- **交互（`app.lx`）**：滚轮先经 `git_log_area_at` 按列分流——分支列滚分支、详情列滚详情、中间提交列滚提交；鼠标按下新增 `git_log_scrollbar_hit_at` 分支，按对应轨道设置 `scroll_drag_mode=4/5/6` 与 `scrollbar_grab_offset`，拖拽按 `scrollbar_offset_for_y` 更新偏移并保持滑块悬停；列区域判定排除面板标题与筛选框。
+- **回归**：`interaction_check::check_git_panels` 断言无溢出时三列 `max_scroll==0`；构造分支/提交/文件溢出后分别验证三列按可见行滚动与偏移钳制、列区域命中、滑块悬停命中（含滚动偏移变化后的几何）、轨道/滑块命中返回对应 `SCROLL_HOVER_GIT_*`；`lx check packages/linc`、`interaction_check=ok`、`check-quick.sh linc` 通过。
