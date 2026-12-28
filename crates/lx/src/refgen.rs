@@ -258,13 +258,13 @@ static BUILTIN_GLOBALS: &[BuiltinRow] = &[
     },
     BuiltinRow {
         name: "with_timeout",
-        sig: "with_timeout(f, ms: i64): Timeout<T>",
-        doc: "给 future 加超时，结果包成 Timeout。",
+        sig: "with_timeout(deadline: i64, f): Future<T>",
+        doc: "给 future 加超时；纯内层 `.await` 抛 `Timeout`（`Expired`），内层可抛 `E` 时抛 `TimeoutError<E>`（`Expired | Inner(E)`）。",
     },
     BuiltinRow {
         name: "race",
-        sig: "race(a, b)",
-        doc: "两个 future 竞速，先完成者胜出。",
+        sig: "race(a, b): Future<T>",
+        doc: "两个 future 竞速，先完成者胜出；任一分支可抛时 `.await` 抛其错误（两分支错误类型需兼容，否则 LX0352）。",
     },
 ];
 
