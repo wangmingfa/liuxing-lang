@@ -117,3 +117,11 @@ fn raise_iter_consumers_run() {
         "12\ntrue\ntrue\n3\n2\n30\n2\n1\n11\n-1\nerr_fe\ntrue\nfalse\n1\n0\n-1\n0\n0\n-1\n"
     );
 }
+
+#[test]
+fn raise_iter_lazy_run() {
+    assert_eq!(
+        run_core("raise_iter_lazy.lx"),
+        "2\n4\n6\n12\n5\n2\n2\n3\n6\n6\n3\n3\n9\n6\n3\ncaught\n0\n-9\n0\n0\n0\n99\n"
+    );
+}

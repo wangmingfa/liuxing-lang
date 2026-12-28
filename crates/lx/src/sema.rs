@@ -8819,7 +8819,7 @@ impl Checker {
         // 迭代器句柄也是借用的载体：`let it = v.iter()` 之后写 v 应当冲突，
         // 而 `let n = v.iter().count()` 的迭代器止于本语句，不登记借用。
         let binds_iter = matches!(&bind_ty, Ty::Named { name, args }
-            if name == "Iter" && args.len() == 1);
+            if name == "Iter" && (args.len() == 1 || args.len() == 2));
         if is_direct_ref || binds_iter {
             let pending = std::mem::take(&mut self.pending_borrows);
             for id in pending {
@@ -9019,11 +9019,58 @@ impl Checker {
         self.scopes.pop();
     }
 
+    fn make_iter_ty(elem: Ty, err: Option<Ty>) -> Ty {
+        let mut args = vec![elem];
+        if let Some(e) = err {
+            args.push(e);
+        }
+        Ty::Named {
+            name: "Iter".into(),
+            args,
+        }
+    }
+
+    fn iter_parts(&self, t: &Ty) -> Option<(Ty, Option<Ty>)> {
+        match t {
+            Ty::Named { name, args } if name == "Iter" && (args.len() == 1 || args.len() == 2) => {
+                Some((args[0].clone(), args.get(1).cloned()))
+            }
+            _ => None,
+        }
+    }
+
+    fn merge_iter_err(&mut self, a: Option<Ty>, b: Option<Ty>) -> Option<Ty> {
+        match (a, b) {
+            (None, x) | (x, None) => x,
+            (Some(a), Some(b)) => {
+                if a.is_error() {
+                    Some(b)
+                } else if b.is_error() {
+                    Some(a)
+                } else if self.compatible(&a, &b) {
+                    Some(a)
+                } else {
+                    self.err(
+                        "LX0352",
+                        format!(
+                            "迭代器链上的错误类型不一致：`{}` 与 `{}`；请在某处用 `or {{ … }}` 就地处理后再接入",
+                            a.render(),
+                            b.render()
+                        ),
+                    );
+                    Some(Ty::Error)
+                }
+            }
+        }
+    }
+
     fn iter_elem(&self, t: &Ty) -> Option<Ty> {
         match t {
             Ty::Named { name, args } if name == "Range" && args.len() == 1 => Some(args[0].clone()),
             Ty::Named { name, args } if name == "Vec" && args.len() == 1 => Some(args[0].clone()),
-            Ty::Named { name, args } if name == "Iter" && args.len() == 1 => Some(args[0].clone()),
+            Ty::Named { name, args } if name == "Iter" && (args.len() == 1 || args.len() == 2) => {
+                Some(args[0].clone())
+            }
             Ty::Array(e, _) => Some((**e).clone()),
             Ty::Slice(e) => Some((**e).clone()),
             Ty::Dyn {
@@ -9668,7 +9715,9 @@ impl Checker {
                         declare_rest(self, &e);
                     }
                     Ty::Named { name, args }
-                        if (name == "Vec" || name == "Iter") && args.len() == 1 =>
+                        if (name == "Vec" || name == "Iter")
+                            && (name == "Vec" && args.len() == 1
+                                || name == "Iter" && (args.len() == 1 || args.len() == 2)) =>
                     {
                         for p in items.iter() {
                             self.bind_pat(p, &args[0], mutable, was_borrowed);
@@ -17115,8 +17164,9 @@ impl Checker {
                 let elem = targs[0].clone();
                 return self.rawbuf_method(base, name, args, &elem);
             }
-            if tname == "Iter" && targs.len() == 1 {
+            if tname == "Iter" && (targs.len() == 1 || targs.len() == 2) {
                 let elem = targs[0].clone();
+                let iter_err = targs.get(1).cloned();
                 // 每次消费迭代器都算对它的一次使用：借用存续区间靠这个点往后推，
                 // 否则 `let it = v.iter()` 的共享借用会在下一次写 v 之前就"结束"了。
                 if let Some((local, path)) = self.place_path(base) {
@@ -17127,6 +17177,9 @@ impl Checker {
                         if !args.is_empty() {
                             self.err("LX0210", "`next` 不接受参数");
                         }
+                        if let Some(er) = &iter_err {
+                            self.pending_call_err = Some(er.clone());
+                        }
                         return Ty::Named {
                             name: "Option".into(),
                             args: vec![elem],
@@ -17135,6 +17188,9 @@ impl Checker {
                     "collect" => {
                         if !args.is_empty() {
                             self.err("LX0210", "`collect` 不接受参数");
+                        }
+                        if let Some(er) = &iter_err {
+                            self.pending_call_err = Some(er.clone());
                         }
                         return Ty::Named {
                             name: "Vec".into(),
@@ -17145,28 +17201,25 @@ impl Checker {
                         if !args.is_empty() {
                             self.err("LX0210", "`count` 不接受参数");
                         }
+                        if let Some(er) = &iter_err {
+                            self.pending_call_err = Some(er.clone());
+                        }
                         return Ty::Int(IntTy::Usize);
                     }
                     "map" => {
                         if args.len() != 1 {
                             self.err("LX0210", "`map` 需要 1 个闭包参数");
                         }
-                        // 惰性适配器暂不携带错误位：先按 raise? 推断效应，若会抛错则
-                        // 明确报 LX0351（而不是让 codegen 按纯回调误读 Result）。
                         let (out, eff) = args
                             .first()
                             .map(|a| self.closure_ret_eff_of(a, &[elem.clone()], name, Eff::Poly))
                             .unwrap_or((Ty::Error, Eff::Pure));
-                        if matches!(eff, Eff::Raise(_)) {
-                            self.err(
-                                "LX0351",
-                                "`Iter::map` 是惰性适配器，暂不支持抛错闭包；请先 `collect()` 后用 `Vec::map`（已支持 raise），或改用急切消费端 `for_each`/`fold`/`find` 等",
-                            );
-                        }
-                        return Ty::Named {
-                            name: "Iter".into(),
-                            args: vec![out],
+                        let cb_err = match eff {
+                            Eff::Raise(e) => Some(*e),
+                            _ => None,
                         };
+                        let err = self.merge_iter_err(iter_err.clone(), cb_err);
+                        return Self::make_iter_ty(out, err);
                     }
                     // 适配器：倒序遍历。句柄里没有反向游标、上游有多长事先也不知道，
                     // 所以 `rev` 一构造就把上游整条抽进内部缓冲，再倒着吐（同 Rust
@@ -17175,10 +17228,7 @@ impl Checker {
                         if !args.is_empty() {
                             self.err("LX0210", "`rev` 不接受参数");
                         }
-                        return Ty::Named {
-                            name: "Iter".into(),
-                            args: vec![elem],
-                        };
+                        return Self::make_iter_ty(elem, iter_err);
                     }
                     // 适配器：每个元素摊成一个子迭代器，再逐个掏空（同 Rust `flat_map`）。
                     // 结果元素类型取自闭包返回的 `Iter<U>` 的 `U`——闭包体反推，
@@ -17191,17 +17241,13 @@ impl Checker {
                             .first()
                             .map(|a| self.closure_ret_eff_of(a, &[elem.clone()], name, Eff::Poly))
                             .unwrap_or((Ty::Error, Eff::Pure));
-                        if matches!(eff, Eff::Raise(_)) {
-                            self.err(
-                                "LX0351",
-                                "`Iter::flat_map` 是惰性适配器，暂不支持抛错闭包；请把抛错逻辑移到急切消费端（`for_each`/`fold`/`find` 等）里，或先用纯闭包摊平",
-                            );
-                        }
-                        let out = match &ret {
-                            Ty::Named { name: n2, args: a2 } if n2 == "Iter" && a2.len() == 1 => {
-                                a2[0].clone()
+                        let (out, inner_err) = match &ret {
+                            Ty::Named { name: n2, args: a2 }
+                                if n2 == "Iter" && (a2.len() == 1 || a2.len() == 2) =>
+                            {
+                                (a2[0].clone(), a2.get(1).cloned())
                             }
-                            Ty::Error => Ty::Error,
+                            Ty::Error => (Ty::Error, None),
                             other => {
                                 self.err(
                                     "LX0211",
@@ -17210,13 +17256,16 @@ impl Checker {
                                         other.render()
                                     ),
                                 );
-                                Ty::Error
+                                (Ty::Error, None)
                             }
                         };
-                        return Ty::Named {
-                            name: "Iter".into(),
-                            args: vec![out],
+                        let cb_err = match eff {
+                            Eff::Raise(e) => Some(*e),
+                            _ => None,
                         };
+                        let err = self.merge_iter_err(iter_err.clone(), cb_err);
+                        let err = self.merge_iter_err(err, inner_err);
+                        return Self::make_iter_ty(out, err);
                     }
                     "filter" => {
                         if args.len() != 1 {
@@ -17228,17 +17277,16 @@ impl Checker {
                             if !ret.is_error() && !self.compatible(&ret, &Ty::Bool) {
                                 self.err("LX0211", "`filter` 需要一个 `fn(T): bool` 闭包");
                             }
-                            if matches!(eff, Eff::Raise(_)) {
-                                self.err(
-                                    "LX0351",
-                                    "`Iter::filter` 是惰性适配器，暂不支持抛错闭包；请先 `collect()` 后用 `Vec::filter`（已支持 raise），或改用急切消费端 `for_each`/`fold`/`find` 等",
-                                );
-                            }
+                            let cb_err = match eff {
+                                Eff::Raise(e) => Some(*e),
+                                _ => None,
+                            };
+                            return Self::make_iter_ty(
+                                elem,
+                                self.merge_iter_err(iter_err.clone(), cb_err),
+                            );
                         }
-                        return Ty::Named {
-                            name: "Iter".into(),
-                            args: vec![elem],
-                        };
+                        return Self::make_iter_ty(elem, iter_err);
                     }
                     "take" | "skip" => {
                         if args.len() != 1 {
@@ -17250,20 +17298,14 @@ impl Checker {
                                 self.err("LX0229", format!("`{name}` 的数量必须是整数"));
                             }
                         }
-                        return Ty::Named {
-                            name: "Iter".into(),
-                            args: vec![elem],
-                        };
+                        return Self::make_iter_ty(elem, iter_err);
                     }
                     "enumerate" => {
                         if !args.is_empty() {
                             self.err("LX0210", "`enumerate` 不接受参数");
                         }
                         let pair = Ty::Tuple(vec![Ty::Int(IntTy::Usize), elem]);
-                        return Ty::Named {
-                            name: "Iter".into(),
-                            args: vec![pair],
-                        };
+                        return Self::make_iter_ty(pair, iter_err);
                     }
                     "zip" => {
                         if args.len() != 1 {
@@ -17273,11 +17315,13 @@ impl Checker {
                             .first()
                             .map(|a| self.expr(a, None))
                             .unwrap_or(Ty::Error);
-                        let o = match &other {
-                            Ty::Named { name: n2, args: a2 } if n2 == "Iter" && a2.len() == 1 => {
-                                a2[0].clone()
+                        let (o, other_err) = match &other {
+                            Ty::Named { name: n2, args: a2 }
+                                if n2 == "Iter" && (a2.len() == 1 || a2.len() == 2) =>
+                            {
+                                (a2[0].clone(), a2.get(1).cloned())
                             }
-                            Ty::Error => Ty::Error,
+                            Ty::Error => (Ty::Error, None),
                             _ => {
                                 self.err(
                                     "LX0211",
@@ -17286,14 +17330,12 @@ impl Checker {
                                         other.render()
                                     ),
                                 );
-                                Ty::Unit
+                                (Ty::Unit, None)
                             }
                         };
                         let pair = Ty::Tuple(vec![elem, o]);
-                        return Ty::Named {
-                            name: "Iter".into(),
-                            args: vec![pair],
-                        };
+                        let err = self.merge_iter_err(iter_err.clone(), other_err);
+                        return Self::make_iter_ty(pair, err);
                     }
                     // 适配器：首尾相接两条链，元素类型必须一致（同 Rust `chain`）
                     "chain" => {
@@ -17304,11 +17346,13 @@ impl Checker {
                             .first()
                             .map(|a| self.expr(a, None))
                             .unwrap_or(Ty::Error);
-                        let o = match &other {
-                            Ty::Named { name: n2, args: a2 } if n2 == "Iter" && a2.len() == 1 => {
-                                a2[0].clone()
+                        let (o, other_err) = match &other {
+                            Ty::Named { name: n2, args: a2 }
+                                if n2 == "Iter" && (a2.len() == 1 || a2.len() == 2) =>
+                            {
+                                (a2[0].clone(), a2.get(1).cloned())
                             }
-                            Ty::Error => Ty::Error,
+                            Ty::Error => (Ty::Error, None),
                             _ => {
                                 self.err(
                                     "LX0211",
@@ -17319,7 +17363,7 @@ impl Checker {
                                 );
                                 // 报 Error 而不是 Unit：下面还有一条「两侧元素类型
                                 // 不一致」，已经报过错就别再叠一条噪音。
-                                Ty::Error
+                                (Ty::Error, None)
                             }
                         };
                         if !o.is_error() && o != elem {
@@ -17332,10 +17376,8 @@ impl Checker {
                                 ),
                             );
                         }
-                        return Ty::Named {
-                            name: "Iter".into(),
-                            args: vec![elem],
-                        };
+                        let err = self.merge_iter_err(iter_err.clone(), other_err);
+                        return Self::make_iter_ty(elem, err);
                     }
                     // 适配器：每 `n` 个取一个（首个必取，之后丢 `n-1` 个）；`n < 1` 按 1
                     "step_by" => {
@@ -17348,10 +17390,7 @@ impl Checker {
                                 self.err("LX0229", "`step_by` 的步长必须是整数");
                             }
                         }
-                        return Ty::Named {
-                            name: "Iter".into(),
-                            args: vec![elem],
-                        };
+                        return Self::make_iter_ty(elem, iter_err);
                     }
                     // 消费端：跳过前 `n` 个、返回第 `n` 个（0 基）；
                     // 空流 / 越界 / 负数一律 `None`（与 `Vec::get` 对负下标同口径）。
@@ -17365,6 +17404,9 @@ impl Checker {
                                 self.err("LX0229", "`nth` 的下标必须是整数");
                             }
                         }
+                        if let Some(er) = &iter_err {
+                            self.pending_call_err = Some(er.clone());
+                        }
                         return Ty::Named {
                             name: "Option".into(),
                             args: vec![elem],
@@ -17375,6 +17417,9 @@ impl Checker {
                     "last" => {
                         if !args.is_empty() {
                             self.err("LX0210", "`last` 不接受参数");
+                        }
+                        if let Some(er) = &iter_err {
+                            self.pending_call_err = Some(er.clone());
                         }
                         return Ty::Named {
                             name: "Option".into(),
@@ -17403,8 +17448,12 @@ impl Checker {
                                 ),
                             );
                         }
-                        if let Eff::Raise(e) = eff {
-                            self.pending_call_err = Some(*e);
+                        let cb_err = match eff {
+                            Eff::Raise(e) => Some(*e),
+                            _ => None,
+                        };
+                        if let Some(er) = self.merge_iter_err(iter_err.clone(), cb_err) {
+                            self.pending_call_err = Some(er);
                         }
                         return acc;
                     }
@@ -17430,8 +17479,12 @@ impl Checker {
                                 },
                             );
                         }
-                        if let Eff::Raise(e) = eff {
-                            self.pending_call_err = Some(*e);
+                        let cb_err = match eff {
+                            Eff::Raise(e) => Some(*e),
+                            _ => None,
+                        };
+                        if let Some(er) = self.merge_iter_err(iter_err.clone(), cb_err) {
+                            self.pending_call_err = Some(er);
                         }
                         return want_ret;
                     }
@@ -17446,8 +17499,12 @@ impl Checker {
                         if !ret.is_error() && !self.compatible(&ret, &Ty::Bool) {
                             self.err("LX0211", format!("`{name}` 需要一个 `fn(T): bool` 闭包"));
                         }
-                        if let Eff::Raise(e) = eff {
-                            self.pending_call_err = Some(*e);
+                        let cb_err = match eff {
+                            Eff::Raise(e) => Some(*e),
+                            _ => None,
+                        };
+                        if let Some(er) = self.merge_iter_err(iter_err.clone(), cb_err) {
+                            self.pending_call_err = Some(er);
                         }
                         return match name {
                             "position" => Ty::Named {
@@ -17471,19 +17528,16 @@ impl Checker {
                             if !ret.is_error() && !self.compatible(&ret, &Ty::Bool) {
                                 self.err("LX0211", format!("`{name}` 需要一个 `fn(T): bool` 闭包"));
                             }
-                            if matches!(eff, Eff::Raise(_)) {
-                                self.err(
-                                    "LX0351",
-                                    format!(
-                                        "`Iter::{name}` 是惰性适配器，暂不支持抛错闭包；请先用纯谓词筛选，或在急切消费端（`for_each`/`fold`/`find` 等）里抛错"
-                                    ),
-                                );
-                            }
+                            let cb_err = match eff {
+                                Eff::Raise(e) => Some(*e),
+                                _ => None,
+                            };
+                            return Self::make_iter_ty(
+                                elem,
+                                self.merge_iter_err(iter_err.clone(), cb_err),
+                            );
                         }
-                        return Ty::Named {
-                            name: "Iter".into(),
-                            args: vec![elem],
-                        };
+                        return Self::make_iter_ty(elem, iter_err);
                     }
                     "find_map" => {
                         if args.len() != 1 {
@@ -17494,8 +17548,12 @@ impl Checker {
                             .first()
                             .map(|a| self.closure_ret_eff_of(a, &[elem.clone()], name, Eff::Poly))
                             .unwrap_or((Ty::Error, Eff::Pure));
-                        if let Eff::Raise(e) = eff {
-                            self.pending_call_err = Some(*e);
+                        let cb_err = match eff {
+                            Eff::Raise(e) => Some(*e),
+                            _ => None,
+                        };
+                        if let Some(er) = self.merge_iter_err(iter_err.clone(), cb_err) {
+                            self.pending_call_err = Some(er);
                         }
                         let u = match &ret {
                             Ty::Named { name: n2, args: a2 } if n2 == "Option" && a2.len() == 1 => {
@@ -17528,9 +17586,15 @@ impl Checker {
                             if !ret.is_error() && !self.compatible(&ret, &Ty::Bool) {
                                 self.err("LX0211", "`partition` 需要一个 `fn(T): bool` 闭包");
                             }
-                            if let Eff::Raise(e) = eff {
-                                self.pending_call_err = Some(*e);
+                            let cb_err = match eff {
+                                Eff::Raise(e) => Some(*e),
+                                _ => None,
+                            };
+                            if let Some(er) = self.merge_iter_err(iter_err.clone(), cb_err) {
+                                self.pending_call_err = Some(er);
                             }
+                        } else if let Some(er) = &iter_err {
+                            self.pending_call_err = Some(er.clone());
                         }
                         let v = Ty::Named {
                             name: "Vec".into(),
@@ -17552,9 +17616,15 @@ impl Checker {
                             if !ret.is_error() && !self.compatible(&ret, &elem) {
                                 self.err("LX0211", "`reduce` 需要一个 `fn(T, T): T` 闭包");
                             }
-                            if let Eff::Raise(e) = eff {
-                                self.pending_call_err = Some(*e);
+                            let cb_err = match eff {
+                                Eff::Raise(e) => Some(*e),
+                                _ => None,
+                            };
+                            if let Some(er) = self.merge_iter_err(iter_err.clone(), cb_err) {
+                                self.pending_call_err = Some(er);
                             }
+                        } else if let Some(er) = &iter_err {
+                            self.pending_call_err = Some(er.clone());
                         }
                         return Ty::Named {
                             name: "Option".into(),
@@ -17574,6 +17644,9 @@ impl Checker {
                                 ),
                             );
                         }
+                        if let Some(er) = &iter_err {
+                            self.pending_call_err = Some(er.clone());
+                        }
                         return elem;
                     }
                     "min" | "max" => {
@@ -17589,6 +17662,9 @@ impl Checker {
                                 ),
                             );
                         }
+                        if let Some(er) = &iter_err {
+                            self.pending_call_err = Some(er.clone());
+                        }
                         return Ty::Named {
                             name: "Option".into(),
                             args: vec![elem],
@@ -17598,14 +17674,14 @@ impl Checker {
                         if !args.is_empty() {
                             self.err("LX0210", "`peekable` 不接受参数");
                         }
-                        return Ty::Named {
-                            name: "Iter".into(),
-                            args: vec![elem],
-                        };
+                        return Self::make_iter_ty(elem, iter_err);
                     }
                     "peek" => {
                         if !args.is_empty() {
                             self.err("LX0210", "`peek` 不接受参数");
+                        }
+                        if let Some(er) = &iter_err {
+                            self.pending_call_err = Some(er.clone());
                         }
                         return Ty::Named {
                             name: "Option".into(),
@@ -17616,9 +17692,11 @@ impl Checker {
                         if !args.is_empty() {
                             self.err("LX0210", "`flatten` 不接受参数");
                         }
-                        let u = match &elem {
-                            Ty::Named { name: n2, args: a2 } if n2 == "Iter" && a2.len() == 1 => {
-                                a2[0].clone()
+                        let (u, inner_err) = match &elem {
+                            Ty::Named { name: n2, args: a2 }
+                                if n2 == "Iter" && (a2.len() == 1 || a2.len() == 2) =>
+                            {
+                                (a2[0].clone(), a2.get(1).cloned())
                             }
                             _ => {
                                 self.err(
@@ -17628,13 +17706,11 @@ impl Checker {
                                         elem.render()
                                     ),
                                 );
-                                Ty::Error
+                                (Ty::Error, None)
                             }
                         };
-                        return Ty::Named {
-                            name: "Iter".into(),
-                            args: vec![u],
-                        };
+                        let err = self.merge_iter_err(iter_err, inner_err);
+                        return Self::make_iter_ty(u, err);
                     }
                     _ => {}
                 }
@@ -21665,9 +21741,10 @@ fn builtin_traits() -> HashMap<String, Vec<String>> {
 fn builtin_intoiter_item(t: &Ty) -> Option<Ty> {
     match t {
         Ty::Array(e, _) | Ty::Slice(e) => Some((**e).clone()),
-        Ty::Named { name, args }
-            if (name == "Vec" || name == "Range" || name == "Iter") && args.len() == 1 =>
-        {
+        Ty::Named { name, args } if (name == "Vec" || name == "Range") && args.len() == 1 => {
+            Some(args[0].clone())
+        }
+        Ty::Named { name, args } if name == "Iter" && (args.len() == 1 || args.len() == 2) => {
             Some(args[0].clone())
         }
         Ty::Ref { inner, .. } => builtin_intoiter_item(inner),

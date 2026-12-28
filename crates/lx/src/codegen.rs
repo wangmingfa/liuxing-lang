@@ -191,6 +191,9 @@ enum TdItem {
     /// 定长数组的返回值包装结构体（`typedef struct { T a[N]; } lx_retarr_…`）。
     /// 见 `retarr_name`：数组不能整体返回，凡把数组当值带出函数的位置都用它。
     RetArr(CTy),
+    /// 迭代器句柄 typedef（可选第二项为可失败迭代器的错误类型）。
+    /// 放在同一套依赖排序里，`Result<Iter<T>, E>` 之类的类型才能等到句柄完整定义。
+    Iter(CTy, Option<CTy>),
 }
 
 impl CTy {
@@ -871,6 +874,9 @@ pub struct Codegen {
     iter_states: Vec<String>,
     iters: std::collections::HashSet<String>,
     iter_elem: HashMap<String, CTy>,
+    /// 可失败迭代器句柄名 -> 错误类型（`Iter<T, E>` 内部第二参数）
+    iter_err_ty: HashMap<String, CTy>,
+    iter_err_order: Vec<(String, CTy, CTy)>,
     map_order: Vec<(CTy, CTy)>,
     maps: std::collections::HashSet<String>,
     entry_order: Vec<(CTy, CTy)>,
@@ -2616,6 +2622,8 @@ fn generate_inner_full(
         iter_states: Vec::new(),
         iters: std::collections::HashSet::new(),
         iter_elem: HashMap::new(),
+        iter_err_ty: HashMap::new(),
+        iter_err_order: Vec::new(),
         map_order: Vec::new(),
         maps: std::collections::HashSet::new(),
         entry_order: Vec::new(),
@@ -5883,8 +5891,12 @@ impl Codegen {
                     let inner = self.cty_of(args.first()?)?;
                     return Some(CTy::ThreadHandle(Box::new(inner)));
                 }
-                if name == "Iter" && args.len() == 1 {
+                if name == "Iter" && (args.len() == 1 || args.len() == 2) {
                     let elem = self.cty_of(args.first()?)?;
+                    if let Some(er) = args.get(1) {
+                        let er = self.cty_of(er)?;
+                        return Some(CTy::Named(self.ensure_iter_err(&elem, &er)));
+                    }
                     return Some(CTy::Named(self.ensure_iter(&elem)));
                 }
                 if name == "Map" && args.len() == 2 {
@@ -12857,6 +12869,9 @@ static void lx_gc_keep_slow(void *payload) {
    因此任意适配器链上的句柄都能安全预取，不需要额外状态类型。 */
 #define LX_IT_NEXT(h, out) \
     ((h).pk_has ? ((h).pk_has = 0, *(out) = (h).pk_buf, true) : (h).nx((h).st, (out)))
+#define LX_IT_NEXT_SRC(s, h, out) \
+    (LX_IT_NEXT((h), (out)) ? true : \
+     (((h).errf && *(h).errf) ? (memcpy(&(s)->err, (h).errv, sizeof((s)->err)), (s)->failed = 1, false) : false))
 
 static inline __attribute__((always_inline)) void lx_gc_keep(void *payload) {
     if (!LX_GC_ON || !payload) return;
@@ -22204,12 +22219,17 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             self.out.push_str("/*__LX_TYPE_DEFS__*/\n");
         }
         for item in self.typedef_order() {
+            let is_iter_item = matches!(&item, TdItem::Iter(_, _));
             let ident = match &item {
                 TdItem::Enum(name) | TdItem::Struct(name) => name.clone(),
                 TdItem::Tuple(items) => tuple_name(items),
                 TdItem::RetArr(t) => retarr_name(t).unwrap_or_default(),
                 TdItem::Map(k, v) => format!("lx_map_{}_{}", mangle_ty(k), mangle_ty(v)),
                 TdItem::Entry(k, v) => format!("lx_entry_{}_{}", mangle_ty(k), mangle_ty(v)),
+                TdItem::Iter(elem, None) => format!("lx_iter_{}", mangle_ty(elem)),
+                TdItem::Iter(elem, Some(err)) => {
+                    format!("lx_iter_e_{}_{}", mangle_ty(elem), mangle_ty(err))
+                }
             };
             let mut chunk = String::new();
             match item {
@@ -22267,32 +22287,33 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                         k.c()
                     );
                 }
+                TdItem::Iter(ref elem, ref err) => {
+                    let name = match err {
+                        None => format!("lx_iter_{}", self.mangle(elem)),
+                        Some(er) => format!("lx_iter_e_{}_{}", self.mangle(elem), self.mangle(er)),
+                    };
+                    chunk = format!(
+                        "typedef struct {{ void *st; bool (*nx)(void *, {} *out); int pk_has; {} pk_buf; int *errf; void *errv; }} {name};\n\n",
+                        elem.c(),
+                        elem.c()
+                    );
+                }
             }
             if self.split {
-                self.split_type_chunks.push((vec![ident], chunk));
+                if is_iter_item {
+                    self.split_iter_chunks.push((vec![ident], chunk));
+                } else {
+                    self.split_type_chunks.push((vec![ident], chunk));
+                }
             } else {
                 self.out.push_str(&chunk);
             }
         }
 
-        // 迭代器句柄 typedef 必须先于 dyn vtable typedef 发射：trait 方法签名里
-        // 可以出现 `Iter<T>`（如 `IntoIterator::into_iter` 返回 `Iter<Self::Item>`）。
-        // 第九批：split 下按元素类型拆 chunk，公共头留占位符。
+        // 迭代器句柄 typedef 已并入上面的 TdItem 依赖排序发射（见 TdItem::Iter），
+        // 保证 `Result<Iter<T>, E>` 等载荷引用时句柄已完整定义；这里保留分割占位符。
         if self.split {
             self.out.push_str("/*__LX_ITER_TYPEDEFS__*/\n");
-        }
-        for elem in self.iter_order.clone() {
-            let name = format!("lx_iter_{}", self.mangle(&elem));
-            let line = format!(
-                "typedef struct {{ void *st; bool (*nx)(void *, {} *out); int pk_has; {} pk_buf; }} {name};\n\n",
-                elem.c(),
-                elem.c()
-            );
-            if self.split {
-                self.split_iter_chunks.push((vec![name], line));
-            } else {
-                self.out.push_str(&line);
-            }
         }
 
         self.emit_dyn_typedefs();
@@ -23871,6 +23892,12 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         for name in self.enum_order.clone() {
             self.td_visit(TdItem::Enum(name), &mut order, &mut done);
         }
+        for elem in self.iter_order.clone() {
+            self.td_visit(TdItem::Iter(elem, None), &mut order, &mut done);
+        }
+        for (_, elem, err) in self.iter_err_order.clone() {
+            self.td_visit(TdItem::Iter(elem, Some(err)), &mut order, &mut done);
+        }
         for (k, v) in self.map_order.clone() {
             self.td_visit(TdItem::Map(k, v), &mut order, &mut done);
         }
@@ -23888,6 +23915,10 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
             TdItem::Map(k, v) => format!("lx_map_{}_{}", mangle_ty(k), mangle_ty(v)),
             TdItem::Entry(k, v) => format!("lx_entry_{}_{}", mangle_ty(k), mangle_ty(v)),
             TdItem::RetArr(t) => retarr_name(t).unwrap_or_default(),
+            TdItem::Iter(elem, None) => format!("lx_iter_{}", mangle_ty(elem)),
+            TdItem::Iter(elem, Some(err)) => {
+                format!("lx_iter_e_{}_{}", mangle_ty(elem), mangle_ty(err))
+            }
         };
         if !done.insert(key) {
             return;
@@ -23948,6 +23979,14 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                 }
                 _ => Vec::new(),
             },
+            TdItem::Iter(elem, err) => {
+                let mut out = Vec::new();
+                self.td_deps(elem, &mut out);
+                if let Some(e) = err {
+                    self.td_deps(e, &mut out);
+                }
+                out
+            }
         };
         for d in deps {
             self.td_visit(d, order, done);
@@ -23962,6 +24001,16 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                     out.push(TdItem::Struct(n.clone()));
                 } else if self.enums.contains_key(n) {
                     out.push(TdItem::Enum(n.clone()));
+                } else if let Some(elem) = self
+                    .iter_order
+                    .iter()
+                    .find(|e| format!("lx_iter_{}", mangle_ty(e)) == *n)
+                {
+                    out.push(TdItem::Iter(elem.clone(), None));
+                } else if let Some((_, elem, err)) =
+                    self.iter_err_order.iter().find(|(name, _, _)| name == n)
+                {
+                    out.push(TdItem::Iter(elem.clone(), Some(err.clone())));
                 }
             }
             CTy::Tuple(items) => out.push(TdItem::Tuple(items.clone())),
@@ -27448,6 +27497,25 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         name
     }
 
+    fn ensure_iter_err(&mut self, elem: &CTy, err: &CTy) -> String {
+        let name = format!("lx_iter_e_{}_{}", self.mangle(elem), self.mangle(err));
+        if self.iters.insert(name.clone()) {
+            self.iter_err_order
+                .push((name.clone(), elem.clone(), err.clone()));
+        }
+        self.iter_elem.insert(name.clone(), elem.clone());
+        self.iter_err_ty.insert(name.clone(), err.clone());
+        name
+    }
+
+    fn iter_err_of(&self, hname: &str) -> Option<CTy> {
+        self.iter_err_ty.get(hname).cloned()
+    }
+
+    fn lx_it_src(body: &str) -> String {
+        body.replace("LX_IT_NEXT(", "LX_IT_NEXT_SRC(s, ")
+    }
+
     /// B9.2b：为一次迭代器适配器调用生成状态结构与 `next` 函数，并返回
     /// 「堆分配状态 + 初始化 + 组装句柄」的语句表达式。
     /// 状态走 `lx_gc_alloc`，因此里面存的闭包/上游状态指针能被扫描到。
@@ -27487,16 +27555,33 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         inits: &str,
         out_elem: &CTy,
         body: &str,
+        out_err: Option<&CTy>,
     ) -> String {
         let st = self.iter_state_type_name(id);
         // 成员列表必须以分号收尾，否则 C 报 "expected ';' at end of declaration list"
-        let fields = if fields.trim_end().ends_with(';') {
+        let mut fields = if fields.trim_end().ends_with(';') {
             fields.to_string()
         } else {
             format!("{fields};")
         };
-        let hname = self.ensure_iter(out_elem);
+        let hname = if let Some(er) = out_err {
+            fields.push_str(&format!(" {} err; int failed;", er.c()));
+            self.ensure_iter_err(out_elem, er)
+        } else {
+            // 纯迭代器的状态也保留 failed 标志（恒为 0）：部分共享的状态函数体
+            // 会统一做 `if (s->failed) return false;` 防御，避免为纯/可失败各写一套。
+            fields.push_str(" int failed;");
+            self.ensure_iter(out_elem)
+        };
+        let body_owned;
+        let body = if out_err.is_some() {
+            body_owned = format!("if (s->failed) return false; {}", Self::lx_it_src(body));
+            body_owned.as_str()
+        } else {
+            body
+        };
         let o = out_elem.c();
+        let inits = format!("_sp{id}->failed = 0; {inits}");
         // 状态结构体要能在函数体里 sizeof，故 typedef 与 next 前置声明进前导区，
         // 定义本身仍交给 mono_bodies（函数体之后）。
         // C14 增量第二批：切分模式下状态类型/next 定义都只属于当前单元，typedef
@@ -27523,9 +27608,16 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                 format!("{vis}bool {st}_nx(void *p, {o} *out) {{ {st} *s = ({st} *)p; {body} }}\n"),
             ));
         }
+        let init_handle = if out_err.is_some() {
+            format!(
+                "{{ .st = (void *)_sp{id}, .nx = &{st}_nx, .errf = &_sp{id}->failed, .errv = &_sp{id}->err }}"
+            )
+        } else {
+            format!("{{ (void *)_sp{id}, &{st}_nx, 0 }}")
+        };
         format!(
             "__extension__ ({{ {pre} {st} *_sp{id} = ({st} *)lx_gc_alloc(sizeof({st})); \
-             lx_gc_keep(_sp{id}); {inits} {hname} _r{id} = {{ (void *)_sp{id}, &{st}_nx, 0 }}; \
+             lx_gc_keep(_sp{id}); {inits} {hname} _r{id} = {init_handle}; \
              _r{id}; }})"
         )
     }
@@ -27995,6 +28087,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                         "if (s->i >= s->src.len) return false; \
                          *out = &(({e} *)s->src.data)[s->i]; s->i += 1; return true;"
                     ),
+                    None,
                 );
                 Some((expr, Some(CTy::Named(hname))))
             }
@@ -28016,6 +28109,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                         "if (s->i >= s->src.len) return false; \
                          *out = (({e} *)s->src.data)[s->i]; s->i += 1; return true;"
                     ),
+                    None,
                 );
                 Some((expr, Some(CTy::Named(hname))))
             }
@@ -45713,6 +45807,7 @@ static void __N___clear(__N__ *m) {
             &format!("_sp{id}->src = _s0; _sp{id}->sep = _sep0; _sp{id}->st = 0; _sp{id}->i = 0;"),
             &CTy::Str,
             &fallback_body,
+            None,
         );
         let mut e = String::new();
         e.push_str(&format!(
@@ -46109,6 +46204,7 @@ static void __N___clear(__N__ *m) {
                         &inits,
                         &CTy::Char,
                         &body,
+                        None,
                     );
                     return Some((e, Some(CTy::Named(self.ensure_iter(&CTy::Char)))));
                 }
@@ -46136,6 +46232,7 @@ static void __N___clear(__N__ *m) {
                         &inits,
                         &CTy::Str,
                         &body,
+                        None,
                     );
                     return Some((e, Some(CTy::Named(self.ensure_iter(&CTy::Str)))));
                 }
@@ -46181,6 +46278,7 @@ static void __N___clear(__N__ *m) {
                         &inits,
                         &CTy::Str,
                         &body,
+                        None,
                     );
                     return Some((e, Some(CTy::Named(self.ensure_iter(&CTy::Str)))));
                 }
@@ -47440,7 +47538,7 @@ static void __N___clear(__N__ *m) {
             if let Some(ie) = self.iter_elem.get(n).cloned() {
                 let elem = ie;
                 let e = elem.c();
-                let hname = self.ensure_iter(&elem);
+                let hname = n.clone();
                 if let Some(r) = self.call_field_iter_adapter(
                     &name,
                     args,
@@ -47463,6 +47561,20 @@ static void __N___clear(__N__ *m) {
         None
     }
 
+    fn iter_handle_for(&mut self, elem: &CTy, err: Option<&CTy>) -> String {
+        match err {
+            Some(e) => self.ensure_iter_err(elem, e),
+            None => self.ensure_iter(elem),
+        }
+    }
+
+    fn closure_ret_of(ft: &Option<CTy>, fallback: &CTy) -> CTy {
+        match ft {
+            Some(CTy::Closure { ret, .. }) => (**ret).clone(),
+            _ => fallback.clone(),
+        }
+    }
+
     fn call_field_iter_adapter(
         &mut self,
         name: &str,
@@ -47480,6 +47592,7 @@ static void __N___clear(__N__ *m) {
         } else {
             String::new()
         };
+        let up_err: Option<CTy> = self.iter_err_of(&hname);
         match name {
             "map" => {
                 let Some(a) = args.first() else {
@@ -47493,32 +47606,54 @@ static void __N___clear(__N__ *m) {
                         ret: Box::new(CTy::Unit),
                     }),
                 );
-                // 输出元素类型同样从闭包体反推
-                let out = match &ft {
-                    Some(CTy::Closure { ret, .. }) => (**ret).clone(),
-                    _ => CTy::Unit,
+                let raw = Self::closure_ret_of(&ft, &CTy::Unit);
+                let (ok, cb_raise) = match self.cty_result_parts(&raw) {
+                    Some((rn, ok, er)) => (ok, Some((rn, er))),
+                    None => (raw, None),
                 };
+                let out = ok.clone();
                 let o = out.c();
-                let oh = self.ensure_iter(&out);
+                let out_err: Option<CTy> = up_err
+                    .clone()
+                    .or_else(|| cb_raise.as_ref().map(|x| x.1.clone()));
+                let oh = self.iter_handle_for(&out, out_err.as_ref());
                 self.block_id += 1;
                 let id = self.block_id;
-                let call = self.closure_call(
-                    "s->f",
-                    &ft,
-                    std::slice::from_ref(&elem),
-                    &o,
-                    &[format!("_x{id}")],
-                );
+                let body = if let Some((rn, _)) = &cb_raise {
+                    let call = self.closure_call(
+                        "s->f",
+                        &ft,
+                        std::slice::from_ref(&elem),
+                        rn,
+                        &[format!("_x{id}")],
+                    );
+                    format!(
+                        "{{ {e} _x{id}; if (!LX_IT_NEXT(s->up, &_x{id})) return false; \
+                         {rn} _c{id} = {call}; \
+                         if (_c{id}.tag != 0) {{ s->err = _c{id}.u.Err.f0; s->failed = 1; return false; }} \
+                         *out = _c{id}.u.Ok.f0; return true; }}"
+                    )
+                } else {
+                    let call = self.closure_call(
+                        "s->f",
+                        &ft,
+                        std::slice::from_ref(&elem),
+                        &o,
+                        &[format!("_x{id}")],
+                    );
+                    format!(
+                        "{{ {e} _x{id}; if (!LX_IT_NEXT(s->up, &_x{id})) return false; \
+                         *out = {call}; return true; }}"
+                    )
+                };
                 let expr = self.iter_state_expr(
                     id,
                     &format!("{hname} up; lx_closure f"),
                     &format!("lx_closure _f{id} = {fc}; {hname} _h{id} = {b}; {pk_clear}"),
                     &format!("_sp{id}->up = _h{id}; _sp{id}->f = _f{id};"),
                     &out,
-                    &format!(
-                        "{{ {e} _x{id}; if (!LX_IT_NEXT(s->up, &_x{id})) return false; \
-                         *out = {call}; return true; }}"
-                    ),
+                    &body,
+                    out_err.as_ref(),
                 );
                 return Some((expr, Some(CTy::Named(oh))));
             }
@@ -47534,59 +47669,89 @@ static void __N___clear(__N__ *m) {
                         ret: Box::new(CTy::Bool),
                     }),
                 );
+                let raw = Self::closure_ret_of(&ft, &CTy::Bool);
+                let (ok, cb_raise) = match self.cty_result_parts(&raw) {
+                    Some((rn, ok, er)) => (ok, Some((rn, er))),
+                    None => (raw, None),
+                };
+                let out_err: Option<CTy> = up_err
+                    .clone()
+                    .or_else(|| cb_raise.as_ref().map(|x| x.1.clone()));
+                let oh = self.iter_handle_for(&elem, out_err.as_ref());
                 self.block_id += 1;
                 let id = self.block_id;
-                let call = self.closure_call(
-                    "s->f",
-                    &ft,
-                    std::slice::from_ref(&elem),
-                    "bool",
-                    &[format!("_x{id}")],
-                );
+                let body = if let Some((rn, _)) = &cb_raise {
+                    let call = self.closure_call(
+                        "s->f",
+                        &ft,
+                        std::slice::from_ref(&elem),
+                        rn,
+                        &[format!("_x{id}")],
+                    );
+                    format!(
+                        "{{ {e} _x{id}; for (;;) {{ \
+                         if (!LX_IT_NEXT(s->up, &_x{id})) return false; \
+                         {rn} _c{id} = {call}; \
+                         if (_c{id}.tag != 0) {{ s->err = _c{id}.u.Err.f0; s->failed = 1; return false; }} \
+                         if (_c{id}.u.Ok.f0) {{ *out = _x{id}; return true; }} }} }}"
+                    )
+                } else {
+                    let call = self.closure_call(
+                        "s->f",
+                        &ft,
+                        std::slice::from_ref(&elem),
+                        "bool",
+                        &[format!("_x{id}")],
+                    );
+                    format!(
+                        "{{ {e} _x{id}; for (;;) {{ \
+                         if (!LX_IT_NEXT(s->up, &_x{id})) return false; \
+                         if ({call}) {{ *out = _x{id}; return true; }} }} }}"
+                    )
+                };
                 let expr = self.iter_state_expr(
                     id,
                     &format!("{hname} up; lx_closure f"),
                     &format!("lx_closure _f{id} = {fc}; {hname} _h{id} = {b}; {pk_clear}"),
                     &format!("_sp{id}->up = _h{id}; _sp{id}->f = _f{id};"),
                     &elem,
-                    &format!(
-                        "{{ {e} _x{id}; for (;;) {{ \
-                         if (!LX_IT_NEXT(s->up, &_x{id})) return false; \
-                         if ({call}) {{ *out = _x{id}; return true; }} }} }}"
-                    ),
+                    &body,
+                    out_err.as_ref(),
                 );
-                return Some((expr, Some(CTy::Named(hname))));
+                let _ = ok;
+                return Some((expr, Some(CTy::Named(oh))));
             }
-            // B9.2b：倒序遍历。句柄没有反向状态、上游长度未知，所以构造期
-            // 把上游整条抽进一个内部 `Vec`，再按下标倒着吐（结果同
-            // Rust `iter().rev().collect()`，代价是构造期 O(n)）。
+            // 倒序遍历：构造期把上游整条抽进内部 Vec，再倒着吐；改为首次 next 时惰性填充，
+            // 这样上游抛错时能把错误写进状态错误槽统一透传。
             "rev" => {
                 if !args.is_empty() {
                     self.err("LX0251", "`rev` 不接受参数", span);
                 }
                 let vname = self.ensure_vec(&elem);
+                let oh = self.iter_handle_for(&elem, up_err.as_ref());
                 self.block_id += 1;
                 let id = self.block_id;
+                let body = format!(
+                    "if (s->failed) return false; \
+                     if (!s->init) {{ {e} _t{id}; while (LX_IT_NEXT(s->up, &_t{id})) \
+                     {{ {vname}_push(&s->buf, _t{id}); }} \
+                     if (s->failed) return false; s->init = 1; s->i = s->buf.len - 1; }} \
+                     if (s->i < 0) return false; \
+                     *out = (({e} *)s->buf.data)[s->i]; s->i -= 1; return true;"
+                );
                 let expr = self.iter_state_expr(
                     id,
-                    &format!("{vname} buf; int64_t i"),
+                    &format!("{hname} up; {vname} buf; int64_t i; int init;"),
+                    &format!("{hname} _h{id} = {b}; {pk_clear}"),
                     &format!(
-                        "{hname} _h{id} = {b}; {pk_clear} {vname} _b{id} = {vname}_new(); \
-                         {{ {e} _t{id}; while (LX_IT_NEXT(_h{id}, &_t{id})) \
-                         {{ {vname}_push(&_b{id}, _t{id}); }} }}"
+                        "_sp{id}->up = _h{id}; _sp{id}->buf = {vname}_new(); _sp{id}->i = -1; _sp{id}->init = 0;"
                     ),
-                    &format!("_sp{id}->buf = _b{id}; _sp{id}->i = _b{id}.len - 1;"),
                     &elem,
-                    &format!(
-                        "if (s->i < 0) return false; \
-                         *out = (({e} *)s->buf.data)[s->i]; s->i -= 1; return true;"
-                    ),
+                    &body,
+                    up_err.as_ref(),
                 );
-                return Some((expr, Some(CTy::Named(hname))));
+                return Some((expr, Some(CTy::Named(oh))));
             }
-            // B9.2b：每个元素摊成一个子迭代器再掏空（同 Rust `flat_map`）。
-            // 状态里多存一个 `inner` 子句柄与 `has` 标志：先把当前子句柄
-            // 取空，取空了才向上游要下一个元素换新句柄。
             "flat_map" => {
                 let Some(a) = args.first() else {
                     self.err("LX0251", "`flat_map` 需要 1 个闭包参数", span);
@@ -47599,45 +47764,72 @@ static void __N___clear(__N__ *m) {
                         ret: Box::new(CTy::Unit),
                     }),
                 );
-                let want = match &ft {
-                    Some(CTy::Closure { ret, .. }) => match &**ret {
-                        CTy::Named(m) if self.iter_elem.contains_key(m) => Some(m.clone()),
-                        _ => None,
-                    },
-                    _ => None,
+                let raw = Self::closure_ret_of(&ft, &CTy::Unit);
+                let (ok_ret, cb_raise) = match self.cty_result_parts(&raw) {
+                    Some((rn, ok, er)) => (ok, Some((rn, er))),
+                    None => (raw, None),
                 };
-                let Some(ih) = want else {
-                    self.err(
-                        "LX0251",
-                        "`flat_map` 的闭包必须返回一个 `Iter<U>`（块体里 `let` 出来的集合类型推不出来，可改成表达式体 `(x) => 已有集合.iter()`）",
-                        span,
-                    );
-                    return Some(("0".into(), Some(CTy::Named(hname))));
+                let ih = match &ok_ret {
+                    CTy::Named(m) if self.iter_elem.contains_key(m) => m.clone(),
+                    _ => {
+                        self.err(
+                            "LX0251",
+                            "`flat_map` 的闭包必须返回一个 `Iter<U>`（块体里 `let` 出来的集合类型推不出来，可改成表达式体 `(x) => 已有集合.iter()`）",
+                            span,
+                        );
+                        return Some(("0".into(), Some(CTy::Named(hname))));
+                    }
                 };
                 let u = self.iter_elem[&ih].clone();
-                let oh = self.ensure_iter(&u);
+                let inner_err = self.iter_err_of(&ih);
+                let out_err: Option<CTy> = up_err
+                    .clone()
+                    .or_else(|| cb_raise.as_ref().map(|x| x.1.clone()))
+                    .or(inner_err.clone());
+                let oh = self.iter_handle_for(&u, out_err.as_ref());
                 self.block_id += 1;
                 let id = self.block_id;
-                let call = self.closure_call(
-                    "s->f",
-                    &ft,
-                    std::slice::from_ref(&elem),
-                    &ih,
-                    &[format!("_x{id}")],
-                );
+                let body = if let Some((rn, _)) = &cb_raise {
+                    let call = self.closure_call(
+                        "s->f",
+                        &ft,
+                        std::slice::from_ref(&elem),
+                        rn,
+                        &[format!("_x{id}")],
+                    );
+                    format!(
+                        "{{ {e} _x{id}; for (;;) {{ \
+                         if (s->has) {{ if (LX_IT_NEXT(s->inner, out)) return true; \
+                         if (s->failed) return false; s->has = 0; }} \
+                         if (!LX_IT_NEXT(s->up, &_x{id})) return false; \
+                         {rn} _c{id} = {call}; \
+                         if (_c{id}.tag != 0) {{ s->err = _c{id}.u.Err.f0; s->failed = 1; return false; }} \
+                         s->inner = _c{id}.u.Ok.f0; s->has = 1; }} }}"
+                    )
+                } else {
+                    let call = self.closure_call(
+                        "s->f",
+                        &ft,
+                        std::slice::from_ref(&elem),
+                        &ih,
+                        &[format!("_x{id}")],
+                    );
+                    format!(
+                        "{{ {e} _x{id}; for (;;) {{ \
+                         if (s->has) {{ if (LX_IT_NEXT(s->inner, out)) return true; \
+                         if (s->failed) return false; s->has = 0; }} \
+                         if (!LX_IT_NEXT(s->up, &_x{id})) return false; \
+                         s->inner = {call}; s->has = 1; }} }}"
+                    )
+                };
                 let expr = self.iter_state_expr(
                     id,
                     &format!("{hname} up; {ih} inner; lx_closure f; int has"),
                     &format!("lx_closure _f{id} = {fc}; {hname} _h{id} = {b}; {pk_clear}"),
                     &format!("_sp{id}->up = _h{id}; _sp{id}->f = _f{id}; _sp{id}->has = 0;"),
                     &u,
-                    &format!(
-                        "{{ {e} _x{id}; for (;;) {{ \
-                         if (s->has) {{ if (LX_IT_NEXT(s->inner, out)) return true; \
-                         s->has = 0; }} \
-                         if (!LX_IT_NEXT(s->up, &_x{id})) return false; \
-                         s->inner = {call}; s->has = 1; }} }}"
-                    ),
+                    &body,
+                    out_err.as_ref(),
                 );
                 return Some((expr, Some(CTy::Named(oh))));
             }
@@ -47647,6 +47839,7 @@ static void __N___clear(__N__ *m) {
                     return Some(("0".into(), Some(CTy::Named(hname))));
                 };
                 let (nc, _nt) = self.expr(a);
+                let oh = self.iter_handle_for(&elem, up_err.as_ref());
                 self.block_id += 1;
                 let id = self.block_id;
                 let body = if name == "take" {
@@ -47669,17 +47862,18 @@ static void __N___clear(__N__ *m) {
                     &format!("_sp{id}->up = _h{id}; _sp{id}->n = (int64_t)({nc}); _sp{id}->i = 0;"),
                     &elem,
                     &body,
+                    up_err.as_ref(),
                 );
-                return Some((expr, Some(CTy::Named(hname))));
+                return Some((expr, Some(CTy::Named(oh))));
             }
             "enumerate" => {
                 if !args.is_empty() {
                     self.err("LX0251", "`enumerate` 不接受参数", span);
                 }
-                // usize 在代码生成里落地成 int64_t（与标量映射表一致）
                 let pt = vec![CTy::I64, elem.clone()];
                 let _ = self.ensure_tuple(&pt);
-                let oh = self.ensure_iter(&CTy::Tuple(pt.clone()));
+                let out_ty = CTy::Tuple(pt.clone());
+                let oh = self.iter_handle_for(&out_ty, up_err.as_ref());
                 self.block_id += 1;
                 let id = self.block_id;
                 let expr = self.iter_state_expr(
@@ -47687,11 +47881,12 @@ static void __N___clear(__N__ *m) {
                     &format!("{hname} up; int64_t i;"),
                     &format!("{hname} _h{id} = {b}; {pk_clear}"),
                     &format!("_sp{id}->up = _h{id}; _sp{id}->i = 0;"),
-                    &CTy::Tuple(pt),
+                    &out_ty,
                     &format!(
                         "{{ {e} _x{id}; if (!LX_IT_NEXT(s->up, &_x{id})) return false; \
                          out->f0 = s->i; out->f1 = _x{id}; s->i += 1; return true; }}"
                     ),
+                    up_err.as_ref(),
                 );
                 return Some((expr, Some(CTy::Named(oh))));
             }
@@ -47710,9 +47905,12 @@ static void __N___clear(__N__ *m) {
                 };
                 let oe = self.iter_elem[&on].clone();
                 let oe_c = oe.c();
+                let other_err = self.iter_err_of(&on);
+                let out_err = up_err.clone().or(other_err);
                 let pt = vec![elem.clone(), oe.clone()];
                 let _ = self.ensure_tuple(&pt);
-                let oh = self.ensure_iter(&CTy::Tuple(pt.clone()));
+                let out_ty = CTy::Tuple(pt.clone());
+                let oh = self.iter_handle_for(&out_ty, out_err.as_ref());
                 self.block_id += 1;
                 let id = self.block_id;
                 let expr = self.iter_state_expr(
@@ -47720,17 +47918,17 @@ static void __N___clear(__N__ *m) {
                     &format!("{hname} a; {on} b;"),
                     &format!("{hname} _ha{id} = {b}; {on} _hb{id} = {oc};"),
                     &format!("_sp{id}->a = _ha{id}; _sp{id}->b = _hb{id};"),
-                    &CTy::Tuple(pt),
+                    &out_ty,
                     &format!(
                         "{{ {e} _x{id}; {oe_c} _y{id}; \
                          if (!LX_IT_NEXT(s->a, &_x{id})) return false; \
                          if (!LX_IT_NEXT(s->b, &_y{id})) return false; \
                          out->f0 = _x{id}; out->f1 = _y{id}; return true; }}"
                     ),
+                    out_err.as_ref(),
                 );
                 return Some((expr, Some(CTy::Named(oh))));
             }
-            // B9.2b：两条链首尾相接——先掏完 `a`，再接 `b`（同 Rust `chain`）
             "chain" => {
                 let Some(a) = args.first() else {
                     self.err("LX0251", "`chain` 需要 1 个迭代器参数", span);
@@ -47748,28 +47946,35 @@ static void __N___clear(__N__ *m) {
                     self.err("LX0251", "`chain` 两侧元素类型必须一致", span);
                     return Some(("0".into(), Some(CTy::Named(hname))));
                 }
+                let other_err = self.iter_err_of(&on);
+                let out_err = up_err.clone().or(other_err);
+                let oh = self.iter_handle_for(&elem, out_err.as_ref());
                 self.block_id += 1;
                 let id = self.block_id;
+                let body = if out_err.is_some() {
+                    "if (LX_IT_NEXT(s->a, out)) return true; if (s->failed) return false; return LX_IT_NEXT(s->b, out);".to_string()
+                } else {
+                    "if (LX_IT_NEXT(s->a, out)) return true; return LX_IT_NEXT(s->b, out);"
+                        .to_string()
+                };
                 let expr = self.iter_state_expr(
                     id,
                     &format!("{hname} a; {on} b;"),
                     &format!("{hname} _ha{id} = {b}; {on} _hb{id} = {oc};"),
                     &format!("_sp{id}->a = _ha{id}; _sp{id}->b = _hb{id};"),
                     &elem,
-                    &format!(
-                        "if (LX_IT_NEXT(s->a, out)) return true; return LX_IT_NEXT(s->b, out);"
-                    ),
+                    &body,
+                    out_err.as_ref(),
                 );
-                return Some((expr, Some(CTy::Named(hname))));
+                return Some((expr, Some(CTy::Named(oh))));
             }
-            // B9.2b：首个必取，之后每条之前丢 `n-1` 个（同 Rust `step_by`；
-            // 步长 < 1 钳到 1，即退化成不跳）
             "step_by" => {
                 let Some(a) = args.first() else {
                     self.err("LX0251", "`step_by` 需要 1 个步长参数", span);
                     return Some(("0".into(), Some(CTy::Named(hname))));
                 };
                 let (nc, _nt) = self.expr(a);
+                let oh = self.iter_handle_for(&elem, up_err.as_ref());
                 self.block_id += 1;
                 let id = self.block_id;
                 let expr = self.iter_state_expr(
@@ -47783,11 +47988,10 @@ static void __N___clear(__N__ *m) {
                     &format!(
                         "{{ {e} _x{id}; while (s->skip > 0) {{ if (!LX_IT_NEXT(s->up, &_x{id})) return false; s->skip -= 1; }} if (!LX_IT_NEXT(s->up, out)) return false; s->skip = s->n - 1; return true; }}"
                     ),
+                    up_err.as_ref(),
                 );
-                return Some((expr, Some(CTy::Named(hname))));
+                return Some((expr, Some(CTy::Named(oh))));
             }
-            // 谓词驱动的惰性适配器：take_while 一旦为假就封口，
-            // skip_while 只跳过前导满足段，之后不再调用谓词。
             "take_while" | "skip_while" => {
                 let Some(a) = args.first() else {
                     self.err("LX0251", format!("`{name}` 需要 1 个闭包参数"), span);
@@ -47800,40 +48004,91 @@ static void __N___clear(__N__ *m) {
                         ret: Box::new(CTy::Bool),
                     }),
                 );
+                let raw = Self::closure_ret_of(&ft, &CTy::Bool);
+                let (_ok, cb_raise) = match self.cty_result_parts(&raw) {
+                    Some((rn, ok, er)) => (ok, Some((rn, er))),
+                    None => (raw, None),
+                };
+                let out_err: Option<CTy> = up_err
+                    .clone()
+                    .or_else(|| cb_raise.as_ref().map(|x| x.1.clone()));
+                let oh = self.iter_handle_for(&elem, out_err.as_ref());
                 self.block_id += 1;
                 let id = self.block_id;
-                let call = self.closure_call(
-                    "s->f",
-                    &ft,
-                    std::slice::from_ref(&elem),
-                    "bool",
-                    &[format!("_x{id}")],
-                );
-                let (fields, inits, body) = if name == "take_while" {
-                    (
-                        format!("{hname} up; lx_closure f; int done;"),
-                        format!("_sp{id}->up = _h{id}; _sp{id}->f = _f{id}; _sp{id}->done = 0;"),
-                        format!(
-                            "if (s->done) return false; \
-                             {{ {e} _x{id}; if (!LX_IT_NEXT(s->up, &_x{id})) \
-                             {{ s->done = 1; return false; }} \
-                             if (!({call})) {{ s->done = 1; return false; }} \
-                             *out = _x{id}; return true; }}"
-                        ),
-                    )
+                let (fields, inits, body) = if let Some((rn, _)) = &cb_raise {
+                    let call = self.closure_call(
+                        "s->f",
+                        &ft,
+                        std::slice::from_ref(&elem),
+                        rn,
+                        &[format!("_x{id}")],
+                    );
+                    if name == "take_while" {
+                        (
+                            format!("{hname} up; lx_closure f; int done;"),
+                            format!(
+                                "_sp{id}->up = _h{id}; _sp{id}->f = _f{id}; _sp{id}->done = 0;"
+                            ),
+                            format!(
+                                "if (s->failed) return false; if (s->done) return false; \
+                                 {{ {e} _x{id}; if (!LX_IT_NEXT(s->up, &_x{id})) {{ if (!s->failed) s->done = 1; return false; }} \
+                                 {rn} _c{id} = {call}; \
+                                 if (_c{id}.tag != 0) {{ s->err = _c{id}.u.Err.f0; s->failed = 1; return false; }} \
+                                 if (!_c{id}.u.Ok.f0) {{ s->done = 1; return false; }} \
+                                 *out = _x{id}; return true; }}"
+                            ),
+                        )
+                    } else {
+                        (
+                            format!("{hname} up; lx_closure f; int skipping;"),
+                            format!(
+                                "_sp{id}->up = _h{id}; _sp{id}->f = _f{id}; _sp{id}->skipping = 1;"
+                            ),
+                            format!(
+                                "if (s->failed) return false; {{ {e} _x{id}; while (s->skipping) {{ \
+                                 if (!LX_IT_NEXT(s->up, &_x{id})) return false; \
+                                 {rn} _c{id} = {call}; \
+                                 if (_c{id}.tag != 0) {{ s->err = _c{id}.u.Err.f0; s->failed = 1; return false; }} \
+                                 if (!_c{id}.u.Ok.f0) {{ s->skipping = 0; *out = _x{id}; return true; }} \
+                                 }} return LX_IT_NEXT(s->up, out); }}"
+                            ),
+                        )
+                    }
                 } else {
-                    (
-                        format!("{hname} up; lx_closure f; int skipping;"),
-                        format!(
-                            "_sp{id}->up = _h{id}; _sp{id}->f = _f{id}; _sp{id}->skipping = 1;"
-                        ),
-                        format!(
-                            "{{ {e} _x{id}; while (s->skipping) {{ \
-                             if (!LX_IT_NEXT(s->up, &_x{id})) return false; \
-                             if (!({call})) {{ s->skipping = 0; *out = _x{id}; return true; }} \
-                             }} return LX_IT_NEXT(s->up, out); }}"
-                        ),
-                    )
+                    let call = self.closure_call(
+                        "s->f",
+                        &ft,
+                        std::slice::from_ref(&elem),
+                        "bool",
+                        &[format!("_x{id}")],
+                    );
+                    if name == "take_while" {
+                        (
+                            format!("{hname} up; lx_closure f; int done;"),
+                            format!(
+                                "_sp{id}->up = _h{id}; _sp{id}->f = _f{id}; _sp{id}->done = 0;"
+                            ),
+                            format!(
+                                "if (s->failed) return false; if (s->done) return false; \
+                                 {{ {e} _x{id}; if (!LX_IT_NEXT(s->up, &_x{id})) {{ if (!s->failed) s->done = 1; return false; }} \
+                                 if (!({call})) {{ s->done = 1; return false; }} \
+                                 *out = _x{id}; return true; }}"
+                            ),
+                        )
+                    } else {
+                        (
+                            format!("{hname} up; lx_closure f; int skipping;"),
+                            format!(
+                                "_sp{id}->up = _h{id}; _sp{id}->f = _f{id}; _sp{id}->skipping = 1;"
+                            ),
+                            format!(
+                                "if (s->failed) return false; {{ {e} _x{id}; while (s->skipping) {{ \
+                                 if (!LX_IT_NEXT(s->up, &_x{id})) return false; \
+                                 if (!({call})) {{ s->skipping = 0; *out = _x{id}; return true; }} \
+                                 }} return LX_IT_NEXT(s->up, out); }}"
+                            ),
+                        )
+                    }
                 };
                 let expr = self.iter_state_expr(
                     id,
@@ -47842,18 +48097,16 @@ static void __N___clear(__N__ *m) {
                     &inits,
                     &elem,
                     &body,
+                    out_err.as_ref(),
                 );
-                return Some((expr, Some(CTy::Named(hname))));
+                return Some((expr, Some(CTy::Named(oh))));
             }
-            // peekable：Iter 句柄自带单元素预取槽，这里直接返回原句柄；
-            // 之后对链调用 `peek()` 即可预取而不推进逻辑游标。
             "peekable" => {
                 if !args.is_empty() {
                     self.err("LX0251", "`peekable` 不接受参数", span);
                 }
                 return Some((b, Some(CTy::Named(hname))));
             }
-            // flatten：Iter<Iter<U>> → Iter<U>，等价于 flat_map((x) => x)
             "flatten" => {
                 if !args.is_empty() {
                     self.err("LX0251", "`flatten` 不接受参数", span);
@@ -47867,7 +48120,9 @@ static void __N___clear(__N__ *m) {
                     }
                 };
                 let u = self.iter_elem[&inner].clone();
-                let oh = self.ensure_iter(&u);
+                let inner_err = self.iter_err_of(&inner);
+                let out_err = up_err.clone().or(inner_err);
+                let oh = self.iter_handle_for(&u, out_err.as_ref());
                 self.block_id += 1;
                 let id = self.block_id;
                 let expr = self.iter_state_expr(
@@ -47879,10 +48134,11 @@ static void __N___clear(__N__ *m) {
                     &format!(
                         "{{ {e} _x{id}; for (;;) {{ \
                          if (s->has) {{ if (LX_IT_NEXT(s->inner, out)) return true; \
-                         s->has = 0; }} \
+                         if (s->failed) return false; s->has = 0; }} \
                          if (!LX_IT_NEXT(s->up, &_x{id})) return false; \
                          s->inner = _x{id}; s->has = 1; }} }}"
                     ),
+                    out_err.as_ref(),
                 );
                 return Some((expr, Some(CTy::Named(oh))));
             }
@@ -47919,6 +48175,7 @@ static void __N___clear(__N__ *m) {
         b: String,
         iter_place: bool,
     ) -> Option<(String, Option<CTy>)> {
+        let up_err: Option<CTy> = self.iter_err_of(&hname);
         match name {
             "next" => {
                 if !args.is_empty() {
@@ -47940,6 +48197,29 @@ static void __N___clear(__N__ *m) {
                 self.block_id += 1;
                 let id = self.block_id;
                 let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
+                let ok_ty = CTy::Named(opt.clone());
+                if let Some(er) = &up_err {
+                    let ec = er.c();
+                    let Some(out_res) =
+                        self.instantiate_enum("Result", &[ok_ty.clone(), er.clone()])
+                    else {
+                        self.err("LX0251", "内建 `Result<T, E>` 实例化失败", span);
+                        return Some(("0".into(), Some(CTy::Unit)));
+                    };
+                    return Some((
+                        format!(
+                            "__extension__ ({{ {hdecl} {e} _x{id}; {opt} _r{id}; \
+                             _r{id}.tag = {none}; \
+                             if (LX_IT_NEXT({hv}, &_x{id})) {{ _r{id}.tag = {some}; \
+                             _r{id}.u.Some.f0 = _x{id}; }} \
+                             {out_res} _res{id}; _res{id}.tag = 0; \
+                             if ({hv}.errf && *({hv}.errf)) {{ _res{id}.tag = 1; \
+                             _res{id}.u.Err.f0 = *({ec} *)({hv}.errv); }} \
+                             else {{ _res{id}.u.Ok.f0 = _r{id}; }} _res{id}; }})"
+                        ),
+                        Some(CTy::Named(out_res)),
+                    ));
+                }
                 return Some((
                     format!(
                         "__extension__ ({{ {hdecl} {e} _x{id}; {opt} _r{id}; \
@@ -47958,6 +48238,27 @@ static void __N___clear(__N__ *m) {
                 self.block_id += 1;
                 let id = self.block_id;
                 let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
+                let ok_ty = CTy::Vec(Box::new(elem));
+                if let Some(er) = &up_err {
+                    let ec = er.c();
+                    let Some(out_res) =
+                        self.instantiate_enum("Result", &[ok_ty.clone(), er.clone()])
+                    else {
+                        self.err("LX0251", "内建 `Result<T, E>` 实例化失败", span);
+                        return Some(("0".into(), Some(CTy::Unit)));
+                    };
+                    return Some((
+                        format!(
+                            "__extension__ ({{ {hdecl} {vname} _o{id} = {vname}_new(); {e} _x{id}; \
+                             while (LX_IT_NEXT({hv}, &_x{id})) {{ {vname}_push(&_o{id}, _x{id}); }} \
+                             {out_res} _res{id}; _res{id}.tag = 0; \
+                             if ({hv}.errf && *({hv}.errf)) {{ _res{id}.tag = 1; \
+                             _res{id}.u.Err.f0 = *({ec} *)({hv}.errv); }} \
+                             else {{ _res{id}.u.Ok.f0 = _o{id}; }} _res{id}; }})"
+                        ),
+                        Some(CTy::Named(out_res)),
+                    ));
+                }
                 return Some((
                     format!(
                         "__extension__ ({{ {hdecl} {vname} _o{id} = \
@@ -47965,7 +48266,7 @@ static void __N___clear(__N__ *m) {
                          while (LX_IT_NEXT({hv}, &_x{id})) {{ {vname}_push(&_o{id}, _x{id}); }} \
                          _o{id}; }})"
                     ),
-                    Some(CTy::Vec(Box::new(elem))),
+                    Some(ok_ty),
                 ));
             }
             "count" => {
@@ -47975,17 +48276,36 @@ static void __N___clear(__N__ *m) {
                 self.block_id += 1;
                 let id = self.block_id;
                 let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
+                let ok_ty = CTy::I64;
+                if let Some(er) = &up_err {
+                    let ec = er.c();
+                    let Some(out_res) =
+                        self.instantiate_enum("Result", &[ok_ty.clone(), er.clone()])
+                    else {
+                        self.err("LX0251", "内建 `Result<T, E>` 实例化失败", span);
+                        return Some(("0".into(), Some(CTy::Unit)));
+                    };
+                    return Some((
+                        format!(
+                            "__extension__ ({{ {hdecl} int64_t _c{id} = 0; {e} _x{id}; \
+                             while (LX_IT_NEXT({hv}, &_x{id})) _c{id} += 1; \
+                             {out_res} _res{id}; _res{id}.tag = 0; \
+                             if ({hv}.errf && *({hv}.errf)) {{ _res{id}.tag = 1; \
+                             _res{id}.u.Err.f0 = *({ec} *)({hv}.errv); }} \
+                             else {{ _res{id}.u.Ok.f0 = _c{id}; }} _res{id}; }})"
+                        ),
+                        Some(CTy::Named(out_res)),
+                    ));
+                }
                 return Some((
                     format!(
                         "__extension__ ({{ {hdecl} int64_t _c{id} = 0; \
                          {e} _x{id}; while (LX_IT_NEXT({hv}, &_x{id})) _c{id} += 1; \
                          _c{id}; }})"
                     ),
-                    Some(CTy::I64),
+                    Some(ok_ty),
                 ));
             }
-            // 消费端：跳过前 n 个、返回第 n 个（0 基），游标停在它之后；
-            // 空流 / 越界 / 负数都是 None。
             "nth" => {
                 let Some(a) = args.first() else {
                     self.err("LX0251", "`nth` 需要 1 个下标参数", span);
@@ -48008,6 +48328,31 @@ static void __N___clear(__N__ *m) {
                 self.block_id += 1;
                 let id = self.block_id;
                 let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
+                let ok_ty = CTy::Named(opt.clone());
+                if let Some(er) = &up_err {
+                    let ec = er.c();
+                    let Some(out_res) =
+                        self.instantiate_enum("Result", &[ok_ty.clone(), er.clone()])
+                    else {
+                        self.err("LX0251", "内建 `Result<T, E>` 实例化失败", span);
+                        return Some(("0".into(), Some(CTy::Unit)));
+                    };
+                    return Some((
+                        format!(
+                            "__extension__ ({{ {hdecl} int64_t _n{id} = (int64_t)({nc}); \
+                             {e} _x{id}; {opt} _r{id}; _r{id}.tag = {none}; \
+                             if (_n{id} >= 0) {{ int64_t _i{id} = 0; \
+                             while (LX_IT_NEXT({hv}, &_x{id})) {{ \
+                             if (_i{id} == _n{id}) {{ _r{id}.tag = {some}; \
+                             _r{id}.u.Some.f0 = _x{id}; break; }} _i{id} += 1; }} }} \
+                             {out_res} _res{id}; _res{id}.tag = 0; \
+                             if ({hv}.errf && *({hv}.errf)) {{ _res{id}.tag = 1; \
+                             _res{id}.u.Err.f0 = *({ec} *)({hv}.errv); }} \
+                             else {{ _res{id}.u.Ok.f0 = _r{id}; }} _res{id}; }})"
+                        ),
+                        Some(CTy::Named(out_res)),
+                    ));
+                }
                 return Some((
                     format!(
                         "__extension__ ({{ {hdecl} int64_t _n{id} = (int64_t)({nc}); \
@@ -48018,11 +48363,9 @@ static void __N___clear(__N__ *m) {
                          _r{id}.u.Some.f0 = _x{id}; break; }} _i{id} += 1; }} }} \
                          _r{id}; }})"
                     ),
-                    Some(CTy::Named(opt)),
+                    Some(ok_ty),
                 ));
             }
-            // 消费端：跑完整条链，返回最后一个元素；空流得 None。
-            // 不拦无限流（当前语言造不出无限迭代器，见已知限制）。
             "last" => {
                 if !args.is_empty() {
                     self.err("LX0251", "`last` 不接受参数", span);
@@ -48043,6 +48386,29 @@ static void __N___clear(__N__ *m) {
                 self.block_id += 1;
                 let id = self.block_id;
                 let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
+                let ok_ty = CTy::Named(opt.clone());
+                if let Some(er) = &up_err {
+                    let ec = er.c();
+                    let Some(out_res) =
+                        self.instantiate_enum("Result", &[ok_ty.clone(), er.clone()])
+                    else {
+                        self.err("LX0251", "内建 `Result<T, E>` 实例化失败", span);
+                        return Some(("0".into(), Some(CTy::Unit)));
+                    };
+                    return Some((
+                        format!(
+                            "__extension__ ({{ {hdecl} {e} _x{id}; {opt} _r{id}; \
+                             _r{id}.tag = {none}; \
+                             while (LX_IT_NEXT({hv}, &_x{id})) {{ _r{id}.tag = {some}; \
+                             _r{id}.u.Some.f0 = _x{id}; }} \
+                             {out_res} _res{id}; _res{id}.tag = 0; \
+                             if ({hv}.errf && *({hv}.errf)) {{ _res{id}.tag = 1; \
+                             _res{id}.u.Err.f0 = *({ec} *)({hv}.errv); }} \
+                             else {{ _res{id}.u.Ok.f0 = _r{id}; }} _res{id}; }})"
+                        ),
+                        Some(CTy::Named(out_res)),
+                    ));
+                }
                 return Some((
                     format!(
                         "__extension__ ({{ {hdecl} {e} _x{id}; {opt} _r{id}; \
@@ -48050,7 +48416,7 @@ static void __N___clear(__N__ *m) {
                          while (LX_IT_NEXT({hv}, &_x{id})) {{ _r{id}.tag = {some}; \
                          _r{id}.u.Some.f0 = _x{id}; }} _r{id}; }})"
                     ),
-                    Some(CTy::Named(opt)),
+                    Some(ok_ty),
                 ));
             }
             "fold" => {
@@ -48068,35 +48434,53 @@ static void __N___clear(__N__ *m) {
                         ret: Box::new(acc.clone()),
                     }),
                 );
+                let raw = Self::closure_ret_of(&ft, &acc);
+                let cb_raise = self.cty_result_parts(&raw);
+                let fail_err = up_err
+                    .clone()
+                    .or_else(|| cb_raise.as_ref().map(|x| x.2.clone()));
                 self.block_id += 1;
                 let id = self.block_id;
                 let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
-                let call_ret = match &ft {
-                    Some(CTy::Closure { ret, .. }) => (**ret).clone(),
-                    _ => acc.clone(),
-                };
-                if let Some((res_named, _ok_ty, err_ty)) = self.cty_result_parts(&call_ret) {
+                if let Some(err_ty) = fail_err {
                     let Some(out_res) =
                         self.instantiate_enum("Result", &[acc.clone(), err_ty.clone()])
                     else {
                         self.err("LX0251", "内建 `Result<T, E>` 实例化失败", span);
                         return Some(("0".into(), Some(CTy::Unit)));
                     };
-                    let call = self.closure_call(
-                        &format!("_f{id}"),
-                        &ft,
-                        &params,
-                        &res_named,
-                        &[format!("_acc{id}"), format!("_x{id}")],
-                    );
+                    let ec = err_ty.c();
+                    let check = if let Some((res_named, _, _)) = &cb_raise {
+                        let call = self.closure_call(
+                            &format!("_f{id}"),
+                            &ft,
+                            &params,
+                            res_named,
+                            &[format!("_acc{id}"), format!("_x{id}")],
+                        );
+                        format!(
+                            "{{ {res_named} _c{id} = {call}; \
+                             if (_c{id}.tag != 0) {{ _res{id}.tag = 1; _res{id}.u.Err.f0 = _c{id}.u.Err.f0; break; }} \
+                             _acc{id} = _c{id}.u.Ok.f0; }}"
+                        )
+                    } else {
+                        let call = self.closure_call(
+                            &format!("_f{id}"),
+                            &ft,
+                            &params,
+                            &acc.c(),
+                            &[format!("_acc{id}"), format!("_x{id}")],
+                        );
+                        format!("_acc{id} = {call};")
+                    };
                     return Some((
                         format!(
                             "__extension__ ({{ lx_closure _f{id} = {fc}; {hdecl} \
                              {} _acc{id} = {ic}; {e} _x{id}; {out_res} _res{id}; _res{id}.tag = 0; \
-                             while (LX_IT_NEXT({hv}, &_x{id})) {{ {res_named} _c{id} = {call}; \
-                             if (_c{id}.tag != 0) {{ _res{id}.tag = 1; _res{id}.u.Err.f0 = _c{id}.u.Err.f0; break; }} \
-                             _acc{id} = _c{id}.u.Ok.f0; }} \
-                             if (_res{id}.tag == 0) {{ _res{id}.u.Ok.f0 = _acc{id}; }} _res{id}; }})",
+                             while (LX_IT_NEXT({hv}, &_x{id})) {{ {check} }} \
+                             if (_res{id}.tag == 0) {{ \
+                             if ({hv}.errf && *({hv}.errf)) {{ _res{id}.tag = 1; _res{id}.u.Err.f0 = *({ec} *)({hv}.errv); }} \
+                             else {{ _res{id}.u.Ok.f0 = _acc{id}; }} }} _res{id}; }})",
                             acc.c()
                         ),
                         Some(CTy::Named(out_res)),
@@ -48137,54 +48521,105 @@ static void __N___clear(__N__ *m) {
                         ret: Box::new(cret.clone()),
                     }),
                 );
+                let raw = Self::closure_ret_of(&ft, &cret);
+                let cb_raise = self.cty_result_parts(&raw);
+                let fail_err = up_err
+                    .clone()
+                    .or_else(|| cb_raise.as_ref().map(|x| x.2.clone()));
                 self.block_id += 1;
                 let id = self.block_id;
                 let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
-                let call_ret = match &ft {
-                    Some(CTy::Closure { ret, .. }) => (**ret).clone(),
-                    _ => cret.clone(),
-                };
-                if let Some((res_named, _ok_ty, err_ty)) = self.cty_result_parts(&call_ret) {
+                if let Some(err_ty) = fail_err {
                     let Some(out_res) =
                         self.instantiate_enum("Result", &[cret.clone(), err_ty.clone()])
                     else {
                         self.err("LX0251", "内建 `Result<T, E>` 实例化失败", span);
                         return Some(("0".into(), Some(CTy::Unit)));
                     };
-                    let call = self.closure_call(
-                        &format!("_f{id}"),
-                        &ft,
-                        std::slice::from_ref(&elem),
-                        &res_named,
-                        &[format!("_x{id}")],
-                    );
+                    let ec = err_ty.c();
+                    let check_call = if let Some((res_named, _, _)) = &cb_raise {
+                        let call = self.closure_call(
+                            &format!("_f{id}"),
+                            &ft,
+                            std::slice::from_ref(&elem),
+                            res_named,
+                            &[format!("_x{id}")],
+                        );
+                        Some((res_named.clone(), call))
+                    } else {
+                        None
+                    };
                     let (ok_init, inner, ok_tail) = match name {
-                        "for_each" => (
-                            String::new(),
-                            format!(
-                                "{res_named} _c{id} = {call}; \
-                                 if (_c{id}.tag != 0) {{ _res{id}.tag = 1; _res{id}.u.Err.f0 = _c{id}.u.Err.f0; break; }}"
-                            ),
-                            "if (_res{id}.tag == 0) { _res{id}.u.Ok.f0 = 0; }".to_string(),
-                        ),
-                        "any" => (
-                            "bool _ok{id} = false; ".to_string(),
-                            format!(
-                                "{res_named} _c{id} = {call}; \
-                                 if (_c{id}.tag != 0) {{ _res{id}.tag = 1; _res{id}.u.Err.f0 = _c{id}.u.Err.f0; break; }} \
-                                 if (_c{id}.u.Ok.f0) {{ _ok{id} = true; break; }}"
-                            ),
-                            "if (_res{id}.tag == 0) { _res{id}.u.Ok.f0 = _ok{id}; }".to_string(),
-                        ),
-                        _ => (
-                            "bool _ok{id} = true; ".to_string(),
-                            format!(
-                                "{res_named} _c{id} = {call}; \
-                                 if (_c{id}.tag != 0) {{ _res{id}.tag = 1; _res{id}.u.Err.f0 = _c{id}.u.Err.f0; break; }} \
-                                 if (!_c{id}.u.Ok.f0) {{ _ok{id} = false; break; }}"
-                            ),
-                            "if (_res{id}.tag == 0) { _res{id}.u.Ok.f0 = _ok{id}; }".to_string(),
-                        ),
+                        "for_each" => {
+                            let inner = if let Some((res_named, call)) = &check_call {
+                                format!(
+                                    "{res_named} _c{id} = {call}; \
+                                     if (_c{id}.tag != 0) {{ _res{id}.tag = 1; _res{id}.u.Err.f0 = _c{id}.u.Err.f0; break; }}"
+                                )
+                            } else {
+                                let call = self.closure_call(
+                                    &format!("_f{id}"),
+                                    &ft,
+                                    std::slice::from_ref(&elem),
+                                    "void",
+                                    &[format!("_x{id}")],
+                                );
+                                format!("{call};")
+                            };
+                            (
+                                String::new(),
+                                inner,
+                                "if (_res{id}.tag == 0) { _res{id}.u.Ok.f0 = 0; }".to_string(),
+                            )
+                        }
+                        "any" => {
+                            let inner = if let Some((res_named, call)) = &check_call {
+                                format!(
+                                    "{res_named} _c{id} = {call}; \
+                                     if (_c{id}.tag != 0) {{ _res{id}.tag = 1; _res{id}.u.Err.f0 = _c{id}.u.Err.f0; break; }} \
+                                     if (_c{id}.u.Ok.f0) {{ _ok{id} = true; break; }}"
+                                )
+                            } else {
+                                let call = self.closure_call(
+                                    &format!("_f{id}"),
+                                    &ft,
+                                    std::slice::from_ref(&elem),
+                                    "bool",
+                                    &[format!("_x{id}")],
+                                );
+                                format!("if ({call}) {{ _ok{id} = true; break; }}")
+                            };
+                            (
+                                format!("bool _ok{id} = false; "),
+                                inner,
+                                "if (_res{id}.tag == 0) { _res{id}.u.Ok.f0 = _ok{id}; }"
+                                    .to_string(),
+                            )
+                        }
+                        _ => {
+                            let inner = if let Some((res_named, call)) = &check_call {
+                                format!(
+                                    "{res_named} _c{id} = {call}; \
+                                     if (_c{id}.tag != 0) {{ _res{id}.tag = 1; _res{id}.u.Err.f0 = _c{id}.u.Err.f0; break; }} \
+                                     if (!_c{id}.u.Ok.f0) {{ _ok{id} = false; break; }}"
+                                )
+                            } else {
+                                let call = self.closure_call(
+                                    &format!("_f{id}"),
+                                    &ft,
+                                    std::slice::from_ref(&elem),
+                                    "bool",
+                                    &[format!("_x{id}")],
+                                );
+                                format!("if (!({call})) {{ _ok{id} = false; break; }}")
+                            };
+                            (
+                                format!("bool _ok{id} = true; "),
+                                inner,
+                                "if (_res{id}.tag == 0) { _res{id}.u.Ok.f0 = _ok{id}; }"
+                                    .to_string(),
+                            )
+                        }
                     };
                     let ids = id.to_string();
                     let ok_init = ok_init.replace("{id}", &ids);
@@ -48194,7 +48629,10 @@ static void __N___clear(__N__ *m) {
                         format!(
                             "__extension__ ({{ lx_closure _f{id} = {fc}; {hdecl} \
                              {e} _x{id}; {out_res} _res{id}; _res{id}.tag = 0; {ok_init}\
-                             while (LX_IT_NEXT({hv}, &_x{id})) {{ {inner} }} {ok_tail} _res{id}; }})"
+                             while (LX_IT_NEXT({hv}, &_x{id})) {{ {inner} }} \
+                             if (_res{id}.tag == 0) {{ if ({hv}.errf && *({hv}.errf)) {{ \
+                             _res{id}.tag = 1; _res{id}.u.Err.f0 = *({ec} *)({hv}.errv); }} \
+                             else {{ {ok_tail} }} }} _res{id}; }})"
                         ),
                         Some(CTy::Named(out_res)),
                     ));
@@ -48252,6 +48690,11 @@ static void __N___clear(__N__ *m) {
                         ret: Box::new(CTy::Bool),
                     }),
                 );
+                let raw = Self::closure_ret_of(&ft, &CTy::Bool);
+                let cb_raise = self.cty_result_parts(&raw);
+                let fail_err = up_err
+                    .clone()
+                    .or_else(|| cb_raise.as_ref().map(|x| x.2.clone()));
                 let u = if name == "position" {
                     CTy::Usize
                 } else {
@@ -48277,33 +48720,48 @@ static void __N___clear(__N__ *m) {
                         format!("_r{id}.u.Some.f0 = _x{id};"),
                     )
                 };
-                let call_ret = match &ft {
-                    Some(CTy::Closure { ret, .. }) => (**ret).clone(),
-                    _ => CTy::Bool,
-                };
-                if let Some((res_named, _ok_ty, err_ty)) = self.cty_result_parts(&call_ret) {
+                if let Some(err_ty) = fail_err {
                     let Some(out_res) =
                         self.instantiate_enum("Result", &[CTy::Named(opt.clone()), err_ty.clone()])
                     else {
                         self.err("LX0251", "内建 `Result<T, E>` 实例化失败", span);
                         return Some(("0".into(), Some(CTy::Unit)));
                     };
-                    let call = self.closure_call(
-                        &format!("_f{id}"),
-                        &ft,
-                        std::slice::from_ref(&elem),
-                        &res_named,
-                        &[format!("_x{id}")],
-                    );
+                    let ec = err_ty.c();
+                    let inner = if let Some((res_named, _, _)) = &cb_raise {
+                        let call = self.closure_call(
+                            &format!("_f{id}"),
+                            &ft,
+                            std::slice::from_ref(&elem),
+                            res_named,
+                            &[format!("_x{id}")],
+                        );
+                        format!(
+                            "{res_named} _c{id} = {call}; \
+                             if (_c{id}.tag != 0) {{ _res{id}.tag = 1; _res{id}.u.Err.f0 = _c{id}.u.Err.f0; break; }} \
+                             if (_c{id}.u.Ok.f0) {{ _r{id}.tag = {some}; {some_expr} break; }}{idx_step}"
+                        )
+                    } else {
+                        let call = self.closure_call(
+                            &format!("_f{id}"),
+                            &ft,
+                            std::slice::from_ref(&elem),
+                            "bool",
+                            &[format!("_x{id}")],
+                        );
+                        format!(
+                            "if ({call}) {{ _r{id}.tag = {some}; {some_expr} break; }}{idx_step}"
+                        )
+                    };
                     return Some((
                         format!(
                             "__extension__ ({{ lx_closure _f{id} = {fc}; {hdecl} \
                              {idx_init}{e} _x{id}; {opt} _r{id}; _r{id}.tag = {none}; \
                              {out_res} _res{id}; _res{id}.tag = 0; \
-                             while (LX_IT_NEXT({hv}, &_x{id})) {{ {res_named} _c{id} = {call}; \
-                             if (_c{id}.tag != 0) {{ _res{id}.tag = 1; _res{id}.u.Err.f0 = _c{id}.u.Err.f0; break; }} \
-                             if (_c{id}.u.Ok.f0) {{ _r{id}.tag = {some}; {some_expr} break; }}{idx_step} }} \
-                             if (_res{id}.tag == 0) {{ _res{id}.u.Ok.f0 = _r{id}; }} _res{id}; }})"
+                             while (LX_IT_NEXT({hv}, &_x{id})) {{ {inner} }} \
+                             if (_res{id}.tag == 0) {{ if ({hv}.errf && *({hv}.errf)) {{ \
+                             _res{id}.tag = 1; _res{id}.u.Err.f0 = *({ec} *)({hv}.errv); }} \
+                             else {{ _res{id}.u.Ok.f0 = _r{id}; }} }} _res{id}; }})"
                         ),
                         Some(CTy::Named(out_res)),
                     ));
@@ -48338,15 +48796,11 @@ static void __N___clear(__N__ *m) {
                         ret: Box::new(CTy::Unit),
                     }),
                 );
-                let call_ret = match &ft {
-                    Some(CTy::Closure { ret, .. }) => (**ret).clone(),
-                    _ => CTy::Unit,
-                };
-                // 抛错回调返回 `Result<Option<U>, E>`，先剥掉 Result 外壳再找 U。
-                let result_parts = self.cty_result_parts(&call_ret);
+                let raw = Self::closure_ret_of(&ft, &CTy::Unit);
+                let result_parts = self.cty_result_parts(&raw);
                 let ret = match &result_parts {
                     Some((_rn, ok, _e)) => ok.clone(),
-                    None => call_ret.clone(),
+                    None => raw.clone(),
                 };
                 let u = match &ret {
                     CTy::Named(n) if n.starts_with("Option__") => self
@@ -48364,33 +48818,56 @@ static void __N___clear(__N__ *m) {
                     self.err("LX0251", "`find_map` 需要内建 `Option`", span);
                     return Some(("0".into(), Some(CTy::Unit)));
                 };
+                let fail_err = up_err
+                    .clone()
+                    .or_else(|| result_parts.as_ref().map(|x| x.2.clone()));
                 self.block_id += 1;
                 let id = self.block_id;
                 let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
-                if let Some((res_named, _ok_ty, err_ty)) = result_parts {
+                if let Some(err_ty) = fail_err {
                     let Some(out_res) =
                         self.instantiate_enum("Result", &[CTy::Named(opt.clone()), err_ty.clone()])
                     else {
                         self.err("LX0251", "内建 `Result<T, E>` 实例化失败", span);
                         return Some(("0".into(), Some(CTy::Unit)));
                     };
-                    let call = self.closure_call(
-                        &format!("_f{id}"),
-                        &ft,
-                        std::slice::from_ref(&elem),
-                        &res_named,
-                        &[format!("_x{id}")],
-                    );
+                    let ec = err_ty.c();
+                    let inner = if let Some((res_named, _, _)) = &result_parts {
+                        let call = self.closure_call(
+                            &format!("_f{id}"),
+                            &ft,
+                            std::slice::from_ref(&elem),
+                            res_named,
+                            &[format!("_x{id}")],
+                        );
+                        format!(
+                            "{res_named} _c{id} = {call}; \
+                             if (_c{id}.tag != 0) {{ _res{id}.tag = 1; _res{id}.u.Err.f0 = _c{id}.u.Err.f0; break; }} \
+                             _t{id} = _c{id}.u.Ok.f0; \
+                             if (_t{id}.tag == {some}) {{ _r{id} = _t{id}; break; }}"
+                        )
+                    } else {
+                        let call = self.closure_call(
+                            &format!("_f{id}"),
+                            &ft,
+                            std::slice::from_ref(&elem),
+                            &opt,
+                            &[format!("_x{id}")],
+                        );
+                        format!(
+                            "_t{id} = {call}; \
+                             if (_t{id}.tag == {some}) {{ _r{id} = _t{id}; break; }}"
+                        )
+                    };
                     return Some((
                         format!(
                             "__extension__ ({{ lx_closure _f{id} = {fc}; {hdecl} \
                              {e} _x{id}; {opt} _r{id}; {opt} _t{id}; _r{id}.tag = {none}; \
                              {out_res} _res{id}; _res{id}.tag = 0; \
-                             while (LX_IT_NEXT({hv}, &_x{id})) {{ {res_named} _c{id} = {call}; \
-                             if (_c{id}.tag != 0) {{ _res{id}.tag = 1; _res{id}.u.Err.f0 = _c{id}.u.Err.f0; break; }} \
-                             _t{id} = _c{id}.u.Ok.f0; \
-                             if (_t{id}.tag == {some}) {{ _r{id} = _t{id}; break; }} }} \
-                             if (_res{id}.tag == 0) {{ _res{id}.u.Ok.f0 = _r{id}; }} _res{id}; }})"
+                             while (LX_IT_NEXT({hv}, &_x{id})) {{ {inner} }} \
+                             if (_res{id}.tag == 0) {{ if ({hv}.errf && *({hv}.errf)) {{ \
+                             _res{id}.tag = 1; _res{id}.u.Err.f0 = *({ec} *)({hv}.errv); }} \
+                             else {{ _res{id}.u.Ok.f0 = _r{id}; }} }} _res{id}; }})"
                         ),
                         Some(CTy::Named(out_res)),
                     ));
@@ -48425,6 +48902,11 @@ static void __N___clear(__N__ *m) {
                         ret: Box::new(CTy::Bool),
                     }),
                 );
+                let raw = Self::closure_ret_of(&ft, &CTy::Bool);
+                let cb_raise = self.cty_result_parts(&raw);
+                let fail_err = up_err
+                    .clone()
+                    .or_else(|| cb_raise.as_ref().map(|x| x.2.clone()));
                 self.block_id += 1;
                 let id = self.block_id;
                 let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
@@ -48434,36 +48916,51 @@ static void __N___clear(__N__ *m) {
                     CTy::Vec(Box::new(elem.clone())),
                 ];
                 let tname = self.ensure_tuple(&ts);
-                let call_ret = match &ft {
-                    Some(CTy::Closure { ret, .. }) => (**ret).clone(),
-                    _ => CTy::Bool,
-                };
-                if let Some((res_named, _ok_ty, err_ty)) = self.cty_result_parts(&call_ret) {
+                if let Some(err_ty) = fail_err {
                     let Some(out_res) =
                         self.instantiate_enum("Result", &[CTy::Tuple(ts.clone()), err_ty.clone()])
                     else {
                         self.err("LX0251", "内建 `Result<T, E>` 实例化失败", span);
                         return Some(("0".into(), Some(CTy::Unit)));
                     };
-                    let call = self.closure_call(
-                        &format!("_f{id}"),
-                        &ft,
-                        std::slice::from_ref(&elem),
-                        &res_named,
-                        &[format!("_x{id}")],
-                    );
+                    let ec = err_ty.c();
+                    let inner = if let Some((res_named, _, _)) = &cb_raise {
+                        let call = self.closure_call(
+                            &format!("_f{id}"),
+                            &ft,
+                            std::slice::from_ref(&elem),
+                            res_named,
+                            &[format!("_x{id}")],
+                        );
+                        format!(
+                            "{res_named} _c{id} = {call}; \
+                             if (_c{id}.tag != 0) {{ _res{id}.tag = 1; _res{id}.u.Err.f0 = _c{id}.u.Err.f0; break; }} \
+                             if (_c{id}.u.Ok.f0) {{ {vname}_push(&_a{id}, _x{id}); }} \
+                             else {{ {vname}_push(&_b{id}, _x{id}); }}"
+                        )
+                    } else {
+                        let call = self.closure_call(
+                            &format!("_f{id}"),
+                            &ft,
+                            std::slice::from_ref(&elem),
+                            "bool",
+                            &[format!("_x{id}")],
+                        );
+                        format!(
+                            "if ({call}) {{ {vname}_push(&_a{id}, _x{id}); }} \
+                             else {{ {vname}_push(&_b{id}, _x{id}); }}"
+                        )
+                    };
                     return Some((
                         format!(
                             "__extension__ ({{ lx_closure _f{id} = {fc}; {hdecl} \
                              {vname} _a{id} = {vname}_new(); {vname} _b{id} = {vname}_new(); \
                              {out_res} _res{id}; _res{id}.tag = 0; \
-                             {e} _x{id}; while (LX_IT_NEXT({hv}, &_x{id})) {{ \
-                             {res_named} _c{id} = {call}; \
-                             if (_c{id}.tag != 0) {{ _res{id}.tag = 1; _res{id}.u.Err.f0 = _c{id}.u.Err.f0; break; }} \
-                             if (_c{id}.u.Ok.f0) {{ {vname}_push(&_a{id}, _x{id}); }} \
-                             else {{ {vname}_push(&_b{id}, _x{id}); }} }} \
-                             if (_res{id}.tag == 0) {{ {tname} _t{id}; _t{id}.f0 = _a{id}; _t{id}.f1 = _b{id}; _res{id}.u.Ok.f0 = _t{id}; }} \
-                             _res{id}; }})"
+                             {e} _x{id}; while (LX_IT_NEXT({hv}, &_x{id})) {{ {inner} }} \
+                             if (_res{id}.tag == 0) {{ if ({hv}.errf && *({hv}.errf)) {{ \
+                             _res{id}.tag = 1; _res{id}.u.Err.f0 = *({ec} *)({hv}.errv); }} \
+                             else {{ {tname} _t{id}; _t{id}.f0 = _a{id}; _t{id}.f1 = _b{id}; \
+                             _res{id}.u.Ok.f0 = _t{id}; }} }} _res{id}; }})"
                         ),
                         Some(CTy::Named(out_res)),
                     ));
@@ -48503,38 +49000,57 @@ static void __N___clear(__N__ *m) {
                         ret: Box::new(elem.clone()),
                     }),
                 );
+                let raw = Self::closure_ret_of(&ft, &elem);
+                let cb_raise = self.cty_result_parts(&raw);
+                let fail_err = up_err
+                    .clone()
+                    .or_else(|| cb_raise.as_ref().map(|x| x.2.clone()));
                 self.block_id += 1;
                 let id = self.block_id;
                 let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
-                let call_ret = match &ft {
-                    Some(CTy::Closure { ret, .. }) => (**ret).clone(),
-                    _ => elem.clone(),
-                };
-                if let Some((res_named, _ok_ty, err_ty)) = self.cty_result_parts(&call_ret) {
+                if let Some(err_ty) = fail_err {
                     let Some(out_res) =
                         self.instantiate_enum("Result", &[CTy::Named(opt.clone()), err_ty.clone()])
                     else {
                         self.err("LX0251", "内建 `Result<T, E>` 实例化失败", span);
                         return Some(("0".into(), Some(CTy::Unit)));
                     };
-                    let call = self.closure_call(
-                        &format!("_f{id}"),
-                        &ft,
-                        &[elem.clone(), elem.clone()],
-                        &res_named,
-                        &[format!("_a{id}"), format!("_x{id}")],
-                    );
+                    let ec = err_ty.c();
+                    let inner = if let Some((res_named, _, _)) = &cb_raise {
+                        let call = self.closure_call(
+                            &format!("_f{id}"),
+                            &ft,
+                            &[elem.clone(), elem.clone()],
+                            res_named,
+                            &[format!("_a{id}"), format!("_x{id}")],
+                        );
+                        format!(
+                            "{res_named} _c{id} = {call}; \
+                             if (_c{id}.tag != 0) {{ _res{id}.tag = 1; _res{id}.u.Err.f0 = _c{id}.u.Err.f0; break; }} \
+                             _a{id} = _c{id}.u.Ok.f0;"
+                        )
+                    } else {
+                        let call = self.closure_call(
+                            &format!("_f{id}"),
+                            &ft,
+                            &[elem.clone(), elem.clone()],
+                            &e,
+                            &[format!("_a{id}"), format!("_x{id}")],
+                        );
+                        format!("_a{id} = {call};")
+                    };
                     return Some((
                         format!(
                             "__extension__ ({{ lx_closure _f{id} = {fc}; {hdecl} \
                              {e} _x{id}; {opt} _r{id}; _r{id}.tag = {none}; \
                              {out_res} _res{id}; _res{id}.tag = 0; \
                              if (LX_IT_NEXT({hv}, &_x{id})) {{ {e} _a{id} = _x{id}; \
-                             while (LX_IT_NEXT({hv}, &_x{id})) {{ {res_named} _c{id} = {call}; \
-                             if (_c{id}.tag != 0) {{ _res{id}.tag = 1; _res{id}.u.Err.f0 = _c{id}.u.Err.f0; break; }} \
-                             _a{id} = _c{id}.u.Ok.f0; }} \
-                             if (_res{id}.tag == 0) {{ _r{id}.tag = {some}; _r{id}.u.Some.f0 = _a{id}; }} }} \
-                             if (_res{id}.tag == 0) {{ _res{id}.u.Ok.f0 = _r{id}; }} _res{id}; }})"
+                             while (LX_IT_NEXT({hv}, &_x{id})) {{ {inner} }} \
+                             if (_res{id}.tag == 0 && !({hv}.errf && *({hv}.errf))) {{ \
+                             _r{id}.tag = {some}; _r{id}.u.Some.f0 = _a{id}; }} }} \
+                             if (_res{id}.tag == 0) {{ if ({hv}.errf && *({hv}.errf)) {{ \
+                             _res{id}.tag = 1; _res{id}.u.Err.f0 = *({ec} *)({hv}.errv); }} \
+                             else {{ _res{id}.u.Ok.f0 = _r{id}; }} }} _res{id}; }})"
                         ),
                         Some(CTy::Named(out_res)),
                     ));
@@ -48566,6 +49082,27 @@ static void __N___clear(__N__ *m) {
                 self.block_id += 1;
                 let id = self.block_id;
                 let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
+                if let Some(er) = &up_err {
+                    let ec = er.c();
+                    let Some(out_res) =
+                        self.instantiate_enum("Result", &[elem.clone(), er.clone()])
+                    else {
+                        self.err("LX0251", "内建 `Result<T, E>` 实例化失败", span);
+                        return Some(("0".into(), Some(CTy::Unit)));
+                    };
+                    return Some((
+                        format!(
+                            "__extension__ ({{ {hdecl} {e} _a{id} = ({e}){init}; \
+                             {e} _x{id}; while (LX_IT_NEXT({hv}, &_x{id})) \
+                             {{ _a{id} = _a{id} {op} _x{id}; }} \
+                             {out_res} _res{id}; _res{id}.tag = 0; \
+                             if ({hv}.errf && *({hv}.errf)) {{ _res{id}.tag = 1; \
+                             _res{id}.u.Err.f0 = *({ec} *)({hv}.errv); }} \
+                             else {{ _res{id}.u.Ok.f0 = _a{id}; }} _res{id}; }})"
+                        ),
+                        Some(CTy::Named(out_res)),
+                    ));
+                }
                 return Some((
                     format!(
                         "__extension__ ({{ {hdecl} {e} _a{id} = ({e}){init}; \
@@ -48594,6 +49131,29 @@ static void __N___clear(__N__ *m) {
                 } else {
                     format!("({cmp}) < 0")
                 };
+                if let Some(er) = &up_err {
+                    let ec = er.c();
+                    let Some(out_res) =
+                        self.instantiate_enum("Result", &[CTy::Named(opt.clone()), er.clone()])
+                    else {
+                        self.err("LX0251", "内建 `Result<T, E>` 实例化失败", span);
+                        return Some(("0".into(), Some(CTy::Unit)));
+                    };
+                    return Some((
+                        format!(
+                            "__extension__ ({{ {hdecl} {e} _x{id}; {opt} _r{id}; \
+                             _r{id}.tag = {none}; \
+                             if (LX_IT_NEXT({hv}, &_x{id})) {{ {e} _a{id} = _x{id}; \
+                             while (LX_IT_NEXT({hv}, &_x{id})) {{ if ({cond}) {{ _a{id} = _x{id}; }} }} \
+                             if (!({hv}.errf && *({hv}.errf))) {{ _r{id}.tag = {some}; _r{id}.u.Some.f0 = _a{id}; }} }} \
+                             {out_res} _res{id}; _res{id}.tag = 0; \
+                             if ({hv}.errf && *({hv}.errf)) {{ _res{id}.tag = 1; \
+                             _res{id}.u.Err.f0 = *({ec} *)({hv}.errv); }} \
+                             else {{ _res{id}.u.Ok.f0 = _r{id}; }} _res{id}; }})"
+                        ),
+                        Some(CTy::Named(out_res)),
+                    ));
+                }
                 return Some((
                     format!(
                         "__extension__ ({{ {hdecl} {e} _x{id}; {opt} _r{id}; \
@@ -48605,8 +49165,6 @@ static void __N___clear(__N__ *m) {
                     Some(CTy::Named(opt)),
                 ));
             }
-            // peek：借助句柄的预取槽预读一个元素而不消耗游标；
-            // 接收者是左量时把预取状态写回原变量，让后续 next / 消费端接着用它。
             "peek" => {
                 if !args.is_empty() {
                     self.err("LX0251", "`peek` 不接受参数", span);
@@ -48618,6 +49176,30 @@ static void __N___clear(__N__ *m) {
                 self.block_id += 1;
                 let id = self.block_id;
                 let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
+                let ok_ty = CTy::Named(opt.clone());
+                if let Some(er) = &up_err {
+                    let ec = er.c();
+                    let Some(out_res) =
+                        self.instantiate_enum("Result", &[ok_ty.clone(), er.clone()])
+                    else {
+                        self.err("LX0251", "内建 `Result<T, E>` 实例化失败", span);
+                        return Some(("0".into(), Some(CTy::Unit)));
+                    };
+                    return Some((
+                        format!(
+                            "__extension__ ({{ {hdecl} {opt} _r{id}; _r{id}.tag = {none}; \
+                             if (!{hv}.pk_has) {{ if ({hv}.nx({hv}.st, &{hv}.pk_buf)) \
+                             {hv}.pk_has = 1; }} \
+                             if ({hv}.pk_has) {{ _r{id}.tag = {some}; \
+                             _r{id}.u.Some.f0 = {hv}.pk_buf; }} \
+                             {out_res} _res{id}; _res{id}.tag = 0; \
+                             if ({hv}.errf && *({hv}.errf)) {{ _res{id}.tag = 1; \
+                             _res{id}.u.Err.f0 = *({ec} *)({hv}.errv); }} \
+                             else {{ _res{id}.u.Ok.f0 = _r{id}; }} _res{id}; }})"
+                        ),
+                        Some(CTy::Named(out_res)),
+                    ));
+                }
                 return Some((
                     format!(
                         "__extension__ ({{ {hdecl} {opt} _r{id}; _r{id}.tag = {none}; \
@@ -48627,7 +49209,7 @@ static void __N___clear(__N__ *m) {
                          _r{id}.u.Some.f0 = {hv}.pk_buf; }} \
                          _r{id}; }})"
                     ),
-                    Some(CTy::Named(opt)),
+                    Some(ok_ty),
                 ));
             }
             _ => {}
@@ -49091,6 +49673,7 @@ static void __N___clear(__N__ *m) {
                              if (s->src.st[_j] == 1) {{ *out = {pick}; return true; }} }}",
                             pick = pick
                         ),
+                        None,
                     );
                     return Some((expr, Some(CTy::Named(hname))));
                 }

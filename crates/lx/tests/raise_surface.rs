@@ -155,7 +155,7 @@ fn raise_or_compound_control_flow_diagnostics() {
 }
 
 #[test]
-fn iter_lazy_adapters_reject_raising_closures() {
+fn iter_lazy_adapters_accept_raising_closures() {
     for (name, call) in [
         ("map", "v.iter().map((x) => bad(x)).collect()"),
         ("filter", "v.iter().filter((x) => bad(x) > 0).collect()"),
@@ -175,13 +175,13 @@ fn iter_lazy_adapters_reject_raising_closures() {
         let src = format!(
             "fn bad(x: i32): i32 raise str {{\n    if x < 0 {{ raise \"neg\" }}\n    x * 2\n}}\n\
              fn main() {{\n    let mut v: Vec<i32> = Vec::new();\n    v.push(1);\n\
-             let _ = {call};\n}}\n"
+             let _ = {call} or {{ let _ = e; let z: Vec<i32> = Vec::new(); z }};\n}}\n"
         );
         let (ok, out) = check(&format!("iter_lazy_{name}"), &src);
-        assert!(!ok, "`{name}` 应当拒绝抛错闭包：\n{out}");
+        assert!(ok, "`{name}` 应当接受抛错闭包：\n{out}");
         assert!(
-            out.contains("LX0351"),
-            "期望 LX0351（{name}），实际：\n{out}"
+            !out.contains("LX0351"),
+            "不应再报 LX0351（{name}），实际：\n{out}"
         );
     }
 }
