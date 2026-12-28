@@ -77,7 +77,10 @@ use lxui::dsl::single
 use lxui::dsl::span
 use lxui::dsl::tabs
 use lxui::dsl::text
+use lxui::font::get_text_mono_metrics
 use lxui::font::grapheme_advance
+use lxui::font::set_text_mono_metrics
+use lxui::font::squeeze_between
 use lxui::paint::render_widget
 use lxui::png::encode
 use lxui::theme::Theme
@@ -727,59 +730,64 @@ pub fn byte_index_of_col(s: str, col: usize): usize {
     return i
 }
 
-/// 行内横坐标 → 码点列：按字形前进宽度累加（ASCII 0.6em、非 ASCII 全角 1em），
-/// 与 `lxui` 富文本排版一致，保证中文/全角标点行的点击与拖拽落点准确。
+/// 行内横坐标 → 码点列：按编辑区 `rich-spans mono` 的真实排版累加（等宽 0.6em/全角 1em
+/// 并叠加相邻字素挤压/字偶间距），与绘制保持同一口径，保证点击与拖拽落点准确。
 fn col_at_x_in_line(line: str, rel_x: f32): usize {
     if rel_x <= 0.0f32 {
         return 0usize
     }
+    // 编辑区富文本用 mono 前进宽度；构建界面时全局度量可能仍是界面比例字体口径，
+    // 这里显式切到 mono 并还原，避免拿到 SF Pro 的 ASCII 宽度。
+    let prev_mono = get_text_mono_metrics()
+    set_text_mono_metrics(true)
+    defer set_text_mono_metrics(prev_mono)
     let mut i = 0usize
     let mut col = 0usize
     let mut x = 0.0f32
+    let mut prev = ""
     while i < line.len() {
         let w = utf8_byte_width(line[i])
         if i + w > line.len() {
             break
         }
-        let adv = grapheme_advance(line[i..i + w], EDITOR_FONT_SIZE, 1.0f32)
-        if rel_x < x + adv {
+        let g = line[i..i + w]
+        let mut gap = 0.0f32
+        if prev.len() > 0usize {
+            gap = squeeze_between(prev, g, EDITOR_FONT_SIZE, 1.0f32)
+        }
+        let start = x + gap
+        let adv = grapheme_advance(g, EDITOR_FONT_SIZE, 1.0f32)
+        if rel_x < start + adv {
             break
         }
-        x = x + adv
+        x = start + adv
+        prev = g
         i = i + w
         col = col + 1usize
     }
     return col
 }
 
-/// 行内码点列 → 横坐标：按与 `col_at_x_in_line` 相同的字形前进宽度累加，
-/// 供插入符定位使用，避免中文等全角字符按固定半角宽度计算导致光标压在字上。
-fn x_at_col_in_line(line: str, col: usize): f32 {
-    let mut i = 0usize
-    let mut c = 0usize
-    let mut x = 0.0f32
-    while i < line.len() && c < col {
-        let w = utf8_byte_width(line[i])
-        if i + w > line.len() {
-            break
-        }
-        x = x + grapheme_advance(line[i..i + w], EDITOR_FONT_SIZE, 1.0f32)
-        i = i + w
-        c = c + 1usize
-    }
-    return x
-}
-
-/// 纯文本宽度的字形前进宽度之和（IME 预编辑片段用）。
+/// 纯文本宽度：编辑区 mono 口径的字形前进宽度之和 + 相邻字素挤压/字偶间距，
+/// 对齐 `lxui::paint` 富文本逐字素推进（IME 预编辑前缀与行前缀宽度都走这里）。
 fn text_advance_width(text: str): f32 {
+    let prev_mono = get_text_mono_metrics()
+    set_text_mono_metrics(true)
+    defer set_text_mono_metrics(prev_mono)
     let mut i = 0usize
     let mut x = 0.0f32
+    let mut prev = ""
     while i < text.len() {
         let w = utf8_byte_width(text[i])
         if i + w > text.len() {
             break
         }
-        x = x + grapheme_advance(text[i..i + w], EDITOR_FONT_SIZE, 1.0f32)
+        let g = text[i..i + w]
+        if prev.len() > 0usize {
+            x = x + squeeze_between(prev, g, EDITOR_FONT_SIZE, 1.0f32)
+        }
+        x = x + grapheme_advance(g, EDITOR_FONT_SIZE, 1.0f32)
+        prev = g
         i = i + w
     }
     return x
@@ -1544,14 +1552,16 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
         let doc = &ed.docs[ed.workspace.active]
         cursor_line = doc.selection.cursor.line
         let caret_src = doc.buffer.line(cursor_line)
-        caret_prefix_width = x_at_col_in_line(caret_src, doc.selection.cursor.col)
+        let mut caret_visual_prefix = caret_src[..byte_index_of_col(caret_src, doc.selection.cursor.col)]
         if ed.ime_preedit.len() > 0 {
             let mut ic = ed.ime_cursor
             if ic > ed.ime_preedit.len() {
                 ic = ed.ime_preedit.len()
             }
-            caret_prefix_width = caret_prefix_width + text_advance_width(ed.ime_preedit[..ic])
+            // 把预编辑前缀拼到正文前缀之后统一量宽，包含正文与预编辑交界处的挤压/字偶间距。
+            caret_visual_prefix = caret_visual_prefix + ed.ime_preedit[..ic]
         }
+        caret_prefix_width = text_advance_width(caret_visual_prefix)
         current_line_visible = cursor_line >= ed.viewport_top && cursor_line < ed.viewport_top + ed.viewport_lines
         cursor_visible = ed.caret_focused() && current_line_visible
         let mut sel_start_line: usize = 0usize

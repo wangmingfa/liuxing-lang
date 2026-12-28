@@ -727,3 +727,12 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **接入**：`document.lx` 新增 `restore_backup_text`（保留 `saved_text` 磁盘基线，只替换缓冲/选区/历史，内容与基线不同即 dirty）；`app.lx::handle_quit_request` 改调 `session_quit_request`，删除原先 `未保存的修改：请先保存` 拦截逻辑；`run_window` 持有 `session_dir`/`last_session_sig` 并在 `EVENT_NONE` 中每秒刷新；`main.lx` 仅在 GUI、未显式传文件/`--open`、非远端连接时在打开默认演示前调用 `session_restore`，无会话才打开内置 demo，`--headless` 不读会话避免影响快照测试；会话恢复不把脏缓冲写回磁盘原文件。
 - **回归**：`interaction_check` 新增 `check_session_hot_exit` 覆盖：脏命名文件 + 两个未命名文档热备份后恢复标签顺序/活动标签/选区/内容/dirty、磁盘原文件未被改写、`session_quit_allows_exit` 对脏文档允许退出、退出后恢复未命名未保存内容、未命名另存为后清理旧备份并在下次恢复为干净文件、不同工作区会话互不覆盖、缺失数据目录/会话返回 false、`session_signature` 随内容与选区变化。
 - **验证**：`interaction_check=ok`；`lx check packages/linc`（43 文件）、`lx fmt --check`、`check-quick linc`、设计稿 `--verify-output` 全绿。边界：SSH 远端工作区暂不持久化会话；备份不保留未保存文件的撤销历史；备份按编辑缓冲规范化后的文本保存（与原编辑器既有 CRLF 归一保存一致）。
+
+
+## 33. 2026-12-28 插入符等宽度量修复（比例字体度量污染）
+
+- **现象**：`fn main` 等纯 ASCII 行上，插入符仍压在字符上（截图中 Ln 2, Col 9 的光标落在 `main` 的 `n` 上），中文修复后 ASCII 反而偏左。
+- **根因**：`view.lx` 计算插入符宽度调用 `grapheme_advance`，但 `lxui::font::text_mono_metrics` 是全局开关，只在 `paint_rich_text(mono=true)` 绘制期间临时置真并还原；构建界面的 `render_frame` 阶段该开关为 false。真实 GUI 启动时 `textfont.setup_default_font` 会为界面字体 SF Pro 向 `proportional_advance_table` 登记 ASCII 真实比例宽度，于是插入符按 SF Pro 宽度（约 0.48em）累加，而 `rich-spans mono` 实际按 0.6em 网格绘制，8 列累计偏差约 12px，光标落到字母内部。`interaction_check` 的无头环境未加载到系统界面字体比例度量，所以上一版测试未暴露。另一处偏差是 `x_at_col_in_line`/`col_at_x_in_line` 只累加 `grapheme_advance`，没有计入 `lxui` 富文本在相邻字素间应用的 `squeeze_between`（成对 kerning、标点挤压、CJK 标点挤压）。
+- **修复**：`view.lx` 的 `text_advance_width` 与 `col_at_x_in_line` 进入时保存 `get_text_mono_metrics()`、显式 `set_text_mono_metrics(true)` 并用 `defer` 还原；`text_advance_width` 对每个字素累加 `grapheme_advance` 并在相邻字素之间叠加 `squeeze_between`，`col_at_x_in_line` 同样按「挤压后的起点 + 字形前进宽度」命中，二者镜像 `paint_rich_text(mono=true)` 的 `line_offsets` 算法。`render_frame` 把正文前缀（按码点列切字节）与 IME 预编辑前缀拼成一个串交给 `text_advance_width`，连交界处的挤压/字偶间距一并计入；删除旧的 `x_at_col_in_line`。
+- **回归**：`textfont.lx` 暴露 `register_proportional_advance_metric`/`clear_proportional_advance_metrics`（仅测试模拟真实 GUI 启动后的 SF Pro 比例表）；`interaction_check::check_text_render_pixels` 先为 ASCII 0x20..0x7E 登记 0.42em 比例宽度，再渲染 `fn main` 光标置于行尾 col 7，断言纯白插入符仍在 `LINE_TEXT_OFFSET + 7×CHAR_WIDTH` 处（修复前按 0.42em 会偏左约 16px），结束后清空并重建默认字体恢复度量环境。
+- **验证**：`interaction_check=ok`；`lx check packages/linc` 43 文件通过；`lx fmt --check`、`check-quick linc` 全绿。

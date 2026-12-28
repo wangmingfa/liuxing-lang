@@ -16,6 +16,7 @@ use lxpf::font::font_rasterize_rgba
 use lxpf::font::font_text_ascent
 use lxpf::font::font_text_height
 use lxpf::font::font_text_width
+use lxui::font::clear_proportional_advance_table
 use lxui::font::register_proportional_advance
 use lxui::paint::has_platform_glyph_style
 use lxui::paint::register_color_em_glyph
@@ -37,6 +38,16 @@ const RASTER_SIZE_26_6: i32 = 4096
 let mut cjk_font: Ptr<lxpf::font::Font> = null
 let mut cjk_gh: i32 = 0
 let mut cjk_baseline_px: f32 = 0.0f32
+
+/// 登记一条平台比例字体前进宽度（供测试模拟真实 GUI 启动后的 SF Pro 度量；同码点覆盖）。
+pub fn register_proportional_advance_metric(cp: u32, ratio: f32): bool {
+    return register_proportional_advance(cp, ratio)
+}
+
+/// 清空平台比例字体前进宽度表（测试恢复等宽度量环境用）。
+pub fn clear_proportional_advance_metrics() {
+    clear_proportional_advance_table()
+}
 
 /// 为字体注册 ASCII 0x20..0x7E 的原生光栅字形并销毁字体句柄。
 /// `fixed_ratio > 0` 时按固定比例（等宽 0.6em）填格；否则按真实前进宽度逐字定宽并

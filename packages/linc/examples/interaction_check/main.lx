@@ -1,6 +1,8 @@
 // Linc M2 交互控制器回归示例：多标签、选区/剪贴板、跨行选择、垂直移动保留目标列、
 // 查找回绕、视口滚动、快捷键、关闭/重开标签。
 
+use linc::textfont::clear_proportional_advance_metrics
+use linc::textfont::register_proportional_advance_metric
 use linc::textfont::setup_default_font
 use linc::config::config_path
 use linc::config::default_config
@@ -3464,6 +3466,25 @@ fn check_text_render_pixels() {
     }
     // 修复后约 880，破坏（alpha 截断为 0）约 40，阈值 500 稳定分离。
     assert(fg >= 500usize)
+
+    // 回归：真实 GUI 启动时会为界面比例字体登记 ASCII 前进宽度（SF Pro）。
+    // 编辑区插入符仍必须按 mono 0.6em 计算，不能被比例度量把光标拉到字母上。
+    let mut cp = 32i32
+    while cp <= 126i32 {
+        let _ = register_proportional_advance_metric(cp as u32, 0.42f32)
+        cp = cp + 1i32
+    }
+    let mut ped = Editor::new(".")
+    let _ = ped.open_text("/tmp/caret_mono_metrics.lx", "fn main\n")
+    let _ = ped.set_viewport_lines(viewport_lines_for(320.0f32))
+    ped.docs[0].set_caret(Position::new(0usize, 7usize))
+    let pbm = render_frame(&ped, 480.0f32, 320.0f32, 1.0f32)
+    let pxx = (editor_origin_x(&ped) + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 7.0f32 + 1.0f32) as i32
+    let pyy = (lines_top() + 1.0f32 + 5.0f32) as i32
+    let pii = (((pyy as i64) * (pbm.width as i64) + (pxx as i64)) * 4i64) as usize
+    assert(pbm.pixels[pii] == 255u8 && pbm.pixels[pii + 1] == 255u8 && pbm.pixels[pii + 2] == 255u8)
+    clear_proportional_advance_metrics()
+    let _ = setup_default_font()
 }
 
 /// 等宽 i/l 字形回归：编辑区用 SF Mono 字形，不能误用界面比例字体（SF Pro）的
