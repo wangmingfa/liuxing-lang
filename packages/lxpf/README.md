@@ -18,8 +18,8 @@ packages/lxpf（平台薄层：FFI 声明 + C shim）
 ```
 
 - `core/` 是语言标准库（与 GUI 无关），不放窗口和驱动代码。
-- `lxui` 保持纯 lx，由宿主或上层把 `lxpf` 的事件和窗口传进来。
-- `linc` 同时依赖 `lxui` 和 `lxpf`；入口包还会在自己的 `lx.toml` 里声明 `../lxpf/ffi/platform.c` 与 macOS 链接 flags。
+- `lxui` 的核心布局/绘制保持纯 lx；统一应用运行时 `app_runtime.lx` 直接依赖 `lxpf` 驱动窗口、事件循环和送帧，自建循环的上层（如当前 `linc`）也继续直接使用 `lxpf`。
+- `linc` 同时依赖 `lxui` 和 `lxpf`；`lxui` 与 `lxpf` 的 `[[ffi]]`（含 macOS 链接 flags）会被入口包自动递归收集，无需应用重复声明。
 
 ## 模块
 

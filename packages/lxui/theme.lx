@@ -15,6 +15,7 @@ pub copy enum MotionEffect {
 }
 
 /// 设计令牌：色彩 + 字号 + 圆角/控件尺寸 + 间距/动画。
+#[derive(Hot)]
 pub copy struct Theme {
     pub background: Color,
     pub foreground: Color,
@@ -514,6 +515,7 @@ fn contrast_color(a: Color, b: Color): f32 {
 }
 
 /// 外观模式（对齐 cpui `Appearance`）：跟随系统、强制亮色、强制暗色。
+#[derive(Hot)]
 pub copy enum Appearance {
     System,
     Light,
@@ -592,7 +594,8 @@ pub fn theme_eq(a: &Theme, b: &Theme): bool {
 /// 主题运行时（对齐 cpui `Context` 的主题选择与系统文字缩放）：
 /// 维护亮/暗两套主题、外观模式（System/Light/Dark）、单主题覆盖、外观切换渐入动画，
 /// 以及系统 `text_scale` 与固定缩放替换（不叠加）。
-pub struct ThemeRuntime {
+#[derive(Hot)]
+pub copy struct ThemeRuntime {
     pub light: Theme,
     pub dark: Theme,
     pub single: bool,

@@ -2214,7 +2214,7 @@ impl Checker {
                 }
                 // `core` 是全局预置模块，`Result`/`Option` 是根级预置 enum：
                 // 依赖包里的裸路径按包边界截断后，仍要能回落到全局根。
-                if floor > 0 && matches!(head.as_str(), "core" | "Result" | "Option") {
+                if floor > 0 && matches!(head.as_str(), "core" | "lx" | "Result" | "Option") {
                     out.push(segs.join("::"));
                 }
                 out

@@ -5,3 +5,8 @@ version = 1
 name = "lxui"
 version = "0.1.0"
 path = "../.."
+
+[[package]]
+name = "lxpf"
+version = "0.1.0"
+path = "../../../lxpf"

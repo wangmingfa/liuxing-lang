@@ -382,7 +382,7 @@ impl Renamer {
                     v.extend_from_slice(segs);
                     out.push(v.join("::"));
                 }
-                if floor > 0 && matches!(head.as_str(), "core" | "Result" | "Option") {
+                if floor > 0 && matches!(head.as_str(), "core" | "lx" | "Result" | "Option") {
                     out.push(segs.join("::"));
                 }
                 out
@@ -1222,5 +1222,41 @@ mod tests {
         let p = renamed("mod a {\n  pub fn f() {}\n}\nmod b {\n  pub fn f() {}\n}\nfn main() {}\n");
         assert_eq!(fn_names(&p), vec!["a__f", "b__f", "main"]);
         assert!(p.items.iter().all(|it| !matches!(it, Item::Mod(_))));
+    }
+
+    #[test]
+    fn dep_package_resolves_lx_hot_static_assoc_path() {
+        let src = "mod lx { mod hot { struct Encoder {} impl Encoder { fn object(): i32 { return 1 } } } }\nmod dep { pub fn f(): i32 { return lx::hot::Encoder::object() } }\n";
+        let mut diags = Vec::new();
+        let toks = crate::lexer::lex(src, &mut diags);
+        let mut prog = crate::parser::parse_program(&toks, &mut diags);
+        assert!(diags.is_empty(), "{diags:?}");
+        prog.pkg_prefixes = vec!["dep".to_string()];
+        let p = rename_program(&prog);
+        let dep = p
+            .items
+            .iter()
+            .find_map(|it| match it {
+                Item::Fn(f) if f.name == "dep__f" => Some(f),
+                _ => None,
+            })
+            .expect("缺少 dep__f");
+        let Some(crate::ast::StmtKind::Return(Some(Expr {
+            kind: ExprKind::Call { callee, .. },
+            ..
+        }))) = dep
+            .body
+            .as_ref()
+            .and_then(|b| b.stmts.first().map(|s| &s.kind))
+        else {
+            panic!("dep__f 体结构异常");
+        };
+        match &callee.kind {
+            ExprKind::Path(p) => assert_eq!(
+                p,
+                &vec!["lx__hot__Encoder".to_string(), "object".to_string()]
+            ),
+            other => panic!("callee 不是路径：{other:?}"),
+        }
     }
 }

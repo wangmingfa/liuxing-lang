@@ -44,8 +44,9 @@ pub const HUD_DEFAULT_TOP: f32 = 7.0f32
 /// 首个统计窗口完成前的占位文本。
 pub const HUD_PENDING_TEXT: str = "-- FPS"
 
-/// FPS 统计器：纯时间戳计数，可跨帧保存。
-pub struct HudState {
+/// FPS 统计器：纯时间戳计数，可跨帧保存，并随 lxui 根快照进入热重载。
+#[derive(Hot)]
+pub copy struct HudState {
     has_frame: bool,
     last_frame_ms: i64,
     window_start_ms: i64,

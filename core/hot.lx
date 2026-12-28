@@ -31,6 +31,15 @@ pub const TAG_ENUM: u8 = 12
 pub const TAG_OPTION: u8 = 13
 pub const TAG_REF: u8 = 14
 
+/// 可供框架运行时做类型擦除快照的应用根状态接口：`#[derive(Hot)]` 会为具名
+/// struct/enum 自动生成实现，应用代码无需手写快照方法。
+pub trait HotState {
+    /// 编码为带 `LXHOT001` 外壳的完整快照字节。
+    fn hot_to_snapshot(&self): Vec<u8>
+    /// 用快照原地恢复 `self`；格式/字段不兼容时返回 false 且不改动原值。
+    fn hot_restore(&mut self, bytes: &[u8]): bool
+}
+
 /// 快照编解码错误；跨版本结构不兼容、数据截断、字段类型不匹配都报它。
 pub struct HotError {
     message: str,

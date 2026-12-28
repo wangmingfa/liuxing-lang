@@ -76,3 +76,40 @@ fn lx_hot_tlv_roundtrip_and_compat_reuse_path() {
 fn lx_hot_tlv_roundtrip_and_compat_full_prelude_path() {
     assert_eq!(run_hot_fixture(true), WANT);
 }
+
+#[test]
+fn derived_hot_state_works_through_generic_trait_bound() {
+    let path = std::env::temp_dir().join(format!("lx-hot-state-{}.lx", std::process::id()));
+    let src = r#"use lx::hot::HotState
+
+#[derive(Hot)]
+struct S { x: i32, name: str }
+
+fn snap<T: HotState>(v: &T): Vec<u8> {
+    return v.hot_to_snapshot()
+}
+
+fn restore<T: HotState>(v: &mut T, b: &[u8]): bool {
+    return v.hot_restore(b)
+}
+
+fn main() {
+    let a = S { x: 7, name: "hi" }
+    let b = snap(&a)
+    let mut c = S { x: 0, name: "" }
+    let ok = restore(&mut c, &b[..])
+    println(to_string(ok) + ":" + to_string(c.x) + ":" + c.name)
+}
+"#;
+    std::fs::write(&path, src).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&path)
+        .output()
+        .expect("启动 lx 失败");
+    let _ = std::fs::remove_file(&path);
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_eq!(stdout, "true:7:hi\n", "stderr:\n{stderr}");
+}

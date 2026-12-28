@@ -2,6 +2,9 @@
 name = "lxui"
 version = "0.1.0"
 
+[deps]
+lxpf = { path = "../lxpf" }
+
 [[ffi]]
 source = "ffi/hot_abi.c"
 cflags = ["-std=c99"]

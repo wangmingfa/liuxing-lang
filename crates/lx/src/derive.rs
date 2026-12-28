@@ -64,8 +64,8 @@ fn expand_items(items: Vec<Item>, diags: &mut Vec<Diag>) -> Vec<Item> {
                                     }
                                 }
                                 "Hot" => {
-                                    if let Some(item) = hot_impl_struct(&s, diags) {
-                                        impls.push(item);
+                                    if let Some(items) = hot_impl_struct(&s, diags) {
+                                        impls.extend(items);
                                     }
                                 }
                                 _ => {}
@@ -101,8 +101,8 @@ fn expand_items(items: Vec<Item>, diags: &mut Vec<Diag>) -> Vec<Item> {
                                     }
                                 }
                                 "Hot" => {
-                                    if let Some(item) = hot_impl_enum(&e, diags) {
-                                        impls.push(item);
+                                    if let Some(items) = hot_impl_enum(&e, diags) {
+                                        impls.extend(items);
                                     }
                                 }
                                 "Ord" => diags.push(Diag::new(
@@ -1624,19 +1624,22 @@ fn hot_impl_from_source(
     encode_body: &str,
     decode_body: &str,
     diags: &mut Vec<Diag>,
-) -> Option<Item> {
+) -> Option<Vec<Item>> {
     let src = format!(
-        "impl {name} {{\n    fn lx_hot_encode(&self): lx::hot::Encoder {{\n{encode_body}    }}\n    fn lx_hot_decode(lxh_d: &lx::hot::Decoder): {name} raise lx::hot::HotError {{\n{decode_body}    }}\n    fn lx_hot_to_bytes(&self): Vec<u8> {{\n        return lx::hot::encode_snapshot(self.lx_hot_encode().to_bytes())\n    }}\n    fn lx_hot_from_bytes(lxh_raw: &[u8]): {name} raise lx::hot::HotError {{\n        let lxh_val = lx::hot::decode_snapshot(lxh_raw) or {{ raise e }}\n        let lxh_d = lx::hot::Decoder::new(&lxh_val[..]) or {{ raise e }}\n        return {name}::lx_hot_decode(&lxh_d) or {{ raise e }}\n    }}\n}}\n"
+        "impl {name} {{\n    fn lx_hot_encode(&self): lx::hot::Encoder {{\n{encode_body}    }}\n    fn lx_hot_decode(lxh_d: &lx::hot::Decoder): {name} raise lx::hot::HotError {{\n{decode_body}    }}\n    fn lx_hot_to_bytes(&self): Vec<u8> {{\n        return lx::hot::encode_snapshot(self.lx_hot_encode().to_bytes())\n    }}\n    fn lx_hot_from_bytes(lxh_raw: &[u8]): {name} raise lx::hot::HotError {{\n        let lxh_val = lx::hot::decode_snapshot(lxh_raw) or {{ raise e }}\n        let lxh_d = lx::hot::Decoder::new(&lxh_val[..]) or {{ raise e }}\n        return {name}::lx_hot_decode(&lxh_d) or {{ raise e }}\n    }}\n}}\nimpl lx::hot::HotState for {name} {{\n    fn hot_to_snapshot(&self): Vec<u8> {{\n        return self.lx_hot_to_bytes()\n    }}\n    fn hot_restore(&mut self, lxh_raw: &[u8]): bool {{\n        let lxh_new = {name}::lx_hot_from_bytes(lxh_raw) or {{ return false }}\n        *self = lxh_new\n        return true\n    }}\n}}\n"
     );
     let mut toks = crate::lexer::lex(&src, &mut Vec::new());
     for (i, t) in toks.iter_mut().enumerate() {
         t.span = Span::new(span.start, span.end.saturating_add(i));
     }
-    let mut items = crate::parser::parse_program_no_derive(&toks, diags).items;
-    items.pop()
+    let items = crate::parser::parse_program_no_derive(&toks, diags).items;
+    if items.is_empty() {
+        return None;
+    }
+    Some(items)
 }
 
-fn hot_impl_struct(s: &StructDecl, diags: &mut Vec<Diag>) -> Option<Item> {
+fn hot_impl_struct(s: &StructDecl, diags: &mut Vec<Diag>) -> Option<Vec<Item>> {
     let mut fields: Vec<(String, HotTy)> = Vec::new();
     let mut ok = true;
     for f in &s.fields {
@@ -1701,7 +1704,7 @@ enum HotVariant {
     Struct(Vec<(String, HotTy)>),
 }
 
-fn hot_impl_enum(e: &EnumDecl, diags: &mut Vec<Diag>) -> Option<Item> {
+fn hot_impl_enum(e: &EnumDecl, diags: &mut Vec<Diag>) -> Option<Vec<Item>> {
     let mut variants: Vec<(String, HotVariant)> = Vec::new();
     let mut ok = true;
     for v in &e.variants {

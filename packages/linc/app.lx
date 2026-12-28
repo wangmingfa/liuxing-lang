@@ -57,8 +57,6 @@ use @view::editor_origin_x
 use @view::editor_scrollbar_geom
 use @view::editor_hscrollbar_geom
 use @view::editor_h_max_scroll
-use @view::editor_scroll_width
-use @view::editor_scroll_height
 use @view::in_sidebar_x
 use @view::lines_top
 use @view::LINE_HEIGHT
@@ -70,6 +68,11 @@ use @view::hscrollbar_offset_for_x
 use @view::scrollbar_grab_offset
 use @view::scroll_hover_region_at
 use @view::scrollbar_thumb_hover_at
+use @view::wheel_region_at
+use @view::WHEEL_REGION_SIDEBAR
+use @view::WHEEL_REGION_EDITOR
+use @view::WHEEL_REGION_TERMINAL
+use @view::WHEEL_REGION_GIT_LOG
 use @view::git_log_scrollbar_hit_at
 use @view::git_log_branch_scrollbar_geom
 use @view::git_log_commit_scrollbar_geom
@@ -513,6 +516,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
     let mut h_scroll_acc = 0.0f32
     let mut h_wheel_acc = 0.0f32
     let mut term_scroll_acc = 0.0f32
+    let mut last_wheel_region = -1i32
     let mut wheel_glide = WheelGlide::new()
     let mut glide_acc = ScrollAccumulator::new()
     let mut glide_mx = 0.0f32
@@ -1421,21 +1425,25 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             let wheel_mods = event_modifiers(window)
             let shift_wheel = (wheel_mods & MOD_SHIFT) != 0
             let alt_wheel = (wheel_mods & MOD_ALT) != 0
-            let editor_left = editor_origin_x(&ed) + 8.0f32
-            let editor_right = editor_left + editor_scroll_width(&ed, cur_w as f32)
-            let wheel_over_git_log = git_log_panel_hit(&ed, wheel_x, wheel_y, cur_w as f32, cur_h as f32)
-            let pointer_in_editor = !wheel_over_git_log && wheel_x >= editor_left && wheel_x < editor_right && wheel_y >= lines_top() && wheel_y < lines_top() + editor_scroll_height(&ed, cur_h as f32)
-            let terminal_takes_wheel = ed.terminal.visible && ed.terminal.focused
-            let over_sidebar = !wheel_over_git_log && ed.show_sidebar && in_sidebar_x(wheel_x) && wheel_y >= sidebar_items_top() && wheel_y < sidebar_items_top() + sidebar_scroll_height_ed(&ed, cur_h as f32)
+            // 滚轮按鼠标悬停位置路由到指针下方的窗格，与键盘焦点无关（终端不再需要先聚焦才能滚）。
+            let wheel_region = wheel_region_at(&ed, wheel_x, wheel_y, cur_w as f32, cur_h as f32)
+            if wheel_region != last_wheel_region {
+                last_wheel_region = wheel_region
+                scroll_acc.reset()
+                h_scroll_acc = 0.0f32
+                term_scroll_acc = 0.0f32
+            }
+            let pointer_in_editor = wheel_region == WHEEL_REGION_EDITOR
             let mut h_scrolled = false
             let mut glide_target = GLIDE_TARGET_NONE
             let mut glide_delta_px = 0.0f32
             if precise {
                 wheel_glide.clear()
+                glide_acc.reset()
             }
             // 纵向逻辑像素增量（正数向下）；Shift+滚轮/横向轮需转横向时置 0。
             let mut v_delta_px = wheel_scroll_px(raw_dy, precise, LINE_HEIGHT, alt_wheel)
-            if pointer_in_editor && !terminal_takes_wheel {
+            if pointer_in_editor {
                 let h_max = editor_h_max_scroll(&ed, cur_w as f32)
                 let abs_dx = if wheel_dx < 0.0f32 { -wheel_dx } else { wheel_dx }
                 let abs_dy = if raw_dy < 0.0f32 { -raw_dy } else { raw_dy }
@@ -1463,15 +1471,22 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                     h_scroll_acc = 0.0f32
                 }
             }
-            if precise {
-                wheel_glide.clear()
-            } else if glide_target == GLIDE_TARGET_NONE && !terminal_takes_wheel && !wheel_over_git_log && v_delta_px != 0.0f32 {
-                glide_target = if over_sidebar { GLIDE_TARGET_SIDEBAR } else { GLIDE_TARGET_EDITOR }
+            if !precise && glide_target == GLIDE_TARGET_NONE && (wheel_region == WHEEL_REGION_SIDEBAR || wheel_region == WHEEL_REGION_EDITOR) && v_delta_px != 0.0f32 {
+                glide_target = if wheel_region == WHEEL_REGION_SIDEBAR { GLIDE_TARGET_SIDEBAR } else { GLIDE_TARGET_EDITOR }
                 glide_delta_px = v_delta_px
             }
             let mut term_lines = 0i32
             let mut v_step = 0i32
-            if terminal_takes_wheel {
+            if wheel_region == WHEEL_REGION_TERMINAL {
+                if wheel_glide.active {
+                    let old_target = wheel_glide.target
+                    let rest = wheel_glide.rest()
+                    if rest != 0.0f32 {
+                        let _ = apply_glide_px(&mut ed, &mut glide_acc, old_target, rest, cur_w, cur_h)
+                    }
+                    glide_acc.reset()
+                    wheel_glide.clear()
+                }
                 let lines_f = if precise {
                     (-raw_dy) / PRECISE_LINE_PX
                 } else {
@@ -1493,6 +1508,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                         if rest != 0.0f32 {
                             let _ = apply_glide_px(&mut ed, &mut glide_acc, old_target, rest, cur_w, cur_h)
                         }
+                        glide_acc.reset()
                         wheel_glide.clear()
                     }
                 }
@@ -1501,14 +1517,24 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                     glide_mx = wheel_x
                     glide_my = wheel_y
                 }
-            } else if !wheel_over_git_log && !terminal_takes_wheel {
+            } else {
+                if wheel_glide.active {
+                    // 精确滚动或滚轮移到无平滑过渡的区域：先结算旧过渡剩余位移再结束。
+                    let old_target = wheel_glide.target
+                    let rest = wheel_glide.rest()
+                    if rest != 0.0f32 {
+                        let _ = apply_glide_px(&mut ed, &mut glide_acc, old_target, rest, cur_w, cur_h)
+                    }
+                    glide_acc.reset()
+                    wheel_glide.clear()
+                }
                 v_step = scroll_acc.push_px(v_delta_px)
             }
             let mut term_wheel_sent = false
             let wheel_hover = ed.set_scroll_hover(scroll_hover_region_at(&ed, wheel_x, wheel_y, cur_w as f32, cur_h as f32))
             let wheel_thumb = ed.set_scrollbar_hover(scrollbar_thumb_hover_at(&ed, wheel_x, wheel_y, cur_w as f32, cur_h as f32))
             let scroll_hover_changed = wheel_hover || wheel_thumb
-            if term_lines != 0 && terminal_takes_wheel {
+            if term_lines != 0 && wheel_region == WHEEL_REGION_TERMINAL && ed.terminal.focused {
                 let term_top = terminal_top(cur_h as f32)
                 let wk = if term_lines < 0 { 3i32 } else { 4i32 }
                 if wheel_y >= term_top && wheel_y < workspace_height(cur_h as f32) && terminal_panel_mouse_at(&mut ed.terminal, wk, 0i32, wheel_x - editor_origin_x(&ed), wheel_y, term_top, 0i32) {
@@ -1518,7 +1544,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             let mut scrolled = false
             if term_wheel_sent {
                 scrolled = true
-            } else if wheel_over_git_log {
+            } else if wheel_region == WHEEL_REGION_GIT_LOG {
                 // Git 日志三列都是按行索引滚动：先把滚轮增量折算成逻辑行数并用独立累积器凑整行，
                 // 不能把像素步长 v_step 直接当行数（否则一次滚轮会跳几十/几百行）。
                 let area = git_log_area_at(&ed, wheel_x, wheel_y, cur_w as f32, cur_h as f32)
@@ -1547,19 +1573,21 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                         scrolled = ed.git_log_scroll_by_visible(row_step as i64, vis)
                     }
                 }
-            } else if term_lines != 0 && terminal_takes_wheel {
-                terminal_panel_scroll(&mut ed.terminal, term_lines)
-                scrolled = true
+            } else if wheel_region == WHEEL_REGION_TERMINAL {
+                if term_lines != 0 {
+                    terminal_panel_scroll(&mut ed.terminal, term_lines)
+                    scrolled = true
+                }
             } else if glide_target != GLIDE_TARGET_NONE && wheel_glide.active {
                 scrolled = true
-            } else if v_step != 0 && !terminal_takes_wheel {
-                if over_sidebar {
+            } else if v_step != 0 {
+                if wheel_region == WHEEL_REGION_SIDEBAR {
                     let max_scroll = sidebar_max_scroll(&ed, cur_h as f32)
                     let did_scroll = ed.scroll_sidebar_by(v_step, max_scroll)
                     // 滚轮滚动后同一指针位置指向别的行，重算悬停高亮。
                     let _ = ed.set_sidebar_hover(sidebar_hover_index(&ed, wheel_x, wheel_y, cur_w as f32, cur_h as f32))
                     scrolled = did_scroll
-                } else {
+                } else if wheel_region == WHEEL_REGION_EDITOR {
                     scrolled = ed.scroll_by_px(v_step as f32, LINE_HEIGHT)
                 }
             }

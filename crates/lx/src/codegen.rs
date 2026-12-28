@@ -23217,6 +23217,14 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         } else {
             self.out.push_str("int main(void) { return 0; }\n");
         }
+        // 共享库热模块里宿主不会执行 main；lxui 热运行时的 `lx_hot_init` 通过这个
+        // 薄入口把应用 main 跑一遍，让 `run_app(state, build)` 完成类型擦除注册后立即
+        // 返回（由全局 booting 标志控制，不进入阻塞窗口循环）。normal executable
+        // 多一个未调用符号无副作用；`-fvisibility=hidden` 下不会导出。
+        if self.tests.is_none() && self.fns.contains_key("main") {
+            self.out
+                .push_str("void lx_hot_boot(void) {\n    lx_main();\n}\n");
+        }
 
         // 类型实例化完成后才能兜底：仍有托管指针被塞进 GC 扫不到的缓冲区时
         // 停用回收。C11.2 之后三类表都托管了，这条路径实际不会再触发。
