@@ -1,0 +1,351 @@
+// lxui 声明式属性过渡示例（`<transition>` DSL 标签 + `lxui::motion::apply_transitions`）：
+// 终态驱动补间、目标变化/中途打断、属性白名单过滤、非动画属性即时生效、缓动与时长解析、
+// 动效关闭即时到位、节点移除清理与像素渲染。
+// 运行方式（仓库根目录）：./target/debug/lx run packages/lxui/examples/transition_demo/main.lx
+
+use lxui::color::Color
+use lxui::dsl::boxed
+use lxui::dsl::column
+use lxui::dsl::container
+use lxui::dsl::single
+use lxui::dsl::transition
+use lxui::layout::layout_widget
+use lxui::motion::apply_transitions
+use lxui::paint::render_widget
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::transition::transition_duration_parse
+use lxui::transition::transition_easing_apply
+use lxui::transition::transition_easing_parse
+use lxui::transition::transition_parse
+use lxui::transition::transition_state_new
+use lxui::transition::transition_track_count
+use lxui::transition::TRANSITION_ALL
+use lxui::transition::TRANSITION_PROP_BG
+use lxui::transition::TRANSITION_PROP_GAP
+use lxui::transition::TRANSITION_PROP_HEIGHT
+use lxui::transition::TRANSITION_PROP_OPACITY
+use lxui::transition::TRANSITION_PROP_ROUNDED
+use lxui::transition::TRANSITION_PROP_WIDTH
+use lxui::widget::Widget
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("transition: " + what)
+    }
+}
+
+fn abs_f(v: f32): f32 {
+    if v < 0.0f32 {
+        return -v
+    }
+    return v
+}
+
+fn near(a: f32, b: f32): bool {
+    return abs_f(a - b) < 0.05f32
+}
+
+fn expect_f32(actual: f32?, want: f32, what: str) {
+    match actual {
+        Some(v) => {
+            check(near(v, want), what)
+        }
+        None => {
+            panic("transition: " + what + " (unexpected none)")
+        }
+    }
+}
+
+// 宽度过渡场景：root column（400×100）→ 带 transition 的 container（索引 1）。
+fn width_scene(target: f32): Widget {
+    return single(ui`<column w="400" h="100"><transition prop="width" duration="200ms" easing="linear"><container w="${target}" h="40"/></transition></column>`)
+}
+
+fn colored_scene(col: Color): Widget {
+    return single(ui`<column w="40" h="40"><transition prop="bg" duration="100ms" easing="linear"><container w="20" h="20" bg="${col}"/></transition></column>`)
+}
+
+fn style_scene(op: f32, sc: f32, tx: f32): Widget {
+    let st = Style::default().w(30.0f32).h(30.0f32).opacity(op).scale(sc).translate(tx, 0.0f32)
+    return single(ui`<column w="100" h="100"><transition prop="opacity, scale, translate_x" duration="100ms" easing="linear"><container style="${st}"/></transition></column>`)
+}
+
+fn main() {
+    // 1. 解析：prop 白名单 / all / none / 未知属性；时长与默认值；缓动曲线。
+    match transition_parse("none", "200ms", "linear") {
+        Some(_) => panic("transition: none 必须无过渡"),
+        None => {}
+    }
+    match transition_parse("foo", "200ms", "linear") {
+        Some(_) => panic("transition: 未知属性应忽略为无过渡"),
+        None => {}
+    }
+    match transition_parse("width, height opacity", "200ms", "linear") {
+        Some(sp) => {
+            check(sp.props == (TRANSITION_PROP_WIDTH | TRANSITION_PROP_HEIGHT | TRANSITION_PROP_OPACITY), "prop 组合位图")
+            check(near(sp.duration_ms, 200.0f32), "200ms 解析")
+        }
+        None => panic("transition: width,height opacity 应有过渡"),
+    }
+    match transition_parse("all", "", "wat") {
+        Some(sp) => {
+            check(sp.props == TRANSITION_ALL, "all 位图")
+            check(TRANSITION_ALL == 131071u32, "all 覆盖 17 个属性")
+            check(near(sp.duration_ms, 180.0f32), "缺省时长 180ms")
+            check(near(transition_easing_apply(sp.easing, 0.5f32), 0.875f32), "未知缓动回落 ease-out")
+        }
+        None => panic("transition: all 应有过渡"),
+    }
+    expect_f32(transition_duration_parse("180ms"), 180.0f32, "ms 后缀")
+    expect_f32(transition_duration_parse("0.25s"), 250.0f32, "s 后缀")
+    expect_f32(transition_duration_parse(" 90 "), 90.0f32, "纯数字")
+    expect_f32(transition_duration_parse("-5ms"), 0.0f32, "负时长按 0")
+    match transition_duration_parse("abc") {
+        Some(_) => panic("transition: 非法时长应返回 none"),
+        None => {}
+    }
+    check(near(transition_easing_apply(transition_easing_parse("linear"), 0.5f32), 0.5f32), "linear")
+    check(near(transition_easing_apply(transition_easing_parse("ease-in"), 0.5f32), 0.125f32), "ease-in")
+    check(near(transition_easing_apply(transition_easing_parse("ease-out"), 0.5f32), 0.875f32), "ease-out")
+    check(near(transition_easing_apply(transition_easing_parse("ease-in-out"), 0.25f32), 0.0625f32), "ease-in-out 前段")
+    check(near(transition_easing_apply(transition_easing_parse("ease-in-out"), 0.5f32), 0.5f32), "ease-in-out 中点")
+
+    // 2. 默认无过渡：普通标签与 prop="none" 都不挂过渡。
+    let plain = single(ui`<container w="40" h="20"/>`)
+    let mut plain_some = false
+    match &plain.transition {
+        Some(_) => {
+            plain_some = true
+        }
+        None => {}
+    }
+    check(!plain_some, "普通标签无过渡")
+    let none_w = single(ui`<transition prop="none" duration="100ms"><container w="40" h="20"/></transition>`)
+    let mut none_some = false
+    match &none_w.transition {
+        Some(_) => {
+            none_some = true
+        }
+        None => {}
+    }
+    check(!none_some, "prop=none 无过渡")
+
+    // 3. 宽度过渡（200ms linear）：首帧落终态；目标变化那帧保持旧值；中点 150；终点 200。
+    let mut st = transition_state_new()
+    let mut r = width_scene(100.0f32)
+    check(!apply_transitions(&mut st, &mut r, 0i64, true), "首帧不播放")
+    let t0 = layout_widget(&r, 400.0f32, 100.0f32)
+    check(near(t0.rect_of(1).width, 100.0f32), "初始宽 100")
+    check(transition_track_count(&st) == 1usize, "一条轨道")
+    let mut r1 = width_scene(100.0f32)
+    check(!apply_transitions(&mut st, &mut r1, 500i64, true), "稳态不活跃")
+    let mut ra = width_scene(200.0f32)
+    check(apply_transitions(&mut st, &mut ra, 1000i64, true), "改目标启动过渡")
+    let ta = layout_widget(&ra, 400.0f32, 100.0f32)
+    check(near(ta.rect_of(1).width, 100.0f32), "改值帧保持旧宽 100")
+    // 同帧重复调用（如稳定帧重建多 pass）：时间不变不推进，结果一致。
+    let mut ra2 = width_scene(200.0f32)
+    check(apply_transitions(&mut st, &mut ra2, 1000i64, true), "同帧重复调用仍活跃")
+    let ta2 = layout_widget(&ra2, 400.0f32, 100.0f32)
+    check(near(ta2.rect_of(1).width, 100.0f32), "同帧重复调用保持旧宽")
+    let mut rb = width_scene(200.0f32)
+    check(apply_transitions(&mut st, &mut rb, 1100i64, true), "中点活跃")
+    let tb = layout_widget(&rb, 400.0f32, 100.0f32)
+    check(near(tb.rect_of(1).width, 150.0f32), "中点宽 150")
+    let mut rc = width_scene(200.0f32)
+    check(!apply_transitions(&mut st, &mut rc, 1200i64, true), "终点不再活跃")
+    let tc = layout_widget(&rc, 400.0f32, 100.0f32)
+    check(near(tc.rect_of(1).width, 200.0f32), "终点宽 200")
+
+    // 4. 中途反向打断：200→100 走到 150 时改回 200，从当前显示值 150 起补间。
+    let mut r2 = width_scene(100.0f32)
+    check(apply_transitions(&mut st, &mut r2, 2000i64, true), "反向启动")
+    let mut r3 = width_scene(100.0f32)
+    check(apply_transitions(&mut st, &mut r3, 2100i64, true), "反向中点")
+    let t3 = layout_widget(&r3, 400.0f32, 100.0f32)
+    check(near(t3.rect_of(1).width, 150.0f32), "反向中点宽 150")
+    let mut r4 = width_scene(200.0f32)
+    check(apply_transitions(&mut st, &mut r4, 2200i64, true), "打断")
+    let t4 = layout_widget(&r4, 400.0f32, 100.0f32)
+    check(near(t4.rect_of(1).width, 150.0f32), "打断帧保持当前显示值 150")
+    let mut r5 = width_scene(200.0f32)
+    check(apply_transitions(&mut st, &mut r5, 2300i64, true), "打断后半程")
+    let t5 = layout_widget(&r5, 400.0f32, 100.0f32)
+    check(near(t5.rect_of(1).width, 175.0f32), "打断后半程宽 175")
+    let mut r6 = width_scene(200.0f32)
+    check(!apply_transitions(&mut st, &mut r6, 2400i64, true), "打断后到终点")
+    let t6 = layout_widget(&r6, 400.0f32, 100.0f32)
+    check(near(t6.rect_of(1).width, 200.0f32), "打断后终宽 200")
+
+    // 5. 背景色过渡（100ms linear）＋ 像素验证：中点灰位于黑白之间。
+    let mut bs = transition_state_new()
+    let mut b0 = colored_scene(Color::hex(0x000000u32))
+    check(!apply_transitions(&mut bs, &mut b0, 0i64, true), "背景首帧落定")
+    let mut b1 = colored_scene(Color::hex(0xffffffu32))
+    check(apply_transitions(&mut bs, &mut b1, 1000i64, true), "背景启动")
+    let mt = layout_widget(&b1, 40.0f32, 40.0f32)
+    match &mt.nodes[1].style.background {
+        Some(c) => check(near(c.r, 0.0f32) && near(c.a, 1.0f32), "改值帧保持旧背景黑"),
+        None => panic("transition: 背景丢失"),
+    }
+    let mut b2 = colored_scene(Color::hex(0xffffffu32))
+    check(apply_transitions(&mut bs, &mut b2, 1050i64, true), "背景中点活跃")
+    let bt = layout_widget(&b2, 40.0f32, 40.0f32)
+    match &bt.nodes[1].style.background {
+        Some(c) => {
+            check(near(c.r, 0.5f32) && near(c.g, 0.5f32) && near(c.b, 0.5f32), "背景中点 50% 灰")
+        }
+        None => panic("transition: 背景中点丢失"),
+    }
+    let theme = Theme::light()
+    let bmp = render_widget(&b2, 40.0f32, 40.0f32, Color::hex(0xffffffu32), &theme, 1.0f32)
+    let px = bmp.get_pixel(18, 18)
+    check(px.r > 0.4f32 && px.r < 0.6f32, "中点像素为灰")
+    let mut b3 = colored_scene(Color::hex(0xffffffu32))
+    check(!apply_transitions(&mut bs, &mut b3, 1100i64, true), "背景终点不活跃")
+    let et = layout_widget(&b3, 40.0f32, 40.0f32)
+    match &et.nodes[1].style.background {
+        Some(c) => check(near(c.r, 1.0f32) && near(c.g, 1.0f32) && near(c.b, 1.0f32), "背景终点白"),
+        None => panic("transition: 背景终点丢失"),
+    }
+
+    // 6. 属性白名单过滤：只过渡 width 时，bg 变化立即生效、不触发/不拖慢 width。
+    let mut fs = transition_state_new()
+    let mut f0 = single(ui`<column w="400" h="100"><transition prop="width" duration="200ms" easing="linear"><container w="100" h="40" bg="${Color::hex(0x000000u32)}"/></transition></column>`)
+    check(!apply_transitions(&mut fs, &mut f0, 0i64, true), "过滤场景首帧")
+    let mut f1 = single(ui`<column w="400" h="100"><transition prop="width" duration="200ms" easing="linear"><container w="200" h="40" bg="${Color::hex(0xffffffu32)}"/></transition></column>`)
+    check(apply_transitions(&mut fs, &mut f1, 1000i64, true), "宽变化启动")
+    let ft = layout_widget(&f1, 400.0f32, 100.0f32)
+    check(near(ft.rect_of(1).width, 100.0f32), "宽保持旧值")
+    match &ft.nodes[1].style.background {
+        Some(c) => check(near(c.r, 1.0f32), "未列入白名单的 bg 立即生效"),
+        None => panic("transition: 过滤场景背景丢失"),
+    }
+    // 只改 bg 不再触发动画（宽不变 → 无活跃轨道）。
+    let mut fs2 = transition_state_new()
+    let mut g0 = single(ui`<column w="400" h="100"><transition prop="width" duration="200ms" easing="linear"><container w="100" h="40" bg="${Color::hex(0x000000u32)}"/></transition></column>`)
+    check(!apply_transitions(&mut fs2, &mut g0, 0i64, true), "只改 bg 首帧")
+    let mut g1 = single(ui`<column w="400" h="100"><transition prop="width" duration="200ms" easing="linear"><container w="100" h="40" bg="${Color::hex(0x123456u32)}"/></transition></column>`)
+    check(!apply_transitions(&mut fs2, &mut g1, 1000i64, true), "只改 bg 不启动动画")
+    let gt = layout_widget(&g1, 400.0f32, 100.0f32)
+    match &gt.nodes[1].style.background {
+        Some(c) => {
+            check(c.r > 0.0f32 && c.r < 1.0f32, "新 bg 已生效")
+        }
+        None => panic("transition: bg 丢失"),
+    }
+
+    // 7. 各可动画属性插值（100ms linear）：opacity/scale/translate_x 用 style 逃生舱。
+    let mut ss = transition_state_new()
+    let mut s0 = style_scene(0.2f32, 0.5f32, 0.0f32)
+    check(!apply_transitions(&mut ss, &mut s0, 0i64, true), "样式场景首帧")
+    let st0 = layout_widget(&s0, 100.0f32, 100.0f32)
+    check(near(st0.nodes[1].style.opacity, 0.2f32) && near(st0.nodes[1].style.scale, 0.5f32) && near(st0.nodes[1].style.translate_x, 0.0f32), "样式初始值")
+    let mut s1 = style_scene(1.0f32, 1.5f32, 40.0f32)
+    check(apply_transitions(&mut ss, &mut s1, 1000i64, true), "样式启动")
+    let st1 = layout_widget(&s1, 100.0f32, 100.0f32)
+    check(near(st1.nodes[1].style.opacity, 0.2f32), "改值帧保持旧 opacity")
+    let mut s2 = style_scene(1.0f32, 1.5f32, 40.0f32)
+    check(apply_transitions(&mut ss, &mut s2, 1050i64, true), "样式中点")
+    let st2 = layout_widget(&s2, 100.0f32, 100.0f32)
+    check(near(st2.nodes[1].style.opacity, 0.6f32), "opacity 中点 0.6")
+    check(near(st2.nodes[1].style.scale, 1.0f32), "scale 中点 1.0")
+    check(near(st2.nodes[1].style.translate_x, 20.0f32), "translate_x 中点 20")
+    let mut s3 = style_scene(1.0f32, 1.5f32, 40.0f32)
+    check(!apply_transitions(&mut ss, &mut s3, 1100i64, true), "样式终点")
+    let st3 = layout_widget(&s3, 100.0f32, 100.0f32)
+    check(near(st3.nodes[1].style.opacity, 1.0f32) && near(st3.nodes[1].style.scale, 1.5f32) && near(st3.nodes[1].style.translate_x, 40.0f32), "样式终点值")
+
+    // 8. gap / offset / rounded / padding / 绝对定位 left 插值。
+    let mut ls = transition_state_new()
+    let mut l0 = single(ui`<column w="200" h="100"><transition prop="gap, offset_x, offset_y, rounded, p, pl, pr, left, top, right" duration="100ms" easing="linear"><container w="50" h="20" gap="4" offset_x="2" offset_y="6" rounded="4" p="8" pl="2" pr="6" absolute left="10" top="4" right="30"/></transition></column>`)
+    check(!apply_transitions(&mut ls, &mut l0, 0i64, true), "布局场景首帧")
+    let lt0 = layout_widget(&l0, 200.0f32, 100.0f32)
+    check(near(lt0.nodes[1].style.gap, 4.0f32) && near(lt0.nodes[1].style.radius.top_left, 4.0f32) && near(lt0.nodes[1].style.offset.0, 2.0f32), "布局初始值")
+    let mut l1 = single(ui`<column w="200" h="100"><transition prop="gap, offset_x, offset_y, rounded, p, pl, pr, left, top, right" duration="100ms" easing="linear"><container w="50" h="20" gap="24" offset_x="12" offset_y="16" rounded="14" p="18" pl="12" pr="16" absolute left="30" top="24" right="50"/></transition></column>`)
+    check(apply_transitions(&mut ls, &mut l1, 1000i64, true), "布局启动")
+    let lt1 = layout_widget(&l1, 200.0f32, 100.0f32)
+    let g1t = lt1.nodes[1].style
+    check(near(g1t.gap, 4.0f32) && near(g1t.radius.top_left, 4.0f32) && near(g1t.offset.0, 2.0f32), "改值帧保持旧布局样式")
+    let mut l2 = single(ui`<column w="200" h="100"><transition prop="gap, offset_x, offset_y, rounded, p, pl, pr, left, top, right" duration="100ms" easing="linear"><container w="50" h="20" gap="24" offset_x="12" offset_y="16" rounded="14" p="18" pl="12" pr="16" absolute left="30" top="24" right="50"/></transition></column>`)
+    check(apply_transitions(&mut ls, &mut l2, 1050i64, true), "布局中点")
+    let lt2 = layout_widget(&l2, 200.0f32, 100.0f32)
+    let gst = lt2.nodes[1].style
+    check(near(gst.gap, 14.0f32), "gap 中点 14")
+    check(near(gst.radius.top_left, 9.0f32), "rounded 中点 9")
+    check(near(gst.offset.0, 7.0f32) && near(gst.offset.1, 11.0f32), "offset 中点")
+    check(near(gst.padding.left, 7.0f32) && near(gst.padding.right, 11.0f32), "pl/pr 中点")
+    match &gst.inset.left {
+        Some(v) => check(near(v, 20.0f32), "left 中点 20"),
+        None => panic("transition: inset.left 丢失"),
+    }
+    match &gst.inset.top {
+        Some(v) => check(near(v, 14.0f32), "top 中点 14"),
+        None => panic("transition: inset.top 丢失"),
+    }
+    match &gst.inset.right {
+        Some(v) => check(near(v, 40.0f32), "right 中点 40"),
+        None => panic("transition: inset.right 丢失"),
+    }
+    let mut l3 = single(ui`<column w="200" h="100"><transition prop="gap, offset_x, offset_y, rounded, p, pl, pr, left, top, right" duration="100ms" easing="linear"><container w="50" h="20" gap="24" offset_x="12" offset_y="16" rounded="14" p="18" pl="12" pr="16" absolute left="30" top="24" right="50"/></transition></column>`)
+    check(!apply_transitions(&mut ls, &mut l3, 1100i64, true), "布局终点")
+    let lt3 = layout_widget(&l3, 200.0f32, 100.0f32)
+    check(near(lt3.nodes[1].style.gap, 24.0f32) && near(lt3.nodes[1].style.radius.top_left, 14.0f32) && near(lt3.nodes[1].style.offset.1, 16.0f32), "布局终点值")
+
+    // 9. 高度过渡（与宽度同一路径，走 rect 高度验证）。
+    let mut hs = transition_state_new()
+    let mut h0 = single(ui`<column w="100" h="100"><transition prop="height" duration="100ms" easing="linear"><container w="40" h="20"/></transition></column>`)
+    check(!apply_transitions(&mut hs, &mut h0, 0i64, true), "高度首帧")
+    let mut h1 = single(ui`<column w="100" h="100"><transition prop="height" duration="100ms" easing="linear"><container w="40" h="60"/></transition></column>`)
+    check(apply_transitions(&mut hs, &mut h1, 1000i64, true), "高度启动")
+    let mut h2 = single(ui`<column w="100" h="100"><transition prop="height" duration="100ms" easing="linear"><container w="40" h="60"/></transition></column>`)
+    check(apply_transitions(&mut hs, &mut h2, 1050i64, true), "高度中点")
+    let ht = layout_widget(&h2, 100.0f32, 100.0f32)
+    check(near(ht.rect_of(1).height, 40.0f32), "高度中点 40")
+
+    // 10. 动效关闭（motion=false）与 duration=0：立即到位且不活跃。
+    let mut ms = transition_state_new()
+    let mut m0 = width_scene(100.0f32)
+    check(!apply_transitions(&mut ms, &mut m0, 0i64, true), "关闭动效首帧")
+    let mut m1 = width_scene(180.0f32)
+    check(!apply_transitions(&mut ms, &mut m1, 16i64, false), "motion=false 不活跃")
+    let mt1 = layout_widget(&m1, 400.0f32, 100.0f32)
+    check(near(mt1.rect_of(1).width, 180.0f32), "motion=false 立即到位")
+    let mut zs = transition_state_new()
+    let mut z0 = single(ui`<column w="400" h="100"><transition prop="width" duration="0" easing="linear"><container w="100" h="40"/></transition></column>`)
+    check(!apply_transitions(&mut zs, &mut z0, 0i64, true), "零时长首帧")
+    let mut z1 = single(ui`<column w="400" h="100"><transition prop="width" duration="0" easing="linear"><container w="140" h="40"/></transition></column>`)
+    check(!apply_transitions(&mut zs, &mut z1, 1000i64, true), "时长为 0 不活跃")
+    let zt = layout_widget(&z1, 400.0f32, 100.0f32)
+    check(near(zt.rect_of(1).width, 140.0f32), "时长为 0 立即到位")
+
+    // 11. 节点移除 / 不再声明 transition：轨道被清理。
+    let mut plain2 = single(ui`<column w="400" h="100"><container w="100" h="40"/></column>`)
+    check(!apply_transitions(&mut ms, &mut plain2, 3000i64, true), "无过渡节点不活跃")
+    check(transition_track_count(&ms) == 0usize, "移除后轨道清理")
+
+    // 12. 多子节点包装 + 空子节点 + key 属性（固定稳定 Id）。
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(Widget::container(Style::default().w(10.0f32), Vec::new()))
+    kids.push(Widget::container(Style::default().w(20.0f32), Vec::new()))
+    let multi = transition(children = kids, prop = "width")
+    check(multi.children.len() == 2usize, "多子节点包成容器")
+    check(transition_track_count(&transition_state_new()) == 0usize, "新状态无轨道")
+    let empty = transition(prop = "width")
+    check(empty.children.len() == 0usize, "空子节点兜底 boxed")
+    let keyed = single(ui`<transition prop="width" key="7" duration="100ms"><container w="10" h="10"/></transition>`)
+    match keyed.key {
+        Some(k) => check(k == 7u64, "key 设为稳定 Id"),
+        None => panic("transition: key 未设置"),
+    }
+    // 带 key 的子节点在树中移动位置也能命中同一轨道（稳定 id）。
+    let mut ks = transition_state_new()
+    let mut k0 = single(ui`<column w="200" h="60"><transition prop="width" key="7" duration="100ms" easing="linear"><container w="20" h="10"/></transition></column>`)
+    check(!apply_transitions(&mut ks, &mut k0, 0i64, true), "key 首帧")
+    let mut k1 = single(ui`<column w="200" h="60"><boxed w="10" h="5"/><transition prop="width" key="7" duration="100ms" easing="linear"><container w="80" h="10"/></transition></column>`)
+    check(apply_transitions(&mut ks, &mut k1, 1000i64, true), "key 节点换位后仍命中轨道")
+    check(transition_track_count(&ks) == 1usize, "同 key 复用单一轨道")
+
+    println("transition_demo=ok")
+}

@@ -27,6 +27,7 @@ use @style::Style
 use @text::graphemes
 use @textlayout::layout_lines_ex
 use @theme::Theme
+use @transition::TransitionSpec
 
 /// 密码掩码文本：每个字素簇一个 `•`（对齐 cpui `editor.rs::masked`）。
 pub fn mask_text(text: str): str {
@@ -453,6 +454,8 @@ pub struct Widget {
     pub children: Vec<Widget>,
     /// 显式稳定 key（为空时布局按兄弟位置派生 `Id`）。
     pub key: u64?,
+    /// 声明式属性过渡（`<transition>` DSL 标签设置；None 不参与过渡，见 `motion.lx`）。
+    pub transition: TransitionSpec?,
     /// 覆盖内容固有尺寸（文本测量结果或显式占位）。
     pub measured: (f32, f32)?,
     /// 浮层位置：设置后不占父节点流内空间。
@@ -703,6 +706,7 @@ impl Widget {
             content: content,
             children: children,
             key: None,
+            transition: None,
             measured: None,
             float_place: None,
             pin: None,

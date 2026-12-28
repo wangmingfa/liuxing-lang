@@ -2855,6 +2855,11 @@ fn hud_demo_covers_fps_embed_and_overlay() {
 }
 
 #[test]
+fn transition_demo_covers_dsl_implicit_animation() {
+    run_lxui_demo("transition_demo", &["transition_demo=ok"]);
+}
+
+#[test]
 fn lxpf_window_e2e_presents_lxui_frame() {
     let root = repo_root();
     let dir = std::env::temp_dir().join(format!("lx-lxpf-window-e2e-{}", std::process::id()));

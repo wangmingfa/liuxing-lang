@@ -1,0 +1,164 @@
+// `<transition>` 声明的属性过渡推进（设计稿 §7.195）：
+// 调用顺序：build → `apply_transitions` → layout → dispatch → 绘制。
+// 过渡要改写 width/height/gap/padding/offset 等影响布局的字段，所以必须在布局前
+// 推进并改写值树样式（不同于 `dispatch.lx::apply_states` 在布局后混合 hover 外观）。
+// 节点身份按与 `layout.lx` 相同的路径规则（父 Id + 子 key 或兄弟序号）派生；
+// 无 `Widget.transition` 的节点零开销。返回 `true` 表示仍有在途动画，宿主据此
+// 继续请求下一帧（例如置 `InputState.repaint = true` 或 Linc 的 `render_needed`）。
+// 首帧直接落终态不播动画；目标值变化从当前显示值补间（支持中途反向打断）；
+// 节点被移除或不再声明 transition 时轨道自动清理。v1 不支持进入/退出动画与 delay。
+
+use @id::Id
+use @transition::TransitionEasing
+use @transition::TransitionSpec
+use @transition::TransitionState
+use @transition::TransitionTrack
+use @transition::transition_blend_style
+use @transition::transition_easing_apply
+use @transition::transition_style_props_equal
+use @widget::Widget
+
+/// 处理单个挂了 transition 的节点：比较本帧目标与上帧目标，按需启动/推进/打断过渡，
+/// 中间态把插值后的样式写回 `w.style`；返回是否有在途动画。
+fn transition_apply_node(state: &mut TransitionState, id: u64, spec: TransitionSpec, w: &mut Widget, dt_ms: f32, motion: bool, frame: i64): bool {
+    let n = state.tracks.len()
+    let mut at: i64 = -1i64
+    let mut i: usize = 0
+    while i < n {
+        if state.tracks[i].id == id {
+            at = i as i64
+        }
+        i = i + 1
+    }
+    if at < 0i64 {
+        // 首次遇到该节点：直接落终态（不播入场动画），登记轨道以便后续比较目标值
+        state.tracks.push(TransitionTrack {
+            id: id,
+            from: w.style.dup(),
+            to: w.style.dup(),
+            progress: 1.0f32,
+            duration_ms: spec.duration_ms,
+            easing: spec.easing,
+            props: spec.props,
+            last_seen: frame,
+        })
+        return false
+    }
+    let idx = at as usize
+    state.tracks[idx].last_seen = frame
+    let target = w.style.dup()
+    let same = transition_style_props_equal(&state.tracks[idx].to, &target, spec.props)
+    let cur_progress = state.tracks[idx].progress
+    let old_easing = state.tracks[idx].easing
+    let old_props = state.tracks[idx].props
+    if same && cur_progress >= 1.0f32 {
+        // 稳态：不改写值树样式（零开销，根样式即目标值）
+        state.tracks[idx].duration_ms = spec.duration_ms
+        state.tracks[idx].easing = spec.easing
+        state.tracks[idx].props = spec.props
+        return false
+    }
+    let mut from = state.tracks[idx].from.dup()
+    let mut to = state.tracks[idx].to.dup()
+    state.tracks[idx].duration_ms = spec.duration_ms
+    state.tracks[idx].easing = spec.easing
+    state.tracks[idx].props = spec.props
+    let mut progress = cur_progress
+    let mut just_changed = false
+    if !same {
+        // 目标变化（含中途反向打断）：新起点 = 当前显示值，从此刻重新开始补间
+        let eased_cur = transition_easing_apply(old_easing, cur_progress)
+        let prev = transition_blend_style(&from, &to, &target, eased_cur, old_props)
+        from = prev
+        to = target.dup()
+        progress = 0.0f32
+        just_changed = true
+    }
+    if !just_changed && progress < 1.0f32 {
+        if !motion || spec.duration_ms <= 0.0f32 {
+            progress = 1.0f32
+        } else {
+            progress = progress + dt_ms / spec.duration_ms
+            if progress > 1.0f32 {
+                progress = 1.0f32
+            }
+        }
+    }
+    // 关闭动效或时长为 0：立即到位（不播放中间帧）
+    if !motion || spec.duration_ms <= 0.0f32 {
+        progress = 1.0f32
+    }
+    state.tracks[idx].progress = progress
+    if progress >= 1.0f32 {
+        // 终态：本帧值树样式已是目标值，无需改写（避免多余重排）
+        state.tracks[idx].from = from
+        state.tracks[idx].to = to
+        return false
+    }
+    let eased = transition_easing_apply(spec.easing, progress)
+    let shown = transition_blend_style(&from, &to, &target, eased, spec.props)
+    state.tracks[idx].from = from
+    state.tracks[idx].to = to
+    w.style = shown
+    return true
+}
+
+fn transition_walk(state: &mut TransitionState, w: &mut Widget, id: Id, dt_ms: f32, motion: bool, frame: i64): bool {
+    let mut active = false
+    let mut has_spec = false
+    let mut spec = TransitionSpec { props: 0u32, duration_ms: 0.0f32, easing: TransitionEasing::EaseOut }
+    match &w.transition {
+        Some(s) => {
+            has_spec = true
+            spec = TransitionSpec { props: s.props, duration_ms: s.duration_ms, easing: s.easing }
+        }
+        None => {}
+    }
+    if has_spec {
+        if transition_apply_node(&mut * state, id.raw, spec, &mut * w, dt_ms, motion, frame) {
+            active = true
+        }
+    }
+    let n = w.children.len()
+    let mut i: usize = 0
+    while i < n {
+        let child_id = match &w.children[i].key {
+            Some(key) => id.with_u64(key),
+            None => id.with_usize(i),
+        }
+        if transition_walk(&mut * state, &mut w.children[i], child_id, dt_ms, motion, frame) {
+            active = true
+        }
+        i = i + 1
+    }
+    return active
+}
+
+/// 在布局前推进整棵值树的属性过渡并改写中间态样式；`now_ms` 为宿主单调毫秒时钟
+/// （同帧多次调用按相同时间幂等，不重复推进），`motion` 为 false 时所有在途动画
+/// 立即落到目标（主题关闭动效/减动效）。返回是否仍有在途动画。
+pub fn apply_transitions(state: &mut TransitionState, root: &mut Widget, now_ms: i64, motion: bool): bool {
+    let mut dt = 0.0f32
+    if state.has_time {
+        let d = now_ms - state.last_ms
+        if d > 0i64 {
+            dt = d as f32
+        }
+    }
+    state.dt_ms = dt
+    state.last_ms = now_ms
+    state.has_time = true
+    state.frame = state.frame + 1i64
+    let frame = state.frame
+    let active = transition_walk(&mut * state, &mut * root, Id::root(), dt, motion, frame)
+    // 清理本帧未出现的轨道（节点被移除、条件分支消失或不再声明 transition）
+    let mut i: usize = 0
+    while i < state.tracks.len() {
+        if state.tracks[i].last_seen != frame {
+            let _ = state.tracks.remove(i)
+        } else {
+            i = i + 1
+        }
+    }
+    return active
+}

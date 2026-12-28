@@ -1,5 +1,5 @@
-// lxui 的 `ui` DSL 标签绑定层：把设计稿 §5.1 的 84 个标签、2 个富文本扩展标签与
-// 1 个 HUD 扩展标签（`<hud>`）暴露成 snake_case 自由函数，`ui` 前缀的标签在编译期映射到
+// lxui 的 `ui` DSL 标签绑定层：把设计稿 §5.1 的 84 个标签、2 个富文本扩展标签、
+// 1 个 HUD 扩展标签（`<hud>`）与 1 个过渡扩展标签（`<transition>`）暴露成 snake_case 自由函数，`ui` 前缀的标签在编译期映射到
 // 这些函数（全小写 → 同名自由函数，kebab-case → snake_case），再由它们转发到
 // `Widget::xxx` 关联函数。
 //
@@ -13,7 +13,8 @@
 //   use lxui::dsl::text
 //   let page = ui`<column gap="12"><text>hi</text></column>`
 //
-// 边界：`rich-spans` 与 `span` 为富文本多样式扩展标签、`hud` 为 HUD 扩展标签（87 个标签齐备）。
+// 边界：`rich-spans` 与 `span` 为富文本多样式扩展标签、`hud` 为 HUD 扩展标签、
+// `transition` 为属性过渡扩展标签（88 个标签齐备）。
 // 设计口径见 docs/design/流星语言lxui设计-v1.md §5.2、§7.19。
 
 use @color::Color
@@ -21,6 +22,7 @@ use @hud::hud_embed
 use @hud::hud_overlay
 use @style::Style
 use @theme::Theme
+use @transition::transition_parse
 use @widget::Widget
 use @widget::ImageFit
 use @widget::ImageScale
@@ -1062,4 +1064,39 @@ pub fn custom(key~: u64 = 0, revision~: u64 = 0, w~: f32 = 32.0f32, h~: f32 = 32
 /// 把单根 `ui` 片段（`Vec<Widget>`）解包成单个 Widget，便于函数返回。
 pub fn single(frag: Vec<Widget>): Widget {
     return frag[0]
+}
+
+/// 属性过渡扩展标签（对应 `lxui::transition` / `lxui::motion`）：给唯一子节点挂
+/// 声明式属性过渡。终态仍写在内层标签的属性上；目标值变化时由
+/// `lxui::motion::apply_transitions` 在布局前按 `duration`（毫秒，缺省 180）与
+/// `easing`（`linear`/`ease-in`/`ease-out`/`ease-in-out`，缺省 `ease-out`）
+/// 从当前显示值补间到新目标。`prop` 为可动画属性白名单（逗号/空白分隔，`all` 全部，
+/// `none` 关闭且缺省即无过渡）：`width`/`height`（仅固定像素值之间插值）、`p`/`pl`/`pr`、
+/// `gap`、`left`/`top`/`right`、`offset_x`/`offset_y`、`rounded`、`opacity`、
+/// `bg`（颜色插值）、`scale`、`translate_x`/`translate_y`。`key` 给出子节点稳定 Id
+/// （同 `Widget.key`）。多子节点按默认竖排容器包装（推荐只包单子节点）；本标签不产生
+/// 额外布局节点。详见设计稿 §7.195。
+pub fn transition(
+    children~: Vec<Widget> = Vec::new(),
+    prop~: str = "none",
+    duration~: str = "",
+    easing~: str = "ease-out",
+    key?: u64,
+): Widget {
+    let spec = transition_parse(prop, duration, easing)
+    let n = children.len()
+    let mut wid = Widget::boxed(Style::default())
+    if n == 1 {
+        wid = children[0]
+    } else if n > 1 {
+        wid = Widget::container(Style::default(), children)
+    }
+    match key {
+        Some(k) => {
+            wid.key = Some(k)
+        }
+        None => {}
+    }
+    wid.transition = spec
+    return wid
 }
