@@ -255,6 +255,11 @@ struct RuntimeSlot {
     quit_requested: bool,
     hud: HudState,
     hud_enabled: bool,
+    window_title: str,
+    window_width: i32,
+    window_height: i32,
+    window_x: i32,
+    window_y: i32,
 }
 
 let mut g_slots: Vec<RuntimeSlot> = Vec::new()
@@ -265,12 +270,41 @@ fn build_dyn_app(ctx: &mut BuildCtx, app: &mut AppSlot, rt: &mut ThemeRuntime): 
     return app.build_view(ctx, rt)
 }
 
+fn window_config_from_slot(): WindowConfig {
+    let title = g_slots[0].window_title
+    let w = g_slots[0].window_width
+    let h = g_slots[0].window_height
+    let mut xv: i32? = None
+    let mut yv: i32? = None
+    if g_slots[0].window_x != -2147483648 {
+        xv = Some(g_slots[0].window_x)
+    }
+    if g_slots[0].window_y != -2147483648 {
+        yv = Some(g_slots[0].window_y)
+    }
+    return WindowConfig { title: title, width: w, height: h, x: xv, y: yv }
+}
+
 fn register_app<S: HotState>(
     state: S,
     build: fn(&mut BuildCtx, &mut S, &mut ThemeRuntime): Widget,
     event_fn: (fn(&mut S, &HostEvent): EventOutcome)?,
     tick_fn: (fn(&mut S, i64): TickResult)?,
+    window_cfg: WindowConfig,
 ) {
+    let title = window_cfg.title
+    let cfg_w = window_cfg.width
+    let cfg_h = window_cfg.height
+    let mut cfg_x = -2147483648
+    let mut cfg_y = -2147483648
+    match window_cfg.x {
+        Some(v) => { cfg_x = v }
+        None => {}
+    }
+    match window_cfg.y {
+        Some(v) => { cfg_y = v }
+        None => {}
+    }
     let wrapper: AppWrapper<S> = AppWrapper {
         state: state,
         build_fn: build,
@@ -289,6 +323,11 @@ fn register_app<S: HotState>(
         quit_requested: false,
         hud: hud_state_new(),
         hud_enabled: false,
+        window_title: title,
+        window_width: cfg_w,
+        window_height: cfg_h,
+        window_x: cfg_x,
+        window_y: cfg_y,
     })
 }
 
@@ -298,11 +337,11 @@ fn register_app<S: HotState>(
 pub fn run_app<S: HotState>(state: S, build: fn(&mut BuildCtx, &mut S, &mut ThemeRuntime): Widget) {
     let no_event: (fn(&mut S, &HostEvent): EventOutcome)? = None
     let no_tick: (fn(&mut S, i64): TickResult)? = None
-    register_app(state, build, no_event, no_tick)
+    register_app(state, build, no_event, no_tick, window_config_default())
     if g_hot_booting {
         return
     }
-    run_window_loop(window_config_default())
+    run_window_loop(window_config_from_slot())
 }
 
 /// 带宿主事件/tick 回调的统一应用入口（供需要自定义输入、动画和窗口服务的应用使用）。
@@ -313,11 +352,11 @@ pub fn run_app_window<S: HotState>(
     on_tick: fn(&mut S, i64): TickResult,
     cfg: WindowConfig,
 ) {
-    register_app(state, build, Some(on_event), Some(on_tick))
+    register_app(state, build, Some(on_event), Some(on_tick), cfg)
     if g_hot_booting {
         return
     }
-    run_window_loop(cfg)
+    run_window_loop(window_config_from_slot())
 }
 
 /// 开关统一运行时的悬浮 HUD（实时 FPS）。开关状态与 FPS 统计随根快照保留。
@@ -719,6 +758,9 @@ extern fn frame_info_set(
 #[ffi(symbol = "lxui_hot_read_bytes", borrow = ["src"])]
 extern fn read_bytes(src: Ptr<()>, len: u64): Vec<u8>;
 
+#[ffi(symbol = "lxui_hot_copy_str", borrow = ["dst", "src"])]
+extern fn copy_str(dst: Ptr<()>, cap: u64, src: str): i32;
+
 #[ffi(symbol = "lxui_hot_save_alloc", borrow = ["buf", "len", "data"])]
 extern fn save_alloc(buf: Ptr<()>, len: Ptr<()>, data: &[u8]): i32;
 
@@ -771,6 +813,47 @@ fn map_key(code: u32): Key {
 #[export(symbol = "lx_hot_abi_version")]
 pub fn lxui_hot_abi_version_impl(): i32 {
     return 1
+}
+
+#[export(symbol = "lx_hot_window_width")]
+pub fn lxui_hot_window_width_impl(): i32 {
+    if g_slots.len() == 0 {
+        return 0
+    }
+    return g_slots[0].window_width
+}
+
+#[export(symbol = "lx_hot_window_height")]
+pub fn lxui_hot_window_height_impl(): i32 {
+    if g_slots.len() == 0 {
+        return 0
+    }
+    return g_slots[0].window_height
+}
+
+#[export(symbol = "lx_hot_window_x")]
+pub fn lxui_hot_window_x_impl(): i32 {
+    if g_slots.len() == 0 {
+        return -2147483648
+    }
+    return g_slots[0].window_x
+}
+
+#[export(symbol = "lx_hot_window_y")]
+pub fn lxui_hot_window_y_impl(): i32 {
+    if g_slots.len() == 0 {
+        return -2147483648
+    }
+    return g_slots[0].window_y
+}
+
+#[export(symbol = "lx_hot_window_title")]
+pub fn lxui_hot_window_title_impl(out: Ptr<()>, cap: u64): i32 {
+    if g_slots.len() == 0 || cap == 0u64 {
+        return 0
+    }
+    let title = g_slots[0].window_title
+    return copy_str(out, cap, title)
 }
 
 #[export(symbol = "lx_hot_init")]

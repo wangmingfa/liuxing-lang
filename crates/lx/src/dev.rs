@@ -472,9 +472,14 @@ fn run_hot(spec: &DevSpec, poll: Duration, debounce: Duration, temp_dir: &Path) 
             }
             if let Some(p) = next_path.take() {
                 log("opening window host");
-                match lx_dev_host::HotWindowHost::open(&p, &title, 800, 600) {
+                match lx_dev_host::HotWindowHost::open_preferred(&p, &title, 800, 600) {
                     Ok(h) => {
-                        log(&format!("window host started ({})", p.display()));
+                        log(&format!(
+                            "window host started ({}, {}x{})",
+                            p.display(),
+                            h.width(),
+                            h.height()
+                        ));
                         host = Some(h);
                     }
                     Err(e) => {

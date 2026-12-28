@@ -67,17 +67,31 @@ pub struct PlatformWindow {
 
 impl PlatformWindow {
     pub fn create(title: &str, width: i32, height: i32) -> Option<Self> {
+        Self::create_at(title, width, height, None, None)
+    }
+
+    pub fn create_at(
+        title: &str,
+        width: i32,
+        height: i32,
+        x: Option<i32>,
+        y: Option<i32>,
+    ) -> Option<Self> {
         #[cfg(target_os = "macos")]
         {
+            let (px, py, has_pos) = match (x, y) {
+                (Some(xv), Some(yv)) => (xv, yv, 1),
+                _ => (0, 0, 0),
+            };
             let raw = unsafe {
                 lxpf_window_create(
                     title.as_ptr() as *const c_char,
                     title.len() as i64,
                     width,
                     height,
-                    0,
-                    0,
-                    0,
+                    px,
+                    py,
+                    has_pos,
                 )
             };
             if raw.is_null() {
@@ -88,7 +102,7 @@ impl PlatformWindow {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (title, width, height);
+            let _ = (title, width, height, x, y);
             None
         }
     }

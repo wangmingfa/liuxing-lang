@@ -3062,6 +3062,15 @@ fn main() {
             ..LxHotConfig::default()
         };
         hot.init(&cfg, None).expect("初始化热模块失败");
+        assert_eq!(hot.window_width_pref(), Some(64), "应导出窗口宽度偏好");
+        assert_eq!(hot.window_height_pref(), Some(48), "应导出窗口高度偏好");
+        assert_eq!(
+            hot.window_title_pref().as_deref(),
+            Some("hot events"),
+            "应导出窗口标题偏好"
+        );
+        assert_eq!(hot.window_x_pref(), None);
+        assert_eq!(hot.window_y_pref(), None);
         let mut rgba = vec![0u8; 64 * 48 * 4];
         let desc = LxHotFrameDesc {
             width: 64,

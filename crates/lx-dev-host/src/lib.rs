@@ -181,6 +181,8 @@ type SaveStateFn = unsafe extern "C" fn(*mut *mut u8, *mut usize) -> i32;
 type FreeSnapshotFn = unsafe extern "C" fn(*mut u8, usize);
 type RestoreStateFn = unsafe extern "C" fn(*const u8, usize) -> i32;
 type RetireFn = unsafe extern "C" fn(i32);
+type WindowDimFn = unsafe extern "C" fn() -> i32;
+type WindowTitleFn = unsafe extern "C" fn(*mut u8, usize) -> i32;
 
 #[derive(Clone, Copy)]
 struct HotAbi {
@@ -191,6 +193,12 @@ struct HotAbi {
     free_snapshot: FreeSnapshotFn,
     restore_state: RestoreStateFn,
     retire: RetireFn,
+    /// 可选窗口偏好导出（新模块由 lxui 导出；旧夹具缺符号时回落宿主默认值）。
+    window_width: Option<WindowDimFn>,
+    window_height: Option<WindowDimFn>,
+    window_x: Option<WindowDimFn>,
+    window_y: Option<WindowDimFn>,
+    window_title: Option<WindowTitleFn>,
 }
 
 /// 已加载并通过 ABI 版本校验的热模块。Drop 时 `dlclose`；调用方必须先 `retire`。
@@ -249,6 +257,20 @@ impl HotModule {
                         want: LX_HOT_ABI_VERSION,
                     });
                 }
+                let opt = |name: &str| -> *mut c_void {
+                    let cname = CString::new(name).unwrap();
+                    let _ = sys::dlerror();
+                    sys::dlsym(handle, cname.as_ptr())
+                };
+                let opt_dim = |name: &str| -> Option<WindowDimFn> {
+                    let p = opt(name);
+                    if p.is_null() {
+                        None
+                    } else {
+                        Some(std::mem::transmute(p))
+                    }
+                };
+                let title_ptr = opt("lx_hot_window_title");
                 let abi = HotAbi {
                     init: std::mem::transmute(sym("lx_hot_init")?),
                     event: std::mem::transmute(sym("lx_hot_event")?),
@@ -257,6 +279,15 @@ impl HotModule {
                     free_snapshot: std::mem::transmute(sym("lx_hot_free_snapshot")?),
                     restore_state: std::mem::transmute(sym("lx_hot_restore_state")?),
                     retire: std::mem::transmute(sym("lx_hot_retire")?),
+                    window_width: opt_dim("lx_hot_window_width"),
+                    window_height: opt_dim("lx_hot_window_height"),
+                    window_x: opt_dim("lx_hot_window_x"),
+                    window_y: opt_dim("lx_hot_window_y"),
+                    window_title: if title_ptr.is_null() {
+                        None
+                    } else {
+                        Some(std::mem::transmute(title_ptr))
+                    },
                 };
                 Ok(HotModule {
                     path: path.to_path_buf(),
@@ -277,6 +308,48 @@ impl HotModule {
 
     pub fn abi_version(&self) -> u32 {
         LX_HOT_ABI_VERSION
+    }
+
+    pub fn window_width_pref(&self) -> Option<i32> {
+        self.abi
+            .window_width
+            .map(|f| unsafe { f() })
+            .filter(|v| *v > 0)
+    }
+
+    pub fn window_height_pref(&self) -> Option<i32> {
+        self.abi
+            .window_height
+            .map(|f| unsafe { f() })
+            .filter(|v| *v > 0)
+    }
+
+    fn window_axis_pref(&self, f: Option<WindowDimFn>) -> Option<i32> {
+        let v = f.map(|f| unsafe { f() })?;
+        if v == i32::MIN {
+            None
+        } else {
+            Some(v)
+        }
+    }
+
+    pub fn window_x_pref(&self) -> Option<i32> {
+        self.window_axis_pref(self.abi.window_x)
+    }
+
+    pub fn window_y_pref(&self) -> Option<i32> {
+        self.window_axis_pref(self.abi.window_y)
+    }
+
+    pub fn window_title_pref(&self) -> Option<String> {
+        let f = self.abi.window_title?;
+        let mut buf = vec![0u8; 512];
+        let n = unsafe { f(buf.as_mut_ptr(), buf.len()) };
+        if n <= 0 {
+            return None;
+        }
+        let n = (n as usize).min(buf.len().saturating_sub(1));
+        Some(String::from_utf8_lossy(&buf[..n]).into_owned())
     }
 
     fn result_message(res: &LxHotResult) -> String {

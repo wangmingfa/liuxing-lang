@@ -83,6 +83,66 @@ impl HotWindowHost {
         Ok(host)
     }
 
+    /// 打开热模块窗口，但先让模块注册其 `WindowConfig`（标题/尺寸/位置）偏好：
+    /// 模块在热启动初始化时只登记偏好、不自己开窗口；宿主查询 `lx_hot_window_*`
+    /// 可选导出后据此创建平台窗口，再以 RESIZE 事件同步真实逻辑尺寸与缩放。
+    /// 若模块未导出窗口偏好（旧夹具），回落到传入的默认标题/尺寸。
+    pub fn open_preferred(
+        path: &Path,
+        title: &str,
+        width: i32,
+        height: i32,
+    ) -> Result<Self, HotHostError> {
+        let module = HotModule::load(path)?;
+        let init_cfg = LxHotConfig {
+            abi_version: crate::LX_HOT_ABI_VERSION,
+            width: 0,
+            height: 0,
+            scale: 1.0,
+            window: std::ptr::null_mut(),
+            platform_ctx: std::ptr::null_mut(),
+            request_redraw: None,
+            log: None,
+        };
+        module.init(&init_cfg, None)?;
+        let w = module.window_width_pref().unwrap_or(width);
+        let h = module.window_height_pref().unwrap_or(height);
+        let title_owned = module
+            .window_title_pref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| title.to_string());
+        let x = module.window_x_pref();
+        let y = module.window_y_pref();
+        let window = match PlatformWindow::create_at(&title_owned, w, h, x, y) {
+            Some(win) => win,
+            None => {
+                module.retire(false);
+                return Err(HotHostError::Invalid(
+                    "当前平台无法创建窗口宿主".to_string(),
+                ));
+            }
+        };
+        let mut host = Self {
+            module,
+            window,
+            width: w.max(1),
+            height: h.max(1),
+            scale: 1.0,
+            rgba: Vec::new(),
+        };
+        host.sync_geometry();
+        let he = LxHotEvent {
+            kind: LX_HOT_EV_RESIZE,
+            width: host.width,
+            height: host.height,
+            delta: host.scale,
+            ..LxHotEvent::default()
+        };
+        host.module.event(&he);
+        host.ensure_rgba();
+        Ok(host)
+    }
+
     pub fn module(&self) -> &HotModule {
         &self.module
     }

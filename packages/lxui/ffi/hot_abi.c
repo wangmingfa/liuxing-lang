@@ -164,3 +164,14 @@ int32_t lxui_hot_blit_rgba(void *dst, uint64_t dst_bytes,
     memcpy(dst, src, (size_t)src_len);
     return 0;
 }
+
+/* 拷贝 lx str 到宿主缓冲区（NUL 结尾），返回写入字符数；cap 为 0 返回 0。 */
+int32_t lxui_hot_copy_str(void *dst, uint64_t cap, const char *src, int64_t src_len) {
+    if (!dst || cap == 0) return 0;
+    size_t max_copy = (size_t)(cap - 1);
+    size_t n = src && src_len > 0 ? (size_t)src_len : 0;
+    if (n > max_copy) n = max_copy;
+    if (n > 0) memcpy(dst, src, n);
+    ((char *)dst)[n] = '\0';
+    return (int32_t)n;
+}
