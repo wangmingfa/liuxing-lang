@@ -113,7 +113,9 @@ use @git::git_blame_time_text
 use @git::git_branches
 use @git::git_commit_body
 use @git::git_commit_files
+use @git::git_commit_detail
 use @git::git_log_branch_full
+use @git::git_log_panel_data
 use @git::git_stashes
 use @git::git_worktrees
 use @git::find_git_file
@@ -2980,10 +2982,15 @@ impl Editor {
             self.git_log_file_selected = -1i64
             return
         }
+        // 提交对象不可变：同一 hash 的详情已加载时直接复用，避免切换/刷新重复起 git show。
+        if hash == self.git_log_detail_hash {
+            return
+        }
         let root = self.workspace.root
         self.git_log_detail_hash = hash
-        self.git_log_body = git_commit_body(root, hash)
-        self.git_log_files = git_commit_files(root, hash)
+        let detail = git_commit_detail(root, hash)
+        self.git_log_body = detail.body
+        self.git_log_files = detail.files
         self.git_log_file_selected = if self.git_log_files.len() > 0usize { 0i64 } else { -1i64 }
     }
 
@@ -2996,16 +3003,20 @@ impl Editor {
         if !self.git_log_visible && !self.sidebar_git {
             return
         }
-        self.git_branches = git_branches(root)
-        self.git_worktrees = git_worktrees(root)
-        self.git_stashes = git_stashes(root)
-        let latest = git_log(root, "")
-        if latest.len() > 0usize {
-            self.git_latest = latest[0]
-        } else {
-            self.git_latest = GitCommit { hash: "", date: "", subject: "" }
+        let data = git_log_panel_data(root, self.git_log_branch, 200i64)
+        self.git_branches = data.branches
+        // 工作树/储藏/最近提交只供 Source Control 侧栏使用；仅打开底部日志面板时省掉这几次 git 子进程。
+        if self.sidebar_git {
+            self.git_worktrees = git_worktrees(root)
+            self.git_stashes = git_stashes(root)
+            let latest = git_log(root, "")
+            if latest.len() > 0usize {
+                self.git_latest = latest[0]
+            } else {
+                self.git_latest = GitCommit { hash: "", date: "", subject: "" }
+            }
         }
-        let commits = git_log_branch_full(root, self.git_log_branch, 200i64)
+        let commits = data.commits
         self.git_commits = commits
         self.rebuild_git_log_view()
         if self.git_log_view.len() == 0usize {
@@ -3174,7 +3185,8 @@ impl Editor {
             self.terminal.visible = false
             self.terminal.focused = false
         }
-        self.refresh_git()
+        // 只刷日志面板所需数据；不重跑 git status / 整文件 blame（活动文件未变时纯浪费）。
+        self.refresh_git_panels()
         self.status = "Git 日志"
         return true
     }
@@ -3210,14 +3222,13 @@ impl Editor {
         }
         self.git_log_branch = ""
         self.git_log_query = ""
-        self.refresh_git()
+        self.git_log_selected = hash
+        self.refresh_git_panels()
         let mut found = false
         let mut vi = 0usize
         while vi < self.git_log_view.len() {
             let h = self.git_commits[self.git_log_view[vi]].hash
             if h == hash {
-                self.git_log_select_commit(h)
-                self.git_log_selected = h
                 self.git_log_scroll = vi
                 found = true
             }

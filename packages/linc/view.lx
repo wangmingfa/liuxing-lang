@@ -2474,7 +2474,8 @@ fn build_git_log_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
     header_kids.push(single(ui`<container direction="row" w="22" h="20" justify_center items_center rounded="4" bg="${header_btn_bg}">
         <icon src="close" size="12" text_color="${theme.muted_foreground}"/>
     </container>`))
-    let header = single(ui`<container direction="row" w_fill h="${GIT_LOG_HEADER_H}" pl="10" pr="8" gap="6" items_center bg="${theme.foreground.alpha(0.03f32)}">...${header_kids}</container>`)
+    // 标题栏自身带圆角：面板不开启 overflow_hidden（避免整块裁剪图层拖慢每帧），靠圆角标题栏保持岛顶部轮廓。
+    let header = single(ui`<container direction="row" w_fill h="${GIT_LOG_HEADER_H}" pl="10" pr="8" gap="6" items_center rounded="${ISLAND_RADIUS}" bg="${theme.foreground.alpha(0.03f32)}">...${header_kids}</container>`)
 
     // 左列：全部分支 + 本地分支树
     let mut left_kids: Vec<Widget> = Vec::new()
@@ -2488,8 +2489,11 @@ fn build_git_log_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
     all_kids.push(single(ui`<icon src="git_branch" size="12" text_color="${if all_sel { theme.accent } else { theme.muted_foreground }}"/>`))
     all_kids.push(plain_span_widget("全部分支", if all_sel { theme.foreground } else { theme.muted_foreground }, 11.0f32))
     left_kids.push(single(ui`<container direction="row" w_fill h="${GIT_LOG_BRANCH_ROW_H}" pl="4" pr="4" gap="5" items_center rounded="4" bg="${all_bg}">...${all_kids}</container>`))
+    // 左侧分支列表按可视高度截断（面板不再走 overflow_hidden 裁剪图层，显式限制行数避免溢出到状态栏）。
+    let mut branch_budget = ((ph - GIT_LOG_HEADER_H - 12.0f32 - 20.0f32) / GIT_LOG_BRANCH_ROW_H) as usize
+    if branch_budget < 1usize { branch_budget = 1usize }
     let mut bi = 0usize
-    while bi < ed.git_branches.len() {
+    while bi < ed.git_branches.len() && bi + 1usize < branch_budget {
         let br = ed.git_branches[bi]
         let sel = ed.git_log_branch == br.name
         let mut bg: Color? = None
@@ -2508,7 +2512,7 @@ fn build_git_log_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
         left_kids.push(single(ui`<container direction="row" w_fill h="${GIT_LOG_BRANCH_ROW_H}" pl="4" pr="4" gap="5" items_center rounded="4" bg="${bg}">...${bk}</container>`))
         bi = bi + 1usize
     }
-    let left_col = single(ui`<container direction="column" w="${branch_w}" h_fill p="6" gap="0" overflow_hidden>...${left_kids}</container>`)
+    let left_col = single(ui`<container direction="column" w="${branch_w}" h_fill p="6" gap="0">...${left_kids}</container>`)
 
     // 中列：筛选框 + 提交列表
     let mut flt_kids: Vec<Widget> = Vec::new()
@@ -2558,7 +2562,7 @@ fn build_git_log_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
         rk.push(single(ui`<container direction="row" w="${GIT_LOG_HASH_W}" h="${GIT_LOG_ROW_H}" items_center>...${hash_k}</container>`))
         let mut subj_k: Vec<Widget> = Vec::new()
         subj_k.push(plain_span_widget(ellipsize_chars(c.subject, subject_chars), if sel { theme.foreground } else { theme.foreground.mix(&theme.muted_foreground, 0.3f32) }, 11.0f32))
-        rk.push(single(ui`<container direction="row" w_fill h="${GIT_LOG_ROW_H}" items_center overflow_hidden>...${subj_k}</container>`))
+        rk.push(single(ui`<container direction="row" w_fill h="${GIT_LOG_ROW_H}" items_center>...${subj_k}</container>`))
         let mut ref_k: Vec<Widget> = Vec::new()
         let rf = git_first_ref(c.refs)
         if rf.len() > 0usize {
@@ -2566,13 +2570,13 @@ fn build_git_log_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
             pk.push(plain_span_widget(ellipsize_chars(rf, 12usize), theme.accent, 9.0f32))
             ref_k.push(single(ui`<container direction="row" h="16" pl="4" pr="4" items_center rounded="4" bg="${theme.accent.alpha(0.16f32)}">...${pk}</container>`))
         }
-        rk.push(single(ui`<container direction="row" w="${GIT_LOG_REFS_W}" h="${GIT_LOG_ROW_H}" items_center overflow_hidden>...${ref_k}</container>`))
+        rk.push(single(ui`<container direction="row" w="${GIT_LOG_REFS_W}" h="${GIT_LOG_ROW_H}" items_center>...${ref_k}</container>`))
         let mut auth_k: Vec<Widget> = Vec::new()
         auth_k.push(plain_span_widget(ellipsize_chars(c.author, 10usize), theme.muted_foreground, 10.0f32))
-        rk.push(single(ui`<container direction="row" w="${GIT_LOG_AUTHOR_W}" h="${GIT_LOG_ROW_H}" items_center overflow_hidden>...${auth_k}</container>`))
+        rk.push(single(ui`<container direction="row" w="${GIT_LOG_AUTHOR_W}" h="${GIT_LOG_ROW_H}" items_center>...${auth_k}</container>`))
         let mut time_k: Vec<Widget> = Vec::new()
         time_k.push(plain_span_widget(git_blame_time_text(c.author_time, c.author_offset, now), theme.muted_foreground, 10.0f32))
-        rk.push(single(ui`<container direction="row" w="${GIT_LOG_TIME_W}" h="${GIT_LOG_ROW_H}" items_center overflow_hidden>...${time_k}</container>`))
+        rk.push(single(ui`<container direction="row" w="${GIT_LOG_TIME_W}" h="${GIT_LOG_ROW_H}" items_center>...${time_k}</container>`))
         list_kids.push(single(ui`<container direction="row" w_fill h="${GIT_LOG_ROW_H}" pl="5" pr="5" gap="0" items_center rounded="4" bg="${rbg}">...${rk}</container>`))
         vi = vi + 1usize
         shown = shown + 1usize
@@ -2580,7 +2584,7 @@ fn build_git_log_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
     if list_kids.len() == 0usize {
         list_kids.push(plain_span_widget("没有匹配的提交", theme.muted_foreground, 11.0f32))
     }
-    let commit_list = single(ui`<container direction="column" w_fill h_fill pl="4" pr="4" gap="0" overflow_hidden>...${list_kids}</container>`)
+    let commit_list = single(ui`<container direction="column" w_fill h_fill pl="4" pr="4" gap="0">...${list_kids}</container>`)
     let mut center_kids: Vec<Widget> = Vec::new()
     center_kids.push(filter_row)
     center_kids.push(commit_list)
@@ -2619,8 +2623,9 @@ fn build_git_log_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
             sum_k.push(plain_span_widget("+" + to_string(adds), Color::hex(0x98c379), 10.5f32))
             sum_k.push(plain_span_widget(" -" + to_string(dels), Color::hex(0xe06c75), 10.5f32))
             detail_kids.push(single(ui`<container direction="row" w_fill h="18" gap="2" items_center>...${sum_k}</container>`))
-            let files_avail = ph - GIT_LOG_HEADER_H - 150.0f32
-            let mut max_files = (files_avail / 18.0f32) as usize
+            let body_avail = ph - GIT_LOG_HEADER_H - 20.0f32
+            let files_avail = body_avail - 150.0f32
+            let mut max_files = (files_avail / 20.0f32) as usize
             if max_files < 1usize { max_files = 1usize }
             let mut fi2 = 0usize
             while fi2 < ed.git_log_files.len() && fi2 < max_files {
@@ -2647,7 +2652,7 @@ fn build_git_log_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
             detail_kids.push(plain_span_widget("选择一个提交查看详情", theme.muted_foreground, 11.0f32))
         },
     }
-    let detail_col = single(ui`<container direction="column" w="${git_log_detail_w(width)}" h_fill p="10" gap="3" overflow_hidden>...${detail_kids}</container>`)
+    let detail_col = single(ui`<container direction="column" w="${git_log_detail_w(width)}" h_fill p="10" gap="3">...${detail_kids}</container>`)
 
     let mut body_kids: Vec<Widget> = Vec::new()
     body_kids.push(left_col)
@@ -2659,7 +2664,7 @@ fn build_git_log_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
     let mut panel_kids: Vec<Widget> = Vec::new()
     panel_kids.push(header)
     panel_kids.push(body)
-    return single(ui`<container direction="column" absolute left="${ISLAND_MARGIN}" top="${pt}" w="${pw}" h="${ph}" p="0" gap="0" bg="${island_background(theme)}" rounded="${ISLAND_RADIUS}" overflow_hidden>...${panel_kids}</container>`)
+    return single(ui`<container direction="column" absolute left="${ISLAND_MARGIN}" top="${pt}" w="${pw}" h="${ph}" p="0" gap="0" bg="${island_background(theme)}" rounded="${ISLAND_RADIUS}">...${panel_kids}</container>`)
 }
 
 fn build_sidebar_children(ed: &Editor, height: f32, scale: f32, theme: &Theme): Vec<Widget> {

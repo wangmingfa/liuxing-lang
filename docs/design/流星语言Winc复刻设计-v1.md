@@ -1010,7 +1010,28 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **Winc 口径**：`crates/winc-app/src/app/git/panel.rs::place_git_panel` 中日志面板占窗口底部整宽、左右 `ISLAND_MARGIN`，与上方收缩后的编辑区/侧栏之间留 `ISLAND_GAP`，用 `frame.surface(card, p.editor_bg)` 画成圆角岛卡片；`crates/winc-app/src/app/git/log/parts.rs` 分支面板宽度可配置（默认 200、最小 140）；`crates/winc-app/src/view/git/log.rs::draw_list` 各列按固定左/右边界计算（graph/text/author/date/hash），不随行内容宽度漂移。
 - **Linc 实现**：
   - **岛式几何**：`view.lx` 新增 `git_log_reserve(ed,height)`（日志可见时 `git_log_panel_height + ISLAND_GAP`）；`main_content_height = base_content_height - git_log_reserve - terminal_reserve`，`viewport_lines_for_ed` 去掉重复扣减；`git_log_panel_height` 的 `max_h` 额外扣除 `ISLAND_GAP`；`build_shell` 侧栏岛/主编辑岛高度与侧栏内容高同步减 `git_res`（主编辑岛按 `main_content_height`）；`sidebar_scroll_height_ed(ed,height)` 供日志打开时侧栏滚动几何/命中收缩，旧 `sidebar_scroll_height(height)` 保留。`git_log_panel_hit(ed,x,y,width,height)` 与 `sidebar_scrollbar_hit(ed,x,y,width,height)` 均改为只在坐标范围内命中，所有 view/app 调用点同步。
-  - **岛卡片样式**：`build_git_log_panel` 外层由内嵌 `h=ph-4, bg=surface, rounded=6` 改为 `h=ph, bg=island_background(&theme), rounded=ISLAND_RADIUS, absolute left=ISLAND_MARGIN top=pt, overflow_hidden`；标题栏底色 `theme.foreground.alpha(0.03)`，刷新/关闭按钮共用 6% 前景浅底；关闭/刷新头图命中区收紧到右缘 `right-30..right-8` / `right-58..right-36`。
+  - **岛卡片样式**：`build_git_log_panel` 外层由内嵌 `h=ph-4, bg=surface, rounded=6` 改为 `h=ph, bg=island_background(&theme), rounded=ISLAND_RADIUS, absolute left=ISLAND_MARGIN top=pt, overflow_hidden`（外层 `overflow_hidden` 后由 §56 因性能移除）；标题栏底色 `theme.foreground.alpha(0.03)`，刷新/关闭按钮共用 6% 前景浅底；关闭/刷新头图命中区收紧到右缘 `right-30..right-8` / `right-58..right-36`。
   - **分支列自适应**：删除固定 `GIT_LOG_BRANCH_W=148`，改用 `GIT_LOG_BRANCH_MIN_W=176` / `GIT_LOG_BRANCH_MAX_W=240` / `GIT_LOG_BRANCH_MAX_CHARS=34`；`git_log_branch_w(ed,width)` 取最长分支名 `len_chars()`（下限 8、上限 34），宽 `max_chars*6+53`（预留圆点/内边距/「当前」标签），clamp 到 176..240，且不超过 `width - detail_w - ISLAND_MARGIN*2 - 2 - 360`，兜底不低于 148；`git_log_branch_fit_chars` 按 `(branch_w-53)/6` 做省略预算；`git_log_center_x0(ed,width) = ISLAND_MARGIN + git_log_branch_w`，`git_log_center_w` 与筛选/分支/提交命中都跟随动态左边界。
   - **提交列表固定列**：新增 `GIT_LOG_HASH_W=54`、`GIT_LOG_REFS_W=92`、`GIT_LOG_AUTHOR_W=74`、`GIT_LOG_TIME_W=62`、内部圆点列 12；每行容器 `gap=0, pl=5, pr=5`，按固定宽容器依次排 圆点 → hash → 说明（`w_fill overflow_hidden`，按 `subject_room/5.8` 动态省略）→ 分支标签（最多 12 字符）→ 作者 → 时间，所有行各列起点一致；`git_log_rows_y0` 去掉额外 `+4`，改为 `top + GIT_LOG_HEADER_H + GIT_LOG_FILTER_H`。
 - **回归**：`interaction_check::check_git_panels` 断言 `ptop + panel_h == workspace_height`、主编辑区底边 = `ptop - ISLAND_GAP`、`sidebar_scroll_height_ed == sidebar_scroll_height - panel_h - ISLAND_GAP`、`git_log_panel_hit` 只命中岛内而边缘/间隙不命中、渲染像素验证间隙为窗口底色而卡片内为岛底色、长分支名使 `git_log_branch_w` 增大并符合上限；同步更新旧 4 参 `sidebar_scrollbar_hit` 调用与动态筛选列命中。`lx check packages/linc`、`interaction_check=ok`、`check-quick.sh linc` 全绿，无头快照 `/tmp/linc-gitlog-island-new.png` 确认底部为独立圆角岛且提交列对齐。
+
+## 56. 2026-12-28 Git 日志面板打开卡顿优化
+
+- **问题**（用户反馈「打开 git 日志面板特别卡」）：无头探针（1440×900、scale=2）测得打开面板动作同步阻塞 1353ms，打开后首帧 121ms、面板滚动帧 116ms；日常 1100×660 窗口也会明显卡顿。
+- **根因 ① 打开面板执行了过多同步 git 子进程**：`git_log_toggle_action` 调 `refresh_git()`，串行执行 `git status`、活动文件整文件 `git blame`、分支、工作树（`git_toplevel`+`git worktree list`）、储藏、最近提交 30 条、200 条全分支提交、提交正文、提交文件统计，共约 11 个进程；即使只开底部日志面板，`Sidebar` 专用的工作树/储藏/最近提交与无关的 status/blame 也全部重跑。`open_git_log_for_hash` 还会在 `refresh_git_panels` 里先选首个提交、再选目标提交，重复执行两次 `git show`。
+- **根因 ② `overflow_hidden` 裁剪层**：`view.lx` 的 Git 日志面板外层、左右列、提交列表、提交行 4 个单元格都带 `overflow_hidden`；`lxui::paint` 对每个 `overflow_hidden` 节点都创建离屏图层再合成，1440×900@2 下仅面板外层整岛图层就让每帧多花约 65ms，面板打开首帧 121ms、滚动 116ms。
+- **修复**：
+  - **数据刷新**（`editor.lx` / `git.lx`）：`git_log_toggle_action` 改调 `refresh_git_panels()`，跳过 `git status` 与 `git blame`；`refresh_git_panels` 仅在 `sidebar_git` 可见时读取 worktrees/stashes/git_latest；新增 `GitLogPanelData` 与 `git_log_panel_data(root, branch, limit)`，用 `proc_spawn` 并发启动分支列表与提交日志两个 git 子进程后收集结果（失败时回退原串行实现）；`open_git_log_for_hash` 先设 `git_log_selected=hash` 再刷新，只选择一次目标提交。
+  - **提交详情合并与缓存**（`git.lx` / `editor.lx`）：新增 `GitCommitDetail` 与 `git_commit_detail(root, hash)`，单次 `git show --format=%B__LINC_DETAIL_SPLIT__ --numstat` 同时返回正文与 `Vec<GitCommitFileInfo>`（复用抽出的 `parse_git_numstat_lines`）；`git_log_select_commit` 在 `hash == git_log_detail_hash` 时直接复用已加载详情（提交对象不可变），避免重复选中/刷新时重新起进程。
+  - **去掉裁剪图层**（`view.lx`）：移除 Git 日志面板外层及内部单元格/列表/列的 `overflow_hidden`；标题栏自身 `rounded=ISLAND_RADIUS` 保持岛顶部圆角；左侧分支列表按 `ph` 计算可视行数上限（`branch_budget`），详情文件行数改保守预算（`body_avail-150` / 20px 行高）；面板外其余壳布局不变。
+- **实测（无头探针，1440×900 scale=2，同一仓库）**：
+
+| 指标 | 优化前 | 优化后 |
+| --- | --- | --- |
+| 打开日志面板（首次同步刷新） | 1353ms | 176ms |
+| 再次打开（详情已缓存） | 419ms | 58ms |
+| 打开后首帧渲染 | 121ms | 49ms |
+| 面板滚动重绘 | 116ms | 15ms |
+| 常规编辑整帧（对照） | 28ms | 28ms |
+
+- **回归**：`interaction_check::check_git_panels` 补 `git_commit_detail` 正文/文件统计与独立 `git_commit_body`/`git_commit_files` 一致、`git_log_panel_data` 返回分支/提交条数、详情缓存命中（重复选中不覆盖已加载正文）断言；`lx check packages/linc` 44 项通过、`interaction_check=ok`、`check-quick.sh linc` 全绿；无头快照 `/tmp/linc-gitlog-perf.png` 确认圆角与列对齐未回归；踩坑记录见 `docs/pitfalls/linc-git-log-open-lag-v1.md`。

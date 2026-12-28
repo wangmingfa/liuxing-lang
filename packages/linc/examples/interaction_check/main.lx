@@ -3438,6 +3438,10 @@ fn check_git_panels() {
     assert(body.contains("feat: add b"))
     let cfiles = git_commit_files(tmp, commits[0].hash)
     assert(cfiles.len() == 1usize && cfiles[0].path == "b.lx" && cfiles[0].additions == 2i64)
+    let detail = linc::git::git_commit_detail(tmp, commits[0].hash)
+    assert(detail.body == body && detail.files.len() == 1usize && detail.files[0].path == "b.lx" && detail.files[0].additions == 2i64)
+    let panel_data = linc::git::git_log_panel_data(tmp, "", 10i64)
+    assert(panel_data.branches.len() == 3usize && panel_data.commits.len() == 2usize)
     let wts = git_worktrees(tmp)
     assert(wts.len() >= 1usize && wts[0].is_main && wts[0].is_current)
     let stashes = git_stashes(tmp)
@@ -3457,6 +3461,12 @@ fn check_git_panels() {
     assert(ed.git_log_body.contains("feat: add b") && ed.git_log_files.len() == 1usize)
     assert(ed.git_log_files[0].path == "b.lx")
     let latest_hash = ed.git_log_selected
+    // 同一提交重复选中复用已加载详情（提交对象不可变），不再重复起 git show。
+    let saved_body = ed.git_log_body
+    ed.git_log_body = "cached-sentinel"
+    ed.git_log_select_commit(latest_hash)
+    assert(ed.git_log_body == "cached-sentinel")
+    ed.git_log_body = saved_body
     assert(ed.git_log_filter_input("feat: add"))
     assert(ed.git_log_view.len() == 1usize)
     assert(ed.git_log_filter_input("zzz-no-match"))
