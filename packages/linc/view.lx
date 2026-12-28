@@ -209,6 +209,17 @@ fn tabs_top(): f32 {
     return TABS_TOP
 }
 
+/// 顶栏统一垂直中心 y（参照 Winc）：交通灯、折叠按钮、EXPLORER 与右侧标签胶囊中心对齐。
+/// 标签胶囊位于右岛内（岛顶 6 + 上边距 4 + 高 28 → 中心 24），不可再用窗口顶的 CHROME_H/2=18。
+pub fn chrome_center_y(): f32 {
+    return tabs_top() + TAB_BAR_HEIGHT * 0.5f32
+}
+
+/// 顶栏折叠按钮顶部 y（24×24 盒子以 `chrome_center_y()` 为垂直中心）。
+fn chrome_toggle_top(): f32 {
+    return chrome_center_y() - CHROME_TOGGLE_SIZE * 0.5f32
+}
+
 /// 编辑区正文首行顶部 y：顶栏 + 编辑区上内边距。
 pub fn lines_top(): f32 {
     return CHROME_H + EDITOR_PAD
@@ -269,7 +280,7 @@ pub fn sidebar_index_at(ed: &Editor, x: f32, y: f32): i64 {
 
 /// 顶栏侧栏折叠按钮命中（固定位于交通灯右侧，侧栏显示/隐藏时都可用）。
 pub fn chrome_toggle_hit(x: f32, y: f32): bool {
-    let top = (CHROME_H - CHROME_TOGGLE_SIZE) * 0.5f32
+    let top = chrome_toggle_top()
     return x >= CHROME_TOGGLE_X && x < CHROME_TOGGLE_X + CHROME_TOGGLE_SIZE && y >= top && y < top + CHROME_TOGGLE_SIZE
 }
 
@@ -1413,7 +1424,8 @@ fn build_terminal_panel(ed: &Editor, width: f32, theme: &Theme): Widget {
 
 /// 沉浸式顶栏（参照 Winc）：交通灯（系统绘制在左侧）之后依次是侧栏折叠按钮、
 /// 侧栏标题 EXPLORER（侧栏显示时）与编辑区标签胶囊；标签采用自适应宽度、文件类型图标、
-/// 活动标签圆角高亮 + 关闭按钮，尾部带“+”按钮。所有元素绝对定位，几何与命中函数共用常量。
+/// 活动标签圆角高亮 + 关闭按钮，尾部带“+”按钮。所有元素绝对定位，垂直中心统一取
+/// `chrome_center_y()`（标签胶囊中心 24），侧栏折叠前后左侧控件与标签栏保持同一水平线。
 fn build_chrome(ed: &Editor, theme: &Theme): Widget {
     let mut kids: Vec<Widget> = Vec::new()
     // 侧栏折叠/展开按钮（位于交通灯右侧；隐藏侧栏后仍保留，用于重新展开）。
@@ -1422,7 +1434,8 @@ fn build_chrome(ed: &Editor, theme: &Theme): Widget {
     if toggle_hovered {
         toggle_bg = Some(theme.foreground.alpha(0.08f32))
     }
-    let toggle_top = (CHROME_H - CHROME_TOGGLE_SIZE) * 0.5f32
+    let center_y = chrome_center_y()
+    let toggle_top = center_y - CHROME_TOGGLE_SIZE * 0.5f32
     let toggle_icon = if ed.show_sidebar { "sidebar" } else { "sidebar_collapsed" }
     let toggle_color = if toggle_hovered { theme.foreground } else { theme.muted_foreground }
     kids.push(single(ui`<container direction="row" absolute left="${CHROME_TOGGLE_X}" top="${toggle_top}" w="${CHROME_TOGGLE_SIZE}" h="${CHROME_TOGGLE_SIZE}" justify_center items_center rounded="6" bg="${toggle_bg}">
@@ -1432,7 +1445,8 @@ fn build_chrome(ed: &Editor, theme: &Theme): Widget {
     if ed.show_sidebar {
         let mut label_kids: Vec<Widget> = Vec::new()
         label_kids.push(plain_span_widget("EXPLORER", theme.muted_foreground, 11.0f32))
-        kids.push(single(ui`<container direction="row" absolute left="102" top="0" w="88" h="${CHROME_H}">...${label_kids}</container>`))
+        let label_top = center_y - CHROME_H * 0.5f32
+        kids.push(single(ui`<container direction="row" absolute left="102" top="${label_top}" w="88" h="${CHROME_H}">...${label_kids}</container>`))
     }
 
     let mut tx = tabs_left(ed)

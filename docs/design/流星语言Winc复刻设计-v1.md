@@ -642,7 +642,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **原生行为**：AppKit 标准窗口按钮（`standardWindowButton:` 0/1/2）默认 frame 为非翻转 `NSTitlebarView` 坐标 y=6、高 16（高 28 的标题栏中上下对称，中心 y=14）。`lxui::window_chrome` 的 y 口径是内容区左上角向下，因此 `lxpf_traffic_light_apply` 按 `superview.frame.height - y - btn.frame.height` 换算（标题栏 28、y=10 → 原生 y=2，按钮中心落在内容 y=18）；不换算时 y=10 反而把按钮上移 4pt。窗口尺寸变化/全屏进出/激活/恢复及 `setFrame` 后 AppKit 会按默认位置重排按钮，`lxpf` 在这些回调里重新应用已保存布局。
 - **lxpf**：`window.lx` 新增 `window_set_traffic_lights(window, x, y, spacing)`（保存布局并立即应用，空窗口返回 -1）与 `window_set_traffic_lights_current(x, y, spacing)`（作用于当前主窗口，无主窗口或非 macOS 返回 -1）；`spacing <= 0` 回退 20。
 - **lxui**：新增纯 lx 模块 `packages/lxui/window_chrome.lx`（不依赖 lxpf，沿用 `log.lx` 的宿主 applier 注入模式）：`TrafficLightLayout { x, y, spacing }`（默认 x=7、y=6、spacing=20，按钮外框 14×16，默认中心 y=14）、`new_traffic_light_layout`、`traffic_light_layout_centered_y(center_y)`（y=center_y-8）、`default_traffic_light_layout`、`traffic_light_layout`、`traffic_light_left`/`traffic_light_center_x`/`traffic_light_center_y`/`traffic_light_aligned`、`set_traffic_light_applier(fn(f32,f32,f32): i32)`/`clear_traffic_light_applier`/`has_traffic_light_applier`、`set_traffic_light_layout(x,y,spacing)`/`set_default_traffic_light_layout()`/`center_traffic_lights(center_y)`/`center_traffic_lights_at(x,center_y,spacing)`；未注入 applier 时仍记录布局并返回 -1。因 lx 的 `Ptr<()>` 非 Copy、纯 lx applier 无法跨层传窗口句柄，`window_chrome` API 不接收窗口参数，宿主把 `window_set_traffic_lights_current` 作为 applier 注入。
-- **Linc**：`app.lx::init_window_chrome` 注册 applier；`run_window` 在 `window_create` 成功后调用 `center_traffic_lights(CHROME_H * 0.5f32)`（顶栏 `CHROME_H=36` → 中心 y=18 → 外框 y=10），与 24×24 折叠按钮中心 y=18 对齐。
+- **Linc**：`app.lx::init_window_chrome` 注册 applier；`run_window` 在 `window_create` 成功后调用 `center_traffic_lights(CHROME_H * 0.5f32)`（顶栏 `CHROME_H=36` → 中心 y=18 → 外框 y=10），与 24×24 折叠按钮中心 y=18 对齐。（2026-12-28 按 §35 修正：island 布局后改对齐标签胶囊中心 y=24。）
 - **示例与回归**：新增 `packages/lxui/examples/stage8_window_chrome/`（布局坐标/居中/自定义/回退/未注入 -1/mock applier 记录参数/默认恢复/清空，输出 `window_chrome=ok`）；`lxpf/examples/window_e2e` 增加窗口与当前主窗口交通灯设置/销毁后返回 -1 断言；`crates/lx/tests/lxui.rs` 新增 `stage8_window_chrome_layout_and_applier` 并更新 window_e2e 期望。
 - **验证**：`stage8_window_chrome` → `window_chrome=ok`；`window_e2e=ok`（macOS `traffic=0 current=0`）；真实 GUI 启动截图测得红/黄/绿圆心均在窗口内容 y=18（2x 截图像素 56），与折叠按钮中心齐平、x 中心 14/34/54；`cargo test -p lx --test lxui -- stage8_window_chrome lxpf_window_e2e` 2 passed；`cargo test -p lx --test linc -- --test-threads=1` 通过；踩坑记录见 `docs/pitfalls/linc-traffic-light-align-v1.md`。
 ## 26. 2026-12-25 岛式浮起面板（island 布局，参照 Winc）
@@ -658,7 +658,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - 内容行绝对定位 `left=0, top=36, w=width, h=workspace_height-36, pl=6, pr=6, gap=6`，子项为 `[sidebar?, right_column]`；`right_column` 为 `column`：`main_row`（编辑区 + 可选预览分隔线/预览面板）+ 可选终端分隔线/终端面板，使标签栏、编辑区、终端落在同一右岛内；预览分栏与终端面板背景改为同一 `island_background` 以与右岛无缝融合。
   - 滚动条滑块作为 workspace stack 子项叠在岛内容上层，`top=thumb_y`（workspace 原点即窗口 0,0）；顶栏用绝对定位包裹容器 `left=0, top=0, w=width, h=CHROME_EVENT_H` 叠在最上层。
   - root 为 `column`：`workspace(h=height-24)` + 状态栏 `row(h=24, p=4, pl=6, pr=6)`，无上分隔线，背景 `theme.background`。
-  - `build_chrome` 删除原 `x=SIDEBAR_WIDTH` 的竖向分隔线，容器高改 `CHROME_EVENT_H`；折叠按钮、标签胶囊、关闭 ×、`+` 按钮补 `items_center` 修正垂直居中；交通灯仍按 `CHROME_H*0.5=18` 居中（圆心与折叠按钮中心同高），折叠按钮 x=70..94、`EXPLORER` x=102、隐藏侧栏标签起点 104 均不变。
+  - `build_chrome` 删除原 `x=SIDEBAR_WIDTH` 的竖向分隔线，容器高改 `CHROME_EVENT_H`；折叠按钮、标签胶囊、关闭 ×、`+` 按钮补 `items_center` 修正垂直居中；交通灯仍按 `CHROME_H*0.5=18` 居中（圆心与折叠按钮中心同高；2026-12-28 按 §35 统一改为 `chrome_center_y()=24`），折叠按钮 x=70..94、`EXPLORER` x=102、隐藏侧栏标签起点 104 均不变。
 - **事件与命中适配（`packages/linc/app.lx`）**：侧栏 hover/滚轮改用 `in_sidebar_x`；终端顶两处 `cur_h-236` 改 `terminal_top(cur_h)`；终端面板鼠标坐标改为 `mx - editor_origin_x(&ed)`（右岛内局部坐标）。
 - **回归（`packages/linc/examples/interaction_check/main.lx`）**：旧坐标统一改用 `editor_origin_x(&ed) + ...`（标签/编辑区命中、光标与行号 gutter、滚动条、emoji/text/mono 像素扫描、拖拽选区）；侧栏滚动条按岛边界断言（`track_x>=ISLAND_MARGIN`、右缘=`ISLAND_MARGIN+SIDEBAR_WIDTH-SCROLLBAR_RIGHT`、右侧 2px 留白）；编辑滚动条右缘断言 `320-ISLAND_MARGIN-SCROLLBAR_RIGHT`；`check_immersive_chrome` 的 `tabs_left` 期望改 `editor_origin_x+8`、关闭 × 采样中心 y 改 `TABS_TOP+TAB_BAR_HEIGHT*0.5=24` 并对岛背景比较、折叠像素差异改采样两岛缝隙中心（x=209）；`check_file_icons` 图标扫描窗口随侧栏右移 6px（文件图标 x=34..50、文件夹 16..50）；`check_theme_config` 隐藏侧栏编辑原点加 `ISLAND_MARGIN`。
 - **验证**：`interaction_check=ok`；无头 1000×640 快照与真实 GUI（1040×640、`lx.toml` 工作区）截图确认：窗口底上两块圆角浮岛、外边距与岛间距一致，右岛含标签胶囊 + 编辑区，状态栏在岛外底部无分隔线，交通灯浮在左岛顶部与折叠按钮齐平，滚动条贴岛右缘；六条门禁在 worktree 与 main 各跑一遍通过。
@@ -746,3 +746,14 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **回归**：`packages/linc/examples/model_check/main.lx::check_syntax` 增加 `tokenize_line("//")`（Comment）与 `tokenize_line("///")`（DocComment）断言；`interaction_check` 与 `lx check packages/linc` 全绿。
 - **验证**：用真实会话数据隔离副本（`LINC_DATA_DIR=/tmp/linc-repro`，`PWD` 指向原工作区根以命中同一会话哈希）启动 `lx run packages/linc`，日志完整经过 `会话恢复完成 tabs=2`、`首帧渲染开始`、`首帧送帧完成` 并进入事件循环，无 panic。
 - **关联**：panic 源码位置输出见《流星语言错误路径设计-v1》§14。
+
+
+## 35. 2026-12-28 顶栏左侧控件与标签胶囊垂直对齐（参照 Winc）
+
+- **现象**：island 布局下，侧栏折叠后左侧交通灯/折叠按钮与右侧标签栏上下错位约 6pt（展开时也被用户红框标出左侧区域与标签区域未对齐）。
+- **根因**：左侧交通灯、折叠按钮、`EXPLORER` 仍按窗口顶 `CHROME_H*0.5=18` 居中，而右侧标签胶囊位于右岛内（`TABS_TOP=10`、`TAB_BAR_HEIGHT=28`），中心为 24；两套垂直基准差 6pt。Winc 参考截图（2x）像素测量交通灯圆心与活动标签胶囊中心重合，应对齐标签胶囊中心。
+- **修复（`packages/linc/view.lx` / `app.lx`）**：
+  - 新增 `pub fn chrome_center_y()` = `tabs_top() + TAB_BAR_HEIGHT * 0.5f32` = 24 与私有 `chrome_toggle_top()` = `chrome_center_y() - CHROME_TOGGLE_SIZE * 0.5f32` = 12；`chrome_toggle_hit` 与 `build_chrome` 共用同一顶部公式。
+  - `app.lx` 的 `center_traffic_lights` 入参由 `CHROME_H * 0.5f32` 改为 `chrome_center_y()`（交通灯外框 y=16、圆心 y=24）；`build_chrome` 折叠按钮 top=12..36、`EXPLORER` 容器 top=6/h=36（中心 24）；标签胶囊几何 `top=10,h=28` 不变。
+- **回归（`packages/linc/examples/interaction_check/main.lx`）**：`check_tabs_layout`/`check_immersive_chrome` 顶栏命中与像素采样改用 `chrome_center_y()`；新增断言 `chrome_center_y() == TABS_TOP + TAB_BAR_HEIGHT * 0.5f32` 以及折叠按钮命中区上下边界（中心 ±12、±12.5）。
+- **验证**：`lx check packages/linc` 43 通过；`interaction_check=ok`；`lx fmt --check` 通过；真实 GUI（960×600，2x）截图测得红/黄/绿圆心与活动标签胶囊中心同在图内 y=105.5px（逻辑 y=24），折叠按钮/EXPLORER 与标签同排；侧栏折叠不改这些垂直坐标，仍保持对齐。

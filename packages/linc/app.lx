@@ -36,7 +36,7 @@ use @session::session_data_dir
 use @session::session_flush
 use @session::session_quit_request
 use @session::session_signature
-use @view::CHROME_H
+use @view::chrome_center_y
 use @view::editor_drag_pos_at_in
 use @view::editor_pos_at_in
 use @view::editor_origin_x
@@ -348,8 +348,8 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
         return ed
     }
     log("窗口创建完成")
-    // 交通灯垂直居中对齐沉浸式顶栏（CHROME_H=36 → 中心 y=18）：默认 x=7、spacing=20。
-    let _ = center_traffic_lights(CHROME_H * 0.5f32)
+    // 交通灯对齐顶栏统一垂直中心（与右侧标签胶囊中心同高：TABS_TOP 10 + 28/2 = 24），默认 x=7、spacing=20。
+    let _ = center_traffic_lights(chrome_center_y())
     apply_app_icon()
     log("应用图标设置完成")
     install_app_menu()

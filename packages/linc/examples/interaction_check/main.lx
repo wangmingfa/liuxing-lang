@@ -194,6 +194,7 @@ use linc::view::TAB_MAX_W
 use linc::view::TAB_PAD_R
 use linc::view::TAB_CLOSE_W
 use linc::view::CHROME_H
+use linc::view::chrome_center_y
 use linc::view::CHROME_TOGGLE_X
 use linc::view::CHROME_HOVER_NONE
 use linc::view::CHROME_HOVER_TOGGLE
@@ -1177,7 +1178,7 @@ fn check_mouse_hit_test() {
         }
     }
 
-    let tab_y = CHROME_H * 0.5f32
+    let tab_y = chrome_center_y()
     let tab_x0 = tab_x_at(&ed, 0usize) + 10.0f32
     let tab0 = hit_test(&ed, tab_x0, tab_y)
     match tab0 {
@@ -3540,7 +3541,14 @@ fn check_immersive_chrome() {
     assert(new_tab_x(&ed) == tab_x_at(&ed, 2usize) + w2 + TAB_GAP)
 
     // 标签命中：按自适应宽度区分各标签。
-    let tab_y = CHROME_H * 0.5f32
+    let tab_y = chrome_center_y()
+    // 顶栏左侧（交通灯/折叠按钮/EXPLORER）与右侧标签胶囊共用同一垂直中心。
+    assert(tab_y == TABS_TOP + TAB_BAR_HEIGHT * 0.5f32)
+    assert(chrome_toggle_hit(CHROME_TOGGLE_X + 4.0f32, tab_y))
+    assert(chrome_toggle_hit(CHROME_TOGGLE_X + 4.0f32, tab_y - 12.0f32))
+    assert(!chrome_toggle_hit(CHROME_TOGGLE_X + 4.0f32, tab_y - 12.5f32))
+    assert(chrome_toggle_hit(CHROME_TOGGLE_X + 4.0f32, tab_y + 11.5f32))
+    assert(!chrome_toggle_hit(CHROME_TOGGLE_X + 4.0f32, tab_y + 12.5f32))
     match hit_test(&ed, tab_x_at(&ed, 1usize) + 12.0f32, tab_y) {
         HitTarget::Tab(i) => { assert(i == 1usize) },
         _ => { assert(false) },
@@ -3603,8 +3611,8 @@ fn check_immersive_chrome() {
     assert(side_diff > 10i32)
     // 折叠按钮图标切换（sidebar -> sidebar_collapsed）：按钮 24×24 区域内若干像素发生变化。
     let mut tog_diff = 0i32
-    let mut tyy = ((CHROME_H - 24.0f32) * 0.5f32) as i64
-    while tyy < ((CHROME_H - 24.0f32) * 0.5f32 + 24.0f32) as i64 {
+    let mut tyy = (chrome_center_y() - 12.0f32) as i64
+    while tyy < (chrome_center_y() + 12.0f32) as i64 {
         let mut txx = CHROME_TOGGLE_X as i64
         while txx < (CHROME_TOGGLE_X + 24.0f32) as i64 {
             let ti = ((tyy * 480i64 + txx) * 4i64) as usize
@@ -3630,7 +3638,7 @@ fn check_immersive_chrome() {
     let fr = render_frame(&ed, 640.0f32, 320.0f32, 1.0f32)
     let pa = tab_x_at(&ed, 1usize) + tab_width_at(&ed, 1usize) - 4.0f32
     let pi = tab_x_at(&ed, 0usize) + tab_width_at(&ed, 0usize) - 4.0f32
-    let py = (CHROME_H * 0.5f32) as i64
+    let py = chrome_center_y() as i64
     let ai = ((py * 640i64 + (pa as i64)) * 4i64) as usize
     let ii = ((py * 640i64 + (pi as i64)) * 4i64) as usize
     let bi = ((30i64 * 640i64 + 625i64) * 4i64) as usize
