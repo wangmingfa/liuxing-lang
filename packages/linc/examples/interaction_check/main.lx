@@ -6002,6 +6002,69 @@ fn check_tab_context_menu() {
     let _ = run_shell("rm -rf '" + tmp + "'") or { let _ = e; panic("unexpected error") }
 }
 
+/// 关闭标签不应阻塞在整文件 git blame：GUI 改用后台 240 行窗口加载，提交帧立即返回，
+/// 结果按 generation 在 `poll_async_jobs` 中应用，光标移出窗口时再取新窗口。
+fn check_async_blame_on_tab_close() {
+    let tmp = "/tmp/linc_async_blame_test"
+    let _ = run_shell("rm -rf '" + tmp + "' && mkdir -p '" + tmp + "'") or { let _ = e; panic("unexpected error") }
+    let mut lines = ""
+    let mut i = 0usize
+    while i < 320usize {
+        lines = lines + "line " + to_string(i) + "\n"
+        i = i + 1usize
+    }
+    let fa = tmp + "/a.lx"
+    let fb = tmp + "/b.lx"
+    let _ = write_text(fa, lines) or { let _ = e; panic("unexpected error") }
+    let _ = write_text(fb, "B\n") or { let _ = e; panic("unexpected error") }
+    let init = "cd '" + tmp + "' && git init -q && git config user.name linc && git config user.email linc@example.com && git add . && git commit -q -m init; echo __LINC_EXIT__$?"
+    let r = run_shell(init) or { let _ = e; panic("unexpected error") }
+    assert(r.code == 0i64)
+
+    let mut ed = Editor::new(tmp)
+    let _ = ed.open_file(fa) or { let _ = e; panic("open failed") }
+    let _ = ed.open_file(fb) or { let _ = e; panic("open failed") }
+    // 关闭活动标签后切到 320 行文件：调度 blame 立即返回，不产生同步阻塞结果。
+    assert(ed.close_tab_at(1usize))
+    assert(ed.schedule_git_blame())
+    assert(!ed.git_blame.available && ed.has_pending_async_jobs())
+    let mut polls = 0usize
+    while polls < 200usize && ed.has_pending_async_jobs() {
+        let _ = ed.poll_async_jobs()
+        let wait_until = monotonic_ms() as i64 + 2i64
+        while (monotonic_ms() as i64) < wait_until {}
+        polls = polls + 1usize
+    }
+    assert(!ed.has_pending_async_jobs())
+    assert(ed.git_blame.available && ed.git_blame.lines.len() == 241usize && ed.git_blame.base_line == 0usize)
+    assert(ed.current_inline_blame().len() > 0usize)
+    assert(!ed.schedule_git_blame())
+
+    // 光标移出窗口后重新调度：1 基 `-L 221,461` 对应 0 基 base_line=220，文件末行 320 共 100 行。
+    ed.docs[ed.workspace.active].selection.cursor.line = 300usize
+    assert(ed.schedule_git_blame())
+    assert(!ed.git_blame.available && ed.has_pending_async_jobs())
+    let mut polls2 = 0usize
+    while polls2 < 200usize && ed.has_pending_async_jobs() {
+        let _ = ed.poll_async_jobs()
+        let wait_until = monotonic_ms() as i64 + 2i64
+        while (monotonic_ms() as i64) < wait_until {}
+        polls2 = polls2 + 1usize
+    }
+    assert(!ed.has_pending_async_jobs())
+    assert(ed.git_blame.available && ed.git_blame.base_line == 220usize && ed.git_blame.lines.len() == 100usize)
+    assert(linc::git::git_blame_line_text(&ed.git_blame, 220usize, unix_sec()).len() > 0usize)
+    assert(linc::git::git_blame_line_text(&ed.git_blame, 0usize, unix_sec()) == "")
+
+    // 关闭所有标签后，在途结果不应重新点亮 blame。
+    assert(ed.open_tab_menu(0i32, 0.0f32, 0.0f32))
+    assert(ed.tab_menu_execute(TAB_MENU_ACT_CLOSE_ALL))
+    assert(ed.schedule_git_blame())
+    let _ = ed.poll_async_jobs()
+    assert(!ed.git_blame.available)
+    let _ = run_shell("rm -rf '" + tmp + "'") or { let _ = e; panic("unexpected error") }
+}
+
 fn main() {
     check_horizontal_scroll()
     check_tabs()
@@ -6045,6 +6108,7 @@ fn main() {
     check_lsp_editor_integration()
     check_git_integration()
     check_git_panels()
+    check_async_blame_on_tab_close()
     check_git_log_open_animation()
     check_preview_integration()
     check_color_emoji_glyph()

@@ -654,12 +654,14 @@ pub copy struct GitBlameCommit {
 #[derive(Hot)]
 pub struct GitBlame {
     pub available: bool,
+    /// `lines[0]` 对应的文件行号（0 基）；范围 blame 时非 0。
+    pub base_line: usize,
     pub commits: Vec<GitBlameCommit>,
     pub lines: Vec<i64>,
 }
 
 pub fn empty_git_blame(): GitBlame {
-    return GitBlame { available: false, commits: Vec::new(), lines: Vec::new() }
+    return GitBlame { available: false, base_line: 0usize, commits: Vec::new(), lines: Vec::new() }
 }
 
 fn blame_all_digits(s: str): bool {
@@ -691,7 +693,7 @@ fn parse_tz_offset(s: str): i64 {
 
 /// 解析 `git blame --line-porcelain` 输出，生成逐行归属表（相邻相同提交复用条目）。
 pub fn parse_git_blame(text: str): GitBlame {
-    let mut out = GitBlame { available: true, commits: Vec::new(), lines: Vec::new() }
+    let mut out = GitBlame { available: true, base_line: 0usize, commits: Vec::new(), lines: Vec::new() }
     let rows: Vec<str> = text.split("\n").collect()
     let mut in_commit = false
     let mut hash = ""
@@ -725,6 +727,12 @@ pub fn parse_git_blame(text: str): GitBlame {
                 // porcelain 组首行是 `sha orig final count`，同组后续行省略 count（仅 3 段）。
                 let header_ok = parts.len() >= 3usize && blame_all_digits(parts[1]) && blame_all_digits(parts[2]) && (parts.len() == 3usize || blame_all_digits(parts[3]))
                 if header_ok {
+                    if out.lines.len() == 0usize {
+                        let orig = parse_i64_digits(parts[1])
+                        if orig > 0i64 {
+                            out.base_line = (orig - 1i64) as usize
+                        }
+                    }
                     hash = parts[0]
                     author = ""
                     author_time = 0i64
@@ -748,6 +756,30 @@ pub fn parse_git_blame(text: str): GitBlame {
 }
 
 /// 读取文件的逐行 blame（工作区内容）；失败/未跟踪/无提交返回 available=false。
+/// 逐行 blame 命令（限定 1 基行号区间 `[start, end]`，避免大文件整文件输出）。
+pub fn git_blame_range_command(root: str, rel: str, start: i64, end: i64): str {
+    return git_shell_command(root, "blame -L " + to_string(start) + "," + to_string(end) + " --line-porcelain -- " + sh_quote(rel))
+}
+
+/// 同步读取限定行区间的 blame（未跟踪/失败返回空）。
+pub fn git_blame_range(root: str, rel: str, start: i64, end: i64): GitBlame {
+    if rel.len() == 0usize || start < 1i64 || end < start {
+        return empty_git_blame()
+    }
+    let r_opt: GitCommandResult? = run_git(root, "blame -L " + to_string(start) + "," + to_string(end) + " --line-porcelain -- " + sh_quote(rel)) or { let _ = e; None }
+    match r_opt {
+        Some(r) => {
+            if r.code != 0i64 {
+                return empty_git_blame()
+            }
+            return parse_git_blame(r.output)
+        }
+        None => {}
+    }
+    return empty_git_blame()
+}
+
+/// 同步读取整文件 blame（大文件请用 `git_blame_range` 或异步命令）。
 pub fn git_blame(root: str, rel: str): GitBlame {
     if rel.len() == 0usize {
         return empty_git_blame()
@@ -763,6 +795,20 @@ pub fn git_blame(root: str, rel: str): GitBlame {
         None => {}
     }
     return empty_git_blame()
+}
+
+/// 异步逐行 blame 命令（配合 lxui::async_job，输出带退出码标记）。
+pub fn git_blame_command(root: str, rel: str, start: i64, end: i64): str {
+    return git_blame_range_command(root, rel, start, end)
+}
+
+/// 解析异步 blame 任务的输出。
+pub fn parse_git_blame_shell(text: str): GitBlame {
+    let r = parse_shell_output(text)
+    if r.code != 0i64 {
+        return empty_git_blame()
+    }
+    return parse_git_blame(r.output)
 }
 
 fn blame_floor_div(a: i64, b: i64): i64 {
@@ -813,10 +859,10 @@ pub fn git_blame_time_text(author_time: i64, author_offset: i64, now: i64): str 
 
 /// 单行 blame 文案：`作者, 时间 · 提交说明`；未提交行固定为「尚未提交的更改」。
 pub fn git_blame_line_text(blame: &GitBlame, line: usize, now: i64): str {
-    if !blame.available || line >= blame.lines.len() {
+    if !blame.available || line < blame.base_line || line - blame.base_line >= blame.lines.len() {
         return ""
     }
-    let ci = blame.lines[line]
+    let ci = blame.lines[line - blame.base_line]
     if ci < 0i64 || ci >= blame.commits.len() as i64 {
         return ""
     }

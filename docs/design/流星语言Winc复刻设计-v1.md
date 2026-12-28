@@ -1246,3 +1246,13 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **修复**：`parse_shell_output` 先收集 `body: Vec<str>` 再 `body.join("\n")` 一次分配（尾部换行用切片去掉）；`read_and_close_proc` 改 `chunks: Vec<str>` + `chunks.join("")`。
 - **验证**：`check_git_integration` 补 3000 行 `seq` 输出与尾换行裁剪断言，`interaction_check=ok`、`check-quick.sh linc` 全绿；无头启动 `LX_GC_STATS`：`committed 3.08GB→118MB`、`peak 3.08GB→118.6MB`、`threshold 3.68GB→123MB`；真实窗口空闲 footprint 约 99MB（峰值 116MB），无持续增长。踩坑记录见 `docs/pitfalls/linc-git-blame-output-quadratic-memory-v1.md`。
 
+## 80. 2026-12-28 关闭标签卡顿修复：内联 blame 改为后台窗口加载
+
+- **现象**：点击标签页关闭 × 后要卡一会儿标签才消失。
+- **根因**：关闭活动标签会切换当前文件，`app.lx` 送帧前无条件调用 `st.ed.ensure_git_blame()`，触发同步 `git blame --line-porcelain` 整文件输出（大文件整文件输出会明显阻塞送帧；输出拼接导致的内存问题另见 §79），送帧被阻塞，因此视觉上标签页迟迟不关闭。
+- **修复**：
+  - `git.lx`：`GitBlame` 新增 `base_line`（`lines[0]` 对应的 0 基文件行号），`git_blame_line_text` 按 `line - base_line` 索引；新增 `git_blame_range_command`/`git_blame_range`（`git blame -L start,end --line-porcelain`）、`parse_git_blame_shell`。
+  - `editor.lx`：新增 `schedule_git_blame`（GUI 非阻塞入口），按光标行取 240 行窗口（前 80 行余量），通过 `async_jobs_submit` 提交到 `GIT_ASYNC_SLOT_BLAME=4` 并带 `git_blame_generation`；`poll_async_jobs` 仅在 generation 匹配且目标路径仍为当前活动文档时应用结果，设置窗口边界；光标移出窗口或切换文档时重新调度；`cancel_async_jobs` 与无活动文档时清理。`refresh_git_blame`（同步路径）同样限定 240 行窗口。
+  - `app.lx`：把送帧前的 `st.ed.ensure_git_blame()` 换为 `st.ed.schedule_git_blame()`，关闭/切换标签的提交帧立即送出，blame 就绪后再按需重绘内联标注。
+- **回归**：`interaction_check::check_async_blame_on_tab_close` 断言关闭活动标签切到 320 行文件后 `schedule_git_blame` 立即返回且 `!git_blame.available && has_pending_async_jobs()`，轮询完成后加载 241 行窗口并产出内联 blame；光标移至 300 行后重载窗口（`base_line=220`、100 行），关闭全部标签后不残留 blame。
+- **验证**：`lx check packages/linc` 48 passed、`interaction_check=ok`、改动 `.lx` 的 `lx fmt --check`、`cargo fmt --all --check`。

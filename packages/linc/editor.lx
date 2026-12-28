@@ -120,7 +120,8 @@ use @preview::PREVIEW_OFFICE
 use @preview::PREVIEW_PDF
 use @git::empty_git_blame
 use @git::empty_git_status
-use @git::git_blame
+use @git::git_blame_range
+use @git::git_blame_command
 use @git::git_blame_line_text
 use @git::git_blame_time_text
 use @git::git_branches
@@ -130,6 +131,7 @@ use @git::git_commit_detail
 use @git::git_commit_detail_command
 use @git::git_log_branches_command
 use @git::git_log_commits_command
+use @git::parse_git_blame_shell
 use @git::parse_git_commit_detail_shell
 use @git::parse_git_log_branches_shell
 use @git::parse_git_log_commits_shell
@@ -298,6 +300,7 @@ pub fn tab_menu_relative_path(root: str, path: str): str {
 const GIT_ASYNC_SLOT_BRANCHES: i64 = 1i64
 const GIT_ASYNC_SLOT_COMMITS: i64 = 2i64
 const GIT_ASYNC_SLOT_DETAIL: i64 = 3i64
+const GIT_ASYNC_SLOT_BLAME: i64 = 4i64
 
 /// 记录一次点击并返回连击次数：1 单击、2 双击、3 三击，连续第 4 次重新从 1 开始。
 /// 与上一次点击间隔小于 400ms 且横纵位移都小于 4px 才算连击。
@@ -570,6 +573,12 @@ pub struct Editor {
     pub git_blame: GitBlame,
     pub git_blame_path: str,
     pub git_blame_base: Vec<str>,
+    /// 当前异步加载的 blame 代数与已应用代数（防止切换标签后旧结果覆盖新文件）。
+    pub git_blame_generation: i64,
+    pub git_blame_loaded_generation: i64,
+    /// 已/正加载的 blame 行窗口（0 基，左闭右开）。
+    pub git_blame_window_start: usize,
+    pub git_blame_window_end: usize,
     /// Git 面板状态（参照 Winc）：左侧 Source Control 视图、底部 Git 日志面板与提交详情。
     pub sidebar_git: bool,
     pub git_log_visible: bool,
@@ -719,6 +728,10 @@ impl Editor {
             git_blame: empty_git_blame(),
             git_blame_path: "",
             git_blame_base: Vec::new(),
+            git_blame_generation: 0i64,
+            git_blame_loaded_generation: 0i64,
+            git_blame_window_start: 0usize,
+            git_blame_window_end: 0usize,
             sidebar_git: false,
             git_log_visible: false,
             git_log_filter_focus: false,
@@ -3251,11 +3264,26 @@ impl Editor {
         if rel.len() == 0usize {
             return
         }
-        let b = git_blame(self.workspace.root, rel)
+        let (start, end) = self.git_blame_window_for(idx)
+        let b = git_blame_range(self.workspace.root, rel, start, end)
+        self.git_blame_generation = self.git_blame_generation + 1i64
+        self.git_blame_loaded_generation = self.git_blame_generation
         if b.available {
+            self.git_blame_window_start = b.base_line
+            self.git_blame_window_end = b.base_line + b.lines.len()
             self.git_blame = b
             self.git_blame_base = self.docs[idx].saved_lines()
         }
+    }
+
+    /// 以当前光标行为中心取 240 行 blame 窗口（前 80 行余量），避免整文件输出过大。
+    fn git_blame_window_for(&self, idx: usize): (i64, i64) {
+        let cursor = self.docs[idx].selection.cursor.line as i64
+        let mut start = cursor - 80i64
+        if start < 0i64 {
+            start = 0i64
+        }
+        return (start + 1i64, start + 241i64)
     }
 
     /// 事件循环/无头渲染前调用：活动标签路径变化时懒加载当前行 blame。
@@ -3272,6 +3300,52 @@ impl Editor {
         if self.git_blame_path != path {
             self.refresh_git_blame()
         }
+    }
+
+    /// GUI 非阻塞入口：活动文档/光标行变化时清空旧 blame，后台只加载光标附近 240 行，
+    /// 避免点击关闭/切换标签时同步整文件 `git blame` 阻塞送帧；结果在 `poll_async_jobs` 中按 generation 应用。
+    fn schedule_git_blame(&mut self): bool {
+        if !self.has_active() {
+            self.git_blame_generation = self.git_blame_generation + 1i64
+            let _ = async_jobs_cancel_slot(&mut self.async_jobs, GIT_ASYNC_SLOT_BLAME)
+            if self.git_blame_path.len() > 0usize || self.git_blame.available {
+                self.git_blame = empty_git_blame()
+                self.git_blame_path = ""
+                self.git_blame_base = Vec::new()
+                self.git_blame_window_start = 0usize
+                self.git_blame_window_end = 0usize
+                return true
+            }
+            return false
+        }
+        let idx = self.workspace.active
+        let path = self.docs[idx].path
+        let cursor = self.docs[idx].selection.cursor.line
+        let in_window = self.git_blame.available && cursor >= self.git_blame_window_start && cursor < self.git_blame_window_end
+        if path == self.git_blame_path && ((self.git_blame_generation != self.git_blame_loaded_generation) || in_window) {
+            return false
+        }
+        self.git_blame_generation = self.git_blame_generation + 1i64
+        let gen = self.git_blame_generation
+        let _ = async_jobs_cancel_slot(&mut self.async_jobs, GIT_ASYNC_SLOT_BLAME)
+        self.git_blame = empty_git_blame()
+        self.git_blame_base = Vec::new()
+        self.git_blame_window_start = 0usize
+        self.git_blame_window_end = 0usize
+        self.git_blame_path = path
+        if path.len() == 0usize || self.docs[idx].binary_preview || self.remote.connected || !git_repo_detect(self.workspace.root) {
+            return true
+        }
+        let rel = rel_to_root(self.workspace.root, path)
+        if rel.len() == 0usize {
+            return true
+        }
+        let (start, end) = self.git_blame_window_for(idx)
+        let cmd = git_blame_command(self.workspace.root, rel, start, end)
+        if !async_jobs_submit(&mut self.async_jobs, GIT_ASYNC_SLOT_BLAME, gen, cmd) {
+            self.git_blame_path = ""
+        }
+        return true
     }
 
     /// 指定行（0 基）的内联 blame 文案；脏文档按已保存基线前后缀映射，
@@ -3610,6 +3684,8 @@ impl Editor {
 
     fn cancel_async_jobs(&mut self) {
         async_jobs_cancel_all(&mut self.async_jobs)
+        self.git_blame_generation = self.git_blame_generation + 1i64
+        self.git_blame_path = ""
         self.git_log_loading = false
         self.git_log_branches_loading = false
         self.git_log_detail_loading = false
@@ -3645,6 +3721,26 @@ impl Editor {
                                 self.apply_git_log_commits(commits)
                             } else {
                                 self.git_log_load_error = "Git 日志加载失败"
+                            }
+                            changed = true
+                        }
+                    } else if ev.slot == GIT_ASYNC_SLOT_BLAME {
+                        if ev.generation == self.git_blame_generation {
+                            let wanted = self.git_blame_path
+                            let active_path = if self.has_active() { self.docs[self.workspace.active].path } else { "" }
+                            self.git_blame_loaded_generation = ev.generation
+                            if ev.state == ASYNC_JOB_DONE && ev.exit_code == 0i64 && wanted.len() > 0usize && wanted == active_path {
+                                let text = async_job_text(&ev)
+                                let b = parse_git_blame_shell(text)
+                                self.git_blame_window_start = b.base_line
+                                self.git_blame_window_end = b.base_line + b.lines.len()
+                                self.git_blame = b
+                                self.git_blame_base = self.docs[self.workspace.active].saved_lines()
+                            } else {
+                                self.git_blame = empty_git_blame()
+                                self.git_blame_base = Vec::new()
+                                self.git_blame_window_start = 0usize
+                                self.git_blame_window_end = 0usize
                             }
                             changed = true
                         }
