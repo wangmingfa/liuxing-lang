@@ -156,7 +156,7 @@ let tree = layout_widget(&page[0], 320.0f32, 200.0f32)
 - **通用样式属性**：`container`、`boxed`、`row`、`column`、`stack`、`scroll`、`rich-spans`、`text`、`icon`、`canvas`、`painter` 等标签共享同一组属性——`w`/`h`/`w_fill`/`h_fill`/`bg`/`absolute`/`rounded`/`p`/`pl`/`pr`/`gap`/`left`/`top`/`right`/`offset_x`/`offset_y`/`justify_center`/`justify_self_center`/`items_center`/`overflow_hidden`/`mono`/`font_semibold`，以及控件级 `text_color`/`scroll_both`/`scroll_x`/`scroll_y`/`on_paint`。布尔属性可写无值裸形式（如 `<container w_fill h_fill overflow_hidden>`），值属性写字符串或 `${expr}`。
 - **方向与 style 逃生舱**：`<container direction="row|stack">` 选择排布方向（缺省竖排）；`style="${custom_style}"` 对全部 88 个标签生效——对通用样式标签（`container`/`boxed`/`row`/`column`/`stack`/`scroll`/`rich-spans`/`text`/`icon`/`canvas`/`painter`）作为基底再被其余标签属性逐项叠加（`row`/`column`/`stack` 额外透传 `p`/`gap`）；对其余构造器标签（`button`/`text-input`/`list`/`dialog` 等）直接覆盖构造器的默认样式，未传时保持默认。
 - **空盒与单根解包**：`<boxed .../>` 对应 `Widget::boxed(style)`（绝对定位背景片、插入符等）；`lxui::dsl::single(frag)` 把单根 `ui` 片段 `Vec<Widget>` 解包为 `Widget`，便于函数直接返回。
-- **自绘**：`<canvas w="..." h="..." on_paint="${fn}"/>` 与 `<painter .../>` 直接挂 `on_paint` 回调。
+- **自绘**：`<canvas w="..." h="..." on_paint="${fn}"/>` 与 `<painter .../>` 直接挂 `on_paint` 回调；画布内容由回调自行维护时，用可选属性 `revision`（或 `Widget::drawing_revision(r)`）传内容修订号——`Content::Drawing` 的 damage 哈希只看宽高与修订号，回调内数据变化而不改 `revision` 时帧缓存会判定无变化跳过重绘。
 - **已知边界**：`custom` 标签是 `Widget::custom(style, ...)` 的占位逃生舱，可传 `style`（未传时 `Style::default()`）。
 
 ## 当前状态与边界

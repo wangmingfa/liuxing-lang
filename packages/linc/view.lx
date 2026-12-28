@@ -58,6 +58,7 @@ use @workspace::breadcrumb
 use @workspace::short_name
 use @terminal::terminal_visible_lines
 use @terminal_paint::terminal_paint_callback
+use @terminal_paint::terminal_paint_revision
 use @terminal_paint::terminal_paint_size
 use @terminal_paint::terminal_paint_sync
 use @vim_state::vim_status_label
@@ -831,6 +832,16 @@ fn preview_pane_left(ed: &Editor, width: f32): f32 {
 /// 终端独立岛顶部 y（窗口坐标；贴工作区底部，与主编辑岛之间隔 ISLAND_GAP）。
 pub fn terminal_top(height: f32): f32 {
     return workspace_height(height) - TERMINAL_PANEL_H
+}
+
+/// 终端岛宽度（= 主编辑岛宽）；PTY 列数按此宽度估算（`terminal_cols_for_width` 内部再扣 16pt 内边距）。
+pub fn terminal_island_width(ed: &Editor, width: f32): f32 {
+    return main_island_width(ed, width)
+}
+
+/// 终端岛内文本区高度：岛高扣上下 8pt 内边距、标题行约 20pt 与 gap 4pt，用于估算 PTY 行数。
+pub fn terminal_island_body_height(): f32 {
+    return TERMINAL_PANEL_H - 16.0f32 - 20.0f32 - 4.0f32
 }
 
 /// 状态栏最右侧终端图标入口的命中矩形（窗口坐标）。
@@ -2041,7 +2052,7 @@ fn build_terminal_panel(ed: &Editor, width: f32, theme: &Theme): Widget {
     let mut body: Vec<Widget> = Vec::new()
     let cw = sz.0
     let ch = if sz.1 < 16.0f32 { 16.0f32 } else { sz.1 }
-    body.push(single(ui`<canvas w="${cw}" h="${ch}" on_paint="${terminal_paint_callback}"/>`))
+    body.push(single(ui`<canvas w="${cw}" h="${ch}" revision="${terminal_paint_revision()}" on_paint="${terminal_paint_callback}"/>`))
     kids.push(single(ui`<scroll w_fill h_fill overflow_hidden>...${body}</scroll>`))
     // 终端内容铺满独立岛（岛背景与圆角由 build_shell 的岛容器负责）。
     return single(ui`<container w_fill h_fill p="8" gap="4">...${kids}</container>`)

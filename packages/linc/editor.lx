@@ -3462,14 +3462,15 @@ impl Editor {
         return true
     }
 
-    /// 终端面板动作：切换/新建/关闭/清屏；尺寸随窗口估算。
-    fn terminal_sync_size(&mut self, width: usize, height: usize) {
+    /// 终端面板动作：按终端岛内文本区尺寸（非整窗）同步 PTY 行列；
+    /// 返回是否发生尺寸变化（调用方据此触发重绘）。
+    fn terminal_sync_size(&mut self, width: usize, height: usize): bool {
         if !self.terminal.visible {
-            return
+            return false
         }
         let cols = terminal_cols_for_width(width)
         let rows = terminal_rows_for_height(height)
-        let _ = terminal_panel_resize(&mut self.terminal, cols, rows)
+        return terminal_panel_resize(&mut self.terminal, cols, rows)
     }
 
     fn terminal_start_with(&mut self, shell: str): bool {

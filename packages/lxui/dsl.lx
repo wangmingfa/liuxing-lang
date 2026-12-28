@@ -1013,10 +1013,12 @@ pub fn canvas(
     scroll_both?: bool,
     scroll_x?: i32,
     scroll_y?: i32,
+    revision?: u64,
     on_paint?: fn(),
 ): Widget {
     let st = style_attrs(base = Style::default().w(w).h(h), w_fill = w_fill, h_fill = h_fill, bg = bg, absolute = absolute, rounded = rounded, p = p, pl = pl, pr = pr, gap = gap, left = left, top = top, right = right, offset_x = offset_x, offset_y = offset_y, justify_center = justify_center, justify_self_center = justify_self_center, items_center = items_center, overflow_hidden = overflow_hidden, mono = mono, font_semibold = font_semibold, style = style)
-    let wid = Widget { style: st, ..Widget::canvas(w, h) }
+    let rev = match revision { Some(v) => v, None => 0u64 }
+    let wid = Widget { style: st, ..Widget::canvas(w, h).drawing_revision(rev) }
     return widget_attrs(w = wid, text_color = text_color, scroll_both = scroll_both, scroll_x = scroll_x, scroll_y = scroll_y, on_paint = on_paint)
 }
 

@@ -969,7 +969,6 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **回归**：`packages/linc/examples/interaction_check/main.lx` 新增 `check_mono_stem_pixels`，在 400×120、scale=2 下渲染 8 空格 + `d`，扫描竖笔高度带断言中心列满亮、左右抗锯齿列均 ≥45 且左右比例不低于 1:2；旧实现因左列 36 无法通过。`interaction_check=ok`。
 - **文档**：同步 `packages/linc/README.md`、`packages/lxui/README.md` 字形缓存说明。
 
-
 ## 52. 2026-12-28 Linc 状态栏 Git 日志图标入口（参照 Winc）
 
 - **需求**：参照 Winc 底部状态栏右侧的 Git 日志历史图标，在 Linc 状态栏右下角增加 Git 日志面板触发图标，点击开关底部 Git 日志面板。
@@ -981,3 +980,18 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - `packages/linc/editor.lx`：`set_status_hover` 上界从 1 放宽到 2（0 无 / 1 终端 / 2 Git 日志）。
 - **回归**：`interaction_check::check_git_log_status_button` 断言仓库内图标显示与矩形命中、矩形左/上/零尺寸不命中、与终端图标互不重叠、`status_hover_at_ed` 在 Git/终端/空白处分别返回 `STATUS_HOVER_GIT_LOG`/`STATUS_HOVER_TERMINAL`/`STATUS_HOVER_NONE`、`HitTarget::StatusGitLog` 命中；非 Git 临时工作区不显示也不命中；渲染像素验证打开日志前后图标区域由弱色变前景色、悬停出现浅底；终端已打开时点日志入口会关闭终端岛并打开日志，再次点击关闭。快照 `/tmp/linc-status-git-closed.png` 与 `/tmp/linc-status-git-open.png` 复核图标位于终端图标左侧、未挤压右侧文本。
 - **边界**：Linc 状态栏尚无全局 tooltip 机制，本批未加“显示/隐藏 Git 日志”悬停文字；远端工作区不显示该图标（Linc Git 集成当前仅本地工作区）。
+
+## 53. 2026-12-28 终端打开后卡顿修复：PTY 按终端岛尺寸 + 画布修订号触发重绘
+
+- **问题**（用户反馈「打开终端之后，应用特别卡」）：打开终端后整帧渲染从约 4.65ms 涨到约 31.9ms（600×400 窗口、scale 1），且终端输出变化实际不会刷新界面。
+- **根因 ① 尺寸按整窗估算**：`editor.lx::terminal_sync_size(width, height)` 由 `app.lx` 传入整窗宽高（启动、`EVENT_RESIZE`），`terminal_cols_for_width/terminal_rows_for_height` 按整窗算出 cols≈118、rows=36，`<canvas>` 高 576pt 远超 200pt 终端岛（被裁剪不可见）。`lxui::paint::painter_replay` 不按可见区裁剪，`terminal_paint_callback` 每帧把 36 行全部逐码点光栅化，且 shell 认为有 36 行、提示符落到可见区之外。
+- **根因 ② 画布缺少修订号**：`<canvas on_paint>` 生成的 `Content::Drawing { revision }` 恒为 0，`damage.lx` 按 `hash_content` 只比较宽高与 `revision`，终端快照变化不产生 damage，帧缓存判定无变化直接跳过绘制与送帧（探针实测喂入输出后 cached 帧 `damaged==0`）。
+- **修复**：
+  - `packages/lxui/widget.lx` 新增 `Widget::drawing_revision(r: u64)`（改写 `Content::Drawing.revision`）；`packages/lxui/dsl.lx` 的 `canvas` 增加可选参数 `revision?: u64`（缺省 0，`Widget::canvas(w, h).drawing_revision(rev)`）。
+  - `packages/linc/terminal_paint.lx` 新增模块级 `snap_revision`/`snap_sig`、`color_tag`（`TermColor` 转 u64）与 `pub fn terminal_paint_revision()`；`terminal_paint_sync` 末尾对 cols/rows/光标与每个 cell 的字符、宽度、前景/背景色、属性位做 FNV-1a 签名，签名变化时递增修订号；新增 `chars_to_str_n`，换色 flush 与行尾 flush 两处文本 run 绘制前裁剪行尾空格（全空格 run 不绘制）。
+  - `packages/linc/view.lx`：`build_terminal_panel` 的 canvas 加 `revision="${terminal_paint_revision()}"`；新增 `terminal_island_width(ed, width) = main_island_width(ed, width)` 与 `terminal_island_body_height() = TERMINAL_PANEL_H - 16 - 20 - 4`（=160，扣岛上下 8pt 内边距、标题行 20pt 与 gap 4pt）。
+  - `packages/linc/editor.lx`：`terminal_sync_size(width, height)` 改按终端岛内文本区估算行列并返回是否发生变化（`return terminal_panel_resize(...)`）。
+  - `packages/linc/app.lx`：新增 `sync_terminal_island(ed, width, height)`（终端可见、岛宽 ≥80 时按岛宽/文本区高同步），启动处与 `EVENT_RESIZE` 改调它，主循环每轮调用并置 `render_needed`，覆盖打开终端、侧栏切换与窗口缩放。
+- **实测（探针，600×400 scale 1，改前 → 改后）**：隐藏终端整帧 4.65ms → 4.65ms；可见终端整帧 31.9ms → 7.7ms（cols 118/rows 36 → cols 88/rows 8，canvas 128pt 不超岛内文本区）；`terminal_paint_sync` 100 次 3ms 不变；终端喂入数据后的 cached 帧 `damaged` 0 → >0（单次约 5.3ms），空闲帧 `damaged==0`。
+- **回归**：`interaction_check::check_terminal_island` 增加断言：岛宽等于 `main_island_width`、body 高在 (0, TERMINAL_PANEL_H) 内、按岛算出的 cols/rows 严格小于按整窗算出的值、`rows*16 <= body_h`、可见终端首帧 `damaged>0`、空闲帧 `damaged==0`、`terminal_feed("hi")` 后 `damaged>0`。
+- **验证**：`lx check packages/linc` 44 通过、`interaction_check=ok`、`model_check=ok`、`m7_mouse_check` 通过（`replies_drained=true`、`resize_reply=true`）、`lx fmt --check`、`check-quick.sh linc` 全绿。

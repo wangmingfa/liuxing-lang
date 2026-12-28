@@ -251,6 +251,13 @@ use linc::view::ISLAND_TOP
 use linc::view::ISLAND_RADIUS
 use linc::view::TERMINAL_PANEL_H
 use linc::view::terminal_top
+use linc::view::terminal_island_width
+use linc::view::terminal_island_body_height
+use linc::view::main_island_width
+use linc::terminal::terminal_new
+use linc::terminal::terminal_feed
+use linc::terminal_panel::terminal_cols_for_width
+use linc::terminal_panel::terminal_rows_for_height
 use linc::view::workspace_height
 use linc::view::main_content_height
 use linc::view::editor_scroll_height
@@ -4416,6 +4423,34 @@ fn check_terminal_island() {
     assert(!ed.terminal.visible && !ed.terminal.focused && ed.editor_focused)
     assert(editor_scroll_height(&ed, h) == scroll_hidden)
     assert(viewport_lines_for_ed(&ed, h) == lines_hidden)
+
+    // 终端尺寸按终端岛（非整窗）估算：行列落在岛内，canvas 高度不超出岛内文本区，
+    // 避免整窗高度撑出大量不可见行（每帧全量逐字绘制）导致打开终端后整体卡顿。
+    ed.terminal.visible = true
+    let island_w = terminal_island_width(&ed, w)
+    assert(island_w == main_island_width(&ed, w))
+    let body_h = terminal_island_body_height()
+    assert(body_h > 0.0f32 && body_h < TERMINAL_PANEL_H)
+    let tcols = terminal_cols_for_width(island_w as usize)
+    let trows = terminal_rows_for_height(body_h as usize)
+    assert(tcols < terminal_cols_for_width(w as usize))
+    assert(trows < terminal_rows_for_height(h as usize))
+    assert((trows as f32) * 16.0f32 <= body_h)
+
+    // 终端内容变化必须被 damage 跟踪（canvas revision），否则终端输出不会触发重绘。
+    ed.terminal.model = terminal_new(tcols, trows, 2000usize)
+    ed.terminal.cols = tcols
+    ed.terminal.rows = trows
+    let mut cstate = frame_state_new()
+    let mut cbmp = frame_bitmap_new()
+    let first_t = render_frame_cached(&ed, w, h, 1.0f32, &mut cstate, &mut cbmp)
+    assert(first_t.damaged > 0.0f32)
+    let idle_t = render_frame_cached(&ed, w, h, 1.0f32, &mut cstate, &mut cbmp)
+    assert(idle_t.damaged == 0.0f32)
+    let bytes = "hi".to_bytes()
+    let _ = terminal_feed(&mut ed.terminal.model, &bytes[..])
+    let changed_t = render_frame_cached(&ed, w, h, 1.0f32, &mut cstate, &mut cbmp)
+    assert(changed_t.damaged > 0.0f32)
 }
 
 /// 状态栏 Git 日志图标入口回归（参照 Winc 状态栏 history 图标）：仅仓库显示、位于终端图标左侧、

@@ -81,6 +81,8 @@ use @view::sidebar_scrollbar_hit
 use @view::SCROLL_HOVER_EDITOR
 use @view::SCROLL_HOVER_EDITOR_H
 use @view::terminal_top
+use @view::terminal_island_width
+use @view::terminal_island_body_height
 use @view::workspace_height
 use @view::status_terminal_hit
 use @view::status_git_log_hit
@@ -303,6 +305,20 @@ fn install_app_menu() {
     menu_end()
 }
 
+/// 终端可见时按终端岛（而非整窗）尺寸同步 PTY 行列：终端输出行数/列数与可见区域一致，
+/// 既避免内容被岛裁掉（提示符落在可见区外），也避免 canvas 按整窗高度绘制大量不可见行。
+fn sync_terminal_island(ed: &mut Editor, width: f32, height: f32): bool {
+    if !ed.terminal.visible {
+        return false
+    }
+    let bw = terminal_island_width(ed, width)
+    if bw < 80.0f32 {
+        return false
+    }
+    let bh = terminal_island_body_height()
+    return ed.terminal_sync_size(bw as usize, bh as usize)
+}
+
 fn tick_services(ed: &mut Editor): bool {
     let mut changed = false
     if ed.plugin_host.pending_command.len() > 0 {
@@ -399,7 +415,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
     init_window_chrome()
     log("run_window 开始：加载插件与终端尺寸")
     plugin_load_all(&mut ed)
-    ed.terminal_sync_size(width as usize, height as usize)
+    let _ = sync_terminal_island(&mut ed, width as f32, height as f32)
     log("创建窗口 " + to_string(width as i64) + "x" + to_string(height as i64))
     let window = window_create(title = "Linc", width = width, height = height, x = x, y = y)
     if window == null {
@@ -496,6 +512,9 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
             wheel_glide.clear()
         }
         let mut render_needed = false
+        if sync_terminal_island(&mut ed, cur_w as f32, cur_h as f32) {
+            render_needed = true
+        }
         let mut quit_requested = false
         let mut menu_id = 0i32
         // 应用失活/窗口失焦：每轮轮询窗口激活态，插入符焦点变化时立刻重绘。
@@ -558,7 +577,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                 let sb_max = sidebar_max_scroll(&ed, cur_h as f32)
                 let sb_cur = ed.sidebar_scroll
                 let _ = ed.set_sidebar_scroll(sb_cur, sb_max)
-                ed.terminal_sync_size(cur_w as usize, cur_h as usize)
+                let _ = sync_terminal_island(&mut ed, cur_w as f32, cur_h as f32)
                 render_needed = true
             }
         } else if ev == EVENT_MENU {

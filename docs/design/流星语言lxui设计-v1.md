@@ -2473,3 +2473,11 @@ PROGRESS 293 引入 `glyph_scaled_cache` 时键只有（码点, 目标字号桶�
 - **与既有状态动画的分工**：`dispatch.lx::apply_states` + `InputState.anims` 继续负责 hover/active/focus/span-hover 的 `Look` 外观混合（布局后、受 `MotionEffect::Feedback` 控制）；`<transition>` 负责声明值变化驱动的属性补间（布局前、由宿主传 `motion`）。同一字段不要在两边重复声明；`apply_states` 仍叠加在过渡结果之上。本版不自动接入 `run_stable`/`run_stable_themed`，宿主按 `build → apply_transitions → layout → dispatch → 绘制` 顺序调用（示例 `transition_demo`、`crates/lx/tests/lxui.rs::transition_demo_covers_dsl_implicit_animation` 即此流程）。
 - **示例与回归（`packages/lxui/examples/transition_demo/`）**：覆盖 prop/duration/easing 解析与默认值、`none`/未知属性/普通标签无过渡、200ms linear 宽度过渡（首帧 100、改值帧保持 100、中点 150、终点 200、同帧重复调用幂等）、中途反向打断（200→100 到 150 时改回 200 → 150→175→200）、背景色 100ms 线性过渡（改值帧黑、中点 50% 灰、像素采样 0.4..0.6、终点白）、属性白名单过滤（只过渡 width 时 bg 立即生效且只改 bg 不启动动画）、opacity/scale/translate_x（经 `style` 逃生舱）、gap/offset/rounded/padding/inset left/top/right、height 经布局 rect 验证、`motion=false` 与 `duration=0` 立即到位、节点移除后轨道清零、多子节点包装/空子节点/`key` 换位后复用同一轨道；输出 `transition_demo=ok`，由 `crates/lx/tests/lxui.rs::transition_demo_covers_dsl_implicit_animation` 回归。
 - **边界与后续**：不做节点进入/退出（条件渲染增删）动画、`delay`、同节点按属性分别配置时长/缓动（可嵌套多个 `<transition>`）；无内置主题 `MotionEffect` 新类别（`motion` 布尔由宿主按主题/系统减动效开关传入）；`opacity`/`scale`/`translate_*` 需经 `style` 逃生舱设置（DSL 通用属性未暴露）；Linc 侧栏折叠是"一个 progress 同步驱动多节点多属性 + 阈值淡出"的复合联动，暂保持 `sidebar_progress` 驱动不迁移（见 Winc 复刻设计稿 §41），单节点场景可直接用 `<transition>`。
+
+### 7.196 `<canvas revision>` 画布内容修订号（`drawing_revision`）
+
+`<canvas on_paint>` 生成的 `Content::Drawing { width, height, revision }` 此前 `revision` 恒为 0，`damage.lx::hash_content` 只按宽高与 `revision` 计算节点哈希，回调内部数据变化不会产生 damage（帧缓存判定无变化跳过绘制与送帧），Linc 终端自绘因此无法随输出刷新。
+
+- **API**：`packages/lxui/widget.lx` 新增 `Widget::drawing_revision(r: u64): Widget`，仅改写 `Content::Drawing.revision`（非画布内容为无操作）；`packages/lxui/dsl.lx::canvas` 新增可选参数 `revision?: u64`（缺省 0），构造 `Widget { style: st, ..Widget::canvas(w, h).drawing_revision(rev) }`。
+- **语义**：修订号由宿主/回调维护，内容变化时递增即可触发 damage 重绘；内容未变保持同值则帧缓存继续跳过绘制（空闲帧零开销）。值不参与绘制本身，只参与 damage 哈希。
+- **回归**：Linc `interaction_check::check_terminal_island` 断言可见终端首帧 `damaged>0`、空闲帧 `damaged==0`、`terminal_feed` 后 `damaged>0`。

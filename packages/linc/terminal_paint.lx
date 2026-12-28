@@ -18,6 +18,9 @@ let mut snap_cols: usize = 0usize
 let mut snap_rows: usize = 0usize
 let mut snap_cursor_row: i32 = -1i32
 let mut snap_cursor_col: i32 = -1i32
+// 快照修订号：内容签名变化时递增，供 `<canvas revision=...>` 触发 damage 重绘。
+let mut snap_revision: u64 = 0u64
+let mut snap_sig: u64 = 0u64
 
 fn blank_cell(): TermCell {
     return TermCell {
@@ -55,6 +58,16 @@ fn chars_to_str(cs: &Vec<char>): str {
     let mut cp: Vec<char> = Vec::new()
     let mut i = 0usize
     while i < cs.len() {
+        cp.push(cs[i])
+        i = i + 1usize
+    }
+    return str::from_chars(cp)
+}
+
+fn chars_to_str_n(cs: &Vec<char>, n: usize): str {
+    let mut cp: Vec<char> = Vec::new()
+    let mut i = 0usize
+    while i < n {
         cp.push(cs[i])
         i = i + 1usize
     }
@@ -170,6 +183,47 @@ pub fn terminal_paint_sync(term: &Terminal) {
             snap_cursor_col = term.cursor_col as i32
         }
     }
+    // 计算快照签名（FNV-1a）：网格内容/颜色/属性/光标任一变化都视为新修订。
+    let mut sig: u64 = 1469598103934665603u64
+    sig = sig * 1099511628211u64 + (snap_cols as u64)
+    sig = sig * 1099511628211u64 + (snap_rows as u64)
+    sig = sig * 1099511628211u64 + (snap_cursor_row as i64 as u64)
+    sig = sig * 1099511628211u64 + (snap_cursor_col as i64 as u64)
+    let mut ci = 0usize
+    while ci < snap_cells.len() {
+        let cell = snap_cells[ci]
+        let mut bits: u64 = cell.ch as u32 as u64
+        bits = bits * 31u64 + (cell.width as u64)
+        bits = bits * 31u64 + color_tag(cell.fg)
+        bits = bits * 31u64 + color_tag(cell.bg)
+        if cell.attr.bold { bits = bits + 0x101u64 }
+        if cell.attr.dim { bits = bits + 0x202u64 }
+        if cell.attr.italic { bits = bits + 0x404u64 }
+        if cell.attr.underline { bits = bits + 0x808u64 }
+        if cell.attr.reverse { bits = bits + 0x1010u64 }
+        if cell.attr.hidden { bits = bits + 0x2020u64 }
+        sig = (sig ^ bits) * 1099511628211u64
+        ci = ci + 1usize
+    }
+    if sig != snap_sig {
+        snap_sig = sig
+        snap_revision = snap_revision + 1u64
+    }
+}
+
+fn color_tag(c: TermColor): u64 {
+    match c {
+        TermColor::Default => { return 0u64 }
+        TermColor::Indexed(i) => { return 1u64 + ((i as i64 + 1i64) as u64) }
+        TermColor::Rgb(r, g, b) => {
+            return 4096u64 + ((r as u64) * 65536u64 + (g as u64) * 256u64 + (b as u64))
+        }
+    }
+}
+
+/// 当前快照修订号（内容变化时递增；`build_terminal_panel` 写入 canvas revision）。
+pub fn terminal_paint_revision(): u64 {
+    return snap_revision
 }
 
 /// 当前快照所需的逻辑绘制尺寸（供 canvas 节点尺寸与测试使用）。
@@ -226,7 +280,13 @@ pub fn terminal_paint_callback() {
                 }
                 let same_color = has_run && draw_fg.r == run_color.r && draw_fg.g == run_color.g && draw_fg.b == run_color.b
                 if has_run && !same_color {
-                    painter_draw_text((run_col as f32) * TERM_PAINT_CELL_W, (r as f32) * TERM_PAINT_CELL_H, chars_to_str(&run), TERM_PAINT_FONT_SIZE, run_color)
+                    let mut seg_end = run.len()
+                    while seg_end > 0usize && run[seg_end - 1usize] == ' ' {
+                        seg_end = seg_end - 1usize
+                    }
+                    if seg_end > 0usize {
+                        painter_draw_text((run_col as f32) * TERM_PAINT_CELL_W, (r as f32) * TERM_PAINT_CELL_H, chars_to_str_n(&run, seg_end), TERM_PAINT_FONT_SIZE, run_color)
+                    }
                     run.clear()
                     has_run = false
                 }
@@ -244,7 +304,14 @@ pub fn terminal_paint_callback() {
             c = c + 1usize
         }
         if has_run && run.len() > 0usize {
-            painter_draw_text((run_col as f32) * TERM_PAINT_CELL_W, (r as f32) * TERM_PAINT_CELL_H, chars_to_str(&run), TERM_PAINT_FONT_SIZE, run_color)
+            // 行尾空白不参与排版与字形绘制：大幅减少空白填充区域的逐字绘制开销。
+            let mut run_end = run.len()
+            while run_end > 0usize && run[run_end - 1usize] == ' ' {
+                run_end = run_end - 1usize
+            }
+            if run_end > 0usize {
+                painter_draw_text((run_col as f32) * TERM_PAINT_CELL_W, (r as f32) * TERM_PAINT_CELL_H, chars_to_str_n(&run, run_end), TERM_PAINT_FONT_SIZE, run_color)
+            }
         }
         r = r + 1usize
     }

@@ -1627,6 +1627,18 @@ impl Widget {
         return w
     }
 
+    /// 设置自绘内容（`Content::Drawing`）的修订号：damage 跟踪按修订号判断画布内容是否变化。
+    fn drawing_revision(self, r: u64): Widget {
+        let mut w = self
+        match w.content {
+            Content::Drawing { width, height, revision } => {
+                w.content = Content::Drawing { width: width, height: height, revision: r }
+            }
+            _ => {}
+        }
+        return w
+    }
+
     /// 追加一个子节点。
     fn child(self, child: Widget): Widget {
         let mut w = self
