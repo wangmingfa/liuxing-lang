@@ -22,6 +22,7 @@
 #include <sys/stat.h>
 #ifdef __APPLE__
 #include <sys/time.h>
+#include <mach-o/dyld.h>
 #endif
 #ifdef _WIN32
 #ifndef _WIN32_WINNT
@@ -3683,6 +3684,56 @@ const char* lxpf_file_dialog_open(void) {
     const char* path = ((const char*(*)(id, SEL))objc_msgSend)(url, sel_fileRep);
     if (!path) return NULL;
     return lxpf_store_path(path);
+#else
+    return NULL;
+#endif
+}
+
+/* 仅选择文件夹的打开面板（用于项目切换）。 */
+const char* lxpf_folder_dialog_open(void) {
+#ifdef __APPLE__
+    Class panelClass = objc_getClass("NSOpenPanel");
+    SEL sel_openPanel = sel_registerName("openPanel");
+    id panel = ((id(*)(Class, SEL))objc_msgSend)(panelClass, sel_openPanel);
+    ((void(*)(id, SEL, BOOL))objc_msgSend)(panel, sel_registerName("setCanChooseDirectories:"), YES);
+    ((void(*)(id, SEL, BOOL))objc_msgSend)(panel, sel_registerName("setCanChooseFiles:"), NO);
+    ((void(*)(id, SEL, BOOL))objc_msgSend)(panel, sel_registerName("setAllowsMultipleSelection:"), NO);
+    SEL sel_runModal = sel_registerName("runModal");
+    NSInteger result = ((NSInteger(*)(id, SEL))objc_msgSend)(panel, sel_runModal);
+    if (result != 1) return NULL;
+    SEL sel_URL = sel_registerName("URL");
+    id url = ((id(*)(id, SEL))objc_msgSend)(panel, sel_URL);
+    if (!url) return NULL;
+    SEL sel_fileRep = sel_registerName("fileSystemRepresentation");
+    const char* path = ((const char*(*)(id, SEL))objc_msgSend)(url, sel_fileRep);
+    if (!path) return NULL;
+    return lxpf_store_path(path);
+#else
+    return NULL;
+#endif
+}
+
+/* 当前进程可执行文件路径（用于以新工作区打开新窗口）。 */
+const char* lxpf_proc_current_exe(void) {
+#if defined(__APPLE__)
+    uint32_t size = 0;
+    _NSGetExecutablePath(NULL, &size);
+    if (size == 0 || size > 4096) return NULL;
+    char buf[4096];
+    if (_NSGetExecutablePath(buf, &size) != 0) return NULL;
+    buf[sizeof(buf) - 1] = 0;
+    return lxpf_store_path(buf);
+#elif defined(__linux__)
+    char buf[4096];
+    ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (n <= 0) return NULL;
+    buf[n] = 0;
+    static char g_exe_buf[4096];
+    size_t len = (size_t)n;
+    if (len >= sizeof(g_exe_buf)) len = sizeof(g_exe_buf) - 1;
+    memcpy(g_exe_buf, buf, len);
+    g_exe_buf[len] = 0;
+    return g_exe_buf;
 #else
     return NULL;
 #endif

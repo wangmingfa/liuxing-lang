@@ -35,6 +35,7 @@ use lxui::theme::Theme
 use lxui::widget::Widget
 use lxui::geom::Rect
 use @view::chrome::build_chrome_at
+use @view::chrome::global_bar::build_global_bar
 use @view::chrome::status::STATUS_GIT_LOG_SIZE
 use @view::chrome::status::STATUS_HOVER_GIT_LOG
 use @view::chrome::status::STATUS_HOVER_SETTINGS
@@ -345,6 +346,7 @@ fn build_anim_sidebar_root(ed: &Editor, backing_w: f32, height: f32, scale: f32,
 fn build_anim_top_root(ed: &Editor, backing_w: f32, theme: Theme, oq: f32, hud: &HudState): Widget {
     let mut kids: Vec<Widget> = Vec::new()
     kids.push(build_chrome_at(ed, &theme, oq))
+    kids.push(build_global_bar(ed, &theme, backing_w, oq))
     let mut hud_right = HUD_RIGHT + (SIDEBAR_WIDTH + ISLAND_GAP) - oq
     if hud_right < 0.0f32 {
         hud_right = 0.0f32

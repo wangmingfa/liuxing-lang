@@ -255,6 +255,14 @@ use linc::tab_bar::TAB_MENU_KIND_SEP
 use linc::tab_bar::TAB_MENU_PAD
 use linc::tab_bar::TAB_MENU_ROW_H
 use linc::tab_bar::TAB_MENU_SEP_H
+use linc::recent::recent_workspace_abs_root
+use linc::editor::GLOBAL_MENU_ACT_BRANCH_BASE
+use linc::editor::GLOBAL_MENU_ACT_GIT_LOG
+use linc::editor::GLOBAL_MENU_ACT_NEW_BRANCH
+use linc::editor::GLOBAL_MENU_ACT_OPEN_FOLDER
+use linc::editor::GLOBAL_MENU_ACT_RECENT_BASE
+use linc::editor::GLOBAL_MENU_ACT_REFRESH_BRANCHES
+use linc::palette::PALETTE_NEW_BRANCH
 use linc::view::panels::settings::settings_close_hit
 use linc::view::panels::settings::settings_card_contains
 use linc::view::panels::settings::settings_scrollbar_geom
@@ -347,9 +355,17 @@ use linc::view::chrome::tabs::TAB_MAX_W
 use linc::view::chrome::tabs::TAB_PAD_R
 use linc::view::chrome::tabs::TAB_CLOSE_H
 use linc::view::chrome::tabs::TAB_CLOSE_W
+use linc::view::chrome::global_bar::global_bar_branch_text
+use linc::view::chrome::global_bar::global_bar_chip_hit
+use linc::view::chrome::global_bar::global_bar_chip_rects
+use linc::view::chrome::global_bar::global_bar_project_text
 use linc::view::layout::CHROME_H
+use linc::view::layout::GLOBAL_BAR_CENTER_Y
+use linc::view::layout::GLOBAL_BAR_H
 use linc::view::layout::chrome_center_y
 use linc::view::chrome::controls::CHROME_TOGGLE_X
+use linc::view::chrome::controls::CHROME_HOVER_GLOBAL_BRANCH
+use linc::view::chrome::controls::CHROME_HOVER_GLOBAL_PROJECT
 use linc::view::chrome::controls::CHROME_HOVER_NONE
 use linc::view::chrome::controls::CHROME_HOVER_TOGGLE
 use linc::view::chrome::controls::CHROME_HOVER_NEW_TAB
@@ -1689,10 +1705,10 @@ fn check_mouse_hit_test() {
     }
 
     // 窗口高度换算可见行数并更新 Editor 视口。
-    assert(viewport_lines_for(270.0f32) == 12usize)
+    assert(viewport_lines_for(270.0f32) == 10usize)
     let old_lines = ed2.viewport_lines
     assert(ed2.set_viewport_lines(viewport_lines_for(270.0f32)))
-    assert(ed2.viewport_lines == 12usize && old_lines == 5usize)
+    assert(ed2.viewport_lines == 10usize && old_lines == 5usize)
     // 光标不在视口内时 resize 会把它拉回可见范围。
     ed2.docs[0].set_caret(Position::new(29usize, 0usize))
     ed2.viewport_top = 0usize
@@ -2027,9 +2043,9 @@ fn check_ui_scrollbar_cursor_menu() {
     }
     let _ = eed.open_text("/tmp/scroll_ui.lx", text)
     let _ = eed.set_viewport_lines(viewport_lines_for(200.0f32))
-    assert(eed.viewport_lines == 7usize)
+    assert(eed.viewport_lines == 5usize)
     let eg = editor_scrollbar_geom(&eed, 320.0f32, 200.0f32)
-    assert(eg.max_scroll == 54i32)
+    assert(eg.max_scroll == 56i32)
     assert(eg.track_x + eg.track_w == 320.0f32 - ISLAND_MARGIN - SCROLLBAR_RIGHT)
     assert(scroll_hover_region_at(&eed, 280.0f32, lines_top() + 10.0f32, 320.0f32, 200.0f32) == SCROLL_HOVER_EDITOR)
     assert(scrollbar_thumb_hover_at(&eed, eg.track_x + 2.0f32, eg.thumb_y + eg.thumb_h * 0.5f32, 320.0f32, 200.0f32) == SCROLL_HOVER_EDITOR)
@@ -2038,10 +2054,10 @@ fn check_ui_scrollbar_cursor_menu() {
     assert(editor_scrollbar_hit(&eed, eg.track_x + 2.0f32, eg.track_y + 4.0f32, 320.0f32, 200.0f32))
     assert(!editor_scrollbar_hit(&eed, 20.0f32, eg.track_y + 4.0f32, 320.0f32, 200.0f32))
     let ebot = scrollbar_offset_for_y(&eg, eg.track_y + eg.track_h, eg.thumb_h * 0.5f32)
-    assert(ebot == 54i32)
+    assert(ebot == 56i32)
     let edelta = ebot as i64 - eed.viewport_top as i64
     assert(eed.scroll_by(edelta))
-    assert(eed.viewport_top == 54usize)
+    assert(eed.viewport_top == 56usize)
     let eg2 = editor_scrollbar_geom(&eed, 320.0f32, 200.0f32)
     assert(eg2.thumb_y > eg.thumb_y)
     let _ = eed.scroll_by(-100i64)
@@ -3626,7 +3642,9 @@ fn check_wheel_hover_regions() {
     let _ = ed.open_text("/tmp/wheel-hover.lx", "one\ntwo\nthree\nfour\n")
     // 默认：主编辑岛内（正文/行号栏/顶栏标签区）都归编辑区，侧栏文件树归侧栏，状态栏不滚动。
     assert(wheel_region_at(&ed, 400.0f32, lines_top() + 20.0f32, w, h) == WHEEL_REGION_EDITOR)
-    assert(wheel_region_at(&ed, editor_origin_x(&ed) + 4.0f32, 20.0f32, w, h) == WHEEL_REGION_EDITOR)
+    assert(wheel_region_at(&ed, editor_origin_x(&ed) + 4.0f32, chrome_center_y(), w, h) == WHEEL_REGION_EDITOR)
+    // 全局顶栏不把滚轮透传给下方编辑区。
+    assert(wheel_region_at(&ed, editor_origin_x(&ed) + 4.0f32, GLOBAL_BAR_CENTER_Y, w, h) == WHEEL_REGION_NONE)
     assert(wheel_region_at(&ed, ISLAND_MARGIN + 20.0f32, sidebar_items_top() + 10.0f32, w, h) == WHEEL_REGION_SIDEBAR)
     assert(wheel_region_at(&ed, 400.0f32, h - 5.0f32, w, h) == WHEEL_REGION_NONE)
 
@@ -3796,7 +3814,7 @@ fn check_git_panels() {
     assert(!git_log_panel_hit(&ed, 300.0f32, ptop - ISLAND_GAP * 0.5f32, w, h))
     // 岛卡片与上方岛间距像素：间距露出窗口底色，卡片内为岛底色。
     let panel_frame = render_frame(&ed, w, h, 1.0f32)
-    let pbg = ((1i64 * 1100i64 + 1i64) * 4i64) as usize
+    let pbg = ((((GLOBAL_BAR_H + 2.0f32) as i64) * 1100i64 + 1i64) * 4i64) as usize
     let gap_i = ((((ptop - ISLAND_GAP * 0.5f32) as i64) * 1100i64 + 300i64) * 4i64) as usize
     assert(panel_frame.pixels[gap_i] == panel_frame.pixels[pbg] && panel_frame.pixels[gap_i + 1] == panel_frame.pixels[pbg + 1] && panel_frame.pixels[gap_i + 2] == panel_frame.pixels[pbg + 2])
     let island_i = ((((ptop + ph - 12.0f32) as i64) * 1100i64 + (ISLAND_MARGIN + 24.0f32) as i64) * 4i64) as usize
@@ -4609,7 +4627,33 @@ fn check_immersive_chrome() {
         _ => { assert(false) },
     }
     assert(chrome_hover_at(&ed, CHROME_TOGGLE_X + 4.0f32, tab_y) == CHROME_HOVER_TOGGLE)
-    assert(chrome_hover_at(&ed, 150.0f32, 10.0f32) == CHROME_HOVER_NONE)
+    // 全局顶栏双层几何：交通灯/项目/分支胶囊在 y=0..36，第二层顶栏整体下移 36pt。
+    assert(GLOBAL_BAR_H == 36.0f32 && GLOBAL_BAR_CENTER_Y == 18.0f32)
+    assert(ISLAND_TOP == GLOBAL_BAR_H + 6.0f32 && CHROME_H == GLOBAL_BAR_H + 36.0f32)
+    assert(tab_y == GLOBAL_BAR_H + 24.0f32)
+    let gchips = global_bar_chip_rects(&ed)
+    let proj_cx = gchips.0 + gchips.2 * 0.5f32
+    let branch_cx = gchips.3 + gchips.5 * 0.5f32
+    assert(chrome_hover_at(&ed, proj_cx, GLOBAL_BAR_CENTER_Y) == CHROME_HOVER_GLOBAL_PROJECT)
+    assert(chrome_hover_at(&ed, branch_cx, GLOBAL_BAR_CENTER_Y) == CHROME_HOVER_GLOBAL_BRANCH)
+    assert(chrome_hover_at(&ed, gchips.3 + gchips.5 + 20.0f32, GLOBAL_BAR_CENTER_Y) == CHROME_HOVER_NONE)
+    assert(global_bar_chip_hit(&ed, proj_cx, GLOBAL_BAR_CENTER_Y) == 1i32)
+    assert(global_bar_chip_hit(&ed, branch_cx, GLOBAL_BAR_CENTER_Y) == 2i32)
+    assert(global_bar_chip_hit(&ed, proj_cx, tab_y) == 0i32)
+    match hit_test(&ed, proj_cx, GLOBAL_BAR_CENTER_Y) {
+        HitTarget::GlobalProject => {},
+        _ => { assert(false) },
+    }
+    match hit_test(&ed, branch_cx, GLOBAL_BAR_CENTER_Y) {
+        HitTarget::GlobalBranch => {},
+        _ => { assert(false) },
+    }
+    // 项目/分支胶囊点击不触发窗口拖动；全局顶栏空白处仍可拖动窗口。
+    assert(!chrome_drag_at(&ed, proj_cx, GLOBAL_BAR_CENTER_Y, 960.0f32))
+    assert(!chrome_drag_at(&ed, branch_cx, GLOBAL_BAR_CENTER_Y, 960.0f32))
+    assert(chrome_drag_at(&ed, gchips.3 + gchips.5 + 20.0f32, GLOBAL_BAR_CENTER_Y, 960.0f32))
+    // 第二层顶栏原位置为文件视图切换。
+    assert(chrome_hover_at(&ed, 150.0f32, tab_y) == CHROME_HOVER_FILES)
 
     // “+”按钮位于最后一个标签右侧，悬停/命中 NewTab。
     let nx = new_tab_x(&ed)
@@ -5154,7 +5198,8 @@ fn check_terminal_island() {
     assert(lines_visible < lines_hidden)
     assert(scroll_hidden - scroll_visible == TERMINAL_PANEL_H + ISLAND_GAP)
     let shown = render_frame(&ed, w, h, 1.0f32)
-    let bg_i = ((1i64 * 900i64 + 1i64) * 4i64) as usize
+    // 窗口底色基准采样：全局顶栏之下、岛式面板之外的缝隙（x=1, y=GLOBAL_BAR_H+2）。
+    let bg_i = (((GLOBAL_BAR_H + 2.0f32) as i64 * 900i64 + 1i64) * 4i64) as usize
 
     // 回归：终端可见后编辑区文字仍从 lines_top 起画（不能整体下移，顶部留白、底部越出主岛）。
     // 采样终端岛内留白处的岛底色作基准，统计首行文字带内的非底色像素。
@@ -6717,6 +6762,124 @@ fn check_async_blame_on_tab_close() {
     let _ = run_shell("rm -rf '" + tmp + "'") or { let _ = e; panic("unexpected error") }
 }
 
+/// WebStorm 风格全局顶栏回归：双层几何、项目/分支胶囊与像素、下拉菜单状态机与键盘导航、
+/// 异步分支刷新/checkout、新建分支输入浮层、最近工作区路径归一化。
+fn check_global_bar() {
+    let w = 900.0f32
+    let h = 600.0f32
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/global-bar.lx", "one\n")
+    assert(global_bar_project_text(&ed).len() > 0usize)
+    if ed.git.branch.len() > 0usize {
+        assert(global_bar_branch_text(&ed) == ed.git.branch)
+    } else {
+        assert(global_bar_branch_text(&ed) == "无 Git")
+    }
+    let mut no_git = Editor::new("/tmp")
+    assert(!no_git.git.available && global_bar_branch_text(&no_git) == "无 Git")
+    let r = global_bar_chip_rects(&ed)
+    assert(r.0 == 72.0f32 && r.2 >= 56.0f32 && r.2 <= 220.0f32)
+    assert(r.3 >= r.0 + r.2 + 10.0f32 && r.5 >= 56.0f32 && r.5 <= 320.0f32)
+    // 全局顶栏底部 1pt 分隔线与窗口底色不同（全局栏有独立底色）。
+    let fr = render_frame(&ed, w, h, 1.0f32)
+    let base_i = (((GLOBAL_BAR_H + 2.0f32) as i64 * w as i64 + 1i64) * 4i64) as usize
+    let sep_i = (((GLOBAL_BAR_H - 1.0f32) as i64 * w as i64 + 500i64) * 4i64) as usize
+    assert(fr.pixels[sep_i] != fr.pixels[base_i] || fr.pixels[sep_i + 1] != fr.pixels[base_i + 1] || fr.pixels[sep_i + 2] != fr.pixels[base_i + 2])
+
+    // 项目菜单：最近工作区 + 分隔线 + 打开文件夹；锚点对齐胶囊左缘与全局栏底边。
+    ed.recent_workspaces.push(recent_workspace_abs_root("."))
+    assert(ed.open_global_menu(0i32, r.0, GLOBAL_BAR_H))
+    assert(ed.global_menu.open && ed.global_menu.tab_index == 0i32)
+    let pitems = ed.global_menu_items(0usize)
+    assert(pitems.len() >= 3usize)
+    assert(pitems[pitems.len() - 1usize].action == GLOBAL_MENU_ACT_OPEN_FOLDER)
+    assert(pitems[pitems.len() - 2usize].kind == TAB_MENU_KIND_SEP)
+    let prect = tab_menu_rect(r.0, GLOBAL_BAR_H, w, h, &pitems)
+    assert(prect.y == GLOBAL_BAR_H && prect.x == r.0)
+    let first_y = prect.y + TAB_MENU_PAD + TAB_MENU_ROW_H * 0.5f32
+    assert(ed.global_menu_update_hover(r.0 + 20.0f32, first_y, w, h))
+    assert(ed.global_menu.hover == 0i32)
+    assert(ed.global_menu_action_at(r.0 + 20.0f32, first_y, w, h) == GLOBAL_MENU_ACT_RECENT_BASE)
+    assert(!ed.global_menu_contains_pt(10.0f32, 10.0f32, w, h))
+    // 菜单浮层可正常渲染（不破坏整帧尺寸）。
+    let menu_bmp = render_frame(&ed, w, h, 1.0f32)
+    assert(menu_bmp.width == 900 && menu_bmp.height == 600)
+
+    // 键盘模态：↑↓ 移动、Esc 关闭、其它键吞掉并关闭。
+    assert(handle_key_event(&mut ed, 125, false, false, false, false, ""))
+    // ↓ 跳过分隔线与禁用项，落到最后一个可执行项「打开文件夹…」。
+    assert(ed.global_menu.open && ed.global_menu.hover == (pitems.len() as i32 - 1i32))
+    assert(handle_key_event(&mut ed, 53, false, false, false, false, ""))
+    assert(!ed.global_menu.open)
+    assert(ed.open_global_menu(0i32, r.0, GLOBAL_BAR_H))
+    assert(handle_key_event(&mut ed, 123, false, false, false, false, ""))
+    assert(!ed.global_menu.open)
+
+    // 分支菜单：在真实 Git 仓库中异步刷新分支列表、菜单执行异步 checkout、新建分支浮层。
+    let stamp = to_string(monotonic_ms() as i64)
+    let tmp = "/tmp/linc_global_bar_check_" + stamp
+    let init = "mkdir -p '" + tmp + "' && cd '" + tmp + "' && git init -q && git config user.name linc && git config user.email linc@example.com && echo a > a.lx && git add . && git commit -q -m init && git checkout -q -b feat/second && echo b > b.lx && git add . && git commit -q -m second && git checkout -q -b side HEAD~1; echo __LINC_EXIT__$?"
+    let ir = run_shell(init) or { let _ = e; panic("unexpected error") }
+    assert(ir.code == 0i64)
+    let mut ged = Editor::new(tmp)
+    assert(ged.git.available && ged.git.branch == "side")
+    assert(global_bar_branch_text(&ged) == "side")
+    let gr = global_bar_chip_rects(&ged)
+    assert(ged.open_global_menu(1i32, gr.3, GLOBAL_BAR_H))
+    assert(ged.has_pending_async_jobs())
+    let mut polls = 0usize
+    while polls < 200usize && ged.has_pending_async_jobs() {
+        let _ = ged.poll_async_jobs()
+        let wait_until = monotonic_ms() as i64 + 2i64
+        while (monotonic_ms() as i64) < wait_until {}
+        polls = polls + 1usize
+    }
+    assert(!ged.has_pending_async_jobs())
+    assert(ged.global_menu_branches.len() >= 3usize)
+    let bitems = ged.global_menu_items(1usize)
+    assert(bitems[bitems.len() - 1usize].action == GLOBAL_MENU_ACT_REFRESH_BRANCHES)
+    assert(bitems[bitems.len() - 2usize].action == GLOBAL_MENU_ACT_GIT_LOG)
+    assert(bitems[bitems.len() - 3usize].action == GLOBAL_MENU_ACT_NEW_BRANCH)
+    assert(bitems[bitems.len() - 4usize].kind == TAB_MENU_KIND_SEP)
+    let mut target_act = 0i32
+    let mut bi = 0usize
+    while bi < ged.global_menu_branches.len() {
+        if ged.global_menu_branches[bi].name == "feat/second" {
+            target_act = GLOBAL_MENU_ACT_BRANCH_BASE + bi as i32
+        }
+        bi = bi + 1usize
+    }
+    assert(target_act > 0i32)
+    assert(ged.global_menu_execute(target_act))
+    assert(!ged.global_menu.open)
+    let mut polls2 = 0usize
+    while polls2 < 200usize && ged.has_pending_async_jobs() {
+        let _ = ged.poll_async_jobs()
+        let wait_until = monotonic_ms() as i64 + 2i64
+        while (monotonic_ms() as i64) < wait_until {}
+        polls2 = polls2 + 1usize
+    }
+    assert(!ged.has_pending_async_jobs())
+    assert(ged.git.branch == "feat/second")
+
+    // 新建分支输入浮层：Enter 创建并切换。
+    assert(ged.open_new_branch_prompt())
+    assert(ged.palette_kind == PALETTE_NEW_BRANCH)
+    assert(ged.palette_type_text("feat/from-global-bar"))
+    assert(ged.new_branch_prompt_apply())
+    assert(!ged.is_palette_open())
+    let mut polls3 = 0usize
+    while polls3 < 200usize && ged.has_pending_async_jobs() {
+        let _ = ged.poll_async_jobs()
+        let wait_until = monotonic_ms() as i64 + 2i64
+        while (monotonic_ms() as i64) < wait_until {}
+        polls3 = polls3 + 1usize
+    }
+    assert(!ged.has_pending_async_jobs())
+    assert(ged.git.branch == "feat/from-global-bar")
+    let _ = run_shell("rm -rf '" + tmp + "'") or { let _ = e; panic("unexpected error") }
+}
+
 fn main() {
     check_horizontal_scroll()
     check_tabs()
@@ -6769,5 +6932,6 @@ fn main() {
     check_text_render_pixels()
     check_mono_glyph_families()
     check_mono_stem_pixels()
+    check_global_bar()
     println("interaction_check=ok")
 }

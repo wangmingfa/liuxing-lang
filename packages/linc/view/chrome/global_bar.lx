@@ -1,0 +1,165 @@
+// Linc 视图模块 @view::chrome::global_bar：全局顶栏（参照 WebStorm）。
+// 位于窗口最上方，承载系统交通灯（lxpf 原生绘制）、项目名与分支名两枚下拉胶囊。
+// 胶囊几何由本模块统一提供，供渲染、命中与窗口拖拽排除共用，避免两套数字漂移。
+
+use @editor::Editor
+use @tab_bar::TabMenuItem
+use @workspace::short_name
+use lxui::color::Color
+use lxui::dsl::boxed
+use lxui::dsl::container
+use lxui::dsl::icon
+use lxui::dsl::rich_spans
+use lxui::dsl::single
+use lxui::dsl::span
+use lxui::font::text_width
+use lxui::theme::Theme
+use lxui::widget::TextSpan
+use lxui::widget::Widget
+use @view::chrome::controls::CHROME_HOVER_GLOBAL_BRANCH
+use @view::chrome::controls::CHROME_HOVER_GLOBAL_PROJECT
+use @view::layout::GLOBAL_BAR_H
+use @view::layout::GLOBAL_BAR_CENTER_Y
+use @view::widgets::ellipsize_chars
+
+pub const GLOBAL_CHIP_H: f32 = 24.0f32
+pub const GLOBAL_CHIP_TOP: f32 = 6.0f32
+/// 项目胶囊左缘：在交通灯（x=12..约 64）右侧留出 8pt 间距。
+pub const GLOBAL_PROJECT_X: f32 = 72.0f32
+pub const GLOBAL_CHIP_GAP: f32 = 10.0f32
+pub const GLOBAL_PROJECT_MAX_W: f32 = 220.0f32
+pub const GLOBAL_BRANCH_MAX_W: f32 = 320.0f32
+/// 胶囊内部固定开销：左内边距 8 + 图标 14 + 间距 5 + 文本尾部间距 8 + 箭头 10 + 右内边距 6。
+const GLOBAL_CHIP_FIXED_W: f32 = 51.0f32
+const GLOBAL_CHIP_FONT: f32 = 12.5f32
+
+/// 项目名：远程工作区优先显示远端根名，否则显示本地工作区根名。
+pub fn global_bar_project_text(ed: &Editor): str {
+    if ed.remote.connected && ed.remote.root.len() > 0usize {
+        return short_name(ed.remote.root)
+    }
+    return short_name(ed.workspace.root)
+}
+
+/// 分支名：非 Git 仓库显示占位文案；脱离分支时 git status 会给出 HEAD/短 hash。
+pub fn global_bar_branch_text(ed: &Editor): str {
+    if ed.git.branch.len() > 0usize {
+        return ed.git.branch
+    }
+    return "无 Git"
+}
+
+fn global_chip_fit_label(text: str, max_w: f32): str {
+    let avail = max_w - GLOBAL_CHIP_FIXED_W
+    if avail <= 0.0f32 {
+        return ""
+    }
+    let mut n = text.len_chars()
+    if n == 0usize {
+        return text
+    }
+    let mut out = text
+    while n > 1usize && text_width(out, GLOBAL_CHIP_FONT, 1.0f32) > avail {
+        n = n - 1usize
+        out = ellipsize_chars(text, n)
+    }
+    return out
+}
+
+pub fn global_bar_project_label(ed: &Editor): str {
+    return global_chip_fit_label(global_bar_project_text(ed), GLOBAL_PROJECT_MAX_W)
+}
+
+pub fn global_bar_branch_label(ed: &Editor): str {
+    return global_chip_fit_label(global_bar_branch_text(ed), GLOBAL_BRANCH_MAX_W)
+}
+
+fn global_chip_width(label: str, max_w: f32): f32 {
+    let mut w = GLOBAL_CHIP_FIXED_W + text_width(label, GLOBAL_CHIP_FONT, 1.0f32)
+    if w > max_w {
+        w = max_w
+    }
+    if w < 56.0f32 {
+        w = 56.0f32
+    }
+    return w
+}
+
+/// 两枚胶囊的窗口矩形：`(项目 x, 项目 y, 项目 w, 分支 x, 分支 y, 分支 w)`。
+pub fn global_bar_chip_rects(ed: &Editor): (f32, f32, f32, f32, f32, f32) {
+    let pw = global_chip_width(global_bar_project_label(ed), GLOBAL_PROJECT_MAX_W)
+    let bw = global_chip_width(global_bar_branch_label(ed), GLOBAL_BRANCH_MAX_W)
+    let px = GLOBAL_PROJECT_X
+    let bx = px + pw + GLOBAL_CHIP_GAP
+    return (px, GLOBAL_CHIP_TOP, pw, bx, GLOBAL_CHIP_TOP, bw)
+}
+
+/// 胶囊命中：0=无，1=项目，2=分支；y 限制在全局顶栏内。
+pub fn global_bar_chip_hit(ed: &Editor, x: f32, y: f32): i32 {
+    if y < 0.0f32 || y >= GLOBAL_BAR_H {
+        return 0i32
+    }
+    let r = global_bar_chip_rects(ed)
+    if x >= r.0 && x < r.0 + r.2 {
+        return 1i32
+    }
+    if x >= r.3 && x < r.3 + r.5 {
+        return 2i32
+    }
+    return 0i32
+}
+
+fn global_chip_span(label: str, color: Color, semibold: bool): Widget {
+    let mut spans: Vec<TextSpan> = Vec::new()
+    let frag = ui`<span text="${label}" color="${color}"/>`
+    for sp in frag {
+        spans.push(sp)
+    }
+    if semibold {
+        return single(ui`<rich-spans size="${GLOBAL_CHIP_FONT}" wrap="false" font_semibold>...${spans}</rich-spans>`)
+    }
+    return single(ui`<rich-spans size="${GLOBAL_CHIP_FONT}" wrap="false">...${spans}</rich-spans>`)
+}
+
+fn global_chip_widget(label: str, icon_name: str, left: f32, w: f32, hovered: bool, semibold: bool, theme: &Theme): Widget {
+    let mut bg: Color? = None
+    if hovered {
+        bg = Some(theme.foreground.alpha(0.08f32))
+    }
+    let icon_color = if hovered { theme.foreground } else { theme.muted_foreground }
+    let text_color = if hovered || semibold { theme.foreground } else { theme.muted_foreground }
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(single(ui`<icon src="${icon_name}" size="14" text_color="${icon_color}"/>`))
+    kids.push(global_chip_span(label, text_color, semibold))
+    kids.push(single(ui`<icon src="chevron_down" size="10" text_color="${icon_color}"/>`))
+    return single(ui`<container direction="row" absolute left="${left}" top="${GLOBAL_CHIP_TOP}" w="${w}" h="${GLOBAL_CHIP_H}" pl="8" pr="6" gap="5" items_center rounded="6" bg="${bg}">...${kids}</container>`)
+}
+
+/// 全局顶栏控件：背景与分隔线 + 项目/分支胶囊；`x_shift` 供侧栏折叠动画按虚拟宽底图定位。
+pub fn build_global_bar(ed: &Editor, theme: &Theme, width: f32, x_shift: f32): Widget {
+    let bar_bg = theme.background.mix(&theme.foreground, 0.025f32)
+    let r = global_bar_chip_rects(ed)
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(single(ui`<boxed absolute left="0" top="0" w="${width}" h="${GLOBAL_BAR_H}" bg="${bar_bg}"/>`))
+    kids.push(single(ui`<boxed absolute left="0" top="${GLOBAL_BAR_H - 1.0f32}" w="${width}" h="1" bg="${theme.border}"/>`))
+    let project_hover = ed.chrome_hover == CHROME_HOVER_GLOBAL_PROJECT || (ed.global_menu.open && ed.global_menu.tab_index == 0i32)
+    let branch_hover = ed.chrome_hover == CHROME_HOVER_GLOBAL_BRANCH || (ed.global_menu.open && ed.global_menu.tab_index == 1i32)
+    kids.push(global_chip_widget(global_bar_project_label(ed), "folder", r.0 + x_shift, r.2, project_hover, true, theme))
+    kids.push(global_chip_widget(global_bar_branch_label(ed), "git_branch", r.3 + x_shift, r.5, branch_hover, false, theme))
+    return single(ui`<container direction="stack" absolute left="0" top="0" w="${width}" h="${GLOBAL_BAR_H}" overflow_hidden>...${kids}</container>`)
+}
+
+/// 全局顶栏下拉菜单浮层：复用通用 TabMenuState 的几何/键盘/命中，菜单项由 Editor 业务提供。
+pub fn build_global_menu(ed: &Editor, width: f32, height: f32, theme: &Theme): Widget {
+    let items: Vec<TabMenuItem> = if !ed.global_menu.open || ed.global_menu.tab_index < 0i32 {
+        Vec::new()
+    } else {
+        ed.global_menu_items(ed.global_menu.tab_index as usize)
+    }
+    return @tab_bar::tab_menu_overlay(&items, &ed.global_menu, width, height, theme)
+}
+
+/// 全局顶栏中心 y（供交通灯原生定位使用）。
+pub fn global_bar_traffic_light_y(): f32 {
+    return GLOBAL_BAR_CENTER_Y
+}

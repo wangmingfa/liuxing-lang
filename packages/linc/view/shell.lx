@@ -33,6 +33,8 @@ use lxui::style::Style
 use lxui::widget::TextSpan
 use lxui::widget::Widget
 use @view::chrome::build_chrome_at
+use @view::chrome::global_bar::build_global_bar
+use @view::chrome::global_bar::build_global_menu
 use @view::chrome::status::STATUS_GIT_LOG_SIZE
 use @view::chrome::status::STATUS_HOVER_GIT_LOG
 use @view::chrome::status::STATUS_HOVER_TERMINAL
@@ -67,6 +69,7 @@ use @view::git_log::scrollbar::git_log_detail_scrollbar_geom
 use @view::git_log::scrollbar::git_log_scrollbar_thumb
 use @view::layout::CHROME_EVENT_H
 use @view::layout::CHROME_H
+use @view::layout::GLOBAL_BAR_H
 use @view::layout::EDITOR_PAD
 use @view::layout::ISLAND_GAP
 use @view::layout::ISLAND_MARGIN
@@ -284,6 +287,7 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
         let mut chrome_kids: Vec<Widget> = Vec::new()
         chrome_kids.push(build_chrome_at(ed, &theme, 0.0f32))
         ws_kids.push(single(ui`<container absolute left="0" top="0" w="${width}" h="${CHROME_EVENT_H}">...${chrome_kids}</container>`))
+        ws_kids.push(build_global_bar(ed, &theme, width, 0.0f32))
     }
     let workspace = single(ui`<container direction="stack" w_fill h="${ws_h}">...${ws_kids}</container>`)
 
@@ -298,6 +302,12 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
         let mut stack_kids: Vec<Widget> = Vec::new()
         stack_kids.push(root)
         stack_kids.push(build_settings_modal(ed, width, height, &theme, scale))
+        return single(ui`<container direction="stack" w="${width}" h="${height}">...${stack_kids}</container>`)
+    }
+    if include_chrome && ed.global_menu.open {
+        let mut stack_kids: Vec<Widget> = Vec::new()
+        stack_kids.push(root)
+        stack_kids.push(build_global_menu(ed, width, height, &theme))
         return single(ui`<container direction="stack" w="${width}" h="${height}">...${stack_kids}</container>`)
     }
     if include_chrome && ed.tab_menu.open {

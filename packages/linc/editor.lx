@@ -16,6 +16,10 @@ use @config::save_keymap_config
 use @async_proc::ensure_async_process_backend
 use core::json::Json
 use lxpf::dialog::file_dialog_save
+use lxpf::dialog::folder_dialog_open
+use lxpf::process::proc_current_exe
+use lxpf::process::proc_last_error
+use lxpf::process::proc_spawn_argv
 use @document::Document
 use @document::WordBounds
 use @fileio::read_bytes
@@ -63,6 +67,7 @@ use @palette::PALETTE_DIAGNOSTICS
 use @palette::PALETTE_GIT_DIFF
 use @palette::PALETTE_GIT_HISTORY
 use @palette::PALETTE_GIT_STATUS
+use @palette::PALETTE_NEW_BRANCH
 use @palette::PALETTE_PROJECT_REPLACE
 use @palette::PALETTE_PROJECT_SEARCH
 use @palette::PALETTE_NONE
@@ -135,6 +140,9 @@ use @preview::PreviewDoc
 use @preview::PREVIEW_IMAGE
 use @preview::PREVIEW_OFFICE
 use @preview::PREVIEW_PDF
+use @recent::recent_workspace_abs_root
+use @recent::recent_workspaces_load
+use @recent::recent_workspaces_touch
 use @git::empty_git_blame
 use @git::empty_git_status
 use @git::git_blame_range
@@ -142,6 +150,9 @@ use @git::git_blame_command
 use @git::git_blame_line_text
 use @git::git_blame_time_text
 use @git::git_branches
+use @git::git_checkout_command
+use @git::git_checkout_new_command
+use @git::parse_git_checkout_shell
 use @git::git_commit_body
 use @git::git_commit_files
 use @git::git_commit_detail
@@ -296,6 +307,15 @@ pub const TAB_MENU_ACT_COPY_PATH: i32 = 6i32
 pub const TAB_MENU_ACT_COPY_REL_PATH: i32 = 7i32
 pub const TAB_MENU_ACT_REOPEN: i32 = 8i32
 
+/// 全局顶栏项目/分支菜单动作码（100+/200+ 分别映射最近项目与本地分支下标）。
+pub const GLOBAL_MENU_ACT_NONE: i32 = 0i32
+pub const GLOBAL_MENU_ACT_OPEN_FOLDER: i32 = 1i32
+pub const GLOBAL_MENU_ACT_NEW_BRANCH: i32 = 2i32
+pub const GLOBAL_MENU_ACT_GIT_LOG: i32 = 3i32
+pub const GLOBAL_MENU_ACT_REFRESH_BRANCHES: i32 = 4i32
+pub const GLOBAL_MENU_ACT_RECENT_BASE: i32 = 100i32
+pub const GLOBAL_MENU_ACT_BRANCH_BASE: i32 = 200i32
+
 /// 计算文件相对工作区根的路径：不在工作区根下（或空路径）时原样返回。
 pub fn tab_menu_relative_path(root: str, path: str): str {
     if root.len() == 0usize || path.len() == 0usize {
@@ -324,6 +344,9 @@ const GIT_TASK_STATUS: str = "git/status"
 const GIT_TASK_WORKTREES: str = "git/worktrees"
 const GIT_TASK_STASHES: str = "git/stashes"
 const GIT_TASK_LATEST: str = "git/latest"
+/// 全局顶栏项目/分支菜单异步任务 key。
+const GIT_TASK_GLOBAL_BRANCHES: str = "git/global_branches"
+const GIT_TASK_GLOBAL_CHECKOUT: str = "git/global_checkout"
 
 /// 记录一次点击并返回连击次数：1 单击、2 双击、3 三击，连续第 4 次重新从 1 开始。
 /// 与上一次点击间隔小于 400ms 且横纵位移都小于 4px 才算连击。
@@ -549,6 +572,12 @@ pub struct Editor {
     /// 标签右键菜单通用状态（公共 tab_bar 控件提供状态机/命中/键盘导航/渲染接口；
     /// 目标标签的菜单项与动作码由 Editor 业务在 `tab_menu_items`/`tab_menu_execute` 定义）。
     pub tab_menu: TabMenuState,
+    /// 全局顶栏项目/分支下拉菜单（复用 TabMenuState 状态机；tab_index 0=项目、1=分支）。
+    pub global_menu: TabMenuState,
+    /// 全局顶栏分支菜单的本地分支列表（后台异步刷新，不阻塞送帧）。
+    pub global_menu_branches: Vec<GitBranchInfo>,
+    /// 最近打开的工作区根路径（持久化在 `<data_dir>/recent_workspaces.json`）。
+    pub recent_workspaces: Vec<str>,
     pub query: str,
     /// IME 预编辑（marked）文本与其中的 UTF-8 字节光标偏移。
     pub ime_preedit: str,
@@ -701,6 +730,73 @@ fn on_git_branches(ed: &mut Editor, out: lxui::task::TaskOutcome<lxui::task::Pro
         TaskOutcome::Failed(_) => { ed.git_log_load_error = "分支列表加载失败" },
         TaskOutcome::Cancelled => {},
         TaskOutcome::TimedOut => { ed.git_log_load_error = "分支列表加载失败" }
+    }
+}
+
+/// 全局顶栏分支下拉菜单：异步分支列表加载回调。
+fn on_global_menu_branches(ed: &mut Editor, out: lxui::task::TaskOutcome<lxui::task::ProcessOutput>) {
+    match out {
+        TaskOutcome::Ok(o) => {
+            if o.code == 0i64 {
+                ed.global_menu_branches = parse_git_log_branches_shell(o.stdout)
+                if ed.global_menu_branches.len() == 0usize && ed.git.branch.len() > 0usize {
+                    ed.global_menu_branches.push(GitBranchInfo { name: ed.git.branch, current: true, tip: "" })
+                }
+            }
+        },
+        TaskOutcome::Failed(_) => {},
+        TaskOutcome::Cancelled => {},
+        TaskOutcome::TimedOut => {}
+    }
+}
+
+/// 全局顶栏分支下拉菜单：异步 checkout 回调（成功后更新分支名、blame 与文件树/Git 面板）。
+fn on_global_git_checkout(ed: &mut Editor, out: lxui::task::TaskOutcome<lxui::task::ProcessOutput>) {
+    match out {
+        TaskOutcome::Ok(o) => {
+            let r = parse_git_checkout_shell(o.stdout)
+            if r.code == 0i64 {
+                let lines: Vec<str> = r.output.split("\n").collect()
+                let mut target = ""
+                let mut li = 0usize
+                while li < lines.len() {
+                    let line = lines[li].trim()
+                    if line.starts_with("Switched to a new branch ") {
+                        target = line[25..]
+                    } else if line.starts_with("Switched to branch ") {
+                        target = line[19..]
+                    } else if line.starts_with("Already on ") {
+                        target = line[11..]
+                    }
+                    li = li + 1usize
+                }
+                if target.len() > 1usize && target.starts_with("'") && target.ends_with("'") {
+                    target = target[1..(target.len() - 1usize)]
+                }
+                if target.len() > 0usize {
+                    ed.git.branch = target
+                }
+                ed.git.available = true
+                ed.git_blame = empty_git_blame()
+                ed.git_blame_path = ""
+                ed.git_blame_base = Vec::new()
+                ed.git_blame_window_start = 0usize
+                ed.git_blame_window_end = 0usize
+                ed.refresh_tree()
+                let _ = ed.schedule_global_branches_refresh()
+                let _ = ed.schedule_git_scm_refresh()
+                if ed.git_log_visible || ed.sidebar_git {
+                    let _ = ed.refresh_git_panels()
+                }
+                ed.status = "已切换到分支 " + ed.git.branch
+            } else {
+                let msg = r.output.trim()
+                ed.status = "切换分支失败: " + (if msg.len() > 0usize { msg } else { "未知错误" })
+            }
+        },
+        TaskOutcome::Failed(_) => { ed.status = "切换分支失败" },
+        TaskOutcome::Cancelled => {},
+        TaskOutcome::TimedOut => { ed.status = "切换分支超时" }
     }
 }
 
@@ -903,6 +999,9 @@ impl Editor {
             ui_font_size: 13i32,
             ui_font_weight: 400i32,
             tab_menu: tab_menu_state_new(),
+            global_menu: tab_menu_state_new(),
+            global_menu_branches: Vec::new(),
+            recent_workspaces: recent_workspaces_load(),
             query: "",
             ime_preedit: "",
             ime_cursor: 0usize,
@@ -1700,6 +1799,229 @@ impl Editor {
         return false
     }
 
+    /// 全局顶栏项目/分支菜单项：kind 0=项目（最近工作区 + 打开文件夹），1=分支（本地分支 + 新建/日志）。
+    fn global_menu_items(&self, kind: usize): Vec<TabMenuItem> {
+        let mut out: Vec<TabMenuItem> = Vec::new()
+        if kind == 0usize {
+            let current = recent_workspace_abs_root(self.workspace.root)
+            let mut ri = 0usize
+            while ri < self.recent_workspaces.len() {
+                let root = self.recent_workspaces[ri]
+                let name = @workspace::short_name(root)
+                let label = if root == current { "✓ " + name } else { name }
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_RECENT_BASE + ri as i32, label: label, hint: "", enabled: true })
+                ri = ri + 1usize
+            }
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: GLOBAL_MENU_ACT_NONE, label: "", hint: "", enabled: false })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_OPEN_FOLDER, label: "打开文件夹…", hint: "", enabled: true })
+            return out
+        }
+        if kind == 1usize {
+            if !self.git.available {
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_NONE, label: "当前目录不是 Git 仓库", hint: "", enabled: false })
+                return out
+            }
+            let mut bi = 0usize
+            while bi < self.global_menu_branches.len() {
+                let b = self.global_menu_branches[bi]
+                let is_current = b.current || b.name == self.git.branch
+                let label = if is_current { "✓ " + b.name } else { b.name }
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_BRANCH_BASE + bi as i32, label: label, hint: b.tip, enabled: !is_current })
+                bi = bi + 1usize
+            }
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: GLOBAL_MENU_ACT_NONE, label: "", hint: "", enabled: false })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_NEW_BRANCH, label: "新建分支…", hint: "", enabled: true })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_GIT_LOG, label: "Git 日志", hint: "", enabled: true })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_REFRESH_BRANCHES, label: "刷新分支", hint: "", enabled: true })
+            return out
+        }
+        return out
+    }
+
+    /// 打开全局顶栏胶囊下拉菜单（kind 0=项目，1=分支）；打开分支菜单时异步刷新分支列表。
+    fn open_global_menu(&mut self, kind: i32, x: f32, y: f32): bool {
+        if kind != 0i32 && kind != 1i32 {
+            return false
+        }
+        let _ = self.tab_menu.close_menu()
+        self.global_menu.open_at(kind, x, y)
+        if kind == 1i32 {
+            let _ = self.schedule_global_branches_refresh()
+        }
+        return true
+    }
+
+    fn close_global_menu(&mut self): bool {
+        return self.global_menu.close_menu()
+    }
+
+    fn global_menu_update_hover(&mut self, x: f32, y: f32, window_w: f32, window_h: f32): bool {
+        if !self.global_menu.open || self.global_menu.tab_index < 0i32 {
+            return false
+        }
+        let items = self.global_menu_items(self.global_menu.tab_index as usize)
+        return self.global_menu.update_hover(&items, x, y, window_w, window_h)
+    }
+
+    fn global_menu_contains_pt(&self, x: f32, y: f32, window_w: f32, window_h: f32): bool {
+        if !self.global_menu.open || self.global_menu.tab_index < 0i32 {
+            return false
+        }
+        let items = self.global_menu_items(self.global_menu.tab_index as usize)
+        return self.global_menu.contains_pt(&items, x, y, window_w, window_h)
+    }
+
+    fn global_menu_action_at(&self, x: f32, y: f32, window_w: f32, window_h: f32): i32 {
+        if !self.global_menu.open || self.global_menu.tab_index < 0i32 {
+            return GLOBAL_MENU_ACT_NONE
+        }
+        let items = self.global_menu_items(self.global_menu.tab_index as usize)
+        return self.global_menu.action_at(&items, x, y, window_w, window_h)
+    }
+
+    fn global_menu_move(&mut self, delta: i32): bool {
+        if !self.global_menu.open || self.global_menu.tab_index < 0i32 {
+            return false
+        }
+        let items = self.global_menu_items(self.global_menu.tab_index as usize)
+        return self.global_menu.move_hover(&items, delta)
+    }
+
+    fn global_menu_activate_hover(&mut self): bool {
+        if !self.global_menu.open || self.global_menu.tab_index < 0i32 {
+            return false
+        }
+        let items = self.global_menu_items(self.global_menu.tab_index as usize)
+        let act = self.global_menu.hover_action(&items)
+        if act == GLOBAL_MENU_ACT_NONE {
+            return false
+        }
+        return self.global_menu_execute(act)
+    }
+
+    /// 非阻塞刷新全局顶栏分支菜单的本地分支列表。
+    fn schedule_global_branches_refresh(&mut self): bool {
+        if !git_repo_detect(self.workspace.root) {
+            self.global_menu_branches = Vec::new()
+            return false
+        }
+        g_linc_tasks.cancel_key(GIT_TASK_GLOBAL_BRANCHES)
+        let cmd = git_log_branches_command(self.workspace.root)
+        let _ = spawn_process_task(&mut g_linc_tasks, cmd, Some(GIT_TASK_GLOBAL_BRANCHES), 0i64, on_global_menu_branches)
+        return true
+    }
+
+    /// 异步执行 git checkout（不阻塞 UI 线程）；结果在 `poll_async_jobs` 中落地。
+    fn schedule_git_checkout(&mut self, branch: str, create: bool): bool {
+        if !git_repo_detect(self.workspace.root) || branch.len() == 0usize {
+            self.status = "当前目录不是 Git 仓库"
+            return false
+        }
+        g_linc_tasks.cancel_key(GIT_TASK_GLOBAL_CHECKOUT)
+        let cmd = if create {
+            git_checkout_new_command(self.workspace.root, branch)
+        } else {
+            git_checkout_command(self.workspace.root, branch)
+        }
+        let _ = spawn_process_task(&mut g_linc_tasks, cmd, Some(GIT_TASK_GLOBAL_CHECKOUT), 0i64, on_global_git_checkout)
+        self.status = if create { "正在新建并切换分支 " + branch + "…" } else { "正在切换分支 " + branch + "…" }
+        return true
+    }
+
+    /// 打开新建分支输入浮层（复用提交信息的输入型 palette）。
+    fn open_new_branch_prompt(&mut self): bool {
+        if !git_repo_detect(self.workspace.root) {
+            self.status = "当前目录不是 Git 仓库"
+            return false
+        }
+        let _ = self.lsp_close_completion()
+        self.palette_kind = PALETTE_NEW_BRANCH
+        self.palette_query = ""
+        self.palette_selected = 0usize
+        self.palette_all = Vec::new()
+        self.palette_items = Vec::new()
+        self.search_hits = Vec::new()
+        self.palette_refresh()
+        self.status = "New branch name…"
+        return true
+    }
+
+    fn new_branch_prompt_apply(&mut self): bool {
+        let name = self.palette_query.trim()
+        if name.len() == 0usize {
+            self.status = "分支名不能为空"
+            return true
+        }
+        let _ = self.close_palette()
+        return self.schedule_git_checkout(name, true)
+    }
+
+    /// 以独立新窗口打开目标工作区（避免重建当前窗口的 watcher/LSP/终端/远端状态）。
+    fn open_project_in_new_window(&mut self, root: str): bool {
+        if root.len() == 0usize {
+            return false
+        }
+        let exe = proc_current_exe()
+        if exe.len() == 0usize {
+            self.status = "无法定位 Linc 可执行文件"
+            return false
+        }
+        let abs = recent_workspace_abs_root(root)
+        let mut argv: Vec<str> = Vec::new()
+        argv.push(exe)
+        argv.push(abs)
+        let p = proc_spawn_argv(argv)
+        if p == null {
+            self.status = "无法打开新窗口: " + proc_last_error()
+            return false
+        }
+        self.recent_workspaces = recent_workspaces_touch(abs)
+        self.status = "已在新窗口打开 " + @workspace::short_name(abs)
+        return true
+    }
+
+    /// 执行全局顶栏菜单动作；执行前关闭菜单。
+    fn global_menu_execute(&mut self, action: i32): bool {
+        if !self.global_menu.open {
+            return false
+        }
+        let _ = self.close_global_menu()
+        // 分支动作码 200+ 与最近项目动作码 100+ 同属区间判断，必须先判分支再判最近项目。
+        if action >= GLOBAL_MENU_ACT_BRANCH_BASE {
+            let idx = (action - GLOBAL_MENU_ACT_BRANCH_BASE) as usize
+            if idx < self.global_menu_branches.len() {
+                let branch = self.global_menu_branches[idx].name
+                return self.schedule_git_checkout(branch, false)
+            }
+            return false
+        }
+        if action >= GLOBAL_MENU_ACT_RECENT_BASE {
+            let idx = (action - GLOBAL_MENU_ACT_RECENT_BASE) as usize
+            if idx < self.recent_workspaces.len() {
+                let root = self.recent_workspaces[idx]
+                return self.open_project_in_new_window(root)
+            }
+            return false
+        }
+        if action == GLOBAL_MENU_ACT_OPEN_FOLDER {
+            let picked = folder_dialog_open()
+            if picked.len() == 0usize {
+                return false
+            }
+            return self.open_project_in_new_window(picked)
+        }
+        if action == GLOBAL_MENU_ACT_NEW_BRANCH {
+            return self.open_new_branch_prompt()
+        }
+        if action == GLOBAL_MENU_ACT_GIT_LOG {
+            return self.dispatch_action("git_log_toggle")
+        }
+        if action == GLOBAL_MENU_ACT_REFRESH_BRANCHES {
+            return self.schedule_global_branches_refresh()
+        }
+        return false
+    }
+
     /// 当前侧栏展开进度（0=完全收起，1=完全展开）：动画进行中取缓动值，否则跟随 `show_sidebar`。
     fn sidebar_progress(&self): f32 {
         if self.sidebar_anim_active {
@@ -2395,6 +2717,8 @@ impl Editor {
             self.search_hits = Vec::new()
         } else if self.palette_kind == PALETTE_COMMIT {
             self.search_hits = Vec::new()
+        } else if self.palette_kind == PALETTE_NEW_BRANCH {
+            self.search_hits = Vec::new()
         } else if self.palette_kind == PALETTE_GIT_HISTORY {
             let ql = q.to_lower()
             let mut hi = 0usize
@@ -2829,6 +3153,9 @@ impl Editor {
         }
         if kind == PALETTE_COMMIT {
             return self.git_commit_prompt_apply()
+        }
+        if kind == PALETTE_NEW_BRANCH {
+            return self.new_branch_prompt_apply()
         }
         if kind == PALETTE_GIT_HISTORY {
             let idx = self.palette_selected

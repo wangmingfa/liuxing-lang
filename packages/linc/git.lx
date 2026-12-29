@@ -1012,6 +1012,21 @@ pub fn git_log_branches_command(root: str): str {
     return git_shell_command(root, git_branches_args())
 }
 
+/// 异步切换分支命令（分支名经 sh_quote 转义，避免注入）。
+pub fn git_checkout_command(root: str, branch: str): str {
+    return git_shell_command(root, "checkout " + sh_quote(branch))
+}
+
+/// 异步新建并切换分支命令。
+pub fn git_checkout_new_command(root: str, branch: str): str {
+    return git_shell_command(root, "checkout -b " + sh_quote(branch))
+}
+
+/// 解析异步 checkout 输出（含 `__LINC_EXIT__` 退出码标记与错误文案）。
+pub fn parse_git_checkout_shell(text: str): GitCommandResult {
+    return parse_shell_output(text)
+}
+
 /// 异步提交列表命令（`branch` 为空时 `--all`，`limit` 控制条数）。
 pub fn git_log_commits_command(root: str, branch: str, limit: i64): str {
     return git_shell_command(root, git_log_branch_full_args(branch, limit))

@@ -6,6 +6,8 @@ use @selection::Position
 /// 点击命中目标。
 pub copy enum HitTarget {
     None,
+    GlobalProject,
+    GlobalBranch,
     SidebarToggle,
     SidebarFilesToggle,
     SidebarScmToggle,

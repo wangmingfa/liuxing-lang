@@ -14,3 +14,7 @@ pub extern fn file_dialog_open(): str;
 /// TODO(windows): GetSaveFileName
 #[ffi(symbol = "lxpf_file_dialog_save")]
 pub extern fn file_dialog_save(): str;
+
+/// 打开目录对话框（macOS NSOpenPanel 仅允许选择文件夹；取消/不支持返回空串）。
+#[ffi(symbol = "lxpf_folder_dialog_open")]
+pub extern fn folder_dialog_open(): str;

@@ -1,6 +1,7 @@
 // Linc 视图模块 @view::chrome::controls：顶栏控件：折叠按钮、文件/Git 分段滑块、悬停与拖拽。
 
 use @editor::Editor
+use @view::chrome::global_bar::global_bar_chip_hit
 use @view::chrome::tabs::new_tab_hit
 use @view::chrome::tabs::tab_index_at
 use @view::layout::CHROME_EVENT_H
@@ -21,6 +22,11 @@ pub const CHROME_HOVER_NEW_TAB: i32 = 2i32
 pub const CHROME_HOVER_SCM: i32 = 3i32
 
 pub const CHROME_HOVER_FILES: i32 = 4i32
+
+/// 全局顶栏项目/分支胶囊 hover 区域。
+pub const CHROME_HOVER_GLOBAL_PROJECT: i32 = 5i32
+
+pub const CHROME_HOVER_GLOBAL_BRANCH: i32 = 6i32
 
 /// 侧栏视图切换按钮组（参照 Winc 活动栏图标）：文件与 Git 两个并排图标按钮，位于折叠按钮右侧。
 /// 贴侧栏右缘对齐（侧栏岛 x=6、宽 200、内容右内边距 4：胶囊右边 x=202，宽 54 → 左缘 148）。
@@ -68,8 +74,15 @@ pub fn chrome_toggle_hit(x: f32, y: f32): bool {
     return x >= CHROME_TOGGLE_X && x < CHROME_TOGGLE_X + CHROME_TOGGLE_SIZE && y >= top && y < top + CHROME_TOGGLE_SIZE
 }
 
-/// 顶栏 hover 区域（0=无，1=折叠按钮，2=+ 按钮）。
+/// 顶栏 hover 区域（0=无，1=折叠按钮，2=+ 按钮，3=Git 视图，4=文件视图，5/6=全局项目/分支胶囊）。
 pub fn chrome_hover_at(ed: &Editor, x: f32, y: f32): i32 {
+    let global_chip = global_bar_chip_hit(ed, x, y)
+    if global_chip == 1i32 {
+        return CHROME_HOVER_GLOBAL_PROJECT
+    }
+    if global_chip == 2i32 {
+        return CHROME_HOVER_GLOBAL_BRANCH
+    }
     if chrome_toggle_hit(x, y) {
         return CHROME_HOVER_TOGGLE
     }
@@ -90,7 +103,7 @@ pub fn chrome_drag_at(ed: &Editor, x: f32, y: f32, width: f32): bool {
     if y < 0.0f32 || y >= CHROME_EVENT_H || x < 0.0f32 || (width > 0.0f32 && x >= width) {
         return false
     }
-    if chrome_toggle_hit(x, y) || sidebar_files_toggle_hit(ed, x, y) || sidebar_scm_toggle_hit(ed, x, y) || new_tab_hit(ed, x, y) || tab_index_at(ed, x, y) >= 0i64 {
+    if global_bar_chip_hit(ed, x, y) != 0i32 || chrome_toggle_hit(x, y) || sidebar_files_toggle_hit(ed, x, y) || sidebar_scm_toggle_hit(ed, x, y) || new_tab_hit(ed, x, y) || tab_index_at(ed, x, y) >= 0i64 {
         return false
     }
     return true

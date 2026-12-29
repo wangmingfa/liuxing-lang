@@ -18,6 +18,7 @@ pub const PALETTE_GIT_STATUS: i32 = 9
 pub const PALETTE_GIT_DIFF: i32 = 10
 pub const PALETTE_COMMIT: i32 = 11
 pub const PALETTE_GIT_HISTORY: i32 = 12
+pub const PALETTE_NEW_BRANCH: i32 = 13
 
 pub const CMD_SETTINGS: str = "settings"
 pub const CMD_SAVE: str = "save"

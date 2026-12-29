@@ -8,6 +8,7 @@ use @palette::PALETTE_PROJECT_REPLACE
 use @palette::PALETTE_PROJECT_SEARCH
 use @palette::PALETTE_CODE_ACTIONS
 use @palette::PALETTE_COMMIT
+use @palette::PALETTE_NEW_BRANCH
 use @palette::PALETTE_DIAGNOSTICS
 use @palette::PALETTE_GIT_DIFF
 use @palette::PALETTE_GIT_HISTORY
@@ -78,6 +79,9 @@ pub fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme):
     if ed.palette_kind == PALETTE_COMMIT {
         ph = 150.0f32
     }
+    if ed.palette_kind == PALETTE_NEW_BRANCH {
+        ph = 150.0f32
+    }
     if ed.palette_kind == PALETTE_GIT_HISTORY {
         ph = 300.0f32
     }
@@ -111,6 +115,8 @@ pub fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme):
         "Diff"
     } else if ed.palette_kind == PALETTE_COMMIT {
         "Commit Changes"
+    } else if ed.palette_kind == PALETTE_NEW_BRANCH {
+        "New Branch"
     } else if ed.palette_kind == PALETTE_GIT_HISTORY {
         "File History"
     } else {
@@ -134,6 +140,9 @@ pub fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme):
         let staged = @git::git_staged_count(&ed.git)
         header = "Commit  ·  " + to_string(staged) + " staged change(s)"
     }
+    if ed.palette_kind == PALETTE_NEW_BRANCH {
+        header = "Branch  ·  从 " + ed.git.branch + " 新建并切换"
+    }
     if ed.palette_kind == PALETTE_GIT_HISTORY {
         header = "History  ·  " + ed.git_history_path + "  ·  " + to_string(ed.palette_items.len() as i64) + " commits"
     }
@@ -144,6 +153,8 @@ pub fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme):
         "Rename: "
     } else if ed.palette_kind == PALETTE_COMMIT {
         "Message: "
+    } else if ed.palette_kind == PALETTE_NEW_BRANCH {
+        "Branch: "
     } else if ed.palette_kind == PALETTE_GIT_DIFF {
         "Diff  "
     } else if ed.palette_kind == PALETTE_PROJECT_REPLACE && ed.replace_field {
@@ -191,6 +202,8 @@ pub fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme):
         kids.push(plain_span_widget("Enter: apply rename · Esc: cancel", theme.muted_foreground, 12.0f32))
     } else if ed.palette_kind == PALETTE_COMMIT {
         kids.push(plain_span_widget("Enter: commit · Esc: cancel", theme.muted_foreground, 12.0f32))
+    } else if ed.palette_kind == PALETTE_NEW_BRANCH {
+        kids.push(plain_span_widget("Enter: create & checkout · Esc: cancel", theme.muted_foreground, 12.0f32))
     } else if ed.palette_kind == PALETTE_GIT_DIFF {
         kids.push(plain_span_widget("↑/↓ scroll diff · Esc: close", theme.muted_foreground, 12.0f32))
     } else if ed.palette_kind == PALETTE_GIT_HISTORY {
@@ -198,7 +211,7 @@ pub fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme):
     } else if ed.palette_kind == PALETTE_GIT_STATUS {
         kids.push(plain_span_widget("Enter: open · Alt+S stage/unstage · Alt+G diff · Esc: close", theme.muted_foreground, 12.0f32))
     }
-    if ed.palette_kind == PALETTE_RENAME || ed.palette_kind == PALETTE_COMMIT {
+    if ed.palette_kind == PALETTE_RENAME || ed.palette_kind == PALETTE_COMMIT || ed.palette_kind == PALETTE_NEW_BRANCH {
         // 输入型浮层不显示候选列表
     } else if n == 0usize {
         kids.push(plain_span_widget("No matches", theme.muted_foreground, 13.0f32))

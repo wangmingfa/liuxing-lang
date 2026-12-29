@@ -15,6 +15,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| Linc WebStorm 风格全局顶栏（项目名/分支名常驻与切换）：新增 `GLOBAL_BAR_H=36` 独立最上层全局栏与交通灯 y=18，第二层顶栏与两座岛整体下移 36pt；新建 `@view::chrome::global_bar` 自适应项目/分支胶囊、命中与菜单浮层，复用 `TabMenuState`；`@recent` 最近工作区持久化、`lxpf` 目录选择/当前可执行文件、`@git` checkout 命令与 `editor.lx` 以 `GIT_TASK_GLOBAL_BRANCHES`/`GIT_TASK_GLOBAL_CHECKOUT`（`lxui::task`）异步分支刷新/checkout、`PALETTE_NEW_BRANCH` 输入浮层、新窗口切换项目；`interaction_check::check_global_bar` 回归并修正旧几何断言；同步 README、设计稿 §89、PROGRESS 402 | wangmingfa | `feat/linc-global-bar` | 12-29 | 本提交 |
 | Linc 拖选文本低 FPS 修复：选区背景每行固定透明占位 + 选区容器/当前行淡底色始终占位，避免跨行拖选打乱 paint 列表；`lxui::damage` 脏区改多矩形合并 + 逐个裁剪重绘，避免选区行与底部状态栏两处脏区并成整窗包围盒；真实窗口拖选 HUD 17→48 FPS；同步 README、设计稿 §84、PROGRESS 395、踩坑 `docs/pitfalls/linc-selection-fps-damage-v1.md` | wangmingfa | `perf/linc-select-fps` | 12-28 | 本提交 |
 | 修复统一运行时滚轮事件漏填鼠标坐标导致所有面板无法滚动：`lxui/app_runtime.lx::run_window_loop` 的 `EVENT_SCROLL` 分支补 `mouse_x/mouse_y = event_mouse_x/y(window)`（原为 0 命中 `WHEEL_REGION_NONE`，只剩滚动条闪烁）；真实窗口 CGEvent 复测侧栏滚动恢复；同步 README、设计稿 §82、PROGRESS 393、踩坑 | wangmingfa | `fix/lxui-scroll-mouse-pos` | 12-28 | 本提交 |
 | Linc 高内存问题排查与修复：定位启动 blame 输出逐行 O(n²) 拼接产生约 2.7GB 中间字符串，且被 lx GC 函数级 keepbuf 兜到返回导致阈值抬到 3.68GB；`git.lx::parse_shell_output` 改 `Vec<str>.join`、`read_and_close_proc` 改 `chunks.join`，无头 committed/peak 3.08GB→118MB，真实窗口空闲 footprint 约 99MB 稳定；`check_git_integration` 补 3000 行输出回归；同步 README、设计稿 §79、PROGRESS 390、踩坑文档 | wangmingfa | `fix/linc-git-output-memory` | 12-28 | 本提交 |

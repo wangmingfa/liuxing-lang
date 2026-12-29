@@ -48,3 +48,7 @@ pub extern fn proc_sandbox_kind(): i32;
 /// 路径的绝对规范形式（realpath；失败时原样返回）。
 #[ffi(symbol = "lxpf_proc_abs_path", borrow = ["path"])]
 pub extern fn proc_abs_path(path: str): str;
+
+/// 当前进程可执行文件路径（用于以新工作区启动新窗口；失败返回空串）。
+#[ffi(symbol = "lxpf_proc_current_exe")]
+pub extern fn proc_current_exe(): str;

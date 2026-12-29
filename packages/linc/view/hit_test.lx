@@ -2,6 +2,7 @@
 
 use @editor::Editor
 use @settings::SETTINGS_PAGE_KEYS
+use @view::chrome::global_bar::global_bar_chip_hit
 use @view::chrome::controls::chrome_toggle_hit
 use @view::chrome::controls::sidebar_files_toggle_hit
 use @view::chrome::controls::sidebar_scm_toggle_hit
@@ -196,6 +197,13 @@ pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window
         return HitTarget::StatusTerminal
     }
     if y >= 0.0f32 && y < CHROME_EVENT_H {
+        let global_chip = global_bar_chip_hit(ed, x, y)
+        if global_chip == 1i32 {
+            return HitTarget::GlobalProject
+        }
+        if global_chip == 2i32 {
+            return HitTarget::GlobalBranch
+        }
         if chrome_toggle_hit(x, y) {
             return HitTarget::SidebarToggle
         }

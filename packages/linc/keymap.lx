@@ -240,6 +240,28 @@ fn handle_tab_menu_key(ed: &mut Editor, code: i32): bool {
     return true
 }
 
+/// 全局顶栏项目/分支下拉菜单打开时的按键路由（模态浮层）：Esc 关闭、上下切换选择、Enter 执行悬停项，
+/// 其余按键关闭菜单并吞掉（不落到编辑区/终端/Vim）。
+fn handle_global_menu_key(ed: &mut Editor, code: i32): bool {
+    if code == 53 {
+        return ed.close_global_menu()
+    }
+    if code == 125 {
+        let _ = ed.global_menu_move(1i32)
+        return true
+    }
+    if code == 126 {
+        let _ = ed.global_menu_move(-1i32)
+        return true
+    }
+    if code == 36 || code == 76 {
+        let _ = ed.global_menu_activate_hover()
+        return true
+    }
+    let _ = ed.close_global_menu()
+    return true
+}
+
 pub fn handle_key_event(
     ed: &mut Editor,
     code: i32,
@@ -252,6 +274,9 @@ pub fn handle_key_event(
     // 设置弹窗是模态只读浮层：按键优先交给设置页处理，不落到下面的编辑/面板路由。
     if ed.settings_open {
         return handle_settings_key(ed, code, ctrl, alt, cmd, shift, text)
+    }
+    if ed.global_menu.open {
+        return handle_global_menu_key(ed, code)
     }
     if ed.tab_menu.open {
         return handle_tab_menu_key(ed, code)
