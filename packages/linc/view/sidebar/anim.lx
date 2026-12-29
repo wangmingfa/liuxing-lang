@@ -173,8 +173,8 @@ pub fn sidebar_anim_fast_eligible(ed: &Editor, width: f32): bool {
     if ed.inline_blame_hover_hash.len() > 0usize || ed.inline_blame_hover_text.len() > 0usize {
         return false
     }
-    // HUD 被拖到顶栏快速重绘区之外时走完整帧，保证全局悬浮可出现在应用内任意位置。
-    if ed.hud_custom_pos && ed.hud_y + HUD_HEIGHT > CHROME_EVENT_H {
+    // HUD 显示且被拖到顶栏快速重绘区之外时走完整帧，保证全局悬浮可出现在应用内任意位置。
+    if ed.hud_visible && ed.hud_custom_pos && ed.hud_y + HUD_HEIGHT > CHROME_EVENT_H {
         return false
     }
     return true
@@ -357,10 +357,12 @@ fn build_anim_top_root(ed: &Editor, backing_w: f32, win_w: f32, win_h: f32, them
     let mut kids: Vec<Widget> = Vec::new()
     kids.push(build_chrome_at(ed, &theme, oq))
     kids.push(build_global_bar_window(ed, &theme, backing_w, oq, win_w))
-    let hud_x = oq + hud_screen_x(ed, win_w)
-    let hud_y = hud_screen_y(ed, win_h)
-    let hud_st = hud_style(&theme).absolute().left(hud_x).top(hud_y)
-    kids.push(single(ui`<hud text="${hud_label(hud)}" theme="${theme}" style="${hud_st}"/>`))
+    if ed.hud_visible {
+        let hud_x = oq + hud_screen_x(ed, win_w)
+        let hud_y = hud_screen_y(ed, win_h)
+        let hud_st = hud_style(&theme).absolute().left(hud_x).top(hud_y)
+        kids.push(single(ui`<hud text="${hud_label(hud)}" theme="${theme}" style="${hud_st}"/>`))
+    }
     return single(ui`<container direction="stack" w="${backing_w}" h="${CHROME_EVENT_H}">...${kids}</container>`)
 }
 

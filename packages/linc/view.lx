@@ -51,6 +51,9 @@ use @view::shell::build_shell
 /// 不参与布局、不挤压任何区域；胶囊本身可按下拖动，胶囊外区域照常穿透。
 pub fn build_shell_hud(ed: &Editor, width: f32, height: f32, scale: f32, hud: &HudState): Widget {
     let base = build_shell(ed, width, height, scale)
+    if !ed.hud_visible {
+        return base
+    }
     let theme = theme_for(ed.theme_name)
     let mut kids: Vec<Widget> = Vec::new()
     kids.push(base)

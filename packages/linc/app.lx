@@ -47,6 +47,8 @@ use @settings::SETTINGS_ROW_H
 use @settings::settings_font_menu_item_at
 use @settings::settings_font_menu_rect
 use @settings::settings_nav_item_at
+use @settings::SETTINGS_PAGE_DEBUG
+use @settings::settings_debug_row_at
 use @settings::SETTINGS_PAGE_KEYS
 use @selection::Position
 use @recent::recent_workspaces_touch
@@ -751,7 +753,7 @@ fn linc_on_tick(st: &mut LincState, now_ms: i64): TickResult {
     if !st.booted {
         linc_boot_services(&mut * st)
     }
-    set_hud_enabled(true)
+    set_hud_enabled(st.ed.hud_visible)
     let mut render_needed = st.force_render_next
     st.force_render_next = false
     if linc_motion_active() {
@@ -928,8 +930,8 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             blink_redraw_needed = true
         }
     }
-    let mut hud_pointer_capture = st.hud_dragging
-    if !hud_pointer_capture && kind == EVENT_MOUSE && ev.mouse_kind == MOUSE_DOWN {
+    let mut hud_pointer_capture = st.ed.hud_visible && st.hud_dragging
+    if !hud_pointer_capture && st.ed.hud_visible && kind == EVENT_MOUSE && ev.mouse_kind == MOUSE_DOWN {
         if hud_hit_at(&st.ed, ev.mouse_x, ev.mouse_y, st.cur_w as f32, st.cur_h as f32) {
             hud_pointer_capture = true
         }
@@ -1212,6 +1214,17 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                         changed = true
                     }
                 }
+                if st.ed.settings_page == SETTINGS_PAGE_DEBUG {
+                    let mut hover = 0i32
+                    let over_hud_row = settings_debug_row_at(mx, my, ww, wh, 0.0f32)
+                    if over_hud_row {
+                        hover = 1i32
+                    }
+                    if st.ed.settings_hover_control != hover {
+                        st.ed.settings_hover_control = hover
+                        changed = true
+                    }
+                }
                 let mut menu_hover = -1i32
                 if st.ed.settings_font_menu_open {
                     menu_hover = settings_font_menu_item_at(mx, my, ww, wh, st.ed.settings_scroll)
@@ -1314,6 +1327,19 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                                 if st.ed.settings_adjust_font_weight(100i32) {
                                     changed = true
                                 }
+                            }
+                        }
+                        if st.ed.settings_page == SETTINGS_PAGE_DEBUG {
+                            let over_hud_row = settings_debug_row_at(mx, my, ww, wh, 0.0f32)
+                            if over_hud_row {
+                                let toggled = st.ed.toggle_hud_visible()
+                                if toggled {
+                                    st.hud_dragging = false
+                                    changed = true
+                                }
+                            } else if st.ed.settings_hover_control != 0i32 {
+                                st.ed.settings_hover_control = 0i32
+                                changed = true
                             }
                         }
                     },

@@ -1,4 +1,4 @@
-// Linc 设置弹窗的数据与几何（参照 Winc 设置浮层）：外观页 + 快捷键页。
+// Linc 设置弹窗的数据与几何（参照 Winc 设置浮层）：外观页 + 快捷键页 + 调试页。
 //
 // 外观页布局完全对齐 Winc winc-layout settings/pages.rs 的 Appearance 页；快捷键页支持
 // 键位方案下拉、按功能名/快捷键搜索、行级改绑录制与还原。本文件是纯 lx，不依赖
@@ -56,10 +56,16 @@ pub const SETTINGS_ROW_CTRL_GAP: f32 = 6.0f32
 pub const SETTINGS_CAPTURE_CHIP_W: f32 = 92.0f32
 pub const SETTINGS_EMPTY_H: f32 = 64.0f32
 
-/// 设置页标识（导航顺序与 Winc 一致：外观在前、快捷键在后）。
+/// 设置页标识（导航顺序：外观 → 快捷键 → 调试）。
 pub const SETTINGS_PAGE_APPEARANCE: i32 = 0i32
 pub const SETTINGS_PAGE_KEYS: i32 = 1i32
-pub const SETTINGS_PAGE_COUNT: i32 = 2i32
+pub const SETTINGS_PAGE_DEBUG: i32 = 2i32
+pub const SETTINGS_PAGE_COUNT: i32 = 3i32
+
+/// 调试页布局：顶部 12pt + 分组标题 26pt + HUD 行 54pt + 底部 24pt。
+pub const SETTINGS_DEBUG_ROW_H: f32 = 54.0f32
+pub const SETTINGS_DEBUG_GROUP_Y: f32 = 38.0f32
+pub const SETTINGS_DEBUG_CONTENT_H: f32 = 116.0f32
 
 /// Winc Appearance 页几何常量（对齐 winc-layout/settings.rs、controls.rs）。
 pub const SETTINGS_APP_ROW_H: f32 = 40.0f32
@@ -103,12 +109,18 @@ pub fn settings_page_title(page: i32): str {
     if page == SETTINGS_PAGE_APPEARANCE {
         return "外观"
     }
+    if page == SETTINGS_PAGE_DEBUG {
+        return "调试"
+    }
     return "快捷键"
 }
 
 pub fn settings_page_icon(page: i32): str {
     if page == SETTINGS_PAGE_APPEARANCE {
         return "sliders"
+    }
+    if page == SETTINGS_PAGE_DEBUG {
+        return "bug"
     }
     return "keyboard"
 }
@@ -430,6 +442,9 @@ pub fn settings_content_height_for(page: i32): f32 {
     if page == SETTINGS_PAGE_APPEARANCE {
         return SETTINGS_APP_CONTENT_H
     }
+    if page == SETTINGS_PAGE_DEBUG {
+        return SETTINGS_DEBUG_CONTENT_H
+    }
     return settings_content_height()
 }
 
@@ -489,7 +504,24 @@ pub fn settings_clamp_scroll(scroll: f32, window_height: f32): f32 {
     return settings_clamp_scroll_for(SETTINGS_PAGE_KEYS, scroll, window_height)
 }
 
-/// 侧栏导航项矩形（index 0 = 外观，1 = 快捷键；窗口坐标）。
+/// 调试页 HUD 行矩形（整行可点击切换，窗口坐标，含滚动偏移）。
+pub fn settings_debug_row_rect(window_width: f32, window_height: f32, scroll: f32): SettingsRect {
+    let list = settings_list_rect(window_width, window_height)
+    let sc = settings_clamp_scroll_for(SETTINGS_PAGE_DEBUG, scroll, window_height)
+    let mut w = list.w - SETTINGS_PAD * 2.0f32
+    if w < 0.0f32 {
+        w = 0.0f32
+    }
+    return SettingsRect { x: list.x + SETTINGS_PAD, y: list.y + SETTINGS_DEBUG_GROUP_Y - sc, w: w, h: SETTINGS_DEBUG_ROW_H }
+}
+
+/// 调试页 HUD 行命中（纯几何，不持有 Editor 借用；窗口坐标）。
+pub fn settings_debug_row_at(x: f32, y: f32, window_width: f32, window_height: f32, scroll: f32): bool {
+    let row = settings_debug_row_rect(window_width, window_height, scroll)
+    return settings_rect_contains(&row, x, y)
+}
+
+/// 侧栏导航项矩形（index 0 = 外观，1 = 快捷键，2 = 调试；窗口坐标）。
 pub fn settings_nav_item_rect(window_width: f32, window_height: f32, index: i32): SettingsRect {
     let card = settings_card_rect(window_width, window_height)
     let nav_w = settings_nav_width(card.w)

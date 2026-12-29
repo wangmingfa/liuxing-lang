@@ -46,6 +46,7 @@ use @settings::SETTINGS_HEADER_H
 use @settings::SETTINGS_ROW_H
 use @settings::SETTINGS_APP_ROW_H
 use @settings::SETTINGS_PAGE_APPEARANCE
+use @settings::SETTINGS_PAGE_COUNT
 use @settings::SETTINGS_PAGE_KEYS
 use @settings::settings_key_labels
 use @textfont::apply_ui_font_settings
@@ -662,6 +663,8 @@ pub struct Editor {
     pub tab_close_hover: i32,
     /// 状态栏 hover：0=无，1=终端图标，2=Git 日志图标（与 view 的 STATUS_HOVER_* 对齐）。
     pub status_hover: i32,
+    /// FPS HUD 是否显示（设置 → 调试 → 显示 FPS HUD；隐藏时不渲染且不拦截鼠标）。
+    pub hud_visible: bool,
     /// FPS HUD 全局悬浮位置：未拖动过时按右上角默认位置渲染（避让运行/设置按钮）。
     pub hud_custom_pos: bool,
     pub hud_x: f32,
@@ -670,7 +673,7 @@ pub struct Editor {
     pub hud_text: str,
     /// 鼠标是否悬停在编辑区行号栏（gutter）：只有悬停时才显示折叠按钮图标。
     pub gutter_hover: bool,
-    /// 设置弹窗（外观页 + 快捷键页）：开关、当前页、列表滚动像素、窗口高度与悬停态。
+    /// 设置弹窗（外观页 + 快捷键页 + 调试页）：开关、当前页、列表滚动像素、窗口高度与悬停态。
     pub settings_open: bool,
     pub settings_page: i32,
     pub settings_scroll: f32,
@@ -1183,6 +1186,7 @@ impl Editor {
             tab_hover: -1i32,
             tab_close_hover: -1i32,
             status_hover: 0i32,
+            hud_visible: true,
             hud_custom_pos: false,
             hud_x: 0.0f32,
             hud_y: 0.0f32,
@@ -2617,12 +2621,12 @@ impl Editor {
         return true
     }
 
-    /// 切换设置页（0=外观，1=快捷键）：重置滚动、关闭字体菜单与悬停态。
+    /// 切换设置页（0=外观，1=快捷键，2=调试）：重置滚动、关闭字体菜单与悬停态。
     fn settings_set_page(&mut self, page: i32): bool {
         if !self.settings_open || page == self.settings_page {
             return false
         }
-        if page < 0i32 || page >= 2i32 {
+        if page < 0i32 || page >= SETTINGS_PAGE_COUNT {
             return false
         }
         self.settings_page = page
@@ -4222,6 +4226,21 @@ impl Editor {
         }
         self.status_hover = next
         return true
+    }
+
+    /// 设置 FPS HUD 是否显示（设置 → 调试）；返回是否变化。
+    fn set_hud_visible(&mut self, visible: bool): bool {
+        if self.hud_visible == visible {
+            return false
+        }
+        self.hud_visible = visible
+        return true
+    }
+
+    /// 切换 FPS HUD 显示状态；返回是否变化。
+    fn toggle_hud_visible(&mut self): bool {
+        let next = !self.hud_visible
+        return self.set_hud_visible(next)
     }
 
     /// 设置 FPS HUD 自定义悬浮位置（窗口逻辑坐标）；首次拖动后永久脱离默认右上位置；返回是否变化。

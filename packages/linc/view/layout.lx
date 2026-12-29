@@ -192,7 +192,7 @@ pub fn hud_screen_y(ed: &Editor, height: f32): f32 {
 /// HUD 命中（窗口坐标）：HUD 全局悬浮且可拖动，胶囊区域拦截点击用于拖动；
 /// 胶囊外仍完全穿透不影响下方内容。
 pub fn hud_hit_at(ed: &Editor, x: f32, y: f32, width: f32, height: f32): bool {
-    if width <= 0.0f32 || height <= 0.0f32 {
+    if !ed.hud_visible || width <= 0.0f32 || height <= 0.0f32 {
         return false
     }
     let left = hud_screen_x(ed, width)

@@ -221,7 +221,10 @@ use linc::settings::SETTINGS_APP_ROW_H
 use linc::settings::SETTINGS_APP_CONTENT_H
 use linc::settings::SETTINGS_APP_FONT_FAMILY_Y
 use linc::settings::SETTINGS_FONT_MENU_ITEM_H
+use linc::settings::SETTINGS_DEBUG_CONTENT_H
 use linc::settings::SETTINGS_PAGE_APPEARANCE
+use linc::settings::SETTINGS_PAGE_DEBUG
+use linc::settings::settings_debug_row_rect
 use linc::settings::SETTINGS_PAGE_KEYS
 use linc::settings::settings_page_title
 use linc::settings::settings_page_icon
@@ -285,6 +288,7 @@ use linc::editor::GLOBAL_MENU_W
 use linc::palette::PALETTE_COMMIT
 use linc::palette::PALETTE_NEW_BRANCH
 use linc::view::panels::settings::settings_close_hit
+use linc::view::panels::settings::settings_debug_toggle_at
 use linc::view::panels::settings::settings_card_contains
 use linc::view::panels::settings::settings_scrollbar_geom
 use linc::view::panels::settings::settings_scrollbar_hit_at
@@ -5819,6 +5823,23 @@ fn check_hud_overlay() {
     }
     assert(inside > 200i64)
     assert(outside == 0i64)
+    // 调试页关闭 HUD：不再渲染浮层（与无 HUD 帧逐像素一致），且胶囊区域不再拦截鼠标。
+    assert(ed.set_hud_visible(false))
+    assert(!ed.hud_visible && !ed.set_hud_visible(false))
+    assert(!hud_hit_at(&ed, hud_screen_x(&ed, 640.0f32) + 4.0f32, hud_screen_y(&ed, 400.0f32) + 6.0f32, 640.0f32, 400.0f32))
+    let hidden = render_frame_hud(&ed, 640.0f32, 400.0f32, 1.0f32, &hud)
+    let mut hy = 0i64
+    while hy < h {
+        let mut hx = 0i64
+        while hx < w {
+            let off = ((hy * w + hx) * 4i64) as usize
+            assert(hidden.pixels[off] == before.pixels[off] && hidden.pixels[off + 1] == before.pixels[off + 1] && hidden.pixels[off + 2] == before.pixels[off + 2] && hidden.pixels[off + 3] == before.pixels[off + 3])
+            hx = hx + 1i64
+        }
+        hy = hy + 1i64
+    }
+    assert(ed.toggle_hud_visible())
+    assert(ed.hud_visible)
     // 浮层贴右上角但让开右上角设置按钮（右距 40），基础常量保持 HUD_RIGHT=10 / HUD_TOP=7。
     assert(HUD_RIGHT == 10.0f32 && HUD_TOP == 7.0f32)
     assert(top_hud_right(&ed) == TOP_ACTION_MARGIN + TOP_ACTION_SIZE + TOP_ACTION_GAP)
@@ -6294,16 +6315,20 @@ fn check_settings_dialog() {
     assert(ed.settings_scroll == max_app)
 
     // 外观页模型与导航/字体控件几何：页面标题、导航命中、字体族/字号/字重可交互。
-    assert(settings_page_title(SETTINGS_PAGE_APPEARANCE) == "外观" && settings_page_title(SETTINGS_PAGE_KEYS) == "快捷键")
-    assert(settings_page_icon(SETTINGS_PAGE_APPEARANCE) == "sliders" && settings_page_icon(SETTINGS_PAGE_KEYS) == "keyboard")
+    assert(settings_page_title(SETTINGS_PAGE_APPEARANCE) == "外观" && settings_page_title(SETTINGS_PAGE_KEYS) == "快捷键" && settings_page_title(SETTINGS_PAGE_DEBUG) == "调试")
+    assert(settings_page_icon(SETTINGS_PAGE_APPEARANCE) == "sliders" && settings_page_icon(SETTINGS_PAGE_KEYS) == "keyboard" && settings_page_icon(SETTINGS_PAGE_DEBUG) == "bug")
     assert(settings_content_height_for(SETTINGS_PAGE_APPEARANCE) == SETTINGS_APP_CONTENT_H)
+    assert(settings_content_height_for(SETTINGS_PAGE_DEBUG) == SETTINGS_DEBUG_CONTENT_H)
+    assert(settings_max_scroll_for(SETTINGS_PAGE_DEBUG, 640.0f32) == 0.0f32)
     assert(settings_content_height_for(SETTINGS_PAGE_APPEARANCE) < settings_content_height_for(SETTINGS_PAGE_KEYS))
     let ww = 960.0f32
     let hh = 640.0f32
     let nav0 = settings_nav_item_rect(ww, hh, 0i32)
     let nav1 = settings_nav_item_rect(ww, hh, 1i32)
+    let nav2 = settings_nav_item_rect(ww, hh, 2i32)
     assert(settings_nav_item_at(nav0.x + 10.0f32, nav0.y + 10.0f32, ww, hh) == 0i32)
     assert(settings_nav_item_at(nav1.x + 10.0f32, nav1.y + 10.0f32, ww, hh) == 1i32)
+    assert(settings_nav_item_at(nav2.x + 10.0f32, nav2.y + 10.0f32, ww, hh) == SETTINGS_PAGE_DEBUG)
     assert(settings_nav_item_at(-10.0f32, -10.0f32, ww, hh) == -1i32)
     let labels = settings_ui_font_labels()
     let paths = settings_ui_font_paths()
@@ -6351,6 +6376,21 @@ fn check_settings_dialog() {
     let no_menu = render_frame(&ed, ww, hh, 1.0f32)
     let menu_px = (((menu.y + 4.0f32 + SETTINGS_FONT_MENU_ITEM_H + 13.0f32) as i64 * 960i64 + (menu.x + 60.0f32) as i64) * 4i64) as usize
     assert(with_menu.pixels[menu_px] != no_menu.pixels[menu_px] || with_menu.pixels[menu_px + 1usize] != no_menu.pixels[menu_px + 1usize] || with_menu.pixels[menu_px + 2usize] != no_menu.pixels[menu_px + 2usize])
+    // 调试页：导航可切到第 3 页，只有 HUD 开关一行；点击整行切换 HUD 显示并改写开关像素。
+    assert(ed.settings_set_page(SETTINGS_PAGE_DEBUG))
+    assert(ed.settings_page == SETTINGS_PAGE_DEBUG && ed.settings_scroll == 0.0f32)
+    let debug_row = settings_debug_row_rect(ww, hh, 0.0f32)
+    assert(settings_debug_toggle_at(&ed, debug_row.x + 20.0f32, debug_row.y + 20.0f32, ww, hh))
+    assert(!settings_debug_toggle_at(&ed, debug_row.x + 20.0f32, debug_row.y - 20.0f32, ww, hh))
+    assert(ed.hud_visible)
+    let debug_on_frame = render_frame(&ed, ww, hh, 1.0f32)
+    assert(ed.toggle_hud_visible())
+    assert(!ed.hud_visible)
+    let debug_off_frame = render_frame(&ed, ww, hh, 1.0f32)
+    let sw_px = (((debug_row.y + debug_row.h * 0.5f32) as i64 * 960i64 + (debug_row.x + debug_row.w - 14.0f32 - 16.0f32) as i64) * 4i64) as usize
+    assert(debug_on_frame.pixels[sw_px] != debug_off_frame.pixels[sw_px] || debug_on_frame.pixels[sw_px + 1usize] != debug_off_frame.pixels[sw_px + 1usize] || debug_on_frame.pixels[sw_px + 2usize] != debug_off_frame.pixels[sw_px + 2usize])
+    assert(ed.toggle_hud_visible())
+    assert(ed.hud_visible)
     // 切到快捷键页再切回：重置滚动、内容不同；再回外观页做后续滚动渲染断言。
     assert(ed.settings_set_page(SETTINGS_PAGE_KEYS))
     assert(ed.settings_page == SETTINGS_PAGE_KEYS && ed.settings_scroll == 0.0f32)

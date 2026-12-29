@@ -11,6 +11,8 @@ use @settings::settings_appearance_font_row_rect
 use @settings::settings_card_rect
 use @settings::settings_clamp_scroll_for
 use @settings::settings_content_height_for
+use @settings::settings_debug_row_at
+use @settings::settings_debug_row_rect
 use @settings::settings_keys_clamp_scroll_for
 use @settings::settings_keys_content_height
 use @settings::settings_keys_max_scroll_for
@@ -50,9 +52,13 @@ use @settings::SETTINGS_FONT_FIELD_W
 use @settings::SETTINGS_FONT_MENU_ITEM_H
 use @settings::SETTINGS_NAV_GAP
 use @settings::SETTINGS_CAPTURE_CHIP_W
+use @settings::SETTINGS_DEBUG_CONTENT_H
+use @settings::SETTINGS_DEBUG_GROUP_Y
+use @settings::SETTINGS_DEBUG_ROW_H
 use @settings::SETTINGS_EMPTY_H
 use @settings::SETTINGS_PAGE_APPEARANCE
 use @settings::SETTINGS_PAGE_COUNT
+use @settings::SETTINGS_PAGE_DEBUG
 use @settings::SETTINGS_PAGE_KEYS
 use @settings::SETTINGS_BOTTOM_PAD
 use @settings::SETTINGS_CHIP_GAP
@@ -158,6 +164,14 @@ pub fn settings_font_control_at(ed: &Editor, x: f32, y: f32, window_width: f32, 
         return 5i32
     }
     return 0i32
+}
+
+/// 调试页 HUD 开关命中：整行（含右侧开关）可点击切换 HUD 显示。
+pub fn settings_debug_toggle_at(ed: &Editor, x: f32, y: f32, window_width: f32, window_height: f32): bool {
+    if !ed.settings_open || ed.settings_page != SETTINGS_PAGE_DEBUG {
+        return false
+    }
+    return settings_debug_row_at(x, y, window_width, window_height, ed.settings_scroll)
 }
 
 /// 设置弹窗关闭按钮命中（卡片标题栏右侧 28×28 按钮，距右/上 12pt 居中于 52pt 标题栏）。
@@ -930,6 +944,39 @@ fn settings_theme_grid(light: bool, group_w: f32, theme: &Theme): Widget {
     return single(ui`<container direction="stack" w="${ctrl_w}" h="${SETTINGS_APP_GRID_H - SETTINGS_INSET * 2.0f32}">...${kids}</container>`)
 }
 
+/// 调试页内容：暂时只有 HUD 功能项，右侧复用 lxui 原生 switch（32×18）并支持整行点击切换。
+fn build_settings_debug_content(ed: &Editor, theme: &Theme, group_w: f32): Widget {
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(settings_appearance_node(SETTINGS_TOP_PAD, group_w, SETTINGS_TITLE_H, settings_appearance_heading("HUD", group_w, theme)))
+    let sw_w = 32.0f32
+    let sw_h = 18.0f32
+    let sw = Widget::switch(Style::default().w(sw_w).h(sw_h), ed.hud_visible)
+    let sw_cx = group_w - SETTINGS_INSET - sw_w
+    let sw_cy = (SETTINGS_DEBUG_ROW_H - sw_h) * 0.5f32
+    let row = settings_appearance_row(
+        "显示 FPS HUD",
+        "在应用内显示实时帧率悬浮胶囊，可拖动到任意位置",
+        group_w,
+        SETTINGS_DEBUG_ROW_H,
+        theme,
+        sw,
+        sw_cx,
+        sw_cy,
+        sw_w,
+        sw_h,
+        false,
+    )
+    let mut rk: Vec<Widget> = Vec::new()
+    rk.push(row)
+    let mut group_bg = theme.foreground.alpha(0.035f32)
+    if ed.settings_hover_control == 1i32 {
+        group_bg = theme.foreground.alpha(0.07f32)
+    }
+    let group = single(ui`<container direction="stack" w="${group_w}" h="${SETTINGS_DEBUG_ROW_H}" bg="${group_bg}" rounded="${SETTINGS_RADIUS_GROUP}">...${rk}</container>`)
+    kids.push(settings_appearance_node(SETTINGS_DEBUG_GROUP_Y, group_w, SETTINGS_DEBUG_ROW_H, group))
+    return single(ui`<container direction="stack" w="${group_w}" h="${SETTINGS_DEBUG_CONTENT_H}" p="0">...${kids}</container>`)
+}
+
 /// 外观页完整滚动内容（六组，高度固定 1450pt，对齐 Winc 当前布局）。
 fn build_settings_appearance_content(ed: &Editor, theme: &Theme, group_w: f32): Widget {
     let mut kids: Vec<Widget> = Vec::new()
@@ -1115,7 +1162,7 @@ pub fn build_settings_modal(ed: &Editor, width: f32, height: f32, theme: &Theme,
     let nav_bg_style = Style::column().absolute().left(0.0f32).top(0.0f32).w(nav_w).h(card.h).bg(nav_bg).rounded_l(SETTINGS_RADIUS_CARD)
     card_kids.push(single(ui`<boxed style="${nav_bg_style}"/>`))
 
-    // 左侧导航：外观 / 快捷键（顺序对齐 Winc；点击由 app 用 settings_nav_item_at 命中）。
+    // 左侧导航：外观 / 快捷键 / 调试（点击由 app 用 settings_nav_item_at 命中）。
     let mut ni = 0i32
     while ni < SETTINGS_PAGE_COUNT {
         let nr = settings_nav_item_rect(width, height, ni)
@@ -1166,6 +1213,8 @@ pub fn build_settings_modal(ed: &Editor, width: f32, height: f32, theme: &Theme,
     let mut list_kids: Vec<Widget> = Vec::new()
     if ed.settings_page == SETTINGS_PAGE_APPEARANCE {
         list_kids.push(build_settings_appearance_content(ed, theme, group_area_w))
+    } else if ed.settings_page == SETTINGS_PAGE_DEBUG {
+        list_kids.push(build_settings_debug_content(ed, theme, group_area_w))
     } else {
         let groups = filtered_shortcut_groups(&ed.keymap, ed.settings_search)
         list_kids.push(single(ui`<boxed w="1" h="${SETTINGS_TOP_PAD}"/>`))
