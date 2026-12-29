@@ -138,7 +138,15 @@ use @git::parse_git_log_commits_shell
 use @git::git_log_branch_full
 use @git::git_log_panel_data
 use @git::git_stashes
+use @git::git_stashes_command
 use @git::git_worktrees
+use @git::git_worktrees_command
+use @git::git_status_command
+use @git::git_latest_commit_command
+use @git::parse_git_status_shell
+use @git::parse_git_stashes_shell
+use @git::parse_git_worktrees_shell
+use @git::parse_git_latest_commit_shell
 use @git::find_git_file
 use @git::git_abs_path
 use @git::git_commit
@@ -301,6 +309,10 @@ const GIT_ASYNC_SLOT_BRANCHES: i64 = 1i64
 const GIT_ASYNC_SLOT_COMMITS: i64 = 2i64
 const GIT_ASYNC_SLOT_DETAIL: i64 = 3i64
 const GIT_ASYNC_SLOT_BLAME: i64 = 4i64
+const GIT_ASYNC_SLOT_STATUS: i64 = 5i64
+const GIT_ASYNC_SLOT_WORKTREES: i64 = 6i64
+const GIT_ASYNC_SLOT_STASHES: i64 = 7i64
+const GIT_ASYNC_SLOT_LATEST: i64 = 8i64
 
 /// 记录一次点击并返回连击次数：1 单击、2 双击、3 三击，连续第 4 次重新从 1 开始。
 /// 与上一次点击间隔小于 400ms 且横纵位移都小于 4px 才算连击。
@@ -602,6 +614,10 @@ pub struct Editor {
     pub git_log_detail_hash: str,
     pub git_log_file_selected: i64,
     /// 异步 Git 日志加载状态（lxui::async_job 标准）：面板打开立即返回，结果由事件循环 tick 应用。
+    /// Source Control 侧栏数据（status/工作树/储藏/最近提交）异步刷新状态。
+    pub git_scm_loading: bool,
+    pub git_scm_generation: i64,
+    pub git_scm_pending: i64,
     pub git_log_loading: bool,
     pub git_log_branches_loading: bool,
     pub git_log_detail_loading: bool,
@@ -751,6 +767,9 @@ impl Editor {
             git_log_files: Vec::new(),
             git_log_detail_hash: "",
             git_log_file_selected: -1i64,
+            git_scm_loading: false,
+            git_scm_generation: 0i64,
+            git_scm_pending: 0i64,
             git_log_loading: false,
             git_log_branches_loading: false,
             git_log_detail_loading: false,
@@ -3503,6 +3522,11 @@ impl Editor {
         // 取消在途的异步日志/详情任务，避免旧结果回填到已清空的面板。
         let _ = async_jobs_cancel_slot(&mut self.async_jobs, GIT_ASYNC_SLOT_BRANCHES)
         let _ = async_jobs_cancel_slot(&mut self.async_jobs, GIT_ASYNC_SLOT_COMMITS)
+        let _ = async_jobs_cancel_slot(&mut self.async_jobs, GIT_ASYNC_SLOT_STATUS)
+        let _ = async_jobs_cancel_slot(&mut self.async_jobs, GIT_ASYNC_SLOT_WORKTREES)
+        let _ = async_jobs_cancel_slot(&mut self.async_jobs, GIT_ASYNC_SLOT_STASHES)
+        let _ = async_jobs_cancel_slot(&mut self.async_jobs, GIT_ASYNC_SLOT_LATEST)
+        self.git_scm_generation = self.git_scm_generation + 1i64
         self.git_log_generation = self.git_log_generation + 1i64
         self.git_log_loading = false
         self.git_log_branches_loading = false
@@ -3517,6 +3541,8 @@ impl Editor {
         self.git_log_scroll = 0usize
         self.git_log_branch_scroll = 0usize
         self.git_log_detail_scroll = 0usize
+        self.git_scm_loading = false
+        self.git_scm_pending = 0i64
         self.git_log_clear_detail()
     }
 
@@ -3635,6 +3661,49 @@ impl Editor {
         self.git_log_select_commit(sel)
     }
 
+    /// 非阻塞刷新 Source Control 侧栏数据：status / 工作树 / 储藏 / 最近提交并行提交后台任务，
+    /// 立即返回；完成后在 poll_async_jobs 按 generation 落地，不在 UI 线程同步 wait 子进程。
+    fn schedule_git_scm_refresh(&mut self) {
+        self.git_scm_generation = self.git_scm_generation + 1i64
+        let gen = self.git_scm_generation
+        if !git_repo_detect(self.workspace.root) {
+            self.git_scm_loading = false
+            self.git_scm_pending = 0i64
+            self.git_worktrees = Vec::new()
+            self.git_stashes = Vec::new()
+            self.git_latest = GitCommit { hash: "", date: "", subject: "" }
+            return
+        }
+        let root = self.workspace.root
+        self.git_scm_loading = true
+        let mut pending = 0i64
+        if async_jobs_submit(&mut self.async_jobs, GIT_ASYNC_SLOT_STATUS, gen, git_status_command(root)) {
+            pending = pending + 1i64
+        }
+        if async_jobs_submit(&mut self.async_jobs, GIT_ASYNC_SLOT_WORKTREES, gen, git_worktrees_command(root)) {
+            pending = pending + 1i64
+        }
+        if async_jobs_submit(&mut self.async_jobs, GIT_ASYNC_SLOT_STASHES, gen, git_stashes_command(root)) {
+            pending = pending + 1i64
+        }
+        if async_jobs_submit(&mut self.async_jobs, GIT_ASYNC_SLOT_LATEST, gen, git_latest_commit_command(root)) {
+            pending = pending + 1i64
+        }
+        self.git_scm_pending = pending
+        if pending == 0i64 {
+            self.git_scm_loading = false
+        }
+    }
+
+    fn finish_git_scm_job(&mut self) {
+        if self.git_scm_pending > 0i64 {
+            self.git_scm_pending = self.git_scm_pending - 1i64
+        }
+        if self.git_scm_pending == 0i64 {
+            self.git_scm_loading = false
+        }
+    }
+
     /// 非阻塞刷新 Git 日志面板：立即提交分支/提交两个后台任务并返回，绝不等待子进程。
     fn refresh_git_panels(&mut self) {
         if !git_repo_detect(self.workspace.root) {
@@ -3653,16 +3722,9 @@ impl Editor {
         if self.git_log_selected.len() == 0usize && self.git_log_pending_open_hash.len() == 0usize {
             self.git_log_clear_detail()
         }
-        // 工作树/储藏/最近提交只供 Source Control 侧栏使用；仅打开底部日志面板时省掉这几次 git 子进程。
+        // 工作树/储藏/最近提交与 status 只供 Source Control 侧栏使用，全部走后台任务，禁止在 UI 线程同步跑 git。
         if self.sidebar_git {
-            self.git_worktrees = git_worktrees(root)
-            self.git_stashes = git_stashes(root)
-            let latest = git_log(root, "")
-            if latest.len() > 0usize {
-                self.git_latest = latest[0]
-            } else {
-                self.git_latest = GitCommit { hash: "", date: "", subject: "" }
-            }
+            self.schedule_git_scm_refresh()
         }
         let bcmd = git_log_branches_command(root)
         let bok = async_jobs_submit(&mut self.async_jobs, GIT_ASYNC_SLOT_BRANCHES, gen, bcmd)
@@ -3686,6 +3748,9 @@ impl Editor {
         async_jobs_cancel_all(&mut self.async_jobs)
         self.git_blame_generation = self.git_blame_generation + 1i64
         self.git_blame_path = ""
+        self.git_scm_generation = self.git_scm_generation + 1i64
+        self.git_scm_loading = false
+        self.git_scm_pending = 0i64
         self.git_log_loading = false
         self.git_log_branches_loading = false
         self.git_log_detail_loading = false
@@ -3759,6 +3824,50 @@ impl Editor {
                             } else {
                                 self.git_log_load_error = "提交详情加载失败"
                             }
+                            changed = true
+                        }
+                    } else if ev.slot == GIT_ASYNC_SLOT_STATUS {
+                        if ev.generation == self.git_scm_generation {
+                            if ev.state == ASYNC_JOB_DONE && ev.exit_code == 0i64 {
+                                let text = async_job_text(&ev)
+                                self.git = parse_git_status_shell(text)
+                            } else {
+                                self.git = empty_git_status()
+                            }
+                            self.finish_git_scm_job()
+                            changed = true
+                        }
+                    } else if ev.slot == GIT_ASYNC_SLOT_WORKTREES {
+                        if ev.generation == self.git_scm_generation {
+                            if ev.state == ASYNC_JOB_DONE && ev.exit_code == 0i64 {
+                                let text = async_job_text(&ev)
+                                self.git_worktrees = parse_git_worktrees_shell(text)
+                            } else {
+                                self.git_worktrees = Vec::new()
+                            }
+                            self.finish_git_scm_job()
+                            changed = true
+                        }
+                    } else if ev.slot == GIT_ASYNC_SLOT_STASHES {
+                        if ev.generation == self.git_scm_generation {
+                            if ev.state == ASYNC_JOB_DONE && ev.exit_code == 0i64 {
+                                let text = async_job_text(&ev)
+                                self.git_stashes = parse_git_stashes_shell(text)
+                            } else {
+                                self.git_stashes = Vec::new()
+                            }
+                            self.finish_git_scm_job()
+                            changed = true
+                        }
+                    } else if ev.slot == GIT_ASYNC_SLOT_LATEST {
+                        if ev.generation == self.git_scm_generation {
+                            if ev.state == ASYNC_JOB_DONE && ev.exit_code == 0i64 {
+                                let text = async_job_text(&ev)
+                                self.git_latest = parse_git_latest_commit_shell(text)
+                            } else {
+                                self.git_latest = GitCommit { hash: "", date: "", subject: "" }
+                            }
+                            self.finish_git_scm_job()
                             changed = true
                         }
                     }
@@ -4007,7 +4116,8 @@ impl Editor {
         if !self.show_sidebar {
             self.toggle_sidebar()
         }
-        self.refresh_git()
+        // 切换侧栏绝不阻塞 UI 线程：status/工作树/储藏/最近提交提交后台任务，下一帧立即绘制。
+        self.schedule_git_scm_refresh()
         self.status = "Source Control"
         return true
     }

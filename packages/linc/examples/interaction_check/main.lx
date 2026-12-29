@@ -1182,6 +1182,39 @@ fn check_damage_redraw() {
     let resized = render_frame_cached(&ed, 400.0f32, 220.0f32, 1.0f32, &mut state, &mut bmp)
     assert(resized.redrawn && resized.damaged == 88000.0f32)
     assert(bmp.width == 400 && bmp.height == 220)
+
+    // 拖选跨行：每行选区背景固定占位（不因选区行数变化打乱绘制列表），
+    // 且跨行产生的多处脏区分别重绘；增量帧像素必须与整帧全新渲染一致。
+    let mut sel_ed = Editor::new(".")
+    let mut text = ""
+    let mut li = 0usize
+    while li < 20usize {
+        text = text + "abcdefghijklmnopqrst\n"
+        li = li + 1usize
+    }
+    let _ = sel_ed.open_text("/tmp/drag_sel_damage.lx", text)
+    sel_ed.show_sidebar = false
+    sel_ed.viewport_lines = viewport_lines_for(200.0f32)
+    sel_ed.viewport_top = 0
+    assert(sel_ed.select_range(Position::new(0usize, 1usize), Position::new(0usize, 3usize)))
+    let mut sel_state = frame_state_new()
+    let mut sel_bmp = frame_bitmap_new()
+    let sel_first = render_frame_cached(&sel_ed, 320.0f32, 200.0f32, 1.0f32, &mut sel_state, &mut sel_bmp)
+    assert(sel_first.redrawn)
+    let mut line = 1usize
+    while line < 10usize {
+        assert(sel_ed.select_range(Position::new(0usize, 1usize), Position::new(line, 5usize)))
+        let step = render_frame_cached(&sel_ed, 320.0f32, 200.0f32, 1.0f32, &mut sel_state, &mut sel_bmp)
+        assert(step.redrawn && step.damaged < 64000.0f32 * 0.5f32)
+        line = line + 1usize
+    }
+    let sel_fresh = render_frame(&sel_ed, 320.0f32, 200.0f32, 1.0f32)
+    assert(sel_bmp.pixels.len() == sel_fresh.pixels.len())
+    let mut pi = 0usize
+    while pi < sel_bmp.pixels.len() {
+        assert(sel_bmp.pixels[pi] == sel_fresh.pixels[pi])
+        pi = pi + 1usize
+    }
 }
 
 fn check_ime_composition() {
@@ -3874,7 +3907,14 @@ fn check_git_panels() {
     // 左侧 Source Control：顶栏切换按钮、分支/文件/工作树/储藏行与视口行数扣减。
     assert(ed.dispatch_action("git_source_control"))
     assert(ed.sidebar_git && ed.show_sidebar)
-    assert(ed.git_worktrees.len() >= 1usize)
+    // 切换必须非阻塞：立即返回并挂起后台任务，不能同步等待 status/工作树/储藏/最近提交。
+    assert(ed.git_scm_loading && ed.has_pending_async_jobs())
+    pump_editor_async(&mut ed)
+    assert(!ed.git_scm_loading && !ed.has_pending_async_jobs())
+    assert(ed.git_worktrees.len() >= 1usize && ed.git_worktrees[0].is_current)
+    assert(ed.git_stashes.len() == 1usize)
+    assert(ed.git_latest.hash.len() > 0usize && ed.git_latest.subject == "feat: add b")
+    assert(ed.git.available && ed.git.branch == "feat/panel")
     match hit_test_in_height(&ed, 20.0f32, sidebar_items_top() + SIDEBAR_ITEM_H * 2.5f32, w, h) {
         HitTarget::ScmFile(idx) => { assert(idx == 0usize) },
         _ => { assert(false) },
@@ -4507,7 +4547,7 @@ fn check_immersive_chrome() {
     assert(tab_hover_at(&ed, tab_x_at(&ed, 1usize) + 12.0f32, tab_y) == 1i32)
 
     // 顶栏空白拖拽区：不在按钮/标签上时为 true；按钮、标签和正文区域为 false。
-    assert(chrome_drag_at(&ed, 150.0f32, tab_y, 960.0f32))
+    assert(chrome_drag_at(&ed, 120.0f32, tab_y, 960.0f32))
     assert(chrome_drag_at(&ed, nx + 30.0f32, tab_y, 960.0f32))
     assert(!chrome_drag_at(&ed, CHROME_TOGGLE_X + 4.0f32, tab_y, 960.0f32))
     assert(!chrome_drag_at(&ed, tab_x_at(&ed, 1usize) + 12.0f32, tab_y, 960.0f32))

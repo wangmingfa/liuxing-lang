@@ -1109,17 +1109,32 @@ fn rect_area(r: &Rect): f32 {
 /// 渲染一帧并做 damaged 跟踪：与上一帧比较节点 ink/哈希，累加变化面积；
 /// `damaged == 0` 时跳过绘制（`redrawn == false`），主题/尺寸/倍率变化或首帧全量重绘；
 /// 局部变化时只重绘脏矩形（变化节点新旧 ink 并集 + 2px 余量），其余像素复用上一帧。
-fn damage_add(dirty: &mut Rect, damaged: &mut f32, r: &Rect, pad: f32) {
+fn damage_add(dirty: &mut Vec<Rect>, damaged: &mut f32, r: &Rect, pad: f32) {
     if r.width <= 0.0f32 || r.height <= 0.0f32 {
         return
     }
     let mut q = r.inset(-pad, -pad)
     *damaged = *damaged + rect_area(&q)
-    *dirty = dirty.union(&q)
+    // 合并相交或相邻的脏矩形；不相交且合并会让包围盒明显变大时保留为独立区域，
+    // 避免两处远离的改动（如选区行 + 底部状态栏）取一个整窗包围盒导致整屏重绘。
+    let mut i = 0usize
+    while i < dirty.len() {
+        let u = dirty[i].union(&q)
+        let ua = rect_area(&u)
+        let sum = rect_area(&dirty[i]) + rect_area(&q)
+        if ua <= sum + 1.0f32 {
+            q = u
+            let _ = dirty.remove(i)
+            i = 0usize
+        } else {
+            i = i + 1usize
+        }
+    }
+    dirty.push(q)
 }
 
 /// 两个矩形对称差（最多 4 条条带）累加为脏区；适合纯色盒高度/位置变化只重绘变化条带。
-fn damage_symdiff(dirty: &mut Rect, damaged: &mut f32, a: &Rect, b: &Rect, pad: f32) {
+fn damage_symdiff(dirty: &mut Vec<Rect>, damaged: &mut f32, a: &Rect, b: &Rect, pad: f32) {
     let inter = a.intersect(b)
     if inter.width <= 0.0f32 || inter.height <= 0.0f32 {
         damage_add(&mut * dirty, &mut * damaged, a, pad)
@@ -1165,7 +1180,7 @@ pub fn render_frame(state: &mut FrameState, bmp: &mut Bitmap, root: &Widget, tre
     collect_paints(root, tree, &mut cursor, scale, &window, &mut paints, 400u16, 0i8, 0i8, false, false, 1.0f32, 1.0f32, 0.0f32, 0.0f32, theme_key, theme.disabled_opacity, 0u64)
     let mut damaged = 0.0f32
     let full = !state.has_frame || state.theme_key != theme_key || state.width != width || state.height != height || state.scale != scale
-    let mut dirty = Rect::zero()
+    let mut dirty: Vec<Rect> = Vec::new()
     if full {
         damaged = width * height
     } else {
@@ -1188,20 +1203,16 @@ pub fn render_frame(state: &mut FrameState, bmp: &mut Bitmap, root: &Widget, tre
                     } else if cur.kind == prev.kind && cur.kind == 3u8 && cur.look == prev.look {
                         // 透明非裁剪结构容器自身不绘制；子节点各自负责自身脏区。
                     } else {
-                        damaged = damaged + rect_area(&cur.ink)
-                        dirty = dirty.union(&cur.ink)
+                        damage_add(&mut dirty, &mut damaged, &cur.ink, 2.0f32)
                         if !rect_eq(&cur.ink, &prev.ink) {
-                            damaged = damaged + rect_area(&prev.ink)
-                            dirty = dirty.union(&prev.ink)
+                            damage_add(&mut dirty, &mut damaged, &prev.ink, 2.0f32)
                         }
                     }
                 }
             } else if has_now {
-                damaged = damaged + rect_area(&paints[i].ink)
-                dirty = dirty.union(&paints[i].ink)
+                damage_add(&mut dirty, &mut damaged, &paints[i].ink, 2.0f32)
             } else if has_before {
-                damaged = damaged + rect_area(&state.painted[i].ink)
-                dirty = dirty.union(&state.painted[i].ink)
+                damage_add(&mut dirty, &mut damaged, &state.painted[i].ink, 2.0f32)
             }
             i = i + 1
         }
@@ -1212,21 +1223,28 @@ pub fn render_frame(state: &mut FrameState, bmp: &mut Bitmap, root: &Widget, tre
         if full || theme.background.a < 0.999f32 {
             paint_widget(&mut * bmp, root, tree, theme, scale)
         } else {
-            // 脏矩形（逻辑坐标）外扩 2px 后转设备像素，先清成主题背景再裁剪重绘。
-            let dr = dirty.inset(-2.0f32, -2.0f32)
-            let mut x0 = (dr.x * scale).floor() as i32
-            let mut y0 = (dr.y * scale).floor() as i32
-            let mut x1 = (dr.right() * scale).ceil() as i32
-            let mut y1 = (dr.bottom() * scale).ceil() as i32
-            if x0 < 0 { x0 = 0 }
-            if y0 < 0 { y0 = 0 }
-            if x1 > bmp.width { x1 = bmp.width }
-            if y1 > bmp.height { y1 = bmp.height }
-            if x1 > x0 && y1 > y0 {
-                bmp.reset_clip()
-                bmp.fill_solid_rect(x0, y0, x1, y1, theme.background)
-                paint_widget_clipped(&mut * bmp, root, tree, theme, scale, x0, y0, x1, y1)
-            } else {
+            // 每个脏矩形分别清成主题背景再裁剪重绘；多个分离区域不再合成整窗包围盒。
+            let mut painted_any = false
+            let mut di = 0usize
+            while di < dirty.len() {
+                let dr = dirty[di]
+                let mut x0 = (dr.x * scale).floor() as i32
+                let mut y0 = (dr.y * scale).floor() as i32
+                let mut x1 = (dr.right() * scale).ceil() as i32
+                let mut y1 = (dr.bottom() * scale).ceil() as i32
+                if x0 < 0 { x0 = 0 }
+                if y0 < 0 { y0 = 0 }
+                if x1 > bmp.width { x1 = bmp.width }
+                if y1 > bmp.height { y1 = bmp.height }
+                if x1 > x0 && y1 > y0 {
+                    bmp.reset_clip()
+                    bmp.fill_solid_rect(x0, y0, x1, y1, theme.background)
+                    paint_widget_clipped(&mut * bmp, root, tree, theme, scale, x0, y0, x1, y1)
+                    painted_any = true
+                }
+                di = di + 1usize
+            }
+            if !painted_any {
                 paint_widget(&mut * bmp, root, tree, theme, scale)
             }
         }

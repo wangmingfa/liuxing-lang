@@ -50,3 +50,5 @@
 - [linc-fold-jitter-ellipsis-v1.md](linc-fold-jitter-ellipsis-v1.md)：Linc 折叠后代码轻微跳动——`toggle_fold_line` 无条件 `ensure_cursor_visible()` 把平滑滚动亚行偏移清零；改为仅光标被隐藏时保证可见，并记录折叠行省略号灰底胶囊样式与点击展开命中实现。
 - [pty-terminate-race-v1.md](pty-terminate-race-v1.md)：Linc 多终端“新建标签后立即关闭/无头清理”卡死——lxpf 的 `pty_terminate` 只 `kill(-pid)`，子进程尚未 setsid 时信号落空后 `waitpid(pid,0)` 无限阻塞；改为同时向 pid 与进程组发信号 + 有界 `WNOHANG` 回收。
 - [lxui-damage-anim-raster-v1.md](lxui-damage-anim-raster-v1.md)：Git 日志面板开合动画 45–53ms/帧的根因与优化——damage 节点分类与矩形对称差脏区、`Bitmap::fill_over_rect`、圆角矩形三条整数矩形块填充，实测降至 16–21ms/帧（1440×900@2x），附残留记录错位边界。
+- [linc-scm-toggle-async-v1.md](linc-scm-toggle-async-v1.md)：Linc 文件切到 Git 侧栏卡顿——`git_source_control_action` 调 `refresh_git()` 在 UI 线程串行同步 6+ 个 git 子进程（status/blame/worktrees/stashes/log）；改为 status/工作树/储藏/最近提交四个并行异步 slot + loading 态，切换立即返回。
+- [linc-selection-fps-damage-v1.md](linc-selection-fps-damage-v1.md)：Linc 拖选文本只有十几 FPS——选区背景/当前行节点随选区增删打乱 paint 下标，且 damage 把选区行与底部状态栏两处改动并成整窗包围盒；改每行固定透明占位 + 多脏矩形分别裁剪重绘，拖选帧 37–44ms→8ms 常规/14–23ms 跨行，HUD 17→48 FPS。

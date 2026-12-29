@@ -188,13 +188,14 @@ pub const SIDEBAR_ROW_PAD_R: f32 = 4.0f32
 pub const TRAFFIC_LIGHT_X: f32 = 12.0f32
 pub const SIDEBAR_ITEM_H: f32 = 24.0f32
 /// 侧栏视图切换按钮组（参照 Winc 活动栏图标）：文件与 Git 两个并排图标按钮，位于折叠按钮右侧。
-pub const SIDEBAR_VIEW_X: f32 = 98.0f32
+/// 贴侧栏右缘对齐（侧栏岛 x=6、宽 200、内容右内边距 4：胶囊右边 x=202，宽 54 → 左缘 148）。
+pub const SIDEBAR_VIEW_X: f32 = 150.0f32
 pub const SIDEBAR_VIEW_SIZE: f32 = 24.0f32
 /// 两个图标按钮之间的水平间距与整组外层胶囊内边距。
 pub const SIDEBAR_VIEW_GAP: f32 = 2.0f32
 pub const SIDEBAR_VIEW_PAD: f32 = 2.0f32
-/// Git 图标按钮左缘（= SIDEBAR_VIEW_X + SIDEBAR_VIEW_SIZE + SIDEBAR_VIEW_GAP = 124）。
-pub const SCM_TOGGLE_X: f32 = 124.0f32
+/// Git 图标按钮左缘（= SIDEBAR_VIEW_X + SIDEBAR_VIEW_SIZE + SIDEBAR_VIEW_GAP = 176）。
+pub const SCM_TOGGLE_X: f32 = 176.0f32
 pub const SCM_TOGGLE_SIZE: f32 = 24.0f32
 /// 底部 Git 日志面板（参照 Winc）：面板高度、行高与列宽。
 pub const GIT_LOG_HEADER_H: f32 = 30.0f32
@@ -3352,7 +3353,11 @@ fn build_scm_nodes(ed: &Editor, theme: &Theme): Vec<Widget> {
         } else if row.kind == SCM_SECTION_CHANGES {
             kids.push(plain_span_widget("更改  " + to_string(row.index as i64), theme.muted_foreground, 10.5f32))
         } else if row.kind == SCM_EMPTY {
-            kids.push(plain_span_widget("暂无待提交的更改", theme.muted_foreground.alpha(0.8f32), 11.5f32))
+            if ed.git_scm_loading {
+                kids.push(plain_span_widget("加载中…", theme.muted_foreground.alpha(0.8f32), 11.5f32))
+            } else {
+                kids.push(plain_span_widget("暂无待提交的更改", theme.muted_foreground.alpha(0.8f32), 11.5f32))
+            }
         } else if row.kind == SCM_FILE {
             let fi = row.index
             if fi < ed.git.files.len() {
@@ -4392,6 +4397,9 @@ fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32, inc
                     }
                 }
             }
+            // 每行固定占一个选区背景节点（未选中时为零尺寸透明占位），保持绘制列表下标稳定；
+            // 否则拖动选区跨行时新增/删除节点会让 damage 逐项错位，退化成整块编辑区重绘（约 40ms/跨行）。
+            let mut sel_bg_style = Style::default().absolute().bg(editor_sel.alpha(0.0f32)).left(0.0f32).top((row_i as f32) * LINE_HEIGHT).w(0.0f32).h(0.0f32)
             if sel_has && !show_ime {
                 let sel_span = selection_line_span(doc, li, sel_start_pos, sel_end_pos)
                 if sel_span.has {
@@ -4421,14 +4429,14 @@ fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32, inc
                     if sel_span_covers(&below, sb_x0 + 1.0f32) {
                         r_bl = 0.0f32
                     }
-                    let mut sb_style = Style::default().absolute().bg(editor_sel).left(sb_x0).top((row_i as f32) * LINE_HEIGHT).w(sb_x1 - sb_x0).h(LINE_HEIGHT)
-                    sb_style.radius.top_left = r_tl
-                    sb_style.radius.top_right = r_tr
-                    sb_style.radius.bottom_right = r_br
-                    sb_style.radius.bottom_left = r_bl
-                    sel_bg_nodes.push(single(ui`<boxed style="${sb_style}"/>`))
+                    sel_bg_style = Style::default().absolute().bg(editor_sel).left(sb_x0).top((row_i as f32) * LINE_HEIGHT).w(sb_x1 - sb_x0).h(LINE_HEIGHT)
+                    sel_bg_style.radius.top_left = r_tl
+                    sel_bg_style.radius.top_right = r_tr
+                    sel_bg_style.radius.bottom_right = r_br
+                    sel_bg_style.radius.bottom_left = r_bl
                 }
             }
+            sel_bg_nodes.push(single(ui`<boxed style="${sel_bg_style}"/>`))
             if doc.is_folded(li) && !is_conflict_marker_line(src.trim_end()) {
                 // 折叠省略号：灰色圆角小胶囊，点击整段可展开（命中见 fold_ellipsis_hit_at）。
                 let lead = ui`<span text="  " color="${theme.muted_foreground}"/>`
@@ -4500,20 +4508,21 @@ fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32, inc
     let h_px = (h_off as f32 * scale + 0.5f32) as i32
     let editor_view_w = editor_scroll_width(ed, width)
     let mut ed_stack: Vec<Widget> = Vec::new()
-    if current_line_visible && !selection_active {
+    if current_line_visible {
         // 当前行淡色背景铺满编辑区（含 gutter），作为 stack 底层先于文字绘制；
-        // 存在选区时隐藏整行底色，只保留选中文字自身的选区背景色。
-        let line_top = (cursor_row as f32) * LINE_HEIGHT - view_off
-        ed_stack.push(single(ui`<boxed absolute left="0" right="0" top="${line_top}" h="${LINE_HEIGHT}" bg="${theme.accent.alpha(CURRENT_LINE_ALPHA)}"/>`))
+        // 存在选区时用透明节点占位（保持绘制列表稳定）而非移除节点，避免选区起止时整帧错位重绘。
+        let selection_hide_line = selection_active
+        let line_top = if selection_hide_line { 0.0f32 } else { (cursor_row as f32) * LINE_HEIGHT - view_off }
+        let line_bg = if selection_hide_line { theme.accent.alpha(0.0f32) } else { theme.accent.alpha(CURRENT_LINE_ALPHA) }
+        ed_stack.push(single(ui`<boxed absolute left="0" right="0" top="${line_top}" h="${LINE_HEIGHT}" bg="${line_bg}"/>`))
     }
     // 缩进对齐线：按可见行缩进列每 4 列画一条细竖线，放在正文与选区底层。
     if guide_nodes.len() > 0usize {
         ed_stack.push(single(ui`<container absolute left="${LINE_TEXT_OFFSET}" top="0" right="0" h_fill overflow_hidden scroll_both="true" scroll_x="${h_px}" scroll_y="${v_px}">...${guide_nodes}</container>`))
     }
     // 选区底层：与正文同一滚动容器几何，置于文本下方；每行圆角矩形按 Winc 规则处理外露角。
-    if sel_bg_nodes.len() > 0usize {
-        ed_stack.push(single(ui`<container absolute left="${LINE_TEXT_OFFSET}" top="0" right="0" h_fill overflow_hidden scroll_both="true" scroll_x="${h_px}" scroll_y="${v_px}">...${sel_bg_nodes}</container>`))
-    }
+    // 选区底层容器始终占位（子节点数量按可见行固定），避免选区开始/结束时结构变化打乱 damage 列表。
+    ed_stack.push(single(ui`<container absolute left="${LINE_TEXT_OFFSET}" top="0" right="0" h_fill overflow_hidden scroll_both="true" scroll_x="${h_px}" scroll_y="${v_px}">...${sel_bg_nodes}</container>`))
     // 文本行放在右侧横向滚动容器（裁剪并左移 h_px）；gutter 单独固定在左侧不随文本横移。
     ed_stack.push(single(ui`<container absolute left="${LINE_TEXT_OFFSET}" top="0" right="0" h_fill overflow_hidden scroll_both="true" scroll_x="${h_px}" scroll_y="${v_px}">...${line_nodes}</container>`))
     if gutter_nodes.len() > 0usize {

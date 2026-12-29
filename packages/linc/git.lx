@@ -1017,6 +1017,88 @@ pub fn git_log_commits_command(root: str, branch: str, limit: i64): str {
     return git_shell_command(root, git_log_branch_full_args(branch, limit))
 }
 
+/// 异步工作区状态（Source Control 侧栏切换时非阻塞刷新）。
+pub fn git_status_command(root: str): str {
+    return git_shell_command(root, "status --porcelain=v1 -b")
+}
+
+pub fn parse_git_status_shell(text: str): GitStatus {
+    let r = parse_shell_output(text)
+    if r.code != 0i64 {
+        return empty_git_status()
+    }
+    return parse_git_status(r.output)
+}
+
+/// 异步工作树列表命令：先输出 toplevel，再用哨兵分隔 porcelain 列表。
+pub fn git_worktrees_command(root: str): str {
+    return git_shell_command(root, "rev-parse --show-toplevel && echo __LINC_WT__ && git worktree list --porcelain")
+}
+
+pub fn parse_git_worktrees_shell(text: str): Vec<GitWorktreeInfo> {
+    let r = parse_shell_output(text)
+    if r.code != 0i64 {
+        return Vec::new()
+    }
+    let sep = "\n__LINC_WT__\n"
+    let idx = r.output.index_of(sep)
+    if idx < 0i64 {
+        return Vec::new()
+    }
+    let top = r.output[0..(idx as usize)].trim()
+    let rest = r.output[(idx as usize + sep.len())..]
+    return parse_git_worktrees_output(rest, top)
+}
+
+/// 异步储藏列表命令与解析。
+pub fn git_stashes_command(root: str): str {
+    return git_shell_command(root, "stash list --format=%gd%x09%gs")
+}
+
+pub fn parse_git_stashes_shell(text: str): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    let r = parse_shell_output(text)
+    if r.code != 0i64 {
+        return out
+    }
+    let lines: Vec<str> = r.output.split("\n").collect()
+    let mut i = 0usize
+    while i < lines.len() {
+        let line = lines[i].trim_end()
+        if line.len() > 0usize {
+            out.push(line)
+        }
+        i = i + 1usize
+    }
+    return out
+}
+
+/// 最近提交命令（Source Control 底部入口摘要）与解析。
+pub fn git_latest_commit_command(root: str): str {
+    return git_shell_command(root, "log --no-color --format=%h%x09%ad%x09%s --date=short -n 1")
+}
+
+pub fn parse_git_latest_commit_shell(text: str): GitCommit {
+    let empty = GitCommit { hash: "", date: "", subject: "" }
+    let r = parse_shell_output(text)
+    if r.code != 0i64 {
+        return empty
+    }
+    let lines: Vec<str> = r.output.split("\n").collect()
+    let mut i = 0usize
+    while i < lines.len() {
+        let line = lines[i].trim_end()
+        if line.len() > 0usize {
+            let parts: Vec<str> = line.split("\t").collect()
+            if parts.len() >= 3usize {
+                return GitCommit { hash: parts[0], date: parts[1], subject: parts[2] }
+            }
+        }
+        i = i + 1usize
+    }
+    return empty
+}
+
 /// 解析异步分支列表任务的输出。
 pub fn parse_git_log_branches_shell(text: str): Vec<GitBranchInfo> {
     let r = parse_shell_output(text)
@@ -1220,64 +1302,69 @@ fn git_toplevel(root: str): str {
     return ""
 }
 
+fn parse_git_worktrees_output(output: str, top: str): Vec<GitWorktreeInfo> {
+    let mut out: Vec<GitWorktreeInfo> = Vec::new()
+    let lines: Vec<str> = output.split("\n").collect()
+    let mut path = ""
+    let mut branch = ""
+    let mut detached = false
+    let mut prunable = false
+    let mut in_block = false
+    let mut i = 0usize
+    while i <= lines.len() {
+        let line = if i < lines.len() { lines[i].trim_end() } else { "" }
+        if line.len() == 0usize {
+            if in_block && path.len() > 0usize {
+                let mut main = out.len() == 0usize
+                out.push(GitWorktreeInfo {
+                    path: path,
+                    name: git_path_basename(path),
+                    branch: branch,
+                    is_main: main,
+                    is_current: top.len() > 0usize && path == top,
+                    prunable: prunable,
+                    detached: detached,
+                })
+            }
+            path = ""
+            branch = ""
+            detached = false
+            prunable = false
+            in_block = false
+        } else if line.starts_with("worktree ") {
+            path = line[9..].trim()
+            in_block = true
+        } else if line.starts_with("branch ") {
+            let b = line[7..].trim()
+            if b.starts_with("refs/heads/") {
+                branch = b[11..]
+            } else {
+                branch = b
+            }
+        } else if line == "detached" {
+            detached = true
+        } else if line.starts_with("prunable") {
+            prunable = true
+        }
+        i = i + 1usize
+    }
+    return out
+}
+
 /// 工作树列表（`git worktree list --porcelain`；首项为主工作树，按 toplevel 判定当前）。
 pub fn git_worktrees(root: str): Vec<GitWorktreeInfo> {
-    let mut out: Vec<GitWorktreeInfo> = Vec::new()
     let top = git_toplevel(root)
     let r_opt: GitCommandResult? = run_git(root, "worktree list --porcelain") or { let _ = e; None }
     match r_opt {
         Some(r) => {
             if r.code != 0i64 {
-                return out
+                return Vec::new()
             }
-            let lines: Vec<str> = r.output.split("\n").collect()
-            let mut path = ""
-            let mut branch = ""
-            let mut detached = false
-            let mut prunable = false
-            let mut in_block = false
-            let mut i = 0usize
-            while i <= lines.len() {
-                let line = if i < lines.len() { lines[i].trim_end() } else { "" }
-                if line.len() == 0usize {
-                    if in_block && path.len() > 0usize {
-                        let mut main = out.len() == 0usize
-                        out.push(GitWorktreeInfo {
-                            path: path,
-                            name: git_path_basename(path),
-                            branch: branch,
-                            is_main: main,
-                            is_current: top.len() > 0usize && path == top,
-                            prunable: prunable,
-                            detached: detached,
-                        })
-                    }
-                    path = ""
-                    branch = ""
-                    detached = false
-                    prunable = false
-                    in_block = false
-                } else if line.starts_with("worktree ") {
-                    path = line[9..].trim()
-                    in_block = true
-                } else if line.starts_with("branch ") {
-                    let b = line[7..].trim()
-                    if b.starts_with("refs/heads/") {
-                        branch = b[11..]
-                    } else {
-                        branch = b
-                    }
-                } else if line == "detached" {
-                    detached = true
-                } else if line.starts_with("prunable") {
-                    prunable = true
-                }
-                i = i + 1usize
-            }
+            return parse_git_worktrees_output(r.output, top)
         }
         None => {}
     }
-    return out
+    return Vec::new()
 }
 
 /// 储藏列表（每项 `stash@{n}: message`）。

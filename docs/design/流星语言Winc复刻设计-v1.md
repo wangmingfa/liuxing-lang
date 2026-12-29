@@ -1271,3 +1271,20 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **根因**：`lxui::app_runtime::run_window_loop` 处理 `EVENT_SCROLL` 时只填 `scroll_dx/scroll_dy/scroll_precise/modifiers`，漏填 `mouse_x/mouse_y`（默认 0）；应用层 `linc_on_event` 以 `(0,0)` 调用 `wheel_region_at` 得到 `WHEEL_REGION_NONE`，滚动量无分支消费，但事件仍触发整帧重绘，表现为滚动条闪烁。平台层 `event_mouse_x/y` 已支持 `NSScrollWheel`，热宿主路径也已带坐标，仅普通窗口循环缺失。
 - **修复**：`EVENT_SCROLL` 分支补 `he.mouse_x = event_mouse_x(window) as f32`、`he.mouse_y = event_mouse_y(window) as f32`。
 - **验证**：真实窗口 + `CGEvent` 复现：修复前侧栏仅悬停高亮不滚动，修复后侧栏列表正常滚动并显示滑块；`lx fmt --check`、`check-quick.sh linc`、文档 `--verify-output` 通过；踩坑见 `docs/pitfalls/lxui-scroll-event-mouse-pos-v1.md`。
+
+## 83. 2026-12-28 侧栏双图标贴右 + 文件切 Git 异步非阻塞
+
+- **图标贴右**：`SIDEBAR_VIEW_X` 98→150、`SCM_TOGGLE_X` 124→176（`SIDEBAR_VIEW_SIZE=24`、间隔 2、外层内边距 2，胶囊 x=148..202，距侧栏岛右缘 x=206 留 4pt）；`check_immersive_chrome` 顶栏空白拖拽采样改到 x=120（旧命中区已变成按钮）。
+- **卡顿根因（确认 UI 线程阻塞）**：`editor.lx::git_source_control_action` 原调用 `refresh_git()`，在 UI 线程串行同步 `git_status`、`refresh_git_blame()` 的 `git blame`、`refresh_git_panels()` 内 `git_worktrees`（含 `rev-parse --show-toplevel`）/`git_stashes`/`git_log` 等 6+ 个子进程。
+- **异步改造**：
+  - `git.lx` 新增 `git_status_command`/`parse_git_status_shell`、`git_worktrees_command`/`parse_git_worktrees_shell`（`__LINC_WT__` 哨兵拼接 toplevel 与 porcelain 列表）、`git_stashes_command`/`parse_git_stashes_shell`、`git_latest_commit_command`/`parse_git_latest_commit_shell`，同步 `git_worktrees` 复用拆出的 `parse_git_worktrees_output`。
+  - `editor.lx` 新增 `GIT_ASYNC_SLOT_STATUS=5/WORKTREES=6/STASHES=7/LATEST=8`、`git_scm_loading`/`git_scm_generation`/`git_scm_pending`、`schedule_git_scm_refresh()`（`.git` stat 后并行提交四后台任务并立即返回）、`finish_git_scm_job()`；`poll_async_jobs()` 按 generation 分别落地；`refresh_git_panels()` 去掉 sidebar_git 下的同步 worktrees/stashes/latest，改为调用 `schedule_git_scm_refresh()`；`git_panels_clear()`/`cancel_async_jobs()` 取消新 slot 并复位状态。
+  - `git_source_control_action()` 不再调用 `refresh_git()` 或同步 blame，仅设状态 + `schedule_git_scm_refresh()`；`view.lx::build_scm_nodes` 在 `git_scm_loading` 且更改列表为空时显示“加载中…”。
+- **回归**：`interaction_check::check_git_panels` 断言切换立即 `git_scm_loading && has_pending_async_jobs()`（不再同步阻塞）；`pump_editor_async` 后断言 `git_worktrees[0].is_current`、储藏 1 条、最近提交 `feat: add b`、分支 `feat/panel`；无头快照确认双图标贴右视觉。踩坑见 `docs/pitfalls/linc-scm-toggle-async-v1.md`。
+
+## 84. 2026-12-28 拖选文本低 FPS 修复：选区节点结构稳定化 + 多脏矩形重绘
+
+- **现象**：拖动选择 `packages/linc/main.lx` 多行文本时右上角 HUD 仅约 17 FPS。
+- **根因**：① `view.lx::build_shell_with_chrome` 的 `sel_bg_nodes` 仅按选中行 push、选区容器按需出现、当前行淡底色在选区激活时移除，拖选跨行导致 paint 列表节点增删、后续行全部下标错位被 damage 判脏；② `lxui::damage::render_frame` 把所有变化合并为单一 `dirty` 包围盒，选区行背景与底部状态栏文本分处上下两端时，包围盒几乎覆盖整窗。实测事件帧 37–44ms 尖刺（常规 8ms）。
+- **修复**：`view.lx` 每个可见行固定占一个选区背景节点（未选中用零尺寸透明 `boxed`），选区容器始终存在，当前行淡底色在选区激活时改为透明占位；`damage.lx` 将脏区改为 `Vec<Rect>` 合并相交/相邻块并逐块裁剪清底重绘，不再对整窗包围盒重绘。
+- **回归与验证**：`stage8_window_e2e` 校验两处远离控件同时改色时两处像素都更新且中间保持背景；`interaction_check::check_damage_redraw` 校验跨 10 行拖选增量帧 `damaged` 有界且缓存位图与全新渲染逐字节一致。真实窗口 CGEvent 拖选复测：常规帧 8ms、跨行 14–23ms，拖动中 HUD 约 48 FPS。踩坑见 `docs/pitfalls/linc-selection-fps-damage-v1.md`。

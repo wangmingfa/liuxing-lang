@@ -62,6 +62,27 @@ fn main() {
     check(out3.damaged > 0.0f32, "changed widget damages area")
     check(px(&bmp, 15, 15) == 0x337aebu32, "changed box pixel updated")
 
+    // 两处相距很远的控件同时变化：脏区拆成独立矩形分别裁剪重绘，两处像素都要更新且中间保持背景。
+    let mut far_state = frame_state()
+    let mut far_bmp = Bitmap::filled(0, 0, Color::white())
+    let top_box = Widget::boxed(Style::default().absolute().left(4.0f32).top(4.0f32).w(20.0f32).h(10.0f32).bg(red))
+    let bottom_box = Widget::boxed(Style::default().absolute().left(100.0f32).top(170.0f32).w(20.0f32).h(10.0f32).bg(red))
+    let far_children: Vec<Widget> = Vec::new()
+    let far1 = Widget::container(Style::default().w(160.0f32).h(200.0f32).bg(Color::white()), far_children).child(top_box).child(bottom_box)
+    let far_out1 = render_frame_cached(&far1, 160.0f32, 200.0f32, &theme, 1.0f32, &mut far_state, &mut far_bmp)
+    check(far_out1.redrawn, "far frame redraws")
+    let far_mid_before = px(&far_bmp, 80, 100)
+    let top_box2 = Widget::boxed(Style::default().absolute().left(4.0f32).top(4.0f32).w(20.0f32).h(10.0f32).bg(blue))
+    let bottom_box2 = Widget::boxed(Style::default().absolute().left(100.0f32).top(170.0f32).w(20.0f32).h(10.0f32).bg(blue))
+    let far_children2: Vec<Widget> = Vec::new()
+    let far2 = Widget::container(Style::default().w(160.0f32).h(200.0f32).bg(Color::white()), far_children2).child(top_box2).child(bottom_box2)
+    let far_out2 = render_frame_cached(&far2, 160.0f32, 200.0f32, &theme, 1.0f32, &mut far_state, &mut far_bmp)
+    check(far_out2.redrawn, "far change redraws")
+    check(far_out2.damaged < 160.0f32 * 200.0f32 * 0.2f32, "far change damages only small areas")
+    check(px(&far_bmp, 10, 8) == 0x337aebu32, "far top box updated")
+    check(px(&far_bmp, 108, 174) == 0x337aebu32, "far bottom box updated")
+    check(px(&far_bmp, 80, 100) == far_mid_before, "far middle keeps background")
+
     // 窗口尺寸变化：全量重绘并重建位图。
     let root4 = shell(blue, 160.0f32, 100.0f32)
     let out4 = render_frame_cached(&root4, 160.0f32, 100.0f32, &theme, 1.0f32, &mut state, &mut bmp)
