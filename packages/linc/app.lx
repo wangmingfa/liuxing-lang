@@ -101,6 +101,7 @@ use @view::scroll::SCROLL_HOVER_GIT_DETAIL
 use @view::scroll::SCROLL_HOVER_TERMINAL
 use @view::chrome::controls::chrome_drag_at
 use @view::chrome::controls::chrome_hover_at
+use @view::chrome::controls::chrome_hover_at_window
 use @view::chrome::global_bar::global_bar_chip_rects
 use @view::chrome::global_bar::global_bar_traffic_light_y
 use @view::chrome::tabs::tab_close_hit
@@ -130,12 +131,13 @@ use @view::chrome::tabs::terminal_tab_hover_at
 use @view::layout::GLOBAL_BAR_H
 use @view::layout::workspace_height
 use @view::chrome::status::status_terminal_hit
-use @view::chrome::status::status_settings_hit
-use @view::chrome::status::STATUS_SETTINGS_SIZE
-use @view::chrome::status::STATUS_HOVER_SETTINGS
 use @view::chrome::status::status_git_log_hit
 use @view::chrome::status::status_hover_at_ed
 use @view::chrome::status::STATUS_HOVER_NONE
+use @view::layout::top_settings_hit
+use @view::layout::top_run_hit
+use @view::layout::hud_hover_hit
+use lxui::hud::hud_label
 use @view::frame_bitmap_new
 use @view::frame_state_new
 use @view::hit_test::hit_test_in
@@ -659,6 +661,7 @@ fn linc_render_custom_into(st: &mut LincState, width: f32, height: f32, scale: f
         st.cur_w = width as i32
         st.ed.window_w = width
     }
+    st.ed.hud_text = hud_label(&hud_in)
     if height > 0.0f32 {
         st.cur_h = height as i32
         st.ed.window_h = height
@@ -1354,11 +1357,16 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             }
             let down_git_status = status_git_log_hit(&st.ed, mx, my, cur_w as f32, cur_h as f32)
             let down_term_status = status_terminal_hit(mx, my, cur_w as f32, cur_h as f32)
-            let down_settings_status = status_settings_hit(mx, my, cur_w as f32, cur_h as f32)
+            let down_top_settings = top_settings_hit(mx, my, cur_w as f32)
+            let down_top_run = top_run_hit(&st.ed, mx, my, cur_w as f32)
             let down_term_visible = terminal_is_visible(&st.ed)
-            if down_settings_status {
+            if down_top_settings {
                 st.dragging = false
                 let _ = st.ed.dispatch_action("settings")
+                changed = true
+            } else if down_top_run {
+                st.dragging = false
+                let _ = st.ed.dispatch_action("run_file")
                 changed = true
             } else if down_git_status {
                 st.dragging = false
@@ -1530,6 +1538,16 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                                 changed = true
                             }
                         },
+                        HitTarget::TopSettings => {
+                            st.dragging = false
+                            let _ = st.ed.dispatch_action("settings")
+                            changed = true
+                        }
+                        HitTarget::TopRun => {
+                            st.dragging = false
+                            let _ = st.ed.dispatch_action("run_file")
+                            changed = true
+                        }
                         HitTarget::StatusGitLog => {
                             st.dragging = false
                             let _ = st.ed.dispatch_action("git_log_toggle")
@@ -1826,7 +1844,10 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             if st.ed.set_scrollbar_hover(move_thumb) {
                 changed = true
             }
-            let move_chrome = chrome_hover_at(&st.ed, mx, my)
+            if st.ed.set_hud_hover(hud_hover_hit(&st.ed, mx, my, cur_w as f32)) {
+                changed = true
+            }
+            let move_chrome = chrome_hover_at_window(&st.ed, mx, my, cur_w as f32)
             if st.ed.set_chrome_hover(move_chrome) {
                 changed = true
             }
@@ -2043,7 +2064,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             if st.ed.set_scrollbar_hover(up_thumb) {
                 changed = true
             }
-            let up_chrome = chrome_hover_at(&st.ed, mx, my)
+            let up_chrome = chrome_hover_at_window(&st.ed, mx, my, cur_w as f32)
             if st.ed.set_chrome_hover(up_chrome) {
                 changed = true
             }

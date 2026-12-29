@@ -33,6 +33,7 @@ use lxui::dsl::tabs
 use lxui::dsl::text
 use lxui::dsl::transition
 use lxui::hud::hud_label
+use lxui::hud::hud_style
 use lxui::motion::apply_transitions
 use lxui::hud::HudState
 use lxui::paint::render_widget
@@ -42,8 +43,9 @@ use lxui::theme::Theme
 use lxui::transition::transition_state_new
 use lxui::transition::TransitionState
 use lxui::widget::Widget
-use @view::layout::HUD_RIGHT
 use @view::layout::HUD_TOP
+use @view::layout::hud_hover_opacity
+use @view::layout::top_hud_right
 use @view::shell::build_shell
 
 /// 在壳树最上层叠加右上角 HUD 浮层：绝对定位、忽略指针，不参与布局，
@@ -53,7 +55,9 @@ pub fn build_shell_hud(ed: &Editor, width: f32, height: f32, scale: f32, hud: &H
     let theme = theme_for(ed.theme_name)
     let mut kids: Vec<Widget> = Vec::new()
     kids.push(base)
-    kids.push(single(ui`<hud text="${hud_label(hud)}" theme="${theme}" overlay right="${HUD_RIGHT}" top="${HUD_TOP}"/>`))
+    let hud_right = top_hud_right(ed)
+    let hud_st = hud_style(&theme).absolute().right(hud_right).top(HUD_TOP).opacity(hud_hover_opacity(ed))
+    kids.push(single(ui`<hud text="${hud_label(hud)}" theme="${theme}" overlay right="${hud_right}" top="${HUD_TOP}" style="${hud_st}"/>`))
     return single(ui`<container direction="stack" w="${width}" h="${height}">...${kids}</container>`)
 }
 

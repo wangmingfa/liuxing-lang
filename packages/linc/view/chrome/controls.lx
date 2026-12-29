@@ -7,6 +7,8 @@ use @view::chrome::tabs::tab_index_at
 use @view::layout::CHROME_EVENT_H
 use @view::layout::chrome_center_y
 use @view::layout::sidebar_progress
+use @view::layout::top_run_hit
+use @view::layout::top_settings_hit
 
 pub const CHROME_TOGGLE_X: f32 = 70.0f32
 
@@ -27,6 +29,11 @@ pub const CHROME_HOVER_FILES: i32 = 4i32
 pub const CHROME_HOVER_GLOBAL_PROJECT: i32 = 5i32
 
 pub const CHROME_HOVER_GLOBAL_BRANCH: i32 = 6i32
+
+/// 全局顶栏右上角运行/设置按钮 hover 区域（参照 WebStorm）。
+pub const CHROME_HOVER_RUN: i32 = 7i32
+
+pub const CHROME_HOVER_SETTINGS: i32 = 8i32
 
 /// 侧栏视图切换按钮组（参照 Winc 活动栏图标）：文件与 Git 两个并排图标按钮，位于折叠按钮右侧。
 /// 贴侧栏右缘对齐（侧栏岛 x=6、宽 200、内容右内边距 4：胶囊右边 x=202，宽 54 → 左缘 148）。
@@ -74,7 +81,18 @@ pub fn chrome_toggle_hit(x: f32, y: f32): bool {
     return x >= CHROME_TOGGLE_X && x < CHROME_TOGGLE_X + CHROME_TOGGLE_SIZE && y >= top && y < top + CHROME_TOGGLE_SIZE
 }
 
-/// 顶栏 hover 区域（0=无，1=折叠按钮，2=+ 按钮，3=Git 视图，4=文件视图，5/6=全局项目/分支胶囊）。
+/// 顶栏 hover 区域（带窗口宽度）：优先右上角运行/设置按钮，其余沿用 `chrome_hover_at`。
+pub fn chrome_hover_at_window(ed: &Editor, x: f32, y: f32, width: f32): i32 {
+    if top_settings_hit(x, y, width) {
+        return CHROME_HOVER_SETTINGS
+    }
+    if top_run_hit(ed, x, y, width) {
+        return CHROME_HOVER_RUN
+    }
+    return chrome_hover_at(ed, x, y)
+}
+
+/// 顶栏 hover 区域（0=无，1=折叠按钮，2=+ 按钮，3=Git 视图，4=文件视图，5/6=全局项目/分支胶囊，7=运行，8=设置）。
 pub fn chrome_hover_at(ed: &Editor, x: f32, y: f32): i32 {
     let global_chip = global_bar_chip_hit(ed, x, y)
     if global_chip == 1i32 {
@@ -103,7 +121,7 @@ pub fn chrome_drag_at(ed: &Editor, x: f32, y: f32, width: f32): bool {
     if y < 0.0f32 || y >= CHROME_EVENT_H || x < 0.0f32 || (width > 0.0f32 && x >= width) {
         return false
     }
-    if global_bar_chip_hit(ed, x, y) != 0i32 || chrome_toggle_hit(x, y) || sidebar_files_toggle_hit(ed, x, y) || sidebar_scm_toggle_hit(ed, x, y) || new_tab_hit(ed, x, y) || tab_index_at(ed, x, y) >= 0i64 {
+    if global_bar_chip_hit(ed, x, y) != 0i32 || top_settings_hit(x, y, width) || top_run_hit(ed, x, y, width) || chrome_toggle_hit(x, y) || sidebar_files_toggle_hit(ed, x, y) || sidebar_scm_toggle_hit(ed, x, y) || new_tab_hit(ed, x, y) || tab_index_at(ed, x, y) >= 0i64 {
         return false
     }
     return true

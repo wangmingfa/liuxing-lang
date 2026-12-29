@@ -348,6 +348,39 @@ const GIT_TASK_LATEST: str = "git/latest"
 const GIT_TASK_GLOBAL_BRANCHES: str = "git/global_branches"
 const GIT_TASK_GLOBAL_CHECKOUT: str = "git/global_checkout"
 
+/// 当前文件可运行类型：仅 `.sh`（shell）与 `.js`（JavaScript），其余返回空串。
+pub fn run_kind_for_path(path: str): str {
+    let n = path.len()
+    if n < 3usize {
+        return ""
+    }
+    let dot = path[n - 3usize]
+    let b1 = path[n - 2usize]
+    let b2 = path[n - 1usize]
+    if dot != 46u8 {
+        return ""
+    }
+    if (b1 == 115u8 || b1 == 83u8) && (b2 == 104u8 || b2 == 72u8) {
+        return "sh"
+    }
+    if (b1 == 106u8 || b1 == 74u8) && (b2 == 115u8 || b2 == 83u8) {
+        return "js"
+    }
+    return ""
+}
+
+/// 取路径最后一段文件名（供运行终端标签标题使用）。
+fn run_file_title(path: str): str {
+    let mut i = path.len()
+    while i > 0usize {
+        i = i - 1usize
+        if path[i] == 47u8 {
+            return path[(i + 1usize)..]
+        }
+    }
+    return path
+}
+
 /// 记录一次点击并返回连击次数：1 单击、2 双击、3 三击，连续第 4 次重新从 1 开始。
 /// 与上一次点击间隔小于 400ms 且横纵位移都小于 4px 才算连击。
 pub fn next_click_count(last_ms: i64, last_x: f32, last_y: f32, last_count: i32, now_ms: i64, x: f32, y: f32): i32 {
@@ -538,8 +571,12 @@ pub struct Editor {
     pub tab_hover: i32,
     /// 鼠标悬停的标签关闭按钮索引（-1 = 无）；用于关闭 × 的悬停底色与图标高亮。
     pub tab_close_hover: i32,
-    /// 状态栏 hover：0=无，1=终端图标，2=Git 日志图标，3=设置图标（与 view 的 STATUS_HOVER_* 对齐）。
+    /// 状态栏 hover：0=无，1=终端图标，2=Git 日志图标（与 view 的 STATUS_HOVER_* 对齐）。
     pub status_hover: i32,
+    /// 右上角 FPS HUD hover 状态：悬停时自动变透明（仍点击穿透，不拦截下方命中）。
+    pub hud_hover: bool,
+    /// 当前 HUD 显示文本（渲染时同步，供 hover 命中矩形计算胶囊宽度）。
+    pub hud_text: str,
     /// 鼠标是否悬停在编辑区行号栏（gutter）：只有悬停时才显示折叠按钮图标。
     pub gutter_hover: bool,
     /// 设置弹窗（外观页 + 快捷键页）：开关、当前页、列表滚动像素、窗口高度与悬停态。
@@ -978,6 +1015,8 @@ impl Editor {
             tab_hover: -1i32,
             tab_close_hover: -1i32,
             status_hover: 0i32,
+            hud_hover: false,
+            hud_text: "-- FPS",
             gutter_hover: false,
             settings_open: false,
             settings_page: SETTINGS_PAGE_APPEARANCE,
@@ -3829,14 +3868,14 @@ impl Editor {
         return true
     }
 
-    /// 设置沉浸式顶栏 hover 区域（0=无，1=折叠按钮，2=+ 按钮）；返回是否变化。
+    /// 设置沉浸式顶栏/全局顶栏 hover 区域（0=无，1=折叠，2=+，3/4=文件/Git，5/6=项目/分支，7=运行，8=设置）。
     fn set_chrome_hover(&mut self, region: i32): bool {
         let mut next = region
         if next < 0i32 {
             next = 0i32
         }
-        if next > 2i32 {
-            next = 2i32
+        if next > 8i32 {
+            next = 8i32
         }
         if next == self.chrome_hover {
             return false
@@ -3851,13 +3890,22 @@ impl Editor {
         if next < 0i32 {
             next = 0i32
         }
-        if next > 3i32 {
-            next = 3i32
+        if next > 2i32 {
+            next = 2i32
         }
         if next == self.status_hover {
             return false
         }
         self.status_hover = next
+        return true
+    }
+
+    /// 设置 FPS HUD 悬停态（悬停时透明化）；返回是否变化。
+    fn set_hud_hover(&mut self, hovered: bool): bool {
+        if self.hud_hover == hovered {
+            return false
+        }
+        self.hud_hover = hovered
         return true
     }
 
@@ -5446,6 +5494,71 @@ impl Editor {
         return ok
     }
 
+    /// 当前活动文件的可运行类型（""/"sh"/"js"）；未保存的临时文档不显示运行按钮。
+    fn active_run_kind(&self): str {
+        if !self.has_active() {
+            return ""
+        }
+        let idx = self.workspace.active
+        if idx >= self.docs.len() {
+            return ""
+        }
+        let path = self.docs[idx].path
+        if path.len() == 0usize {
+            return ""
+        }
+        return run_kind_for_path(path)
+    }
+
+    /// 运行当前文件（参照 WebStorm Run）：shell 用 `/bin/sh`、JS 用 `node`，
+    /// 在新建终端标签中启动并弹出终端岛；未保存的脏文件先保存再运行。
+    fn run_file_action(&mut self): bool {
+        let idx = self.workspace.active
+        if !self.has_active() || idx >= self.docs.len() {
+            self.status = "Run: no active file"
+            return false
+        }
+        let path = self.docs[idx].path
+        let kind = run_kind_for_path(path)
+        if kind.len() == 0usize {
+            self.status = "Run: active file is not runnable (.sh / .js)"
+            return false
+        }
+        if self.docs[idx].is_dirty() {
+            if !self.save_active() {
+                return false
+            }
+        }
+        let mut argv: Vec<str> = Vec::new()
+        if kind == "sh" {
+            argv.push("/bin/sh")
+            argv.push(path)
+        } else {
+            argv.push("node")
+            argv.push(path)
+        }
+        let slot = self.terminal_fresh_slot()
+        let cols = terminal_cols_for_width(960usize)
+        let rows = terminal_rows_for_height(200usize)
+        let root = self.workspace.root
+        let sb = self.terminal_scrollback
+        let ok = terminal_panel_spawn_argv(&mut self.terminals[slot], &argv, root, cols, rows, sb)
+        let note = self.terminals[slot].exit_note
+        let title = run_file_title(path)
+        if title.len() > 0usize {
+            self.terminals[slot].tab_title = title
+        }
+        self.git_log_visible = false
+        self.git_log_filter_focus = false
+        self.terminal_activate(slot)
+        if ok {
+            self.status = "Run: " + title
+        } else {
+            self.status = "Run failed: " + note
+        }
+        return ok
+    }
+
     fn terminal_clear_action(&mut self): bool {
         let idx = self.terminal_active
         if idx >= self.terminals.len() || !self.terminals[idx].visible {
@@ -5632,6 +5745,9 @@ impl Editor {
         }
         if action == "terminal_clear" {
             return self.terminal_clear_action()
+        }
+        if action == "run_file" {
+            return self.run_file_action()
         }
         if action == "lx_run" {
             return self.lx_run_action("run")

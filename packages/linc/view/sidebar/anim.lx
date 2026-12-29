@@ -35,21 +35,21 @@ use lxui::theme::Theme
 use lxui::widget::Widget
 use lxui::geom::Rect
 use @view::chrome::build_chrome_at
-use @view::chrome::global_bar::build_global_bar
+use @view::chrome::global_bar::build_global_bar_window
 use @view::chrome::status::STATUS_GIT_LOG_SIZE
 use @view::chrome::status::STATUS_HOVER_GIT_LOG
-use @view::chrome::status::STATUS_HOVER_SETTINGS
 use @view::chrome::status::STATUS_HOVER_TERMINAL
 use @view::chrome::status::STATUS_ICON_GAP
-use @view::chrome::status::STATUS_SETTINGS_SIZE
 use @view::chrome::status::STATUS_TERMINAL_SIZE
 use @view::chrome::status::status_git_log_shown
 use @view::chrome::status::status_path_text
 use @view::chrome::status::status_right_text
 use @view::layout::CHROME_EVENT_H
 use @view::layout::CHROME_H
-use @view::layout::HUD_RIGHT
 use @view::layout::HUD_TOP
+use lxui::hud::hud_style
+use @view::layout::hud_hover_opacity
+use @view::layout::top_hud_right
 use @view::layout::ISLAND_GAP
 use @view::layout::ISLAND_MARGIN
 use @view::layout::ISLAND_RADIUS
@@ -343,15 +343,16 @@ fn build_anim_sidebar_root(ed: &Editor, backing_w: f32, height: f32, scale: f32,
     return single(ui`<container direction="stack" w="${backing_w}" h="${height}" bg="${theme.background}">...${kids}</container>`)
 }
 
-fn build_anim_top_root(ed: &Editor, backing_w: f32, theme: Theme, oq: f32, hud: &HudState): Widget {
+fn build_anim_top_root(ed: &Editor, backing_w: f32, win_w: f32, theme: Theme, oq: f32, hud: &HudState): Widget {
     let mut kids: Vec<Widget> = Vec::new()
     kids.push(build_chrome_at(ed, &theme, oq))
-    kids.push(build_global_bar(ed, &theme, backing_w, oq))
-    let mut hud_right = HUD_RIGHT + (SIDEBAR_WIDTH + ISLAND_GAP) - oq
+    kids.push(build_global_bar_window(ed, &theme, backing_w, oq, win_w))
+    let mut hud_right = top_hud_right(ed) + (backing_w - win_w) - oq
     if hud_right < 0.0f32 {
         hud_right = 0.0f32
     }
-    kids.push(single(ui`<hud text="${hud_label(hud)}" theme="${theme}" overlay right="${hud_right}" top="${HUD_TOP}"/>`))
+    let hud_st = hud_style(&theme).absolute().right(hud_right).top(HUD_TOP).opacity(hud_hover_opacity(ed))
+    kids.push(single(ui`<hud text="${hud_label(hud)}" theme="${theme}" overlay right="${hud_right}" top="${HUD_TOP}" style="${hud_st}"/>`))
     return single(ui`<container direction="stack" w="${backing_w}" h="${CHROME_EVENT_H}">...${kids}</container>`)
 }
 
@@ -382,15 +383,6 @@ fn build_anim_status_root(ed: &Editor, backing_w: f32, win_w: f32, height: f32, 
     }
     status_right_kids.push(single(ui`<container direction="row" w="${STATUS_TERMINAL_SIZE}" h="${STATUS_TERMINAL_SIZE}" justify_center items_center rounded="6" bg="${term_btn_bg}">
         <icon src="terminal" size="14" text_color="${term_btn_color}"/>
-    </container>`))
-    let settings_btn_hover = ed.status_hover == STATUS_HOVER_SETTINGS
-    let mut settings_btn_bg: Color? = None
-    if settings_btn_hover {
-        settings_btn_bg = Some(theme.foreground.alpha(0.08f32))
-    }
-    let settings_btn_color = if settings_btn_hover { theme.foreground } else { theme.muted_foreground }
-    status_right_kids.push(single(ui`<container direction="row" w="${STATUS_SETTINGS_SIZE}" h="${STATUS_SETTINGS_SIZE}" justify_center items_center rounded="6" bg="${settings_btn_bg}">
-        <icon src="gear" size="14" text_color="${settings_btn_color}"/>
     </container>`))
     kids.push(single(ui`<container direction="row" items_center gap="${STATUS_ICON_GAP}">...${status_right_kids}</container>`))
     let left_pad = oq + ISLAND_MARGIN
@@ -486,7 +478,8 @@ pub fn render_sidebar_anim_frame(ed: &mut Editor, width: f32, height: f32, scale
     cache.prev_top_valid = true
     cache.prev_top_x0 = off_px
     cache.prev_top_x1 = off_px + win_pw
-    let top_root = build_anim_top_root(& * ed, backing_w, theme, oq, hud)
+    ed.hud_text = hud_label(hud)
+    let top_root = build_anim_top_root(& * ed, backing_w, width, theme, oq, hud)
     let top_tree = layout_widget_themed(&top_root, backing_w, CHROME_EVENT_H, scale, &theme)
     paint_widget_clipped(&mut cache.backing, &top_root, &top_tree, &theme, scale, off_px, 0, off_px + win_pw, top_y1)
 

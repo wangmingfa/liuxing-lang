@@ -7,7 +7,6 @@ use @view::chrome::controls::chrome_toggle_hit
 use @view::chrome::controls::sidebar_files_toggle_hit
 use @view::chrome::controls::sidebar_scm_toggle_hit
 use @view::chrome::status::status_git_log_hit
-use @view::chrome::status::status_settings_hit
 use @view::chrome::status::status_terminal_hit
 use @view::chrome::tabs::new_tab_hit
 use @view::chrome::tabs::tab_close_hit
@@ -37,6 +36,8 @@ use @view::layout::preview_pane_width
 use @view::layout::sidebar_items_top
 use @view::layout::sidebar_progress
 use @view::layout::terminal_is_visible
+use @view::layout::top_run_hit
+use @view::layout::top_settings_hit
 use @view::panels::settings::settings_card_contains
 use @view::panels::settings::settings_close_hit
 use @view::panels::settings::settings_row_probe
@@ -150,7 +151,7 @@ pub fn hit_test_in(ed: &Editor, x: f32, y: f32, window_width: f32): HitTarget {
     return hit_test_in_height(ed, x, y, window_width, 0.0f32)
 }
 
-/// 带窗口高度的统一命中测试：状态栏终端图标入口 > Git 日志面板 > 侧栏命中（排除视口下方区域）> 标签 > 编辑区。
+/// 带窗口高度的统一命中测试：设置弹窗 > 状态栏 > 右上角运行/设置按钮 > 全局胶囊 > 顶栏标签 > 侧栏 > 编辑区。
 pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window_height: f32): HitTarget {
     if ed.settings_open {
         let ww = if window_width > 0.0f32 { window_width } else { 1200.0f32 }
@@ -187,9 +188,6 @@ pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window
         }
         return HitTarget::SettingsScrim
     }
-    if window_height > 0.0f32 && status_settings_hit(x, y, window_width, window_height) {
-        return HitTarget::StatusSettings
-    }
     if window_height > 0.0f32 && status_git_log_hit(ed, x, y, window_width, window_height) {
         return HitTarget::StatusGitLog
     }
@@ -203,6 +201,12 @@ pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window
         }
         if global_chip == 2i32 {
             return HitTarget::GlobalBranch
+        }
+        if top_settings_hit(x, y, window_width) {
+            return HitTarget::TopSettings
+        }
+        if top_run_hit(ed, x, y, window_width) {
+            return HitTarget::TopRun
         }
         if chrome_toggle_hit(x, y) {
             return HitTarget::SidebarToggle

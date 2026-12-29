@@ -406,9 +406,23 @@ use linc::view::layout::workspace_height
 use linc::view::layout::main_content_height
 use linc::view::scroll::editor_scroll_height
 use linc::view::chrome::status::status_terminal_hit
-use linc::view::chrome::status::status_settings_hit
-use linc::view::chrome::status::STATUS_SETTINGS_SIZE
-use linc::view::chrome::status::STATUS_HOVER_SETTINGS
+use linc::view::layout::top_settings_hit
+use linc::view::layout::top_settings_left
+use linc::view::layout::top_run_hit
+use linc::view::layout::top_run_left
+use linc::view::layout::top_run_visible
+use linc::view::layout::top_hud_right
+use linc::view::layout::hud_hover_hit
+use linc::view::layout::hud_hover_opacity
+use linc::view::layout::TOP_ACTION_SIZE
+use linc::view::layout::TOP_ACTION_TOP
+use linc::view::layout::TOP_ACTION_MARGIN
+use linc::view::layout::TOP_ACTION_GAP
+use linc::view::layout::HUD_HOVER_OPACITY
+use linc::editor::run_kind_for_path
+use linc::view::chrome::controls::CHROME_HOVER_RUN
+use linc::view::chrome::controls::CHROME_HOVER_SETTINGS
+use linc::view::chrome::controls::chrome_hover_at_window
 use linc::view::chrome::status::status_git_log_hit
 use linc::view::chrome::status::status_git_log_shown
 use linc::view::chrome::status::status_hover_at_ed
@@ -5202,17 +5216,14 @@ fn check_terminal_island() {
     let tt = terminal_top(h)
     assert(workspace_height(h) - tt == TERMINAL_PANEL_H)
 
-    // 状态栏最右侧设置图标入口命中；终端图标在它左侧一格：中心命中、边缘/上方/零尺寸不命中。
-    let settings_x = w - ISLAND_MARGIN - STATUS_SETTINGS_SIZE * 0.5f32
-    let btn_x = w - ISLAND_MARGIN - STATUS_SETTINGS_SIZE - STATUS_ICON_GAP - STATUS_TERMINAL_SIZE * 0.5f32
+    // 状态栏最右侧是终端图标（设置按钮已移至右上角顶栏）：中心命中、边缘/上方/零尺寸不命中。
+    let btn_x = w - ISLAND_MARGIN - STATUS_TERMINAL_SIZE * 0.5f32
     let btn_y = h - STATUS_HEIGHT * 0.5f32
-    assert(status_settings_hit(settings_x, btn_y, w, h))
-    assert(!status_settings_hit(settings_x, btn_y - STATUS_HEIGHT, w, h))
     assert(status_terminal_hit(btn_x, btn_y, w, h))
     assert(!status_terminal_hit(btn_x - STATUS_TERMINAL_SIZE, btn_y, w, h))
     assert(!status_terminal_hit(btn_x, btn_y - STATUS_HEIGHT, w, h))
     assert(!status_terminal_hit(btn_x, btn_y, 0.0f32, 0.0f32))
-    assert(status_hover_at_ed(&ed, settings_x, btn_y, w, h) == STATUS_HOVER_SETTINGS)
+    assert(status_hover_at_ed(&ed, btn_x, btn_y, w, h) == STATUS_HOVER_TERMINAL)
     let hit_target = hit_test_in_height(&ed, btn_x, btn_y, w, h)
     let mut got_status = false
     match hit_target {
@@ -5220,13 +5231,19 @@ fn check_terminal_island() {
         _ => {}
     }
     assert(got_status)
-    match hit_test_in_height(&ed, settings_x, btn_y, w, h) {
-        HitTarget::StatusSettings => {},
+    // 右上角设置按钮（参照 WebStorm）：24×24、右距 10、顶距 6，命中返回 TopSettings 且顶栏 hover 高亮。
+    let settings_x = w - TOP_ACTION_MARGIN - TOP_ACTION_SIZE * 0.5f32
+    let top_y = TOP_ACTION_TOP + TOP_ACTION_SIZE * 0.5f32
+    assert(top_settings_hit(settings_x, top_y, w))
+    assert(!top_settings_hit(settings_x, top_y + TOP_ACTION_SIZE, w))
+    match hit_test_in_height(&ed, settings_x, top_y, w, h) {
+        HitTarget::TopSettings => {},
         _ => assert(false),
     }
-    assert(ed.set_status_hover(STATUS_HOVER_SETTINGS))
-    assert(!ed.set_status_hover(STATUS_HOVER_SETTINGS))
-    assert(ed.set_status_hover(STATUS_HOVER_NONE))
+    assert(chrome_hover_at_window(&ed, settings_x, top_y, w) == CHROME_HOVER_SETTINGS)
+    assert(ed.set_chrome_hover(CHROME_HOVER_SETTINGS))
+    assert(!ed.set_chrome_hover(CHROME_HOVER_SETTINGS))
+    assert(ed.set_chrome_hover(0i32))
     // 状态栏图标不随终端显示而位移，也不与终端岛区域重叠。
     assert(!status_terminal_hit(btn_x, tt + 10.0f32, w, h))
 
@@ -5295,7 +5312,7 @@ fn check_terminal_island() {
 
     // 状态栏图标：终端可见时由弱色转为前景色，图标矩形内像素发生变化。
     let mut icon_diff = 0i32
-    let term_left = w - ISLAND_MARGIN - STATUS_SETTINGS_SIZE - STATUS_ICON_GAP - STATUS_TERMINAL_SIZE
+    let term_left = w - ISLAND_MARGIN - STATUS_TERMINAL_SIZE
     let mut iy = (h - STATUS_HEIGHT) as i64
     while iy < h as i64 {
         let mut ix = term_left as i64
@@ -5519,8 +5536,7 @@ fn check_git_log_status_button() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/status-git-log.lx", "one\ntwo\n")
     assert(status_git_log_shown(&ed))
-    let settings_cx = w - ISLAND_MARGIN - STATUS_SETTINGS_SIZE * 0.5f32
-    let term_cx = w - ISLAND_MARGIN - STATUS_SETTINGS_SIZE - STATUS_ICON_GAP - STATUS_TERMINAL_SIZE * 0.5f32
+    let term_cx = w - ISLAND_MARGIN - STATUS_TERMINAL_SIZE * 0.5f32
     let git_cx = term_cx - STATUS_TERMINAL_SIZE * 0.5f32 - STATUS_ICON_GAP - STATUS_GIT_LOG_SIZE * 0.5f32
     let btn_y = h - STATUS_HEIGHT * 0.5f32
     assert(status_git_log_hit(&ed, git_cx, btn_y, w, h))
@@ -5531,7 +5547,6 @@ fn check_git_log_status_button() {
     assert(status_terminal_hit(term_cx, btn_y, w, h))
     assert(status_hover_at_ed(&ed, git_cx, btn_y, w, h) == STATUS_HOVER_GIT_LOG)
     assert(status_hover_at_ed(&ed, term_cx, btn_y, w, h) == STATUS_HOVER_TERMINAL)
-    assert(status_hover_at_ed(&ed, settings_cx, btn_y, w, h) == STATUS_HOVER_SETTINGS)
     assert(status_hover_at_ed(&ed, 10.0f32, btn_y, w, h) == STATUS_HOVER_NONE)
     let mut got_git = false
     match hit_test_in_height(&ed, git_cx, btn_y, w, h) {
@@ -5557,7 +5572,7 @@ fn check_git_log_status_button() {
     assert(ed.git_log_visible && !ed.terminals[ed.terminal_active].visible)
     pump_editor_async(&mut ed)
     let opened = render_frame(&ed, w, h, 1.0f32)
-    let icon_right = (w - ISLAND_MARGIN - STATUS_SETTINGS_SIZE - STATUS_ICON_GAP - STATUS_TERMINAL_SIZE - STATUS_ICON_GAP) as i64
+    let icon_right = (w - ISLAND_MARGIN - STATUS_TERMINAL_SIZE - STATUS_ICON_GAP) as i64
     let icon_left = icon_right - STATUS_GIT_LOG_SIZE as i64
     let mut icon_diff = 0i32
     let mut iy = (h - STATUS_HEIGHT) as i64
@@ -5600,6 +5615,119 @@ fn check_git_log_status_button() {
     assert(ed.dispatch_action("git_log_toggle"))
 }
 
+/// 右上角动作按钮与 HUD 回归（参照 WebStorm）：设置/运行按钮位置与命中、
+/// 仅 .sh/.js 显示运行按钮、HUD 悬停变透明且不遮挡/拦截右上角按钮。
+fn check_top_actions_and_hud_hover() {
+    let w = 640.0f32
+    let h = 400.0f32
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/top-actions.lx", "fn main() {}\n")
+    // 可运行文件类型判定：仅 .sh / .js（大小写不敏感），其它返回空串。
+    assert(run_kind_for_path("/tmp/a.sh") == "sh")
+    assert(run_kind_for_path("/tmp/a.SH") == "sh")
+    assert(run_kind_for_path("/tmp/a.js") == "js")
+    assert(run_kind_for_path("/tmp/a.JS") == "js")
+    assert(run_kind_for_path("/tmp/a.lx") == "")
+    assert(run_kind_for_path("/tmp/a") == "")
+    assert(run_kind_for_path("/tmp/a.sh.txt") == "")
+    assert(!top_run_visible(&ed))
+    let run_x = top_run_left(w) + TOP_ACTION_SIZE * 0.5f32
+    let settings_x = top_settings_left(w) + TOP_ACTION_SIZE * 0.5f32
+    let top_y = TOP_ACTION_TOP + TOP_ACTION_SIZE * 0.5f32
+    assert(!top_run_hit(&ed, run_x, top_y, w))
+    assert(top_settings_hit(settings_x, top_y, w))
+    assert(top_settings_left(w) == w - TOP_ACTION_MARGIN - TOP_ACTION_SIZE)
+    assert(top_run_left(w) == top_settings_left(w) - TOP_ACTION_GAP - TOP_ACTION_SIZE)
+    assert(top_hud_right(&ed) == TOP_ACTION_MARGIN + TOP_ACTION_SIZE + TOP_ACTION_GAP)
+
+    // 切到 .sh：运行按钮出现，位于设置按钮左侧且互不重叠；点击命中 TopRun。
+    let _ = ed.open_text("/tmp/top-actions-run.sh", "#!/bin/sh\necho hi\n")
+    assert(top_run_visible(&ed))
+    assert(top_run_hit(&ed, run_x, top_y, w))
+    assert(!top_run_hit(&ed, settings_x, top_y, w))
+    assert(chrome_hover_at_window(&ed, run_x, top_y, w) == CHROME_HOVER_RUN)
+    assert(chrome_hover_at_window(&ed, settings_x, top_y, w) == CHROME_HOVER_SETTINGS)
+    match hit_test_in_height(&ed, run_x, top_y, w, h) {
+        HitTarget::TopRun => {},
+        _ => assert(false),
+    }
+    match hit_test_in_height(&ed, settings_x, top_y, w, h) {
+        HitTarget::TopSettings => {},
+        _ => assert(false),
+    }
+    // 运行按钮出现后 HUD 再左让一格，且两者互不遮挡。
+    assert(top_hud_right(&ed) == TOP_ACTION_MARGIN + TOP_ACTION_SIZE + TOP_ACTION_GAP + TOP_ACTION_SIZE + TOP_ACTION_GAP)
+    assert(!hud_hover_hit(&ed, run_x, top_y, w))
+    assert(!hud_hover_hit(&ed, settings_x, top_y, w))
+
+    // .js 同样显示运行按钮。
+    let _ = ed.open_text("/tmp/top-actions-run.js", "console.log(1)\n")
+    assert(top_run_visible(&ed))
+
+    // HUD hover：进入胶囊命中、移出不再命中，悬停透明度切换。
+    ed.hud_text = "50 FPS"
+    let mut hud = hud_state_with(1000i64, 12i64)
+    let _ = hud_tick(&mut hud, 0i64)
+    let mut t = 20i64
+    while t <= 1000i64 {
+        let _ = hud_tick(&mut hud, t)
+        t = t + 20i64
+    }
+    assert(hud_label(&hud) == "50 FPS")
+    let hud_right = w - top_hud_right(&ed)
+    let hud_y = HUD_TOP + 11.0f32
+    assert(hud_hover_hit(&ed, hud_right - 4.0f32, hud_y, w))
+    assert(!hud_hover_hit(&ed, hud_right - 160.0f32, hud_y, w))
+    assert(!hud_hover_hit(&ed, run_x, top_y, w))
+    assert(hud_hover_opacity(&ed) == 1.0f32)
+    assert(ed.set_hud_hover(true))
+    assert(!ed.set_hud_hover(true))
+    assert(hud_hover_opacity(&ed) == HUD_HOVER_OPACITY)
+    // 透明渲染：悬停后 HUD 区域像素变淡，其它区域保持一致。
+    let normal = render_frame_hud(&ed, w, h, 1.0f32, &hud)
+    assert(ed.set_hud_hover(false))
+    let solid = render_frame_hud(&ed, w, h, 1.0f32, &hud)
+    assert(ed.set_hud_hover(true))
+    let faint = render_frame_hud(&ed, w, h, 1.0f32, &hud)
+    let mut hud_diff = 0i64
+    let mut outside_diff = 0i64
+    let mut y = 0i64
+    while y < 40i64 {
+        let mut x = (w - 200.0f32) as i64
+        while x < w as i64 {
+            let off = ((y * 640i64 + x) * 4i64) as usize
+            let differs = faint.pixels[off] != solid.pixels[off] || faint.pixels[off + 1] != solid.pixels[off + 1] || faint.pixels[off + 2] != solid.pixels[off + 2]
+            if differs {
+                if x >= (hud_right - 90.0f32) as i64 && x < hud_right as i64 {
+                    hud_diff = hud_diff + 1i64
+                } else {
+                    outside_diff = outside_diff + 1i64
+                }
+            }
+            x = x + 1i64
+        }
+        y = y + 1i64
+    }
+    assert(hud_diff > 100i64)
+    assert(outside_diff == 0i64)
+    // 普通渲染与 HUD 渲染的右上角按钮区域一致（HUD 不遮挡按钮）。
+    let mut sx = top_settings_left(w) as i64
+    while sx < (top_settings_left(w) + TOP_ACTION_SIZE) as i64 {
+        let sy = TOP_ACTION_TOP as i64 + 12i64
+        let off = ((sy * 640i64 + sx) * 4i64) as usize
+        assert(normal.pixels[off] == solid.pixels[off] && normal.pixels[off + 1] == solid.pixels[off + 1] && normal.pixels[off + 2] == solid.pixels[off + 2])
+        sx = sx + 1i64
+    }
+    // 回到 .sh 触发运行动作：复用/新建终端标签并把标签标题设为文件名。
+    let _ = ed.open_text("/tmp/top-actions-exec.sh", "#!/bin/sh\necho hi\n")
+    let _ = ed.dispatch_action("run_file")
+    let active = ed.terminal_active
+    assert(active < ed.terminals.len())
+    assert(ed.terminals[active].tab_title == "top-actions-exec.sh")
+    assert(!ed.git_log_visible)
+    ed.cancel_async_jobs()
+}
+
 /// HUD 浮层回归：FPS 文本统计 + 右上角悬浮（不挤压其他区域、不改动其余像素）。
 fn check_hud_overlay() {
     let mut ed = Editor::new(".")
@@ -5621,7 +5749,7 @@ fn check_hud_overlay() {
     assert(before.width == with_hud.width && before.height == with_hud.height)
     // HUD 贴右上角：上半区右侧出现差异像素，其余区域与无 HUD 渲染逐像素一致
     // （浮层不参与布局，不挤压顶栏标签、编辑区与状态栏）。
-    let hud_x0 = w - 100i64
+    let hud_x0 = w - 160i64
     let hud_y1 = 40i64
     let mut inside = 0i64
     let mut outside = 0i64
@@ -5647,8 +5775,9 @@ fn check_hud_overlay() {
     }
     assert(inside > 200i64)
     assert(outside == 0i64)
-    // 浮层默认贴窗口右上角（胶囊高 22，顶距 7，右距 10）。
+    // 浮层贴右上角但让开右上角设置按钮（右距 40），基础常量保持 HUD_RIGHT=10 / HUD_TOP=7。
     assert(HUD_RIGHT == 10.0f32 && HUD_TOP == 7.0f32)
+    assert(top_hud_right(&ed) == TOP_ACTION_MARGIN + TOP_ACTION_SIZE + TOP_ACTION_GAP)
 }
 
 /// 代码折叠与缩进对齐线回归：折叠范围、gutter 箭头命中、隐藏行可见映射、光标回退与对齐线像素。
@@ -7075,6 +7204,7 @@ fn main() {
     check_terminal_tabs()
     check_wheel_hover_regions()
     check_git_log_status_button()
+    check_top_actions_and_hud_hover()
     check_hud_overlay()
     check_code_folding_and_indent_guides()
     check_gutter_line_number_colors()

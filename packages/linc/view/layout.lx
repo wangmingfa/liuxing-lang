@@ -1,6 +1,10 @@
 // Linc 视图模块 @view::layout：共享布局：窗口/岛/侧栏/编辑区几何与可见性计算，以及跨区域共享常量。
 
 use @editor::Editor
+use lxui::font::text_width
+use lxui::hud::HUD_FONT_SIZE
+use lxui::hud::HUD_HEIGHT
+use lxui::hud::HUD_PAD_X
 
 // 应用壳几何常量：build_shell 的固定布局与 hit_test/坐标换算共用，避免两套数字漂移。
 // macOS 使用系统原生菜单栏，窗口内不再绘制自绘菜单条；保留常量供几何/测试统一扣减。
@@ -62,11 +66,92 @@ pub const LINE_HEIGHT: f32 = 20.0f32
 
 pub const STATUS_HEIGHT: f32 = 24.0f32
 
-/// 右上角 HUD 浮层距窗口右缘/顶缘的距离（逻辑点）：与 22px 胶囊配合贴住右上角，
-/// 绝对定位不参与布局，不挤压顶栏标签、编辑区或状态栏。
+/// 右上角 HUD 浮层基础右边距（逻辑点）：实际右偏移由 `top_hud_right` 按右上角运行/设置按钮避让。
 pub const HUD_RIGHT: f32 = 10.0f32
 
 pub const HUD_TOP: f32 = 7.0f32
+
+/// 右上角全局顶栏按钮（运行/设置，参照 WebStorm）：24×24，距右缘 10，按钮间距 6。
+pub const TOP_ACTION_SIZE: f32 = 24.0f32
+
+pub const TOP_ACTION_MARGIN: f32 = 10.0f32
+
+pub const TOP_ACTION_GAP: f32 = 6.0f32
+
+pub const TOP_ACTION_TOP: f32 = 6.0f32
+
+/// HUD 被鼠标悬停时的透明度：自动变淡以露出下方内容，同时保持点击穿透。
+pub const HUD_HOVER_OPACITY: f32 = 0.18f32
+
+/// 右上角设置按钮左缘（窗口坐标）。
+pub fn top_settings_left(width: f32): f32 {
+    return width - TOP_ACTION_MARGIN - TOP_ACTION_SIZE
+}
+
+/// 右上角运行按钮左缘（窗口坐标；位于设置按钮左侧）。
+pub fn top_run_left(width: f32): f32 {
+    return top_settings_left(width) - TOP_ACTION_GAP - TOP_ACTION_SIZE
+}
+
+/// 当前活动文件是否支持运行（仅 .sh / .js）。
+pub fn top_run_visible(ed: &Editor): bool {
+    return ed.active_run_kind().len() > 0usize
+}
+
+fn top_action_hit_at(x: f32, y: f32, left: f32, width: f32): bool {
+    if width <= 0.0f32 {
+        return false
+    }
+    return x >= left && x < left + TOP_ACTION_SIZE && y >= TOP_ACTION_TOP && y < TOP_ACTION_TOP + TOP_ACTION_SIZE
+}
+
+/// 右上角设置按钮命中（窗口坐标，全局顶栏最右）。
+pub fn top_settings_hit(x: f32, y: f32, width: f32): bool {
+    if width <= 0.0f32 {
+        return false
+    }
+    return top_action_hit_at(x, y, top_settings_left(width), width)
+}
+
+/// 右上角运行按钮命中：仅当前活动文件为 .sh / .js 时显示并可命中。
+pub fn top_run_hit(ed: &Editor, x: f32, y: f32, width: f32): bool {
+    if width <= 0.0f32 || !top_run_visible(ed) {
+        return false
+    }
+    return top_action_hit_at(x, y, top_run_left(width), width)
+}
+
+/// HUD 距窗口右缘的偏移：默认让开设置按钮（40），有运行按钮时再让开一格（70）。
+pub fn top_hud_right(ed: &Editor): f32 {
+    let mut r = TOP_ACTION_MARGIN + TOP_ACTION_SIZE + TOP_ACTION_GAP
+    if top_run_visible(ed) {
+        r = r + TOP_ACTION_SIZE + TOP_ACTION_GAP
+    }
+    return r
+}
+
+/// HUD 当前透明度：鼠标悬停时变透明，方便看见/点击下方内容。
+pub fn hud_hover_opacity(ed: &Editor): f32 {
+    if ed.hud_hover {
+        return HUD_HOVER_OPACITY
+    }
+    return 1.0f32
+}
+
+/// HUD 胶囊宽度估算（等宽文本 + 水平内边距 + 边框）。
+pub fn hud_pill_w(ed: &Editor): f32 {
+    return text_width(ed.hud_text, HUD_FONT_SIZE, 1.0f32) + HUD_PAD_X * 2.0f32 + 2.0f32
+}
+
+/// HUD 悬停命中（窗口坐标）：HUD 不拦截点击，但指针进入胶囊时自动透明。
+pub fn hud_hover_hit(ed: &Editor, x: f32, y: f32, width: f32): bool {
+    if width <= 0.0f32 {
+        return false
+    }
+    let right = width - top_hud_right(ed)
+    let left = right - hud_pill_w(ed)
+    return x >= left && x < right && y >= HUD_TOP && y < HUD_TOP + HUD_HEIGHT
+}
 
 pub const TERMINAL_PANEL_H: f32 = 200.0f32
 
