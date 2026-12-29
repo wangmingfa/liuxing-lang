@@ -101,6 +101,7 @@ use @workspace::short_name
 use @tab_bar::TabItem
 use @terminal_panel::terminal_panel_title
 use @terminal::terminal_visible_lines
+use @terminal_paint::terminal_paint_bg_color
 use @terminal_paint::terminal_paint_callback
 use @terminal_paint::terminal_paint_revision
 use @terminal_paint::terminal_paint_size
@@ -288,6 +289,8 @@ pub const SCROLL_HOVER_EDITOR_H: i32 = 3i32
 pub const SCROLL_HOVER_GIT_BRANCH: i32 = 4i32
 pub const SCROLL_HOVER_GIT_COMMITS: i32 = 5i32
 pub const SCROLL_HOVER_GIT_DETAIL: i32 = 6i32
+/// 终端正文纵向滚动条（悬停显示/加宽滑块与轨道）。
+pub const SCROLL_HOVER_TERMINAL: i32 = 7i32
 /// Git 日志面板列区域（用于滚轮路由）。
 pub const GIT_LOG_AREA_NONE: i32 = 0i32
 pub const GIT_LOG_AREA_BRANCH: i32 = 1i32
@@ -1306,6 +1309,9 @@ pub fn scroll_hover_region_at(ed: &Editor, x: f32, y: f32, width: f32, height: f
         }
         return SCROLL_HOVER_NONE
     }
+    if terminal_scroll_region_hit(ed, x, y, width, height) {
+        return SCROLL_HOVER_TERMINAL
+    }
     if ed.show_sidebar && in_sidebar_x(x) && y >= sidebar_items_top() && y < sidebar_items_top() + sidebar_scroll_height_ed(ed, height) {
         if sidebar_max_scroll(ed, height) > 0i32 {
             return SCROLL_HOVER_SIDEBAR
@@ -1490,6 +1496,61 @@ pub fn sidebar_scrollbar_geom(ed: &Editor, height: f32): ScrollbarGeom {
     return make_scrollbar_geom(ISLAND_MARGIN, sidebar_items_top(), SIDEBAR_WIDTH, rh, content, rh, ed.sidebar_scroll, max_scroll, 0.0f32)
 }
 
+/// 终端纵向滚动条几何（映射 active 标签的 scrollback：顶部=最早历史，底部=实时屏）。
+/// 轨道铺在终端岛正文区右侧，与编辑区/侧栏滚动条同一套外观与最小拇指高度。
+pub fn terminal_scrollbar_geom(ed: &Editor, width: f32, height: f32): ScrollbarGeom {
+    let ti = ed.terminal_active
+    if !terminal_is_visible(ed) || ti >= ed.terminals.len() {
+        return make_scrollbar_geom(0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0i32, 0i32, 0.0f32)
+    }
+    let term = &ed.terminals[ti].model
+    let max_off = term.scrollback.len()
+    if max_off == 0usize || term.rows == 0usize {
+        return make_scrollbar_geom(0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0i32, 0i32, 0.0f32)
+    }
+    let mut off = term.scroll_offset
+    if off > max_off {
+        off = max_off
+    }
+    let content = (max_off + term.rows) as f32
+    let viewport = term.rows as f32
+    let top_offset = (max_off - off) as i32
+    let bx = editor_origin_x(ed) + 8.0f32
+    let by = terminal_top(height) + 8.0f32 + TAB_BAR_HEIGHT + 4.0f32
+    let mut bw = terminal_island_width(ed, width) - 16.0f32
+    if bw < 0.0f32 {
+        bw = 0.0f32
+    }
+    return make_scrollbar_geom(bx, by, bw, terminal_island_body_height(), content, viewport, top_offset, max_off as i32, 0.0f32)
+}
+
+/// 终端滚动条轨道点击/起始拖动命中（有历史回滚时才生效）。
+pub fn terminal_scrollbar_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32): bool {
+    let g = terminal_scrollbar_geom(ed, width, height)
+    if g.max_scroll <= 0i32 {
+        return false
+    }
+    return x >= g.track_x - 2.0f32 && x <= g.track_x + g.track_w + 2.0f32 && y >= g.track_y && y <= g.track_y + g.track_h
+}
+
+/// 指针是否悬停在终端正文（有可滚动历史）；用于显示纵向滚动条。
+pub fn terminal_scroll_region_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32): bool {
+    if !terminal_is_visible(ed) {
+        return false
+    }
+    let ti = ed.terminal_active
+    if ti >= ed.terminals.len() || ed.terminals[ti].model.scrollback.len() == 0usize {
+        return false
+    }
+    let bx = editor_origin_x(ed) + 8.0f32
+    let by = terminal_top(height) + 8.0f32 + TAB_BAR_HEIGHT + 4.0f32
+    let mut bw = terminal_island_width(ed, width) - 16.0f32
+    if bw < 0.0f32 {
+        bw = 0.0f32
+    }
+    return x >= bx && x < bx + bw && y >= by && y < by + terminal_island_body_height()
+}
+
 /// 编辑区滚动条几何（按文档行数/视口行数）。
 pub fn editor_scrollbar_geom(ed: &Editor, width: f32, height: f32): ScrollbarGeom {
     let rh = editor_scroll_height(ed, height)
@@ -1671,6 +1732,12 @@ pub fn scrollbar_thumb_hover_at(ed: &Editor, x: f32, y: f32, width: f32, height:
             return SCROLL_HOVER_GIT_DETAIL
         }
         return SCROLL_HOVER_NONE
+    }
+    if terminal_is_visible(ed) {
+        let tg = terminal_scrollbar_geom(ed, width, height)
+        if tg.max_scroll > 0i32 && x >= tg.track_x - extra && x <= tg.track_x + SCROLLBAR_W && y >= tg.thumb_y && y <= tg.thumb_y + tg.thumb_h {
+            return SCROLL_HOVER_TERMINAL
+        }
     }
     if ed.show_sidebar && sidebar_progress(ed) >= 1.0f32 {
         let sg = sidebar_scrollbar_geom(ed, height)
@@ -3065,7 +3132,7 @@ fn build_terminal_panel(ed: &Editor, width: f32, theme: &Theme): Widget {
         let cw = sz.0
         let ch = if sz.1 < 16.0f32 { 16.0f32 } else { sz.1 }
         body.push(single(ui`<canvas w="${cw}" h="${ch}" revision="${terminal_paint_revision()}" on_paint="${terminal_paint_callback}"/>`))
-        kids.push(single(ui`<scroll w_fill h_fill overflow_hidden>...${body}</scroll>`))
+        kids.push(single(ui`<container w_fill h_fill overflow_hidden>...${body}</container>`))
     } else {
         kids.push(plain_span_widget("TERMINAL", theme.muted_foreground, 12.0f32))
     }
@@ -4623,10 +4690,25 @@ fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32, inc
         let tt = terminal_top(height)
         let tx = editor_origin_x(ed)
         let tw = main_island_width(ed, width)
-        ws_kids.push(single(ui`<boxed absolute left="${tx}" top="${tt}" w="${tw}" h="${TERMINAL_PANEL_H}" bg="${island_color}" rounded="${ISLAND_RADIUS}"/>`))
+        let term_bg = terminal_paint_bg_color()
+        // 整个终端岛（标签栏 + 内边距 + 正文画布）统一使用终端 One Dark 背景，避免 header/body 双底色。
+        ws_kids.push(single(ui`<boxed absolute left="${tx}" top="${tt}" w="${tw}" h="${TERMINAL_PANEL_H}" bg="${term_bg}" rounded="${ISLAND_RADIUS}"/>`))
         let mut term_kids: Vec<Widget> = Vec::new()
         term_kids.push(build_terminal_panel(ed, width, &theme))
         ws_kids.push(single(ui`<container absolute left="${tx}" top="${tt}" w="${tw}" h="${TERMINAL_PANEL_H}">...${term_kids}</container>`))
+        let tsg = terminal_scrollbar_geom(ed, width, height)
+        if tsg.max_scroll > 0i32 && (ed.scroll_hover == SCROLL_HOVER_TERMINAL || ed.scrollbar_hover == SCROLL_HOVER_TERMINAL) {
+            let mut tsw = SCROLLBAR_W
+            let mut tsx = tsg.track_x
+            let mut tsc = theme.border_strong
+            if ed.scrollbar_hover == SCROLL_HOVER_TERMINAL {
+                tsw = SCROLLBAR_HOVER_W
+                tsx = tsg.track_x - (SCROLLBAR_HOVER_W - SCROLLBAR_W)
+                tsc = theme.border_strong.mix(&theme.muted_foreground, SCROLLBAR_HOVER_MIX)
+            }
+            let tsr = tsw * 0.5f32
+            ws_kids.push(single(ui`<boxed absolute left="${tsx}" top="${tsg.thumb_y}" w="${tsw}" h="${tsg.thumb_h}" bg="${tsc}" rounded="${tsr}"/>`))
+        }
     }
 
     if sp >= 1.0f32 && ed.show_sidebar && sb_geom.max_scroll > 0i32 && ed.scroll_hover == SCROLL_HOVER_SIDEBAR {

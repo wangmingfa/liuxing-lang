@@ -1288,3 +1288,12 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **根因**：① `view.lx::build_shell_with_chrome` 的 `sel_bg_nodes` 仅按选中行 push、选区容器按需出现、当前行淡底色在选区激活时移除，拖选跨行导致 paint 列表节点增删、后续行全部下标错位被 damage 判脏；② `lxui::damage::render_frame` 把所有变化合并为单一 `dirty` 包围盒，选区行背景与底部状态栏文本分处上下两端时，包围盒几乎覆盖整窗。实测事件帧 37–44ms 尖刺（常规 8ms）。
 - **修复**：`view.lx` 每个可见行固定占一个选区背景节点（未选中用零尺寸透明 `boxed`），选区容器始终存在，当前行淡底色在选区激活时改为透明占位；`damage.lx` 将脏区改为 `Vec<Rect>` 合并相交/相邻块并逐块裁剪清底重绘，不再对整窗包围盒重绘。
 - **回归与验证**：`stage8_window_e2e` 校验两处远离控件同时改色时两处像素都更新且中间保持背景；`interaction_check::check_damage_redraw` 校验跨 10 行拖选增量帧 `damaged` 有界且缓存位图与全新渲染逐字节一致。真实窗口 CGEvent 拖选复测：常规帧 8ms、跨行 14–23ms，拖动中 HUD 约 48 FPS。踩坑见 `docs/pitfalls/linc-selection-fps-damage-v1.md`。
+
+## 85. 2026-12-28 终端统一背景与滚动修复
+
+- **现象**：终端岛标签栏/内边距沿用主编辑岛底色，正文画布是 One Dark `#1e2127`，整块终端看起来两截；右侧/底部出现滚动条但拖不动，滚轮也滚不动。
+- **根因**：① `build_shell` 终端岛 `<boxed>` 用 `island_color`，而 `terminal_paint_callback` 只填充画布区域 `#1e2127`；② `build_terminal_panel` 用 lxui `<scroll>` 包 canvas，`paint_scrollbars` 无条件画假滑块、不接 Linc 指针事件，也不绑 `Terminal.scroll_offset`；③ `app.lx` 滚轮把 `raw_dy` 再取负（`-raw_dy`），而平台 `scroll_dy` 正数向上、终端 `scroll_offset` 增大=向历史滚，导致向上滚得到负偏移被 clamp 到 0。
+- **改动**：`terminal_paint_bg_color()` 作为唯一终端底色供岛 `<boxed>` 与画布共用；移除 `<scroll>` 改普通裁剪容器，新增 `terminal_scrollbar_geom`（`content = scrollback+rows`、`viewport = rows`、`offset = max_scroll - scroll_offset`，复用 `make_scrollbar_geom`）、`terminal_scrollbar_hit`、`terminal_scroll_region_hit` 与 `SCROLL_HOVER_TERMINAL=7`；`app.lx` 鼠标按下命中轨道/滑块进入 `scroll_drag_mode=7`，拖动经 `scrollbar_offset_for_y` 映射到 `terminal_panel_set_scroll`；`scroll.lx::terminal_wheel_lines` 修正方向。外观沿用编辑区滚动条（`SCROLLBAR_W`/`SCROLLBAR_HOVER_W`/`border_strong` 提亮，hover 才显示，无 scrollback 不画）。
+- **回归**：`interaction_check::check_terminal_scroll`（无历史无滑块、正文悬停返回 7、轨道/滑块命中、滚轮符号与 offset 变化、渲染像素差异、拖顶/底映射与 offset），以及 `check_terminal_island`/`check_terminal_text_style` 断言标签栏与底部留白均为 `#1e2127`；踩坑记录 `docs/pitfalls/linc-terminal-scroll-v1.md`。
+- **验证**：`lx check packages/linc` 46 passed；`interaction_check=ok`；`model_check=ok`；无头 900×600 真实 zsh+starship 截图确认整岛统一底色且无假滚动条。
+

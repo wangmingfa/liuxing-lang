@@ -73,6 +73,7 @@ use linc::scroll::WHEEL_LINES
 use linc::scroll::FAST_WHEEL
 use linc::scroll::ScrollAccumulator
 use linc::scroll::PRECISE_LINE_PX
+use linc::scroll::terminal_wheel_lines
 use linc::scroll::WheelGlide
 use linc::scroll::WHEEL_GLIDE_MS
 use linc::scroll::WHEEL_GLIDE_SPEED
@@ -265,6 +266,7 @@ use linc::view::SCROLLBAR_HOVER_W
 use linc::view::SCROLLBAR_RIGHT
 use linc::view::SCROLLBAR_W
 use linc::view::SCROLL_HOVER_EDITOR
+use linc::view::SCROLL_HOVER_TERMINAL
 use linc::view::SCROLL_HOVER_EDITOR_H
 use linc::view::SCROLL_HOVER_NONE
 use linc::view::SCROLL_HOVER_SIDEBAR
@@ -289,6 +291,9 @@ use linc::view::sidebar_items_top
 use linc::view::sidebar_max_scroll
 use linc::view::sidebar_scrollbar_geom
 use linc::view::sidebar_scrollbar_hit
+use linc::view::terminal_scrollbar_geom
+use linc::view::terminal_scrollbar_hit
+use linc::view::terminal_scroll_region_hit
 use linc::view::TAB_BAR_HEIGHT
 use linc::view::TABS_TOP
 use linc::view::TAB_MIN_W
@@ -322,6 +327,8 @@ use linc::view::terminal_new_tab_hit
 use linc::view::terminal_tab_hover_at
 use linc::view::tab_width_for
 use linc::terminal_panel::terminal_panel_new
+use linc::terminal_panel::terminal_panel_scroll
+use linc::terminal_panel::terminal_panel_set_scroll
 use linc::terminal_panel::terminal_panel_title
 use linc::view::main_island_width
 use linc::terminal::terminal_new
@@ -4867,6 +4874,12 @@ fn check_terminal_text_style() {
     let oy = (terminal_top(h) + 40.0f32) as i64
     // One Dark #1e2127 背景：第三行空白格内取像素。
     assert(style_pixel_matches(&fr.pixels, 900i64, ox + 2i64, oy + 48i64 + 2i64, 30i64, 33i64, 39i64, 2i64))
+    // 整个终端岛一个底色：标签栏右侧留白与岛底部内边距也都是 #1e2127（与正文画布一致）。
+    let tc_tx = editor_origin_x(&ed) as i64
+    let tc_tt = terminal_top(h) as i64
+    let tc_tw = terminal_island_width(&ed, w) as i64
+    assert(style_pixel_matches(&fr.pixels, 900i64, tc_tx + tc_tw - 12i64, tc_tt + 12i64, 30i64, 33i64, 39i64, 2i64))
+    assert(style_pixel_matches(&fr.pixels, 900i64, tc_tx + 16i64, tc_tt + 180i64, 30i64, 33i64, 39i64, 2i64))
     // 等宽粗体 cyan / 粗体 magenta / 粗体 green 三段提示符颜色落在各自 cell 区间。
     let cyan = style_count_hue(&fr.pixels, 900i64, ox, oy, ox + 23i64, oy + 16i64, 1i32)
     assert(cyan > 10i32)
@@ -4914,6 +4927,90 @@ fn check_terminal_text_style() {
     let fr_bold = render_frame(&ed, w, h, 1.0f32)
     let bold_count = style_count_hue(&fr_bold.pixels, 900i64, ox, oy, ox + 36i64, oy + 16i64, 1i32)
     assert(bold_count > reg_count)
+}
+
+/// 终端统一背景 + 滚动条/滚轮回归：整块底色一致，scrollback 非空才有滚动条；
+/// 滚轮方向（向上为正）、滚动条轨道/滑块命中、拖动映射与渲染联动均可用。
+fn check_terminal_scroll() {
+    let w = 900.0f32
+    let h = 600.0f32
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/terminal-scroll.lx", "one\n")
+    ed.terminals[ed.terminal_active].visible = true
+    ed.terminals[ed.terminal_active].focused = true
+    ed.terminals[ed.terminal_active].started = true
+    ed.terminals[ed.terminal_active].cols = 40usize
+    ed.terminals[ed.terminal_active].rows = 8usize
+    ed.terminals[ed.terminal_active].model = terminal_new(40usize, 8usize, 2000usize)
+    // 无 scrollback 时不显示/不命中滚动条。
+    let empty_g = terminal_scrollbar_geom(&ed, w, h)
+    assert(empty_g.max_scroll == 0i32)
+    assert(!terminal_scrollbar_hit(&ed, 500.0f32, 500.0f32, w, h))
+    assert(!terminal_scroll_region_hit(&ed, 500.0f32, 500.0f32, w, h))
+    // 灌入 4 组 10 行不同文本，形成可回滚历史。
+    let seed = "row-a-000\r\nrow-b-111\r\nrow-c-222\r\nrow-d-333\r\nrow-e-444\r\nrow-f-555\r\nrow-g-666\r\nrow-h-777\r\nrow-i-888\r\nrow-j-999\r\n".to_bytes()
+    let mut rep = 0usize
+    while rep < 4usize {
+        let _ = terminal_feed(&mut ed.terminals[ed.terminal_active].model, &seed[..])
+        rep = rep + 1usize
+    }
+    let g = terminal_scrollbar_geom(&ed, w, h)
+    assert(g.max_scroll > 0i32)
+    assert(g.thumb_h > 0.0f32 && g.thumb_h < g.track_h)
+    assert(g.thumb_y > g.track_y)
+    // 命中：终端正文悬停显示纵向滚动条；轨道/滑块可点击拖动。
+    let body_x = editor_origin_x(&ed) + 8.0f32
+    let body_y = terminal_top(h) + 40.0f32
+    assert(terminal_scroll_region_hit(&ed, body_x + 20.0f32, body_y + 20.0f32, w, h))
+    assert(scroll_hover_region_at(&ed, body_x + 20.0f32, body_y + 20.0f32, w, h) == SCROLL_HOVER_TERMINAL)
+    assert(terminal_scrollbar_hit(&ed, g.track_x + 2.0f32, g.thumb_y + 2.0f32, w, h))
+    assert(scrollbar_thumb_hover_at(&ed, g.track_x + 2.0f32, g.thumb_y + 2.0f32, w, h) == SCROLL_HOVER_TERMINAL)
+    // 滚轮符号：平台 dy 正数向上 → 终端回滚行数为正（向上滚入历史）；负数向下。
+    let up_lines = terminal_wheel_lines(1.0f32, false) as i32
+    let down_lines = terminal_wheel_lines(-1.0f32, false) as i32
+    assert(up_lines > 0i32 && down_lines < 0i32)
+    let _ = terminal_panel_scroll(&mut ed.terminals[ed.terminal_active], up_lines)
+    assert(ed.terminals[ed.terminal_active].model.scroll_offset > 0usize)
+    let g_up = terminal_scrollbar_geom(&ed, w, h)
+    assert(g_up.thumb_y < g.thumb_y)
+    // 渲染联动：滚动后终端正文像素必须变化（snapshot revision 触发 canvas 重绘）。
+    let fr_scrolled = render_frame(&ed, w, h, 1.0f32)
+    let _ = terminal_panel_scroll(&mut ed.terminals[ed.terminal_active], -up_lines * 2i32)
+    let fr_bottom = render_frame(&ed, w, h, 1.0f32)
+    let mut px_diff = 0i32
+    let mut dy = 0i64
+    while dy < 64i64 {
+        let mut dx = 0i64
+        while dx < 240i64 {
+            let pi = (((body_y as i64 + dy) * 900i64 + (body_x as i64 + dx)) * 4i64) as usize
+            if fr_scrolled.pixels[pi] != fr_bottom.pixels[pi] || fr_scrolled.pixels[pi + 1] != fr_bottom.pixels[pi + 1] || fr_scrolled.pixels[pi + 2] != fr_bottom.pixels[pi + 2] {
+                px_diff = px_diff + 1i32
+            }
+            dx = dx + 1i64
+        }
+        dy = dy + 1i64
+    }
+    assert(px_diff > 20i32)
+    // 滚动条拖动映射：拖到轨道顶部→最早历史（offset=max）；拖到底部→实时屏底部（offset=0）。
+    let grab = scrollbar_grab_offset(&g, g.thumb_y + g.thumb_h * 0.5f32)
+    let top_off = scrollbar_offset_for_y(&g, g.track_y + 1.0f32, grab)
+    let mut top_target = 0usize
+    let top_signed = g.max_scroll - top_off
+    if top_signed > 0i32 {
+        top_target = top_signed as usize
+    }
+    assert(terminal_panel_set_scroll(&mut ed.terminals[ed.terminal_active], top_target))
+    assert(ed.terminals[ed.terminal_active].model.scroll_offset == top_target)
+    let g_top = terminal_scrollbar_geom(&ed, w, h)
+    assert(g_top.thumb_y < g_up.thumb_y)
+    let bottom_off = scrollbar_offset_for_y(&g, g.track_y + g.track_h - 1.0f32, grab)
+    let mut bottom_target = 0usize
+    let bottom_signed = g.max_scroll - bottom_off
+    if bottom_signed > 0i32 {
+        bottom_target = bottom_signed as usize
+    }
+    assert(terminal_panel_set_scroll(&mut ed.terminals[ed.terminal_active], bottom_target))
+    assert(ed.terminals[ed.terminal_active].model.scroll_offset == 0usize)
 }
 
 /// 终端独立岛 + 状态栏终端图标入口回归：状态栏图标命中与 hover、终端可见时编辑区收缩、
@@ -5001,11 +5098,12 @@ fn check_terminal_island() {
     let gap_i = ((gap_y * 900i64 + mid_x) * 4i64) as usize
     assert(shown.pixels[gap_i] == shown.pixels[bg_i] && shown.pixels[gap_i + 1] == shown.pixels[bg_i + 1] && shown.pixels[gap_i + 2] == shown.pixels[bg_i + 2])
     assert(hidden.pixels[gap_i] != hidden.pixels[bg_i] || hidden.pixels[gap_i + 1] != hidden.pixels[bg_i + 1] || hidden.pixels[gap_i + 2] != hidden.pixels[bg_i + 2])
-    // 终端岛内（顶部留白）与主编辑岛同为岛底色。
+    // 整个终端岛（标签栏/留白）统一使用终端 One Dark 底色 #1e2127，不再沿用主编辑岛底色。
     let tx = editor_origin_x(&ed) as i64
     let ty = (tt + 2.0f32) as i64
     let ti = ((ty * 900i64 + tx + 20i64) * 4i64) as usize
-    assert(shown.pixels[ti] == hidden.pixels[ti] && shown.pixels[ti + 1] == hidden.pixels[ti + 1] && shown.pixels[ti + 2] == hidden.pixels[ti + 2])
+    assert(shown.pixels[ti] == 30u8 && shown.pixels[ti + 1] == 33u8 && shown.pixels[ti + 2] == 39u8)
+    assert(hidden.pixels[ti] != shown.pixels[ti] || hidden.pixels[ti + 1] != shown.pixels[ti + 1] || hidden.pixels[ti + 2] != shown.pixels[ti + 2])
 
     // 状态栏图标：终端可见时由弱色转为前景色，图标矩形内像素发生变化。
     let mut icon_diff = 0i32
@@ -6218,6 +6316,7 @@ fn main() {
     check_status_bar()
     check_terminal_island()
     check_terminal_text_style()
+    check_terminal_scroll()
     check_terminal_tabs()
     check_wheel_hover_regions()
     check_git_log_status_button()

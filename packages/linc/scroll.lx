@@ -41,6 +41,15 @@ pub fn wheel_scroll_rows(dy: f32, precise: bool, wheel_line_h: f32, row_h: f32, 
     return wheel_scroll_px(dy, false, wheel_line_h, fast) / row_h
 }
 
+/// 终端回滚行数换算：平台 `scroll_dy` 正数向上、负数向下；终端 `scroll_offset`
+/// 0=底部、增大=向历史滚，因此向上滚动得到正行数、向下得到负行数（与编辑区像素增量反号）。
+pub fn terminal_wheel_lines(dy: f32, precise: bool): f32 {
+    if precise {
+        return dy / PRECISE_LINE_PX
+    }
+    return dy * WHEEL_LINES
+}
+
 /// 非精确滚轮 `units` 格对应的逻辑像素距离（正负号保持原方向）。
 pub fn wheel_line_px(units: f32, step: f32, fast: bool): f32 {
     let mut mult = WHEEL_LINES

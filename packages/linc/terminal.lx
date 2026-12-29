@@ -1682,6 +1682,15 @@ pub fn terminal_scroll_to_bottom(term: &mut Terminal) {
     term.scroll_to_bottom()
 }
 
+/// 直接设置视口回滚偏移（0=底部实时屏，越大越往历史；夹到 scrollback 长度）。
+pub fn terminal_set_scroll_offset(term: &mut Terminal, offset: usize) {
+    let mut off = offset
+    if off > term.scrollback.len() {
+        off = term.scrollback.len()
+    }
+    term.scroll_offset = off
+}
+
 /// 取走终端模型积累的应答字节（程序发起的窗口/单元格尺寸查询与 DSR）。
 pub fn terminal_take_replies(term: &mut Terminal): Vec<u8> {
     let mut out: Vec<u8> = Vec::new()

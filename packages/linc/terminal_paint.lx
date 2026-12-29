@@ -165,6 +165,11 @@ fn paint_term_run(col: usize, row: usize, run: &Vec<char>, count: usize, color: 
         chars_to_str_n(run, end), TERM_PAINT_FONT_SIZE, color, weight, italic, true, TERM_PAINT_MONO_SPACING)
 }
 
+/// 终端整块背景色（One Dark #1e2127）；终端岛容器与画布共用，保证标签栏/内边距/正文同一底色。
+pub fn terminal_paint_bg_color(): Color {
+    return Color::from_u8(TERM_PAINT_BG_R as u8, TERM_PAINT_BG_G as u8, TERM_PAINT_BG_B as u8, 255u8)
+}
+
 /// 同步终端可见网格快照（由 `build_terminal_panel` 在构造绘制回调前调用）。
 /// 若历史区有内容或 `scroll_offset > 0`，按 `scroll_offset` 取对应视口行。
 pub fn terminal_paint_sync(term: &Terminal) {
@@ -282,7 +287,7 @@ pub fn terminal_paint_callback() {
     if snap_cols == 0usize || snap_rows == 0usize || snap_cells.len() < snap_cols * snap_rows {
         return
     }
-    let bg_def = Color::from_u8(TERM_PAINT_BG_R as u8, TERM_PAINT_BG_G as u8, TERM_PAINT_BG_B as u8, 255u8)
+    let bg_def = terminal_paint_bg_color()
     painter_fill_rect(0.0f32, 0.0f32, (snap_cols as f32) * TERM_PAINT_CELL_W, (snap_rows as f32) * TERM_PAINT_CELL_H, bg_def)
     let mut r = 0usize
     while r < snap_rows {

@@ -23,6 +23,7 @@ use @terminal_panel::terminal_panel_mouse_at
 use @terminal_panel::terminal_panel_paste
 use @terminal_panel::terminal_panel_pump
 use @terminal_panel::terminal_panel_scroll
+use @terminal_panel::terminal_panel_set_scroll
 use @terminal_panel::terminal_panel_write_text
 use @vim::vim_feed_key
 use @vim::vim_key_token
@@ -33,8 +34,7 @@ use @keymap::CLIPBOARD_PASTE
 use @scroll::wheel_scroll_px
 use @scroll::wheel_scroll_rows
 use @scroll::wheel_line_px
-use @scroll::WHEEL_LINES
-use @scroll::PRECISE_LINE_PX
+use @scroll::terminal_wheel_lines
 use @scroll::WheelGlide
 use @scroll::WHEEL_GLIDE_MS
 use @scroll::GLIDE_TARGET_NONE
@@ -91,6 +91,7 @@ use @view::GIT_LOG_DETAIL_ROW_H
 use @view::SCROLL_HOVER_GIT_BRANCH
 use @view::SCROLL_HOVER_GIT_COMMITS
 use @view::SCROLL_HOVER_GIT_DETAIL
+use @view::SCROLL_HOVER_TERMINAL
 use @view::chrome_drag_at
 use @view::chrome_hover_at
 use @view::tab_close_hit
@@ -99,6 +100,8 @@ use @view::tab_index_at
 use @editor::TAB_MENU_ACT_COPY_PATH
 use @editor::TAB_MENU_ACT_COPY_REL_PATH
 use @view::scrollbar_offset_for_y
+use @view::terminal_scrollbar_geom
+use @view::terminal_scrollbar_hit
 use @view::sidebar_index_at_height
 use @view::sidebar_items_top
 use @view::sidebar_max_scroll
@@ -1193,6 +1196,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 let new_tab_clicked = terminal_new_tab_hit(&st.ed, mx, my, cur_h as f32)
                 let close_tab = terminal_tab_close_hit(&st.ed, mx, my, cur_h as f32)
                 let click_tab = terminal_tab_index_at(&st.ed, mx, my, cur_h as f32)
+                let term_scroll_track = terminal_scrollbar_hit(&st.ed, mx, my, cur_w as f32, cur_h as f32)
                 if new_tab_clicked {
                     let _ = st.ed.dispatch_action("terminal_new")
                     st.ed.terminal_focus_active()
@@ -1207,6 +1211,30 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                     if st.ed.terminal_switch_to(si) {
                         changed = true
                     }
+                } else if term_scroll_track {
+                    st.ed.terminal_focus_active()
+                    let g = terminal_scrollbar_geom(&st.ed, cur_w as f32, cur_h as f32)
+                    st.scroll_drag_grab = scrollbar_grab_offset(&g, my)
+                    st.scroll_drag_mode = 7i32
+                    let off = scrollbar_offset_for_y(&g, my, st.scroll_drag_grab)
+                    let mut target_scroll = 0usize
+                    let tsigned = g.max_scroll - off
+                    if tsigned > 0i32 {
+                        target_scroll = tsigned as usize
+                    }
+                    let ti = st.ed.terminal_active
+                    if ti < st.ed.terminals.len() {
+                        if terminal_panel_set_scroll(&mut st.ed.terminals[ti], target_scroll) {
+                            changed = true
+                        }
+                    }
+                    if st.ed.set_scroll_hover(SCROLL_HOVER_TERMINAL) {
+                        changed = true
+                    }
+                    if st.ed.set_scrollbar_hover(SCROLL_HOVER_TERMINAL) {
+                        changed = true
+                    }
+                    changed = true
                 } else {
                     st.ed.terminal_focus_active()
                     changed = true
@@ -1694,6 +1722,26 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 if st.ed.git_log_set_detail_scroll(off, g.max_scroll) {
                     changed = true
                 }
+            } else if st.scroll_drag_mode == 7i32 {
+                if st.ed.set_scroll_hover(SCROLL_HOVER_TERMINAL) {
+                    changed = true
+                }
+                if st.ed.set_scrollbar_hover(SCROLL_HOVER_TERMINAL) {
+                    changed = true
+                }
+                let g = terminal_scrollbar_geom(&st.ed, cur_w as f32, cur_h as f32)
+                let off = scrollbar_offset_for_y(&g, my, st.scroll_drag_grab)
+                let mut target_scroll = 0usize
+                let tsigned = g.max_scroll - off
+                if tsigned > 0i32 {
+                    target_scroll = tsigned as usize
+                }
+                let ti = st.ed.terminal_active
+                if ti < st.ed.terminals.len() {
+                    if terminal_panel_set_scroll(&mut st.ed.terminals[ti], target_scroll) {
+                        changed = true
+                    }
+                }
             } else {
                 if st.ed.set_scroll_hover(SCROLL_HOVER_EDITOR) {
                     changed = true
@@ -1854,11 +1902,8 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 st.glide_acc.reset()
                 st.wheel_glide.clear()
             }
-            let lines_f = if precise {
-                (-raw_dy) / PRECISE_LINE_PX
-            } else {
-                (-raw_dy) * WHEEL_LINES
-            } + st.term_scroll_acc
+            // 平台 scroll_dy 正数向上；终端 scroll_offset 增大=向历史滚，故向上得到正行数。
+            let lines_f = terminal_wheel_lines(raw_dy, precise) + st.term_scroll_acc
             term_lines = lines_f as i32
             st.term_scroll_acc = lines_f - (term_lines as f32)
         } else if glide_target != GLIDE_TARGET_NONE {

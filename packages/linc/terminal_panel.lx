@@ -11,6 +11,7 @@ use @terminal::terminal_new
 use @terminal::terminal_resize
 use @terminal::terminal_scroll_to_bottom
 use @terminal::terminal_scroll_view
+use @terminal::terminal_set_scroll_offset
 use @terminal::terminal_clear_selection
 use @terminal::terminal_selection_text
 use @terminal::terminal_set_selection
@@ -352,6 +353,20 @@ pub fn terminal_panel_scroll(panel: &mut TerminalPanel, delta_lines: i32) {
 
 pub fn terminal_panel_scroll_bottom(panel: &mut TerminalPanel) {
     terminal_scroll_to_bottom(&mut panel.model)
+}
+
+/// 直接设置终端回滚偏移（滚动条拖动/轨道点击用）；返回偏移是否变化。
+pub fn terminal_panel_set_scroll(panel: &mut TerminalPanel, offset: usize): bool {
+    let mut off = offset
+    let max_off = panel.model.scrollback.len()
+    if off > max_off {
+        off = max_off
+    }
+    if off == panel.model.scroll_offset {
+        return false
+    }
+    terminal_set_scroll_offset(&mut panel.model, off)
+    return true
 }
 
 pub fn terminal_panel_copy_selection(panel: &TerminalPanel): str {

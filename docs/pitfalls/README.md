@@ -52,3 +52,4 @@
 - [lxui-damage-anim-raster-v1.md](lxui-damage-anim-raster-v1.md)：Git 日志面板开合动画 45–53ms/帧的根因与优化——damage 节点分类与矩形对称差脏区、`Bitmap::fill_over_rect`、圆角矩形三条整数矩形块填充，实测降至 16–21ms/帧（1440×900@2x），附残留记录错位边界。
 - [linc-scm-toggle-async-v1.md](linc-scm-toggle-async-v1.md)：Linc 文件切到 Git 侧栏卡顿——`git_source_control_action` 调 `refresh_git()` 在 UI 线程串行同步 6+ 个 git 子进程（status/blame/worktrees/stashes/log）；改为 status/工作树/储藏/最近提交四个并行异步 slot + loading 态，切换立即返回。
 - [linc-selection-fps-damage-v1.md](linc-selection-fps-damage-v1.md)：Linc 拖选文本只有十几 FPS——选区背景/当前行节点随选区增删打乱 paint 下标，且 damage 把选区行与底部状态栏两处改动并成整窗包围盒；改每行固定透明占位 + 多脏矩形分别裁剪重绘，拖选帧 37–44ms→8ms 常规/14–23ms 跨行，HUD 17→48 FPS。
+- [linc-terminal-scroll-v1.md](linc-terminal-scroll-v1.md)：Linc 终端背景分裂 + 静态假滚动条 + 滚轮反号——统一终端岛 One Dark 底色、移除 `<scroll>` 改接自定义纵向滚动条、`terminal_wheel_lines` 向上为正。
