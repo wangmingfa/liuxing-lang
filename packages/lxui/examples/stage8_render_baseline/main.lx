@@ -3,6 +3,7 @@
 // 运行：lx run（输出 render_baseline=ok）
 
 use lxui::bitmap::bitmap_clone
+use lxui::bitmap::bitmap_crop_rgba
 use lxui::bitmap::bitmap_diff_count
 use lxui::bitmap::bitmap_diff_rect
 use lxui::bitmap::bitmap_from_argb
@@ -86,6 +87,26 @@ fn main() {
     check(bitmap_diff_count(&clone, &a) == 0i64, "clone equal")
     clone.set_pixel(0, 0, lxui::color::Color::white())
     check(bitmap_diff_count(&clone, &a) == 1i64, "clone independent")
+    // 4c. FFI 位图裁剪：按 stride 取窗口子矩形，字节/行列对齐正确；越界或截断源切片安全返回空白。
+    let mut grid: Vec<u32> = Vec::new()
+    let mut gi = 1u32
+    while gi <= 12u32 {
+        grid.push((gi * 0x010101u32) as u32)
+        gi = gi + 1u32
+    }
+    let src_grid = bitmap_from_rgb(4, 3, &grid)
+    let sub = bitmap_crop_rgba(&src_grid.pixels[..], 16, 1, 1, 2, 2)
+    check(sub.width == 2 && sub.height == 2, "crop dims")
+    let s00 = sub.get_raw(0, 0)
+    let s10 = sub.get_raw(1, 0)
+    let s01 = sub.get_raw(0, 1)
+    let s11 = sub.get_raw(1, 1)
+    check(s00.0 == 6u8 && s00.1 == 6u8 && s00.2 == 6u8 && s00.3 == 255u8, "crop row0 col0")
+    check(s10.0 == 7u8 && s01.0 == 10u8 && s11.0 == 11u8, "crop row/stride alignment")
+    let oob = bitmap_crop_rgba(&src_grid.pixels[..], 16, 3, 1, 2, 2)
+    check(oob.width == 2 && oob.height == 2 && oob.get_raw(0, 0).3 == 0u8, "crop oob blank")
+    let short = bitmap_crop_rgba(&src_grid.pixels[..10], 16, 0, 0, 2, 2)
+    check(short.get_raw(0, 0).3 == 0u8, "crop truncated source safe")
     check(bitmap_damage(&a, &b) == 1i64, "damage count")
     match bitmap_damage_rect(&a, &b) {
         Some(r) => {

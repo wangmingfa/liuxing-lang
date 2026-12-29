@@ -270,10 +270,18 @@ int32_t lxui_hot_copy_str(void *dst, uint64_t cap, const char *src, int64_t src_
 
 
 /* 从连续 RGBA 源位图中按窗口矩形裁出一张独立位图（窗口呈现/热 ABI 需要紧密 stride）。 */
-void lxui_crop_rgba(uint8_t *dst, int32_t dw, int32_t dh,
-                    const uint8_t *src, int32_t src_stride,
+void lxui_crop_rgba(uint8_t *dst, int64_t dst_len,
+                    int32_t dw, int32_t dh,
+                    const uint8_t *src, int64_t src_len,
+                    int32_t src_stride,
                     int32_t sx, int32_t sy) {
-    if (!dst || !src || dw <= 0 || dh <= 0) return;
+    if (!dst || !src || dw <= 0 || dh <= 0 || sx < 0 || sy < 0 || src_stride <= 0) return;
+    if ((int64_t)dw * (int64_t)dh * 4 > dst_len) return;
+    if ((int64_t)src_stride < (int64_t)dw * 4) return;
+    int64_t row_bytes = (int64_t)(sx + dw) * 4;
+    if ((int64_t)sx * 4 + (int64_t)dw * 4 > (int64_t)src_stride) return;
+    int64_t last_row = (int64_t)sy + (int64_t)dh - 1;
+    if (last_row < 0 || last_row * (int64_t)src_stride + row_bytes > src_len) return;
     for (int32_t y = 0; y < dh; y++) {
         const uint8_t *srow = src + (size_t)(sy + y) * (size_t)src_stride + (size_t)sx * 4u;
         uint8_t *drow = dst + (size_t)y * (size_t)dw * 4u;

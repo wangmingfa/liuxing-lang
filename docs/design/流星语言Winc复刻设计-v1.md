@@ -1460,3 +1460,10 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - `main.lx`/`editor.lx`：默认配置加载改调 `load_user_config()`，`Editor.config_file` 与 `ed.config_file` 改为 `config_path()`；显式 `--config <path>` 仍优先于用户配置，`--theme` 优先级不变。
   - `.gitignore` 保留 `/.linc/` 忽略（覆盖旧版项目配置与本地 `.linc/plugins`），注释更新为本地插件/旧版配置目录。
 - **回归**：`crates/lx/tests/linc.rs::linc_home_config_and_cli_overrides` 用临时 `HOME`（并设 `LINC_DATA_DIR` 隔离会话）验证 `$HOME/.linc/config.json` 的主题/侧栏生效、`--theme`/`--config` 覆盖优先级；`interaction_check::check_theme_config` 断言 `config_path()` 等于 `$HOME/.linc/config.json` 且不再跟随项目根、`load_user_config()` 路径与 `config_path()` 一致。
+
+## 106. 2026-12-29 修复点击侧栏折叠按钮闪退（位图裁剪 FFI ABI 不匹配）
+
+- **问题**：点击沉浸式顶栏侧栏折叠按钮触发侧栏开合动画快速帧路径，`render_sidebar_anim_frame` 调 `bitmap_crop_rgba` 裁出窗口帧时进程 SIGSEGV（崩溃栈 `lxui_crop_rgba` → `memmove`）。
+- **根因**：`packages/lxui/bitmap.lx` 的 `crop_rgba(dst: &mut [u8], ..., src: &[u8], ...)` 按 lx FFI `borrow` 切片 ABI 传递 `(data, len)` 对，参数顺序为 `dst,dst_len,dw,dh,src,src_len,src_stride,sx,sy`；而 `packages/lxui/ffi/hot_abi.c::lxui_crop_rgba` 仍是 7 参数旧签名 `dst,dw,dh,src,src_stride,sx,sy`，缺少两个 `int64_t` 长度参数，导致实参整体错位：`dw` 收到 `dst_len`（如 9216000），`dh` 收到 `dw`，`src` 指针收到 `dh` 等，随后 `memcpy` 按错误长度越界读取崩溃。
+- **修复**：`lxui_crop_rgba` 改为 9 参数匹配切片 ABI（`dst,dst_len,dw,dh,src,src_len,src_stride,sx,sy`），并补边界校验（宽高/偏移/stride 正值、`dw*dh*4 <= dst_len`、`src_stride >= dw*4`、`(sx+dw)*4 <= src_stride`、末行末字节 `<= src_len`），非法输入安全返回全透明位图；越界/截断不再有内存越界风险。
+- **回归**：`packages/lxui/examples/stage8_render_baseline/main.lx` 新增 4×3 位图按 stride 裁剪 `(1,1)` 2×2 的像素/行列对齐断言，以及越界裁剪与截断源切片返回空白位图的断言；`lx run` 输出 `render_baseline=ok`。踩坑见 `docs/pitfalls/lxui-ffi-slice-abi-crop-crash-v1.md`。
