@@ -16,7 +16,7 @@
 use @app::init_log
 use @config::default_config
 use @config::load_config_file
-use @config::load_workspace_config
+use @config::load_user_config
 use @config::config_path
 use @editor::Editor
 use @fileio::write_bytes
@@ -578,7 +578,7 @@ fn main() {
         path = ""
     }
     log("参数解析完成 root=" + root)
-    // 配置优先级：`--theme` > `--config` 显式文件 > 工作区 `.linc/config.json` > 默认。
+    // 配置优先级：`--theme` > `--config` 显式文件 > 用户 `~/.linc/config.json` > 默认。
     let mut cfg = default_config()
     let mut cfg_note = ""
     if config_arg.len() > 0 {
@@ -588,7 +588,7 @@ fn main() {
             None => {}
         }
     } else {
-        let read = load_workspace_config(root)
+        let read = load_user_config()
         cfg = read.config
         if read.error.len() > 0 {
             cfg_note = "Config error: " + read.error
@@ -610,7 +610,7 @@ fn main() {
     if config_arg.len() > 0 {
         ed.config_file = config_arg
     } else {
-        ed.config_file = config_path(root)
+        ed.config_file = config_path()
     }
     let _ = ed.apply_config(&cfg)
     log("编辑器初始化完成")

@@ -57,7 +57,7 @@ Editor（editor.lx）───────────────┐
 | `palette.lx` | 工作区文件遍历、模糊匹配排序、命令注册表（48 个命令：含 `settings` 设置入口、编辑器命令、三套主题切换、14 个 LSP 命令、8 个 Git 命令含 `git_log_toggle`/`git_source_control` 与 2 个预览命令 `preview_toggle`/`preview_refresh`）与标题/默认快捷键提示
 | `keys.lx` | 键位表数据层：`KeyChord`/`KeyBinding`/`Keymap`、57 个已知 action（含 `settings`、`git_refresh`、`lx_run`、`lx_check`）、默认键位（含 `mod+,` 设置、`mod+shift+t` 重开、14 个 LSP 快捷键、7 个 Git 快捷键：`⇧⌘G`/`⌥G`/`⌥S`/`⌥M`/`⌥L`/`⌥⇧L`/`⌥⇧G` 与 2 个预览快捷键 `⇧⌘V`/`⌥⇧V`）、内置键位方案 `scheme_ids()`（`linc`/`vscode`/`intellij`）、`normalize_scheme_id`（大小写不敏感别名）、`scheme_title`（Linc 默认/VS Code/IntelliJ IDEA）、`scheme_keymap`（方案覆盖表经 `apply_keymap_overrides` 应用）、`parse_chord`/`chord_label`/`chord_text`、`find_action`/`action_hint`、`apply_keymap_overrides` 校验与覆盖 |
 | `theme.lx` | 内置主题注册表：`dark`/`light`/`contrast`（高对比度）、名称归一化与别名、`theme_for`/`theme_label`/`next_theme_name`；`panel_background(theme)` 提供所有面板（编辑区/侧栏/Git 日志/终端画布/浮层卡片与设置弹窗）共用的统一底色（`surface` 轻抬 3% 前景） |
-| `config.lx` | 工作区 `.linc/config.json` 加载：`Config { theme, show_sidebar, lsp, format_on_save, keymap, keymap_scheme, vim_enabled, terminal_shell, terminal_scrollback, remote_hosts }`（`keymap_scheme` 默认 `linc`，未知方案报 `unknown keymap scheme`）、`ConfigRead`、JSON 解析与错误说明、`config_path`、`save_keymap_config(path, scheme, overrides)`（保留其它字段、先删旧 `keymap`/`keymap_scheme` 再追加写回，自动创建父目录） |
+| `config.lx` | 用户主目录 `~/.linc/config.json` 加载（`config_path()` 取 `$HOME/.linc/config.json`，HOME 不可用返回空串；不再读取项目下 `.linc/config.json`）：`Config { theme, show_sidebar, lsp, format_on_save, keymap, keymap_scheme, vim_enabled, terminal_shell, terminal_scrollback, remote_hosts }`（`keymap_scheme` 默认 `linc`，未知方案报 `unknown keymap scheme`）、`ConfigRead`、JSON 解析与错误说明、`config_path`、`save_keymap_config(path, scheme, overrides)`（保留其它字段、先删旧 `keymap`/`keymap_scheme` 再追加写回，自动创建父目录） |
 | `watcher.lx` | 文件监视：`WATCH_INTERVAL_MS`、`FileStamp`/`Watcher`、元数据快照、根目录树签名 `tree_signature` 与文档快照基线；M7 增加远端 SFTP 轮询 `remote_file_stamp`/`remote_tree_signature`/`remote_tree_changed`/`remember_remote_doc`/`reset_remote_watcher`（共用 `FileStamp`/`Watcher`） |
 | `lsp.lx` | LSP 客户端：JSON-RPC over stdio framing（`FrameBuffer`/`encode_message`/`parse_frame`）、URI 百分号编解码、UTF-16 坐标换算、initialize/文档同步/补全/悬浮/签名帮助/文档与工作区符号/inlay hints/跳转/重命名/格式化/代码动作消息构造与响应解析、`lsp_byte_offset_of_position`/`lsp_apply_text_edits` 位置换算与编辑应用、`LspClient` 子进程传输/阻塞初始化/优雅关闭/取消请求、`publishDiagnostics` 缓存、`lsp_disabled` 占位客户端 |
 | `git.lx` | Git CLI 数据层：POSIX `/bin/sh` 同步执行与退出码解析、`parse_git_status`（porcelain v1 分支/ahead/behind/暂存/未暂存/冲突/重命名）、`git_status_summary`、`git_diff_text`/`git_diff_lines`（含未跟踪文件回退）、`git_stage`/`git_unstage`/`git_commit`/`git_log`、`is_conflict_marker_line`/`count_conflict_markers`；Git 面板数据：`git_log_branch_full`/`git_log_full`（`--exclude=refs/stash` 排除储藏引用）、`git_commit_body`/`git_commit_files`（`--numstat` 二进制与增删统计）、`git_branches`（本地分支当前标记与 tip）、`git_worktrees`（porcelain 主工作树/当前/可清理）、`git_stashes`；内联 blame：`parse_git_blame`（`--line-porcelain`，组首行 4 段/同组续行 3 段）、`git_blame`、`git_blame_time_text`（刚刚/N 分钟前/今天 HH:MM/昨天 HH:MM/M月D日/Y年M月D日）、`git_blame_line_text`（作者, 时间 · 说明 / 尚未提交的更改）、`empty_git_blame`/`GitBlame`/`GitBlameCommit`、范围 blame 命令 `git_blame_range_command`/`git_blame_range`（`-L start,end --line-porcelain`，避免大文件整文件输出）、异步解析 `parse_git_blame_shell`、`GitBlame.base_line` 行窗口起点、同步读取改为按字节累积后一次性解码 |
@@ -123,14 +123,14 @@ Linc 的窗口退出统一走 `lxui::quit::QuitState`（`app.lx::handle_quit_req
 # 指定窗口位置（外框左上角屏幕坐标，原点为主屏左上角）
 ./lx.sh run packages/linc -- packages/linc/main.lx --x 100 --y 120
 
-# 主题与配置：命令行覆盖 / 显式配置文件（也可写 <root>/.linc/config.json）
+# 主题与配置：命令行覆盖 / 显式配置文件（也可写 ~/.linc/config.json）
 ./lx.sh run packages/linc -- packages/linc/main.lx --theme light
 ./lx.sh run packages/linc -- packages/linc/main.lx --config /tmp/linc-config.json
 # 键位覆盖示例配置
 printf '{"keymap":{"save":"mod+alt+s","close":"none","theme_light":"mod+1"}}' > /tmp/linc-keymap.json
 ./lx.sh run packages/linc -- packages/linc/main.lx --config /tmp/linc-keymap.json
 
-# LSP 接入（命令经 /bin/sh -c 启动；也可写入 .linc/config.json 的 "lsp" 字段）
+# LSP 接入（命令经 /bin/sh -c 启动；也可写入 ~/.linc/config.json 的 "lsp" 字段）
 ./lx.sh run packages/linc -- packages/linc/main.lx \
   --lsp "python3 packages/linc/examples/interaction_check/fake_lsp_server.py /tmp/target.lx"
 
@@ -192,7 +192,7 @@ cargo test -p lx --test linc
 | `--out <文件>` | 无头模式下渲染并写出 PNG 快照；同时打印 `snapshot=` 与 `png_bytes=` |
 | `--width <像素>` / `--height <像素>` | 初始窗口尺寸或无头快照尺寸（默认 960×600） |
 | `--theme <名称>` | 主题：`dark`（默认）/`light`/`contrast`（支持 `high-contrast`/`hc` 等别名） |
-| `--config <文件>` | 显式配置文件路径（优先于工作区 `.linc/config.json`） |
+| `--config <文件>` | 显式配置文件路径（优先于用户 `~/.linc/config.json`） |
 | `--lsp <命令>` | 语言服务器启动命令（经 `/bin/sh -c` 执行；优先于配置里的 `lsp` 字段） |
 | `--vim` | 启动时启用 Vim 模式（等效配置 `vim.enabled` / `vim_toggle` 命令） |
 | `--terminal` | 启动时打开底部终端面板（默认 shell 或 `--shell` 指定） |
@@ -210,7 +210,7 @@ cargo test -p lx --test linc
 
 ## 配置
 
-工作区根目录可放 `.linc/config.json`（未知键忽略；非法配置回退默认值并把 `Config error: …` 写到状态栏）：
+用户主目录下的 `.linc/config.json`（即 `$HOME/.linc/config.json`）存放个人配置，不再写入项目目录（未知键忽略；非法配置回退默认值并把 `Config error: …` 写到状态栏）：
 
 ```json
 {
@@ -232,11 +232,11 @@ cargo test -p lx --test linc
 - LSP 符号面板支持文档符号与工作区符号过滤跳转；inlay hints 需手动 `Alt+I` 开启/关闭（当前按行尾展示，非精确列内联）。
 - `keymap`：对象，键为 action（如 `save`/`close`/`reopen`/`copy`/`cycle_theme`/`panel_case`/`lsp_completion`/`lsp_rename`/`lsp_next_diagnostic`/`lsp_diagnostics`），值为键位字符串或 `none`/空串解绑；`mod`/`cmd`/`ctrl` 统一表示 Cmd（macOS）或 Ctrl，可加 `alt`/`shift`，字符键支持单字符与 `space`/`minus`/`equal`/`slash` 等名称；未知 action、非法键位或与其他绑定重复（`duplicate shortcut`）会回退默认配置并显示 `Config error`；`panel_*` 仅在项目搜索/替换面板打开时生效。功能键/方向键/回车等非字符键仍固定路由，暂不支持改绑。
 - `keymap_scheme`：可选字符串，内置键位方案（`linc`/`vscode`/`intellij`，大小写不敏感，缺省 `linc`）；未知方案回退默认配置并显示 `Config error: unknown keymap scheme: <name>`；`keymap` 显式覆盖在方案默认键位之上。
-- 优先级：`--theme` > `--config <path>` > 工作区 `.linc/config.json` > 默认。
+- 优先级：`--theme` > `--config <path>` > 用户 `~/.linc/config.json` > 默认。
 - 命令面板搜索 `Theme:` 可直接切三套主题；`Cmd/Ctrl+Alt+T` 循环切换。
 
 - **设置弹窗新增「调试」页与 HUD 显示开关（2026-12-29）**：导航新增第 3 页「调试」（`bug` 图标、`settings_page_title/icon`），页内暂时只有 HUD 功能项——「显示 FPS HUD」行，右侧使用 lxui 原生 `switch`（32×18）显示 `Editor.hud_visible`（默认 true），整行可点击切换；新增 `settings_debug_row_rect`/`settings_debug_row_at` 几何命中、`SETTINGS_PAGE_DEBUG`/`SETTINGS_PAGE_COUNT=3`/`SETTINGS_DEBUG_CONTENT_H=116`；隐藏时 HUD 不再渲染（`build_shell_hud`/`build_anim_top_root` 跳过 `<hud>`，与无 HUD 帧逐像素一致），`hud_hit_at` 返回 false 且事件捕获跳过，`linc_on_tick` 同步 `lxui::app_runtime::set_hud_enabled`；外观页占位开关不受影响；`interaction_check::check_settings_dialog`/`check_hud_overlay` 覆盖调试页导航/几何/HUD 开关像素与隐藏后无 HUD 像素回归。
-- **设置弹窗快捷键页完善（2026-12-29，参照 Winc）**：① 顶部「键位方案」卡 + 下拉菜单内置 `Linc 默认`/`VS Code`/`IntelliJ IDEA` 三套方案（`keys.lx::scheme_ids/scheme_title/scheme_keymap`，选择即持久化并清空手动覆盖）；② 右上固定「搜索命令」搜索框（`Cmd+F` 聚焦、Esc 逐层清空/失焦），按中文标题/action id/键位文本/`cmd` 别名/符号标签过滤，空结果展示「没有匹配的快捷键」，滚动上限随过滤结果变化（`settings_keys_*`）；③ 每行新增「编辑」按钮、还原图标与键帽：编辑进入录制态（Esc 取消、Backspace/Delete 解绑、带修饰键字符键提交改绑，冲突/无效保留原键位并提示），还原只恢复当前 action 为当前方案默认；④ 改绑/解绑/还原/切方案成功即写入 `.linc/config.json`（`config.lx::save_keymap_config` 保留其它字段、自动建目录）；`action_ids` 补 `git_refresh`/`lx_run`/`lx_check` 至 57 项；⑤ 与并行外观页/导航/状态栏入口整合：默认外观页、切到快捷键页启用上述全部功能，`check_settings_dialog` 新增方案/搜索/编辑/冲突/解绑/还原/持久化/渲染回归，`linc.rs::linc_keymap_config_and_validation` 新增 vscode 方案与未知方案 CLI 校验。
+- **设置弹窗快捷键页完善（2026-12-29，参照 Winc）**：① 顶部「键位方案」卡 + 下拉菜单内置 `Linc 默认`/`VS Code`/`IntelliJ IDEA` 三套方案（`keys.lx::scheme_ids/scheme_title/scheme_keymap`，选择即持久化并清空手动覆盖）；② 右上固定「搜索命令」搜索框（`Cmd+F` 聚焦、Esc 逐层清空/失焦），按中文标题/action id/键位文本/`cmd` 别名/符号标签过滤，空结果展示「没有匹配的快捷键」，滚动上限随过滤结果变化（`settings_keys_*`）；③ 每行新增「编辑」按钮、还原图标与键帽：编辑进入录制态（Esc 取消、Backspace/Delete 解绑、带修饰键字符键提交改绑，冲突/无效保留原键位并提示），还原只恢复当前 action 为当前方案默认；④ 改绑/解绑/还原/切方案成功即写入 `~/.linc/config.json`（`config.lx::save_keymap_config` 保留其它字段、自动建目录）；`action_ids` 补 `git_refresh`/`lx_run`/`lx_check` 至 57 项；⑤ 与并行外观页/导航/状态栏入口整合：默认外观页、切到快捷键页启用上述全部功能，`check_settings_dialog` 新增方案/搜索/编辑/冲突/解绑/还原/持久化/渲染回归，`linc.rs::linc_keymap_config_and_validation` 新增 vscode 方案与未知方案 CLI 校验。
 
 - **内联 blame 点击/拖动分离（2026-12-29）**：`view/editor/input.lx` 新增 `INLINE_BLAME_CLICK_SLOP=3.0f32` 与 `inline_blame_gesture_is_click(down_x,down_y,x,y)`；`app.lx` 在 `HitTarget::InlineBlame` 按下时不再立即打开 Git 日志，而是先像普通编辑区一样在行尾落光标（行尾虚拟空白位置）并记录 `LincState.inline_blame_press`/按下坐标/`inline_blame_press_hash`，拖动时超过阈值或选区变化即取消点击态并走 `extend_selection_to` 正常选代码；仅当左键抬起时待点击态仍在、位移不超过阈值且按下时记录到提交 hash 时，才调用 `open_git_log_for_hash(hash)` 打开 Git 日志并异步定位到对应提交（`git_log_pending_open_hash`/`git_log_selected`）。回归：`interaction_check` 校验点击/拖动阈值、行尾锚点位置（`editor_pos_at_in` 落到行尾列 3）、从内联 blame 向左拖选得到 `"ne"`、点击打开并定位对应 commit hash，以及恢复光标后悬停提示仍正常；验证 `interaction_check=ok`、`lx check --no-cache packages/linc` 75 passed、`lx fmt --check`。
 

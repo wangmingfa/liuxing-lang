@@ -1213,7 +1213,7 @@ impl Editor {
             settings_notice: "",
             keymap_scheme: "linc",
             keymap_overrides: Vec::new(),
-            config_file: config_path(root),
+            config_file: config_path(),
             ui_font_family: 0i32,
             ui_font_size: 13i32,
             ui_font_weight: 400i32,

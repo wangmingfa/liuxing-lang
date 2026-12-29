@@ -1,4 +1,4 @@
-// Linc 配置（M3 第五批）：工作区 `<root>/.linc/config.json` 的加载与校验。
+// Linc 配置（M3 第五批）：用户主目录 `~/.linc/config.json` 的加载与校验。
 //
 // 当前支持键：
 //   {
@@ -26,6 +26,8 @@ use core::file::is_file
 use core::json::Json
 use core::json::parse
 use core::json::stringify_pretty
+use core::path::clean
+use core::path::join_path
 
 pub const CONFIG_REL_PATH: str = ".linc/config.json"
 
@@ -51,7 +53,7 @@ pub struct Config {
     pub remote_hosts: Vec<str>,
 }
 
-/// 工作区配置加载结果：保留是否找到文件、实际路径与错误信息。
+/// 用户配置加载结果：保留是否找到文件、实际路径与错误信息。
 #[derive(Hot)]
 pub struct ConfigRead {
     pub config: Config,
@@ -65,15 +67,17 @@ pub fn default_config(): Config {
     return Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap_scheme: "linc", keymap: km, vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
 }
 
-/// 工作区根的配置文件路径。
-pub fn config_path(root: str): str {
-    if root.len() == 0 || root == "." {
-        return CONFIG_REL_PATH
+/// 用户主目录下的配置文件路径（`$HOME/.linc/config.json`）；HOME 不可用时返回空串。
+pub fn config_path(): str {
+    match env("HOME") {
+        Some(home) => {
+            if home.len() > 0usize {
+                return clean(join_path(home, CONFIG_REL_PATH))
+            }
+        },
+        None => {}
     }
-    if root.ends_with("/") || root.ends_with("\\") {
-        return root + CONFIG_REL_PATH
-    }
-    return root + "/" + CONFIG_REL_PATH
+    return ""
 }
 
 fn parse_object(items: &Vec<(str, Json)>): Config raise str {
@@ -244,10 +248,10 @@ pub fn load_config_file(path: str): Config raise str {
     }
 }
 
-/// 加载工作区配置；文件不存在返回默认配置且 `found=false`。
-pub fn load_workspace_config(root: str): ConfigRead {
-    let path = config_path(root)
-    if !is_file(path) {
+/// 加载用户配置；文件不存在返回默认配置且 `found=false`。
+pub fn load_user_config(): ConfigRead {
+    let path = config_path()
+    if path.len() == 0usize || !is_file(path) {
         return ConfigRead { config: default_config(), found: false, error: "", path: path }
     }
     let cfg = load_config_file(path) or { {

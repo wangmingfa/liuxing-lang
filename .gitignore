@@ -7,7 +7,7 @@
 # ---- Rust / cargo 构建产物 ----
 /target
 
-# Linc 工作区本地配置（.linc/config.json、.linc/plugins 等运行时/个人设置）
+# Linc 工作区本地插件/旧版配置目录（个人配置已迁至 ~/.linc/config.json）
 /.linc/
 
 # ---- lx build / run / test 的产物 ----

@@ -8,7 +8,7 @@ use linc::textfont::ui_text_size
 use linc::config::config_path
 use linc::config::default_config
 use linc::config::load_config_file
-use linc::config::load_workspace_config
+use linc::config::load_user_config
 use linc::config::parse_config
 use linc::config::Config
 use linc::config::CONFIG_REL_PATH
@@ -2394,12 +2394,27 @@ fn check_theme_config() {
     let _ = parse_config("{bad") or { assert(e.contains("invalid JSON")); return }
     assert(false)
     assert(CONFIG_REL_PATH == ".linc/config.json")
-    assert(config_path(".") == ".linc/config.json")
-    assert(config_path("") == ".linc/config.json")
-    assert(config_path("/tmp/proj") == "/tmp/proj/.linc/config.json")
-    assert(config_path("/tmp/proj/") == "/tmp/proj/.linc/config.json")
-    let missing = load_workspace_config("/tmp/linc_no_such_cfg_dir_xyz")
-    assert(!missing.found && missing.error.len() == 0 && missing.config.theme == THEME_DARK)
+    // 配置路径固定在用户主目录 `$HOME/.linc/config.json`，不再跟随项目工作区。
+    match env("HOME") {
+        Some(home) => {
+            if home.len() > 0usize {
+                assert(config_path() == join_path(home, CONFIG_REL_PATH))
+                assert(config_path().ends_with("/.linc/config.json"))
+            } else {
+                assert(config_path().len() == 0usize)
+            }
+        },
+        None => { assert(config_path().len() == 0usize) },
+    }
+    let missing_home = load_user_config()
+    assert(missing_home.path == config_path())
+    let home_ed = Editor::new(".")
+    assert(home_ed.config_file == config_path() && !home_ed.config_file.starts_with("/tmp/proj"))
+    let missing = load_config_file("/tmp/linc_no_such_cfg_dir_xyz/config.json") or {
+        assert(e.len() > 0usize)
+        default_config()
+    }
+    let _ = missing
 
     // 配置文件读取（临时 JSON 文件）。
     let _ = write_text("/tmp/linc_cfg_test.json", "{\"theme\":\"contrast\",\"show_sidebar\":false}") or { let _ = e; panic("unexpected error") }

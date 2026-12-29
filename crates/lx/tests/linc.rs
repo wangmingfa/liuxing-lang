@@ -431,42 +431,51 @@ fn linc_tree_lists_directory_and_tracks_root() {
 }
 
 #[test]
-fn linc_workspace_config_and_cli_overrides() {
+fn linc_home_config_and_cli_overrides() {
     let dir = temp_dir("config");
-    let linc_dir = dir.join(".linc");
+    let home = dir.join("home");
+    let linc_dir = home.join(".linc");
     fs::create_dir_all(&linc_dir).unwrap();
     fs::write(
         linc_dir.join("config.json"),
         "{\"theme\":\"light\",\"show_sidebar\":false}",
     )
     .unwrap();
+    let home_arg = home.to_string_lossy().into_owned();
+    let data = dir.join("data");
+    let data_arg = data.to_string_lossy().into_owned();
     let src = dir.join("cfg.lx");
     fs::write(&src, "fn main() {}\n").unwrap();
     let src_arg = src.to_string_lossy().into_owned();
 
-    // 工作区 `.linc/config.json`：亮色主题 + 隐藏侧栏。
-    let (ok, stdout, stderr) =
-        run_lx(&["run", "packages/linc/main.lx", "--", "--headless", &src_arg]);
+    // 用户主目录 `$HOME/.linc/config.json`：亮色主题 + 隐藏侧栏。
+    let (ok, stdout, stderr) = run_lx_env(
+        &["run", "packages/linc/main.lx", "--", "--headless", &src_arg],
+        &[("HOME", &home_arg), ("LINC_DATA_DIR", &data_arg)],
+    );
     assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
     assert!(stdout.contains("theme=light\n"), "stdout:\n{stdout}");
     assert!(stdout.contains("sidebar=off\n"), "stdout:\n{stdout}");
     assert!(stdout.contains("status=Opened "), "stdout:\n{stdout}");
 
-    // CLI `--theme` 覆盖配置文件中的主题，侧栏设置保留。
-    let (ok2, stdout2, stderr2) = run_lx(&[
-        "run",
-        "packages/linc/main.lx",
-        "--",
-        "--headless",
-        &src_arg,
-        "--theme",
-        "High Contrast",
-    ]);
+    // CLI `--theme` 覆盖用户配置中的主题，侧栏设置保留。
+    let (ok2, stdout2, stderr2) = run_lx_env(
+        &[
+            "run",
+            "packages/linc/main.lx",
+            "--",
+            "--headless",
+            &src_arg,
+            "--theme",
+            "High Contrast",
+        ],
+        &[("HOME", &home_arg), ("LINC_DATA_DIR", &data_arg)],
+    );
     assert!(ok2, "stdout:\n{stdout2}\nstderr:\n{stderr2}");
     assert!(stdout2.contains("theme=contrast\n"), "stdout:\n{stdout2}");
     assert!(stdout2.contains("sidebar=off\n"), "stdout:\n{stdout2}");
 
-    // 显式 `--config` 优先于工作区配置，`--theme` 再覆盖主题。
+    // 显式 `--config` 优先于用户配置，`--theme` 再覆盖主题。
     let explicit = dir.join("explicit.json");
     fs::write(&explicit, "{\"theme\":\"contrast\",\"show_sidebar\":true}").unwrap();
     let explicit_arg = explicit.to_string_lossy().into_owned();
@@ -507,15 +516,18 @@ fn linc_workspace_config_and_cli_overrides() {
     );
 
     // `--keys` 脚本可切换/循环主题。
-    let (ok5, stdout5, stderr5) = run_lx(&[
-        "run",
-        "packages/linc/main.lx",
-        "--",
-        "--headless",
-        &src_arg,
-        "--keys",
-        "ThemeLight,CycleTheme",
-    ]);
+    let (ok5, stdout5, stderr5) = run_lx_env(
+        &[
+            "run",
+            "packages/linc/main.lx",
+            "--",
+            "--headless",
+            &src_arg,
+            "--keys",
+            "ThemeLight,CycleTheme",
+        ],
+        &[("HOME", &home_arg), ("LINC_DATA_DIR", &data_arg)],
+    );
     assert!(ok5, "stdout:\n{stdout5}\nstderr:\n{stderr5}");
     assert!(stdout5.contains("theme=contrast\n"), "stdout:\n{stdout5}");
     let _ = fs::remove_dir_all(&dir);

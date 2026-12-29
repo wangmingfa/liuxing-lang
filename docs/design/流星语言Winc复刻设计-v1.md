@@ -1451,3 +1451,12 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **布局**：侧栏头部改为「文件/Git 切换胶囊贴左缘、折叠按钮贴右缘」。`view/chrome/controls.lx` 调整 `SIDEBAR_VIEW_X=12`、`SCM_TOGGLE_X=38`（胶囊左缘 = `ISLAND_MARGIN` 6 + `SIDEBAR_PAD` 4 + 胶囊内边距 2，与侧栏内容左内边距对齐）；新增 `chrome_toggle_x(ed)`：侧栏展开时 `expanded_x = ISLAND_MARGIN + sidebar_width(ed) - SIDEBAR_PAD - CHROME_TOGGLE_SIZE`（默认 178，按钮右缘距侧栏岛右缘 4pt，随拖拽宽度动态贴边），收起后回到 `CHROME_TOGGLE_X=70` 让开交通灯与标签栏，过渡期间按 `sidebar_progress` 在两者间插值。
 - **渲染与命中同步**：`view/chrome.lx::build_chrome_at` 用 `chrome_toggle_x(ed) + x_shift` 绘制折叠按钮（侧栏动画快速帧同样生效）；`chrome_toggle_hit(ed, x, y)` 改为接收 `&Editor` 并按同一动态 x 命中，`chrome_hover_at`、`chrome_drag_at` 与 `view/hit_test.lx`（`HitTarget::SidebarToggle`）同步传递 `ed`。
 - **回归**：`interaction_check::check_immersive_chrome` 断言 `SIDEBAR_VIEW_X`/`SCM_TOGGLE_X` 左缘贴齐、默认与拖宽后 `chrome_toggle_x` 贴右缘、展开/隐藏两态命中与图标像素；验证 `lx check packages/linc` 75 passed、`interaction_check=ok`、`lx fmt --check` 干净。
+
+## 105. 2026-12-29 Linc 个人配置迁移到用户主目录 `~/.linc/config.json`
+
+- **问题**：设置弹窗保存的主题/键位方案等个人配置原本写入当前项目根的 `.linc/config.json`，会污染项目工作区（在仓库里显示为未跟踪文件），且同一用户的配置无法跨项目共享。
+- **实现**：
+  - `config.lx`：`config_path()` 改为无参，读取 `env("HOME")` 并返回 `clean(join_path(home, ".linc/config.json"))`，HOME 缺失/为空时返回空串；`load_workspace_config(root)` 改名 `load_user_config()`，无参且只读 `config_path()`，HOME 不可用或文件不存在返回默认配置与 `found=false`；`save_keymap_config(path, ...)` 不变，路径由调用方传入用户配置路径。
+  - `main.lx`/`editor.lx`：默认配置加载改调 `load_user_config()`，`Editor.config_file` 与 `ed.config_file` 改为 `config_path()`；显式 `--config <path>` 仍优先于用户配置，`--theme` 优先级不变。
+  - `.gitignore` 保留 `/.linc/` 忽略（覆盖旧版项目配置与本地 `.linc/plugins`），注释更新为本地插件/旧版配置目录。
+- **回归**：`crates/lx/tests/linc.rs::linc_home_config_and_cli_overrides` 用临时 `HOME`（并设 `LINC_DATA_DIR` 隔离会话）验证 `$HOME/.linc/config.json` 的主题/侧栏生效、`--theme`/`--config` 覆盖优先级；`interaction_check::check_theme_config` 断言 `config_path()` 等于 `$HOME/.linc/config.json` 且不再跟随项目根、`load_user_config()` 路径与 `config_path()` 一致。
