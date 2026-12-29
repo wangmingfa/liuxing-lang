@@ -2543,3 +2543,14 @@ PROGRESS 293 引入 `glyph_scaled_cache` 时键只有（码点, 目标字号桶�
   - 表单与输入组：`button`/`toggle`/`toggle-group`/`checkbox`/`radio`/`radio-group`/`switch`/`slider`/`range-slider`/`color-picker`/`number-input`/`text-input`/`textarea`/`select`/`combobox`/`date-picker`/`date-range-picker`/`calendar`/`time-input` 及新增 `input-box`/`select-field`/`select-menu`。
   - 导航/数据/反馈/浮层：`tabs`/`sidebar-item`/`collapsible`/`accordion`/`form`/`field`/`list`/`keyed-list`/`table`/`table-column`/`tree`/`tree-item`/`pagination`/`description-list`/`popover`/`dialog`/`alert-dialog`/`sheet`/`drawer`/`dropdown-menu`/`context-menu`/`menu-bar`/`menu`/`menu-item`/`submenu`/`menu-label`/`menu-separator`/`toast`/`tooltip`/`hover-card`/`floating-panel`。
   - 状态机/逻辑模块：`select.lx`/`combobox.lx`/`number_input.lx`/`controls.lx`/`widgets.lx`/`control_route.lx`/`segmented_slider.lx`/`task.lx`/`async_job.lx` 等。
+
+### 7.201 Naive 风格组件画廊示例（`examples/gallery_demo`）
+
+用户要求为 lxui 增加 gallery demo：参考 Naive UI 文档站样式，左侧组件分类菜单，右侧展示对应组件的基础用法预览与示例代码，覆盖 lxui 支持的全部控件。
+
+- **新增示例（`packages/lxui/examples/gallery_demo/`，`main.lx`/`lx.toml`/`lx.lock`）**：纯 lx 独立应用，依赖 `lxui` 与 `lxpf`；通过 `run_app_window` + `#[derive(Hot)] GalleryState`（`selected`/`nav_scroll`/`main_scroll`/`hover`）驱动窗口，事件回调手写侧栏命中、悬停高亮与滚轮双区滚动（视口 `overflow_hidden` + `scroll_to`），无需 GUI 时可 `--verify` 离屏渲染全部预览、`--shot <png> [id]` 输出单页截图。
+- **分类与数据（95 个 DSL 标签，7 大分类）**：布局（15：`row`…`available_width`）、文本与展示（17：`rich_text`…`empty`）、表单输入（22：`button`…`time_input`，含 `input_box`/`select_field`/`select_menu`）、导航与容器（9：`segmented`…`field`）、数据展示（8：`list`…`description_list`）、反馈与浮层（17：`popover`…`floating_panel`）、自绘与扩展（7：`canvas`/`painter`/`segmented_slider_item`/`segmented_slider`/`custom`/`single`/`transition`）；每项含中文名、说明与示例 DSL 代码（`GalleryItem`/`GalleryCategory` 静态数据函数）。
+- **界面对齐 Naive 浅色风格**：主色 `#18a058`；左侧 268px 白色侧栏（`lxui` 徽标 + 标题 + 分类分组标题吸顶感样式、选中项浅绿底 `#e7f5ec` + 主色文字、hover 浅灰 `#f3f4f6`、选中项初始自动滚入视野）；右侧 56px 顶栏面包屑（`组件 / 分类 / 控件名`）+ 浅灰页面背景（`#f7f8fa`）可滚动内容区：标题 + `#id` 标签 + 说明、白色圆角预览卡片（「基础用法」+ `preview_for(id, &theme)` 返回的真实控件预览）、白色圆角代码卡片（示例代码 + 行号等宽代码块）。
+- **字体接入**：示例内置与 Linc `textfont.lx` 同口径的轻量系统字体初始化（`lxpf::font` 加载 SF Mono / 系统界面字体 / Hiragino Sans GB 中文回退并注册 `set_glyph_provider`），离屏截图与真实窗口都能正常渲染中文；非 macOS 或加载失败时静默回退 lxui 内置点阵/占位块。
+- **回归与验证**：`./target/debug/lx run packages/lxui/examples/gallery_demo/main.lx -- --verify` 输出 `gallery_demo=ok|count=95|categories=7|rendered=95`（逐个构建并离屏渲染 95 个预览）；`--shot` 输出 `gallery_demo=ok|shot=<path>|selected=<id>` 并写出 PNG；`crates/lx/tests/lxui.rs::gallery_demo_lists_all_controls_and_renders_previews` 回归。
+

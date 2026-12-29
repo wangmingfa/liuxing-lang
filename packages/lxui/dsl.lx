@@ -15,7 +15,7 @@
 //
 // 边界：`rich-spans` 与 `span` 为富文本多样式扩展标签、`hud` 为 HUD 扩展标签、
 // `transition` 为属性过渡扩展标签、`segmented-slider`/`segmented-slider-item` 为
-// 分段滑块与表单控件扩展标签（93 个标签齐备）。
+// 分段滑块与表单控件扩展标签（95 个标签齐备）。
 // 设计口径见 docs/design/流星语言lxui设计-v1.md §5.2、§7.19。
 //
 // 强制规则：lxui 对外暴露的任何 UI 控件都必须同时提供 `ui` DSL 标签绑定（本模块同名

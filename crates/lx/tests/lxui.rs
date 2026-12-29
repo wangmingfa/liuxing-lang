@@ -2880,6 +2880,62 @@ fn form_control_demo_covers_configurable_input_and_select() {
 }
 
 #[test]
+fn gallery_demo_lists_all_controls_and_renders_previews() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-gallery-demo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/gallery_demo/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .arg("--")
+        .arg("--verify")
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "gallery_demo verify 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(
+        stdout.trim_end(),
+        "gallery_demo=ok|count=95|categories=7|rendered=95",
+        "stderr:\n{stderr}"
+    );
+
+    let shot = dir.join("gallery.png");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .arg("--")
+        .arg("--shot")
+        .arg(&shot)
+        .arg("dialog")
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "gallery_demo --shot 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(
+        stdout.trim_end(),
+        format!("gallery_demo=ok|shot={}|selected=dialog", shot.display()),
+        "stderr:\n{stderr}"
+    );
+    let bytes = std::fs::read(&shot).unwrap();
+    assert!(bytes.starts_with(&[0x89, b'P', b'N', b'G']), "截图不是 PNG");
+    assert!(bytes.len() > 5_000, "截图过小: {}", bytes.len());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn lxpf_window_e2e_presents_lxui_frame() {
     let root = repo_root();
     let dir = std::env::temp_dir().join(format!("lx-lxpf-window-e2e-{}", std::process::id()));

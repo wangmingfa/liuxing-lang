@@ -1,0 +1,1413 @@
+// lxui gallery demo：参考 Naive UI 文档布局的组件展示页。
+// 左侧按分类列出 lxui 支持的全部 DSL 控件（95 个），右侧显示当前控件的基础用法预览与示例代码。
+// 运行方式（仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/gallery_demo/main.lx
+// 离屏验证（可选，输出 PNG）：
+//   ./target/debug/lx run packages/lxui/examples/gallery_demo/main.lx --shot /tmp/gallery.png button
+
+use lx::hot::HotState
+use lxpf::input::EVENT_MOUSE
+use lxpf::input::EVENT_SCROLL
+use lxpf::input::MOUSE_BUTTON_LEFT
+use lxpf::input::MOUSE_DOWN
+use lxpf::input::MOUSE_MOVE
+use lxui::app_runtime::EventOutcome
+use lxui::app_runtime::HostEvent
+use lxui::app_runtime::TickResult
+use lxui::app_runtime::WindowConfig
+use lxui::app_runtime::run_app_window
+use lxui::color::Color
+use lxui::dsl::custom as dsl_custom
+use lxui::dsl::single as dsl_single
+use lxui::dsl::transition as dsl_transition
+use lxui::form_control::input_box
+use lxui::form_control::input_config_theme
+use lxui::form_control::select_config_theme
+use lxui::form_control::select_field
+use lxui::form_control::select_menu
+use lxui::hud::hud_embed
+use lxui::layout::BuildCtx
+use lxui::paint::painter_draw_line
+use lxui::paint::painter_draw_text
+use lxui::paint::painter_fill_rect
+use lxui::paint::render_widget
+use lxui::png::encode as png_encode
+use lxui::segmented_slider::SegmentedSliderItem
+use lxui::segmented_slider::segmented_slider
+use lxui::segmented_slider::segmented_slider_colors_theme
+use lxui::segmented_slider::segmented_slider_geom_new
+use lxui::style::Style
+use lxui::submenu::MenuNode
+use lxui::theme::Theme
+use lxui::theme::ThemeRuntime
+use lxui::widget::SpanKind
+use lxui::widget::TextSpan
+use lxui::widget::Widget
+use lxpf::font::font_destroy
+use lxpf::font::font_load
+use lxpf::font::font_load_system_ui
+use lxpf::font::font_load_weighted
+use lxpf::font::font_rasterize
+use lxpf::font::font_text_ascent
+use lxpf::font::font_text_height
+use lxpf::font::font_text_width
+use lxui::font::register_proportional_advance
+use lxui::paint::has_platform_glyph_style
+use lxui::paint::register_em_glyph
+use lxui::paint::register_glyph_em_family
+use lxui::paint::set_glyph_provider
+use core::file::write_bytes
+
+const WIN_W: f32 = 1240.0f32
+const WIN_H: f32 = 860.0f32
+const SIDEBAR_W: f32 = 268.0f32
+const SIDEBAR_HEAD_H: f32 = 68.0f32
+const TOPBAR_H: f32 = 56.0f32
+const NAV_PAD: f32 = 8.0f32
+const CAT_H: f32 = 34.0f32
+const ITEM_H: f32 = 32.0f32
+
+struct GalleryItem {
+    id: str
+    name: str
+    desc: str
+    code: str
+}
+
+struct GalleryCategory {
+    name: str
+    items: Vec<GalleryItem>
+}
+
+struct NavRow {
+    kind: i32
+    label: str
+    index: i64
+}
+
+#[derive(Hot)]
+struct GalleryState {
+    selected: i64
+    nav_scroll: f32
+    main_scroll: f32
+    hover: i64
+}
+
+fn c_text(): Color { return Color::hex(0x1f2225) }
+fn c_muted(): Color { return Color::hex(0x767c82) }
+fn c_page(): Color { return Color::hex(0xf7f8fa) }
+fn c_white(): Color { return Color::hex(0xffffff) }
+fn c_line(): Color { return Color::hex(0xefeff5) }
+fn c_accent(): Color { return Color::hex(0x18a058) }
+fn c_accent_soft(): Color { return Color::hex(0xe7f5ec) }
+fn c_blue(): Color { return Color::hex(0x2080f0) }
+fn c_blue_soft(): Color { return Color::hex(0xeaf2ff) }
+fn c_code(): Color { return Color::hex(0x24292f) }
+fn c_code_bg(): Color { return Color::hex(0xf6f8fa) }
+
+fn gallery_theme(): Theme {
+    return Theme::light().with_accent(c_accent()).with_radius(8.0f32)
+}
+
+fn all_categories(): Vec<GalleryCategory> {
+    let mut cats: Vec<GalleryCategory> = Vec::new()
+    cats.push(GalleryCategory { name: "布局", items: cat_items_0() })
+    cats.push(GalleryCategory { name: "文本与展示", items: cat_items_1() })
+    cats.push(GalleryCategory { name: "表单输入", items: cat_items_2() })
+    cats.push(GalleryCategory { name: "导航与容器", items: cat_items_3() })
+    cats.push(GalleryCategory { name: "数据展示", items: cat_items_4() })
+    cats.push(GalleryCategory { name: "反馈与浮层", items: cat_items_5() })
+    cats.push(GalleryCategory { name: "自绘与扩展", items: cat_items_6() })
+    return cats
+}
+
+fn cat_items_0(): Vec<GalleryItem> {
+    let mut items: Vec<GalleryItem> = Vec::new()
+    items.push(GalleryItem { id: "row", name: "行布局", desc: "水平排列子节点，支持间距与对齐。", code: "<row gap=\"8\">\n  <badge color=\"#18a058\">A</badge>\n  <badge color=\"#2080f0\">B</badge>\n</row>" })
+    items.push(GalleryItem { id: "column", name: "列布局", desc: "垂直排列子节点，适合表单与内容堆叠。", code: "<column gap=\"10\">\n  <text>第一项</text>\n  <text>第二项</text>\n</column>" })
+    items.push(GalleryItem { id: "flow", name: "流式布局", desc: "子节点按可用宽度自动换行。", code: "<flow gap=\"8\">\n  <button>标签一</button>\n  <button>标签二</button>\n  <button>标签三</button>\n</flow>" })
+    items.push(GalleryItem { id: "grid", name: "网格布局", desc: "按固定列数排布子节点。", code: "<grid cols=\"2\" gap=\"8\">\n  <container bg=\"#e7f5ec\" h=\"56\"/>\n  <container bg=\"#eaf2ff\" h=\"56\"/>\n</grid>" })
+    items.push(GalleryItem { id: "grid_cols", name: "等宽网格", desc: "等宽列网格，适合卡片或图标阵列。", code: "<grid-cols cols=\"3\" gap=\"8\">\n  <container h=\"40\"/>\n  <container h=\"40\"/>\n  <container h=\"40\"/>\n</grid-cols>" })
+    items.push(GalleryItem { id: "stack", name: "堆叠布局", desc: "子节点可叠放在同一区域，配合 absolute 定位。", code: "<stack w=\"240\" h=\"120\">\n  <container w_fill h_fill bg=\"#f3f4f6\"/>\n  <container absolute right=\"12\" bottom=\"12\" bg=\"#18a058\"/>\n</stack>" })
+    items.push(GalleryItem { id: "container", name: "基础容器", desc: "最常用的布局容器，可设置背景、边框、圆角与内边距。", code: "<container p=\"14\" bg=\"#ffffff\" rounded=\"8\" border=\"1 #efeff5\">\n  <text>容器内容</text>\n</container>" })
+    items.push(GalleryItem { id: "boxed", name: "样式盒子", desc: "无子节点的样式块，适合做占位或背景。", code: "<boxed w=\"160\" h=\"64\" bg=\"#e7f5ec\" rounded=\"8\"\n  border=\"1 #18a058\"/>" })
+    items.push(GalleryItem { id: "card", name: "卡片", desc: "带内边距的内容卡片容器。", code: "<card p=\"16\" gap=\"8\">\n  <heading size=\"16\">Card 标题</heading>\n  <text>卡片说明文字</text>\n</card>" })
+    items.push(GalleryItem { id: "resizable", name: "可调整大小容器", desc: "带调整柄的容器，用于可拖拽分栏区域。", code: "<resizable w=\"280\" h=\"120\" bg=\"#ffffff\"\n  border=\"1 #efeff5\">\n  <text>拖拽右下角调整大小</text>\n</resizable>" })
+    items.push(GalleryItem { id: "scroll", name: "滚动容器", desc: "内容超出可视区时提供滚动。", code: "<scroll w=\"240\" h=\"110\">\n  <text>第 1 行</text>\n  <text>第 2 行</text>\n  <text>第 3 行</text>\n</scroll>" })
+    items.push(GalleryItem { id: "overlay", name: "叠加层", desc: "绝对定位覆盖在父容器之上的浮层节点。", code: "<stack w=\"240\" h=\"120\">\n  <container w_fill h_fill bg=\"#f3f4f6\"/>\n  <overlay absolute right=\"12\" top=\"12\">\n    <badge color=\"#18a058\">Overlay</badge>\n  </overlay>\n</stack>" })
+    items.push(GalleryItem { id: "separator", name: "分隔线", desc: "水平分隔线，用于区分内容区块。", code: "<column gap=\"10\">\n  <text>上方内容</text>\n  <separator/>\n  <text>下方内容</text>\n</column>" })
+    items.push(GalleryItem { id: "spacer", name: "留白", desc: "在布局中占据固定空白空间，推开相邻节点。", code: "<row gap=\"8\">\n  <badge color=\"#18a058\">左</badge>\n  <spacer w=\"24\" h=\"16\"/>\n  <badge color=\"#2080f0\">右</badge>\n</row>" })
+    items.push(GalleryItem { id: "available_width", name: "可用宽度容器", desc: "宽度填满父节点的测量容器。", code: "<available-width border=\"1 #efeff5\">\n  <text>宽度跟随父容器</text>\n</available-width>" })
+    return items
+}
+
+fn cat_items_1(): Vec<GalleryItem> {
+    let mut items: Vec<GalleryItem> = Vec::new()
+    items.push(GalleryItem { id: "rich_text", name: "富文本", desc: "按字符数折行的基础富文本展示。", code: "<rich-text max_chars=\"24\">\n  这是一段会自动换行的富文本内容。\n</rich-text>" })
+    items.push(GalleryItem { id: "span", name: "富文本片段", desc: "富文本中的行内片段，可设置颜色、粗体与背景。", code: "<rich-spans>\n  <span text=\"行内标签\" background=\"#e7f5ec\" color=\"#18a058\"/>\n</rich-spans>" })
+    items.push(GalleryItem { id: "rich_spans", name: "多样式文本", desc: "用多个 span 组合粗体、代码与链接样式。", code: "<rich-spans size=\"16\">\n  <span text=\"普通 \"/>\n  <span text=\"加粗\" bold/>\n  <span text=\"代码\" kind=\"code\"/>\n</rich-spans>" })
+    items.push(GalleryItem { id: "text", name: "文本", desc: "基础文本节点，支持字号、颜色、字重与字体族。", code: "<text size=\"14\" color=\"#333639\">普通文本 Text</text>" })
+    items.push(GalleryItem { id: "heading", name: "大标题", desc: "页面或区块的大号标题。", code: "<heading size=\"22\">Heading 标题</heading>" })
+    items.push(GalleryItem { id: "title", name: "小标题", desc: "卡片、表单区块使用的标题。", code: "<title size=\"18\">Title 小标题</title>" })
+    items.push(GalleryItem { id: "icon", name: "图标", desc: "内置线性图标，可按尺寸与颜色渲染。", code: "<icon src=\"search\" size=\"18\"/>\n<icon src=\"settings\" size=\"18\"/>" })
+    items.push(GalleryItem { id: "hud", name: "帧率浮层", desc: "实时 FPS 统计的悬浮或内嵌胶囊。", code: "<hud text=\"60 FPS\"/>" })
+    items.push(GalleryItem { id: "image", name: "图片", desc: "按路径加载图片，支持 fit 与采样方式。", code: "<image src=\"cover.png\" width=\"220\" height=\"120\" fit=\"cover\"/>" })
+    items.push(GalleryItem { id: "avatar", name: "头像", desc: "圆形头像，用于用户或成员标识。", code: "<avatar src=\"avatar.png\" size=\"40\"/>" })
+    items.push(GalleryItem { id: "badge", name: "徽标", desc: "小号胶囊标签，用于状态或分类标识。", code: "<badge color=\"#18a058\">已启用</badge>" })
+    items.push(GalleryItem { id: "alert", name: "警告条", desc: "信息、警告、错误三类提示条。", code: "<alert level=\"info\">这是一条信息提示</alert>\n<alert level=\"warning\">请注意配置变更</alert>\n<alert level=\"error\">保存失败，请重试</alert>" })
+    items.push(GalleryItem { id: "kbd", name: "键帽", desc: "展示快捷键的键盘键帽。", code: "<row gap=\"4\">\n  <kbd>⌘</kbd><kbd>K</kbd>\n</row>" })
+    items.push(GalleryItem { id: "skeleton", name: "骨架屏", desc: " loading 占位块，用于内容加载中的过渡。", code: "<column gap=\"8\">\n  <skeleton w=\"200\" h=\"14\"/>\n  <skeleton w=\"280\" h=\"12\"/>\n  <skeleton w=\"140\" h=\"12\"/>\n</column>" })
+    items.push(GalleryItem { id: "spinner", name: "加载中", desc: "旋转加载指示器，支持不同尺寸。", code: "<row gap=\"14\">\n  <spinner size=\"16\"/>\n  <spinner size=\"24\"/>\n  <spinner size=\"32\"/>\n</row>" })
+    items.push(GalleryItem { id: "progress", name: "进度条", desc: "按 value/max 显示任务进度。", code: "<progress value=\"62\" max=\"100\" w=\"300\"/>" })
+    items.push(GalleryItem { id: "empty", name: "空状态", desc: "无数据或空列表时的占位提示。", code: "<empty>暂无数据</empty>" })
+    return items
+}
+
+fn cat_items_2(): Vec<GalleryItem> {
+    let mut items: Vec<GalleryItem> = Vec::new()
+    items.push(GalleryItem { id: "button", name: "按钮", desc: "主要、默认与危险等变体，可配合图标使用。", code: "<row gap=\"8\">\n  <button variant=\"primary\">保存</button>\n  <button>取消</button>\n  <button variant=\"danger\">删除</button>\n</row>" })
+    items.push(GalleryItem { id: "toggle", name: "切换按钮", desc: "带选中态的按钮，适合筛选与开关场景。", code: "<row gap=\"8\">\n  <toggle on=\"true\">已开启</toggle>\n  <toggle on=\"false\">已关闭</toggle>\n</row>" })
+    items.push(GalleryItem { id: "toggle_group", name: "按钮组", desc: "多个切换按钮共用一个外框与分隔线。", code: "<toggle-group>\n  <toggle on=\"true\">左</toggle>\n  <toggle on=\"false\">中</toggle>\n  <toggle on=\"false\">右</toggle>\n</toggle-group>" })
+    items.push(GalleryItem { id: "checkbox", name: "复选框", desc: "用于多项选择，支持选中与未选中状态。", code: "<row gap=\"10\">\n  <checkbox checked=\"true\"/>\n  <checkbox checked=\"false\"/>\n</row>" })
+    items.push(GalleryItem { id: "radio", name: "单选框", desc: "用于互斥选项，支持选中与未选中状态。", code: "<row gap=\"10\">\n  <radio checked=\"true\"/>\n  <radio checked=\"false\"/>\n</row>" })
+    items.push(GalleryItem { id: "radio_group", name: "单选框组", desc: "一组带引导线的单选项。", code: "<radio-group>\n  <row><radio checked=\"true\"/><text>选项 A</text></row>\n  <row><radio checked=\"false\"/><text>选项 B</text></row>\n</radio-group>" })
+    items.push(GalleryItem { id: "switch", name: "开关", desc: "即时切换开/关状态。", code: "<row gap=\"10\">\n  <switch on=\"true\"/>\n  <switch on=\"false\"/>\n</row>" })
+    items.push(GalleryItem { id: "slider", name: "滑块", desc: "在 0..max 范围内拖动选择数值。", code: "<slider value=\"60\" max=\"100\" w=\"300\"/>" })
+    items.push(GalleryItem { id: "range_slider", name: "范围滑块", desc: "用两个端点选择一个数值区间。", code: "<range-slider min=\"20\" max=\"80\" w=\"300\"/>" })
+    items.push(GalleryItem { id: "color_picker", name: "颜色选择", desc: "显示并选择颜色色块。", code: "<row gap=\"8\">\n  <color-picker color=\"#18a058\" w=\"36\" h=\"36\"/>\n  <color-picker color=\"#2080f0\" w=\"36\" h=\"36\"/>\n</row>" })
+    items.push(GalleryItem { id: "number_input", name: "数字输入", desc: "带步进箭头的数字输入框。", code: "<number-input text=\"42\" placeholder=\"输入数字\"/>" })
+    items.push(GalleryItem { id: "text_input", name: "文本输入", desc: "单行文本输入框，支持占位符与长度限制。", code: "<text-input text=\"lxui\" placeholder=\"请输入名称\"/>" })
+    items.push(GalleryItem { id: "textarea", name: "多行输入", desc: "支持多行文本输入与高度配置。", code: "<textarea placeholder=\"请输入描述\" h=\"88\"/>" })
+    items.push(GalleryItem { id: "select", name: "下拉选择", desc: "从预设选项中选择一项。", code: "<select text=\"DeepSeek\" placeholder=\"请选择模型\"/>" })
+    items.push(GalleryItem { id: "combobox", name: "组合框", desc: "可输入也可从候选列表中选择。", code: "<combobox text=\"lxui\" placeholder=\"输入或选择\"/>" })
+    items.push(GalleryItem { id: "input_box", name: "搜索输入", desc: "可配置样式的输入框，支持前置图标与状态色。", code: "<input-box text=\"lxui\" placeholder=\"搜索组件\"\n  icon=\"search\" focused/>" })
+    items.push(GalleryItem { id: "select_field", name: "选择字段", desc: "可配置样式的选择字段，支持打开/禁用态。", code: "<select-field label=\"跟随系统\" placeholder=\"请选择\"\n  hovered open/>" })
+    items.push(GalleryItem { id: "select_menu", name: "下拉菜单", desc: "配置化的下拉选项面板，支持选中与尾注。", code: "<select-menu labels=\"${options}\" selected=\"0\"\n  hover=\"1\" trailing=\"当前\"/>" })
+    items.push(GalleryItem { id: "date_picker", name: "日期选择", desc: "选择单个日期的输入控件。", code: "<date-picker day=\"15\" w=\"150\" h=\"32\"/>" })
+    items.push(GalleryItem { id: "date_range_picker", name: "日期范围", desc: "选择起止日期区间。", code: "<date-range-picker start=\"3\" end=\"12\"\n  w=\"240\" h=\"32\"/>" })
+    items.push(GalleryItem { id: "calendar", name: "日历", desc: "月历网格，可选中某一天。", code: "<calendar selected=\"12\" w=\"280\" h=\"210\"/>" })
+    items.push(GalleryItem { id: "time_input", name: "时间输入", desc: "按 HH:mm 格式输入或选择时间。", code: "<time-input text=\"09:30\" placeholder=\"选择时间\"/>" })
+    return items
+}
+
+fn cat_items_3(): Vec<GalleryItem> {
+    let mut items: Vec<GalleryItem> = Vec::new()
+    items.push(GalleryItem { id: "segmented", name: "分段容器", desc: "水平分段控件容器，带外框与竖分隔线。", code: "<segmented>\n  <text>总览</text>\n  <text>组件</text>\n  <text>主题</text>\n</segmented>" })
+    items.push(GalleryItem { id: "steps", name: "步骤条", desc: "带左侧引导线的多步骤展示。", code: "<steps>\n  <text>选择组件</text>\n  <text>查看示例</text>\n  <text>复制代码</text>\n</steps>" })
+    items.push(GalleryItem { id: "breadcrumb", name: "面包屑", desc: "展示当前页面在层级结构中的位置。", code: "<breadcrumb>\n  <text>首页</text>\n  <text>组件</text>\n  <text>Button</text>\n</breadcrumb>" })
+    items.push(GalleryItem { id: "tabs", name: "标签页", desc: "带底部分隔线的标签页容器。", code: "<tabs>\n  <text>总览</text>\n  <text>API</text>\n  <text>示例</text>\n</tabs>" })
+    items.push(GalleryItem { id: "sidebar_item", name: "侧栏项", desc: "侧边导航中的单个条目，支持选中态。", code: "<column gap=\"4\">\n  <sidebar-item active label=\"组件\"/>\n  <sidebar-item label=\"主题\"/>\n</column>" })
+    items.push(GalleryItem { id: "collapsible", name: "可折叠容器", desc: "带顶部箭头与分隔线的折叠内容区。", code: "<collapsible>\n  <text>折叠区域内容</text>\n</collapsible>" })
+    items.push(GalleryItem { id: "accordion", name: "手风琴", desc: "带外框与项目分隔线的手风琴容器。", code: "<accordion>\n  <text>账户设置</text>\n  <text>通知偏好</text>\n</accordion>" })
+    items.push(GalleryItem { id: "form", name: "表单", desc: "垂直排列表单字段的容器。", code: "<form>\n  <field label=\"用户名\">\n    <text-input text=\"lxui\" placeholder=\"请输入\"/>\n  </field>\n  <field label=\"邮箱\">\n    <text-input placeholder=\"name@example.com\"/>\n  </field>\n</form>" })
+    items.push(GalleryItem { id: "field", name: "表单字段", desc: "带顶部标签的表单字段包装器。", code: "<field label=\"用户名\">\n  <text-input text=\"lxui\" placeholder=\"请输入\"/>\n</field>" })
+    return items
+}
+
+fn cat_items_4(): Vec<GalleryItem> {
+    let mut items: Vec<GalleryItem> = Vec::new()
+    items.push(GalleryItem { id: "list", name: "列表", desc: "带项目分隔线的列表容器。", code: "<list>\n  <text>main.lx</text>\n  <text>README.md</text>\n  <text>lx.toml</text>\n</list>" })
+    items.push(GalleryItem { id: "keyed_list", name: "键控列表", desc: "按 key 复用子节点的列表。", code: "<keyed-list>\n  <text>main.lx</text>\n  <text>README.md</text>\n</keyed-list>" })
+    items.push(GalleryItem { id: "table", name: "表格", desc: "带外框与行分隔线的表格容器。", code: "<table>\n  <table-column title=\"文件名\">\n    <text>main.lx</text>\n  </table-column>\n  <table-column title=\"类型\">\n    <text>LX</text>\n  </table-column>\n</table>" })
+    items.push(GalleryItem { id: "table_column", name: "表格列", desc: "表格中的一列，可带列标题与排序。", code: "<table-column title=\"文件名\">\n  <text>main.lx</text>\n  <text>README.md</text>\n</table-column>" })
+    items.push(GalleryItem { id: "tree", name: "树", desc: "带左侧引导线的树形结构容器。", code: "<tree>\n  <tree-item label=\"lxui\" expanded=\"true\" depth=\"0\">\n    <tree-item label=\"packages\" depth=\"1\"/>\n  </tree-item>\n</tree>" })
+    items.push(GalleryItem { id: "tree_item", name: "树节点", desc: "树中的单个节点，支持展开箭头与缩进层级。", code: "<tree-item label=\"lxui\" expanded=\"true\" depth=\"0\">\n  <tree-item label=\"packages\" depth=\"1\"/>\n</tree-item>" })
+    items.push(GalleryItem { id: "pagination", name: "分页", desc: "水平排列的页码按钮与页码统计。", code: "<pagination page=\"2\" total=\"8\">\n  <text>上一页</text>\n  <text>1</text>\n  <text>2</text>\n  <text>下一页</text>\n</pagination>" })
+    items.push(GalleryItem { id: "description_list", name: "描述列表", desc: "带分隔线的键值描述列表。", code: "<description-list>\n  <row><text>组件</text><text>Button</text></row>\n  <row><text>版本</text><text>0.1.0</text></row>\n</description-list>" })
+    return items
+}
+
+fn cat_items_5(): Vec<GalleryItem> {
+    let mut items: Vec<GalleryItem> = Vec::new()
+    items.push(GalleryItem { id: "popover", name: "弹出气泡", desc: "带边框与阴影的气泡面板。", code: "<popover>\n  <text>Popover 内容</text>\n</popover>" })
+    items.push(GalleryItem { id: "dialog", name: "对话框", desc: "带标题、遮罩阴影与内容区的对话框。", code: "<dialog title=\"确认操作\">\n  <text>确定要应用这些更改吗？</text>\n  <row gap=\"8\">\n    <button>取消</button>\n    <button variant=\"primary\">确定</button>\n  </row>\n</dialog>" })
+    items.push(GalleryItem { id: "alert_dialog", name: "警告对话框", desc: "用于删除、覆盖等高风险确认的对话框。", code: "<alert-dialog title=\"删除文件？\">\n  <text>此操作无法撤销。</text>\n  <row gap=\"8\">\n    <button>取消</button>\n    <button variant=\"danger\">删除</button>\n  </row>\n</alert-dialog>" })
+    items.push(GalleryItem { id: "sheet", name: "底部抽屉", desc: "从底部弹出的面板，顶部带抓取柄。", code: "<sheet>\n  <container p=\"16\">\n    <text>底部抽屉内容</text>\n  </container>\n</sheet>" })
+    items.push(GalleryItem { id: "drawer", name: "侧边抽屉", desc: "从侧边滑出的抽屉面板。", code: "<drawer side=\"right\">\n  <container p=\"16\">\n    <text>抽屉内容</text>\n  </container>\n</drawer>" })
+    items.push(GalleryItem { id: "dropdown_menu", name: "下拉菜单", desc: "由按钮触发的下拉操作面板。", code: "<dropdown-menu>\n  <menu-item label=\"编辑\"/>\n  <menu-item label=\"复制\"/>\n  <menu-separator/>\n  <menu-item label=\"删除\"/>\n</dropdown-menu>" })
+    items.push(GalleryItem { id: "context_menu", name: "右键菜单", desc: "在指针位置弹出的上下文菜单。", code: "<context-menu>\n  <menu-item label=\"复制\"/>\n  <menu-item label=\"粘贴\"/>\n</context-menu>" })
+    items.push(GalleryItem { id: "menu_bar", name: "菜单栏", desc: "水平排列的应用菜单栏。", code: "<menu-bar>\n  <menu-title label=\"文件\" items=\"${file_menu}\"/>\n  <menu-title label=\"编辑\" items=\"${edit_menu}\"/>\n</menu-bar>" })
+    items.push(GalleryItem { id: "menu", name: "菜单", desc: "带边框、阴影与内边距的菜单容器。", code: "<menu>\n  <menu-label label=\"操作\"/>\n  <menu-item label=\"打开\"/>\n  <menu-separator/>\n  <menu-item label=\"关闭\"/>\n</menu>" })
+    items.push(GalleryItem { id: "menu_item", name: "菜单项", desc: "菜单中的单个可点击操作项。", code: "<menu-item label=\"打开文件\"/>" })
+    items.push(GalleryItem { id: "submenu", name: "子菜单", desc: "带右箭头的可展开子菜单入口。", code: "<submenu label=\"最近打开\"/>" })
+    items.push(GalleryItem { id: "menu_label", name: "菜单分组", desc: "菜单中的弱化分组标题。", code: "<menu-label label=\"分组标题\"/>" })
+    items.push(GalleryItem { id: "menu_separator", name: "菜单分隔线", desc: "菜单项之间的 1px 水平分隔线。", code: "<menu-separator/>" })
+    items.push(GalleryItem { id: "toast", name: "轻提示", desc: "深色圆角底的轻量消息提示。", code: "<toast message=\"文件已保存\"/>" })
+    items.push(GalleryItem { id: "tooltip", name: "文字提示", desc: "悬停时显示的深色文字提示气泡。", code: "<tooltip content=\"这是提示文字\"/>" })
+    items.push(GalleryItem { id: "hover_card", name: "悬停卡片", desc: "悬停触发的信息卡片面板。", code: "<hover-card>\n  <text>悬停卡片内容</text>\n</hover-card>" })
+    items.push(GalleryItem { id: "floating_panel", name: "浮动面板", desc: "可拖动的浮动面板，可带标题栏。", code: "<floating-panel title=\"Inspector\">\n  <text>浮动面板内容</text>\n</floating-panel>" })
+    return items
+}
+
+fn cat_items_6(): Vec<GalleryItem> {
+    let mut items: Vec<GalleryItem> = Vec::new()
+    items.push(GalleryItem { id: "canvas", name: "画布", desc: "自由绘制区域，通过 on_paint 回调绘制内容。", code: "<canvas w=\"220\" h=\"130\" on_paint=\"${paint_demo}\"/>" })
+    items.push(GalleryItem { id: "painter", name: "自绘画笔", desc: "使用 painter 命令队列绘制矢量图形与文字。", code: "<painter w=\"220\" h=\"130\" on_paint=\"${paint_demo}\"/>" })
+    items.push(GalleryItem { id: "segmented_slider_item", name: "滑块选项", desc: "分段滑块中的单项，支持图标与文字。", code: "<segmented-slider-item icon=\"files\" label=\"文件\"/>" })
+    items.push(GalleryItem { id: "segmented_slider", name: "分段滑块", desc: "带滑动过渡动画的分段切换控件。", code: "<segmented-slider selected=\"0\" hover=\"-1\"\n  item_w=\"72\" item_h=\"28\">\n  <segmented-slider-item icon=\"files\" label=\"文件\"/>\n  <segmented-slider-item icon=\"git_branch\" label=\"Git\"/>\n</segmented-slider>" })
+    items.push(GalleryItem { id: "custom", name: "自定义控件", desc: "Widget 枚举之外的第三方自绘逃生舱。", code: "<custom w=\"180\" h=\"72\" bg=\"#e7f5ec\"\n  border=\"1 #18a058\"/>" })
+    items.push(GalleryItem { id: "single", name: "单根解包", desc: "用于 ui 模板单根子节点的解包辅助标签。", code: "let w = single(ui`<button variant=\"primary\">保存</button>`)" })
+    items.push(GalleryItem { id: "transition", name: "过渡容器", desc: "声明式属性/入场/退场动画包装器。", code: "<transition prop=\"opacity\" duration=\"200ms\"\n  easing=\"ease-out\" appear=\"true\">\n  <button variant=\"primary\">淡入按钮</button>\n</transition>" })
+    return items
+}
+
+fn flatten_items(): Vec<GalleryItem> {
+    let cats = all_categories()
+    let mut out: Vec<GalleryItem> = Vec::new()
+    let mut i: usize = 0usize
+    while i < cats.len() {
+        let items = cats[i].items
+        let mut j: usize = 0usize
+        while j < items.len() {
+            out.push(items[j])
+            j = j + 1
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn item_at(index: i64): GalleryItem {
+    let flat = flatten_items()
+    if index >= 0i64 && (index as usize) < flat.len() {
+        return flat[index as usize]
+    }
+    return flat[0]
+}
+
+fn item_index_of(id: str): i64 {
+    let flat = flatten_items()
+    let mut i: usize = 0usize
+    while i < flat.len() {
+        if flat[i].id == id {
+            return i as i64
+        }
+        i = i + 1
+    }
+    return 0i64
+}
+
+fn category_of(id: str): str {
+    let cats = all_categories()
+    let mut i: usize = 0usize
+    while i < cats.len() {
+        let name = cats[i].name
+        let items = cats[i].items
+        let mut j: usize = 0usize
+        while j < items.len() {
+            if items[j].id == id {
+                return name
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+fn nav_rows(): Vec<NavRow> {
+    let cats = all_categories()
+    let mut rows: Vec<NavRow> = Vec::new()
+    let mut idx: i64 = 0i64
+    let mut i: usize = 0usize
+    while i < cats.len() {
+        rows.push(NavRow { kind: 0i32, label: cats[i].name, index: -1i64 })
+        let items = cats[i].items
+        let mut j: usize = 0usize
+        while j < items.len() {
+            rows.push(NavRow { kind: 1i32, label: items[j].name, index: idx })
+            idx = idx + 1i64
+            j = j + 1
+        }
+        i = i + 1
+    }
+    return rows
+}
+
+fn nav_content_height(): f32 {
+    let rows = nav_rows()
+    let mut h = NAV_PAD * 2.0f32
+    let mut i: usize = 0usize
+    while i < rows.len() {
+        if rows[i].kind == 0i32 {
+            h = h + CAT_H
+        } else {
+            h = h + ITEM_H
+        }
+        i = i + 1
+    }
+    return h
+}
+
+fn nav_max_scroll(win_h: f32): f32 {
+    let avail = win_h - SIDEBAR_HEAD_H
+    let m = nav_content_height() - avail
+    if m > 0.0f32 {
+        return m
+    }
+    return 0.0f32
+}
+
+fn clamp_f(v: f32, lo: f32, hi: f32): f32 {
+    if v < lo {
+        return lo
+    }
+    if v > hi {
+        return hi
+    }
+    return v
+}
+
+fn main_max_scroll(win_h: f32, lines: usize): f32 {
+    let est = 520.0f32 + (lines as f32) * 20.0f32
+    let avail = win_h - TOPBAR_H
+    let m = est - avail
+    if m > 0.0f32 {
+        return m
+    }
+    return 0.0f32
+}
+
+fn nav_scroll_for_index(index: i64, win_h: f32): f32 {
+    let rows = nav_rows()
+    let avail = win_h - SIDEBAR_HEAD_H
+    let mut y = NAV_PAD
+    let mut i: usize = 0usize
+    while i < rows.len() {
+        if rows[i].kind == 0i32 {
+            y = y + CAT_H
+        } else {
+            if rows[i].index == index {
+                let target = y - (avail - ITEM_H) * 0.35f32
+                return clamp_f(target, 0.0f32, nav_max_scroll(win_h))
+            }
+            y = y + ITEM_H
+        }
+        i = i + 1
+    }
+    return 0.0f32
+}
+
+fn nav_hit(my: f32, nav_scroll: f32): i64 {
+    let rows = nav_rows()
+    let cy = my - SIDEBAR_HEAD_H + nav_scroll - NAV_PAD
+    let mut y = 0.0f32
+    let mut i: usize = 0usize
+    while i < rows.len() {
+        let h = if rows[i].kind == 0i32 { CAT_H } else { ITEM_H }
+        if cy >= y && cy < y + h {
+            if rows[i].kind == 1i32 {
+                return rows[i].index
+            }
+            return -2i64
+        }
+        y = y + h
+        i = i + 1
+    }
+    return -1i64
+}
+
+// ---- 预览辅助 ----
+
+fn v1(a: Widget): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(a)
+    return v
+}
+fn v2(a: Widget, b: Widget): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(a)
+    v.push(b)
+    return v
+}
+fn v3(a: Widget, b: Widget, c: Widget): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    return v
+}
+fn v4(a: Widget, b: Widget, c: Widget, d: Widget): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    v.push(d)
+    return v
+}
+fn v5(a: Widget, b: Widget, c: Widget, d: Widget, e: Widget): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    v.push(d)
+    v.push(e)
+    return v
+}
+fn v6(a: Widget, b: Widget, c: Widget, d: Widget, e: Widget, f: Widget): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    v.push(d)
+    v.push(e)
+    v.push(f)
+    return v
+}
+
+fn with_size(w0: Widget, width: f32, height: f32): Widget {
+    let mut w = w0
+    let s = w.style.dup()
+    w.style = s.w(width).h(height)
+    return w
+}
+
+fn fixed_w(w0: Widget, width: f32): Widget {
+    return Widget::container(Style::row().w(width), v1(w0))
+}
+
+fn chip(label: str, bg: Color, fg: Color): Widget {
+    let st = Style::row().px(12.0f32).py(6.0f32).rounded(6.0f32).bg(bg).items_center().justify_center()
+    return Widget::container(st, v1(Widget::text(Style::default(), label, 12.5f32, fg)))
+}
+
+fn tile_box(label: str, w: f32, h: f32, bg: Color, fg: Color): Widget {
+    let st = Style::row().w(w).h(h).rounded(8.0f32).bg(bg).items_center().justify_center()
+    return Widget::container(st, v1(Widget::text(Style::default(), label, 13.0f32, fg).font_semibold()))
+}
+
+fn soft_card(w: f32, kids: Vec<Widget>): Widget {
+    return Widget::container(Style::column().w(w).gap(8.0f32).p(14.0f32).bg(c_white()).rounded(8.0f32).border(1.0f32, c_line()), kids)
+}
+
+fn avatar_dot(label: str, bg: Color): Widget {
+    let st = Style::row().w(42.0f32).h(42.0f32).rounded(21.0f32).bg(bg).items_center().justify_center()
+    return Widget::container(st, v1(Widget::text(Style::default(), label, 13.0f32, c_white()).font_semibold()))
+}
+
+fn file_row(name: str, meta: str): Widget {
+    let st = Style::row().w_fill().h(36.0f32).px(12.0f32).items_center().justify_between()
+    return Widget::container(st, v2(Widget::text(Style::default(), name, 13.0f32, c_text()), Widget::text(Style::default(), meta, 12.0f32, c_muted())))
+}
+
+fn table_cell(txt: str, width: f32): Widget {
+    return Widget::text(Style::default().w(width), txt, 12.5f32, c_text())
+}
+
+fn table_row(a: str, b: str, c: str): Widget {
+    let st = Style::row().w_fill().h(32.0f32).px(12.0f32).gap(8.0f32).items_center()
+    return Widget::container(st, v3(table_cell(a, 180.0f32), table_cell(b, 90.0f32), table_cell(c, 90.0f32)))
+}
+
+fn tc_row(txt: str): Widget {
+    let st = Style::row().w_fill().h(30.0f32).px(12.0f32).items_center()
+    return Widget::container(st, v1(Widget::text(Style::default(), txt, 12.5f32, c_text())))
+}
+
+fn desc_row(k: str, val: str): Widget {
+    let st = Style::row().w_fill().h(34.0f32).px(12.0f32).gap(10.0f32).items_center()
+    let key_w = Widget::text(Style::default().w(96.0f32), k, 12.5f32, c_muted())
+    return Widget::container(st, v2(key_w, Widget::text(Style::default(), val, 12.5f32, c_text())))
+}
+
+fn seg_item(label: str, active: bool): Widget {
+    let bg = if active { c_accent_soft() } else { Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32) }
+    let fg = if active { c_accent() } else { c_text() }
+    let st = Style::row().h(32.0f32).px(14.0f32).items_center().justify_center().bg(bg)
+    return Widget::container(st, v1(Widget::text(Style::default(), label, 13.0f32, fg)))
+}
+
+fn step_row(label: str): Widget {
+    let st = Style::row().h(36.0f32).px(8.0f32).items_center()
+    return Widget::container(st, v1(Widget::text(Style::default(), label, 13.0f32, c_text())))
+}
+
+fn crumb(label: str): Widget {
+    let st = Style::row().px(6.0f32).py(4.0f32)
+    return Widget::container(st, v1(Widget::text(Style::default(), label, 13.0f32, c_muted())))
+}
+
+fn tab_item(label: str, active: bool): Widget {
+    let fg = if active { c_accent() } else { c_muted() }
+    let st = Style::row().px(14.0f32).py(8.0f32)
+    let t = Widget::text(Style::default(), label, 13.0f32, fg)
+    if active {
+        return Widget::container(st, v1(t.font_semibold()))
+    }
+    return Widget::container(st, v1(t))
+}
+
+fn acc_row(label: str): Widget {
+    let st = Style::row().w_fill().h(38.0f32).px(12.0f32).items_center()
+    return Widget::container(st, v1(Widget::text(Style::default(), label, 13.0f32, c_text())))
+}
+
+fn page_chip(label: str, active: bool, width: f32): Widget {
+    let bg = if active { c_accent_soft() } else { c_white() }
+    let fg = if active { c_accent() } else { c_text() }
+    let st = Style::row().w(width).h(30.0f32).rounded(6.0f32).bg(bg).border(1.0f32, c_line()).items_center().justify_center()
+    return Widget::container(st, v1(Widget::text(Style::default(), label, 12.5f32, fg)))
+}
+
+fn row_buttons(cancel: str, ok: str): Widget {
+    let a = fixed_w(Widget::button(cancel, "default"), 88.0f32)
+    let b = fixed_w(Widget::button(ok, "primary"), 88.0f32)
+    return Widget::row(8.0f32, 0.0f32, v2(a, b))
+}
+
+fn demo_menu_nodes(): Vec<MenuNode> {
+    let mut nodes: Vec<MenuNode> = Vec::new()
+    nodes.push(MenuNode { label: "新建", enabled: true, checked: false, submenu: false, children: Vec::new() })
+    nodes.push(MenuNode { label: "打开", enabled: true, checked: false, submenu: false, children: Vec::new() })
+    return nodes
+}
+
+fn paint_canvas_demo() {
+    painter_fill_rect(0.0f32, 0.0f32, 220.0f32, 130.0f32, Color::hex(0xf0f7f3))
+    painter_fill_rect(18.0f32, 22.0f32, 78.0f32, 52.0f32, c_accent())
+    painter_fill_rect(108.0f32, 38.0f32, 90.0f32, 36.0f32, Color::hex(0x93d5b4))
+    painter_draw_line(18.0f32, 96.0f32, 198.0f32, 96.0f32, 2.0f32, c_accent())
+    painter_draw_text(18.0f32, 104.0f32, "Canvas 自绘", 12.0f32, c_text())
+}
+
+fn paint_painter_demo() {
+    painter_fill_rect(0.0f32, 0.0f32, 220.0f32, 130.0f32, Color::hex(0xf3f7ff))
+    painter_fill_rect(20.0f32, 22.0f32, 180.0f32, 18.0f32, Color::hex(0xbfd8ff))
+    painter_fill_rect(20.0f32, 50.0f32, 120.0f32, 18.0f32, c_blue())
+    painter_fill_rect(20.0f32, 78.0f32, 150.0f32, 18.0f32, Color::hex(0x93b8f5))
+    painter_draw_text(20.0f32, 104.0f32, "Painter 命令队列", 12.0f32, c_text())
+}
+
+fn preview_for(id: str, t: &Theme): Widget {
+    if id == "row" {
+        let a = chip("一", c_accent_soft(), c_accent())
+        let b = chip("二", c_blue_soft(), c_blue())
+        let c = chip("三", Color::hex(0xfff4e5), Color::hex(0xd97706))
+        return Widget::row(10.0f32, 0.0f32, v3(a, b, c))
+    }
+    if id == "column" {
+        return Widget::column(8.0f32, 0.0f32, v3(chip("第一项", c_accent_soft(), c_accent()), chip("第二项", c_blue_soft(), c_blue()), chip("第三项", Color::hex(0xf3f4f6), c_text())))
+    }
+    if id == "flow" {
+        let mut items: Vec<Widget> = Vec::new()
+        items.push(chip("标签一", c_accent_soft(), c_accent()))
+        items.push(chip("标签二", c_blue_soft(), c_blue()))
+        items.push(chip("标签三", Color::hex(0xfff4e5), Color::hex(0xd97706)))
+        items.push(chip("标签四", Color::hex(0xf3e8ff), Color::hex(0x7c3aed)))
+        items.push(chip("标签五", Color::hex(0xf3f4f6), c_text()))
+        items.push(chip("标签六", c_accent_soft(), c_accent()))
+        return Widget::container(Style::column().w(300.0f32), v1(Widget::flow(8.0f32, 0.0f32, items)))
+    }
+    if id == "grid" {
+        let a = tile_box("1", 120.0f32, 56.0f32, c_accent_soft(), c_accent())
+        let b = tile_box("2", 120.0f32, 56.0f32, c_blue_soft(), c_blue())
+        let c = tile_box("3", 120.0f32, 56.0f32, Color::hex(0xfff4e5), Color::hex(0xd97706))
+        let d = tile_box("4", 120.0f32, 56.0f32, Color::hex(0xf3e8ff), Color::hex(0x7c3aed))
+        return Widget::grid(8.0f32, 0.0f32, 2u32, v4(a, b, c, d))
+    }
+    if id == "grid_cols" {
+        let mut items: Vec<Widget> = Vec::new()
+        let mut i: i64 = 1
+        while i <= 6 {
+            items.push(tile_box(`${i}`, 88.0f32, 40.0f32, c_accent_soft(), c_accent()))
+            i = i + 1
+        }
+        return Widget::container(Style::column().w(280.0f32), v1(Widget::grid_cols(3u32, items)))
+    }
+    if id == "stack" {
+        let base = Widget::container(Style::column().w(250.0f32).h(120.0f32).rounded(10.0f32).bg(c_blue_soft()).border(1.0f32, c_line()), Vec::new())
+        let pill = Widget::container(Style::row().px(12.0f32).py(6.0f32).rounded(6.0f32).bg(c_accent()).absolute().right(14.0f32).bottom(14.0f32), v1(Widget::text(Style::default(), "Overlay", 12.0f32, c_white())))
+        return Widget::stack(v2(base, pill))
+    }
+    if id == "container" {
+        return soft_card(280.0f32, v2(Widget::heading("Container", 16.0f32, c_text()), Widget::text(Style::default(), "带背景、边框、圆角和内边距的布局容器。", 13.0f32, c_muted())))
+    }
+    if id == "boxed" {
+        let b = Widget::boxed(Style::default().w(140.0f32).h(64.0f32).rounded(8.0f32).bg(c_accent_soft()).border(1.0f32, c_accent()))
+        return Widget::row(14.0f32, 0.0f32, v2(b, Widget::text(Style::default(), "boxed：纯样式盒子", 13.0f32, c_muted())))
+    }
+    if id == "card" {
+        let c = Widget::card(8.0f32, 16.0f32, v2(Widget::heading("Card 标题", 16.0f32, c_text()), Widget::text(Style::default(), "带内边距的卡片内容区。", 13.0f32, c_muted())))
+        return Widget::container(Style::column().w(280.0f32), v1(c))
+    }
+    if id == "resizable" {
+        let inner = Widget::container(Style::column().p(14.0f32), v1(Widget::text(Style::default(), "拖拽右下角调整大小", 13.0f32, c_muted())))
+        let r = Widget::resizable(v1(inner)).w_fill().h_fill()
+        return Widget::container(Style::column().w(280.0f32).h(120.0f32).bg(c_white()).rounded(8.0f32).border(1.0f32, c_line()), v1(r))
+    }
+    if id == "scroll" {
+        let mut rows: Vec<Widget> = Vec::new()
+        let mut i: i64 = 1
+        while i <= 9 {
+            rows.push(Widget::text(Style::default().py(6.0f32), `第 ${i} 行内容`, 13.0f32, c_text()))
+            i = i + 1
+        }
+        let sc = Widget::scroll(rows).w_fill().scroll_to(0, 24)
+        return Widget::container(Style::column().w(240.0f32).h(120.0f32).p(10.0f32).overflow_hidden().bg(c_white()).rounded(8.0f32).border(1.0f32, c_line()), v1(sc))
+    }
+    if id == "overlay" {
+        let base = Widget::container(Style::column().w(260.0f32).h(120.0f32).rounded(10.0f32).bg(c_blue_soft()).border(1.0f32, c_line()), Vec::new())
+        let pill = Widget::container(Style::row().px(12.0f32).py(6.0f32).rounded(6.0f32).bg(c_accent()), v1(Widget::text(Style::default(), "Overlay 层", 12.0f32, c_white())))
+        let ov = Widget::overlay(v1(pill))
+        return Widget::stack(v2(base, ov))
+    }
+    if id == "separator" {
+        let sep = Widget::separator().w_fill().measure(240.0f32, 1.0f32)
+        return Widget::container(Style::column().w(240.0f32).gap(10.0f32), v3(Widget::text(Style::default(), "上方内容", 13.0f32, c_text()), sep, Widget::text(Style::default(), "下方内容", 13.0f32, c_text())))
+    }
+    if id == "spacer" {
+        return Widget::row(8.0f32, 0.0f32, v3(chip("左", c_accent_soft(), c_accent()), Widget::spacer(28.0f32, 16.0f32), chip("右", c_blue_soft(), c_blue())))
+    }
+    if id == "available_width" {
+        let inner = Widget::available_width(v1(Widget::text(Style::default().px(12.0f32).py(8.0f32), "宽度跟随父容器", 13.0f32, c_text())))
+        return Widget::container(Style::column().w(300.0f32).bg(c_white()).rounded(8.0f32).border(1.0f32, c_line()), v1(inner))
+    }
+    if id == "rich_text" {
+        let rt = Widget::rich_text("这是一段用于展示自动换行的富文本内容，长度足以触发折行。", 14.0f32, c_text(), 18usize)
+        return Widget::container(Style::column().w(300.0f32), v1(rt))
+    }
+    if id == "span" {
+        let s = TextSpan { text: "行内标签", color: c_accent(), bold: false, underline: false, background: Some(c_accent_soft()), italic: false, strike: false, kind: SpanKind::Tag }
+        let mut spans: Vec<TextSpan> = Vec::new()
+        spans.push(s)
+        return Widget::rich_spans(spans, 14.0f32, false, 0u32)
+    }
+    if id == "rich_spans" {
+        let s0 = TextSpan { text: "普通文本 ", color: c_text(), bold: false, underline: false, background: None, italic: false, strike: false, kind: SpanKind::Text }
+        let s1 = TextSpan { text: "加粗文本 ", color: c_text(), bold: true, underline: false, background: None, italic: false, strike: false, kind: SpanKind::Text }
+        let s2 = TextSpan { text: "code() ", color: Color::hex(0x24292f), bold: false, underline: false, background: None, italic: false, strike: false, kind: SpanKind::Code }
+        let s3 = TextSpan { text: "查看文档", color: c_blue(), bold: false, underline: true, background: None, italic: false, strike: false, kind: SpanKind::Link }
+        let mut spans: Vec<TextSpan> = Vec::new()
+        spans.push(s0)
+        spans.push(s1)
+        spans.push(s2)
+        spans.push(s3)
+        return Widget::rich_spans(spans, 16.0f32, false, 0u32)
+    }
+    if id == "text" {
+        return Widget::text(Style::default(), "普通文本 Text", 14.0f32, c_text())
+    }
+    if id == "heading" {
+        return Widget::heading("Heading 标题", 22.0f32, c_text())
+    }
+    if id == "title" {
+        return Widget::title("Title 小标题", 18.0f32, c_text())
+    }
+    if id == "icon" {
+        let a = Widget::icon("search", 20.0f32).text_color(c_text())
+        let b = Widget::icon("settings", 20.0f32).text_color(c_text())
+        let c = Widget::icon("git_branch", 20.0f32).text_color(c_accent())
+        let d = Widget::icon("files", 20.0f32).text_color(c_blue())
+        let e = Widget::icon("check", 20.0f32).text_color(c_accent())
+        let f = Widget::icon("close", 20.0f32).text_color(c_muted())
+        return Widget::row(16.0f32, 0.0f32, v6(a, b, c, d, e, f))
+    }
+    if id == "hud" {
+        return hud_embed("60 FPS", t)
+    }
+    if id == "image" {
+        let ico = Widget::icon("image", 28.0f32).text_color(c_blue())
+        return Widget::container(Style::column().w(220.0f32).h(120.0f32).gap(6.0f32).rounded(8.0f32).bg(c_blue_soft()).border(1.0f32, c_line()).items_center().justify_center(), v2(ico, Widget::text(Style::default(), "cover.png", 12.0f32, c_muted())))
+    }
+    if id == "avatar" {
+        let a = avatar_dot("LX", c_accent())
+        let b = avatar_dot("UI", c_blue())
+        let c = avatar_dot("A", Color::hex(0x7c3aed))
+        let note = Widget::text(Style::default(), "圆形头像用于用户或成员标识", 13.0f32, c_muted())
+        return Widget::row(10.0f32, 0.0f32, v4(a, b, c, note))
+    }
+    if id == "badge" {
+        let a = Widget::container(Style::row().w(86.0f32), v1(Widget::badge("已启用", c_accent())))
+        let b = Widget::container(Style::row().w(86.0f32), v1(Widget::badge("待审核", c_blue())))
+        let c = Widget::container(Style::row().w(86.0f32), v1(Widget::badge("已停用", c_muted())))
+        return Widget::row(10.0f32, 0.0f32, v3(a, b, c))
+    }
+    if id == "alert" {
+        return Widget::container(Style::column().w(460.0f32).gap(8.0f32), v3(Widget::alert("这是一条信息提示", "info"), Widget::alert("请注意配置变更", "warning"), Widget::alert("保存失败，请重试", "error")))
+    }
+    if id == "kbd" {
+        let k0 = Widget::container(Style::row().w(34.0f32).h(26.0f32), v1(Widget::kbd("⌘")))
+        let k1 = Widget::container(Style::row().w(34.0f32).h(26.0f32), v1(Widget::kbd("K")))
+        let note = Widget::text(Style::default(), "打开命令面板", 13.0f32, c_muted())
+        return Widget::row(8.0f32, 0.0f32, v3(k0, k1, note))
+    }
+    if id == "skeleton" {
+        return Widget::column(8.0f32, 0.0f32, v3(Widget::skeleton(200.0f32, 14.0f32), Widget::skeleton(280.0f32, 12.0f32), Widget::skeleton(140.0f32, 12.0f32)))
+    }
+    if id == "spinner" {
+        let note = Widget::text(Style::default(), "加载中", 13.0f32, c_muted())
+        return Widget::row(16.0f32, 0.0f32, v4(Widget::spinner(16.0f32), Widget::spinner(24.0f32), Widget::spinner(32.0f32), note))
+    }
+    if id == "progress" {
+        return Widget::column(8.0f32, 0.0f32, v2(Widget::progress(62.0f32, 100.0f32, 300.0f32), Widget::text(Style::default(), "62 / 100", 12.0f32, c_muted())))
+    }
+    if id == "empty" {
+        let e = Widget::empty("暂无数据")
+        return Widget::container(Style::column().w(320.0f32).h(84.0f32).bg(c_white()).rounded(8.0f32).border(1.0f32, c_line()).items_center().justify_center(), v1(e))
+    }
+    if id == "button" {
+        let a = fixed_w(Widget::button("保存", "primary"), 96.0f32)
+        let b = fixed_w(Widget::button("取消", "default"), 88.0f32)
+        let c = fixed_w(Widget::button("删除", "danger"), 88.0f32)
+        return Widget::row(10.0f32, 0.0f32, v3(a, b, c))
+    }
+    if id == "toggle" {
+        let a = fixed_w(Widget::toggle(true, "已开启"), 110.0f32)
+        let b = fixed_w(Widget::toggle(false, "已关闭"), 110.0f32)
+        return Widget::row(10.0f32, 0.0f32, v2(a, b))
+    }
+    if id == "toggle_group" {
+        let a = Widget::toggle(true, "左")
+        let b = Widget::toggle(false, "中")
+        let c = Widget::toggle(false, "右")
+        let g = Widget::toggle_group(v3(a, b, c))
+        return Widget::container(Style::column().w(280.0f32), v1(g.w_fill()))
+    }
+    if id == "checkbox" {
+        let a = Widget::checkbox(true)
+        let b = Widget::checkbox(false)
+        let r1 = Widget::row(6.0f32, 0.0f32, v2(a, Widget::text(Style::default(), "记住我", 13.0f32, c_text())))
+        let r2 = Widget::row(6.0f32, 0.0f32, v2(b, Widget::text(Style::default(), "自动保存", 13.0f32, c_text())))
+        return Widget::row(20.0f32, 0.0f32, v2(r1, r2))
+    }
+    if id == "radio" {
+        let a = Widget::radio(Style::default().w(16.0f32).h(16.0f32), true)
+        let b = Widget::radio(Style::default().w(16.0f32).h(16.0f32), false)
+        let r1 = Widget::row(6.0f32, 0.0f32, v2(a, Widget::text(Style::default(), "选项 A", 13.0f32, c_text())))
+        let r2 = Widget::row(6.0f32, 0.0f32, v2(b, Widget::text(Style::default(), "选项 B", 13.0f32, c_text())))
+        return Widget::row(20.0f32, 0.0f32, v2(r1, r2))
+    }
+    if id == "radio_group" {
+        let r1 = Widget::row(6.0f32, 0.0f32, v2(Widget::radio(Style::default().w(16.0f32).h(16.0f32), true), Widget::text(Style::default(), "选项 A", 13.0f32, c_text())))
+        let r2 = Widget::row(6.0f32, 0.0f32, v2(Widget::radio(Style::default().w(16.0f32).h(16.0f32), false), Widget::text(Style::default(), "选项 B", 13.0f32, c_text())))
+        let g = Widget::radio_group(v2(r1, r2))
+        return Widget::container(Style::column().w(200.0f32), v1(g))
+    }
+    if id == "switch" {
+        let a = Widget::switch(Style::default().w(42.0f32).h(24.0f32), true)
+        let b = Widget::switch(Style::default().w(42.0f32).h(24.0f32), false)
+        let note = Widget::text(Style::default(), "即时切换开 / 关", 13.0f32, c_muted())
+        return Widget::row(16.0f32, 0.0f32, v3(a, b, note))
+    }
+    if id == "slider" {
+        return Widget::column(8.0f32, 0.0f32, v2(Widget::text(Style::default(), "音量 60%", 13.0f32, c_text()), Widget::slider(60.0f32, 100.0f32, 300.0f32)))
+    }
+    if id == "range_slider" {
+        return Widget::column(8.0f32, 0.0f32, v2(Widget::text(Style::default(), "价格区间 20 - 80", 13.0f32, c_text()), Widget::range_slider(20.0f32, 80.0f32, 300.0f32)))
+    }
+    if id == "color_picker" {
+        let a = Widget::color_picker_color(36.0f32, 36.0f32, c_accent())
+        let b = Widget::color_picker_color(36.0f32, 36.0f32, c_blue())
+        let c = Widget::color_picker_color(36.0f32, 36.0f32, Color::hex(0x7c3aed))
+        let d = Widget::color_picker_color(36.0f32, 36.0f32, Color::hex(0xf59e0b))
+        return Widget::row(10.0f32, 0.0f32, v4(a, b, c, d))
+    }
+    if id == "number_input" {
+        return Widget::container(Style::column().w(240.0f32), v1(Widget::number_input_value("42", "输入数字").w_fill()))
+    }
+    if id == "text_input" {
+        return Widget::container(Style::column().w(300.0f32), v1(Widget::text_input_value("lxui", "请输入名称").w_fill()))
+    }
+    if id == "textarea" {
+        return Widget::container(Style::column().w(320.0f32), v1(Widget::textarea_value("第一行内容\n第二行内容", "请输入描述", 88.0f32).w_fill()))
+    }
+    if id == "select" {
+        return Widget::container(Style::column().w(260.0f32), v1(Widget::select_value("DeepSeek", "请选择模型").w_fill()))
+    }
+    if id == "combobox" {
+        return Widget::container(Style::column().w(280.0f32), v1(Widget::combobox_value("lxui", "输入或选择").w_fill()))
+    }
+    if id == "input_box" {
+        let mut cfg = input_config_theme(t)
+        cfg.w = 300.0f32
+        cfg.h = 34.0f32
+        cfg.bg = c_white()
+        cfg.hover_bg = c_white()
+        cfg.focus_bg = c_white()
+        cfg.border = c_line()
+        cfg.focus_border = c_accent()
+        cfg.placeholder_color = c_muted()
+        cfg.text_color = c_text()
+        cfg.icon_color = c_muted()
+        return input_box(&cfg, "lxui", "搜索组件", "search", false, true)
+    }
+    if id == "select_field" {
+        let mut cfg = select_config_theme(t)
+        cfg.w = 260.0f32
+        cfg.h = 34.0f32
+        cfg.bg = c_white()
+        cfg.hover_bg = c_accent_soft()
+        cfg.open_bg = c_accent_soft()
+        cfg.border = c_line()
+        cfg.hover_border = c_line()
+        cfg.focus_border = c_accent()
+        cfg.disabled_text_color = c_muted()
+        return select_field(&cfg, "跟随系统", "请选择", true, true, false, false)
+    }
+    if id == "select_menu" {
+        let mut labels: Vec<str> = Vec::new()
+        labels.push("浅色")
+        labels.push("深色")
+        labels.push("跟随系统")
+        let mut cfg = select_config_theme(t)
+        cfg.w = 240.0f32
+        cfg.menu_bg = c_white()
+        cfg.menu_border = c_line()
+        cfg.option_hover_bg = Color::hex(0xf3f4f6)
+        cfg.option_selected_bg = c_accent_soft()
+        cfg.option_selected_text = c_accent()
+        return select_menu(&cfg, &labels, 0i64, 1i32, "当前")
+    }
+    if id == "date_picker" {
+        let a = Widget::date_picker_day(150.0f32, 32.0f32, 15i32)
+        let b = Widget::date_picker(150.0f32, 32.0f32)
+        return Widget::row(10.0f32, 0.0f32, v2(a, b))
+    }
+    if id == "date_range_picker" {
+        return Widget::date_range_picker_range(240.0f32, 32.0f32, 3i32, 12i32)
+    }
+    if id == "calendar" {
+        return Widget::calendar_selected(280.0f32, 210.0f32, 12i32)
+    }
+    if id == "time_input" {
+        return Widget::container(Style::column().w(200.0f32), v1(Widget::time_input_value("09:30", "选择时间").w_fill()))
+    }
+    if id == "segmented" {
+        let a = seg_item("总览", true)
+        let b = seg_item("组件", false)
+        let c = seg_item("主题", false)
+        let g = Widget::segmented(v3(a, b, c))
+        return Widget::container(Style::column().w(300.0f32), v1(g.w_fill()))
+    }
+    if id == "steps" {
+        let s1 = step_row("选择组件")
+        let s2 = step_row("查看示例")
+        let s3 = step_row("复制代码")
+        let g = Widget::steps(v3(s1, s2, s3))
+        return Widget::container(Style::column().w(260.0f32), v1(g))
+    }
+    if id == "breadcrumb" {
+        let a = crumb("首页")
+        let b = crumb("组件")
+        let c = crumb("Button")
+        let g = Widget::breadcrumb(v3(a, b, c))
+        return Widget::container(Style::column().w(320.0f32), v1(g))
+    }
+    if id == "tabs" {
+        let a = tab_item("总览", true)
+        let b = tab_item("API", false)
+        let c = tab_item("示例", false)
+        let g = Widget::tabs(v3(a, b, c))
+        return Widget::container(Style::column().w(320.0f32), v1(g.w_fill()))
+    }
+    if id == "sidebar_item" {
+        let a = Widget::sidebar_item_active("组件")
+        let b = Widget::sidebar_item("主题")
+        let c = Widget::sidebar_item("图标")
+        return Widget::container(Style::column().w(200.0f32).gap(4.0f32), v3(a, b, c))
+    }
+    if id == "collapsible" {
+        let body = Widget::container(Style::column().w_fill().p(12.0f32).bg(c_white()), v1(Widget::text(Style::default(), "折叠区域内部的说明文字。", 13.0f32, c_muted())))
+        let c = Widget::collapsible(v1(body))
+        return Widget::container(Style::column().w(340.0f32).rounded(8.0f32).border(1.0f32, c_line()).bg(c_white()), v1(c.w_fill()))
+    }
+    if id == "accordion" {
+        let a = acc_row("账户设置")
+        let b = acc_row("通知偏好")
+        let c = acc_row("隐私与安全")
+        let g = Widget::accordion(v3(a, b, c))
+        return Widget::container(Style::column().w(340.0f32), v1(g.w_fill()))
+    }
+    if id == "form" {
+        let f1 = Widget::field("用户名", v1(Widget::text_input_value("lxui", "请输入").w_fill()))
+        let f2 = Widget::field("邮箱", v1(Widget::text_input_value("hi@lx.dev", "name@example.com").w_fill()))
+        let f = Widget::form(v2(f1, f2))
+        return Widget::container(Style::column().w(340.0f32), v1(f.w_fill()))
+    }
+    if id == "field" {
+        let f = Widget::field("用户名", v1(Widget::text_input_value("lxui", "请输入").w_fill()))
+        return Widget::container(Style::column().w(300.0f32), v1(f))
+    }
+    if id == "list" {
+        let l = Widget::list(v3(file_row("main.lx", "1.2 KB"), file_row("README.md", "3.4 KB"), file_row("lx.toml", "256 B")))
+        return Widget::container(Style::column().w(360.0f32).bg(c_white()).rounded(8.0f32).border(1.0f32, c_line()), v1(l))
+    }
+    if id == "keyed_list" {
+        let l = Widget::keyed_list(v2(file_row("main.lx", "1.2 KB"), file_row("README.md", "3.4 KB")))
+        return Widget::container(Style::column().w(360.0f32).bg(c_white()).rounded(8.0f32).border(1.0f32, c_line()), v1(l))
+    }
+    if id == "table" {
+        let h0 = table_row("文件名", "类型", "大小")
+        let r0 = table_row("main.lx", "LX", "1.2 KB")
+        let r1 = table_row("README.md", "MD", "3.4 KB")
+        let t = Widget::table(v3(h0, r0, r1))
+        return Widget::container(Style::column().w(420.0f32).bg(c_white()), v1(t))
+    }
+    if id == "table_column" {
+        let c = Widget::table_column_titled("文件名", v2(tc_row("main.lx"), tc_row("README.md")))
+        return Widget::container(Style::column().w(280.0f32).bg(c_white()).border(1.0f32, c_line()), v1(c))
+    }
+    if id == "tree" {
+        let leaf = Widget::tree_item_label("linc", false, 2u32, Vec::new())
+        let sub = Widget::tree_item_label("packages", true, 1u32, v1(leaf))
+        let other = Widget::tree_item_label("lxui", false, 1u32, Vec::new())
+        let root = Widget::tree_item_label("lxui", true, 0u32, v2(sub, other))
+        let tr = Widget::tree(v1(root))
+        return Widget::container(Style::column().w(280.0f32), v1(tr))
+    }
+    if id == "tree_item" {
+        let leaf = Widget::tree_item_label("settings.lx", false, 1u32, Vec::new())
+        let root = Widget::tree_item_label("panels", true, 0u32, v1(leaf))
+        return Widget::container(Style::column().w(280.0f32), v1(root))
+    }
+    if id == "pagination" {
+        let p = Widget::pagination_pages(2u32, 8u32, v5(page_chip("上一页", false, 70.0f32), page_chip("1", false, 36.0f32), page_chip("2", true, 36.0f32), page_chip("3", false, 36.0f32), page_chip("下一页", false, 70.0f32)))
+        return Widget::container(Style::column().w(360.0f32), v1(p))
+    }
+    if id == "description_list" {
+        let d = Widget::description_list(v3(desc_row("组件", "Button"), desc_row("版本", "0.1.0"), desc_row("主题", "Light / Dark")))
+        return Widget::container(Style::column().w(360.0f32).bg(c_white()).rounded(8.0f32).border(1.0f32, c_line()), v1(d))
+    }
+    if id == "popover" {
+        let body = Widget::container(Style::column().p(12.0f32), v1(Widget::text(Style::default(), "Popover 气泡内容", 13.0f32, c_text())))
+        let p = Widget::popover(v1(body))
+        return with_size(p, 280.0f32, 72.0f32)
+    }
+    if id == "dialog" {
+        let body = Widget::container(Style::column().gap(12.0f32), v2(Widget::text(Style::default(), "确定要应用这些更改吗？", 13.0f32, c_muted()), row_buttons("取消", "确定")))
+        let d = Widget::dialog("确认操作", v1(body))
+        return with_size(d, 400.0f32, 170.0f32)
+    }
+    if id == "alert_dialog" {
+        let body = Widget::container(Style::column().gap(12.0f32), v2(Widget::text(Style::default(), "此操作无法撤销，请谨慎确认。", 13.0f32, c_muted()), row_buttons("取消", "删除")))
+        let d = Widget::alert_dialog("删除文件？", v1(body))
+        return with_size(d, 400.0f32, 170.0f32)
+    }
+    if id == "sheet" {
+        let body = Widget::container(Style::column().p(18.0f32).gap(6.0f32), v2(Widget::text(Style::default(), "底部抽屉", 15.0f32, c_text()).font_semibold(), Widget::text(Style::default(), "从底部滑出的操作面板", 13.0f32, c_muted())))
+        let s = Widget::sheet(v1(body))
+        return with_size(s, 380.0f32, 120.0f32)
+    }
+    if id == "drawer" {
+        let body = Widget::container(Style::column().p(18.0f32).gap(6.0f32), v2(Widget::text(Style::default(), "抽屉面板", 15.0f32, c_text()).font_semibold(), Widget::text(Style::default(), "从右侧滑出的抽屉", 13.0f32, c_muted())))
+        let d = Widget::drawer_side("right", v1(body))
+        return with_size(d, 260.0f32, 150.0f32)
+    }
+    if id == "dropdown_menu" {
+        let m = Widget::dropdown_menu(v4(Widget::menu_label("操作"), Widget::menu_item("编辑"), Widget::menu_item("复制"), Widget::menu_item("删除")))
+        return with_size(m, 220.0f32, 136.0f32)
+    }
+    if id == "context_menu" {
+        let m = Widget::context_menu(v3(Widget::menu_item("复制"), Widget::menu_item("粘贴"), Widget::menu_item("删除")))
+        return with_size(m, 200.0f32, 108.0f32)
+    }
+    if id == "menu_bar" {
+        let a = Widget::menu_title("文件", demo_menu_nodes())
+        let b = Widget::menu_title("编辑", demo_menu_nodes())
+        let c = Widget::menu_title("帮助", demo_menu_nodes())
+        let bar = Widget::menu_bar(v3(a, b, c))
+        return Widget::container(Style::column().w(360.0f32), v1(bar))
+    }
+    if id == "menu" {
+        let m = Widget::menu(v4(Widget::menu_label("操作"), Widget::menu_item("打开"), Widget::menu_separator(), Widget::menu_item("关闭")))
+        return with_size(m, 220.0f32, 140.0f32)
+    }
+    if id == "menu_item" {
+        let m = Widget::menu(v1(Widget::menu_item("打开文件")))
+        return with_size(m, 200.0f32, 44.0f32)
+    }
+    if id == "submenu" {
+        let m = Widget::menu(v1(Widget::submenu("最近打开")))
+        return with_size(m, 220.0f32, 44.0f32)
+    }
+    if id == "menu_label" {
+        let m = Widget::menu(v1(Widget::menu_label("分组标题")))
+        return with_size(m, 200.0f32, 40.0f32)
+    }
+    if id == "menu_separator" {
+        let m = Widget::menu(v1(Widget::menu_separator()))
+        return with_size(m, 200.0f32, 16.0f32)
+    }
+    if id == "toast" {
+        return with_size(Widget::toast("文件已保存"), 300.0f32, 36.0f32)
+    }
+    if id == "tooltip" {
+        return with_size(Widget::tooltip("这是提示文字"), 190.0f32, 24.0f32)
+    }
+    if id == "hover_card" {
+        let body = Widget::text(Style::default(), "悬停卡片内容", 13.0f32, c_text())
+        let h = Widget::hover_card(v1(body))
+        return with_size(h, 260.0f32, 72.0f32)
+    }
+    if id == "floating_panel" {
+        let body = Widget::container(Style::column().p(12.0f32), v1(Widget::text(Style::default(), "浮动面板内容", 13.0f32, c_muted())))
+        let f = Widget::floating_panel_title("Inspector", v1(body))
+        return with_size(f, 280.0f32, 130.0f32)
+    }
+    if id == "canvas" {
+        let c = Widget::canvas(220.0f32, 130.0f32).on_paint(paint_canvas_demo)
+        return Widget::container(Style::column().w(222.0f32).h(132.0f32).rounded(8.0f32).border(1.0f32, c_line()).overflow_hidden(), v1(c))
+    }
+    if id == "painter" {
+        let p = Widget::painter(220.0f32, 130.0f32).on_paint(paint_painter_demo)
+        return Widget::container(Style::column().w(222.0f32).h(132.0f32).rounded(8.0f32).border(1.0f32, c_line()).overflow_hidden(), v1(p))
+    }
+    if id == "segmented_slider_item" {
+        let mut items: Vec<SegmentedSliderItem> = Vec::new()
+        items.push(SegmentedSliderItem { icon: "files", label: "文件" })
+        let geom = segmented_slider_geom_new(78.0f32, 28.0f32)
+        let colors = segmented_slider_colors_theme(t)
+        return segmented_slider(0i64, -1i32, &items, &geom, &colors, 910u64)
+    }
+    if id == "segmented_slider" {
+        let mut items: Vec<SegmentedSliderItem> = Vec::new()
+        items.push(SegmentedSliderItem { icon: "files", label: "文件" })
+        items.push(SegmentedSliderItem { icon: "git_branch", label: "Git" })
+        let geom = segmented_slider_geom_new(78.0f32, 28.0f32)
+        let colors = segmented_slider_colors_theme(t)
+        return segmented_slider(0i64, -1i32, &items, &geom, &colors, 911u64)
+    }
+    if id == "custom" {
+        let c = dsl_custom(key = 42u64, revision = 1u64, w = 180.0f32, h = 72.0f32, style = Style::default().rounded(10.0f32).bg(c_accent_soft()).border(1.0f32, c_accent()))
+        return Widget::row(12.0f32, 0.0f32, v2(c, Widget::text(Style::default(), "Custom 自绘逃生舱", 13.0f32, c_muted())))
+    }
+    if id == "single" {
+        let a = Widget::text(Style::default(), "single 从 ui 模板解包单根 Widget", 13.0f32, c_text())
+        let b = fixed_w(Widget::button("保存", "primary"), 80.0f32)
+        let packed = dsl_single(v2(a, b))
+        return Widget::container(Style::column().w(340.0f32).p(14.0f32).bg(c_white()).rounded(8.0f32).border(1.0f32, c_line()), v1(packed))
+    }
+    if id == "transition" {
+        let a = chip("200ms", c_accent_soft(), c_accent())
+        let b = chip("ease-out", c_blue_soft(), c_blue())
+        let c = Widget::text(Style::default(), "属性过渡 / 入场 / 退场", 13.0f32, c_muted())
+        let chips = Widget::row(10.0f32, 0.0f32, v3(a, b, c))
+        let box = Widget::container(Style::column().w(340.0f32).p(14.0f32).bg(c_white()).rounded(8.0f32).border(1.0f32, c_line()), v1(dsl_transition(children = v1(chips), prop = "fade", duration = "200ms", easing = "ease-out", enter = "", exit = "", enter_duration = "", exit_duration = "", appear = false, key = 912u64)))
+        return box
+    }
+    return Widget::text(Style::default(), "预览占位", 13.0f32, c_muted())
+}
+
+// ---- 侧栏 / 主区构建 ----
+
+fn build_sidebar(s: &GalleryState, t: &Theme, height: f32): Widget {
+    let logo_st = Style::row().w(32.0f32).h(32.0f32).rounded(8.0f32).bg(c_accent()).items_center().justify_center()
+    let logo = Widget::container(logo_st, v1(Widget::text(Style::default(), "L", 17.0f32, c_white()).font_semibold()))
+    let title = Widget::text(Style::default(), "lxui", 17.0f32, c_text()).font_semibold()
+    let sub = Widget::text(Style::default(), "UI Gallery · 95 个控件", 10.5f32, c_muted())
+    let title_col = Widget::column(1.0f32, 0.0f32, v2(title, sub))
+    let header = Widget::container(Style::row().w_fill().h(SIDEBAR_HEAD_H).px(20.0f32).gap(11.0f32).items_center(), v2(logo, title_col))
+
+    let cats = all_categories()
+    let mut nav_kids: Vec<Widget> = Vec::new()
+    let mut idx: i64 = 0i64
+    let mut ci: usize = 0usize
+    while ci < cats.len() {
+        let cat = cats[ci].name
+        let cat_row = Widget::container(Style::row().w_fill().h(CAT_H).px(12.0f32).items_center(), v1(Widget::text(Style::default(), cat, 11.0f32, c_muted()).font_semibold()))
+        nav_kids.push(cat_row)
+        let items = cats[ci].items
+        let mut j: usize = 0usize
+        while j < items.len() {
+            let selected = idx == s.selected
+            let hovered = idx == s.hover
+            let bg = if selected {
+                c_accent_soft()
+            } else if hovered {
+                Color::hex(0xf3f4f6)
+            } else {
+                Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32)
+            }
+            let fg = if selected { c_accent() } else { c_text() }
+            let label = Widget::text(Style::default(), items[j].name, 13.0f32, fg)
+            let label_final = if selected { label.font_semibold() } else { label }
+            let row = Widget::container(Style::row().w_fill().h(ITEM_H).px(12.0f32).rounded(6.0f32).bg(bg).items_center(), v1(label_final))
+            nav_kids.push(row)
+            idx = idx + 1i64
+            j = j + 1
+        }
+        ci = ci + 1
+    }
+    let nav_inner = Widget::container(Style::column().w_fill().py(NAV_PAD).px(10.0f32), nav_kids).scroll_to(0, s.nav_scroll as i32)
+    let nav_view = Widget::container(Style::column().w_fill().h(height - SIDEBAR_HEAD_H).overflow_hidden(), v1(nav_inner))
+    let sidebar = Widget::container(Style::column().w(SIDEBAR_W).h(height).bg(c_white()).items_start(), v2(header, nav_view))
+    return sidebar
+}
+
+fn build_code_block(item: &GalleryItem): Widget {
+    let lines = item.code.split("\n").collect()
+    let header_row = Widget::container(Style::row().w_fill().justify_between().items_center(), v2(
+            Widget::text(Style::default(), "示例代码", 12.0f32, c_muted()).font_semibold(),
+            Widget::text(Style::default(), item.id, 11.0f32, c_muted()).mono()
+        ))
+    let mut code_kids: Vec<Widget> = Vec::new()
+    let mut i: usize = 0usize
+    while i < lines.len() {
+        let num = Widget::text(Style::default().w(22.0f32), `${i + 1usize}`, 11.5f32, Color::hex(0x9ca3af)).mono()
+        let txt = Widget::text(Style::default(), lines[i], 12.5f32, c_code()).mono()
+        let row = Widget::row(12.0f32, 0.0f32, v2(num, txt))
+        code_kids.push(row)
+        i = i + 1
+    }
+    let code_box = Widget::container(Style::column().w_fill().gap(5.0f32).p(14.0f32).bg(c_code_bg()).rounded(10.0f32).border(1.0f32, c_line()), code_kids)
+    return Widget::container(Style::column().w_fill().gap(8.0f32), v2(header_row, code_box))
+}
+
+fn build_main(s: &GalleryState, t: &Theme, width: f32, height: f32): Widget {
+    let item = item_at(s.selected)
+    let cat = category_of(item.id)
+    let crumb_text = Widget::text(Style::default(), `组件 / ${cat} / ${item.name}`, 12.5f32, c_muted())
+    let top_right = Widget::text(Style::default(), "lxui UI 组件库", 12.0f32, c_muted())
+    let topbar = Widget::container(Style::row().w_fill().h(TOPBAR_H).px(28.0f32).bg(c_white()).items_center().justify_between(), v2(crumb_text, top_right))
+
+    let title = Widget::text(Style::default(), item.name, 25.0f32, c_text()).font_semibold()
+    let tag = Widget::container(Style::row().px(8.0f32).py(3.0f32).rounded(5.0f32).bg(c_accent_soft()), v1(Widget::text(Style::default(), `#${item.id}`, 11.0f32, c_accent()).mono()))
+    let title_row = Widget::row(10.0f32, 0.0f32, v2(title, tag))
+    let desc = Widget::text(Style::default(), item.desc, 13.5f32, c_muted())
+    let head_col = Widget::column(6.0f32, 0.0f32, v2(title_row, desc))
+
+    let preview_label = Widget::text(Style::default(), "基础用法", 12.0f32, c_muted()).font_semibold()
+    let preview_widget = preview_for(item.id, t)
+    let preview_card = Widget::container(Style::column().w_fill().gap(14.0f32).p(22.0f32).bg(c_white()).rounded(12.0f32).border(1.0f32, c_line()), v2(preview_label, preview_widget))
+
+    let code_card = Widget::container(Style::column().w_fill().p(18.0f32).bg(c_white()).rounded(12.0f32).border(1.0f32, c_line()), v1(build_code_block(&item)))
+
+    let content = Widget::container(Style::column().w_fill().px(32.0f32).py(26.0f32).gap(18.0f32), v3(head_col, preview_card, code_card)).scroll_to(0, s.main_scroll as i32)
+    let viewport = Widget::container(Style::column().w_fill().h(height - TOPBAR_H).overflow_hidden(), v1(content))
+    return Widget::container(Style::column().w(width - SIDEBAR_W).h(height).bg(c_page()).items_start(), v2(topbar, viewport))
+}
+
+fn build_gallery(s: &GalleryState, t: &Theme, width: f32, height: f32): Widget {
+    let sidebar = build_sidebar(s, t, height)
+    let main = build_main(s, t, width, height)
+    let root = Widget::container(Style::row().w(width).h(height).bg(c_page()).items_start(), v2(sidebar, main))
+    return root.with_theme(*t)
+}
+
+fn gallery_view(ctx: &mut BuildCtx, s: &mut GalleryState, rt: &mut ThemeRuntime): Widget {
+    let t = gallery_theme()
+    return build_gallery(s, &t, ctx.width, ctx.height)
+}
+
+fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
+    if ev.kind == EVENT_MOUSE {
+        if ev.mouse_kind == MOUSE_MOVE {
+            let mut hv: i64 = -1i64
+            if ev.mouse_x >= 0.0f32 && ev.mouse_x < SIDEBAR_W && ev.mouse_y >= SIDEBAR_HEAD_H {
+                let hit = nav_hit(ev.mouse_y, s.nav_scroll)
+                if hit >= 0i64 {
+                    hv = hit
+                }
+            }
+            if s.hover != hv {
+                s.hover = hv
+                return EventOutcome { redraw: true, quit: false }
+            }
+        } else if ev.mouse_kind == MOUSE_DOWN && ev.mouse_button == MOUSE_BUTTON_LEFT {
+            if ev.mouse_x >= 0.0f32 && ev.mouse_x < SIDEBAR_W && ev.mouse_y >= SIDEBAR_HEAD_H {
+                let hit = nav_hit(ev.mouse_y, s.nav_scroll)
+                if hit >= 0i64 && hit != s.selected {
+                    s.selected = hit
+                    s.main_scroll = 0.0f32
+                    s.nav_scroll = clamp_f(s.nav_scroll, 0.0f32, nav_max_scroll(ev.height))
+                    return EventOutcome { redraw: true, quit: false }
+                }
+                if hit >= 0i64 {
+                    return EventOutcome { redraw: false, quit: false }
+                }
+            }
+        }
+    } else if ev.kind == EVENT_SCROLL {
+        let step = if ev.scroll_precise { ev.scroll_dy } else { ev.scroll_dy * 24.0f32 }
+        if ev.mouse_x >= 0.0f32 && ev.mouse_x < SIDEBAR_W {
+            let nv = clamp_f(s.nav_scroll - step, 0.0f32, nav_max_scroll(ev.height))
+            if nv != s.nav_scroll {
+                s.nav_scroll = nv
+                let mut hv: i64 = -1i64
+                if ev.mouse_y >= SIDEBAR_HEAD_H {
+                    let hit = nav_hit(ev.mouse_y, s.nav_scroll)
+                    if hit >= 0i64 {
+                        hv = hit
+                    }
+                }
+                s.hover = hv
+                return EventOutcome { redraw: true, quit: false }
+            }
+        } else {
+            let it = item_at(s.selected)
+            let lines = it.code.split("\n").collect().len()
+            let nv = clamp_f(s.main_scroll - step, 0.0f32, main_max_scroll(ev.height, lines))
+            if nv != s.main_scroll {
+                s.main_scroll = nv
+                return EventOutcome { redraw: true, quit: false }
+            }
+        }
+    }
+    return EventOutcome { redraw: false, quit: false }
+}
+
+fn gallery_on_tick(s: &mut GalleryState, now_ms: i64): TickResult {
+    return TickResult { redraw: false, quit: false, wait_ms: 80 }
+}
+
+// ---- 系统字体接入（离屏与窗口运行共用；非 macOS 或加载失败时回退内置点阵） ----
+
+const FONT_BASE_PT: f32 = 12.0f32
+const FONT_BASE_26_6: f32 = 768.0f32
+const FONT_EM_PX: i32 = 64i32
+const FONT_RASTER_26_6: i32 = 4096i32
+const FONT_PAD_RIGHT: i32 = 4i32
+const FAMILY_UI: i8 = 1i8
+const FAMILY_MONO: i8 = 2i8
+
+let mut gallery_cjk_font: Ptr<lxpf::font::Font> = null
+let mut gallery_cjk_gh: i32 = 0i32
+let mut gallery_cjk_baseline: f32 = 0.0f32
+
+fn gallery_register_ascii(font: Ptr<lxpf::font::Font>, family: i8, fixed_ratio: f32): Ptr<lxpf::font::Font> {
+    let h26 = font_text_height(font, "Hg")
+    let asc26 = font_text_ascent(font, "Hg")
+    if h26 <= 0i32 || asc26 <= 0i32 {
+        let _ = font_destroy(font)
+        return null
+    }
+    let line_px = (h26 as f32) / FONT_BASE_PT
+    let gh = ((line_px + 0.999f32) as i32) + 1i32
+    let baseline_px = (asc26 as f32) / FONT_BASE_PT
+    let mut cp: i32 = 32i32
+    while cp <= 126i32 {
+        let mut cs: Vec<char> = Vec::new()
+        let u = cp as u32
+        cs.push(u as char)
+        let txt = str::from_chars(cs)
+        let mut ratio = fixed_ratio
+        if ratio <= 0.0f32 {
+            let w26 = font_text_width(font, txt)
+            if w26 > 0i32 {
+                ratio = (w26 as f32) / FONT_BASE_26_6
+            }
+        }
+        if ratio > 0.0f32 {
+            let mut gw = (ratio * (FONT_EM_PX as f32) + 0.5f32) as i32
+            if gw < 2i32 {
+                gw = 2i32
+            }
+            gw = gw + FONT_PAD_RIGHT
+            let need = (gw as i64) * (gh as i64)
+            let mut buf: Vec<u8> = Vec::new()
+            let mut n: i64 = 0i64
+            while n < need {
+                buf.push(0u8)
+                n = n + 1i64
+            }
+            let rr = font_rasterize(font, txt, FONT_RASTER_26_6, &mut buf[..], gw, gh)
+            if rr == 0i32 {
+                let _ = register_glyph_em_family(cp, family, 0, false, gw, gh, FONT_EM_PX as f32, baseline_px, &buf[..])
+                if fixed_ratio <= 0.0f32 {
+                    let _ = register_proportional_advance(cp as u32, ratio)
+                }
+            }
+        }
+        cp = cp + 1i32
+    }
+    return font
+}
+
+fn gallery_register_missing(cp: i32) {
+    if gallery_cjk_font == null || gallery_cjk_gh <= 0i32 || cp < 127i32 {
+        return
+    }
+    if has_platform_glyph_style(cp, 0, false) {
+        return
+    }
+    let mut cs: Vec<char> = Vec::new()
+    let u = cp as u32
+    cs.push(u as char)
+    let txt = str::from_chars(cs)
+    let gw = FONT_EM_PX
+    let gh = gallery_cjk_gh
+    let need = (gw as i64) * (gh as i64)
+    let mut buf: Vec<u8> = Vec::new()
+    let mut n: i64 = 0i64
+    while n < need {
+        buf.push(0u8)
+        n = n + 1i64
+    }
+    let rr = font_rasterize(gallery_cjk_font, txt, FONT_RASTER_26_6, &mut buf[..], gw, gh)
+    if rr == 0i32 {
+        let _ = register_em_glyph(cp, gw, gh, FONT_EM_PX as f32, gallery_cjk_baseline, &buf[..])
+    }
+}
+
+fn setup_demo_fonts() {
+    let mut mono = font_load_weighted("/System/Library/Fonts/SFNSMono.ttf", 400.0f32)
+    if mono == null {
+        mono = font_load("/System/Library/Fonts/Menlo.ttc")
+    }
+    if mono != null {
+        let _ = gallery_register_ascii(mono, FAMILY_MONO, 0.6f32)
+    }
+    let mut ui = font_load_system_ui()
+    if ui == null {
+        ui = font_load("/System/Library/Fonts/Helvetica.ttc")
+    }
+    if ui != null {
+        let _ = gallery_register_ascii(ui, FAMILY_UI, 0.0f32)
+    }
+    let mut cjk = font_load("/System/Library/Fonts/Hiragino Sans GB.ttc")
+    if cjk == null {
+        cjk = font_load("/System/Library/Fonts/STHeiti Light.ttc")
+    }
+    if cjk == null {
+        cjk = font_load("/System/Library/Fonts/Supplemental/Arial Unicode.ttf")
+    }
+    if cjk != null {
+        let ch26 = font_text_height(cjk, "Hg")
+        let casc26 = font_text_ascent(cjk, "Hg")
+        if ch26 > 0i32 && casc26 > 0i32 {
+            gallery_cjk_gh = (((ch26 as f32) / FONT_BASE_PT + 0.999f32) as i32) + 1i32
+            gallery_cjk_baseline = (casc26 as f32) / FONT_BASE_PT
+            gallery_cjk_font = cjk
+            set_glyph_provider(gallery_register_missing)
+        }
+    }
+}
+
+fn main() {
+    setup_demo_fonts()
+    let argv = args()
+    let mut state = GalleryState { selected: item_index_of("button"), nav_scroll: 0.0f32, main_scroll: 0.0f32, hover: -1i64 }
+    if argv.len() > 0usize && argv[0] == "--verify" {
+        let cats = all_categories()
+        let flat = flatten_items()
+        let t = gallery_theme()
+        let mut rendered: i64 = 0i64
+        let mut i: usize = 0usize
+        while i < flat.len() {
+            let pv = preview_for(flat[i].id, &t)
+            let root_pv = Widget::container(Style::column().w(460.0f32).h(280.0f32).p(16.0f32).bg(c_white()), v1(pv))
+            let _ = render_widget(&root_pv, 460.0f32, 280.0f32, c_white(), &t, 1.0f32)
+            rendered = rendered + 1i64
+            i = i + 1usize
+        }
+        println(`gallery_demo=ok|count=${flat.len()}|categories=${cats.len()}|rendered=${rendered}`)
+        return
+    }
+    if argv.len() > 0usize && argv[0] == "--shot" {
+        if argv.len() > 2usize {
+            state.selected = item_index_of(argv[2])
+        }
+        state.nav_scroll = nav_scroll_for_index(state.selected, WIN_H)
+        let t = gallery_theme()
+        let root = build_gallery(&state, &t, WIN_W, WIN_H)
+        let bmp = render_widget(&root, WIN_W, WIN_H, c_page(), &t, 1.0f32)
+        let png = png_encode(&bmp)
+        let path = argv[1]
+        write_bytes(path, &png[..]) or { panic("write shot failed: " + e) }
+        println(`gallery_demo=ok|shot=${path}|selected=${item_at(state.selected).id}`)
+        return
+    }
+    state.nav_scroll = nav_scroll_for_index(state.selected, WIN_H)
+    let cfg = WindowConfig { title: "lxui Gallery", width: WIN_W as i32, height: WIN_H as i32, x: None, y: None }
+    run_app_window(state, gallery_view, gallery_on_event, gallery_on_tick, cfg)
+}
