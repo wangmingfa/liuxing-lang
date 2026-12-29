@@ -56,7 +56,9 @@ pub const EDITOR_PAD: f32 = 8.0f32
 
 pub const EDITOR_GAP: f32 = 4.0f32
 
-pub const LINE_HEIGHT: f32 = 15.6f32
+/// 编辑区行高：对齐 Winc 的行高比例（13 号字配 20 行高，`20 / 13`；
+/// Winc 默认 12 号代码字号即 18px）。Linc 编辑区代码字号为 13，取 20px 留出更舒展的行距。
+pub const LINE_HEIGHT: f32 = 20.0f32
 
 pub const STATUS_HEIGHT: f32 = 24.0f32
 

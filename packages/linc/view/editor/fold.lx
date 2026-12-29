@@ -23,8 +23,8 @@ pub const FOLD_ICON_SIZE: f32 = 14.0f32
 /// 折叠图标槽中心 = `LINE_TEXT_OFFSET(62.4) - CHAR_WIDTH(7.8)`，图标盒左缘再减 `14*0.5`。
 pub const FOLD_ICON_LEFT: f32 = 47.6f32
 
-/// `(LINE_HEIGHT(15.6) - FOLD_ICON_SIZE(14)) * 0.5`，图标盒在行高内垂直居中。
-pub const FOLD_ICON_TOP_PAD: f32 = 0.8f32
+/// `(LINE_HEIGHT(20) - FOLD_ICON_SIZE(14)) * 0.5`，图标盒在行高内垂直居中。
+pub const FOLD_ICON_TOP_PAD: f32 = 3.0f32
 
 /// 视口顶行归一化：若顶行被折叠隐藏，向后找第一条可见行；末尾全隐藏时回退到最后可见行。
 pub fn fold_visible_first_line(doc: &Document, top: usize): usize {

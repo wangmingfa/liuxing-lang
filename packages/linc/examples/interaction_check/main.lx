@@ -98,6 +98,8 @@ use linc::theme::next_theme_name
 use linc::theme::normalize_theme_name
 use linc::theme::theme_for
 use linc::theme::panel_background
+use linc::theme::gutter_text_color
+use linc::theme::gutter_text_current_color
 use linc::theme::theme_label
 use linc::theme::theme_names
 use linc::theme::THEME_CONTRAST
@@ -703,7 +705,8 @@ fn check_editor_smooth_wheel_scroll() {
     }
     let _ = ed.open_text("/tmp/smooth_scroll.txt", text)
     ed.viewport_lines = 5usize
-    assert(ed.scroll_by_px(24.0f32, LINE_HEIGHT))
+    // 滚一整行再加 8.4px 亚行偏移（不绑定具体行高数值）。
+    assert(ed.scroll_by_px(LINE_HEIGHT + 8.4f32, LINE_HEIGHT))
     assert(ed.viewport_top == 1usize)
     assert(ed.viewport_frac_px > 8.3f32 && ed.viewport_frac_px < 8.5f32)
     assert(editor_view_offset_px(&ed) == ed.viewport_frac_px)
@@ -715,7 +718,8 @@ fn check_editor_smooth_wheel_scroll() {
         Some(p) => assert(p.line == 1usize),
         None => assert(false),
     }
-    let p1 = editor_pos_at_in(&ed, text_x + 1.0f32, top + 8.0f32, 0.0f32)
+    let next_row_y = LINE_HEIGHT - ed.viewport_frac_px + 1.0f32
+    let p1 = editor_pos_at_in(&ed, text_x + 1.0f32, top + next_row_y, 0.0f32)
     match p1 {
         Some(p) => assert(p.line == 2usize),
         None => assert(false),
@@ -1705,10 +1709,11 @@ fn check_mouse_hit_test() {
     }
 
     // 窗口高度换算可见行数并更新 Editor 视口。
-    assert(viewport_lines_for(270.0f32) == 10usize)
+    // (270 - STATUS_HEIGHT(24) - CHROME_H(72) - EDITOR_PAD*2(16)) / LINE_HEIGHT(20) = 7。
+    assert(viewport_lines_for(270.0f32) == 7usize)
     let old_lines = ed2.viewport_lines
     assert(ed2.set_viewport_lines(viewport_lines_for(270.0f32)))
-    assert(ed2.viewport_lines == 10usize && old_lines == 5usize)
+    assert(ed2.viewport_lines == 7usize && old_lines == 5usize)
     // 光标不在视口内时 resize 会把它拉回可见范围。
     ed2.docs[0].set_caret(Position::new(29usize, 0usize))
     ed2.viewport_top = 0usize
@@ -2043,9 +2048,11 @@ fn check_ui_scrollbar_cursor_menu() {
     }
     let _ = eed.open_text("/tmp/scroll_ui.lx", text)
     let _ = eed.set_viewport_lines(viewport_lines_for(200.0f32))
-    assert(eed.viewport_lines == 5usize)
+    // 200 高时 (200 - 24 - 72 - 16) / 20 = 4 行可见。
+    assert(eed.viewport_lines == 4usize)
     let eg = editor_scrollbar_geom(&eed, 320.0f32, 200.0f32)
-    assert(eg.max_scroll == 56i32)
+    let max_scroll = (eed.docs[0].line_count() - eed.viewport_lines) as i32
+    assert(eg.max_scroll == max_scroll)
     assert(eg.track_x + eg.track_w == 320.0f32 - ISLAND_MARGIN - SCROLLBAR_RIGHT)
     assert(scroll_hover_region_at(&eed, 280.0f32, lines_top() + 10.0f32, 320.0f32, 200.0f32) == SCROLL_HOVER_EDITOR)
     assert(scrollbar_thumb_hover_at(&eed, eg.track_x + 2.0f32, eg.thumb_y + eg.thumb_h * 0.5f32, 320.0f32, 200.0f32) == SCROLL_HOVER_EDITOR)
@@ -2054,10 +2061,10 @@ fn check_ui_scrollbar_cursor_menu() {
     assert(editor_scrollbar_hit(&eed, eg.track_x + 2.0f32, eg.track_y + 4.0f32, 320.0f32, 200.0f32))
     assert(!editor_scrollbar_hit(&eed, 20.0f32, eg.track_y + 4.0f32, 320.0f32, 200.0f32))
     let ebot = scrollbar_offset_for_y(&eg, eg.track_y + eg.track_h, eg.thumb_h * 0.5f32)
-    assert(ebot == 56i32)
+    assert(ebot == max_scroll)
     let edelta = ebot as i64 - eed.viewport_top as i64
     assert(eed.scroll_by(edelta))
-    assert(eed.viewport_top == 56usize)
+    assert(eed.viewport_top == max_scroll as usize)
     let eg2 = editor_scrollbar_geom(&eed, 320.0f32, 200.0f32)
     assert(eg2.thumb_y > eg.thumb_y)
     let _ = eed.scroll_by(-100i64)
@@ -2147,7 +2154,7 @@ fn check_ui_scrollbar_cursor_menu() {
     let zi = (((zy as i64) * (zb.width as i64) + (zx as i64)) * 4i64) as usize
     assert(zb.pixels[zi] == 255u8 && zb.pixels[zi + 1] == 255u8 && zb.pixels[zi + 2] == 255u8)
 
-    // 插入符垂直居中：高度 12、行顶偏移 0.5，中心与 13px 字形行盒中心对齐。
+    // 插入符垂直居中：高度 12，在当前 20px 行盒内上下各留 4px，中心与行盒中心对齐。
     let line_top = (lines_top()) as i32
     let mut caret_top = 0i32
     let mut caret_bottom = -1i32
@@ -2166,7 +2173,7 @@ fn check_ui_scrollbar_cursor_menu() {
     }
     assert(caret_count >= 10i32 && caret_count <= 13i32)
     let caret_center = (caret_top + caret_bottom) as f32 * 0.5f32 + 0.5f32
-    let text_center = (line_top as f32) + EDITOR_FONT_SIZE * 0.5f32
+    let text_center = (line_top as f32) + LINE_HEIGHT * 0.5f32
     let center_delta = caret_center - text_center
     assert(center_delta >= -0.5f32 && center_delta <= 0.5f32)
 
@@ -2289,6 +2296,14 @@ fn check_theme_config() {
     assert(t_light.foreground.r < 0.5f32)
     assert(t_hc.background.r == 0.0f32 && t_hc.foreground.r == 1.0f32)
     assert(theme_for("bogus").background.r == t_dark.background.r)
+    // 行号两档配色：普通行暗灰、当前行白色（亮色主题当前行改为深色前景），三套主题均保持明显两档差异。
+    let gd = gutter_text_color(THEME_DARK)
+    let gcd = gutter_text_current_color(THEME_DARK)
+    assert(gd.r > 0.25f32 && gd.r < 0.55f32 && gcd.r > 0.99f32 && gcd.g > 0.99f32 && gcd.b > 0.99f32)
+    let gl = gutter_text_color(THEME_LIGHT)
+    let gcl = gutter_text_current_color(THEME_LIGHT)
+    assert(gl.r > 0.55f32 && gcl.r < 0.2f32)
+    assert(gutter_text_current_color(THEME_CONTRAST).r > gutter_text_color(THEME_CONTRAST).r + 0.2f32)
 
     // 配置解析：默认值、合法字段、忽略未知键、错误类别。
     let def = default_config()
@@ -4553,8 +4568,9 @@ fn check_mono_stem_pixels() {
     let mut xx = bx + 18i64
     while xx <= bx + 20i64 {
         let mut best = 0i32
-        let mut yy = y0 + 4i64
-        while yy < y0 + 9i64 {
+        // 20px 行高中字形垂直居中后，2x 下竖笔位于行顶约 6..26px 区间。
+        let mut yy = y0 + 14i64
+        while yy < y0 + 24i64 {
             let i = ((yy * (bmp.width as i64) + xx) * 4i64) as usize
             let r = bmp.pixels[i] as i32
             if r > best {
@@ -5871,6 +5887,45 @@ fn syntax_color_is(r: f32, g: f32, b: f32, hex: u32): bool {
 }
 
 /// 语法配色回归：暗色对齐 Winc「暮紫」One Dark 色板，亮色对齐「晨雾」对应色相。
+/// 行号两档配色像素回归：当前行行号提亮为白色，其余普通行保持暗灰；同时校验 20px 行高下第 2 行行号落在正确行带。
+fn check_gutter_line_number_colors() {
+    let mut ed = Editor::new(".")
+    ed.show_sidebar = false
+    let _ = ed.open_text("/tmp/gutter_colors.lx", "first\nsecond\nthird\n")
+    let _ = ed.set_viewport_lines(viewport_lines_for(240.0f32))
+    ed.docs[0].set_caret(Position::new(0usize, 0usize))
+    let bmp = render_frame(&ed, 320.0f32, 240.0f32, 1.0f32)
+    let gutter_left = editor_origin_x(&ed) + EDITOR_PAD
+    // 扫描整段 gutter 数字区（不绑定具体数字缩进列，兼容不同行号宽度/字体度量）。
+    let left = (gutter_left + 1.0f32) as i64
+    let right = (gutter_left + LINE_TEXT_OFFSET - 1.0f32) as i64
+    let mut vals: Vec<i64> = Vec::new()
+    let mut row = 0i64
+    while row < 2i64 {
+        let y0 = (lines_top() + (row as f32) * LINE_HEIGHT + 3.0f32) as i64
+        let y1 = (lines_top() + ((row + 1i64) as f32) * LINE_HEIGHT - 3.0f32) as i64
+        let mut best = 0i64
+        let mut yy = y0
+        while yy <= y1 {
+            let mut xx = left
+            while xx <= right {
+                let i = ((yy * (bmp.width as i64) + xx) * 4i64) as usize
+                let v = (bmp.pixels[i] as i64 + bmp.pixels[i + 1] as i64 + bmp.pixels[i + 2] as i64) / 3i64
+                if v > best {
+                    best = v
+                }
+                xx = xx + 1i64
+            }
+            yy = yy + 1i64
+        }
+        vals.push(best)
+        row = row + 1i64
+    }
+    assert(vals[0] > 200i64)
+    assert(vals[1] < 140i64)
+    assert(vals[0] > vals[1] + 80i64)
+}
+
 fn check_syntax_colors() {
     let dark = theme_for(THEME_DARK)
     let kw = token_color(TokenKind::Keyword, &dark)
@@ -6787,6 +6842,8 @@ fn check_global_bar() {
     assert(fr.pixels[sep_i] != fr.pixels[base_i] || fr.pixels[sep_i + 1] != fr.pixels[base_i + 1] || fr.pixels[sep_i + 2] != fr.pixels[base_i + 2])
 
     // 项目菜单：最近工作区 + 分隔线 + 打开文件夹；锚点对齐胶囊左缘与全局栏底边。
+    // 隔离本机持久化的最近工作区列表，避免历史记录让项目菜单项数不固定。
+    ed.recent_workspaces = Vec::new()
     ed.recent_workspaces.push(recent_workspace_abs_root("."))
     assert(ed.open_global_menu(0i32, r.0, GLOBAL_BAR_H))
     assert(ed.global_menu.open && ed.global_menu.tab_index == 0i32)
@@ -6895,6 +6952,7 @@ fn main() {
     check_git_log_status_button()
     check_hud_overlay()
     check_code_folding_and_indent_guides()
+    check_gutter_line_number_colors()
     check_syntax_colors()
     check_editing_selection_clipboard()
     check_find_scroll_sidebar()

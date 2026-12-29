@@ -2242,6 +2242,12 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
         return
     }
     let lh = line_height_with(size, scale, line_h)
+    // 定制行高大于默认 `字号 × 1.2` 时，把字形垂直居中放进更高的行盒里（默认行高下为零，
+    // 不影响既有文本）；编辑区借此获得 Winc 风格的舒展行距，同时保持文字与行框/插入符居中对齐。
+    let mut glyph_dy = (lh - fs * 1.2f32) * 0.5f32
+    if glyph_dy < 0.0f32 {
+        glyph_dy = 0.0f32
+    }
     let mut gs: Vec<str> = Vec::new()
     let mut colors: Vec<Color> = Vec::new()
     let mut bolds: Vec<bool> = Vec::new()
@@ -2414,6 +2420,7 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
         let mut ring_x1 = 0.0f32
         let mut ring_rad = 0.0f32
         let mut pen_x = text_lx
+        let gy = y + glyph_dy
         let vis_n = line.end - line.start
         let mut k: usize = 0
         while k < vis_n {
@@ -2468,15 +2475,15 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
             let it = italics[idx]
             let bd = bolds[idx]
             let mir = rtl && mirror_codepoint(cp) != cp
-            paint_codepoint(&mut * bmp, x, y, adv, fs, cp, color, scale, it, bd, mir, mono)
+            paint_codepoint(&mut * bmp, x, gy, adv, fs, cp, color, scale, it, bd, mir, mono)
             if strikes[idx] {
                 let thick = scale.max(1.0f32)
-                let sy = y + fs * 0.5f32 - thick * 0.5f32
+                let sy = gy + fs * 0.5f32 - thick * 0.5f32
                 fill_rect(&mut * bmp, &Rect::new(x, sy, adv, thick), color)
             }
             if underlines[idx] {
                 let thick = if span_focused[idx] && span_kinds[idx] == 2u8 { 2.0f32 * scale } else { scale.max(1.0f32) }
-                let mut uy = y + fs + scale
+                let mut uy = gy + fs + scale
                 if uy + thick > y + lh {
                     uy = y + lh - thick
                 }
@@ -2512,9 +2519,9 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
                 ec = colors[0]
             }
             if rtl {
-                paint_ellipsis_w(&mut * bmp, lx, y, size, scale, ec, ell_w)
+                paint_ellipsis_w(&mut * bmp, lx, gy, size, scale, ec, ell_w)
             } else {
-                paint_ellipsis_w(&mut * bmp, lx + line.width - ell_w, y, size, scale, ec, ell_w)
+                paint_ellipsis_w(&mut * bmp, lx + line.width - ell_w, gy, size, scale, ec, ell_w)
             }
         }
         y = y + lh

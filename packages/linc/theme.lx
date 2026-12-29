@@ -109,6 +109,29 @@ pub fn link_color(name: str, theme: &Theme): Color {
     return Color::hex(0x7aa2f7)
 }
 
+/// 编辑区行号普通行的灰色：对齐 Winc 的两档行号配色，默认压暗成灰色，不抢正文。
+/// 暗色取蓝灰炭底的 Winc 夜航 `#4E5562` 同基调，亮色取浅灰，高对比度保持可读中灰。
+pub fn gutter_text_color(name: str): Color {
+    let n = normalize_theme_name(name)
+    if n == THEME_CONTRAST {
+        return Color::hex(0x9ca3af)
+    }
+    if n == THEME_LIGHT {
+        return Color::hex(0xa6a9b3)
+    }
+    return Color::hex(0x5c6070)
+}
+
+/// 编辑区当前行行号：仅光标所在行提亮，暗色/高对比度为白色，亮色为深色前景。
+/// 与 Winc `gutter_text_current` 的语义一致（比普通行号亮一档）。
+pub fn gutter_text_current_color(name: str): Color {
+    let n = normalize_theme_name(name)
+    if n == THEME_LIGHT {
+        return Color::hex(0x18181b)
+    }
+    return Color::hex(0xffffff)
+}
+
 /// 所有面板统一背景色：编辑器/侧栏/Git 日志/终端画布/浮层卡片共用同一底色。
 /// 在主题 `surface` 上轻抬 3% 前景，比窗口底色 `background` 略亮，形成浮起面板。
 pub fn panel_background(theme: &Theme): Color {

@@ -7,6 +7,8 @@ use @syntax::syntax_state_new
 use @syntax::tokenize_line_in
 use @selection::Position
 use @theme::editor_selection_color
+use @theme::gutter_text_color
+use @theme::gutter_text_current_color
 use lxui::color::Color
 use lxui::dsl::single
 use lxui::style::Style
@@ -139,12 +141,15 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
             // 三位以内行号前留 2 列，四位数前留 1 列，正文左缘不随折叠按钮显隐漂移。
             let lead = if prefix.len() <= 3usize { "  " } else { " " }
             let prefix_text = lead + diag_mark + prefix + "  "
-            let gutter = ui`<span text="${prefix_text}" color="${theme.muted_foreground}"/>`
+            // 行号两档配色（对齐 Winc `gutter_text` / `gutter_text_current`）：
+            // 普通行暗灰、仅当前光标行提亮为白色；行号与正文同字号、同一行高，保证行距一致。
+            let gutter_color = if li == cursor_line { gutter_text_current_color(ed.theme_name) } else { gutter_text_color(ed.theme_name) }
+            let gutter = ui`<span text="${prefix_text}" color="${gutter_color}"/>`
             let mut gspans: Vec<TextSpan> = Vec::new()
             for g in gutter {
                 gspans.push(g)
             }
-            gutter_nodes.push(single(ui`<rich-spans size="13" wrap="false" mono>...${gspans}</rich-spans>`))
+            gutter_nodes.push(single(ui`<rich-spans size="${EDITOR_FONT_SIZE}" wrap="false" mono>...${gspans}</rich-spans>`).line_height(LINE_HEIGHT))
             // 折叠按钮改为图标：默认隐藏，仅鼠标悬停行号栏时按可折叠行显示（展开=chevron_down，折叠=chevron_right）。
             // 必须放进 gutter_nodes 这个带 scroll_y 的列容器里（绝对定位子节点同样会叠加列容器的滚动偏移 sy）；
             // 不要单独放到 stack 叠层容器：stack 分支不应用自身 scroll_y，平滑滚动时图标会整体错位一行。
@@ -360,16 +365,16 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
                     spans.push(sp)
                 }
             }
-            line_nodes.push(single(ui`<rich-spans size="13" wrap="false" mono>...${spans}</rich-spans>`))
+            line_nodes.push(single(ui`<rich-spans size="${EDITOR_FONT_SIZE}" wrap="false" mono>...${spans}</rich-spans>`).line_height(LINE_HEIGHT))
             emitted = emitted + 1usize
             row_i = row_i + 1usize
             li = li + 1
         }
         if line_nodes.len() == 0 {
-            line_nodes.push(plain_mono_widget(" ", theme.foreground, 13.0f32))
+            line_nodes.push(plain_mono_widget(" ", theme.foreground, EDITOR_FONT_SIZE).line_height(LINE_HEIGHT))
         }
     } else {
-        line_nodes.push(plain_span_widget("No open editor", theme.muted_foreground, 13.0f32))
+        line_nodes.push(plain_span_widget("No open editor", theme.muted_foreground, EDITOR_FONT_SIZE))
     }
 
     let mut editor_children: Vec<Widget> = Vec::new()
@@ -400,7 +405,7 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
     }
     if cursor_visible {
         let caret_x = LINE_TEXT_OFFSET + caret_prefix_width - (h_off as f32)
-        let caret_y = (cursor_row as f32) * LINE_HEIGHT - view_off + (EDITOR_FONT_SIZE - CARET_HEIGHT) * 0.5f32
+        let caret_y = (cursor_row as f32) * LINE_HEIGHT - view_off + (LINE_HEIGHT - CARET_HEIGHT) * 0.5f32
         if caret_x >= LINE_TEXT_OFFSET - CARET_WIDTH && caret_x <= editor_view_w {
             // 插入符：暗色主题为纯白（#ffffff），亮色主题用前景深色保证对比度。
             let caret_base = if theme.background.r < 0.5f32 { Color::white() } else { theme.foreground }
