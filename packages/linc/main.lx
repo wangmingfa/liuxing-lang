@@ -138,6 +138,319 @@ fn flush_plugin_command(ed: &mut Editor) {
     }
 }
 
+/// 执行无头按键脚本中的单个动作；未知动作忽略。
+fn run_script_step(ed: &mut Editor, k: str) {
+    match k {
+        "Right" => {
+            let _ = ed.handle_key(&Key::Right, false)
+        },
+        "Left" => {
+            let _ = ed.handle_key(&Key::Left, false)
+        },
+        "Up" => {
+            let _ = ed.handle_key(&Key::Up, false)
+        },
+        "Down" => {
+            let _ = ed.handle_key(&Key::Down, false)
+        },
+        "Home" => {
+            let _ = ed.handle_key(&Key::Home, false)
+        },
+        "End" => {
+            let _ = ed.handle_key(&Key::End, false)
+        },
+        "Enter" => {
+            let _ = ed.handle_key(&Key::Enter, false)
+        },
+        "Backspace" => {
+            let _ = ed.handle_key(&Key::Backspace, false)
+        },
+        "Delete" => {
+            let _ = ed.handle_key(&Key::Delete, false)
+        },
+        "PageUp" => {
+            let _ = ed.handle_key(&Key::PageUp, false)
+        },
+        "PageDown" => {
+            let _ = ed.handle_key(&Key::PageDown, false)
+        },
+        "TabNext" => {
+            let _ = ed.next_tab()
+        },
+        "TabPrev" => {
+            let _ = ed.prev_tab()
+        },
+        "Close" => {
+            let _ = ed.close_active()
+        },
+        "Reopen" => {
+            let _ = ed.reopen_closed()
+        },
+        "NewFile" => {
+            let _ = ed.new_untitled()
+        },
+        "Undo" => {
+            let _ = ed.undo()
+        },
+        "Redo" => {
+            let _ = ed.redo()
+        },
+        "Copy" => {
+            let _ = ed.copy_selection()
+        },
+        "Paste" => {
+            let _ = ed.paste_clipboard()
+        },
+        "Find" => {
+            let _ = ed.find_next()
+        },
+        "ScrollDown" => {
+            let _ = ed.scroll_by(3i64)
+        },
+        "ScrollUp" => {
+            let _ = ed.scroll_by(-3i64)
+        },
+        "Sidebar" => {
+            ed.toggle_sidebar()
+        },
+        "QuickOpen" => {
+            let _ = ed.open_quick_open()
+        },
+        "CommandPalette" => {
+            let _ = ed.open_command_palette()
+        },
+        "ProjectSearch" => {
+            let _ = ed.open_project_search()
+        },
+        "ProjectReplace" => {
+            let _ = ed.open_project_replace()
+        },
+        "ThemeDark" => {
+            let _ = ed.set_theme(THEME_DARK)
+        },
+        "ThemeLight" => {
+            let _ = ed.set_theme(THEME_LIGHT)
+        },
+        "ThemeContrast" => {
+            let _ = ed.set_theme(THEME_CONTRAST)
+        },
+        "CycleTheme" => {
+            let _ = ed.cycle_theme()
+        },
+        "LspCompletion" => {
+            let _ = ed.lsp_request_completion()
+        },
+        "LspHover" => {
+            let _ = ed.lsp_request_hover()
+        },
+        "LspDefinition" => {
+            let _ = ed.lsp_request_definition()
+        },
+        "LspFormat" => {
+            let _ = ed.lsp_request_formatting()
+        },
+        "LspCodeAction" => {
+            let _ = ed.lsp_request_code_action()
+        },
+        "LspCancel" => {
+            ed.lsp_cancel_pending()
+        },
+        "LspAccept" => {
+            let _ = ed.lsp_accept_completion()
+        },
+        "LspClosePopup" => {
+            let _ = ed.lsp_close_completion()
+        },
+        "LspNextDiagnostic" => {
+            let _ = ed.lsp_next_diagnostic()
+        },
+        "LspPrevDiagnostic" => {
+            let _ = ed.lsp_prev_diagnostic()
+        },
+        "LspDiagnostics" => {
+            let _ = ed.open_diagnostics_panel()
+        },
+        "LspSignature" => {
+            let _ = ed.lsp_request_signature_help()
+        },
+        "LspDocumentSymbols" => {
+            let _ = ed.lsp_request_document_symbols()
+        },
+        "LspWorkspaceSymbols" => {
+            let _ = ed.open_workspace_symbols()
+        },
+        "LspInlayHints" => {
+            let _ = ed.lsp_toggle_inlay_hints()
+        },
+        "LspTick" => {
+            let _ = ed.lsp_tick()
+        },
+        "LspWait" => {
+            let _ = ed.lsp_wait_for_pending(10000i64)
+            let _ = ed.lsp_wait_for_diagnostics(10000i64)
+        },
+        _ if k.starts_with("LspRename:") => {
+            let rest = k[10..]
+            let _ = ed.lsp_request_rename(rest)
+        },
+        "GitStatus" => {
+            let _ = ed.dispatch_action("git_status")
+        },
+        "GitDiff" => {
+            let _ = ed.dispatch_action("git_diff")
+        },
+        "GitStage" => {
+            let _ = ed.dispatch_action("git_stage")
+        },
+        "GitCommitPrompt" => {
+            let _ = ed.dispatch_action("git_commit")
+        },
+        "GitHistory" => {
+            let _ = ed.dispatch_action("git_history")
+        },
+        "GitRefresh" => {
+            let _ = ed.dispatch_action("git_refresh")
+        },
+        _ if k.starts_with("GitCommit:") => {
+            let rest = k[10..]
+            let _ = ed.dispatch_action("git_commit")
+            let _ = ed.palette_type_text(rest)
+            let _ = ed.palette_accept()
+        },
+        "PreviewToggle" => {
+            let _ = ed.dispatch_action("preview_toggle")
+        },
+        "PreviewRefresh" => {
+            let _ = ed.dispatch_action("preview_refresh")
+        },
+        "TerminalToggle" => {
+            let _ = ed.dispatch_action("terminal_toggle")
+        },
+        "TerminalNew" => {
+            let _ = ed.dispatch_action("terminal_new")
+        },
+        "TerminalClose" => {
+            let _ = ed.dispatch_action("terminal_close")
+        },
+        "TerminalClear" => {
+            let _ = ed.dispatch_action("terminal_clear")
+        },
+        _ if k.starts_with("TerminalTab:") => {
+            let idx = parse_step(k[12..])
+            if idx >= 0i64 {
+                let _ = ed.terminal_switch_to(idx as usize)
+            }
+        },
+        _ if k.starts_with("TerminalCloseTab:") => {
+            let idx = parse_step(k[17..])
+            if idx >= 0i64 {
+                let _ = ed.terminal_close_at(idx as usize)
+            }
+        },
+        "TerminalPaste" => {
+            let clip = ed.clipboard + ""
+            if clip.len() > 0 {
+                let ti = ed.terminal_active
+                let _ = terminal_panel_paste(&mut ed.terminals[ti], clip)
+            }
+        },
+        _ if k.starts_with("Term:") => {
+            let rest = k[5..]
+            let ti = ed.terminal_active
+            let _ = terminal_panel_write_text(&mut ed.terminals[ti], rest)
+        },
+        "TermEnter" => {
+            let ti = ed.terminal_active
+            let _ = terminal_panel_write_text(&mut ed.terminals[ti], "\r")
+        },
+        "TermPump" => {
+            let ti = ed.terminal_active
+            let _ = terminal_panel_pump(&mut ed.terminals[ti], 200)
+        },
+        _ if k.starts_with("TermWait:") => {
+            let ms = parse_step(k[9..]) as i32
+            let ti = ed.terminal_active
+            let _ = terminal_panel_pump(&mut ed.terminals[ti], ms)
+        },
+        "VimToggle" => {
+            let _ = ed.dispatch_action("vim_toggle")
+        },
+        "VimEsc" => {
+            let _ = vim_feed_text(ed, "<Esc>")
+        },
+        "VimEnter" => {
+            let _ = vim_feed_text(ed, "<Enter>")
+        },
+        _ if k.starts_with("Vim:") => {
+            let rest = k[4..]
+            let _ = vim_feed_text(ed, rest)
+        },
+        _ if k.starts_with("Plugin:") => {
+            let rest = k[7..]
+            let _ = ed.dispatch_action(rest)
+        },
+        "PluginTick" => {
+            let _ = plugin_tick(ed, 120)
+        },
+        "GitLogToggle" => {
+            let _ = ed.dispatch_action("git_log_toggle")
+        },
+        "GitSourceControl" => {
+            let _ = ed.dispatch_action("git_source_control")
+        },
+        "GitLogRefresh" => {
+            let _ = ed.dispatch_action("git_refresh")
+        },
+        _ if k.starts_with("GitLogFilter:") => {
+            let rest = k[13..]
+            ed.git_log_filter_focus = true
+            let _ = ed.git_log_filter_input(rest)
+        },
+        "GitLogDown" => {
+            let _ = ed.git_log_select_delta(1i64)
+        },
+        "GitLogUp" => {
+            let _ = ed.git_log_select_delta(-1i64)
+        },
+        "InlineBlameHover" => {
+            ed.ensure_git_blame()
+            let _ = ed.set_inline_blame_hover(true, 320.0f32, 52.0f32)
+        },
+        "Settings" => {
+            let _ = ed.dispatch_action("settings")
+        },
+        "SettingsClose" => {
+            let _ = ed.close_settings()
+        },
+        "SettingsPageDown" => {
+            let _ = ed.settings_scroll_page(1i64)
+        },
+        "SettingsPageUp" => {
+            let _ = ed.settings_scroll_page(-1i64)
+        },
+        "SettingsEnd" => {
+            let _ = ed.settings_scroll_end()
+        },
+        "InlineBlameLeave" => {
+            let _ = ed.set_inline_blame_hover(false, 0.0f32, 0.0f32)
+        },
+        "RemoteDisconnect" => {
+            let _ = ed.dispatch_action("remote_disconnect")
+        },
+        "RemoteReconnect" => {
+            let _ = ed.dispatch_action("remote_reconnect")
+        },
+        "Escape" => {
+            let _ = ed.key_escape()
+        },
+        _ if k.starts_with("Char:") => {
+            let rest = k[5..]
+            let _ = ed.insert_text(rest)
+        },
+        _ => {},
+    }
+}
+
 fn main() {
     init_log()
     log("linc 启动")
@@ -166,63 +479,86 @@ fn main() {
     let mut i = 0usize
     while i < argv.len() {
         let a = argv[i]
-        if a == "--query" && i + 1 < argv.len() {
-            query = argv[i + 1]
-            i = i + 1
-        } else if a == "--out" && i + 1 < argv.len() {
-            out_path = argv[i + 1]
-            i = i + 1
-        } else if a == "--keys" && i + 1 < argv.len() {
-            script = argv[i + 1]
-            i = i + 1
-        } else if a == "--open" && i + 1 < argv.len() {
-            open_extra.push(argv[i + 1])
-            i = i + 1
-        } else if a == "--root" && i + 1 < argv.len() {
-            root_arg = argv[i + 1]
-            i = i + 1
-        } else if a == "--config" && i + 1 < argv.len() {
-            config_arg = argv[i + 1]
-            i = i + 1
-        } else if a == "--theme" && i + 1 < argv.len() {
-            theme_arg = argv[i + 1]
-            i = i + 1
-        } else if a == "--lsp" && i + 1 < argv.len() {
-            lsp_arg = argv[i + 1]
-            i = i + 1
-        } else if a == "--remote" && i + 1 < argv.len() {
-            remote_arg = argv[i + 1]
-            i = i + 1
-        } else if a == "--ssh-prog" && i + 1 < argv.len() {
-            ssh_prog_arg = argv[i + 1]
-            i = i + 1
-        } else if a == "--shell" && i + 1 < argv.len() {
-            shell_arg = argv[i + 1]
-            i = i + 1
-        } else if a == "--vim" {
-            vim_arg = true
-        } else if a == "--terminal" {
-            terminal_arg = true
-        } else if a == "--headless" {
-            window_mode = false
-        } else if a == "--window" {
-            window_mode = true
-        } else if a == "--width" && i + 1 < argv.len() {
-            width = parse_dim(argv[i + 1], 960.0f32)
-            i = i + 1
-        } else if a == "--height" && i + 1 < argv.len() {
-            height = parse_dim(argv[i + 1], 600.0f32)
-            i = i + 1
-        } else if a == "--x" && i + 1 < argv.len() {
-            x = Some(parse_coord(argv[i + 1], 0))
-            i = i + 1
-        } else if a == "--y" && i + 1 < argv.len() {
-            y = Some(parse_coord(argv[i + 1], 0))
-            i = i + 1
-        } else if a.starts_with("--") {
-            // 暂未支持的选项忽略
-        } else if path.len() == 0 {
-            path = a
+        match a {
+            "--query" if i + 1 < argv.len() => {
+                query = argv[i + 1]
+                i = i + 1
+            },
+            "--out" if i + 1 < argv.len() => {
+                out_path = argv[i + 1]
+                i = i + 1
+            },
+            "--keys" if i + 1 < argv.len() => {
+                script = argv[i + 1]
+                i = i + 1
+            },
+            "--open" if i + 1 < argv.len() => {
+                open_extra.push(argv[i + 1])
+                i = i + 1
+            },
+            "--root" if i + 1 < argv.len() => {
+                root_arg = argv[i + 1]
+                i = i + 1
+            },
+            "--config" if i + 1 < argv.len() => {
+                config_arg = argv[i + 1]
+                i = i + 1
+            },
+            "--theme" if i + 1 < argv.len() => {
+                theme_arg = argv[i + 1]
+                i = i + 1
+            },
+            "--lsp" if i + 1 < argv.len() => {
+                lsp_arg = argv[i + 1]
+                i = i + 1
+            },
+            "--remote" if i + 1 < argv.len() => {
+                remote_arg = argv[i + 1]
+                i = i + 1
+            },
+            "--ssh-prog" if i + 1 < argv.len() => {
+                ssh_prog_arg = argv[i + 1]
+                i = i + 1
+            },
+            "--shell" if i + 1 < argv.len() => {
+                shell_arg = argv[i + 1]
+                i = i + 1
+            },
+            "--vim" => {
+                vim_arg = true
+            },
+            "--terminal" => {
+                terminal_arg = true
+            },
+            "--headless" => {
+                window_mode = false
+            },
+            "--window" => {
+                window_mode = true
+            },
+            "--width" if i + 1 < argv.len() => {
+                width = parse_dim(argv[i + 1], 960.0f32)
+                i = i + 1
+            },
+            "--height" if i + 1 < argv.len() => {
+                height = parse_dim(argv[i + 1], 600.0f32)
+                i = i + 1
+            },
+            "--x" if i + 1 < argv.len() => {
+                x = Some(parse_coord(argv[i + 1], 0))
+                i = i + 1
+            },
+            "--y" if i + 1 < argv.len() => {
+                y = Some(parse_coord(argv[i + 1], 0))
+                i = i + 1
+            },
+            _ if a.starts_with("--") => {
+                // 暂未支持的选项忽略
+            },
+            _ if path.len() == 0 => {
+                path = a
+            },
+            _ => {},
         }
         i = i + 1
     }
@@ -344,220 +680,7 @@ fn main() {
         let mut si = 0usize
         while si < parts.len() {
             let k = parts[si]
-            if k == "Right" {
-                let _ = ed.handle_key(&Key::Right, false)
-            } else if k == "Left" {
-                let _ = ed.handle_key(&Key::Left, false)
-            } else if k == "Up" {
-                let _ = ed.handle_key(&Key::Up, false)
-            } else if k == "Down" {
-                let _ = ed.handle_key(&Key::Down, false)
-            } else if k == "Home" {
-                let _ = ed.handle_key(&Key::Home, false)
-            } else if k == "End" {
-                let _ = ed.handle_key(&Key::End, false)
-            } else if k == "Enter" {
-                let _ = ed.handle_key(&Key::Enter, false)
-            } else if k == "Backspace" {
-                let _ = ed.handle_key(&Key::Backspace, false)
-            } else if k == "Delete" {
-                let _ = ed.handle_key(&Key::Delete, false)
-            } else if k == "PageUp" {
-                let _ = ed.handle_key(&Key::PageUp, false)
-            } else if k == "PageDown" {
-                let _ = ed.handle_key(&Key::PageDown, false)
-            } else if k == "TabNext" {
-                let _ = ed.next_tab()
-            } else if k == "TabPrev" {
-                let _ = ed.prev_tab()
-            } else if k == "Close" {
-                let _ = ed.close_active()
-            } else if k == "Reopen" {
-                let _ = ed.reopen_closed()
-            } else if k == "NewFile" {
-                let _ = ed.new_untitled()
-            } else if k == "Undo" {
-                let _ = ed.undo()
-            } else if k == "Redo" {
-                let _ = ed.redo()
-            } else if k == "Copy" {
-                let _ = ed.copy_selection()
-            } else if k == "Paste" {
-                let _ = ed.paste_clipboard()
-            } else if k == "Find" {
-                let _ = ed.find_next()
-            } else if k == "ScrollDown" {
-                let _ = ed.scroll_by(3i64)
-            } else if k == "ScrollUp" {
-                let _ = ed.scroll_by(-3i64)
-            } else if k == "Sidebar" {
-                ed.toggle_sidebar()
-            } else if k == "QuickOpen" {
-                let _ = ed.open_quick_open()
-            } else if k == "CommandPalette" {
-                let _ = ed.open_command_palette()
-            } else if k == "ProjectSearch" {
-                let _ = ed.open_project_search()
-            } else if k == "ProjectReplace" {
-                let _ = ed.open_project_replace()
-            } else if k == "ThemeDark" {
-                let _ = ed.set_theme(THEME_DARK)
-            } else if k == "ThemeLight" {
-                let _ = ed.set_theme(THEME_LIGHT)
-            } else if k == "ThemeContrast" {
-                let _ = ed.set_theme(THEME_CONTRAST)
-            } else if k == "CycleTheme" {
-                let _ = ed.cycle_theme()
-            } else if k == "LspCompletion" {
-                let _ = ed.lsp_request_completion()
-            } else if k == "LspHover" {
-                let _ = ed.lsp_request_hover()
-            } else if k == "LspDefinition" {
-                let _ = ed.lsp_request_definition()
-            } else if k == "LspFormat" {
-                let _ = ed.lsp_request_formatting()
-            } else if k == "LspCodeAction" {
-                let _ = ed.lsp_request_code_action()
-            } else if k == "LspCancel" {
-                ed.lsp_cancel_pending()
-            } else if k == "LspAccept" {
-                let _ = ed.lsp_accept_completion()
-            } else if k == "LspClosePopup" {
-                let _ = ed.lsp_close_completion()
-            } else if k == "LspNextDiagnostic" {
-                let _ = ed.lsp_next_diagnostic()
-            } else if k == "LspPrevDiagnostic" {
-                let _ = ed.lsp_prev_diagnostic()
-            } else if k == "LspDiagnostics" {
-                let _ = ed.open_diagnostics_panel()
-            } else if k == "LspSignature" {
-                let _ = ed.lsp_request_signature_help()
-            } else if k == "LspDocumentSymbols" {
-                let _ = ed.lsp_request_document_symbols()
-            } else if k == "LspWorkspaceSymbols" {
-                let _ = ed.open_workspace_symbols()
-            } else if k == "LspInlayHints" {
-                let _ = ed.lsp_toggle_inlay_hints()
-            } else if k == "LspTick" {
-                let _ = ed.lsp_tick()
-            } else if k == "LspWait" {
-                let _ = ed.lsp_wait_for_pending(10000i64)
-                let _ = ed.lsp_wait_for_diagnostics(10000i64)
-            } else if k.starts_with("LspRename:") {
-                let rest = k[10..]
-                let _ = ed.lsp_request_rename(rest)
-            } else if k == "GitStatus" {
-                let _ = ed.dispatch_action("git_status")
-            } else if k == "GitDiff" {
-                let _ = ed.dispatch_action("git_diff")
-            } else if k == "GitStage" {
-                let _ = ed.dispatch_action("git_stage")
-            } else if k == "GitCommitPrompt" {
-                let _ = ed.dispatch_action("git_commit")
-            } else if k == "GitHistory" {
-                let _ = ed.dispatch_action("git_history")
-            } else if k == "GitRefresh" {
-                let _ = ed.dispatch_action("git_refresh")
-            } else if k.starts_with("GitCommit:") {
-                let rest = k[10..]
-                let _ = ed.dispatch_action("git_commit")
-                let _ = ed.palette_type_text(rest)
-                let _ = ed.palette_accept()
-            } else if k == "PreviewToggle" {
-                let _ = ed.dispatch_action("preview_toggle")
-            } else if k == "PreviewRefresh" {
-                let _ = ed.dispatch_action("preview_refresh")
-            } else if k == "TerminalToggle" {
-                let _ = ed.dispatch_action("terminal_toggle")
-            } else if k == "TerminalNew" {
-                let _ = ed.dispatch_action("terminal_new")
-            } else if k == "TerminalClose" {
-                let _ = ed.dispatch_action("terminal_close")
-            } else if k == "TerminalClear" {
-                let _ = ed.dispatch_action("terminal_clear")
-            } else if k.starts_with("TerminalTab:") {
-                let idx = parse_step(k[12..])
-                if idx >= 0i64 {
-                    let _ = ed.terminal_switch_to(idx as usize)
-                }
-            } else if k.starts_with("TerminalCloseTab:") {
-                let idx = parse_step(k[17..])
-                if idx >= 0i64 {
-                    let _ = ed.terminal_close_at(idx as usize)
-                }
-            } else if k == "TerminalPaste" {
-                let clip = ed.clipboard + ""
-                if clip.len() > 0 {
-                    let ti = ed.terminal_active
-                    let _ = terminal_panel_paste(&mut ed.terminals[ti], clip)
-                }
-            } else if k.starts_with("Term:") {
-                let rest = k[5..]
-                let ti = ed.terminal_active
-                let _ = terminal_panel_write_text(&mut ed.terminals[ti], rest)
-            } else if k == "TermEnter" {
-                let ti = ed.terminal_active
-                let _ = terminal_panel_write_text(&mut ed.terminals[ti], "\r")
-            } else if k == "TermPump" {
-                let ti = ed.terminal_active
-                let _ = terminal_panel_pump(&mut ed.terminals[ti], 200)
-            } else if k.starts_with("TermWait:") {
-                let ms = parse_step(k[9..]) as i32
-                let ti = ed.terminal_active
-                let _ = terminal_panel_pump(&mut ed.terminals[ti], ms)
-            } else if k == "VimToggle" {
-                let _ = ed.dispatch_action("vim_toggle")
-            } else if k == "VimEsc" {
-                let _ = vim_feed_text(&mut ed, "<Esc>")
-            } else if k == "VimEnter" {
-                let _ = vim_feed_text(&mut ed, "<Enter>")
-            } else if k.starts_with("Vim:") {
-                let rest = k[4..]
-                let _ = vim_feed_text(&mut ed, rest)
-            } else if k.starts_with("Plugin:") {
-                let rest = k[7..]
-                let _ = ed.dispatch_action(rest)
-            } else if k == "PluginTick" {
-                let _ = plugin_tick(&mut ed, 120)
-            } else if k == "GitLogToggle" {
-                let _ = ed.dispatch_action("git_log_toggle")
-            } else if k == "GitSourceControl" {
-                let _ = ed.dispatch_action("git_source_control")
-            } else if k == "GitLogRefresh" {
-                let _ = ed.dispatch_action("git_refresh")
-            } else if k.starts_with("GitLogFilter:") {
-                let rest = k[13..]
-                ed.git_log_filter_focus = true
-                let _ = ed.git_log_filter_input(rest)
-            } else if k == "GitLogDown" {
-                let _ = ed.git_log_select_delta(1i64)
-            } else if k == "GitLogUp" {
-                let _ = ed.git_log_select_delta(-1i64)
-            } else if k == "InlineBlameHover" {
-                ed.ensure_git_blame()
-                let _ = ed.set_inline_blame_hover(true, 320.0f32, 52.0f32)
-            } else if k == "Settings" {
-                let _ = ed.dispatch_action("settings")
-            } else if k == "SettingsClose" {
-                let _ = ed.close_settings()
-            } else if k == "SettingsPageDown" {
-                let _ = ed.settings_scroll_page(1i64)
-            } else if k == "SettingsPageUp" {
-                let _ = ed.settings_scroll_page(-1i64)
-            } else if k == "SettingsEnd" {
-                let _ = ed.settings_scroll_end()
-            } else if k == "InlineBlameLeave" {
-                let _ = ed.set_inline_blame_hover(false, 0.0f32, 0.0f32)
-            } else if k == "RemoteDisconnect" {
-                let _ = ed.dispatch_action("remote_disconnect")
-            } else if k == "RemoteReconnect" {
-                let _ = ed.dispatch_action("remote_reconnect")
-            } else if k == "Escape" {
-                let _ = ed.key_escape()
-            } else if k.starts_with("Char:") {
-                let rest = k[5..]
-                let _ = ed.insert_text(rest)
-            }
+            run_script_step(&mut ed, k)
             flush_plugin_command(&mut ed)
             si = si + 1
         }
