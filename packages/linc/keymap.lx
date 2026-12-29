@@ -260,6 +260,14 @@ fn handle_global_menu_key(ed: &mut Editor, code: i32, ctrl: bool, alt: bool, cmd
         return true
     }
     if ed.global_menu_search_active() {
+        if code == 123 && !cmd && !ctrl && !alt {
+            let _ = ed.global_menu_caret_left()
+            return true
+        }
+        if code == 124 && !cmd && !ctrl && !alt {
+            let _ = ed.global_menu_caret_right()
+            return true
+        }
         if code == 51 || code == 117 {
             let _ = ed.global_menu_backspace()
             return true

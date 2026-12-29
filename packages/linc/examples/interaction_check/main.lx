@@ -267,6 +267,8 @@ use linc::tab_bar::TAB_MENU_KIND_ITEM
 use linc::tab_bar::TAB_MENU_KIND_SEARCH
 use linc::tab_bar::TAB_MENU_KIND_SEP
 use linc::tab_bar::TAB_MENU_PAD
+use linc::tab_bar::TAB_MENU_SEARCH_TEXT_LEFT
+use linc::tab_bar::tab_menu_search_text_width
 use linc::tab_bar::TAB_MENU_ROW_H
 use linc::tab_bar::TAB_MENU_SEP_H
 use linc::recent::recent_workspace_abs_root
@@ -5864,6 +5866,76 @@ fn check_hud_overlay() {
     assert(top_hud_right(&ed) == TOP_ACTION_MARGIN + TOP_ACTION_SIZE + TOP_ACTION_GAP)
 }
 
+/// 底部面板展开/收起导致编辑区高度变化时保持代码位置不动：只更新可见行数，不滚动拉回光标；
+/// 顶部可见行在渲染像素上保持同一 y 坐标，仅在滚动位置超出新最大行数时钳制到底部。
+fn check_viewport_resize_keeps_code_position() {
+    let mut ed = Editor::new(".")
+    ed.show_sidebar = false
+    let mut text = ""
+    let mut i = 0usize
+    while i < 120usize {
+        text = text + "row" + to_string(i as i64) + " code\n"
+        i = i + 1usize
+    }
+    let _ = ed.open_text("/tmp/linc_viewport_anchor.lx", text)
+    let w = 600.0f32
+    let h = 500.0f32
+    ed.viewport_lines = 30usize
+    ed.viewport_top = 81usize
+    ed.viewport_frac_px = 0.0f32
+    // 光标在视口下方（线 99）：旧行为 resize 会把 viewport_top 拉到 87 导致代码跳动。
+    ed.docs[0].set_caret(Position::new(99usize, 0usize))
+    let before = render_frame(&ed, w, h, 1.0f32)
+    // 展开 Git 日志：可见行 30 → 13，保持顶部行 81 不变，不拉回光标行 99。
+    assert(ed.set_viewport_lines_keep_scroll(13usize))
+    assert(ed.viewport_lines == 13usize)
+    assert(ed.viewport_top == 81usize && ed.viewport_frac_px == 0.0f32)
+    let after = render_frame(&ed, w, h, 1.0f32)
+    // 顶部 6 行正文区域像素逐字节一致：代码在屏幕上的位置没有移动。
+    let px0 = (editor_origin_x(&ed) + EDITOR_PAD + LINE_TEXT_OFFSET + 8.0f32) as i64
+    let px1 = px0 + 180i64
+    let py0 = lines_top() as i64
+    let py1 = (lines_top() + LINE_HEIGHT * 6.0f32) as i64
+    let mut y = py0
+    while y < py1 {
+        let mut x = px0
+        while x < px1 {
+            let idx = ((y * w as i64 + x) * 4i64) as usize
+            assert(before.pixels[idx] == after.pixels[idx] && before.pixels[idx + 1] == after.pixels[idx + 1] && before.pixels[idx + 2] == after.pixels[idx + 2])
+            x = x + 1i64
+        }
+        y = y + 1i64
+    }
+    // 收起面板：可见行 13 → 30，仍保持顶部行 81 不变。
+    assert(ed.set_viewport_lines_keep_scroll(30usize))
+    assert(ed.viewport_lines == 30usize && ed.viewport_top == 81usize)
+
+    // 带亚行滚动偏移时同样原样保留。
+    ed.viewport_top = 40usize
+    ed.viewport_frac_px = 7.5f32
+    assert(ed.set_viewport_lines_keep_scroll(13usize))
+    assert(ed.viewport_top == 40usize && ed.viewport_frac_px == 7.5f32)
+    assert(ed.set_viewport_lines_keep_scroll(30usize))
+    assert(ed.viewport_top == 40usize && ed.viewport_frac_px == 7.5f32)
+
+    // 滚动位置超出新最大可滚动行数（收起面板后视口变高）时钳制到底部并清零亚行偏移，避免底部空白。
+    let doc_lines = ed.docs[0].line_count()
+    assert(doc_lines >= 120usize)
+    let max_top_30 = doc_lines - 30usize
+    let max_top_20 = doc_lines - 20usize
+    assert(ed.set_viewport_lines_keep_scroll(20usize))
+    ed.viewport_top = max_top_20 - 1usize
+    ed.viewport_frac_px = 4.0f32
+    assert(ed.set_viewport_lines_keep_scroll(30usize))
+    assert(ed.viewport_top == max_top_30 && ed.viewport_frac_px == 0.0f32)
+
+    // 普通窗口 resize 的 set_viewport_lines 仍保留原语义：光标不在视口内会拉回可见范围。
+    ed.viewport_top = 0usize
+    ed.docs[0].set_caret(Position::new(doc_lines - 1usize, 0usize))
+    let _ = ed.set_viewport_lines(10usize)
+    assert(ed.viewport_top == doc_lines - 10usize)
+}
+
 /// 动态行号栏宽度回归：默认按三位数行号定宽，随活动文档总行数位数加宽/回缩；
 /// 行号栏右侧编辑列（正文视口）起点与横向滚动条轨道跟随动态宽度，折叠槽随栏宽右移。
 fn check_dynamic_gutter_and_hscrollbar() {
@@ -7354,8 +7426,60 @@ fn check_global_bar() {
     ged.global_menu.search_caret_on = false
     assert(ged.global_menu_backspace())
     assert(ged.global_menu.search_caret_on && ged.global_menu.search == "fea")
+    // 光标方向键移动、按光标处插入/退格、鼠标点击定位（含 UTF-8 多字节字符）。
+    ged.global_menu.search = ""
+    ged.global_menu.search_caret = 0usize
+    ged.global_menu.search_caret_on = true
+    assert(ged.global_menu.search == "" && ged.global_menu.search_caret == 0usize)
+    assert(handle_key_event(&mut ged, 123, false, false, false, false, ""))
+    assert(ged.global_menu.open && ged.global_menu.search_caret == 0usize)
+    assert(ged.global_menu_type_text("分支a"))
+    assert(ged.global_menu.search == "分支a" && ged.global_menu.search_caret == 7usize)
+    let l1 = handle_key_event(&mut ged, 123, false, false, false, false, "")
+    assert(l1)
+    assert(ged.global_menu.search_caret == 6usize)
+    assert(handle_key_event(&mut ged, 123, false, false, false, false, ""))
+    assert(ged.global_menu.search_caret == 3usize)
+    assert(ged.global_menu_type_text("X"))
+    assert(ged.global_menu.search == "分X支a" && ged.global_menu.search_caret == 4usize)
+    let r1 = handle_key_event(&mut ged, 124, false, false, false, false, "")
+    assert(r1)
+    assert(ged.global_menu.search_caret == 7usize)
+    assert(ged.global_menu_backspace())
+    assert(ged.global_menu.search == "分Xa" && ged.global_menu.search_caret == 4usize)
+    // 鼠标点击搜索框：横坐标落在字符之间时吸附到最近 UTF-8 字符边界（点击分外、最前、最后）。
+    let click_rect = tab_menu_rect_w(gr.3, GLOBAL_BAR_H, w, h, &bitems, ged.global_menu.menu_w)
+    let click_x0 = click_rect.x + TAB_MENU_PAD + TAB_MENU_SEARCH_TEXT_LEFT
+    let click_cy = click_rect.y + TAB_MENU_PAD + 14.0f32
+    assert(ged.global_menu_search_click(click_x0 + 0.1f32, click_cy, w, h))
+    assert(ged.global_menu.search_caret == 0usize)
+    let w_fen = tab_menu_search_text_width("分")
+    assert(ged.global_menu_search_click(click_x0 + w_fen + 1.0f32, click_cy, w, h))
+    assert(ged.global_menu.search_caret == 3usize)
+    assert(ged.global_menu_search_click(click_x0 + 100.0f32, click_cy, w, h))
+    assert(ged.global_menu.search_caret == ged.global_menu.search.len())
+    assert(!ged.global_menu_search_click(click_x0, click_cy + 100.0f32, w, h))
+    // 输入文字后光标像素落在文本末尾（不再是图标右侧固定位置）。
+    ged.global_menu.search = "发"
+    ged.global_menu.search_caret = ged.global_menu.search.len()
+    ged.global_menu.search_caret_on = true
+    let typed_on = render_frame(&ged, w, h, 1.0f32)
+    ged.global_menu.search_caret_on = false
+    let typed_off = render_frame(&ged, w, h, 1.0f32)
+    let typed_cx = (brect.x + 34.0f32 + tab_menu_search_text_width("发")) as i64
+    let mut typed_found = false
+    let mut typed_dx = -1i64
+    while typed_dx <= 2i64 {
+        let tix = ((cy * w as i64 + (typed_cx + typed_dx)) * 4i64) as usize
+        if typed_on.pixels[tix] != typed_off.pixels[tix] || typed_on.pixels[tix + 1usize] != typed_off.pixels[tix + 1usize] || typed_on.pixels[tix + 2usize] != typed_off.pixels[tix + 2usize] {
+            typed_found = true
+        }
+        typed_dx = typed_dx + 1i64
+    }
+    assert(typed_found)
     // 还原空搜索，后续既有搜索断言从空串开始。
     ged.global_menu.search = ""
+    ged.global_menu.search_caret = 0usize
     ged.global_menu.search_caret_on = true
     let mut g_recent = -1i32
     let mut g_local = -1i32
@@ -7693,6 +7817,7 @@ fn check_island_gap_resize() {
 fn main() {
     check_horizontal_scroll()
     check_dynamic_gutter_and_hscrollbar()
+    check_viewport_resize_keeps_code_position()
     check_tabs()
     check_new_untitled_files()
     check_tabs_layout()

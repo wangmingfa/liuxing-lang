@@ -53,6 +53,9 @@ use @textfont::apply_ui_font_settings
 use @tab_bar::TabMenuItem
 use @tab_bar::TabMenuState
 use @tab_bar::tab_menu_state_new
+use @tab_bar::tab_menu_search_caret_clamped
+use @tab_bar::tab_menu_search_caret_at
+use @tab_bar::tab_menu_search_box_contains
 use @tab_bar::TAB_MENU_KIND_ITEM
 use @tab_bar::TAB_MENU_KIND_SEP
 use @tab_bar::TAB_MENU_KIND_GROUP
@@ -2168,32 +2171,106 @@ impl Editor {
         return self.global_menu.open && self.global_menu.tab_index == 1i32
     }
 
-    /// 向分支菜单搜索框追加文本并重置悬停/滚动；打开的分支菜单自动聚焦搜索框，无需点击。
+    /// 分支菜单搜索光标左移一个 UTF-8 字符；返回是否移动。
+    fn global_menu_caret_left(&mut self): bool {
+        if !self.global_menu_search_active() {
+            return false
+        }
+        let q = self.global_menu.search
+        let pos = tab_menu_search_caret_clamped(q, self.global_menu.search_caret)
+        if pos == 0usize {
+            self.global_menu.search_caret = 0usize
+            return false
+        }
+        let mut start = pos - 1usize
+        while start > 0usize && (q[start] & 192u8) == 128u8 {
+            start = start - 1usize
+        }
+        let moved = start != self.global_menu.search_caret
+        self.global_menu.search_caret = start
+        if moved {
+            self.global_menu.search_caret_on = true
+        }
+        return moved
+    }
+
+    /// 分支菜单搜索光标右移一个 UTF-8 字符；返回是否移动。
+    fn global_menu_caret_right(&mut self): bool {
+        if !self.global_menu_search_active() {
+            return false
+        }
+        let q = self.global_menu.search
+        let len = q.len()
+        let pos = tab_menu_search_caret_clamped(q, self.global_menu.search_caret)
+        if pos >= len {
+            self.global_menu.search_caret = len
+            return false
+        }
+        let mut next = pos + 1usize
+        while next < len && (q[next] & 192u8) == 128u8 {
+            next = next + 1usize
+        }
+        let moved = next != self.global_menu.search_caret
+        self.global_menu.search_caret = next
+        if moved {
+            self.global_menu.search_caret_on = true
+        }
+        return moved
+    }
+
+    /// 鼠标点击分支菜单搜索框：框内返回 true（并按横坐标把光标吸附到最近字符边界），框外 false。
+    fn global_menu_search_click(&mut self, x: f32, y: f32, window_w: f32, window_h: f32): bool {
+        if !self.global_menu_search_active() {
+            return false
+        }
+        let items = self.global_menu_items(1usize)
+        let inside = tab_menu_search_box_contains(self.global_menu.anchor_x, self.global_menu.anchor_y, window_w, window_h, &items, self.global_menu.menu_w, x, y)
+        if !inside {
+            return false
+        }
+        let pos = tab_menu_search_caret_at(self.global_menu.anchor_x, self.global_menu.anchor_y, window_w, window_h, &items, self.global_menu.menu_w, self.global_menu.search, x)
+        self.global_menu.search_caret = pos
+        self.global_menu.search_caret_on = true
+        return true
+    }
+
+    /// 在光标处向分支菜单搜索框插入文本并重置悬停/滚动；打开的分支菜单自动聚焦搜索框，无需点击。
     fn global_menu_type_text(&mut self, text: str): bool {
         if !self.global_menu_search_active() || text.len() == 0usize {
             return false
         }
-        self.global_menu.search = self.global_menu.search + text
+        let old = self.global_menu.search
+        let pos = tab_menu_search_caret_clamped(old, self.global_menu.search_caret)
+        let next = (old[..pos] + text) + old[pos..]
+        self.global_menu.search = next
+        self.global_menu.search_caret = pos + text.len()
         self.global_menu.search_caret_on = true
         self.global_menu.hover = -1i32
         self.global_menu.scroll = 0.0f32
         return true
     }
 
-    /// 删除分支菜单搜索框最后一个 UTF-8 字符并重置悬停/滚动。
+    /// 删除分支菜单搜索光标前一个 UTF-8 字符（光标在开头不删）并重置悬停/滚动。
     fn global_menu_backspace(&mut self): bool {
         if !self.global_menu_search_active() {
             return false
         }
         let q = self.global_menu.search
-        if q.len() == 0usize {
+        let len = q.len()
+        if len == 0usize {
             return false
         }
-        let mut start = q.len() - 1usize
+        let pos = tab_menu_search_caret_clamped(q, self.global_menu.search_caret)
+        if pos == 0usize {
+            self.global_menu.search_caret = 0usize
+            return false
+        }
+        let mut start = pos - 1usize
         while start > 0usize && (q[start] & 192u8) == 128u8 {
             start = start - 1usize
         }
-        self.global_menu.search = q[..start]
+        self.global_menu.search = q[..start] + q[pos..]
+        self.global_menu.search_caret = start
         self.global_menu.search_caret_on = true
         self.global_menu.hover = -1i32
         self.global_menu.scroll = 0.0f32
@@ -4014,6 +4091,32 @@ impl Editor {
         }
         self.viewport_lines = next
         self.ensure_cursor_visible()
+        return true
+    }
+
+    /// 仅更新可见行数并保持当前代码滚动位置（viewport_top / viewport_frac_px 不主动跟随光标）：
+    /// 展开/收起底部 Git 日志面板、终端岛或拖动岛间隙改变编辑区高度时使用；
+    /// 只有滚动位置超出新的最大可滚动行数时才钳制到 max_top，避免底部露出空白。
+    fn set_viewport_lines_keep_scroll(&mut self, lines: usize): bool {
+        let next = if lines == 0usize { 1usize } else { lines }
+        if next == self.viewport_lines {
+            return false
+        }
+        self.viewport_lines = next
+        if !self.has_active() {
+            self.viewport_top = 0usize
+            self.viewport_frac_px = 0.0f32
+            return true
+        }
+        let idx = self.workspace.active
+        let lines_doc = self.docs[idx].line_count()
+        let max_top = if lines_doc > next { lines_doc - next } else { 0usize }
+        if self.viewport_top > max_top {
+            self.viewport_top = max_top
+            self.viewport_frac_px = 0.0f32
+        } else if self.viewport_top >= max_top && self.viewport_frac_px > 0.0f32 {
+            self.viewport_frac_px = 0.0f32
+        }
         return true
     }
 

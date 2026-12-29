@@ -220,7 +220,11 @@ pub const TAB_MENU_RADIUS: f32 = 8.0f32
 pub const TAB_MENU_EDGE: f32 = 4.0f32
 /// 搜索行高度：顶部内边距下方 28pt 输入框 + 6pt 与列表的间距。
 pub const TAB_MENU_SEARCH_H: f32 = 34.0f32
-const TAB_MENU_SEARCH_BOX_H: f32 = 28.0f32
+pub const TAB_MENU_SEARCH_BOX_H: f32 = 28.0f32
+/// 搜索框外框左缘到文本左缘的水平距离：1pt 内描边 + 8pt 左内边距 + 13pt 搜索图标 + 6pt 间距。
+pub const TAB_MENU_SEARCH_TEXT_LEFT: f32 = 28.0f32
+/// 搜索框文本字号（逻辑单位，乘 ui_scale）。
+pub const TAB_MENU_SEARCH_FONT: f32 = 12.0f32
 
 /// 菜单行类型：可选动作项、分组分隔线、可折叠分组标题（收起/展开）、顶部搜索框。
 pub const TAB_MENU_KIND_ITEM: i32 = 0i32
@@ -264,6 +268,8 @@ pub struct TabMenuState {
     pub menu_w: f32,
     /// 搜索框内的查询文本（每次打开/关闭重置为空）。
     pub search: str,
+    /// 搜索框光标在 `search` 中的 UTF-8 字节边界位置（0 = 最前，len = 末尾）。
+    pub search_caret: usize,
     /// 搜索框光标当前亮显（每 CURSOR_BLINK_MS 翻转；输入/打开时重置为亮）。
     pub search_caret_on: bool,
 }
@@ -278,6 +284,7 @@ pub fn tab_menu_state_new(): TabMenuState {
         scroll: 0.0f32,
         menu_w: TAB_MENU_W,
         search: "",
+        search_caret: 0usize,
         search_caret_on: true,
     }
 }
@@ -506,6 +513,101 @@ pub fn tab_menu_row_at(items: &Vec<TabMenuItem>, rect: &TabMenuRect, x: f32, y: 
     return -1i32
 }
 
+/// UTF-8 下一个字符边界（pos 必须落在边界上）。
+fn utf8_next_index(s: str, pos: usize): usize {
+    let len = s.len()
+    if pos >= len {
+        return len
+    }
+    let mut i = pos + 1usize
+    while i < len && (s[i] & 192u8) == 128u8 {
+        i = i + 1usize
+    }
+    return i
+}
+
+/// UTF-8 上一个字符边界（pos 必须落在边界上）。
+fn utf8_prev_index(s: str, pos: usize): usize {
+    if pos == 0usize {
+        return 0usize
+    }
+    let mut i = pos - 1usize
+    while i > 0usize && (s[i] & 192u8) == 128u8 {
+        i = i - 1usize
+    }
+    return i
+}
+
+/// 把搜索光标夹到 `text` 的合法 UTF-8 字符边界。
+pub fn tab_menu_search_caret_clamped(text: str, caret: usize): usize {
+    let len = text.len()
+    if caret == 0usize || len == 0usize {
+        return 0usize
+    }
+    if caret >= len {
+        return len
+    }
+    let mut p = caret
+    while p > 0usize && (text[p] & 192u8) == 128u8 {
+        p = p - 1usize
+    }
+    return p
+}
+
+/// 搜索框文本宽度（用于点击定位与测试验算）。
+pub fn tab_menu_search_text_width(text: str): f32 {
+    let fs = ui_text_size(TAB_MENU_SEARCH_FONT)
+    return text_width(text, fs, 1.0f32)
+}
+
+/// 搜索框光标在文本内的水平偏移（相对文本左缘，与 rich-spans 渲染同一套文字宽度）。
+pub fn tab_menu_search_caret_x(text: str, caret: usize): f32 {
+    let p = tab_menu_search_caret_clamped(text, caret)
+    let fs = ui_text_size(TAB_MENU_SEARCH_FONT)
+    if p == 0usize {
+        return 0.0f32
+    }
+    return text_width(text[..p], fs, 1.0f32)
+}
+
+/// 指针是否落在全局菜单顶部搜索框内。
+pub fn tab_menu_search_box_contains(anchor_x: f32, anchor_y: f32, window_w: f32, window_h: f32, items: &Vec<TabMenuItem>, menu_w: f32, x: f32, y: f32): bool {
+    let rect = tab_menu_rect_w(anchor_x, anchor_y, window_w, window_h, items, menu_w)
+    let bx = rect.x + TAB_MENU_PAD
+    let by = rect.y + TAB_MENU_PAD
+    let bw = rect.w - TAB_MENU_PAD * 2.0f32
+    return x >= bx && x < bx + bw && y >= by && y < by + TAB_MENU_SEARCH_BOX_H
+}
+
+/// 按点击横坐标计算搜索框光标应落到的 UTF-8 字符边界（按相邻字符中点取最近边界）。
+pub fn tab_menu_search_caret_at(anchor_x: f32, anchor_y: f32, window_w: f32, window_h: f32, items: &Vec<TabMenuItem>, menu_w: f32, text: str, x: f32): usize {
+    let rect = tab_menu_rect_w(anchor_x, anchor_y, window_w, window_h, items, menu_w)
+    let tx = rect.x + TAB_MENU_PAD + TAB_MENU_SEARCH_TEXT_LEFT
+    let dx = x - tx
+    if dx <= 0.0f32 {
+        return 0usize
+    }
+    let fs = ui_text_size(TAB_MENU_SEARCH_FONT)
+    let len = text.len()
+    if len == 0usize {
+        return 0usize
+    }
+    if dx >= text_width(text, fs, 1.0f32) {
+        return len
+    }
+    let mut pos = 0usize
+    while pos < len {
+        let nxt = utf8_next_index(text, pos)
+        let w0 = text_width(text[..pos], fs, 1.0f32)
+        let w1 = text_width(text[..nxt], fs, 1.0f32)
+        if dx < (w0 + w1) * 0.5f32 {
+            return pos
+        }
+        pos = nxt
+    }
+    return len
+}
+
 impl TabMenuState {
     fn is_open(&self): bool {
         return self.open
@@ -520,6 +622,7 @@ impl TabMenuState {
         self.hover = -1i32
         self.scroll = 0.0f32
         self.search = ""
+        self.search_caret = 0usize
         self.search_caret_on = true
     }
 
@@ -533,6 +636,7 @@ impl TabMenuState {
         self.hover = -1i32
         self.scroll = 0.0f32
         self.search = ""
+        self.search_caret = 0usize
         self.search_caret_on = true
         return true
     }
@@ -768,14 +872,13 @@ pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f3
     let mut panel_kids: Vec<Widget> = Vec::new()
     if tab_menu_has_search(items) {
         // 顶部搜索框：打开菜单即自动聚焦（强调色描边 + 白色闪烁光标），右侧按钮暂不提供。
-        // 光标槽位固定占 1pt，闪烁隐藏时用透明底，避免文本左右抖动。
+        // 文本铺满整行、光标用 stack 绝对定位叠加在前缀文字宽度处，与输入文本/图标完全不互相挤动。
         let mut sk: Vec<Widget> = Vec::new()
         sk.push(single(ui`<icon src="search" size="13" text_color="${theme.muted_foreground}"/>`))
         let mut caret_bg = theme.foreground
         if !menu.search_caret_on {
             caret_bg = theme.foreground.alpha(0.0f32)
         }
-        sk.push(single(ui`<boxed w="1" h="14" bg="${caret_bg}"/>`))
         let mut spans: Vec<TextSpan> = Vec::new()
         if menu.search.len() == 0usize {
             let frag = ui`<span text="搜索分支" color="${theme.muted_foreground.alpha(0.75f32)}"/>`
@@ -788,9 +891,16 @@ pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f3
                 spans.push(sp)
             }
         }
-        let fs = ui_text_size(12.0f32)
+        let fs = ui_text_size(TAB_MENU_SEARCH_FONT)
+        let caret_idx = tab_menu_search_caret_clamped(menu.search, menu.search_caret)
+        let caret_x = tab_menu_search_caret_x(menu.search, caret_idx)
+        let caret_top = (14.0f32 - fs) * 0.5f32
+        let text_style = Style::default().h(fs)
+        let mut tk: Vec<Widget> = Vec::new()
         // 行盒高度取字号（而不是 1.2 倍行高），让字形可见墨迹与图标/光标在行内垂直居中。
-        sk.push(single(ui`<rich-spans size="${fs}" h="${fs}" wrap="false">...${spans}</rich-spans>`))
+        tk.push(single(ui`<rich-spans size="${fs}" wrap="false" style="${text_style}">...${spans}</rich-spans>`))
+        tk.push(single(ui`<boxed absolute left="${caret_x}" top="${caret_top}" w="1" h="14" bg="${caret_bg}"/>`))
+        sk.push(single(ui`<container direction="stack" w_fill h="${fs}" gap="0">...${tk}</container>`))
         panel_kids.push(single(ui`<container direction="row" absolute left="${TAB_MENU_PAD}" top="${TAB_MENU_PAD}" w="${clip_w}" h="${TAB_MENU_SEARCH_BOX_H}" bg="${theme.accent.alpha(0.55f32)}" rounded="7" p="1">
             <container direction="row" w_fill h_fill pl="8" pr="8" gap="6" items_center rounded="6" bg="${theme.background}">...${sk}</container>
         </container>`))
