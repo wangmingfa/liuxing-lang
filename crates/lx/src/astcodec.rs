@@ -386,6 +386,12 @@ impl<'a> Enc<'a> {
                 self.u8(2);
                 self.expr(x);
             }
+            Pat::Range { lo, hi, span } => {
+                self.u8(11);
+                self.opt(lo, |e, x| e.expr(x));
+                self.expr(hi);
+                self.span(*span);
+            }
             Pat::Tuple(ps) => {
                 self.u8(3);
                 self.vec(ps, |e, p| e.pat(p));
@@ -1301,6 +1307,11 @@ impl<'a> Dec<'a> {
             10 => Pat::With {
                 pat: Box::new(self.pat()?),
                 defaults: self.vec(|d| Some((d.str()?, d.expr()?, d.span()?)))?,
+            },
+            11 => Pat::Range {
+                lo: self.opt(|d| Some(Box::new(d.expr()?)))?,
+                hi: Box::new(self.expr()?),
+                span: self.span()?,
             },
             _ => return None,
         })

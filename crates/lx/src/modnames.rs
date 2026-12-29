@@ -824,6 +824,12 @@ impl Renamer {
         match p {
             Pat::Wild | Pat::Binding(..) => {}
             Pat::Literal(e) => self.rewrite_expr(e, base, scopes),
+            Pat::Range { lo, hi, .. } => {
+                if let Some(x) = lo {
+                    self.rewrite_expr(x, base, scopes);
+                }
+                self.rewrite_expr(hi, base, scopes);
+            }
             Pat::Tuple(ps) | Pat::Or(ps) => {
                 for x in ps {
                     self.rewrite_pat(x, base, scopes);
@@ -1125,6 +1131,7 @@ fn pat_bindings(p: &Pat, out: &mut HashSet<String>) {
         Pat::Binding(n, _) => {
             out.insert(n.clone());
         }
+        Pat::Range { .. } => {}
         Pat::Tuple(ps) | Pat::Or(ps) => {
             for x in ps {
                 pat_bindings(x, out);

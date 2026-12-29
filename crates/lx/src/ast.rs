@@ -770,6 +770,12 @@ pub enum Pat {
     Wild,
     Binding(String, Span),
     Literal(Box<Expr>),
+    /// 闭区间范围模式：`1..=4`、`..=4`。`lo == None` 表示无下界。
+    Range {
+        lo: Option<Box<Expr>>,
+        hi: Box<Expr>,
+        span: Span,
+    },
     Tuple(Vec<Pat>),
     /// 结构体模式：`Point { x: 0, y, .. }`
     Struct {
@@ -818,7 +824,7 @@ impl Pat {
     pub fn binding_names(&self, out: &mut Vec<String>) {
         match self {
             Pat::Binding(name, _) => out.push(name.clone()),
-            Pat::Wild | Pat::Literal(_) => {}
+            Pat::Wild | Pat::Literal(_) | Pat::Range { .. } => {}
             Pat::Tuple(ps) | Pat::Or(ps) => {
                 for p in ps {
                     p.binding_names(out);
@@ -868,7 +874,7 @@ impl Pat {
     pub fn binds(&self) -> bool {
         match self {
             Pat::Binding(..) => true,
-            Pat::Wild | Pat::Literal(_) => false,
+            Pat::Wild | Pat::Literal(_) | Pat::Range { .. } => false,
             Pat::Tuple(ps) | Pat::Or(ps) => ps.iter().any(Pat::binds),
             Pat::Array {
                 items, rest_name, ..
@@ -1589,6 +1595,10 @@ pub fn pat_text(p: &Pat) -> String {
     match p {
         Pat::Wild => "_".to_string(),
         Pat::Binding(n, _) => n.clone(),
+        Pat::Range { lo, hi, .. } => match lo {
+            Some(l) => format!("{}..={}", expr_text(l), expr_text(hi)),
+            None => format!("..={}", expr_text(hi)),
+        },
         Pat::Literal(e) => match &e.kind {
             ExprKind::Int { raw, .. } => raw.clone(),
             ExprKind::Float { raw, suffix } => match suffix {

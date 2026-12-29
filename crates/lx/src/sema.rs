@@ -107,6 +107,33 @@ fn parse_int_literal(raw: &str) -> Option<i128> {
     i128::from_str_radix(body, radix).ok()
 }
 
+/// 范围模式边界若是整数字面量（可带负号/类型后缀），返回（数值、后缀、span）。
+fn range_int_bound(e: &Expr) -> Option<(i128, Option<String>, Span)> {
+    match &e.kind {
+        ExprKind::Int { raw, suffix } => {
+            parse_int_literal(raw).map(|v| (v, suffix.clone(), e.span))
+        }
+        ExprKind::Unary {
+            op: UnOp::Neg,
+            expr: inner,
+        } => match &inner.kind {
+            ExprKind::Int { raw, suffix } => {
+                parse_int_literal(raw).map(|v| (-v, suffix.clone(), e.span))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// 范围模式边界若是字符字面量，返回其码点。
+fn range_char_bound(e: &Expr) -> Option<char> {
+    match &e.kind {
+        ExprKind::Char(c) => Some(*c),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FloatTy {
     F32,
@@ -903,6 +930,8 @@ pub struct Checker {
     in_drop_body: usize,
     /// async 上下文深度（§16 E0520；async fn 体检查期间 >0）
     in_async: usize,
+    /// 当前是否在 `match` 分支模式里绑定模式（范围模式只允许出现在这里）
+    allow_range_pat: bool,
     /// 见到过的 `.await` 次数。`catch` 用它判断左侧是否跨挂起点（§4.2 表）。
     awaits_seen: usize,
     /// 正在检查 `#[derive(Eq)]` 展开出来的 `eq` 方法体：字段不可比较的错误
@@ -1761,6 +1790,7 @@ impl Checker {
             raise_exit_count: 0,
             in_drop_body: 0,
             in_async: 0,
+            allow_range_pat: false,
             awaits_seen: 0,
             in_derived_eq_body: false,
             cur_async_fn: None,
@@ -9876,6 +9906,127 @@ impl Checker {
                     self.eq_or_report(&lt, ty, "字面量模式类型不匹配");
                 }
             }
+            Pat::Range { lo, hi, span } => {
+                if !self.allow_range_pat {
+                    self.err_at(
+                        "LX0241",
+                        "范围模式只能用在 `match` 分支中（不能用于 let / for 等不可反驳模式位置）",
+                        *span,
+                    );
+                    return;
+                }
+                let base = strip_ref(ty);
+                match base {
+                    Ty::Error => {}
+                    Ty::Int(it) => {
+                        let (min, max) = it.range();
+                        let mut vals: Vec<Option<i128>> = Vec::new();
+                        let bounds: [Option<&Expr>; 2] = [lo.as_deref(), Some(hi.as_ref())];
+                        for b in bounds.into_iter().flatten() {
+                            let Some((v, suffix, bspan)) = range_int_bound(b) else {
+                                self.err_at(
+                                    "LX0241",
+                                    format!(
+                                        "整数范围模式的边界必须是整数字面量（当前被匹配值是 {}）",
+                                        it.name()
+                                    ),
+                                    b.span,
+                                );
+                                vals.push(None);
+                                continue;
+                            };
+                            let mut bad = false;
+                            if let Some(sfx) = &suffix {
+                                match IntTy::from_name(sfx) {
+                                    Some(k) if k == it => {}
+                                    Some(k) => {
+                                        self.err_at(
+                                            "LX0241",
+                                            format!(
+                                                "范围模式边界后缀是 `{}`，但被匹配值是 `{}`",
+                                                k.name(),
+                                                it.name()
+                                            ),
+                                            bspan,
+                                        );
+                                        bad = true;
+                                    }
+                                    None => {
+                                        self.err_at(
+                                            "LX0241",
+                                            format!("未知的整数边界后缀 `{sfx}`"),
+                                            bspan,
+                                        );
+                                        bad = true;
+                                    }
+                                }
+                            }
+                            if !it.is_signed() && v < 0 {
+                                self.err_at(
+                                    "LX0241",
+                                    format!(
+                                        "无符号整数范围模式不能使用负边界 `{v}`（被匹配值是 {}）",
+                                        it.name()
+                                    ),
+                                    bspan,
+                                );
+                                bad = true;
+                            } else if v < min || v > max {
+                                self.err_at(
+                                    "LX0241",
+                                    format!("范围模式边界 `{v}` 超出 {} 的取值范围", it.name()),
+                                    bspan,
+                                );
+                                bad = true;
+                            }
+                            vals.push(if bad { None } else { Some(v) });
+                        }
+                        // vals 至少有一项（hi 必填）；lo 存在时比较上下界
+                        if let [Some(l), Some(h)] = vals.as_slice() {
+                            if l > h {
+                                self.err_at(
+                                    "LX0241",
+                                    format!("范围模式下界 `{l}` 不能大于上界 `{h}`"),
+                                    *span,
+                                );
+                            }
+                        }
+                    }
+                    Ty::Char => {
+                        let mut vals: Vec<Option<char>> = Vec::new();
+                        let bounds: [Option<&Expr>; 2] = [lo.as_deref(), Some(hi.as_ref())];
+                        for b in bounds.into_iter().flatten() {
+                            match range_char_bound(b) {
+                                Some(c) => vals.push(Some(c)),
+                                None => {
+                                    self.err_at(
+                                        "LX0241",
+                                        "字符范围模式的边界必须是字符字面量",
+                                        b.span,
+                                    );
+                                    vals.push(None);
+                                }
+                            }
+                        }
+                        if let [Some(l), Some(h)] = vals.as_slice() {
+                            if l > h {
+                                self.err_at(
+                                    "LX0241",
+                                    format!("范围模式下界 `{l}` 不能大于上界 `{h}`"),
+                                    *span,
+                                );
+                            }
+                        }
+                    }
+                    other => {
+                        self.err_at(
+                            "LX0241",
+                            format!("范围模式只支持整数和字符类型，不能匹配 {}", other.render()),
+                            *span,
+                        );
+                    }
+                }
+            }
             Pat::Tuple(ps) => match strip_ref(ty) {
                 Ty::Tuple(ts) if ts.len() == ps.len() => {
                     let was_borrowed = matches!(ty, Ty::Ref { .. }) || borrowed;
@@ -10180,8 +10331,8 @@ impl Checker {
                     Some(Vec::new())
                 }
             }
-            // 元组模式不适用；当作"没有覆盖任何变体"，避免误报
-            Pat::Tuple(_) => Some(Vec::new()),
+            // 元组/范围模式不适用；当作"没有覆盖任何变体"，避免误报
+            Pat::Tuple(_) | Pat::Range { .. } => Some(Vec::new()),
         }
     }
 
@@ -12462,7 +12613,10 @@ impl Checker {
                     self.scope_locals.push(self.locals.len());
                     self.scopes.push(HashMap::new());
                     let borrowed = matches!(s, Ty::Ref { .. });
+                    let prev_allow_range = self.allow_range_pat;
+                    self.allow_range_pat = true;
                     self.bind_pat(&arm.pat, &s, false, borrowed);
+                    self.allow_range_pat = prev_allow_range;
                     if let Some(g) = &arm.guard {
                         let gt = self.expr(g, Some(&Ty::Bool));
                         self.expect(&gt, &Ty::Bool, "模式守卫必须是 bool");

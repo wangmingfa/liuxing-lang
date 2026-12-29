@@ -2,7 +2,7 @@
 
 <img src="assets/logo-badge.png" width="112" alt="Liuxing logo">
 
-一门系统级编程语言。设计文档 [docs/design/DESIGN.md](docs/design/DESIGN.md)（v0.3），核心语言规范 [docs/design/SPEC-CORE.md](docs/design/SPEC-CORE.md)（v1.38，§17 为诊断码表）。
+一门系统级编程语言。设计文档 [docs/design/DESIGN.md](docs/design/DESIGN.md)（v0.3），核心语言规范 [docs/design/SPEC-CORE.md](docs/design/SPEC-CORE.md)（v1.40，§17 为诊断码表）。
 
 **新手从这里开始：[官方教程](docs/tutorial/00.index.md)**（01 认识语言 → 18 语法速查）；设计专题在 [docs/design/](docs/design/)。
 

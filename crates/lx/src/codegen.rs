@@ -1769,6 +1769,12 @@ fn liveness_pat(pat: &Pat, idx: usize, live: &mut GcLiveness) {
     match pat {
         Pat::Wild | Pat::Binding(..) => {}
         Pat::Literal(e) => liveness_expr(e, idx, live),
+        Pat::Range { lo, hi, .. } => {
+            if let Some(e) = lo {
+                liveness_expr(e, idx, live);
+            }
+            liveness_expr(hi, idx, live);
+        }
         Pat::Tuple(ps) | Pat::Or(ps) => {
             for p in ps {
                 liveness_pat(p, idx, live);
@@ -2126,6 +2132,12 @@ fn collect_pat_names(pat: &Pat, out: &mut Vec<String>) {
         Pat::Wild => {}
         Pat::Binding(name, _) => out.push(name.clone()),
         Pat::Literal(e) => collect_expr_names(e, out),
+        Pat::Range { lo, hi, .. } => {
+            if let Some(e) = lo {
+                collect_expr_names(e, out);
+            }
+            collect_expr_names(hi, out);
+        }
         Pat::Tuple(ps) | Pat::Or(ps) => {
             for p in ps {
                 collect_pat_names(p, out);
@@ -39980,6 +39992,38 @@ static void __N___clear(__N__ *m) {
                 }
                 (conds, binds)
             }
+            Pat::Range { lo, hi, .. } => {
+                let dty = ty.deref();
+                if !matches!(
+                    dty,
+                    CTy::I8
+                        | CTy::I16
+                        | CTy::I32
+                        | CTy::I64
+                        | CTy::Isize
+                        | CTy::U8
+                        | CTy::U16
+                        | CTy::U32
+                        | CTy::U64
+                        | CTy::Usize
+                        | CTy::Char
+                ) {
+                    self.err(
+                        "LX0251",
+                        format!("`{}` 类型不能用范围模式匹配", dty.c()),
+                        span,
+                    );
+                    return (Vec::new(), String::new());
+                }
+                let mut conds = Vec::new();
+                if let Some(l) = lo {
+                    let (x, _) = self.expr_expect(l, Some(dty.clone()));
+                    conds.push(format!("({value}) >= ({x})"));
+                }
+                let (y, _) = self.expr_expect(hi, Some(dty.clone()));
+                conds.push(format!("({value}) <= ({y})"));
+                (conds, String::new())
+            }
             Pat::Literal(e) => {
                 let dty = ty.deref();
                 if let CTy::Named(n) = &dty {
@@ -40259,6 +40303,7 @@ static void __N___clear(__N__ *m) {
     fn pat_forces_chain(pat: &Pat) -> bool {
         match pat {
             Pat::Literal(_)
+            | Pat::Range { .. }
             | Pat::Tuple(_)
             | Pat::Struct { .. }
             | Pat::Or(_)

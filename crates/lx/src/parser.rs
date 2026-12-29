@@ -3652,7 +3652,7 @@ impl Parser<'_, '_> {
                 }
             }
             Pat::As { pat, .. } | Pat::With { pat, .. } => self.validate_or_bindings(pat),
-            Pat::Wild | Pat::Binding(..) | Pat::Literal(_) => {}
+            Pat::Wild | Pat::Binding(..) | Pat::Literal(_) | Pat::Range { .. } => {}
         }
     }
 
@@ -3961,6 +3961,44 @@ impl Parser<'_, '_> {
         Ok(Pat::Or(parts))
     }
 
+    /// 范围模式的一个边界：只允许整数/浮点/字符字面量或它们前面的负号。
+    /// 浮点/类型是否合法留给 sema 按被匹配值类型报更准确的诊断。
+    fn pat_range_bound(&mut self, side: &str) -> PResult<Expr> {
+        match self.tok().clone() {
+            Tok::Int { .. } | Tok::Float { .. } | Tok::Char(_) => self.primary_expr(),
+            Tok::Minus => {
+                let start = self.span();
+                self.bump();
+                match self.tok().clone() {
+                    Tok::Int { .. } | Tok::Float { .. } => {
+                        let inner = self.primary_expr()?;
+                        Ok(Expr::new(
+                            ExprKind::Unary {
+                                op: UnOp::Neg,
+                                expr: Box::new(inner),
+                            },
+                            start.merge(self.prev_span()),
+                        ))
+                    }
+                    other => self.error(
+                        "LX1010",
+                        format!(
+                            "范围模式的{side}边界前只能跟整数或字符字面量，实际是{}",
+                            other.describe()
+                        ),
+                    ),
+                }
+            }
+            other => self.error(
+                "LX1010",
+                format!(
+                    "范围模式的{side}边界必须是整数或字符字面量，实际是{}",
+                    other.describe()
+                ),
+            ),
+        }
+    }
+
     fn pat_atom(&mut self) -> PResult<Pat> {
         match self.tok().clone() {
             Tok::Ident(s) if s == "null" => {
@@ -4032,26 +4070,56 @@ impl Parser<'_, '_> {
                 self.bump();
                 Ok(Pat::Wild)
             }
-            Tok::Int { .. }
-            | Tok::Float { .. }
-            | Tok::Str(_)
-            | Tok::Char(_)
-            | Tok::True
-            | Tok::False => {
+            Tok::DotDotEq => {
+                let start = self.span();
+                self.bump();
+                let hi = self.pat_range_bound("上")?;
+                Ok(Pat::Range {
+                    lo: None,
+                    hi: Box::new(hi),
+                    span: start.merge(self.prev_span()),
+                })
+            }
+            Tok::Int { .. } | Tok::Float { .. } | Tok::Char(_) => {
+                let start = self.span();
+                let e = self.primary_expr()?;
+                if self.eat(&Tok::DotDotEq) {
+                    let hi = self.pat_range_bound("上")?;
+                    Ok(Pat::Range {
+                        lo: Some(Box::new(e)),
+                        hi: Box::new(hi),
+                        span: start.merge(self.prev_span()),
+                    })
+                } else {
+                    Ok(Pat::Literal(Box::new(e)))
+                }
+            }
+            Tok::Str(_) | Tok::True | Tok::False => {
                 let e = self.primary_expr()?;
                 Ok(Pat::Literal(Box::new(e)))
             }
             Tok::Minus => {
+                let start = self.span();
                 self.bump();
                 let sp = self.prev_span();
                 let e = self.primary_expr()?;
-                Ok(Pat::Literal(Box::new(Expr::new(
+                let lit = Expr::new(
                     ExprKind::Unary {
                         op: UnOp::Neg,
                         expr: Box::new(e),
                     },
                     sp,
-                ))))
+                );
+                if self.eat(&Tok::DotDotEq) {
+                    let hi = self.pat_range_bound("上")?;
+                    Ok(Pat::Range {
+                        lo: Some(Box::new(lit)),
+                        hi: Box::new(hi),
+                        span: start.merge(self.prev_span()),
+                    })
+                } else {
+                    Ok(Pat::Literal(Box::new(lit)))
+                }
             }
             Tok::LParen => {
                 self.bump();

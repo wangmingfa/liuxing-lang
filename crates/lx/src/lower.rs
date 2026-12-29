@@ -1811,6 +1811,12 @@ fn lower_pat(
 ) {
     match p {
         Pat::Literal(e) => lower_expr(e, table, let_types, raise_sites),
+        Pat::Range { lo, hi, .. } => {
+            if let Some(x) = lo {
+                lower_expr(x, table, let_types, raise_sites);
+            }
+            lower_expr(hi, table, let_types, raise_sites);
+        }
         Pat::Tuple(ps) | Pat::Or(ps) => {
             for x in ps {
                 lower_pat(x, table, let_types, raise_sites);
