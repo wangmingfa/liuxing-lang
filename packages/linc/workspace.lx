@@ -222,14 +222,29 @@ fn is_same_or_under(path: str, dir: str): bool {
 
 /// 状态栏左侧路径面包屑（参照 Winc）：`<工作区目录名> > <相对路径各段>`。
 /// 工作区外/远端文件退化为去掉前导斜杠的完整路径分段；根目录无法解析时原样返回。
-pub fn breadcrumb(root: str, path: str): str {
-    if path.len() == 0usize {
-        return ""
-    }
+/// 把工作区根规范为绝对路径（相对根按启动目录 `PWD` 解析）。
+pub fn workspace_root_abs(root: str): str {
     let mut root_abs = clean(root)
     if !is_absolute(root_abs) {
         root_abs = clean(join_path(pwd_path(), root_abs))
     }
+    return root_abs
+}
+
+/// 工作区根显示名：取绝对根的末级目录名；文件系统根显示 `/`。
+pub fn workspace_root_name(root: str): str {
+    let name = short_name(workspace_root_abs(root))
+    if name.len() == 0usize {
+        return "/"
+    }
+    return name
+}
+
+pub fn breadcrumb(root: str, path: str): str {
+    if path.len() == 0usize {
+        return ""
+    }
+    let root_abs = workspace_root_abs(root)
     let mut abs_path = clean(path)
     if !is_absolute(abs_path) {
         let pwd_candidate = clean(join_path(pwd_path(), abs_path))

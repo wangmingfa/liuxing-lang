@@ -1339,3 +1339,9 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **字形垂直居中**：`packages/lxui/paint.lx::paint_rich_text` 在定制行高 `lh > fs*1.2` 时计算 `glyph_dy=(lh - fs*1.2)*0.5`，字形/删除线/下划线/省略号按 `gy = y + glyph_dy` 绘制，背景胶囊仍占满行盒；默认行高下 `glyph_dy=0`，其他文本不受影响。这样 20px 行高下文字上下留白均匀，而不是顶在行盒上缘。
 - **行号两档配色**：`theme.lx` 新增 `gutter_text_color(name)` 与 `gutter_text_current_color(name)`——暗色普通行 `#5c6070`（Winc 夜航蓝灰基调）、当前行 `#ffffff`；亮色普通行 `#a6a9b3`、当前行 `#18181b`；高对比度普通行 `#9ca3af`、当前行 `#ffffff`。`view/editor.lx` 行号 span 按 `li == cursor_line` 选择亮/暗两档，避免整列行号与正文抢亮度。
 - **回归**：`interaction_check` 新增 `check_gutter_line_number_colors` 像素回归（暗色首行当前行号亮度 >200、第二行普通行号 <140、差值 >80），`check_theme_config` 断言三主题两档色值与明暗关系；随行高调整同步更新测试口径：插入符居中按 `LINE_HEIGHT*0.5`、亚行滚动测试步长改为 `LINE_HEIGHT + 8.4`、可见行数 270 高 10→7 / 200 高 5→4、滚动条测试 max_scroll 改为按 `line_count - viewport_lines` 动态计算、`check_mono_stem_pixels` 2x 采样窗口下移到居中字形行带；`check_global_bar` 重建 `recent_workspaces` 为空后只保留当前根，避免本机持久化历史影响项目菜单项数（新编译器下暴露的既有测试隔离问题）。验证：`lx check --no-cache packages/linc` 75 passed、`lx check --no-cache packages/lxui`、`interaction_check=ok`、`lx fmt --check`；无头 960×600 截图 `/tmp/linc_gutter_new.png` 人工复核。
+
+## 91. 2026-12-29 全局顶栏项目名相对根显示修复
+
+- **问题**：真实入口 `main.lx` 默认 `root="."`（未传路径/仅打开文件时），全局顶栏项目胶囊用 `short_name(ed.workspace.root)` 得到 `"."`；状态栏 `breadcrumb` 因先解析绝对根而显示正常。
+- **修复**：`workspace.lx` 新增 `workspace_root_abs(root)`（非绝对路径按 `PWD` 拼成绝对后 `clean`）与 `workspace_root_name(root)`（取末级目录名，空名回退 `/`），`breadcrumb` 复用 `workspace_root_abs`；`view/chrome/global_bar.lx::global_bar_project_text` 改用 `workspace_root_name`，远程工作区仍优先远端根。相对根 `"."`、尾部斜杠与 `/` 都得到正确项目名。
+- **回归**：`interaction_check::check_global_bar` 断言 `Editor::new(".")` 的项目名长度 >1 且不为 `"."`、`workspace_root_name("/") == "/"`；项目菜单测试先清空从真实数据目录加载的最近工作区列表，避免条数影响键盘定位断言。

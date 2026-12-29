@@ -426,6 +426,7 @@ use linc::view::chrome::controls::chrome_drag_at
 use linc::view::chrome::controls::chrome_hover_at
 use linc::view::chrome::tabs::tab_hover_at
 use linc::workspace::TreeEntry
+use linc::workspace::workspace_root_name
 use linc::preview::build_preview
 use linc::preview::html_preview_lines
 use linc::preview::html_strip_to_lines
@@ -6824,7 +6825,10 @@ fn check_global_bar() {
     let h = 600.0f32
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/global-bar.lx", "one\n")
-    assert(global_bar_project_text(&ed).len() > 0usize)
+    // 相对根 "." 必须解析为真实目录名，不能直接显示成 "."；文件系统根回退为 "/"。
+    let project_text = global_bar_project_text(&ed)
+    assert(project_text.len() > 1usize && project_text != ".")
+    assert(workspace_root_name("/") == "/")
     if ed.git.branch.len() > 0usize {
         assert(global_bar_branch_text(&ed) == ed.git.branch)
     } else {

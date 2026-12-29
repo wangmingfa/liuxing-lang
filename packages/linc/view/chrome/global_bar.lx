@@ -4,7 +4,7 @@
 
 use @editor::Editor
 use @tab_bar::TabMenuItem
-use @workspace::short_name
+use @workspace::workspace_root_name
 use lxui::color::Color
 use lxui::dsl::boxed
 use lxui::dsl::container
@@ -36,9 +36,9 @@ const GLOBAL_CHIP_FONT: f32 = 12.5f32
 /// 项目名：远程工作区优先显示远端根名，否则显示本地工作区根名。
 pub fn global_bar_project_text(ed: &Editor): str {
     if ed.remote.connected && ed.remote.root.len() > 0usize {
-        return short_name(ed.remote.root)
+        return workspace_root_name(ed.remote.root)
     }
-    return short_name(ed.workspace.root)
+    return workspace_root_name(ed.workspace.root)
 }
 
 /// 分支名：非 Git 仓库显示占位文案；脱离分支时 git status 会给出 HEAD/短 hash。
