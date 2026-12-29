@@ -5,6 +5,13 @@ pub const WINDOW_DEFAULT_WIDTH: i32 = 800
 /// 创建窗口的默认内容区高度（像素）。
 pub const WINDOW_DEFAULT_HEIGHT: i32 = 600
 
+/// 原生鼠标指针样式编码（与 platform.c 保持一致）。
+pub const CURSOR_DEFAULT: i32 = 0
+pub const CURSOR_POINTER: i32 = 1
+pub const CURSOR_TEXT: i32 = 2
+pub const CURSOR_RESIZE_HORIZONTAL: i32 = 3
+pub const CURSOR_RESIZE_VERTICAL: i32 = 4
+
 #[ffi(symbol = "lxpf_window_create", borrow = ["title"])]
 pub extern fn window_create_native(
     title: str, width: i32, height: i32, x: i32, y: i32, has_position: i32
@@ -87,6 +94,16 @@ pub extern fn window_set_movable(window: Ptr<()>, movable: i32): i32;
 /// 返回 0 成功，-1 无主窗口或非 macOS。
 #[ffi(symbol = "lxpf_window_set_movable_current")]
 pub extern fn window_set_movable_current(movable: i32): i32;
+
+/// 设置窗口当前鼠标指针样式（`CURSOR_*` 常量）。
+/// macOS 通过 `NSCursor` 切换系统指针；返回 0 成功，-1 空窗口/失败或非 macOS。
+#[ffi(symbol = "lxpf_window_set_cursor", borrow = ["window"])]
+pub extern fn window_set_cursor(window: Ptr<()>, cursor: i32): i32;
+
+/// 对当前主窗口设置鼠标指针样式（供不持有窗口句柄的宿主调用）。
+/// 返回 0 成功，-1 无主窗口/失败或非 macOS。
+#[ffi(symbol = "lxpf_window_set_cursor_current")]
+pub extern fn window_set_cursor_current(cursor: i32): i32;
 
 /// 自定义 macOS 交通灯（关闭/最小化/全屏标准按钮）的位置。
 /// `x`/`y` 是关闭按钮外框左上角在内容区坐标（原点左上、y 向下，逻辑点），

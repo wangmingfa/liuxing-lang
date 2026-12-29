@@ -2179,6 +2179,44 @@ int32_t lxpf_window_set_movable_current(int32_t movable) {
 #endif
 }
 
+/* 设置原生鼠标指针样式：0=默认箭头，1=手形，2=文本工字，3=左右双向箭头，
+ * 4=上下双向箭头（与 `packages/lxpf/window.lx` 的 CURSOR_* 常量一致）。 */
+int32_t lxpf_window_set_cursor(void* window, int32_t cursor) {
+#ifdef __APPLE__
+    void* win = window;
+    int32_t kind = cursor;
+    if (!win) return -1;
+    const char* sel_name = "arrowCursor";
+    switch (kind) {
+        case 1: sel_name = "pointingHandCursor"; break;
+        case 2: sel_name = "IBeamCursor"; break;
+        case 3: sel_name = "resizeLeftRightCursor"; break;
+        case 4: sel_name = "resizeUpDownCursor"; break;
+        default: break;
+    }
+    Class cursor_class = objc_getClass("NSCursor");
+    if (!cursor_class) return -1;
+    id cur = ((id(*)(Class, SEL))objc_msgSend)(cursor_class, sel_registerName(sel_name));
+    if (!cur) return -1;
+    ((void(*)(id, SEL))objc_msgSend)(cur, sel_registerName("set"));
+    return 0;
+#else
+    (void)window;
+    (void)cursor;
+    return -1;
+#endif
+}
+
+int32_t lxpf_window_set_cursor_current(int32_t cursor) {
+#ifdef __APPLE__
+    if (!g_main_window) return -1;
+    return lxpf_window_set_cursor(g_main_window, cursor);
+#else
+    (void)cursor;
+    return -1;
+#endif
+}
+
 /* 让 AppKit 用最近一次鼠标按下事件启动原生窗口拖动（用于自绘的沉浸式顶栏空白处）。
  * 必须在处理 EVENT_MOUSE 的 MOUSE_DOWN 期间调用；非 macOS 或没有按下事件返回 -1。 */
 int32_t lxpf_window_begin_drag(void* window) {

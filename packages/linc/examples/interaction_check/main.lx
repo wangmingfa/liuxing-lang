@@ -426,6 +426,7 @@ use linc::view::layout::workspace_height
 use linc::view::layout::CHROME_EVENT_H
 use linc::view::layout::clamp_sidebar_width
 use linc::view::layout::git_log_panel_top
+use linc::view::layout::island_gap_cursor
 use linc::view::layout::island_gap_kind
 use linc::view::layout::resize_island_from_drag
 use linc::view::layout::sidebar_width
@@ -7459,6 +7460,12 @@ fn check_island_gap_resize() {
     let gap_x = ISLAND_MARGIN + SIDEBAR_WIDTH + ISLAND_GAP * 0.5f32
     let gap_y = 240.0f32
     assert(island_gap_kind(&ed, gap_x, gap_y, w, h) == 1i32)
+    // 指针样式：竖直间隙左右箭头，水平间隙上下箭头，非间隙/拖拽态映射一致。
+    assert(island_gap_cursor(0i32) == 0i32)
+    assert(island_gap_cursor(1i32) == 3i32)
+    assert(island_gap_cursor(2i32) == 4i32)
+    assert(island_gap_cursor(3i32) == 4i32)
+    assert(island_gap_cursor(island_gap_kind(&ed, gap_x, gap_y, w, h)) == 3i32)
     // 两侧岛内不命中间隙；顶栏事件区不命中。
     assert(island_gap_kind(&ed, ISLAND_MARGIN + SIDEBAR_WIDTH - 1.0f32, gap_y, w, h) == 0i32)
     assert(island_gap_kind(&ed, editor_origin_x(&ed) + 1.0f32, gap_y, w, h) == 0i32)
@@ -7493,6 +7500,7 @@ fn check_island_gap_resize() {
     let t_gap_y = tt - ISLAND_GAP * 0.5f32
     let t_x = editor_origin_x(&ed) + 120.0f32
     assert(island_gap_kind(&ed, t_x, t_gap_y, w, h) == 2i32)
+    assert(island_gap_cursor(island_gap_kind(&ed, t_x, t_gap_y, w, h)) == 4i32)
     assert(island_gap_kind(&ed, t_x, tt + 2.0f32, w, h) == 0i32)
     match hit_test_in_height(&ed, t_x, t_gap_y, w, h) {
         HitTarget::IslandResize(k) => assert(k == 2i32),
@@ -7519,6 +7527,7 @@ fn check_island_gap_resize() {
     let gt0 = git_log_panel_top(&ed, h)
     let g_gap_y = gt0 - ISLAND_GAP * 0.5f32
     assert(island_gap_kind(&ed, 100.0f32, g_gap_y, w, h) == 3i32)
+    assert(island_gap_cursor(island_gap_kind(&ed, 100.0f32, g_gap_y, w, h)) == 4i32)
     match hit_test_in_height(&ed, 100.0f32, g_gap_y, w, h) {
         HitTarget::IslandResize(k) => assert(k == 3i32),
         _ => assert(false),

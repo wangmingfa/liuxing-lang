@@ -71,6 +71,7 @@ use @view::layout::clamp_sidebar_width
 use @view::layout::clamp_terminal_panel_height
 use @view::layout::git_log_panel_height
 use @view::layout::in_sidebar_x
+use @view::layout::island_gap_cursor
 use @view::layout::island_gap_kind
 use @view::layout::resize_island_from_drag
 use @view::layout::sidebar_width
@@ -239,8 +240,10 @@ use lxpf::window::MENU_MOD_CMD
 use lxpf::window::MENU_MOD_CTRL
 use lxpf::window::MENU_MOD_SHIFT
 use lxpf::window::menu_end
+use lxpf::window::CURSOR_DEFAULT
 use lxpf::window::window_begin_drag
 use lxpf::window::window_set_movable_current
+use lxpf::window::window_set_cursor_current
 use lxpf::window::window_create
 use lxpf::window::window_destroy
 use lxpf::window::window_height
@@ -562,6 +565,8 @@ struct LincState {
     island_resize_down_x: f32,
     island_resize_down_y: f32,
     island_resize_start: f32,
+    /// 最近一次应用到原生窗口的鼠标指针样式（`lxpf::window::CURSOR_*`），避免重复调用。
+    cursor_style: i32,
     scroll_acc: ScrollAccumulator,
     git_log_scroll_acc: ScrollAccumulator,
     git_log_scroll_area: i32,
@@ -887,6 +892,20 @@ fn linc_on_tick(st: &mut LincState, now_ms: i64): TickResult {
     }
     return TickResult { redraw: render_needed, quit: false, wait_ms: wait_ms as i32 }
 }
+fn linc_sync_cursor(st: &mut LincState, mx: f32, my: f32) {
+    let mut gap_kind = 0i32
+    if st.island_resize_mode == 0i32 && !st.hud_dragging && !st.ed.settings_open && !st.ed.is_palette_open() && !st.ed.global_menu.open && !st.ed.tab_menu.open {
+        gap_kind = island_gap_kind(&st.ed, mx, my, st.cur_w as f32, st.cur_h as f32)
+    }
+    let active_kind = if st.island_resize_mode != 0i32 { st.island_resize_mode } else { gap_kind }
+    let want = island_gap_cursor(active_kind)
+    if st.cursor_style == want {
+        return
+    }
+    st.cursor_style = want
+    let _ = window_set_cursor_current(want)
+}
+
 fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
     let now = monotonic_ms()
     let kind = ev.kind
@@ -2450,6 +2469,12 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             render_needed = true
         }
     }
+    if kind == EVENT_MOUSE {
+        linc_sync_cursor(&mut * st, ev.mouse_x, ev.mouse_y)
+    } else if kind == EVENT_FOCUS && !ev.focus && st.cursor_style != CURSOR_DEFAULT {
+        st.cursor_style = CURSOR_DEFAULT
+        let _ = window_set_cursor_current(CURSOR_DEFAULT)
+    }
     if blink_redraw_needed && !glide_deferred {
         render_needed = true
     }
@@ -2512,6 +2537,7 @@ pub fn run_window(ed: Editor, width: i32, height: i32, x: i32?, y: i32?, boot_ls
         island_resize_down_x: 0.0f32,
         island_resize_down_y: 0.0f32,
         island_resize_start: 0.0f32,
+        cursor_style: CURSOR_DEFAULT,
         scroll_acc: ScrollAccumulator::new(),
         git_log_scroll_acc: ScrollAccumulator::new(),
         git_log_scroll_area: -1i32,
