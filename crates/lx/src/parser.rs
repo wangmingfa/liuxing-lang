@@ -1281,6 +1281,7 @@ impl Parser<'_, '_> {
         // （「期望`{`，实际是`-`」），看不出是返回类型写错了。拦下后吃掉
         // `->` 和误写的返回类型，让函数体照常解析，只出一条专门诊断。
         let mut hinted_ret: Option<Type> = None;
+        let mut ret_span: Option<Span> = None;
         if self.at(&Tok::Minus) && matches!(self.tok_at(1), Tok::Gt) {
             self.diags.push(Diag::new(
                 "LX0382",
@@ -1289,14 +1290,25 @@ impl Parser<'_, '_> {
             ));
             self.bump();
             self.bump();
+            let ts = self.span();
             hinted_ret = Some(self.ty()?);
+            ret_span = Some(ts.merge(self.prev_span()));
         }
         let ret = if self.eat(&Tok::Colon) {
-            Some(self.ty()?)
+            let ts = self.span();
+            let t = self.ty()?;
+            ret_span = Some(ts.merge(self.prev_span()));
+            Some(t)
         } else {
             hinted_ret
         };
         let ret = self.raise_suffix(ret)?;
+        if ret_span.is_some() {
+            match ret_span {
+                Some(sp) => ret_span = Some(sp.merge(self.prev_span())),
+                None => {}
+            }
+        }
         // `separators()` 会把 `;` 当普通分隔符吃掉，所以分号必须在这里先探测，
         // 否则合法的 `extern fn f(): i32;` 会被误判成缺分号。
         let had_semi = {
@@ -1334,6 +1346,7 @@ impl Parser<'_, '_> {
             generics,
             params,
             ret,
+            ret_span,
             is_extern,
             is_variadic,
             body,
@@ -1404,6 +1417,7 @@ impl Parser<'_, '_> {
                 self_kind: Some(SelfKind::Value),
                 is_mut: false,
                 ty: None,
+                ty_span: None,
                 span: start.merge(self.prev_span()),
                 label: false,
                 optional: false,
@@ -1419,6 +1433,7 @@ impl Parser<'_, '_> {
                     self_kind: Some(SelfKind::Ref),
                     is_mut: false,
                     ty: None,
+                    ty_span: None,
                     span: start.merge(self.prev_span()),
                     label: false,
                     optional: false,
@@ -1432,6 +1447,7 @@ impl Parser<'_, '_> {
                     self_kind: Some(SelfKind::RefMut),
                     is_mut: false,
                     ty: None,
+                    ty_span: None,
                     span: start.merge(self.prev_span()),
                     label: false,
                     optional: false,
@@ -1457,8 +1473,12 @@ impl Parser<'_, '_> {
             self.eat(&Tok::Question)
         };
         let label = tilde || optional;
+        let mut ty_span: Option<Span> = None;
         let payload_ty = if self.eat(&Tok::Colon) {
-            Some(self.ty()?)
+            let ts = self.span();
+            let t = self.ty()?;
+            ty_span = Some(ts.merge(self.prev_span()));
+            Some(t)
         } else {
             if optional {
                 self.diags.push(Diag::new(
@@ -1503,6 +1523,7 @@ impl Parser<'_, '_> {
                 self_kind: None,
                 is_mut,
                 ty,
+                ty_span,
                 span: name_span,
                 label,
                 optional,
@@ -1514,6 +1535,7 @@ impl Parser<'_, '_> {
             self_kind: None,
             is_mut,
             ty,
+            ty_span,
             span: name_span,
             label,
             optional,

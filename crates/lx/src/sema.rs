@@ -22261,6 +22261,7 @@ fn builtin_intoiterator_sig() -> FnSig {
             self_kind: Some(SelfKind::Ref),
             is_mut: false,
             ty: None,
+            ty_span: None,
             span: Span::default(),
             label: false,
             optional: false,

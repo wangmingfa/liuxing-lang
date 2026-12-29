@@ -135,3 +135,50 @@ fn race_example_is_deterministic() {
     }
     assert_eq!(texts[0], texts[1], "race.lx 两次生成的 C 产物不一致");
 }
+
+/// LX0250 的类型定位：报错箭头应落在参数类型/返回类型本身，而不是整条 `fn`。
+#[test]
+fn unsupported_type_diag_points_at_type() {
+    let dir = std::env::temp_dir().join(format!("lx-codegen-diag-span-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("建临时目录失败");
+    let cases = [
+        (
+            "param",
+            "pub fn take(x: !): i32 {\n    return 0\n}\n",
+            "代码生成暂不支持该参数类型",
+        ),
+        (
+            "ret",
+            "pub fn take(): ! {\n}\n",
+            "代码生成暂不支持返回类型 `!`",
+        ),
+    ];
+    for (tag, src, msg) in cases {
+        let entry = dir.join(format!("{tag}.lx"));
+        fs::write(&entry, src).expect("写临时源码失败");
+        let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+            .arg("build")
+            .arg(&entry)
+            .arg("--emit-c")
+            .arg("--c")
+            .arg(dir.join(format!("{tag}.c")))
+            .output()
+            .expect("启动 lx build 失败");
+        assert!(!out.status.success(), "应报 LX0250：{tag}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("LX0250") && err.contains(msg),
+            "诊断不符：\n{err}"
+        );
+        assert!(
+            err.contains(":1:16"),
+            "箭头应指向第 16 列的 `!` 类型，而不是 `fn`：\n{err}"
+        );
+        assert!(
+            err.contains("  |                ^"),
+            "caret 应位于类型下方：\n{err}"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

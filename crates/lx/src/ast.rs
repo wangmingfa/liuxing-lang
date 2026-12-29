@@ -59,6 +59,8 @@ pub struct FnDecl {
     pub generics: Vec<GenericParam>,
     pub params: Vec<Param>,
     pub ret: Option<Type>,
+    /// 返回类型在源码中的位置（诊断定位到类型本身；无显式返回类型为 None）。
+    pub ret_span: Option<Span>,
     /// `extern fn` 的外部函数声明：无函数体（FFI 稿 v1.2，P1=A）。
     /// 为 true 时 `body` 必为 `None`，且只能出现在顶层。
     pub is_extern: bool,
@@ -133,6 +135,8 @@ pub struct Param {
     pub self_kind: Option<SelfKind>,
     pub is_mut: bool,
     pub ty: Option<Type>,
+    /// 形参类型在源码中的位置（诊断定位到类型本身；self/无类型为 None）。
+    pub ty_span: Option<Span>,
     /// 形参名字（或 `self` 接收者）在源码里的位置，诊断用它定箭头
     pub span: Span,
     /// `name~: T`：该形参是命名参数（P2=B：有 `~` 的函数，实参必须全命名）
@@ -1830,6 +1834,7 @@ pub fn normalize_lifecycle_methods(prog: Program) -> Program {
             self_kind: Some(SelfKind::RefMut),
             is_mut: false,
             ty: None,
+            ty_span: None,
             span: Span::default(),
             label: false,
             optional: false,

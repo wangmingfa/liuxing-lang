@@ -531,6 +531,7 @@ impl<'a> Enc<'a> {
         self.opt(&p.self_kind, |e, k| e.u8(*k as u8));
         self.bool(p.is_mut);
         self.opt(&p.ty, |e, t| e.ty(t));
+        self.opt(&p.ty_span, |e, sp| e.span(*sp));
         self.span(p.span);
         self.bool(p.label);
         self.bool(p.optional);
@@ -850,6 +851,7 @@ impl<'a> Enc<'a> {
         self.generics_decl(&f.generics);
         self.vec(&f.params, |e, p| e.param(p));
         self.opt(&f.ret, |e, t| e.ty(t));
+        self.opt(&f.ret_span, |e, sp| e.span(*sp));
         self.bool(f.is_extern);
         self.bool(f.is_variadic);
         self.opt(&f.body, |e, b| e.block(b));
@@ -1372,6 +1374,7 @@ impl<'a> Dec<'a> {
         })?;
         let is_mut = self.bool()?;
         let ty = self.opt(|d| d.ty())?;
+        let ty_span = self.opt(|d| d.span())?;
         let span = self.span()?;
         let label = self.bool()?;
         let optional = self.bool()?;
@@ -1381,6 +1384,7 @@ impl<'a> Dec<'a> {
             self_kind,
             is_mut,
             ty,
+            ty_span,
             span,
             label,
             optional,
@@ -1614,6 +1618,7 @@ impl<'a> Dec<'a> {
             generics: self.generics_decl()?,
             params: self.vec(|d| d.param())?,
             ret: self.opt(|d| d.ty())?,
+            ret_span: self.opt(|d| d.span())?,
             is_extern: self.bool()?,
             is_variadic: self.bool()?,
             body: self.opt(|d| d.block())?,

@@ -2174,6 +2174,7 @@ fn lower_expr_node(
                 self_kind: None,
                 is_mut: false,
                 ty: Some(pty),
+                ty_span: None,
                 span,
                 label: false,
                 optional: false,

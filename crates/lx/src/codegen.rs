@@ -37,6 +37,7 @@ fn builtin_intoiterator_sig() -> crate::ast::FnSig {
             self_kind: Some(SelfKind::Ref),
             is_mut: false,
             ty: None,
+            ty_span: None,
             span: Span::default(),
             label: false,
             optional: false,
@@ -6494,6 +6495,7 @@ impl Codegen {
                     generics: m.generics.clone(),
                     params: m.params.clone(),
                     ret: m.ret.clone(),
+                    ret_span: None,
                     is_extern: false,
                     is_variadic: false,
                     body: Some(body),
@@ -7730,16 +7732,18 @@ impl Codegen {
                 return false;
             }
             if p.ty.as_ref().and_then(|t| self.cty_of(t)).is_none() {
-                self.err("LX0250", "代码生成暂不支持该参数类型", f.span);
+                let sp = p.ty_span.unwrap_or(p.span);
+                self.err("LX0250", "代码生成暂不支持该参数类型", sp);
                 return false;
             }
         }
         if let Some(t) = &f.ret {
             if self.cty_of(t).is_none() {
+                let sp = f.ret_span.unwrap_or(f.span);
                 self.err(
                     "LX0250",
                     format!("代码生成暂不支持返回类型 `{}`", t.render()),
-                    f.span,
+                    sp,
                 );
                 return false;
             }

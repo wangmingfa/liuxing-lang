@@ -1255,6 +1255,7 @@ impl FnSigExt for FnSig {
             generics: self.generics,
             params: self.params,
             ret: self.ret,
+            ret_span: None,
             is_extern: false,
             is_variadic: false,
             body: self.body,
