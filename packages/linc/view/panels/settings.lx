@@ -570,9 +570,6 @@ fn settings_push_search_box(card_kids: &mut Vec<Widget>, ed: &Editor, card: &Set
     let sy = sr.y - card.y
     let border_col = if ed.settings_search_focus { theme.accent } else { theme.foreground.alpha(0.10f32) }
     let fill_col = theme.foreground.alpha(if settings_is_dark(theme) { 0.04f32 } else { 0.025f32 })
-    card_kids.push(single(ui`<boxed absolute left="${sx}" top="${sy}" w="${sr.w}" h="${sr.h}" bg="${border_col}" rounded="${SETTINGS_RADIUS_ROW}"/>`))
-    let inner_style = Style::row().absolute().left(sx + 1.0f32).top(sy + 1.0f32).w(sr.w - 2.0f32).h(sr.h - 2.0f32).bg(fill_col).rounded(SETTINGS_RADIUS_ROW)
-    card_kids.push(single(ui`<boxed style="${inner_style}"/>`))
     let mut kids: Vec<Widget> = Vec::new()
     kids.push(single(ui`<icon src="search" size="13" text_color="${theme.muted_foreground}"/>`))
     if ed.settings_search.len() > 0usize {
@@ -580,7 +577,7 @@ fn settings_push_search_box(card_kids: &mut Vec<Widget>, ed: &Editor, card: &Set
     } else {
         kids.push(status_span_widget("搜索命令", theme.muted_foreground.alpha(0.70f32), 12.0f32))
     }
-    let row_style = Style::row().absolute().left(sx).top(sy).w(sr.w).h(sr.h).items_center().pl(9.0f32).pr(9.0f32)
+    let row_style = Style::row().absolute().left(sx).top(sy).w(sr.w).h(sr.h).items_center().pl(9.0f32).pr(9.0f32).bg(fill_col).border(1.0f32, border_col).rounded(SETTINGS_RADIUS_ROW)
     card_kids.push(single(ui`<container style="${row_style}" gap="6">...${kids}</container>`))
 }
 

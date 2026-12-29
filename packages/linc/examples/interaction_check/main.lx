@@ -6208,9 +6208,18 @@ fn check_settings_dialog() {
         HitTarget::SettingsSearch => {},
         _ => assert(false),
     }
+    // 搜索框聚焦只高亮 1px 边框，内部底色保持不变（避免整框被 accent 填满）。
+    let unfocused_search_frame = render_frame(&ed, 960.0f32, 640.0f32, 1.0f32)
     // Cmd+F 聚焦搜索框，字符输入过滤；中文功能名与快捷键文本都能命中。
     assert(handle_key_event(&mut ed, 3, false, false, false, true, ""))
     assert(ed.settings_search_focus)
+    let focused_search_frame = render_frame(&ed, 960.0f32, 640.0f32, 1.0f32)
+    let search_inner_off = (((sr.y + sr.h * 0.5f32) as i64 * 960i64 + (sr.x + sr.w - 8.0f32) as i64) * 4i64) as usize
+    assert(focused_search_frame.pixels[search_inner_off] == unfocused_search_frame.pixels[search_inner_off])
+    assert(focused_search_frame.pixels[search_inner_off + 1] == unfocused_search_frame.pixels[search_inner_off + 1])
+    assert(focused_search_frame.pixels[search_inner_off + 2] == unfocused_search_frame.pixels[search_inner_off + 2])
+    let search_border_off = (((sr.y + 0.5f32) as i64 * 960i64 + (sr.x + sr.w * 0.5f32) as i64) * 4i64) as usize
+    assert(!(focused_search_frame.pixels[search_border_off] == unfocused_search_frame.pixels[search_border_off] && focused_search_frame.pixels[search_border_off + 1] == unfocused_search_frame.pixels[search_border_off + 1] && focused_search_frame.pixels[search_border_off + 2] == unfocused_search_frame.pixels[search_border_off + 2]))
     assert(handle_key_event(&mut ed, 1, false, false, false, false, "s"))
     assert(handle_key_event(&mut ed, 0, false, false, false, false, "a"))
     assert(handle_key_event(&mut ed, 9, false, false, false, false, "v"))
