@@ -6,7 +6,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
+use std::sync::{Condvar, Mutex, OnceLock};
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -21,6 +22,63 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
+/// 限制同时运行的 `lx` 子进程数为 CPU 核数的 1/3（最小 1）。
+///
+/// 每个 `lx` 自己还会并行调用 `cc`/clang；Rust 测试默认按核数同时跑所有用例，
+/// 不在这里加闸的话会变成「核数个 lx × 每个 lx 多个 clang」，轻易把进程表和
+/// 负载打爆（本机曾出现过 1000+ clang、load average 577）。
+struct ProcessJobs {
+    limit: usize,
+    active: Mutex<usize>,
+    cv: Condvar,
+}
+
+impl ProcessJobs {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit: limit.max(1),
+            active: Mutex::new(0),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn acquire(&self) -> ProcessPermit<'_> {
+        let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        while *active >= self.limit {
+            active = self.cv.wait(active).unwrap_or_else(|e| e.into_inner());
+        }
+        *active += 1;
+        ProcessPermit { jobs: self }
+    }
+}
+
+struct ProcessPermit<'a> {
+    jobs: &'a ProcessJobs,
+}
+
+impl Drop for ProcessPermit<'_> {
+    fn drop(&mut self) {
+        let mut active = self.jobs.active.lock().unwrap_or_else(|e| e.into_inner());
+        *active = active.saturating_sub(1);
+        self.jobs.cv.notify_one();
+    }
+}
+
+fn process_jobs() -> &'static ProcessJobs {
+    static JOBS: OnceLock<ProcessJobs> = OnceLock::new();
+    JOBS.get_or_init(|| {
+        let cores = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1);
+        ProcessJobs::new((cores / 3).max(1))
+    })
+}
+
+fn run_lx_command(cmd: &mut Command) -> Output {
+    let _permit = process_jobs().acquire();
+    cmd.output().expect("启动 lx 失败")
+}
+
 fn run_lx(args: &[&str]) -> (bool, String, String) {
     run_lx_env(args, &[])
 }
@@ -31,7 +89,7 @@ fn run_lx_env(args: &[&str], envs: &[(&str, &str)]) -> (bool, String, String) {
     for (k, v) in envs {
         cmd.env(k, v);
     }
-    let out = cmd.output().expect("启动 lx 失败");
+    let out = run_lx_command(&mut cmd);
     (
         out.status.success(),
         String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
@@ -145,7 +203,7 @@ fn run_lx_with_env(args: &[&str], envs: &[(&str, Option<&str>)]) -> (bool, Strin
             }
         }
     }
-    let out = cmd.output().expect("启动 lx 失败");
+    let out = run_lx_command(&mut cmd);
     (
         out.status.success(),
         String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),

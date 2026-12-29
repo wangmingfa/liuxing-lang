@@ -160,7 +160,7 @@ lx — Liuxing 编译器（流星）
         文件可以是 .lx，也可以是 .md（抽取其中所有 ```lx 代码块逐块检查）
         给目录时递归查找其中的 .lx / .md / .markdown，跳过以 `.` 开头的隐藏项和符号链接
         .lx 里的 `mod NAME;` 会自动去磁盘加载 NAME.lx / NAME/mod.lx（只给入口文件即可）
-        -j N             多文件检查并行度，默认 CPU 核数；`-j 1` 串行
+        -j N             多文件检查并行度，默认 CPU 核数的 1/3（最小 1）；`-j 1` 串行
                          （.lx 按文件并行、.md 按块并行、多个 .md 依次处理）
         --verbose, -v    打印每个文件/代码块的通过、跳过明细（默认只显示告警、错误和汇总）
         --dump-ast       额外打印 AST
@@ -241,7 +241,7 @@ lx — Liuxing 编译器（流星）
         `///` / `//!` 注释里的 ```lx 块也当测试跑（`no-run` 跳过、`should-fail` 反向判）
         包内 `X_test.lx` 是黑盒（`@X::` 只见 pub），`X_wbtest.lx` 是白盒（拼进 `mod X`）
         目录展开不递归；有 lx.toml 时只收 lib.lx / main.lx 与两类测试文件
-        -j N             并行度，默认 CPU 核数；`-j 1` 串行（`--update` 默认串行）
+        -j N             并行度，默认 CPU 核数的 1/3（最小 1）；`-j 1` 串行（`--update` 默认串行）
         --filter <子串>  只跑名字包含该子串的测试
         --list           只列出测试名，不运行（`#[ignore]` 的补注「忽略」）
         --ignored        只跑 `#[ignore]` 的测试（默认跳过它们）
@@ -257,7 +257,7 @@ lx — Liuxing 编译器（流星）
   CC                 指定 C 编译器（默认 cc，macOS 上即 clang）；build/run 的 --cc 可覆盖
   LX_TARGET          FFI 目标（os / os-arch，别名 darwin→macos、win32→windows）；低于 --target
   LX_OPT_LEVEL       生成 C 的 cc 优化级别 0/1/2/3/s（默认 1；白名单，乱填回退 1）
-  LX_JOBS            多文件检查/文档块/测试并行度（默认 CPU 核数；1 = 串行）
+  LX_JOBS            多文件检查/文档块/测试/构建并行度（默认 CPU 核数的 1/3，最小 1；1 = 串行）
   LX_CACHE_ROOT      所有缓存的统一根目录（默认 $XDG_CACHE_HOME/lx 或 ~/.cache/lx；与 cargo target-dir 解耦）
   LX_NO_CHECK_CACHE=1  关闭检查结果缓存（.lx 与 .md，等价于 --no-cache）
   LX_CHECK_CACHE_DIR  改缓存目录（默认 <cache_root>/check/v1）
@@ -1686,7 +1686,7 @@ fn check(args: &[String]) -> u8 {
         .map(|p| !is_markdown(p) && check_snap::snapshot_file_exists(p))
         .collect();
 
-    // 并行度方案：`-j N` > `LX_JOBS` > CPU 核数，统一 clamp 到 1..=MAX_JOBS。
+    // 并行度方案：`-j N` > `LX_JOBS` > CPU 核数的 1/3（最小 1，构建 split 并发同此），统一 clamp 到 1..=MAX_JOBS。
     // `.lx` 与 `.md` 按文件统一并行；多文件时每份 md 内串行查块，单份 md 保留块级并行，
     // 避免出现「文件级 × 块级」两层线程池 N×N 超卖。
     let budget = jobs.unwrap_or_else(default_jobs).clamp(1, MAX_JOBS);
@@ -2688,7 +2688,9 @@ fn build_split_files(
         "-Wno-unused-const-variable",
     ];
     // 第四批：各单元 `.c` 互相独立，并行 `cc -c` 压低 split 冷编译开销（运行库
-    // 与程序单元同时编译）；结果按 writes 顺序回收，错误输出与顺序仍确定。
+    // 与程序单元同时编译）；并发上限走 `default_jobs()`（默认 CPU 核数的 1/3，
+    // 最小 1），避免单个大型包一次拉起几十个 clang 把机器打满。结果按 writes
+    // 顺序回收，错误输出与顺序仍确定。
     enum SplitJob<'a> {
         Runtime(&'a str),
         Unit {
@@ -2724,43 +2726,24 @@ fn build_split_files(
     }
     let extra: &[&str] = &unit_extra;
     let results: Vec<Result<(std::path::PathBuf, String), SplitJobErr>> =
-        std::thread::scope(|scope| {
-            let handles: Vec<_> = jobs
-                .iter()
-                .map(|job| {
-                    let cache = &cache;
-                    let spec = &spec;
-                    let dir = &dir;
-                    let rt_header_text = &rt_header_text;
-                    scope.spawn(move || match job {
-                        SplitJob::Runtime(name) => {
-                            let rt_src = dir.join(*name);
-                            match compile_runtime_cached(&rt_src, &rt_header_text, spec) {
-                                Ok((o, key)) => Ok((o, format!("rt-{key:016x}"))),
-                                Err(e) => Err(SplitJobErr::Runtime(e)),
-                            }
-                        }
-                        SplitJob::Unit { src, key } => {
-                            let fallback = src.with_extension("o");
-                            match cache.compile_object(key, src, extra, spec, &fallback) {
-                                Ok(obj) => Ok((obj, key.clone())),
-                                Err(err) => Err(SplitJobErr::Unit {
-                                    src: src.clone(),
-                                    err,
-                                }),
-                            }
-                        }
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| {
-                    h.join().unwrap_or_else(|_| {
-                        Err(SplitJobErr::Runtime("编译线程异常退出".to_string()))
-                    })
-                })
-                .collect()
+        parallel_map(jobs.len(), default_jobs(), |i| match &jobs[i] {
+            SplitJob::Runtime(name) => {
+                let rt_src = dir.join(*name);
+                match compile_runtime_cached(&rt_src, &rt_header_text, &spec) {
+                    Ok((o, key)) => Ok((o, format!("rt-{key:016x}"))),
+                    Err(e) => Err(SplitJobErr::Runtime(e)),
+                }
+            }
+            SplitJob::Unit { src, key } => {
+                let fallback = src.with_extension("o");
+                match cache.compile_object(key, src, extra, &spec, &fallback) {
+                    Ok(obj) => Ok((obj, key.clone())),
+                    Err(err) => Err(SplitJobErr::Unit {
+                        src: src.clone(),
+                        err,
+                    }),
+                }
+            }
         });
     let mut objs: Vec<std::path::PathBuf> = Vec::new();
     let mut obj_keys: Vec<String> = Vec::new();
@@ -3548,16 +3531,26 @@ fn run_cmd(args: &[String]) -> u8 {
 /// `lx test` 并行度上限：`-j 9999` 在核数少的机器上只会把进程表打爆。
 const MAX_JOBS: usize = 32;
 
-/// 默认并行度：CPU 核数。与 cargo、MoonBit 一致——默认就并行，`-j 1` 才是串行。
+/// 默认并行度：CPU 核数的 1/3（最小 1）。
+///
+/// 每个 `lx` 进程内部还会再起 `cc`/clang，而 `cargo test` 这类外层调度默认也会
+/// 按核数并行启动多个 `lx`；如果默认并行度再取满核数，子进程数会按「外层并发 ×
+/// 内层并发 × clang 自身子进程」叠乘，很容易把进程表和负载打爆。留 1/3 给全局
+/// 并发预算，`-j N` 或 `LX_JOBS=N` 仍可显式覆盖。
+fn default_jobs_for_cores(cores: usize) -> usize {
+    (cores / 3).max(1)
+}
+
 fn default_jobs() -> usize {
     if let Ok(s) = std::env::var("LX_JOBS") {
         if let Ok(n) = s.parse::<usize>() {
             return n.clamp(1, MAX_JOBS);
         }
     }
-    std::thread::available_parallelism()
+    let cores = std::thread::available_parallelism()
         .map(|n| n.get())
-        .unwrap_or(1)
+        .unwrap_or(1);
+    default_jobs_for_cores(cores)
 }
 
 /// C 编译的优化级别。默认 `-O1`（与历史行为一致）；测试等场景可用
@@ -4879,7 +4872,7 @@ fn test_cmd(args: &[String]) -> u8 {
         }
     }
 
-    // 并行度：默认 CPU 核数；`--update` 是写操作，默认串行（只在显式 `-j` 时才并行）。
+    // 并行度：默认 CPU 核数的 1/3（最小 1）；`--update` 是写操作，默认串行（只在显式 `-j` 时才并行）。
     let jobs = jobs
         .unwrap_or_else(|| if update { 1 } else { default_jobs() })
         .clamp(1, MAX_JOBS);
@@ -6849,8 +6842,19 @@ fn bench_cmd(args: &[String]) -> u8 {
 mod tests {
     use super::{
         Duration, Instant, LivePhase, LiveReporter, Prepared, TestInfo, TestResult, TimedOut,
-        collect_tests, live_test_enabled, temp_exe_file_name,
+        collect_tests, default_jobs_for_cores, live_test_enabled, temp_exe_file_name,
     };
+
+    #[test]
+    fn default_jobs_is_one_third_of_cores_with_floor_one() {
+        assert_eq!(default_jobs_for_cores(1), 1);
+        assert_eq!(default_jobs_for_cores(2), 1);
+        assert_eq!(default_jobs_for_cores(3), 1);
+        assert_eq!(default_jobs_for_cores(4), 1);
+        assert_eq!(default_jobs_for_cores(6), 2);
+        assert_eq!(default_jobs_for_cores(12), 4);
+        assert_eq!(default_jobs_for_cores(14), 4);
+    }
 
     #[test]
     fn work_stack_stays_within_1mb_budget() {
