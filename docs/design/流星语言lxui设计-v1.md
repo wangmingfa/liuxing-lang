@@ -2524,3 +2524,22 @@ PROGRESS 293 引入 `glyph_scaled_cache` 时键只有（码点, 目标字号桶�
 - **Linc 接入**：`packages/linc/view.lx` 左上“文件 / Git”切换从手写模块调用改为 `<segmented-slider>` DSL 标签（`selected`/`hover`/`items`/`item_w`/`item_h`/`gap`/`pad`/`theme`/`absolute`/`left`/`top`/`key` 均经标签属性传入，不再手工改写 Widget.style），行为与几何与原实现一致。
 - **示例与回归**：`packages/lxui/examples/segmented_slider_demo/main.lx` 增补 DSL 断言（子标签图标/图标+文字/纯文本项、三项总宽 80/hover 层/滑块位置、`items="${vec}"`、几何属性、绝对定位、`geom`/`colors`/`style` 覆盖、默认空标签），输出 `segmented_slider_demo=ok`，仍由 `crates/lx/tests/lxui.rs` 回归。
 - **边界**：DSL 属性中的 `Vec`/结构体表达式按值传入（如 `items="${vec}"` 会移动非 copy 的 `Vec`，复用需重新构造或传入辅助函数返回值）；`theme` 传入 `&Theme` 时需写 `${*theme}` 解引用以匹配 `Theme?`。
+
+
+### 7.200 配置化表单控件（`form_control.lx`）与 Linc 设置面板接入
+
+用户要求检查 Linc 设置面板的 input/select 是否已有 lxui 通用控件，若无则补充并支持配置化样式、让 Linc 直接引用，同时盘点 lxui 现有 UI 控件。
+
+- **既有能力与缺口**：lxui 已有 `text-input`/`textarea`/`number-input`/`select`/`combobox`/`time-input` 等可编辑控件与对应状态机（`select.lx`/`combobox.lx`/`number_input.lx`/`controls.lx`），但其绘制走主题默认固定样式（`paint_input_box`/`paint_select`），没有面向宿主配置的样式结构，也没有把 select 下拉菜单作为通用控件输出；Linc 设置面板此前是手写搜索框、字体/方案下拉按钮与菜单项。
+- **新增模块（`packages/lxui/form_control.lx`，纯函数视觉控件，不改动原有可编辑控件 dispatch）**：
+  - `InputConfig`（`w`/`h`/`radius`/`border_w`/`pad_left`/`pad_right`/`gap`/`font_size`/`icon_size`/`bg`/`hover_bg`/`focus_bg`/`border`/`hover_border`/`focus_border`/`text_color`/`placeholder_color`/`icon_color`）与 `input_config_theme(theme)`；`input_box(config, text, placeholder, icon, hovered, focused)` 按状态取底色/边框，`focused` 优先于 `hovered`，`w <= 0` 走 `w_fill()`，`border_w <= 0` 不画边框。
+  - `SelectConfig`（字段尺寸/对齐/状态底色/边框/文字/箭头/禁用态颜色 + 菜单 `menu_bg`/`menu_border`/`menu_border_w`/`menu_radius`/`menu_pad_x`/`menu_pad_y`/`option_h`/`option_pad_left`/`option_pad_right`/`option_radius`/`option_hover_bg`/`option_selected_bg`/`option_text`/`option_selected_text`/`option_trailing_color`/`option_font_size`/`option_trailing_size` 等）与 `select_config_theme(theme)`；`select_field(config, label, placeholder, hovered, open, focused, dimmed)` 支持右对齐紧邻箭头或两端对齐、箭头名/开合态颜色覆盖、`open` 优先取 `open_bg`、`dimmed` 取禁用态配色；`select_menu_width(config)`/`select_menu_height(config, count)` 给出菜单尺寸，`select_menu(config, labels, selected, hover, trailing)` 绘制面板外框与选项行（hover 行底色优先于选中底色，选中项可选显示尾注如“当前”）。
+- **DSL 绑定（`packages/lxui/dsl.lx`）**：新增 `<input-box>`（`input_box(config?, style?)`）、`<select-field>`（`select_field(config?, style?)`）、`<select-menu>`（`labels~ = Vec::new()`, `selected~ = -1`, `hover~ = -1`, `trailing~ = ""`, `config?`, `style?`），`config` 缺省使用暗色主题默认配置；标签总数 90 → 93。
+- **Linc 接入（`packages/linc/view/panels/settings.lx`）**：设置搜索框、字体选择框、键位方案选择按钮、占位下拉、字体菜单与方案菜单全部改为构造 `InputConfig`/`SelectConfig` 并调用 `input_box`/`select_field`/`select_menu`，保留原几何与命中逻辑（`packages/linc/settings.lx` 未改），视觉与交互与原手写版本一致（`interaction_check=ok`）。
+- **示例与回归**：`packages/lxui/examples/form_control_demo/` 覆盖主题默认配置、字段逐项覆盖、hover/focus/open/dimmed 状态切换、菜单宽高/选中/hover/尾注、`input-box`/`select-field`/`select-menu` DSL 标签（含 `config="${...}"` 与 `labels="${...}"` 动态属性）及真实布局渲染，输出 `form_control_demo=ok`；`crates/lx/tests/lxui.rs::form_control_demo_covers_configurable_input_and_select` 回归。
+- **现有 UI 控件盘点（分类）**：
+  - 布局容器：`row`/`column`/`flow`/`grid`/`grid-cols`/`stack`/`container`/`boxed`/`card`/`resizable`/`scroll`/`overlay`/`separator`/`spacer`/`available-width`/`segmented`/`steps`/`breadcrumb`。
+  - 文本/媒体/装饰：`rich-text`/`rich-spans`/`span`/`text`/`heading`/`title`/`icon`/`hud`/`image`/`avatar`/`badge`/`alert`/`kbd`/`skeleton`/`spinner`/`progress`/`empty`/`canvas`/`painter`/`segmented-slider`/`segmented-slider-item`/`custom`/`single`/`transition`。
+  - 表单与输入组：`button`/`toggle`/`toggle-group`/`checkbox`/`radio`/`radio-group`/`switch`/`slider`/`range-slider`/`color-picker`/`number-input`/`text-input`/`textarea`/`select`/`combobox`/`date-picker`/`date-range-picker`/`calendar`/`time-input` 及新增 `input-box`/`select-field`/`select-menu`。
+  - 导航/数据/反馈/浮层：`tabs`/`sidebar-item`/`collapsible`/`accordion`/`form`/`field`/`list`/`keyed-list`/`table`/`table-column`/`tree`/`tree-item`/`pagination`/`description-list`/`popover`/`dialog`/`alert-dialog`/`sheet`/`drawer`/`dropdown-menu`/`context-menu`/`menu-bar`/`menu`/`menu-item`/`submenu`/`menu-label`/`menu-separator`/`toast`/`tooltip`/`hover-card`/`floating-panel`。
+  - 状态机/逻辑模块：`select.lx`/`combobox.lx`/`number_input.lx`/`controls.lx`/`widgets.lx`/`control_route.lx`/`segmented_slider.lx`/`task.lx`/`async_job.lx` 等。

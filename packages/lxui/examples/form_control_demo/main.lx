@@ -1,0 +1,190 @@
+// lxui 配置化表单控件示例（lxui::form_control）：input-box / select-field / select-menu
+// 验证主题默认配置、逐字段覆盖样式、hover/focus/open 状态切换、菜单几何与 DSL 标签绑定。
+// 运行方式（仓库根目录）：./target/debug/lx run packages/lxui/examples/form_control_demo/main.lx
+
+use lxui::color::Color
+use lxui::dsl::input_box
+use lxui::dsl::select_field
+use lxui::dsl::select_menu
+use lxui::dsl::single
+use lxui::form_control::input_box as form_input_box
+use lxui::form_control::input_config_theme
+use lxui::form_control::select_config_theme
+use lxui::form_control::select_field as form_select_field
+use lxui::form_control::select_menu as form_select_menu
+use lxui::form_control::select_menu_height
+use lxui::form_control::select_menu_width
+use lxui::layout::layout_widget
+use lxui::paint::render_widget
+use lxui::style::Sizing
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("form_control: " + what)
+    }
+}
+
+fn same_color(a: Color, b: Color): bool {
+    return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a
+}
+
+fn main() {
+    let theme = Theme::dark()
+
+    // 1. 主题默认配置：尺寸/圆角/字号/边框/配色都来自主题 token，可逐字段覆盖。
+    let ic0 = input_config_theme(&theme)
+    check(ic0.h == theme.control_height && ic0.radius == theme.radius && ic0.font_size == theme.font_size, "input defaults")
+    check(ic0.border_w == 1.0f32 && same_color(ic0.border, theme.border) && same_color(ic0.focus_border, theme.accent), "input theme colors")
+    let mut ic = ic0
+    ic.w = 240.0f32
+    ic.h = 36.0f32
+    ic.radius = 10.0f32
+    ic.border_w = 2.0f32
+    ic.pad_left = 12.0f32
+    ic.pad_right = 14.0f32
+    ic.gap = 8.0f32
+    ic.bg = Color::hex(0x101820)
+    ic.hover_bg = Color::hex(0x182430)
+    ic.focus_bg = Color::hex(0x203040)
+    ic.border = Color::hex(0x303840)
+    ic.hover_border = Color::hex(0x505860)
+    ic.focus_border = Color::hex(0x4080ff)
+    ic.text_color = Color::hex(0xf0f0f0)
+    ic.placeholder_color = Color::hex(0x909090)
+    ic.icon_color = Color::hex(0xa0a0a0)
+    ic.font_size = 13.0f32
+    ic.icon_size = 15.0f32
+
+    // 2. 输入框：state 决定底色/边框，结构与配置一致（固定宽高、图标、文本/占位符）。
+    let normal = form_input_box(&ic, "", "搜索命令", "search", false, false)
+    let hovered = form_input_box(&ic, "", "搜索命令", "search", true, false)
+    let focused = form_input_box(&ic, "main.lx", "搜索命令", "search", false, true)
+    check(normal.children.len() == 2usize && focused.children.len() == 2usize, "input children")
+    match &normal.style.width {
+        Sizing::Fixed(v) => check(v == 240.0f32, "input fixed width"),
+        _ => check(false, "input width kind"),
+    }
+    match &normal.style.height {
+        Sizing::Fixed(v) => check(v == 36.0f32, "input fixed height"),
+        _ => check(false, "input height kind"),
+    }
+    match &normal.style.background {
+        Some(c) => check(same_color(c, ic.bg), "input normal bg"),
+        None => check(false, "input normal bg missing"),
+    }
+    match &hovered.style.background {
+        Some(c) => check(same_color(c, ic.hover_bg), "input hover bg"),
+        None => check(false, "input hover bg missing"),
+    }
+    match &focused.style.background {
+        Some(c) => check(same_color(c, ic.focus_bg), "input focus bg"),
+        None => check(false, "input focus bg missing"),
+    }
+    let mut field_kids: Vec<Widget> = Vec::new()
+    field_kids.push(normal)
+    field_kids.push(hovered)
+    field_kids.push(focused)
+    let input_col = Widget::container(Style::column().w(240.0f32).gap(8.0f32), field_kids)
+
+    // 3. 选择器字段：支持左/右对齐、展开箭头切换、占用色和禁用态配色。
+    let sc0 = select_config_theme(&theme)
+    check(sc0.h == theme.control_height && sc0.option_h == theme.row_height, "select defaults")
+    let mut sc = sc0
+    sc.w = 240.0f32
+    sc.h = 30.0f32
+    sc.radius = 8.0f32
+    sc.border_w = 0.0f32
+    sc.pad_left = 10.0f32
+    sc.pad_right = 8.0f32
+    sc.gap = 6.0f32
+    sc.font_size = 13.0f32
+    sc.chevron_size = 11.0f32
+    sc.align_right = true
+    sc.bg = Color::hex(0x111111)
+    sc.hover_bg = Color::hex(0x151515)
+    sc.open_bg = Color::hex(0x221100)
+    sc.disabled_text_color = Color::hex(0x777777)
+    sc.disabled_chevron_color = Color::hex(0x666666)
+    sc.menu_bg = Color::hex(0x18181b)
+    sc.menu_border = Color::hex(0x333333)
+    sc.menu_border_w = 1.0f32
+    sc.menu_radius = 10.0f32
+    sc.menu_pad_x = 4.0f32
+    sc.menu_pad_y = 5.0f32
+    sc.option_h = 28.0f32
+    sc.option_pad_left = 12.0f32
+    sc.option_pad_right = 12.0f32
+    sc.option_radius = 6.0f32
+    sc.option_hover_bg = Color::hex(0x303030)
+    sc.option_selected_bg = Color::hex(0x203050)
+    sc.option_selected_text = Color::hex(0x80a0ff)
+    sc.option_trailing_color = Color::hex(0x80a0ff)
+
+    let sf_closed = form_select_field(&sc, "系统默认（SF Pro）", "选择", true, false, false, false)
+    let sf_open = form_select_field(&sc, "系统默认（SF Pro）", "选择", false, true, false, false)
+    let sf_dim = form_select_field(&sc, "100%", "", false, false, false, true)
+    check(sf_closed.children.len() == 2usize && sf_open.children.len() == 2usize, "select field children")
+    match &sf_open.style.background {
+        Some(c) => check(same_color(c, sc.open_bg), "select open bg"),
+        None => check(false, "select open bg missing"),
+    }
+    match &sf_dim.style.background {
+        Some(c) => check(same_color(c, sc.bg), "select dim bg"),
+        None => check(false, "select dim bg missing"),
+    }
+
+    // 4. 下拉菜单：几何由配置推导，选中行高亮并显示尾注，hover 行优先高亮。
+    let mut labels: Vec<str> = Vec::new()
+    labels.push("浅色")
+    labels.push("深色")
+    labels.push("高对比度")
+    check(select_menu_width(&sc) == 240.0f32, "menu width")
+    check(select_menu_height(&sc, labels.len()) == 94.0f32, "menu height")
+    let menu = form_select_menu(&sc, &labels, 1i64, 0i32, "当前")
+    check(menu.children.len() == 3usize, "menu rows")
+    match &menu.style.width {
+        Sizing::Fixed(v) => check(v == 240.0f32, "menu fixed width"),
+        _ => check(false, "menu width kind"),
+    }
+    match &menu.style.height {
+        Sizing::Fixed(v) => check(v == 94.0f32, "menu fixed height"),
+        _ => check(false, "menu height kind"),
+    }
+    // hover 行（0）用 hover 底色；选中行（1）用选中底色并带 2 个子节点（标签 + “当前”）。
+    match &menu.children[0usize].style.background {
+        Some(c) => check(same_color(c, sc.option_hover_bg), "hover row bg"),
+        None => check(false, "hover row bg missing"),
+    }
+    match &menu.children[1usize].style.background {
+        Some(c) => check(same_color(c, sc.option_selected_bg), "selected row bg"),
+        None => check(false, "selected row bg missing"),
+    }
+    check(menu.children[1usize].children.len() == 2usize, "selected trailing label")
+    check(menu.children[2usize].children.len() == 1usize, "plain row label")
+
+    // 5. DSL 标签绑定：input-box / select-field / select-menu 可用模板写法并接受 config/style。
+    let di = single(ui`<input-box text="hello" placeholder="搜索" icon="search" focused="true" config="${ic}" style="${Style::default().w(220.0f32).h(36.0f32)}"/>`)
+    let ds = single(ui`<select-field label="深色" open="true" config="${sc}" style="${Style::default().w(220.0f32).h(30.0f32)}"/>`)
+    let dm = single(ui`<select-menu labels="${labels}" selected="1" hover="0" trailing="当前" config="${sc}" style="${Style::default().w(220.0f32)}"/>`)
+    match &di.style.width {
+        Sizing::Fixed(v) => check(v == 220.0f32, "dsl input style width"),
+        _ => check(false, "dsl input style width kind"),
+    }
+    check(ds.children.len() == 2usize, "dsl select field")
+    check(dm.children.len() == 3usize, "dsl select menu")
+
+    // 6. 真实布局与渲染：三者放进一列可正常 layout/render，输入框 focus 底色生效。
+    let mut all: Vec<Widget> = Vec::new()
+    all.push(form_input_box(&ic, "main.lx", "搜索命令", "search", false, true))
+    all.push(form_select_field(&sc, "系统默认（SF Pro）", "选择", false, true, false, false))
+    all.push(form_select_menu(&sc, &labels, 1i64, -1i32, "当前"))
+    let root = Widget::container(Style::column().w(240.0f32).h(160.0f32).gap(6.0f32), all)
+    let tree = layout_widget(&root, 240.0f32, 160.0f32)
+    let _ = tree.rect_of(0usize)
+    let bmp = render_widget(&root, 240.0f32, 160.0f32, Color::white(), &theme, 1.0f32)
+    check(bmp.width == 240i64 && bmp.height == 160i64, "render size")
+    println("form_control_demo=ok")
+}

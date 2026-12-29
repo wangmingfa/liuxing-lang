@@ -15,7 +15,7 @@
 //
 // 边界：`rich-spans` 与 `span` 为富文本多样式扩展标签、`hud` 为 HUD 扩展标签、
 // `transition` 为属性过渡扩展标签、`segmented-slider`/`segmented-slider-item` 为
-// 分段滑块扩展标签（90 个标签齐备）。
+// 分段滑块与表单控件扩展标签（93 个标签齐备）。
 // 设计口径见 docs/design/流星语言lxui设计-v1.md §5.2、§7.19。
 //
 // 强制规则：lxui 对外暴露的任何 UI 控件都必须同时提供 `ui` DSL 标签绑定（本模块同名
@@ -23,6 +23,13 @@
 // 仅纯状态机/纯逻辑模块可例外，一旦构造或返回 `Widget` 就必须按同一笔提交补齐标签。
 
 use @color::Color
+use @form_control::InputConfig
+use @form_control::SelectConfig
+use @form_control::input_box as form_input_box
+use @form_control::input_config_theme
+use @form_control::select_config_theme
+use @form_control::select_field as form_select_field
+use @form_control::select_menu as form_select_menu
 use @hud::hud_embed
 use @hud::hud_overlay
 use @segmented_slider::SegmentedSliderColors
@@ -815,6 +822,57 @@ pub fn select(placeholder~: str = "", style?: Style): Widget {
 /// 组合框。
 pub fn combobox(placeholder~: str = "", style?: Style): Widget {
     return with_style(w = Widget::combobox(placeholder), style = style)
+}
+
+/// 配置化输入框（`input-box`）：自定义底色/悬停/焦点/边框/圆角/内边距/字号/前置图标。
+pub fn input_box(
+    text~: str = "",
+    placeholder~: str = "",
+    icon~: str = "",
+    hovered~: bool = false,
+    focused~: bool = false,
+    config?: InputConfig,
+    style?: Style,
+): Widget {
+    let cfg = match config {
+        Some(c) => c,
+        None => input_config_theme(&Theme::dark()),
+    }
+    return with_style(w = form_input_box(&cfg, text, placeholder, icon, hovered, focused), style = style)
+}
+
+/// 配置化选择器字段（`select-field`）：自定义尺寸/对齐/底色/悬停/展开/焦点/箭头/禁用态样式。
+pub fn select_field(
+    label~: str = "",
+    placeholder~: str = "",
+    hovered~: bool = false,
+    open~: bool = false,
+    focused~: bool = false,
+    dimmed~: bool = false,
+    config?: SelectConfig,
+    style?: Style,
+): Widget {
+    let cfg = match config {
+        Some(c) => c,
+        None => select_config_theme(&Theme::dark()),
+    }
+    return with_style(w = form_select_field(&cfg, label, placeholder, hovered, open, focused, dimmed), style = style)
+}
+
+/// 配置化选择器下拉菜单（`select-menu`）：选项行高/内边距/悬停/选中底色/文字与尾注均可配置。
+pub fn select_menu(
+    labels~: Vec<str> = Vec::new(),
+    selected~: i64 = -1i64,
+    hover~: i32 = -1i32,
+    trailing~: str = "",
+    config?: SelectConfig,
+    style?: Style,
+): Widget {
+    let cfg = match config {
+        Some(c) => c,
+        None => select_config_theme(&Theme::dark()),
+    }
+    return with_style(w = form_select_menu(&cfg, &labels, selected, hover, trailing), style = style)
 }
 
 /// 日期选择器。

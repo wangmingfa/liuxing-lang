@@ -107,6 +107,11 @@ use lxui::dsl::tabs
 use lxui::dsl::text
 use lxui::dsl::transition
 use lxui::font::text_width
+use lxui::form_control::input_box
+use lxui::form_control::input_config_theme
+use lxui::form_control::select_config_theme
+use lxui::form_control::select_field
+use lxui::form_control::select_menu
 use lxui::style::Style
 use lxui::theme::Theme
 use lxui::widget::TextSpan
@@ -539,13 +544,28 @@ fn settings_scheme_widget(ed: &Editor, theme: &Theme, group_w: f32): Widget {
     let left_style = Style::column().w(left_w).h(SETTINGS_SCHEME_H).justify_center().gap(3.0f32).p(0.0f32)
     let left_col = single(ui`<container style="${left_style}">...${left_kids}</container>`)
 
-    let mut dd_kids: Vec<Widget> = Vec::new()
-    dd_kids.push(status_span_widget(scheme_title(ed.keymap_scheme), theme.foreground, 12.0f32))
-    let chev = if ed.settings_scheme_open { "chevron_up" } else { "chevron_down" }
-    dd_kids.push(single(ui`<icon src="${chev}" size="12" text_color="${theme.muted_foreground}"/>`))
-    let dd_bg = if ed.settings_scheme_open { theme.accent.alpha(if settings_is_dark(theme) { 0.18f32 } else { 0.12f32 }) } else { theme.foreground.alpha(if settings_is_dark(theme) { 0.07f32 } else { 0.045f32 }) }
-    let dd_style = Style::row().w(dd_w).h(SETTINGS_SCHEME_BTN_H).justify_between().items_center().pl(10.0f32).pr(8.0f32).rounded(SETTINGS_RADIUS_ROW).bg(dd_bg)
-    let dd = single(ui`<container style="${dd_style}" gap="6">...${dd_kids}</container>`)
+    let open = ed.settings_scheme_open
+    let dd_bg = if open { theme.accent.alpha(if settings_is_dark(theme) { 0.18f32 } else { 0.12f32 }) } else { theme.foreground.alpha(if settings_is_dark(theme) { 0.07f32 } else { 0.045f32 }) }
+    let mut dd_cfg = select_config_theme(theme)
+    dd_cfg.w = dd_w
+    dd_cfg.h = SETTINGS_SCHEME_BTN_H
+    dd_cfg.radius = SETTINGS_RADIUS_ROW
+    dd_cfg.border_w = 0.0f32
+    dd_cfg.pad_left = 10.0f32
+    dd_cfg.pad_right = 8.0f32
+    dd_cfg.gap = 6.0f32
+    dd_cfg.font_size = ui_text_size(12.0f32)
+    dd_cfg.chevron_size = 12.0f32
+    dd_cfg.align_right = false
+    dd_cfg.bg = dd_bg
+    dd_cfg.hover_bg = dd_bg
+    dd_cfg.open_bg = dd_bg
+    dd_cfg.text_color = theme.foreground
+    dd_cfg.chevron_color = theme.muted_foreground
+    dd_cfg.chevron_open_color = theme.muted_foreground
+    dd_cfg.chevron_closed = "chevron_down"
+    dd_cfg.chevron_open = "chevron_up"
+    let dd = select_field(&dd_cfg, scheme_title(ed.keymap_scheme), "", false, open, false, false)
 
     let mut card_kids: Vec<Widget> = Vec::new()
     card_kids.push(left_col)
@@ -568,17 +588,28 @@ fn settings_push_search_box(card_kids: &mut Vec<Widget>, ed: &Editor, card: &Set
     let sr = settings_search_rect(width, height)
     let sx = sr.x - card.x
     let sy = sr.y - card.y
-    let border_col = if ed.settings_search_focus { theme.accent } else { theme.foreground.alpha(0.10f32) }
     let fill_col = theme.foreground.alpha(if settings_is_dark(theme) { 0.04f32 } else { 0.025f32 })
-    let mut kids: Vec<Widget> = Vec::new()
-    kids.push(single(ui`<icon src="search" size="13" text_color="${theme.muted_foreground}"/>`))
-    if ed.settings_search.len() > 0usize {
-        kids.push(status_span_widget(ed.settings_search, theme.foreground, 12.0f32))
-    } else {
-        kids.push(status_span_widget("搜索命令", theme.muted_foreground.alpha(0.70f32), 12.0f32))
-    }
-    let row_style = Style::row().absolute().left(sx).top(sy).w(sr.w).h(sr.h).items_center().pl(9.0f32).pr(9.0f32).bg(fill_col).border(1.0f32, border_col).rounded(SETTINGS_RADIUS_ROW)
-    card_kids.push(single(ui`<container style="${row_style}" gap="6">...${kids}</container>`))
+    let mut cfg = input_config_theme(theme)
+    cfg.w = sr.w
+    cfg.h = sr.h
+    cfg.radius = SETTINGS_RADIUS_ROW
+    cfg.border_w = 1.0f32
+    cfg.pad_left = 9.0f32
+    cfg.pad_right = 9.0f32
+    cfg.gap = 6.0f32
+    cfg.font_size = ui_text_size(12.0f32)
+    cfg.icon_size = 13.0f32
+    cfg.bg = fill_col
+    cfg.hover_bg = fill_col
+    cfg.focus_bg = fill_col
+    cfg.border = theme.foreground.alpha(0.10f32)
+    cfg.hover_border = theme.foreground.alpha(0.16f32)
+    cfg.focus_border = theme.accent
+    cfg.text_color = theme.foreground
+    cfg.placeholder_color = theme.muted_foreground.alpha(0.70f32)
+    cfg.icon_color = theme.muted_foreground
+    let box_w = input_box(&cfg, ed.settings_search, "搜索命令", "search", false, ed.settings_search_focus)
+    card_kids.push(settings_box_at(sx, sy, sr.w, sr.h, box_w))
 }
 
 fn settings_push_scheme_menu(card_kids: &mut Vec<Widget>, ed: &Editor, card: &SettingsRect, width: f32, height: f32, theme: &Theme, scroll: f32, menu_rect_ok: bool) {
@@ -588,24 +619,39 @@ fn settings_push_scheme_menu(card_kids: &mut Vec<Widget>, ed: &Editor, card: &Se
     let menu = settings_scheme_menu_rect_at(width, height, scroll)
     let mx = menu.x - card.x
     let my = menu.y - card.y
-    card_kids.push(single(ui`<boxed absolute left="${mx - 1.0f32}" top="${my - 1.0f32}" w="${menu.w + 2.0f32}" h="${menu.h + 2.0f32}" bg="${theme.foreground.alpha(0.12f32)}" rounded="${SETTINGS_RADIUS_GROUP + 1.0f32}"/>`))
-    card_kids.push(single(ui`<boxed absolute left="${mx}" top="${my}" w="${menu.w}" h="${menu.h}" bg="${panel_background(theme)}" rounded="${SETTINGS_RADIUS_GROUP}"/>`))
     let ids = scheme_ids()
-    let sel_alpha = if settings_is_dark(theme) { 0.16f32 } else { 0.10f32 }
+    let mut labels: Vec<str> = Vec::new()
+    let mut selected = -1i64
     let mut i = 0usize
     while i < ids.len() {
-        let opt = settings_scheme_option_rect_at(width, height, scroll, i)
-        let is_cur = ids[i] == ed.keymap_scheme
-        let mut okids: Vec<Widget> = Vec::new()
-        okids.push(status_span_widget(scheme_title(ids[i]), if is_cur { theme.accent } else { theme.foreground }, 12.0f32))
-        if is_cur {
-            okids.push(status_span_widget("当前", theme.accent, 10.0f32))
+        labels.push(scheme_title(ids[i]))
+        if ids[i] == ed.keymap_scheme {
+            selected = i as i64
         }
-        let obg = if is_cur { theme.accent.alpha(sel_alpha) } else { theme.foreground.alpha(0.0f32) }
-        let ostyle = Style::row().absolute().left(opt.x - card.x).top(opt.y - card.y).w(opt.w).h(opt.h).items_center().justify_between().pl(10.0f32).pr(10.0f32).rounded(SETTINGS_RADIUS_ROW).bg(obg)
-        card_kids.push(single(ui`<container style="${ostyle}" gap="0">...${okids}</container>`))
         i = i + 1usize
     }
+    let sel_alpha = if settings_is_dark(theme) { 0.16f32 } else { 0.10f32 }
+    let mut cfg = select_config_theme(theme)
+    cfg.w = menu.w
+    cfg.menu_bg = panel_background(theme)
+    cfg.menu_border = theme.foreground.alpha(0.12f32)
+    cfg.menu_border_w = 1.0f32
+    cfg.menu_radius = SETTINGS_RADIUS_GROUP
+    cfg.menu_pad_x = SETTINGS_SCHEME_DD_PAD
+    cfg.menu_pad_y = SETTINGS_SCHEME_DD_PAD
+    cfg.option_h = SETTINGS_SCHEME_OPT_H
+    cfg.option_pad_left = 10.0f32
+    cfg.option_pad_right = 10.0f32
+    cfg.option_radius = SETTINGS_RADIUS_ROW
+    cfg.option_hover_bg = theme.foreground.alpha(0.05f32)
+    cfg.option_selected_bg = theme.accent.alpha(sel_alpha)
+    cfg.option_text = theme.foreground
+    cfg.option_selected_text = theme.accent
+    cfg.option_trailing_color = theme.accent
+    cfg.option_font_size = ui_text_size(12.0f32)
+    cfg.option_trailing_size = ui_text_size(10.0f32)
+    let menu_widget = select_menu(&cfg, &labels, selected, -1i32, "当前")
+    card_kids.push(settings_box_at(mx, my, menu.w, menu.h, menu_widget))
 }
 
 // ---------------------------------------------------------------------------
@@ -718,27 +764,35 @@ fn settings_appearance_node(y: f32, w: f32, h: f32, child: Widget): Widget {
     return settings_box_at(0.0f32, y, w, h, child)
 }
 
-/// 外观页「字体」行字体选择框（Winc Font 控件：右对齐文字 + 下拉箭头，悬停浅底色）。
+/// 外观页「字体」行字体选择框（lxui `select-field` 配置化：右对齐文字 + 下拉箭头，悬停浅底色）。
 fn settings_font_family_control(ed: &Editor, theme: &Theme): Widget {
     let labels = settings_ui_font_labels()
     let mut idx = ed.ui_font_family
     if idx < 0i32 || (idx as usize) >= labels.len() {
         idx = 0i32
     }
-    let label = ellipsize_px(labels[idx as usize], SETTINGS_FONT_FIELD_W - 30.0f32, ui_text_size(13.0f32))
+    let label = ellipsize_px(labels[idx as usize], SETTINGS_FONT_FIELD_W - 32.0f32, ui_text_size(13.0f32))
     let hovered = ed.settings_hover_control == 1i32 || ed.settings_font_menu_open
-    let mut bg = theme.foreground.alpha(0.0f32)
-    if hovered {
-        bg = theme.foreground.alpha(0.06f32)
-    }
-    let mut lk: Vec<Widget> = Vec::new()
-    lk.push(status_span_widget(label, theme.foreground, 13.0f32))
-    let mut ik: Vec<Widget> = Vec::new()
-    ik.push(single(ui`<icon src="chevron_down" size="10" text_color="${theme.muted_foreground}"/>`))
-    let mut kids: Vec<Widget> = Vec::new()
-    kids.push(single(ui`<container direction="row" absolute right="26" top="0" h="${SETTINGS_CONTROL_H}" items_center>...${lk}</container>`))
-    kids.push(single(ui`<container direction="row" absolute right="6" top="0" w="12" h="${SETTINGS_CONTROL_H}" justify_center items_center>...${ik}</container>`))
-    return single(ui`<container direction="stack" w="${SETTINGS_FONT_FIELD_W}" h="${SETTINGS_CONTROL_H}" rounded="${SETTINGS_RADIUS_ROW}" bg="${bg}">...${kids}</container>`)
+    let mut cfg = select_config_theme(theme)
+    cfg.w = SETTINGS_FONT_FIELD_W
+    cfg.h = SETTINGS_CONTROL_H
+    cfg.radius = SETTINGS_RADIUS_ROW
+    cfg.border_w = 0.0f32
+    cfg.pad_left = 8.0f32
+    cfg.pad_right = 6.0f32
+    cfg.gap = 8.0f32
+    cfg.font_size = ui_text_size(13.0f32)
+    cfg.chevron_size = 10.0f32
+    cfg.align_right = true
+    cfg.bg = theme.foreground.alpha(0.0f32)
+    cfg.hover_bg = theme.foreground.alpha(0.06f32)
+    cfg.open_bg = theme.foreground.alpha(0.06f32)
+    cfg.text_color = theme.foreground
+    cfg.chevron_color = theme.muted_foreground
+    cfg.chevron_open_color = theme.muted_foreground
+    cfg.chevron_closed = "chevron_down"
+    cfg.chevron_open = "chevron_down"
+    return select_field(&cfg, label, "", hovered, ed.settings_font_menu_open, false, false)
 }
 
 /// 外观页步进器控件（28+36+28=92pt：减 / 值 / 加）；可交互或占位（dimmed）。
@@ -772,16 +826,27 @@ fn settings_stepper_control(value: str, kind: i32, theme: &Theme, dimmed: bool, 
     return single(ui`<container direction="stack" w="${w}" h="${h}">...${kids}</container>`)
 }
 
-/// 外观页占位下拉控件（Choice：右对齐文字 + 下拉箭头）。
+/// 外观页占位下拉控件（lxui `select-field` 配置化：右对齐文字 + 下拉箭头，禁用态配色）。
 fn settings_placeholder_choice(value: str, theme: &Theme): Widget {
-    let mut lk: Vec<Widget> = Vec::new()
-    lk.push(status_span_widget(value, theme.muted_foreground.alpha(0.68f32), 13.0f32))
-    let mut ik: Vec<Widget> = Vec::new()
-    ik.push(single(ui`<icon src="chevron_down" size="10" text_color="${theme.muted_foreground.alpha(0.55f32)}"/>`))
-    let mut kids: Vec<Widget> = Vec::new()
-    kids.push(single(ui`<container direction="row" absolute right="22" top="0" h="${SETTINGS_CONTROL_H}" items_center>...${lk}</container>`))
-    kids.push(single(ui`<container direction="row" absolute right="6" top="0" w="12" h="${SETTINGS_CONTROL_H}" justify_center items_center>...${ik}</container>`))
-    return single(ui`<container direction="stack" w="150" h="${SETTINGS_CONTROL_H}">...${kids}</container>`)
+    let mut cfg = select_config_theme(theme)
+    cfg.w = 150.0f32
+    cfg.h = SETTINGS_CONTROL_H
+    cfg.radius = SETTINGS_RADIUS_ROW
+    cfg.border_w = 0.0f32
+    cfg.pad_left = 0.0f32
+    cfg.pad_right = 6.0f32
+    cfg.gap = 4.0f32
+    cfg.font_size = ui_text_size(13.0f32)
+    cfg.chevron_size = 10.0f32
+    cfg.align_right = true
+    cfg.bg = theme.foreground.alpha(0.0f32)
+    cfg.hover_bg = theme.foreground.alpha(0.0f32)
+    cfg.open_bg = theme.foreground.alpha(0.0f32)
+    cfg.disabled_text_color = theme.muted_foreground.alpha(0.68f32)
+    cfg.disabled_chevron_color = theme.muted_foreground.alpha(0.55f32)
+    cfg.chevron_closed = "chevron_down"
+    cfg.chevron_open = "chevron_down"
+    return select_field(&cfg, value, "", false, false, false, true)
 }
 
 /// 外观页占位开关（开关轨道 32×18，滑块 14×14）。
@@ -998,7 +1063,7 @@ fn build_settings_appearance_content(ed: &Editor, theme: &Theme, group_w: f32): 
     return single(ui`<container direction="stack" w="${group_w}" h="${SETTINGS_APP_CONTENT_H}" p="0">...${kids}</container>`)
 }
 
-/// 字体下拉菜单浮层（卡片局部坐标，绘制在设置卡片最上层）。
+/// 字体下拉菜单浮层（lxui `select-menu` 配置化；卡片局部坐标，绘制在设置卡片最上层）。
 fn build_settings_font_menu(ed: &Editor, card: &SettingsRect, width: f32, height: f32, theme: &Theme): Vec<Widget> {
     let mut out: Vec<Widget> = Vec::new()
     if !ed.settings_font_menu_open || ed.settings_page != SETTINGS_PAGE_APPEARANCE {
@@ -1008,26 +1073,26 @@ fn build_settings_font_menu(ed: &Editor, card: &SettingsRect, width: f32, height
     let menu = settings_font_menu_rect(width, height, sc)
     let mx = menu.x - card.x
     let my = menu.y - card.y
-    out.push(single(ui`<boxed absolute left="${mx - 1.0f32}" top="${my - 1.0f32}" w="${menu.w + 2.0f32}" h="${menu.h + 2.0f32}" bg="${theme.foreground.alpha(0.12f32)}" rounded="9"/>`))
-    out.push(single(ui`<boxed absolute left="${mx}" top="${my}" w="${menu.w}" h="${menu.h}" bg="${panel_background(theme)}" rounded="8"/>`))
     let labels = settings_ui_font_labels()
-    let mut i = 0usize
-    while i < labels.len() {
-        let iy = 4.0f32 + (i as f32) * SETTINGS_FONT_MENU_ITEM_H
-        let hovered = ed.settings_font_menu_hover == (i as i32)
-        let mut bg = theme.foreground.alpha(0.0f32)
-        if hovered {
-            bg = theme.foreground.alpha(0.08f32)
-        }
-        let mut color = theme.foreground
-        if ed.ui_font_family == (i as i32) {
-            color = theme.accent
-        }
-        let mut ik: Vec<Widget> = Vec::new()
-        ik.push(status_span_widget(labels[i], color, 13.0f32))
-        out.push(single(ui`<container direction="row" absolute left="${mx + 2.0f32}" top="${my + iy}" w="${menu.w - 4.0f32}" h="${SETTINGS_FONT_MENU_ITEM_H}" items_center pl="8" pr="8" rounded="6" bg="${bg}">...${ik}</container>`))
-        i = i + 1usize
-    }
+    let mut cfg = select_config_theme(theme)
+    cfg.w = menu.w
+    cfg.menu_bg = panel_background(theme)
+    cfg.menu_border = theme.foreground.alpha(0.12f32)
+    cfg.menu_border_w = 1.0f32
+    cfg.menu_radius = 8.0f32
+    cfg.menu_pad_x = 2.0f32
+    cfg.menu_pad_y = 4.0f32
+    cfg.option_h = SETTINGS_FONT_MENU_ITEM_H
+    cfg.option_pad_left = 8.0f32
+    cfg.option_pad_right = 8.0f32
+    cfg.option_radius = 6.0f32
+    cfg.option_hover_bg = theme.foreground.alpha(0.08f32)
+    cfg.option_selected_bg = theme.foreground.alpha(0.0f32)
+    cfg.option_text = theme.foreground
+    cfg.option_selected_text = theme.accent
+    cfg.option_font_size = ui_text_size(13.0f32)
+    let menu_widget = select_menu(&cfg, &labels, ed.ui_font_family as i64, ed.settings_font_menu_hover, "")
+    out.push(settings_box_at(mx, my, menu.w, menu.h, menu_widget))
     return out
 }
 
