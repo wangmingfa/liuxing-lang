@@ -1,0 +1,126 @@
+// Linc 视图模块 @view::panels::preview：预览分栏构建。
+
+use @editor::Editor
+use @preview::PreviewLine
+use @preview::PREVIEW_IMAGE
+use @preview::PREVIEW_SVG
+use @preview::PREVIEW_PDF
+use @preview::PREVIEW_OFFICE
+use @preview::PREVIEW_LINE_CODE
+use @preview::PREVIEW_LINE_H1
+use @preview::PREVIEW_LINE_H2
+use @preview::PREVIEW_LINE_H3
+use @preview::PREVIEW_LINE_LIST
+use @preview::PREVIEW_LINE_META
+use @preview::PREVIEW_LINE_NORMAL
+use @preview::PREVIEW_LINE_QUOTE
+use @preview::PREVIEW_LINE_TABLE_HEADER
+use @preview::PREVIEW_LINE_WARNING
+use @theme::panel_background
+use lxui::dsl::boxed
+use lxui::dsl::canvas
+use lxui::dsl::column
+use lxui::dsl::container
+use lxui::dsl::hud
+use lxui::dsl::icon
+use lxui::dsl::image
+use lxui::dsl::rich_spans
+use lxui::dsl::row
+use lxui::dsl::scroll
+use lxui::dsl::separator
+use lxui::dsl::segmented_slider
+use lxui::dsl::sidebar_item
+use lxui::dsl::single
+use lxui::dsl::span
+use lxui::dsl::tabs
+use lxui::dsl::text
+use lxui::dsl::transition
+use lxui::theme::Theme
+use lxui::widget::TextSpan
+use lxui::widget::Widget
+use @view::layout::preview_pane_width
+use @view::widgets::plain_span_widget
+
+fn preview_line_widget(line: PreviewLine, theme: &Theme): Widget {
+    let mut size = 13.0f32
+    let mut color = theme.foreground
+    let mut bold = false
+    let mut italic = false
+    let kind = line.kind
+    if kind == PREVIEW_LINE_H1 {
+        size = 17.0f32
+        bold = true
+    } else if kind == PREVIEW_LINE_H2 {
+        size = 15.0f32
+        bold = true
+    } else if kind == PREVIEW_LINE_H3 {
+        size = 13.5f32
+        bold = true
+    } else if kind == PREVIEW_LINE_CODE {
+        size = 12.0f32
+        color = theme.muted_foreground
+    } else if kind == PREVIEW_LINE_QUOTE {
+        color = theme.muted_foreground
+        italic = true
+    } else if kind == PREVIEW_LINE_LIST {
+        color = theme.foreground
+    } else if kind == PREVIEW_LINE_TABLE_HEADER {
+        bold = true
+        color = theme.accent
+    } else if kind == PREVIEW_LINE_WARNING {
+        bold = true
+        color = theme.warning
+    } else if kind == PREVIEW_LINE_META {
+        size = 11.5f32
+        color = theme.muted_foreground
+    } else if kind != PREVIEW_LINE_NORMAL {
+        color = theme.foreground
+    }
+    let mut spans: Vec<TextSpan> = Vec::new()
+    let frag = ui`<span text="${line.text}" color="${color}" bold="${bold}" italic="${italic}"/>`
+    for sp in frag {
+        spans.push(sp)
+    }
+    return single(ui`<rich-spans size="${size}" wrap="false">...${spans}</rich-spans>`)
+}
+
+pub fn build_preview_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Widget {
+    let pw = preview_pane_width(ed, width)
+    let doc = &ed.preview_doc
+    let mut kids: Vec<Widget> = Vec::new()
+    let mut header = "Preview  ·  " + doc.title
+    if doc.subtitle.len() > 0usize {
+        header = header + "  ·  " + doc.subtitle
+    }
+    kids.push(plain_span_widget(header, theme.muted_foreground, 12.0f32))
+    if !doc.safe {
+        kids.push(plain_span_widget("Restricted content: shown as escaped plain text", theme.warning, 11.0f32))
+    }
+    let mut body: Vec<Widget> = Vec::new()
+    if (doc.kind == PREVIEW_IMAGE || doc.kind == PREVIEW_SVG || doc.kind == PREVIEW_PDF || doc.kind == PREVIEW_OFFICE) && doc.safe && doc.image_width > 0i64 && doc.image_height > 0i64 && doc.image_path.len() > 0usize {
+        let mut img_h = height - 170.0f32
+        if img_h > 240.0f32 {
+            img_h = 240.0f32
+        }
+        if img_h < 120.0f32 {
+            img_h = 120.0f32
+        }
+        let img_w = pw - 16.0f32
+        // 预览图用 `ui` DSL 声明：Contain 保持宽高比 + Bilinear 平滑缩放。
+        let img_frag = ui`<image src="${doc.image_path}" w="${img_w}" h="${img_h}" fit="contain" sampling="bilinear"/>`
+        for iw in img_frag {
+            body.push(iw)
+        }
+    }
+    let mut i = 0usize
+    let line_count = doc.lines.len()
+    while i < line_count && i < 400usize {
+        body.push(preview_line_widget(doc.lines[i], theme))
+        i = i + 1usize
+    }
+    if body.len() == 0usize {
+        body.push(plain_span_widget("No preview content", theme.muted_foreground, 12.0f32))
+    }
+    kids.push(single(ui`<scroll w_fill h_fill overflow_hidden>...${body}</scroll>`))
+    return single(ui`<container w="${pw}" h_fill p="8" gap="4" bg="${panel_background(theme)}">...${kids}</container>`)
+}

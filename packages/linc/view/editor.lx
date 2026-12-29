@@ -1,0 +1,415 @@
+// Linc 视图模块 @view::editor：编辑区总装：build_editor_pane（从应用壳拆出的编辑区构建）。
+
+use @document::line_indent_cols
+use @editor::Editor
+use @git::is_conflict_marker_line
+use @syntax::syntax_state_new
+use @syntax::tokenize_line_in
+use @selection::Position
+use @theme::editor_selection_color
+use lxui::color::Color
+use lxui::dsl::single
+use lxui::style::Style
+use lxui::widget::TextSpan
+use lxui::widget::Widget
+use @view::editor::fold::FOLD_ICON_LEFT
+use @view::editor::fold::FOLD_ICON_SIZE
+use @view::editor::fold::FOLD_ICON_TOP_PAD
+use @view::editor::fold::fold_visible_first_line
+use @view::editor::fold::fold_visible_row_offset
+use @view::editor::metrics::CHAR_WIDTH
+use @view::editor::metrics::byte_index_of_col
+use @view::editor::metrics::EDITOR_FONT_SIZE
+use @view::editor::metrics::SelLineSpan
+use @view::editor::metrics::sel_span_covers
+use @view::editor::metrics::selection_line_span
+use @view::editor::metrics::text_advance_width
+use @view::layout::EDITOR_PAD
+use @view::layout::LINE_HEIGHT
+use @view::layout::LINE_TEXT_OFFSET
+use @view::scroll::editor_scroll_width
+use @view::scroll::editor_scrollbar_geom
+use @view::scroll::editor_view_offset_px
+use @view::scroll::editor_visible_h_scroll
+use @view::widgets::inline_blame_color
+use @view::widgets::line_label
+use @view::widgets::plain_mono_widget
+use @view::widgets::plain_span_widget
+use @view::widgets::token_color
+use lxui::dsl::boxed
+use lxui::dsl::canvas
+use lxui::dsl::column
+use lxui::dsl::container
+use lxui::dsl::hud
+use lxui::dsl::icon
+use lxui::dsl::image
+use lxui::dsl::rich_spans
+use lxui::dsl::row
+use lxui::dsl::scroll
+use lxui::dsl::segmented_slider
+use lxui::dsl::sidebar_item
+use lxui::dsl::span
+use lxui::dsl::tabs
+use lxui::dsl::text
+use lxui::dsl::transition
+
+/// 插入符尺寸：高度比字号略矮，上下留白后与正文点阵字形垂直居中。
+pub const CARET_WIDTH: f32 = 2.0f32
+
+pub const CARET_HEIGHT: f32 = 12.0f32
+
+/// 当前行背景高亮透明度：以 accent 轻染，暗色/亮色/高对比度主题下都可辨认。
+pub const CURRENT_LINE_ALPHA: f32 = 0.10f32
+
+/// 选区圆角半径（参照 Winc `RADIUS_SELECTION`）：跨行相邻选区覆盖的角取消圆角。
+pub const SELECTION_RADIUS: f32 = 4.0f32
+
+/// 构建编辑区（含 gutter、缩进对齐线、选区底层、文本行、插入符与当前行高亮）。
+/// 从应用壳拆出：不包含预览分栏、滚动条与 Git 日志/终端面板。
+pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &Theme): Widget {
+    let theme = *th
+    let editor_sel = editor_selection_color(ed.theme_name, &theme)
+    let mut line_nodes: Vec<Widget> = Vec::new()
+    let mut gutter_nodes: Vec<Widget> = Vec::new()
+    let mut guide_nodes: Vec<Widget> = Vec::new()
+    let mut sel_bg_nodes: Vec<Widget> = Vec::new()
+    let view_off = editor_view_offset_px(ed)
+    let v_px = (view_off * scale + 0.5f32) as i32
+    let view_extra = if view_off > 0.01f32 { 1usize } else { 0usize }
+    let mut cursor_line: usize = 0usize
+    let mut cursor_row: usize = 0usize
+    let mut caret_prefix_width: f32 = 0.0f32
+    let mut cursor_visible: bool = false
+    let mut current_line_visible: bool = false
+    let mut selection_active: bool = false
+    if ed.has_active() {
+        let inline_blame = ed.current_inline_blame()
+        let doc = &ed.docs[ed.workspace.active]
+        selection_active = !doc.selection.is_empty()
+        cursor_line = doc.selection.cursor.line
+        let caret_src = doc.buffer.line(cursor_line)
+        let mut caret_visual_prefix = caret_src[..byte_index_of_col(caret_src, doc.selection.cursor.col)]
+        if ed.ime_preedit.len() > 0 {
+            let mut ic = ed.ime_cursor
+            if ic > ed.ime_preedit.len() {
+                ic = ed.ime_preedit.len()
+            }
+            // 把预编辑前缀拼到正文前缀之后统一量宽，包含正文与预编辑交界处的挤压/字偶间距。
+            caret_visual_prefix = caret_visual_prefix + ed.ime_preedit[..ic]
+        }
+        caret_prefix_width = text_advance_width(caret_visual_prefix)
+        let first_cursor = fold_visible_first_line(doc, ed.viewport_top)
+        let cursor_row_i = fold_visible_row_offset(doc, first_cursor, cursor_line)
+        if cursor_row_i >= 0i64 {
+            cursor_row = cursor_row_i as usize
+        }
+        current_line_visible = cursor_row_i >= 0i64 && cursor_row_i < (ed.viewport_lines + view_extra) as i64
+        cursor_visible = ed.caret_focused() && current_line_visible
+        let mut has_selection: bool = false
+        let mut sel_start_pos = Position::zero()
+        let mut sel_end_pos = Position::zero()
+        if !doc.selection.is_empty() {
+            has_selection = true
+            sel_start_pos = doc.selection.start()
+            sel_end_pos = doc.selection.end()
+        }
+        let total = doc.line_count()
+        let first = fold_visible_first_line(doc, ed.viewport_top)
+        let max_rows = ed.viewport_lines + view_extra
+        let mut emitted = 0usize
+        let mut row_i = 0usize
+        let mut li = first
+        let mut st = syntax_state_new()
+        let mut guide_indent = 0usize
+        let guide_color = theme.foreground.alpha(0.14f32)
+        while li < total && emitted < max_rows {
+            let src = doc.buffer.line(li)
+            let toks = tokenize_line_in(src, &mut st)
+            if doc.is_line_hidden(li) {
+                li = li + 1usize
+                continue
+            }
+            let prefix = line_label(li + 1)
+            let sev = ed.diagnostic_severity_at(li)
+            let diag_mark = if sev == 1i64 { "✕" } else if sev == 2i64 { "!" } else if sev > 0i64 { "·" } else { " " }
+            let fold_end = doc.fold_end_for(li)
+            let can_fold = fold_end > li as i64
+            let mut spans: Vec<TextSpan> = Vec::new()
+            // 行号右对齐，末尾两列保留给折叠图标（文本用 2 个空格占位保持 8 列 gutter 等宽）；
+            // 三位以内行号前留 2 列，四位数前留 1 列，正文左缘不随折叠按钮显隐漂移。
+            let lead = if prefix.len() <= 3usize { "  " } else { " " }
+            let prefix_text = lead + diag_mark + prefix + "  "
+            let gutter = ui`<span text="${prefix_text}" color="${theme.muted_foreground}"/>`
+            let mut gspans: Vec<TextSpan> = Vec::new()
+            for g in gutter {
+                gspans.push(g)
+            }
+            gutter_nodes.push(single(ui`<rich-spans size="13" wrap="false" mono>...${gspans}</rich-spans>`))
+            // 折叠按钮改为图标：默认隐藏，仅鼠标悬停行号栏时按可折叠行显示（展开=chevron_down，折叠=chevron_right）。
+            // 必须放进 gutter_nodes 这个带 scroll_y 的列容器里（绝对定位子节点同样会叠加列容器的滚动偏移 sy）；
+            // 不要单独放到 stack 叠层容器：stack 分支不应用自身 scroll_y，平滑滚动时图标会整体错位一行。
+            if can_fold && ed.gutter_hover {
+                let fold_icon = if doc.is_folded(li) { "chevron_right" } else { "chevron_down" }
+                let fold_top = (row_i as f32) * LINE_HEIGHT + FOLD_ICON_TOP_PAD
+                gutter_nodes.push(single(ui`<icon src="${fold_icon}" size="${FOLD_ICON_SIZE}" absolute="true" left="${FOLD_ICON_LEFT}" top="${fold_top}" text_color="${theme.muted_foreground}"/>`))
+            }
+            if src.trim().len() > 0usize {
+                guide_indent = line_indent_cols(src)
+            }
+            // 与 Winc 一致：只在本行缩进严格大于该层时画线，本行自身缩进处不画；
+            // 从第 0 列起每 4 列一条，开/闭块行只继承外层参考线，不额外画自身竖线。
+            let mut gcol = 0usize
+            while gcol < guide_indent {
+                let gx = (gcol as f32) * CHAR_WIDTH
+                let gy = (row_i as f32) * LINE_HEIGHT
+                guide_nodes.push(single(ui`<boxed absolute left="${gx}" top="${gy}" w="1" h="${LINE_HEIGHT}" bg="${guide_color}"/>`))
+                gcol = gcol + 4usize
+            }
+            let sel_has = has_selection && li >= sel_start_pos.line && li <= sel_end_pos.line
+            let show_ime = li == cursor_line && ed.ime_preedit.len() > 0
+            if src.len() == 0 && !show_ime {
+                let blank = ui`<span text=" " color="${theme.foreground}"/>`
+                for b in blank {
+                    spans.push(b)
+                }
+            } else if show_ime {
+                let mut b = doc.buffer.byte_col(li, doc.selection.cursor.col)
+                if b > src.len() {
+                    b = src.len()
+                }
+                let mut tk = 0usize
+                while tk < toks.len() {
+                    let t = toks[tk]
+                    if t.start >= b {
+                        break
+                    }
+                    if t.end > b {
+                        let left = t.text[..b - t.start]
+                        let right = t.text[b - t.start..]
+                        let lf = ui`<span text="${left}" color="${token_color(t.kind, &theme)}"/>`
+                        for sp in lf {
+                            spans.push(sp)
+                        }
+                        let rf = ui`<span text="${right}" color="${token_color(t.kind, &theme)}"/>`
+                        for sp in rf {
+                            spans.push(sp)
+                        }
+                        tk = tk + 1
+                    } else {
+                        let frag = ui`<span text="${t.text}" color="${token_color(t.kind, &theme)}"/>`
+                        for sp in frag {
+                            spans.push(sp)
+                        }
+                    }
+                    tk = tk + 1
+                }
+                let pre = ed.ime_preedit
+                let mut c = ed.ime_cursor
+                if c > pre.len() {
+                    c = pre.len()
+                }
+                let left = pre[..c]
+                let right = pre[c..]
+                if left.len() > 0 {
+                    // 光标左侧预编辑带选区底色；右侧仅下划线，构成组合中的光标位置。
+                    let lf = ui`<span text="${left}" color="${theme.accent}" underline background="${editor_sel}"/>`
+                    for sp in lf {
+                        spans.push(sp)
+                    }
+                }
+                if right.len() > 0 {
+                    let rf = ui`<span text="${right}" color="${theme.accent}" underline/>`
+                    for sp in rf {
+                        spans.push(sp)
+                    }
+                }
+                let mut tk2 = 0usize
+                while tk2 < toks.len() {
+                    let t = toks[tk2]
+                    if t.start < b {
+                        tk2 = tk2 + 1
+                        continue
+                    }
+                    let frag = ui`<span text="${t.text}" color="${token_color(t.kind, &theme)}"/>`
+                    for sp in frag {
+                        spans.push(sp)
+                    }
+                    tk2 = tk2 + 1
+                }
+            } else {
+                // 相邻同色 token 合并成一个 span，减少绘制调用（标识符+标点等
+                // 同为前景色的片段合并）。
+                let mut tk = 0usize
+                let mut run_text = ""
+                let mut run_color = Color { r: -1.0f32, g: -1.0f32, b: -1.0f32, a: -1.0f32 }
+                while tk < toks.len() {
+                    let t = toks[tk]
+                    let tc = token_color(t.kind, &theme)
+                    if run_text.len() == 0 {
+                        run_text = t.text
+                        run_color = tc
+                    } else if tc.r == run_color.r && tc.g == run_color.g && tc.b == run_color.b && tc.a == run_color.a {
+                        run_text = run_text + t.text
+                    } else {
+                        let frag = ui`<span text="${run_text}" color="${run_color}"/>`
+                        for sp in frag {
+                            spans.push(sp)
+                        }
+                        run_text = t.text
+                        run_color = tc
+                    }
+                    tk = tk + 1
+                }
+                if run_text.len() > 0 {
+                    let frag = ui`<span text="${run_text}" color="${run_color}"/>`
+                    for sp in frag {
+                        spans.push(sp)
+                    }
+                }
+            }
+            // 每行固定占一个选区背景节点（未选中时为零尺寸透明占位），保持绘制列表下标稳定；
+            // 否则拖动选区跨行时新增/删除节点会让 damage 逐项错位，退化成整块编辑区重绘（约 40ms/跨行）。
+            let mut sel_bg_style = Style::default().absolute().bg(editor_sel.alpha(0.0f32)).left(0.0f32).top((row_i as f32) * LINE_HEIGHT).w(0.0f32).h(0.0f32)
+            if sel_has && !show_ime {
+                let sel_span = selection_line_span(doc, li, sel_start_pos, sel_end_pos)
+                if sel_span.has {
+                    let mut above = SelLineSpan { line: li, has: false, x0: 0.0f32, x1: 0.0f32 }
+                    if li > 0usize {
+                        above = selection_line_span(doc, li - 1usize, sel_start_pos, sel_end_pos)
+                    }
+                    let mut below = SelLineSpan { line: li, has: false, x0: 0.0f32, x1: 0.0f32 }
+                    if li + 1usize < total {
+                        below = selection_line_span(doc, li + 1usize, sel_start_pos, sel_end_pos)
+                    }
+                    let sb_x0 = sel_span.x0
+                    let sb_x1 = sel_span.x1
+                    let mut r_tl = SELECTION_RADIUS
+                    let mut r_tr = SELECTION_RADIUS
+                    let mut r_br = SELECTION_RADIUS
+                    let mut r_bl = SELECTION_RADIUS
+                    if sel_span_covers(&above, sb_x0 + 1.0f32) {
+                        r_tl = 0.0f32
+                    }
+                    if sel_span_covers(&above, sb_x1 - 1.0f32) {
+                        r_tr = 0.0f32
+                    }
+                    if sel_span_covers(&below, sb_x1 - 1.0f32) {
+                        r_br = 0.0f32
+                    }
+                    if sel_span_covers(&below, sb_x0 + 1.0f32) {
+                        r_bl = 0.0f32
+                    }
+                    sel_bg_style = Style::default().absolute().bg(editor_sel).left(sb_x0).top((row_i as f32) * LINE_HEIGHT).w(sb_x1 - sb_x0).h(LINE_HEIGHT)
+                    sel_bg_style.radius.top_left = r_tl
+                    sel_bg_style.radius.top_right = r_tr
+                    sel_bg_style.radius.bottom_right = r_br
+                    sel_bg_style.radius.bottom_left = r_bl
+                }
+            }
+            sel_bg_nodes.push(single(ui`<boxed style="${sel_bg_style}"/>`))
+            if doc.is_folded(li) && !is_conflict_marker_line(src.trim_end()) {
+                // 折叠省略号：灰色圆角小胶囊，点击整段可展开（命中见 fold_ellipsis_hit_at）。
+                let lead = ui`<span text="  " color="${theme.muted_foreground}"/>`
+                for sp in lead {
+                    spans.push(sp)
+                }
+                let cf = ui`<span text="..." color="${theme.muted_foreground}" background="${theme.foreground.alpha(0.12f32)}" kind="code"/>`
+                for sp in cf {
+                    spans.push(sp)
+                }
+            }
+            if ed.lsp_inlay_hints.len() > 0usize {
+                let mut hi = 0usize
+                while hi < ed.lsp_inlay_hints.len() {
+                    let hint = ed.lsp_inlay_hints[hi]
+                    if hint.line == li as i64 {
+                        let hf = ui`<span text="${"  " + hint.label}" color="${theme.muted_foreground}"/>`
+                        for sp in hf {
+                            spans.push(sp)
+                        }
+                    }
+                    hi = hi + 1usize
+                }
+            }
+            if ed.plugin_host.decorations.len() > 0usize {
+                let mut di = 0usize
+                let cur_path = doc.path
+                while di < ed.plugin_host.decorations.len() {
+                    let d = &ed.plugin_host.decorations[di]
+                    if d.line == li && (d.path.len() == 0 || d.path == cur_path || d.path == @workspace::short_name(cur_path)) {
+                        let marker = if d.text.len() > 0 { "  [" + d.text + "]" } else { "  ●" }
+                        let df = ui`<span text="${marker}" color="${theme.warning}"/>`
+                        for sp in df {
+                            spans.push(sp)
+                        }
+                    }
+                    di = di + 1usize
+                }
+            }
+            if is_conflict_marker_line(src.trim_end()) {
+                let mut ms: Vec<TextSpan> = Vec::new()
+                let mf = ui`<span text="${"⚠ " + src}" color="${theme.warning}" background="${theme.selection}"/>`
+                for sp in mf {
+                    ms.push(sp)
+                }
+                spans = ms
+            } else if li == cursor_line && inline_blame.len() > 0usize {
+                // 参照 Winc：当前行正文行尾隔开 4 个小字符宽绘制淡灰色提交信息（作者, 时间 · 说明）。
+                let bf = ui`<span text="${"    " + inline_blame}" color="${inline_blame_color(&theme)}"/>`
+                for sp in bf {
+                    spans.push(sp)
+                }
+            }
+            line_nodes.push(single(ui`<rich-spans size="13" wrap="false" mono>...${spans}</rich-spans>`))
+            emitted = emitted + 1usize
+            row_i = row_i + 1usize
+            li = li + 1
+        }
+        if line_nodes.len() == 0 {
+            line_nodes.push(plain_mono_widget(" ", theme.foreground, 13.0f32))
+        }
+    } else {
+        line_nodes.push(plain_span_widget("No open editor", theme.muted_foreground, 13.0f32))
+    }
+
+    let mut editor_children: Vec<Widget> = Vec::new()
+    let ed_geom = editor_scrollbar_geom(ed, width, height)
+    let h_off = editor_visible_h_scroll(ed, width)
+    let h_px = (h_off as f32 * scale + 0.5f32) as i32
+    let editor_view_w = editor_scroll_width(ed, width)
+    let mut ed_stack: Vec<Widget> = Vec::new()
+    if current_line_visible {
+        // 当前行淡色背景铺满编辑区（含 gutter），作为 stack 底层先于文字绘制；
+        // 存在选区时用透明节点占位（保持绘制列表稳定）而非移除节点，避免选区起止时整帧错位重绘。
+        let selection_hide_line = selection_active
+        let line_top = if selection_hide_line { 0.0f32 } else { (cursor_row as f32) * LINE_HEIGHT - view_off }
+        let line_bg = if selection_hide_line { theme.accent.alpha(0.0f32) } else { theme.accent.alpha(CURRENT_LINE_ALPHA) }
+        ed_stack.push(single(ui`<boxed absolute left="0" right="0" top="${line_top}" h="${LINE_HEIGHT}" bg="${line_bg}"/>`))
+    }
+    // 缩进对齐线：参考 Winc，按可见行缩进每 4 列画一条细竖线（不含本行自身缩进列），放在正文与选区底层。
+    if guide_nodes.len() > 0usize {
+        ed_stack.push(single(ui`<container absolute left="${LINE_TEXT_OFFSET}" top="0" right="0" h_fill overflow_hidden scroll_both="true" scroll_x="${h_px}" scroll_y="${v_px}">...${guide_nodes}</container>`))
+    }
+    // 选区底层：与正文同一滚动容器几何，置于文本下方；每行圆角矩形按 Winc 规则处理外露角。
+    // 选区底层容器始终占位（子节点数量按可见行固定），避免选区开始/结束时结构变化打乱 damage 列表。
+    ed_stack.push(single(ui`<container absolute left="${LINE_TEXT_OFFSET}" top="0" right="0" h_fill overflow_hidden scroll_both="true" scroll_x="${h_px}" scroll_y="${v_px}">...${sel_bg_nodes}</container>`))
+    // 文本行放在右侧横向滚动容器（裁剪并左移 h_px）；gutter 单独固定在左侧不随文本横移。
+    ed_stack.push(single(ui`<container absolute left="${LINE_TEXT_OFFSET}" top="0" right="0" h_fill overflow_hidden scroll_both="true" scroll_x="${h_px}" scroll_y="${v_px}">...${line_nodes}</container>`))
+    if gutter_nodes.len() > 0usize {
+        ed_stack.push(single(ui`<container absolute left="0" top="0" w="${LINE_TEXT_OFFSET}" h_fill overflow_hidden scroll_both="true" scroll_x="0" scroll_y="${v_px}">...${gutter_nodes}</container>`))
+    }
+    if cursor_visible {
+        let caret_x = LINE_TEXT_OFFSET + caret_prefix_width - (h_off as f32)
+        let caret_y = (cursor_row as f32) * LINE_HEIGHT - view_off + (EDITOR_FONT_SIZE - CARET_HEIGHT) * 0.5f32
+        if caret_x >= LINE_TEXT_OFFSET - CARET_WIDTH && caret_x <= editor_view_w {
+            // 插入符：暗色主题为纯白（#ffffff），亮色主题用前景深色保证对比度。
+            let caret_base = if theme.background.r < 0.5f32 { Color::white() } else { theme.foreground }
+            let caret_color = if ed.cursor_blink_on { caret_base } else { caret_base.alpha(0.0f32) }
+            ed_stack.push(single(ui`<boxed absolute left="${caret_x}" top="${caret_y}" w="${CARET_WIDTH}" h="${CARET_HEIGHT}" bg="${caret_color}"/>`))
+        }
+    }
+    editor_children.push(single(ui`<container direction="stack" w_fill h_fill>...${ed_stack}</container>`))
+    let editor = single(ui`<container gap="0" p="${EDITOR_PAD}" w_fill="true" h_fill>...${editor_children}</container>`)
+
+    return editor
+}

@@ -1,0 +1,36 @@
+// Linc 视图模块 @view::hit_target：命中测试结果类型 HitTarget（各区域命中函数与分发层共享）。
+
+use @editor::Editor
+use @selection::Position
+
+/// 点击命中目标。
+pub copy enum HitTarget {
+    None,
+    SidebarToggle,
+    SidebarFilesToggle,
+    SidebarScmToggle,
+    Tab(usize),
+    TabClose(usize),
+    NewTab,
+    Sidebar(usize),
+    ScmFile(usize),
+    ScmBranch,
+    ScmCommit,
+    ScmWorktree(usize),
+    ScmStatic,
+    InlineBlame,
+    GitLogPanel,
+    GitLogClose,
+    GitLogRefresh,
+    GitLogFilter,
+    GitLogBranch(i64),
+    GitLogCommit(usize),
+    Editor(Position),
+    FoldToggle(usize),
+    StatusGitLog,
+    StatusTerminal,
+    SettingsClose,
+    SettingsScrollbar,
+    SettingsPanel,
+    SettingsScrim,
+}

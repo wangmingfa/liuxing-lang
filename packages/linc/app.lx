@@ -48,104 +48,105 @@ use @session::session_data_dir
 use @session::session_flush
 use @session::session_quit_request
 use @session::session_signature
-use @view::chrome_center_y
-use @view::TRAFFIC_LIGHT_X
-use @view::editor_drag_pos_at_in
-use @view::editor_gutter_hit
-use @view::editor_pos_at_in
-use @view::editor_origin_x
-use @view::editor_scrollbar_geom
-use @view::editor_hscrollbar_geom
-use @view::editor_h_max_scroll
-use @view::in_sidebar_x
-use @view::lines_top
-use @view::LINE_HEIGHT
-use @view::CHAR_WIDTH
-use @view::editor_scrollbar_hit
-use @view::editor_hscrollbar_hit
-use @view::hscrollbar_grab_offset
-use @view::hscrollbar_offset_for_x
-use @view::scrollbar_grab_offset
-use @view::scroll_hover_region_at
-use @view::scrollbar_thumb_hover_at
-use @view::wheel_region_at
-use @view::WHEEL_REGION_SIDEBAR
-use @view::WHEEL_REGION_EDITOR
-use @view::WHEEL_REGION_TERMINAL
-use @view::WHEEL_REGION_GIT_LOG
-use @view::git_log_scrollbar_hit_at
-use @view::git_log_branch_scrollbar_geom
-use @view::git_log_commit_scrollbar_geom
-use @view::git_log_detail_scrollbar_geom
-use @view::git_log_branch_visible_rows
-use @view::git_log_commit_visible_rows
-use @view::git_log_detail_visible_rows
-use @view::git_log_detail_row_count
-use @view::git_log_area_at
-use @view::GIT_LOG_AREA_BRANCH
-use @view::GIT_LOG_AREA_COMMIT
-use @view::GIT_LOG_AREA_DETAIL
-use @view::GIT_LOG_ROW_H
-use @view::GIT_LOG_BRANCH_ROW_H
-use @view::GIT_LOG_DETAIL_ROW_H
-use @view::SCROLL_HOVER_GIT_BRANCH
-use @view::SCROLL_HOVER_GIT_COMMITS
-use @view::SCROLL_HOVER_GIT_DETAIL
-use @view::SCROLL_HOVER_TERMINAL
-use @view::chrome_drag_at
-use @view::chrome_hover_at
-use @view::tab_close_hit
-use @view::tab_hover_at
-use @view::tab_index_at
+use @view::layout::chrome_center_y
+use @view::layout::TRAFFIC_LIGHT_X
+use @view::editor::input::editor_drag_pos_at_in
+use @view::editor::input::editor_gutter_hit
+use @view::editor::input::editor_hover_pos_at_in
+use @view::editor::input::editor_pos_at_in
+use @view::layout::editor_origin_x
+use @view::scroll::editor_scrollbar_geom
+use @view::scroll::editor_hscrollbar_geom
+use @view::scroll::editor_h_max_scroll
+use @view::layout::in_sidebar_x
+use @view::layout::lines_top
+use @view::layout::LINE_HEIGHT
+use @view::editor::metrics::CHAR_WIDTH
+use @view::scroll::editor_scrollbar_hit
+use @view::scroll::editor_hscrollbar_hit
+use @view::scroll::hscrollbar_grab_offset
+use @view::scroll::hscrollbar_offset_for_x
+use @view::scroll::scrollbar_grab_offset
+use @view::hit_test::scroll_hover_region_at
+use @view::hit_test::scrollbar_thumb_hover_at
+use @view::scroll::wheel_region_at
+use @view::scroll::WHEEL_REGION_SIDEBAR
+use @view::scroll::WHEEL_REGION_EDITOR
+use @view::scroll::WHEEL_REGION_TERMINAL
+use @view::scroll::WHEEL_REGION_GIT_LOG
+use @view::git_log::scrollbar::git_log_scrollbar_hit_at
+use @view::git_log::scrollbar::git_log_branch_scrollbar_geom
+use @view::git_log::scrollbar::git_log_commit_scrollbar_geom
+use @view::git_log::scrollbar::git_log_detail_scrollbar_geom
+use @view::git_log::layout::git_log_branch_visible_rows
+use @view::git_log::layout::git_log_commit_visible_rows
+use @view::git_log::layout::git_log_detail_visible_rows
+use @view::git_log::layout::git_log_detail_row_count
+use @view::git_log::layout::git_log_area_at
+use @view::git_log::layout::GIT_LOG_AREA_BRANCH
+use @view::git_log::layout::GIT_LOG_AREA_COMMIT
+use @view::git_log::layout::GIT_LOG_AREA_DETAIL
+use @view::git_log::layout::GIT_LOG_ROW_H
+use @view::git_log::layout::GIT_LOG_BRANCH_ROW_H
+use @view::git_log::layout::GIT_LOG_DETAIL_ROW_H
+use @view::scroll::SCROLL_HOVER_GIT_BRANCH
+use @view::scroll::SCROLL_HOVER_GIT_COMMITS
+use @view::scroll::SCROLL_HOVER_GIT_DETAIL
+use @view::scroll::SCROLL_HOVER_TERMINAL
+use @view::chrome::controls::chrome_drag_at
+use @view::chrome::controls::chrome_hover_at
+use @view::chrome::tabs::tab_close_hit
+use @view::chrome::tabs::tab_hover_at
+use @view::chrome::tabs::tab_index_at
 use @editor::TAB_MENU_ACT_COPY_PATH
 use @editor::TAB_MENU_ACT_COPY_REL_PATH
-use @view::scrollbar_offset_for_y
-use @view::terminal_scrollbar_geom
-use @view::terminal_scrollbar_hit
-use @view::sidebar_index_at_height
-use @view::sidebar_items_top
-use @view::sidebar_max_scroll
-use @view::sidebar_scroll_height_ed
-use @view::sidebar_scrollbar_geom
-use @view::sidebar_scrollbar_hit
-use @view::SCROLL_HOVER_EDITOR
-use @view::SCROLL_HOVER_EDITOR_H
-use @view::terminal_top
-use @view::terminal_island_width
-use @view::terminal_island_body_height
-use @view::terminal_is_visible
-use @view::terminal_tab_index_at
-use @view::terminal_tab_close_hit
-use @view::terminal_new_tab_hit
-use @view::terminal_tab_hover_at
-use @view::workspace_height
-use @view::status_terminal_hit
-use @view::status_git_log_hit
-use @view::status_hover_at_ed
-use @view::STATUS_HOVER_NONE
+use @view::scroll::scrollbar_offset_for_y
+use @view::scroll::terminal_scrollbar_geom
+use @view::scroll::terminal_scrollbar_hit
+use @view::sidebar::rows::sidebar_index_at_height
+use @view::layout::sidebar_items_top
+use @view::scroll::sidebar_max_scroll
+use @view::scroll::sidebar_scroll_height_ed
+use @view::scroll::sidebar_scrollbar_geom
+use @view::scroll::sidebar_scrollbar_hit
+use @view::scroll::SCROLL_HOVER_EDITOR
+use @view::scroll::SCROLL_HOVER_EDITOR_H
+use @view::layout::terminal_top
+use @view::layout::terminal_island_width
+use @view::layout::terminal_island_body_height
+use @view::layout::terminal_is_visible
+use @view::chrome::tabs::terminal_tab_index_at
+use @view::chrome::tabs::terminal_tab_close_hit
+use @view::chrome::tabs::terminal_new_tab_hit
+use @view::chrome::tabs::terminal_tab_hover_at
+use @view::layout::workspace_height
+use @view::chrome::status::status_terminal_hit
+use @view::chrome::status::status_git_log_hit
+use @view::chrome::status::status_hover_at_ed
+use @view::chrome::status::STATUS_HOVER_NONE
 use @view::frame_bitmap_new
 use @view::frame_state_new
-use @view::hit_test_in
-use @view::hit_test_in_height
+use @view::hit_test::hit_test_in
+use @view::hit_test::hit_test_in_height
 use @view::render_frame_cached_hud
 use @view::render_frame_motion_cached_hud
 use @view::view_motion_active
 use @view::view_motion_state_new
-use @view::render_sidebar_anim_frame
-use @view::sidebar_anim_cache_new
-use @view::sidebar_anim_fast_eligible
-use @view::viewport_lines_for
-use @view::viewport_lines_for_ed
-use @view::viewport_lines_for_ed_expanded
-use @view::inline_blame_hit_at
-use @view::git_log_panel_hit
+use @view::sidebar::anim::render_sidebar_anim_frame
+use @view::sidebar::anim::sidebar_anim_cache_new
+use @view::sidebar::anim::sidebar_anim_fast_eligible
+use @view::layout::viewport_lines_for
+use @view::layout::viewport_lines_for_ed
+use @view::layout::viewport_lines_for_ed_expanded
+use @view::editor::input::inline_blame_hit_at
+use @view::layout::git_log_panel_hit
 use @git::git_abs_path
-use @view::HitTarget
-use @view::settings_close_hit
-use @view::settings_scrollbar_geom
-use @view::settings_scrollbar_hit_at
-use @view::settings_scroll_for_y
-use @view::settings_scroll_grab_offset
+use @view::hit_target::HitTarget
+use @view::panels::settings::settings_close_hit
+use @view::panels::settings::settings_scrollbar_geom
+use @view::panels::settings::settings_scrollbar_hit_at
+use @view::panels::settings::settings_scroll_for_y
+use @view::panels::settings::settings_scroll_grab_offset
 use @watcher::WATCH_INTERVAL_MS
 use lxpf::clipboard::clipboard_read
 use lxpf::clipboard::clipboard_write
@@ -226,8 +227,8 @@ use lxui::quit::is_quit_shortcut
 use lxui::quit::new_quit_state
 use lxui::quit::QuitState
 use lxui::resource::resource_is_none
-use @view::build_shell
-use @view::SidebarAnimCache
+use @view::shell::build_shell
+use @view::sidebar::anim::SidebarAnimCache
 use @view::ViewMotionState
 use lxui::app_runtime::window_config_default
 use lxui::app_runtime::EventOutcome
@@ -975,7 +976,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         if ime_was {
             request_ime_cancel()
         }
-        let mut key_changed = false
+        let mut key_changed = st.ed.clear_mouse_hover()
         let kti = st.ed.terminal_active
         let mut term_active = false
         if !st.ed.settings_open && !st.ed.tab_menu.open && kti < st.ed.terminals.len() && st.ed.terminals[kti].visible && st.ed.terminals[kti].focused {
@@ -1151,6 +1152,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         let my = ev.mouse_y
         let cur_w = st.cur_w
         let cur_h = st.cur_h
+        let mouse_cmd = (ev.modifiers & MOD_CMD) != 0
         let mut changed = false
         let term_top = terminal_top(cur_h as f32)
         let mti = st.ed.terminal_active
@@ -1179,6 +1181,9 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             }
         }
         if mkind == MOUSE_DOWN && button == MOUSE_BUTTON_LEFT {
+            if st.ed.clear_mouse_hover() {
+                changed = true
+            }
             if st.ed.set_inline_blame_hover(false, 0.0f32, 0.0f32) {
                 changed = true
             }
@@ -1553,42 +1558,52 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                             st.ed.terminal_blur()
                             st.ed.git_log_filter_focus = false
                             st.ed.editor_focused = true
-                            let click_now = monotonic_ms()
-                            let click_count = next_click_count(st.click_prev_ms, st.click_prev_x, st.click_prev_y, st.click_prev_count, click_now, mx, my)
-                            st.click_prev_ms = click_now
-                            st.click_prev_x = mx
-                            st.click_prev_y = my
-                            st.click_prev_count = click_count
-                            let in_gutter = editor_gutter_hit(&st.ed, mx, my, cur_w as f32)
-                            st.drag_select_mode = 0i32
-                            let mut selected_by_click = false
-                            if in_gutter || click_count == 3i32 {
-                                st.drag_line_anchor = pos.line
-                                st.drag_select_mode = 3i32
-                                if st.ed.select_line_at(pos.line) {
-                                    st.dragging = true
-                                    changed = true
-                                    selected_by_click = true
-                                }
-                            } else if click_count == 2i32 {
-                                let wb = st.ed.word_bounds_at(pos.line, pos.col)
-                                st.drag_word_line = wb.line
-                                st.drag_word_start_col = wb.start_col
-                                st.drag_word_end_col = wb.end_col
-                                st.drag_select_mode = 2i32
-                                if st.ed.select_word_at(pos.line, pos.col) {
-                                    st.dragging = true
-                                    changed = true
-                                    selected_by_click = true
-                                }
-                            }
-                            if !selected_by_click {
+                            if mouse_cmd && st.ed.lsp_enabled {
+                                st.dragging = false
+                                st.drag_select_mode = 0i32
                                 if st.ed.click_at(pos.line, pos.col) {
-                                    st.dragging = true
-                                    st.drag_select_mode = 0i32
                                     changed = true
-                                } else {
-                                    st.dragging = false
+                                }
+                                let _ = st.ed.lsp_request_definition()
+                                changed = true
+                            } else {
+                                let click_now = monotonic_ms()
+                                let click_count = next_click_count(st.click_prev_ms, st.click_prev_x, st.click_prev_y, st.click_prev_count, click_now, mx, my)
+                                st.click_prev_ms = click_now
+                                st.click_prev_x = mx
+                                st.click_prev_y = my
+                                st.click_prev_count = click_count
+                                let in_gutter = editor_gutter_hit(&st.ed, mx, my, cur_w as f32)
+                                st.drag_select_mode = 0i32
+                                let mut selected_by_click = false
+                                if in_gutter || click_count == 3i32 {
+                                    st.drag_line_anchor = pos.line
+                                    st.drag_select_mode = 3i32
+                                    if st.ed.select_line_at(pos.line) {
+                                        st.dragging = true
+                                        changed = true
+                                        selected_by_click = true
+                                    }
+                                } else if click_count == 2i32 {
+                                    let wb = st.ed.word_bounds_at(pos.line, pos.col)
+                                    st.drag_word_line = wb.line
+                                    st.drag_word_start_col = wb.start_col
+                                    st.drag_word_end_col = wb.end_col
+                                    st.drag_select_mode = 2i32
+                                    if st.ed.select_word_at(pos.line, pos.col) {
+                                        st.dragging = true
+                                        changed = true
+                                        selected_by_click = true
+                                    }
+                                }
+                                if !selected_by_click {
+                                    if st.ed.click_at(pos.line, pos.col) {
+                                        st.dragging = true
+                                        st.drag_select_mode = 0i32
+                                        changed = true
+                                    } else {
+                                        st.dragging = false
+                                    }
                                 }
                             }
                         }
@@ -1667,6 +1682,20 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 }
                 let ib_hover = inline_blame_hit_at(&st.ed, mx, my, cur_w as f32)
                 if st.ed.set_inline_blame_hover(ib_hover, mx, my) {
+                    changed = true
+                }
+                let mut mh_line = -1i64
+                let mut mh_col = -1i64
+                if !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.is_palette_open() && !st.ed.lsp_completion_open && st.ed.lsp_signature.len() == 0usize && wheel_region_at(&st.ed, mx, my, cur_w as f32, cur_h as f32) == WHEEL_REGION_EDITOR {
+                    match editor_hover_pos_at_in(&st.ed, mx, my, cur_w as f32) {
+                        Some(pos) => {
+                            mh_line = pos.line as i64
+                            mh_col = pos.col as i64
+                        },
+                        None => {},
+                    }
+                }
+                if st.ed.set_mouse_hover(mh_line, mh_col, mx, my) {
                     changed = true
                 }
             }
@@ -1845,6 +1874,9 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             }
         }
     } else if kind == EVENT_SCROLL {
+        if st.ed.clear_mouse_hover() {
+            render_needed = true
+        }
         let precise = ev.scroll_precise
         let raw_dy = ev.scroll_dy
         let wheel_dx = ev.scroll_dx

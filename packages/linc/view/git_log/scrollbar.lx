@@ -1,0 +1,149 @@
+// Linc 视图模块 @view::git_log::scrollbar：Git 日志三段滚动条几何、命中与缩略块。
+
+use @editor::Editor
+use lxui::dsl::boxed
+use lxui::dsl::canvas
+use lxui::dsl::column
+use lxui::dsl::container
+use lxui::dsl::hud
+use lxui::dsl::icon
+use lxui::dsl::image
+use lxui::dsl::rich_spans
+use lxui::dsl::row
+use lxui::dsl::scroll
+use lxui::dsl::separator
+use lxui::dsl::segmented_slider
+use lxui::dsl::sidebar_item
+use lxui::dsl::single
+use lxui::dsl::span
+use lxui::dsl::tabs
+use lxui::dsl::text
+use lxui::dsl::transition
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @view::git_log::layout::GIT_LOG_BRANCH_ROW_H
+use @view::git_log::layout::GIT_LOG_HEADER_H
+use @view::git_log::layout::GIT_LOG_ROW_H
+use @view::git_log::layout::git_log_branch_total_rows
+use @view::git_log::layout::git_log_branch_visible_rows
+use @view::git_log::layout::git_log_branch_w
+use @view::git_log::layout::git_log_branch_y0
+use @view::git_log::layout::git_log_center_w
+use @view::git_log::layout::git_log_center_x0
+use @view::git_log::layout::git_log_commit_visible_rows
+use @view::git_log::layout::git_log_detail_row_count
+use @view::git_log::layout::git_log_detail_visible_rows
+use @view::git_log::layout::git_log_detail_w
+use @view::git_log::layout::git_log_detail_x
+use @view::git_log::layout::git_log_rows_y0
+use @view::layout::ISLAND_MARGIN
+use @view::layout::git_log_panel_height
+use @view::layout::git_log_panel_top
+use @view::scroll::SCROLLBAR_HOVER_MIX
+use @view::scroll::SCROLLBAR_HOVER_W
+use @view::scroll::SCROLLBAR_W
+use @view::scroll::SCROLL_HOVER_GIT_BRANCH
+use @view::scroll::SCROLL_HOVER_GIT_COMMITS
+use @view::scroll::SCROLL_HOVER_GIT_DETAIL
+use @view::scroll::SCROLL_HOVER_NONE
+use @view::scroll::ScrollbarGeom
+use @view::scroll::make_scrollbar_geom
+
+/// Git 日志左侧分支列滚动条几何（轨道贴分支列右缘）。
+pub fn git_log_branch_scrollbar_geom(ed: &Editor, width: f32, height: f32): ScrollbarGeom {
+    let ph = git_log_panel_height(ed, height)
+    if ph <= 0.0f32 {
+        return make_scrollbar_geom(0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0i32, 0i32, 0.0f32)
+    }
+    let vis = git_log_branch_visible_rows(ed, height)
+    let total = git_log_branch_total_rows(ed)
+    let mut max_scroll = 0usize
+    if total > vis {
+        max_scroll = total - vis
+    }
+    let mut off = ed.git_log_branch_scroll
+    if off > max_scroll {
+        off = max_scroll
+    }
+    let rw = git_log_branch_w(ed, width)
+    let rh = (vis as f32) * GIT_LOG_BRANCH_ROW_H
+    return make_scrollbar_geom(ISLAND_MARGIN, git_log_branch_y0(ed, height), rw, rh, total as f32, vis as f32, off as i32, max_scroll as i32, 0.0f32)
+}
+
+/// Git 日志中间提交列表滚动条几何（轨道贴列表列右缘）。
+pub fn git_log_commit_scrollbar_geom(ed: &Editor, width: f32, height: f32): ScrollbarGeom {
+    let ph = git_log_panel_height(ed, height)
+    if ph <= 0.0f32 {
+        return make_scrollbar_geom(0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0i32, 0i32, 0.0f32)
+    }
+    let vis = git_log_commit_visible_rows(ed, height)
+    let total = ed.git_log_view.len()
+    let mut max_scroll = 0usize
+    if total > vis {
+        max_scroll = total - vis
+    }
+    let mut off = ed.git_log_scroll
+    if off > max_scroll {
+        off = max_scroll
+    }
+    let cx0 = git_log_center_x0(ed, width)
+    let cw = git_log_center_w(ed, width)
+    let rh = (vis as f32) * GIT_LOG_ROW_H
+    return make_scrollbar_geom(cx0, git_log_rows_y0(ed, height), cw, rh, total as f32, vis as f32, off as i32, max_scroll as i32, 0.0f32)
+}
+
+/// Git 日志右侧提交详情滚动条几何（轨道贴详情列右缘）。
+pub fn git_log_detail_scrollbar_geom(ed: &Editor, width: f32, height: f32): ScrollbarGeom {
+    let ph = git_log_panel_height(ed, height)
+    if ph <= 0.0f32 {
+        return make_scrollbar_geom(0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0i32, 0i32, 0.0f32)
+    }
+    let vis = git_log_detail_visible_rows(ed, height)
+    let total = git_log_detail_row_count(ed)
+    let mut max_scroll = 0usize
+    if total > vis {
+        max_scroll = total - vis
+    }
+    let mut off = ed.git_log_detail_scroll
+    if off > max_scroll {
+        off = max_scroll
+    }
+    let dx = git_log_detail_x(width)
+    let dw = git_log_detail_w(width)
+    let top = git_log_panel_top(ed, height)
+    let rh = ph - GIT_LOG_HEADER_H
+    return make_scrollbar_geom(dx, top + GIT_LOG_HEADER_H, dw, rh, total as f32, vis as f32, off as i32, max_scroll as i32, 0.0f32)
+}
+
+/// 鼠标是否落在 Git 日志面板某一列的滚动条轨道上；返回对应 SCROLL_HOVER_GIT_* 或 0。
+pub fn git_log_scrollbar_hit_at(ed: &Editor, x: f32, y: f32, width: f32, height: f32): i32 {
+    if !ed.git_log_visible {
+        return SCROLL_HOVER_NONE
+    }
+    let dg = git_log_detail_scrollbar_geom(ed, width, height)
+    if dg.max_scroll > 0i32 && x >= dg.track_x - 2.0f32 && x <= dg.track_x + dg.track_w + 2.0f32 && y >= dg.track_y && y <= dg.track_y + dg.track_h {
+        return SCROLL_HOVER_GIT_DETAIL
+    }
+    let cg = git_log_commit_scrollbar_geom(ed, width, height)
+    if cg.max_scroll > 0i32 && x >= cg.track_x - 2.0f32 && x <= cg.track_x + cg.track_w + 2.0f32 && y >= cg.track_y && y <= cg.track_y + cg.track_h {
+        return SCROLL_HOVER_GIT_COMMITS
+    }
+    let bg = git_log_branch_scrollbar_geom(ed, width, height)
+    if bg.max_scroll > 0i32 && x >= bg.track_x - 2.0f32 && x <= bg.track_x + bg.track_w + 2.0f32 && y >= bg.track_y && y <= bg.track_y + bg.track_h {
+        return SCROLL_HOVER_GIT_BRANCH
+    }
+    return SCROLL_HOVER_NONE
+}
+
+pub fn git_log_scrollbar_thumb(g: &ScrollbarGeom, widened: bool, theme: &Theme): Widget {
+    let mut w = SCROLLBAR_W
+    let mut x = g.track_x
+    let mut color = theme.border_strong
+    if widened {
+        w = SCROLLBAR_HOVER_W
+        x = g.track_x - (SCROLLBAR_HOVER_W - SCROLLBAR_W)
+        color = theme.border_strong.mix(&theme.muted_foreground, SCROLLBAR_HOVER_MIX)
+    }
+    let radius = w * 0.5f32
+    return single(ui`<boxed absolute left="${x}" top="${g.thumb_y}" w="${w}" h="${g.thumb_h}" bg="${color}" rounded="${radius}"/>`)
+}

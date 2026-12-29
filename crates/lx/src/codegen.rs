@@ -14694,6 +14694,9 @@ struct lx_task_handle {
     /* §17.5：阻塞池任务归属。挂起唤醒后的续跑要回到阻塞池，不能落进
        工作池，否则阻塞代码占用 async worker，池隔离失效。 */
     int blocking;
+    /* M?：detach / try_take：非阻塞消费句柄。detached 后任务完成即自清理，
+       不再等待；owner_released 表示 lx 变量作用域已离开。 */
+    int detached, owner_released, finalized, watch_refs;
     /* `async fn main` 专用：入口线程没有执行器任务，主驱动用一个轻量
        lx_task_handle 当真实 waker（不提交 worker、不设 body_fn），
        计时器/子任务/句柄完成时由 lx_waker_wake 置位并叫醒 condvar。
@@ -14797,6 +14800,8 @@ void lx_task_group_cancel(lx_task_group *g) {
 }
 
 void lx_task_group_end(lx_task_group *g);
+static void lx_task_handle_free(lx_task_handle *h);
+static void lx_task_finalize_handle(lx_task_handle *h);
 
 /* §16.6 块退出语义（`return` / `?` / panic）：先取消其余子任务，再等它们
    完成清理——清理不可取消（§10.2），所以取消之后照常 drain。 */
@@ -14949,11 +14954,13 @@ static void lx_task_await_cancel(lx_task_handle *h, void *w) {
    等待方句柄锁」的嵌套。 */
 static void lx_task_finish(lx_task_handle *h) {
     lx_hwait *w;
+    int fin;
     pthread_mutex_lock(&h->mtx);
     h->done = 1;
     pthread_cond_broadcast(&h->cv);
     w = h->waiters;
     h->waiters = (lx_hwait *)0;
+    fin = (h->detached && h->owner_released && h->watch_refs == 0);
     pthread_mutex_unlock(&h->mtx);
     while (w) {
         lx_hwait *nx = w->next;
@@ -14961,6 +14968,7 @@ static void lx_task_finish(lx_task_handle *h) {
         free(w);
         w = nx;
     }
+    if (fin) lx_task_finalize_handle(h);
 }
 
 /* M10：挂起等待结束后的取值入口（panic 照 §5 传给等待方，joined 只置一次） */
@@ -15610,12 +15618,19 @@ void *lx_task_wait(lx_task_handle *h) {
 /* 句柄释放路径：先等任务完成（结果槽写入已收尾），再归还组引用。
    没被 await 过的句柄在这里兜底等待——块退出 drain 覆盖不到的
    「句柄先于块结束离开作用域」情形由此补齐。 */
-void lx_task_handle_release(lx_task_handle *h) {
+/* 句柄最终清理：只执行一次（release / detach 后任务完成 / finish 可能
+   在不同线程同时触发）。先 mark finalized，再归还组引用与计时器引用。 */
+static void lx_task_finalize_handle(lx_task_handle *h) {
     if (!h) return;
     pthread_mutex_lock(&h->mtx);
-    int need_wait = !h->done;
+    if (h->finalized || !h->done || !h->owner_released || h->watch_refs > 0) {
+        pthread_mutex_unlock(&h->mtx);
+        return;
+    }
+    h->finalized = 1;
+    int can_free = (h->timer_refs == 0);
+    if (!can_free) h->released = 1;
     pthread_mutex_unlock(&h->mtx);
-    if (need_wait) (void)lx_task_wait(h);
     lx_task_group *g = h->group;
     int dead = 0;
     if (g) {
@@ -15629,14 +15644,98 @@ void lx_task_handle_release(lx_task_handle *h) {
         dead = (g->refs == 0 && g->pending == 0);
         pthread_mutex_unlock(&g->mtx);
     }
-    /* M8：计时器可能还握着这个 waker（被丢弃的 sleep / 超时的
-       with_timeout）：等最后一个计时器归还引用再真正释放。 */
-    pthread_mutex_lock(&h->mtx);
-    int can_free = (h->timer_refs == 0);
-    if (!can_free) h->released = 1;
-    pthread_mutex_unlock(&h->mtx);
     if (can_free) lx_task_handle_free(h);
     if (dead) lx_task_group_free(g);
+}
+
+void lx_task_handle_release(lx_task_handle *h) {
+    if (!h) return;
+    pthread_mutex_lock(&h->mtx);
+    int detached = h->detached;
+    int done = h->done;
+    if (detached) {
+        h->owner_released = 1;
+        pthread_mutex_unlock(&h->mtx);
+        if (done) lx_task_finalize_handle(h);
+        return;
+    }
+    pthread_mutex_unlock(&h->mtx);
+    if (!done) (void)lx_task_wait(h);
+    pthread_mutex_lock(&h->mtx);
+    h->owner_released = 1;
+    pthread_mutex_unlock(&h->mtx);
+    lx_task_finalize_handle(h);
+}
+
+/* 非阻塞消费：只取已完成且未失败、未取消的结果；失败/取消/未完成返回 NULL。 */
+void *lx_task_try_take(lx_task_handle *h) {
+    if (!h) return (void *)0;
+    pthread_mutex_lock(&h->mtx);
+    int ok = h->done && !h->has_panic && !h->cancelled;
+    if (ok) h->joined = 1;
+    void *p = ok ? lx_task_ret(h) : (void *)0;
+    pthread_mutex_unlock(&h->mtx);
+    return p;
+}
+
+int lx_task_is_finished(lx_task_handle *h) {
+    if (!h) return 1;
+    pthread_mutex_lock(&h->mtx);
+    int d = h->done;
+    pthread_mutex_unlock(&h->mtx);
+    return d;
+}
+
+int lx_task_has_failed(lx_task_handle *h) {
+    if (!h) return 0;
+    pthread_mutex_lock(&h->mtx);
+    int f = h->has_panic;
+    pthread_mutex_unlock(&h->mtx);
+    return f;
+}
+
+int lx_task_was_cancelled(lx_task_handle *h) {
+    if (!h) return 0;
+    pthread_mutex_lock(&h->mtx);
+    int c = h->cancelled || h->cleanup.cancelled;
+    pthread_mutex_unlock(&h->mtx);
+    return c;
+}
+
+lx_str lx_task_failure_message(lx_task_handle *h) {
+    lx_str empty = { "", 0 };
+    if (!h) return empty;
+    pthread_mutex_lock(&h->mtx);
+    lx_str msg = h->has_panic ? h->panic_msg : empty;
+    pthread_mutex_unlock(&h->mtx);
+    return msg;
+}
+
+/* 非阻塞解绑：变量作用域退出时不等待后台任务；结果槽在任务完成时丢弃。 */
+void lx_task_detach(lx_task_handle *h) {
+    if (!h) return;
+    pthread_mutex_lock(&h->mtx);
+    h->detached = 1;
+    h->joined = 1;
+    pthread_mutex_unlock(&h->mtx);
+}
+
+/* 闭包环境持有的观察引用：lx 闭包捕获资源不会触发释放胶水，lxui 在把句柄
+   放进 watch 闭包前手工 retain，完成/取消/超时后手工 release。原变量在 watch
+   返回前 detach，使其 release 不等待；句柄只在任务完成且全部引用归还后清理。 */
+void lx_task_retain_watch(lx_task_handle *h) {
+    if (!h) return;
+    pthread_mutex_lock(&h->mtx);
+    h->watch_refs += 1;
+    pthread_mutex_unlock(&h->mtx);
+}
+
+void lx_task_release_watch(lx_task_handle *h) {
+    if (!h) return;
+    pthread_mutex_lock(&h->mtx);
+    if (h->watch_refs > 0) h->watch_refs -= 1;
+    pthread_mutex_unlock(&h->mtx);
+    lx_task_finalize_handle(h);
 }
 
 /* §17.7：协作式取消。cancel(h) 只置单任务标志；check_cancelled() 读
@@ -29697,6 +29796,16 @@ static void __N___clear(__N__ *m) {
                         }
                     }
                 }
+            }
+            (Type::Path { path, args: targs }, CTy::TaskHandle(inner))
+                if path.len() == 1 && path[0] == "TaskHandle" && targs.len() == 1 =>
+            {
+                self.unify_type(&targs[0], inner, generics, map);
+            }
+            (Type::Path { path, args: targs }, CTy::ThreadHandle(inner))
+                if path.len() == 1 && path[0] == "ThreadHandle" && targs.len() == 1 =>
+            {
+                self.unify_type(&targs[0], inner, generics, map);
             }
             (Type::Array { elem, .. }, CTy::Array(e, _)) => {
                 self.unify_type(elem, e, generics, map);
@@ -46414,14 +46523,76 @@ static void __N___clear(__N__ *m) {
         {
             return Some(r);
         }
-        // §16.6 / §17.3：TaskHandle 上的 cancel()（协作式取消标志位）
-        if let CTy::TaskHandle(_) = &recv
-            && name == "cancel"
-        {
-            if !args.is_empty() {
-                self.err("LX0251", "`cancel` 不接受参数", span);
+        // §16.6 / §17.3：TaskHandle 方法：取消、非阻塞消费、解绑与状态查询。
+        if let CTy::TaskHandle(inner) = &recv {
+            if !args.is_empty()
+                && matches!(
+                    name.as_str(),
+                    "cancel"
+                        | "detach"
+                        | "retain_watch"
+                        | "release_watch"
+                        | "is_finished"
+                        | "has_failed"
+                        | "was_cancelled"
+                        | "failure_message"
+                        | "try_take"
+                )
+            {
+                self.err("LX0251", format!("`{name}` 不接受参数"), span);
             }
-            return Some((format!("lx_task_cancel({b})"), Some(CTy::Unit)));
+            match name.as_str() {
+                "cancel" => return Some((format!("lx_task_cancel({b})"), Some(CTy::Unit))),
+                "detach" => return Some((format!("lx_task_detach({b})"), Some(CTy::Unit))),
+                "retain_watch" => {
+                    return Some((format!("lx_task_retain_watch({b})"), Some(CTy::Unit)));
+                }
+                "release_watch" => {
+                    return Some((format!("lx_task_release_watch({b})"), Some(CTy::Unit)));
+                }
+                "is_finished" => {
+                    return Some((format!("lx_task_is_finished({b})"), Some(CTy::Bool)));
+                }
+                "has_failed" => return Some((format!("lx_task_has_failed({b})"), Some(CTy::Bool))),
+                "was_cancelled" => {
+                    return Some((format!("lx_task_was_cancelled({b})"), Some(CTy::Bool)));
+                }
+                "failure_message" => {
+                    return Some((format!("lx_task_failure_message({b})"), Some(CTy::Str)));
+                }
+                "try_take" => {
+                    let inner = inner.as_ref().clone();
+                    let Some(opt_c) = self.instantiate_enum("Option", &[inner.clone()]) else {
+                        self.err("LX0250", "无法实例化 Option<T>", span);
+                        return Some(("0".into(), Some(CTy::Unit)));
+                    };
+                    let some_ctor = if inner == CTy::Unit {
+                        self.enum_ctor(&opt_c, 0, "Some", &[("f0".into(), CTy::Unit, "0".into())])
+                    } else {
+                        self.enum_ctor(
+                            &opt_c,
+                            0,
+                            "Some",
+                            &[("f0".into(), inner.clone(), "_v".into())],
+                        )
+                    };
+                    let none_ctor = format!("(({opt_c}){{ .tag = 1 }})");
+                    let id = self.block_id;
+                    self.block_id += 1;
+                    let code = if inner == CTy::Unit {
+                        format!(
+                            "__extension__ ({{ {opt_c} _o{id}; void *_r{id} = lx_task_try_take({b}); if (_r{id}) {{ _o{id} = {some_ctor}; }} else {{ _o{id} = {none_ctor}; }} _o{id}; }})"
+                        )
+                    } else {
+                        let ic = inner.c();
+                        format!(
+                            "__extension__ ({{ {opt_c} _o{id}; void *_r{id} = lx_task_try_take({b}); if (_r{id}) {{ {ic} _v; memcpy(&_v, _r{id}, sizeof _v); _o{id} = {some_ctor}; }} else {{ _o{id} = {none_ctor}; }} _o{id}; }})"
+                        )
+                    };
+                    return Some((code, Some(CTy::Named(opt_c))));
+                }
+                _ => {}
+            }
         }
         if let Some(r) =
             self.call_field_vec(recv.clone(), name.clone(), args, span, b.clone(), by_ref)
@@ -55047,6 +55218,53 @@ fn main() {
             c.contains("static void lx_task_await_cancel(lx_task_handle *h, void *w) {")
                 && c.contains("n->waker == w"),
             "运行时缺少按 waker 摘链的取消辅助"
+        );
+    }
+
+    #[test]
+    fn task_handle_nonblocking_helpers_generated() {
+        // lxui::task 非阻塞消费协议：retain/detach 后由 UI 轮询检查状态，
+        // 仅在完成时 try_take 取值；底层句柄要等任务完成且引用全部归还后才清理。
+        let (c, d) = gen_c(
+            "blocking fn rd(): i64 { 42 }
+fn main() {
+    let h = spawn_blocking { rd() }
+    h.retain_watch()
+    h.detach()
+    let done = h.is_finished()
+    let fail = h.has_failed()
+    let cancel = h.was_cancelled()
+    let msg = h.failure_message()
+    match h.try_take() {
+        Some(v) => { println(done, fail, cancel, msg, v) },
+        None => { println(done, fail, cancel, msg) },
+    }
+    h.release_watch()
+}",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("lx_task_retain_watch(")
+                && c.contains("lx_task_detach(")
+                && c.contains("lx_task_is_finished(")
+                && c.contains("lx_task_has_failed(")
+                && c.contains("lx_task_was_cancelled(")
+                && c.contains("lx_task_failure_message(")
+                && c.contains("lx_task_try_take(")
+                && c.contains("lx_task_release_watch("),
+            "非阻塞句柄方法没有生成到 C 调用：{}",
+            c.lines()
+                .filter(|l| l.contains("lx_task_"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        assert!(
+            c.contains("int detached, owner_released, finalized, watch_refs;")
+                && c.contains("static void lx_task_finalize_handle(lx_task_handle *h)")
+                && c.contains(
+                    "if (h->finalized || !h->done || !h->owner_released || h->watch_refs > 0)"
+                ),
+            "句柄清理没有受 done/owner_released/watch_refs 约束"
         );
     }
 

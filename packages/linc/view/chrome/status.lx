@@ -1,0 +1,184 @@
+// Linc 视图模块 @view::chrome::status：状态栏：状态文本、图标按钮命中/悬停与状态栏组装。
+
+use @editor::Editor
+use @git::git_repo_detect
+use @workspace::breadcrumb
+use @view::layout::ISLAND_MARGIN
+use @view::layout::STATUS_HEIGHT
+use lxui::color::Color
+use lxui::dsl::single
+use lxui::style::Style
+use lxui::widget::Widget
+use @view::layout::terminal_is_visible
+use @view::widgets::status_bar_text_widget
+use lxui::dsl::boxed
+use lxui::dsl::canvas
+use lxui::dsl::column
+use lxui::dsl::container
+use lxui::dsl::hud
+use lxui::dsl::icon
+use lxui::dsl::image
+use lxui::dsl::rich_spans
+use lxui::dsl::row
+use lxui::dsl::scroll
+use lxui::dsl::segmented_slider
+use lxui::dsl::sidebar_item
+use lxui::dsl::span
+use lxui::dsl::tabs
+use lxui::dsl::text
+use lxui::dsl::transition
+
+/// 状态栏右侧图标按钮尺寸（逻辑点；在 24pt 状态栏内垂直居中）。
+pub const STATUS_TERMINAL_SIZE: f32 = 22.0f32
+
+pub const STATUS_GIT_LOG_SIZE: f32 = 22.0f32
+
+/// 状态栏右侧相邻图标按钮之间的间距（与右侧 row 分组 gap 一致）。
+pub const STATUS_ICON_GAP: f32 = 6.0f32
+
+/// 状态栏 hover 区域：0=无，1=终端图标入口，2=Git 日志图标入口。
+pub const STATUS_HOVER_NONE: i32 = 0i32
+
+pub const STATUS_HOVER_TERMINAL: i32 = 1i32
+
+pub const STATUS_HOVER_GIT_LOG: i32 = 2i32
+
+/// 状态栏最右侧终端图标入口的命中矩形（窗口坐标）。
+pub fn status_terminal_hit(x: f32, y: f32, width: f32, height: f32): bool {
+    if width <= 0.0f32 || height <= 0.0f32 {
+        return false
+    }
+    let right = width - ISLAND_MARGIN
+    let left = right - STATUS_TERMINAL_SIZE
+    let top = height - STATUS_HEIGHT + (STATUS_HEIGHT - STATUS_TERMINAL_SIZE) * 0.5f32
+    return x >= left && x < right && y >= top && y < top + STATUS_TERMINAL_SIZE
+}
+
+/// Git 日志图标入口是否显示：参照 Winc，仅当前工作区为 Git 仓库时显示。
+pub fn status_git_log_shown(ed: &Editor): bool {
+    if ed.remote.connected {
+        return false
+    }
+    return git_repo_detect(ed.workspace.root)
+}
+
+/// 状态栏 Git 日志图标入口的命中矩形（窗口坐标；位于终端图标左侧，与 Winc 状态栏顺序一致）。
+pub fn status_git_log_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32): bool {
+    if width <= 0.0f32 || height <= 0.0f32 || !status_git_log_shown(ed) {
+        return false
+    }
+    let term_left = width - ISLAND_MARGIN - STATUS_TERMINAL_SIZE
+    let right = term_left - STATUS_ICON_GAP
+    let left = right - STATUS_GIT_LOG_SIZE
+    let top = height - STATUS_HEIGHT + (STATUS_HEIGHT - STATUS_GIT_LOG_SIZE) * 0.5f32
+    return x >= left && x < right && y >= top && y < top + STATUS_GIT_LOG_SIZE
+}
+
+/// 状态栏 hover 区域（0=无，1=终端图标入口）。
+pub fn status_hover_at(x: f32, y: f32, width: f32, height: f32): i32 {
+    if status_terminal_hit(x, y, width, height) {
+        return STATUS_HOVER_TERMINAL
+    }
+    return STATUS_HOVER_NONE
+}
+
+/// 带编辑器状态的状态栏 hover 区域（Git 日志图标优先判定，其次终端图标）。
+pub fn status_hover_at_ed(ed: &Editor, x: f32, y: f32, width: f32, height: f32): i32 {
+    if status_git_log_hit(ed, x, y, width, height) {
+        return STATUS_HOVER_GIT_LOG
+    }
+    if status_terminal_hit(x, y, width, height) {
+        return STATUS_HOVER_TERMINAL
+    }
+    return STATUS_HOVER_NONE
+}
+
+/// 状态栏左侧：当前文件路径面包屑（参照 Winc，`目录 > 子目录 > 文件名`）；未命名文档显示临时名。
+pub fn status_path_text(ed: &Editor): str {
+    if !ed.has_active() {
+        return ""
+    }
+    let doc = &ed.docs[ed.workspace.active]
+    if doc.path.len() == 0usize {
+        return doc.display_name()
+    }
+    let root = if ed.remote.connected { ed.remote.root } else { ed.workspace.root }
+    return breadcrumb(root, doc.path)
+}
+
+/// 状态栏右侧：当前光标位置（1 基 `行:列`）与选区摘要（`N 行, M 个字符`，参照 Winc）。
+pub fn status_cursor_text(ed: &Editor): str {
+    if !ed.has_active() {
+        return ""
+    }
+    let doc = &ed.docs[ed.workspace.active]
+    let cur = doc.selection.cursor
+    let mut out = to_string((cur.line + 1usize) as i64) + ":" + to_string((cur.col + 1usize) as i64)
+    if !doc.selection.is_empty() {
+        let start = doc.selection.start()
+        let end = doc.selection.end()
+        let mut sel_lines = end.line - start.line + 1usize
+        if end.line > start.line && end.col == 0usize {
+            sel_lines = end.line - start.line
+        }
+        let chars = doc.selected_text().len_chars()
+        out = out + " (" + to_string(sel_lines as i64) + " 行, " + to_string(chars as i64) + " 个字符)"
+    }
+    return out
+}
+
+/// 状态栏右侧：文件格式摘要（换行符、编码、缩进风格）。Linc 缓冲与保存统一使用 LF、UTF-8、4 空格缩进。
+pub fn status_file_format_text(ed: &Editor): str {
+    if !ed.has_active() {
+        return ""
+    }
+    return "LF   UTF-8   空格: 4"
+}
+
+/// 状态栏右侧完整文本：光标/选区 + 文件格式，无活动文档时为空。
+pub fn status_right_text(ed: &Editor): str {
+    let cursor = status_cursor_text(ed)
+    if cursor.len() == 0usize {
+        return ""
+    }
+    return cursor + "   " + status_file_format_text(ed)
+}
+
+/// 构建底部状态栏：左侧路径文本，右侧 Git 日志与终端入口图标。
+pub fn build_status_bar(ed: &Editor, th: &Theme): Widget {
+    let theme = *th
+    let mut status_kids: Vec<Widget> = Vec::new()
+    status_kids.push(status_bar_text_widget(status_path_text(ed), theme.muted_foreground, 12.0f32))
+    // 右侧：光标/格式文本 + 终端图标入口（参考 Winc 状态栏最右的终端图标，点击切换终端独立岛）。
+    let term_btn_hover = ed.status_hover == STATUS_HOVER_TERMINAL
+    let mut term_btn_bg: Color? = None
+    if term_btn_hover {
+        term_btn_bg = Some(theme.foreground.alpha(0.08f32))
+    }
+    let term_btn_color = if terminal_is_visible(ed) || term_btn_hover { theme.foreground } else { theme.muted_foreground }
+    let mut status_right_kids: Vec<Widget> = Vec::new()
+    let right_text = status_right_text(ed)
+    if right_text.len() > 0usize {
+        status_right_kids.push(status_bar_text_widget(right_text, theme.muted_foreground, 12.0f32))
+    }
+    // Git 日志面板图标入口（参考 Winc 状态栏 right 侧 history 图标，位于终端图标左侧）。
+    if status_git_log_shown(ed) {
+        let git_btn_hover = ed.status_hover == STATUS_HOVER_GIT_LOG
+        let mut git_btn_bg: Color? = None
+        if git_btn_hover {
+            git_btn_bg = Some(theme.foreground.alpha(0.08f32))
+        }
+        let git_btn_color = if ed.git_log_visible || git_btn_hover { theme.foreground } else { theme.muted_foreground }
+        status_right_kids.push(single(ui`<container direction="row" w="${STATUS_GIT_LOG_SIZE}" h="${STATUS_GIT_LOG_SIZE}" justify_center items_center rounded="6" bg="${git_btn_bg}">
+            <icon src="history" size="14" text_color="${git_btn_color}"/>
+        </container>`))
+    }
+    status_right_kids.push(single(ui`<container direction="row" w="${STATUS_TERMINAL_SIZE}" h="${STATUS_TERMINAL_SIZE}" justify_center items_center rounded="6" bg="${term_btn_bg}">
+        <icon src="terminal" size="14" text_color="${term_btn_color}"/>
+    </container>`))
+    status_kids.push(single(ui`<container direction="row" items_center gap="${STATUS_ICON_GAP}">...${status_right_kids}</container>`))
+    let status_style = Style::row().justify_between().items_center().pl(ISLAND_MARGIN).pr(ISLAND_MARGIN)
+    let status_bar = single(ui`<container style="${status_style}" w_fill h="${STATUS_HEIGHT}">...${status_kids}</container>`)
+
+    return status_bar
+}

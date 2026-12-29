@@ -155,10 +155,10 @@ use linc::lsp::LspTextEdit
 use linc::lsp::ServerCapabilities
 use core::json::parse
 use core::json::Json
-use linc::view::editor_pos_at
-use linc::view::editor_pos_at_in
-use linc::view::editor_drag_pos_at_in
-use linc::view::lines_top
+use linc::view::editor::input::editor_pos_at
+use linc::view::editor::input::editor_pos_at_in
+use linc::view::editor::input::editor_drag_pos_at_in
+use linc::view::layout::lines_top
 use linc::view::frame_bitmap_new
 use linc::view::frame_state_new
 use linc::view::render_frame
@@ -172,35 +172,35 @@ use linc::view::render_frame_motion_cached
 use linc::view::view_motion_active
 use linc::view::view_motion_state_new
 use linc::view::render_frame_hud
-use linc::view::HUD_RIGHT
-use linc::view::HUD_TOP
-use linc::view::status_cursor_text
-use linc::view::status_file_format_text
-use linc::view::status_path_text
-use linc::view::status_right_text
-use linc::view::token_color
+use linc::view::layout::HUD_RIGHT
+use linc::view::layout::HUD_TOP
+use linc::view::chrome::status::status_cursor_text
+use linc::view::chrome::status::status_file_format_text
+use linc::view::chrome::status::status_path_text
+use linc::view::chrome::status::status_right_text
+use linc::view::widgets::token_color
 use linc::syntax::TokenKind
-use linc::view::hit_test
-use linc::view::hit_test_in
-use linc::view::hit_test_in_height
-use linc::view::preview_pane_width
-use linc::view::viewport_lines_for
-use linc::view::viewport_lines_for_ed
-use linc::view::git_log_panel_height
-use linc::view::git_log_panel_top
-use linc::view::git_log_panel_hit
-use linc::view::git_log_branch_w
-use linc::view::sidebar_scroll_height
-use linc::view::sidebar_scroll_height_ed
-use linc::view::GIT_LOG_BRANCH_MIN_W
-use linc::view::GIT_LOG_BRANCH_MAX_W
-use linc::view::inline_blame_hit_at
-use linc::view::SCM_TOGGLE_X
-use linc::view::SIDEBAR_VIEW_X
-use linc::view::SIDEBAR_VIEW_SIZE
-use linc::view::CHROME_HOVER_SCM
-use linc::view::CHROME_HOVER_FILES
-use linc::view::HitTarget
+use linc::view::hit_test::hit_test
+use linc::view::hit_test::hit_test_in
+use linc::view::hit_test::hit_test_in_height
+use linc::view::layout::preview_pane_width
+use linc::view::layout::viewport_lines_for
+use linc::view::layout::viewport_lines_for_ed
+use linc::view::layout::git_log_panel_height
+use linc::view::layout::git_log_panel_top
+use linc::view::layout::git_log_panel_hit
+use linc::view::git_log::layout::git_log_branch_w
+use linc::view::scroll::sidebar_scroll_height
+use linc::view::scroll::sidebar_scroll_height_ed
+use linc::view::git_log::layout::GIT_LOG_BRANCH_MIN_W
+use linc::view::git_log::layout::GIT_LOG_BRANCH_MAX_W
+use linc::view::editor::input::inline_blame_hit_at
+use linc::view::chrome::controls::SCM_TOGGLE_X
+use linc::view::chrome::controls::SIDEBAR_VIEW_X
+use linc::view::chrome::controls::SIDEBAR_VIEW_SIZE
+use linc::view::chrome::controls::CHROME_HOVER_SCM
+use linc::view::chrome::controls::CHROME_HOVER_FILES
+use linc::view::hit_target::HitTarget
 use linc::settings::shortcut_groups
 use linc::settings::settings_row_count
 use linc::settings::settings_content_height
@@ -234,12 +234,12 @@ use linc::tab_bar::TAB_MENU_KIND_SEP
 use linc::tab_bar::TAB_MENU_PAD
 use linc::tab_bar::TAB_MENU_ROW_H
 use linc::tab_bar::TAB_MENU_SEP_H
-use linc::view::settings_close_hit
-use linc::view::settings_card_contains
-use linc::view::settings_scrollbar_geom
-use linc::view::settings_scrollbar_hit_at
-use linc::view::settings_scroll_grab_offset
-use linc::view::settings_scroll_for_y
+use linc::view::panels::settings::settings_close_hit
+use linc::view::panels::settings::settings_card_contains
+use linc::view::panels::settings::settings_scrollbar_geom
+use linc::view::panels::settings::settings_scrollbar_hit_at
+use linc::view::panels::settings::settings_scroll_grab_offset
+use linc::view::panels::settings::settings_scroll_for_y
 use linc::watcher::file_stamp
 use linc::watcher::same_tree_signature
 use linc::watcher::tree_signature
@@ -247,117 +247,117 @@ use linc::watcher::WATCH_INTERVAL_MS
 use linc::lxui::hud::hud_label
 use linc::lxui::hud::hud_state_with
 use linc::lxui::hud::hud_tick
-use linc::view::CHAR_WIDTH
-use linc::view::EDITOR_FONT_SIZE
-use linc::view::EDITOR_GAP
-use linc::view::EDITOR_PAD
-use linc::view::LINE_HEIGHT
-use linc::view::editor_view_offset_px
-use linc::view::LINE_TEXT_OFFSET
-use linc::view::editor_h_max_scroll
-use linc::view::editor_visible_h_scroll
-use linc::view::MENU_HEIGHT
-use linc::view::SEP_WIDTH
-use linc::view::SIDEBAR_ITEM_H
-use linc::view::SIDEBAR_PAD
-use linc::view::SIDEBAR_WIDTH
-use linc::view::STATUS_HEIGHT
-use linc::view::SCROLLBAR_HOVER_MIX
-use linc::view::SCROLLBAR_HOVER_W
-use linc::view::SCROLLBAR_RIGHT
-use linc::view::SCROLLBAR_W
-use linc::view::SCROLL_HOVER_EDITOR
-use linc::view::SCROLL_HOVER_TERMINAL
-use linc::view::SCROLL_HOVER_EDITOR_H
-use linc::view::SCROLL_HOVER_NONE
-use linc::view::SCROLL_HOVER_SIDEBAR
-use linc::view::scroll_hover_region_at
-use linc::view::scrollbar_thumb_hover_at
-use linc::view::wheel_region_at
-use linc::view::WHEEL_REGION_NONE
-use linc::view::WHEEL_REGION_SIDEBAR
-use linc::view::WHEEL_REGION_EDITOR
-use linc::view::WHEEL_REGION_TERMINAL
-use linc::view::WHEEL_REGION_GIT_LOG
-use linc::view::editor_scrollbar_geom
-use linc::view::editor_scrollbar_hit
-use linc::view::editor_hscrollbar_geom
-use linc::view::editor_hscrollbar_hit
-use linc::view::hscrollbar_grab_offset
-use linc::view::hscrollbar_offset_for_x
-use linc::view::scrollbar_grab_offset
-use linc::view::scrollbar_offset_for_y
-use linc::view::sidebar_index_at_height
-use linc::view::sidebar_items_top
-use linc::view::sidebar_max_scroll
-use linc::view::sidebar_scrollbar_geom
-use linc::view::sidebar_scrollbar_hit
-use linc::view::terminal_scrollbar_geom
-use linc::view::terminal_scrollbar_hit
-use linc::view::terminal_scroll_region_hit
-use linc::view::TAB_BAR_HEIGHT
-use linc::view::TABS_TOP
-use linc::view::TAB_MIN_W
-use linc::view::TAB_MAX_W
-use linc::view::TAB_PAD_R
-use linc::view::TAB_CLOSE_H
-use linc::view::TAB_CLOSE_W
-use linc::view::CHROME_H
-use linc::view::chrome_center_y
-use linc::view::CHROME_TOGGLE_X
-use linc::view::CHROME_HOVER_NONE
-use linc::view::CHROME_HOVER_TOGGLE
-use linc::view::CHROME_HOVER_NEW_TAB
-use linc::view::CHROME_TABS_LEFT_HIDDEN
-use linc::view::TAB_GAP
-use linc::view::tabs_left
-use linc::view::editor_origin_x
-use linc::view::ISLAND_MARGIN
-use linc::view::ISLAND_GAP
-use linc::view::ISLAND_TOP
-use linc::view::ISLAND_RADIUS
-use linc::view::TERMINAL_PANEL_H
-use linc::view::terminal_top
-use linc::view::terminal_island_width
-use linc::view::terminal_island_body_height
-use linc::view::terminal_tab_bar_left
-use linc::view::terminal_tab_bar_top
-use linc::view::terminal_tab_index_at
-use linc::view::terminal_tab_close_hit
-use linc::view::terminal_new_tab_hit
-use linc::view::terminal_tab_hover_at
-use linc::view::tab_width_for
+use linc::view::editor::metrics::CHAR_WIDTH
+use linc::view::editor::metrics::EDITOR_FONT_SIZE
+use linc::view::layout::EDITOR_GAP
+use linc::view::layout::EDITOR_PAD
+use linc::view::layout::LINE_HEIGHT
+use linc::view::scroll::editor_view_offset_px
+use linc::view::layout::LINE_TEXT_OFFSET
+use linc::view::scroll::editor_h_max_scroll
+use linc::view::scroll::editor_visible_h_scroll
+use linc::view::layout::MENU_HEIGHT
+use linc::view::layout::SEP_WIDTH
+use linc::view::layout::SIDEBAR_ITEM_H
+use linc::view::layout::SIDEBAR_PAD
+use linc::view::layout::SIDEBAR_WIDTH
+use linc::view::layout::STATUS_HEIGHT
+use linc::view::scroll::SCROLLBAR_HOVER_MIX
+use linc::view::scroll::SCROLLBAR_HOVER_W
+use linc::view::scroll::SCROLLBAR_RIGHT
+use linc::view::scroll::SCROLLBAR_W
+use linc::view::scroll::SCROLL_HOVER_EDITOR
+use linc::view::scroll::SCROLL_HOVER_TERMINAL
+use linc::view::scroll::SCROLL_HOVER_EDITOR_H
+use linc::view::scroll::SCROLL_HOVER_NONE
+use linc::view::scroll::SCROLL_HOVER_SIDEBAR
+use linc::view::hit_test::scroll_hover_region_at
+use linc::view::hit_test::scrollbar_thumb_hover_at
+use linc::view::scroll::wheel_region_at
+use linc::view::scroll::WHEEL_REGION_NONE
+use linc::view::scroll::WHEEL_REGION_SIDEBAR
+use linc::view::scroll::WHEEL_REGION_EDITOR
+use linc::view::scroll::WHEEL_REGION_TERMINAL
+use linc::view::scroll::WHEEL_REGION_GIT_LOG
+use linc::view::scroll::editor_scrollbar_geom
+use linc::view::scroll::editor_scrollbar_hit
+use linc::view::scroll::editor_hscrollbar_geom
+use linc::view::scroll::editor_hscrollbar_hit
+use linc::view::scroll::hscrollbar_grab_offset
+use linc::view::scroll::hscrollbar_offset_for_x
+use linc::view::scroll::scrollbar_grab_offset
+use linc::view::scroll::scrollbar_offset_for_y
+use linc::view::sidebar::rows::sidebar_index_at_height
+use linc::view::layout::sidebar_items_top
+use linc::view::scroll::sidebar_max_scroll
+use linc::view::scroll::sidebar_scrollbar_geom
+use linc::view::scroll::sidebar_scrollbar_hit
+use linc::view::scroll::terminal_scrollbar_geom
+use linc::view::scroll::terminal_scrollbar_hit
+use linc::view::scroll::terminal_scroll_region_hit
+use linc::view::layout::TAB_BAR_HEIGHT
+use linc::view::layout::TABS_TOP
+use linc::view::chrome::tabs::TAB_MIN_W
+use linc::view::chrome::tabs::TAB_MAX_W
+use linc::view::chrome::tabs::TAB_PAD_R
+use linc::view::chrome::tabs::TAB_CLOSE_H
+use linc::view::chrome::tabs::TAB_CLOSE_W
+use linc::view::layout::CHROME_H
+use linc::view::layout::chrome_center_y
+use linc::view::chrome::controls::CHROME_TOGGLE_X
+use linc::view::chrome::controls::CHROME_HOVER_NONE
+use linc::view::chrome::controls::CHROME_HOVER_TOGGLE
+use linc::view::chrome::controls::CHROME_HOVER_NEW_TAB
+use linc::view::chrome::tabs::CHROME_TABS_LEFT_HIDDEN
+use linc::view::chrome::tabs::TAB_GAP
+use linc::view::chrome::tabs::tabs_left
+use linc::view::layout::editor_origin_x
+use linc::view::layout::ISLAND_MARGIN
+use linc::view::layout::ISLAND_GAP
+use linc::view::layout::ISLAND_TOP
+use linc::view::layout::ISLAND_RADIUS
+use linc::view::layout::TERMINAL_PANEL_H
+use linc::view::layout::terminal_top
+use linc::view::layout::terminal_island_width
+use linc::view::layout::terminal_island_body_height
+use linc::view::chrome::tabs::terminal_tab_bar_left
+use linc::view::chrome::tabs::terminal_tab_bar_top
+use linc::view::chrome::tabs::terminal_tab_index_at
+use linc::view::chrome::tabs::terminal_tab_close_hit
+use linc::view::chrome::tabs::terminal_new_tab_hit
+use linc::view::chrome::tabs::terminal_tab_hover_at
+use linc::view::chrome::tabs::tab_width_for
 use linc::terminal_panel::terminal_panel_new
 use linc::terminal_panel::terminal_panel_scroll
 use linc::terminal_panel::terminal_panel_set_scroll
 use linc::terminal_panel::terminal_panel_title
-use linc::view::main_island_width
+use linc::view::layout::main_island_width
 use linc::terminal::terminal_new
 use linc::terminal::terminal_feed
 use linc::terminal_panel::terminal_cols_for_width
 use linc::terminal_panel::terminal_rows_for_height
-use linc::view::workspace_height
-use linc::view::main_content_height
-use linc::view::editor_scroll_height
-use linc::view::status_terminal_hit
-use linc::view::status_git_log_hit
-use linc::view::status_git_log_shown
-use linc::view::status_hover_at_ed
-use linc::view::STATUS_TERMINAL_SIZE
-use linc::view::STATUS_GIT_LOG_SIZE
-use linc::view::STATUS_ICON_GAP
-use linc::view::STATUS_HOVER_NONE
-use linc::view::STATUS_HOVER_TERMINAL
-use linc::view::STATUS_HOVER_GIT_LOG
-use linc::view::tab_x_at
-use linc::view::tab_width_at
-use linc::view::new_tab_x
-use linc::view::chrome_toggle_hit
-use linc::view::tab_close_hit
-use linc::view::new_tab_hit
-use linc::view::chrome_drag_at
-use linc::view::chrome_hover_at
-use linc::view::tab_hover_at
+use linc::view::layout::workspace_height
+use linc::view::layout::main_content_height
+use linc::view::scroll::editor_scroll_height
+use linc::view::chrome::status::status_terminal_hit
+use linc::view::chrome::status::status_git_log_hit
+use linc::view::chrome::status::status_git_log_shown
+use linc::view::chrome::status::status_hover_at_ed
+use linc::view::chrome::status::STATUS_TERMINAL_SIZE
+use linc::view::chrome::status::STATUS_GIT_LOG_SIZE
+use linc::view::chrome::status::STATUS_ICON_GAP
+use linc::view::chrome::status::STATUS_HOVER_NONE
+use linc::view::chrome::status::STATUS_HOVER_TERMINAL
+use linc::view::chrome::status::STATUS_HOVER_GIT_LOG
+use linc::view::chrome::tabs::tab_x_at
+use linc::view::chrome::tabs::tab_width_at
+use linc::view::chrome::tabs::new_tab_x
+use linc::view::chrome::controls::chrome_toggle_hit
+use linc::view::chrome::tabs::tab_close_hit
+use linc::view::chrome::tabs::new_tab_hit
+use linc::view::chrome::controls::chrome_drag_at
+use linc::view::chrome::controls::chrome_hover_at
+use linc::view::chrome::tabs::tab_hover_at
 use linc::workspace::TreeEntry
 use linc::preview::build_preview
 use linc::preview::html_preview_lines
@@ -844,8 +844,8 @@ fn check_editor_multi_click_selection() {
     let gx = editor_origin_x(&ged) + EDITOR_PAD + 2.0f32
     let tx = editor_origin_x(&ged) + EDITOR_PAD + LINE_TEXT_OFFSET
     let gy = lines_top() + 2.0f32
-    assert(linc::view::editor_gutter_hit(&ged, gx, gy, 320.0f32))
-    assert(!linc::view::editor_gutter_hit(&ged, tx + 2.0f32, gy, 320.0f32))
+    assert(linc::view::editor::input::editor_gutter_hit(&ged, gx, gy, 320.0f32))
+    assert(!linc::view::editor::input::editor_gutter_hit(&ged, tx + 2.0f32, gy, 320.0f32))
 }
 
 fn check_keymap_text_modifiers() {
@@ -1104,11 +1104,11 @@ fn check_scroll_and_clipboard_classification() {
     assert(r_acc.push_px(wheel_scroll_rows(-16.0f32, true, 15.6f32, 24.0f32, false)) == 1i32)
     // 提交说明列宽：无分支标签不保留 92pt 固定标签列——满宽比有标签多出标签宽+间距；
     // 有标签时仅扣实际标签宽，不会因固定列宽在右侧留大块空白却提前省略。
-    let room_plain = linc::view::git_log_subject_room(420.0f32, 0.0f32)
-    let room_tag = linc::view::git_log_subject_room(420.0f32, 60.0f32)
+    let room_plain = linc::view::git_log::layout::git_log_subject_room(420.0f32, 0.0f32)
+    let room_tag = linc::view::git_log::layout::git_log_subject_room(420.0f32, 60.0f32)
     assert(room_plain > room_tag + 65.0f32 && room_plain < room_tag + 67.0f32)
     assert(room_plain == 420.0f32 - 18.0f32 - (12.0f32 + 54.0f32 + 74.0f32 + 62.0f32))
-    let room_tiny = linc::view::git_log_subject_room(100.0f32, 0.0f32)
+    let room_tiny = linc::view::git_log::layout::git_log_subject_room(100.0f32, 0.0f32)
     assert(room_tiny == 8.0f32)
     // 慢速小数像素累积满 1px 才滚，余量保留；反向立即清掉旧方向余量。
     assert(acc.push_px(0.4f32) == 0i32)
@@ -2308,7 +2308,7 @@ fn check_theme_config() {
         _ => { assert(false) },
     }
     // 隐藏侧栏时原侧栏区域不再产生 Sidebar 命中。
-    assert(linc::view::sidebar_index_at(&ed2, 10.0f32, sidebar_items_top() + 4.0f32) == -1i64)
+    assert(linc::view::sidebar::rows::sidebar_index_at(&ed2, 10.0f32, sidebar_items_top() + 4.0f32) == -1i64)
 
     // 主题渲染：亮/暗背景像素不同；切换主题触发整帧重绘。
     let bmp_light = render_frame(&ed2, 320.0f32, 200.0f32, 1.0f32)
@@ -3203,6 +3203,24 @@ fn check_lsp_editor_integration() {
     assert(ed.key_escape())
     assert(ed.lsp_hover == "")
 
+    // 鼠标悬停：停在标识符上先等待延迟，到期后按悬停行列请求 hover 且不移动光标；移出后关闭。
+    ed.docs[ed.workspace.active].set_caret(Position::new(0usize, 0usize))
+    let _ = ed.set_mouse_hover(0i64, 1i64, 44.0f32, 66.0f32)
+    assert(ed.mouse_hover_deadline_ms > 0i64)
+    let _ = ed.lsp_tick()
+    assert(ed.lsp_pending.len() == 0usize)
+    ed.mouse_hover_deadline_ms = (monotonic_ms() as i64) - 1i64
+    let _ = ed.lsp_tick()
+    assert(ed.lsp_pending.len() == 1usize)
+    let _ = ed.lsp_wait_for_pending(2000i64)
+    assert(ed.lsp_hover.contains("fake") && ed.lsp_hover_from_mouse)
+    let mouse_hover_bmp = render_frame(&ed, 320.0f32, 200.0f32, 1.0f32)
+    assert(mouse_hover_bmp.width == 320i32)
+    let mh_cur = ed.docs[ed.workspace.active].selection.cursor
+    assert(mh_cur.line == 0usize && mh_cur.col == 0usize)
+    assert(ed.clear_mouse_hover())
+    assert(ed.lsp_hover == "" && !ed.lsp_hover_from_mouse)
+
     // 补全前缀过滤：弹层打开时键入字符只过滤候选，不回退到普通输入。
     ed.docs[ed.workspace.active].set_caret(Position::new(0usize, 0usize))
     assert(ed.shortcut_ex(false, false, true, false, ' '))
@@ -3769,17 +3787,17 @@ fn check_git_panels() {
         _ => { assert(false) },
     }
     // 三列滚动条：无溢出不显示滑块；分支/提交/详情各自滚动并命中滚动条轨道与滑块悬停。
-    let bg0 = linc::view::git_log_branch_scrollbar_geom(&ed, w, h)
-    let cg0 = linc::view::git_log_commit_scrollbar_geom(&ed, w, h)
-    let dg0 = linc::view::git_log_detail_scrollbar_geom(&ed, w, h)
+    let bg0 = linc::view::git_log::scrollbar::git_log_branch_scrollbar_geom(&ed, w, h)
+    let cg0 = linc::view::git_log::scrollbar::git_log_commit_scrollbar_geom(&ed, w, h)
+    let dg0 = linc::view::git_log::scrollbar::git_log_detail_scrollbar_geom(&ed, w, h)
     assert(bg0.max_scroll == 0i32 && cg0.max_scroll == 0i32 && dg0.max_scroll == 0i32)
     let mut extra = 0usize
     while extra < 12usize {
         ed.git_branches.push(GitBranchInfo { name: "feat/scroll-" + to_string(extra as i64), current: false, tip: "" })
         extra = extra + 1usize
     }
-    let bvis = linc::view::git_log_branch_visible_rows(&ed, h)
-    let bg = linc::view::git_log_branch_scrollbar_geom(&ed, w, h)
+    let bvis = linc::view::git_log::layout::git_log_branch_visible_rows(&ed, h)
+    let bg = linc::view::git_log::scrollbar::git_log_branch_scrollbar_geom(&ed, w, h)
     assert(bg.max_scroll > 0i32 && bvis > 1usize)
     let bm1 = ed.git_log_scroll_branch_by_visible(2i64, bvis)
     assert(bm1 && ed.git_log_branch_scroll == 2usize)
@@ -3789,12 +3807,12 @@ fn check_git_panels() {
     assert(bs1 && ed.git_log_branch_scroll == bg.max_scroll as usize)
     let bs2 = ed.git_log_set_branch_scroll(0i32, bg.max_scroll)
     assert(bs2 && ed.git_log_branch_scroll == 0usize)
-    let bg_hov = linc::view::git_log_branch_scrollbar_geom(&ed, w, h)
-    assert(ed.set_scroll_hover(linc::view::SCROLL_HOVER_GIT_BRANCH))
-    assert(ed.set_scrollbar_hover(linc::view::SCROLL_HOVER_GIT_BRANCH))
-    assert(scroll_hover_region_at(&ed, ISLAND_MARGIN + 20.0f32, ptop + 30.0f32 + 26.0f32 + 10.0f32, w, h) == linc::view::SCROLL_HOVER_GIT_BRANCH)
-    assert(scrollbar_thumb_hover_at(&ed, bg_hov.track_x + 1.0f32, bg_hov.thumb_y + 1.0f32, w, h) == linc::view::SCROLL_HOVER_GIT_BRANCH)
-    assert(linc::view::git_log_scrollbar_hit_at(&ed, bg_hov.track_x + 1.0f32, bg_hov.thumb_y + 1.0f32, w, h) == linc::view::SCROLL_HOVER_GIT_BRANCH)
+    let bg_hov = linc::view::git_log::scrollbar::git_log_branch_scrollbar_geom(&ed, w, h)
+    assert(ed.set_scroll_hover(linc::view::scroll::SCROLL_HOVER_GIT_BRANCH))
+    assert(ed.set_scrollbar_hover(linc::view::scroll::SCROLL_HOVER_GIT_BRANCH))
+    assert(scroll_hover_region_at(&ed, ISLAND_MARGIN + 20.0f32, ptop + 30.0f32 + 26.0f32 + 10.0f32, w, h) == linc::view::scroll::SCROLL_HOVER_GIT_BRANCH)
+    assert(scrollbar_thumb_hover_at(&ed, bg_hov.track_x + 1.0f32, bg_hov.thumb_y + 1.0f32, w, h) == linc::view::scroll::SCROLL_HOVER_GIT_BRANCH)
+    assert(linc::view::git_log::scrollbar::git_log_scrollbar_hit_at(&ed, bg_hov.track_x + 1.0f32, bg_hov.thumb_y + 1.0f32, w, h) == linc::view::scroll::SCROLL_HOVER_GIT_BRANCH)
     while ed.git_branches.len() > 3usize {
         let _ = ed.git_branches.pop()
     }
@@ -3803,8 +3821,8 @@ fn check_git_panels() {
         ed.git_log_view.push(0usize)
         extra_v = extra_v + 1usize
     }
-    let cvis = linc::view::git_log_commit_visible_rows(&ed, h)
-    let cg = linc::view::git_log_commit_scrollbar_geom(&ed, w, h)
+    let cvis = linc::view::git_log::layout::git_log_commit_visible_rows(&ed, h)
+    let cg = linc::view::git_log::scrollbar::git_log_commit_scrollbar_geom(&ed, w, h)
     assert(cg.max_scroll > 0i32)
     let cm1 = ed.git_log_scroll_by_visible(3i64, cvis)
     assert(cm1 && ed.git_log_scroll == 3usize)
@@ -3812,12 +3830,12 @@ fn check_git_panels() {
     assert(cs1 && ed.git_log_scroll == cg.max_scroll as usize)
     let cs2 = ed.git_log_set_scroll(0i32, cg.max_scroll)
     assert(cs2 && ed.git_log_scroll == 0usize)
-    let cg_hov = linc::view::git_log_commit_scrollbar_geom(&ed, w, h)
-    assert(ed.set_scroll_hover(linc::view::SCROLL_HOVER_GIT_COMMITS))
-    assert(ed.set_scrollbar_hover(linc::view::SCROLL_HOVER_GIT_COMMITS))
-    assert(scroll_hover_region_at(&ed, cx0 + 40.0f32, ptop + 30.0f32 + 30.0f32 + 8.0f32, w, h) == linc::view::SCROLL_HOVER_GIT_COMMITS)
-    assert(scrollbar_thumb_hover_at(&ed, cg_hov.track_x + 1.0f32, cg_hov.thumb_y + 1.0f32, w, h) == linc::view::SCROLL_HOVER_GIT_COMMITS)
-    assert(linc::view::git_log_scrollbar_hit_at(&ed, cg_hov.track_x + 1.0f32, cg_hov.thumb_y + 1.0f32, w, h) == linc::view::SCROLL_HOVER_GIT_COMMITS)
+    let cg_hov = linc::view::git_log::scrollbar::git_log_commit_scrollbar_geom(&ed, w, h)
+    assert(ed.set_scroll_hover(linc::view::scroll::SCROLL_HOVER_GIT_COMMITS))
+    assert(ed.set_scrollbar_hover(linc::view::scroll::SCROLL_HOVER_GIT_COMMITS))
+    assert(scroll_hover_region_at(&ed, cx0 + 40.0f32, ptop + 30.0f32 + 30.0f32 + 8.0f32, w, h) == linc::view::scroll::SCROLL_HOVER_GIT_COMMITS)
+    assert(scrollbar_thumb_hover_at(&ed, cg_hov.track_x + 1.0f32, cg_hov.thumb_y + 1.0f32, w, h) == linc::view::scroll::SCROLL_HOVER_GIT_COMMITS)
+    assert(linc::view::git_log::scrollbar::git_log_scrollbar_hit_at(&ed, cg_hov.track_x + 1.0f32, cg_hov.thumb_y + 1.0f32, w, h) == linc::view::scroll::SCROLL_HOVER_GIT_COMMITS)
     while ed.git_log_view.len() > 2usize {
         let _ = ed.git_log_view.pop()
     }
@@ -3841,7 +3859,7 @@ fn check_git_panels() {
         refs: "feat/一个非常非常长的中文分支标签名称",
         subject: long_subject,
     })
-    let cvis2 = linc::view::git_log_commit_visible_rows(&ed, h)
+    let cvis2 = linc::view::git_log::layout::git_log_commit_visible_rows(&ed, h)
     let mut fill_i = 0usize
     while ed.git_log_view.len() < cvis2 + 3usize {
         if fill_i == 0usize {
@@ -3855,9 +3873,9 @@ fn check_git_panels() {
     let frame_long = render_frame(&ed, w, h, 1.0f32)
     ed.git_log_scroll = 1usize
     let frame_short = render_frame(&ed, w, h, 1.0f32)
-    let dx_i = (w - ISLAND_MARGIN - linc::view::git_log_detail_w(w)) as i64
+    let dx_i = (w - ISLAND_MARGIN - linc::view::git_log::layout::git_log_detail_w(w)) as i64
     let dr_i = (w - ISLAND_MARGIN - 1.0f32) as i64
-    let dt_i = (ptop + linc::view::GIT_LOG_HEADER_H) as i64
+    let dt_i = (ptop + linc::view::git_log::layout::GIT_LOG_HEADER_H) as i64
     let db_i = (ptop + ph - 1.0f32) as i64
     let fw_i = frame_long.width as i64
     let mut detail_diff = 0i32
@@ -3885,9 +3903,9 @@ fn check_git_panels() {
         ed.git_log_files.push(f0)
         extra_f = extra_f + 1usize
     }
-    let dvis = linc::view::git_log_detail_visible_rows(&ed, h)
-    let dtotal = linc::view::git_log_detail_row_count(&ed)
-    let dg = linc::view::git_log_detail_scrollbar_geom(&ed, w, h)
+    let dvis = linc::view::git_log::layout::git_log_detail_visible_rows(&ed, h)
+    let dtotal = linc::view::git_log::layout::git_log_detail_row_count(&ed)
+    let dg = linc::view::git_log::scrollbar::git_log_detail_scrollbar_geom(&ed, w, h)
     assert(dtotal > dvis && dg.max_scroll > 0i32)
     let dm1 = ed.git_log_scroll_detail_by_visible(2i64, dvis, dtotal)
     assert(dm1 && ed.git_log_detail_scroll == 2usize)
@@ -3895,17 +3913,17 @@ fn check_git_panels() {
     assert(ds1 && ed.git_log_detail_scroll == dg.max_scroll as usize)
     let ds2 = ed.git_log_set_detail_scroll(0i32, dg.max_scroll)
     assert(ds2 && ed.git_log_detail_scroll == 0usize)
-    let dg_hov = linc::view::git_log_detail_scrollbar_geom(&ed, w, h)
-    assert(ed.set_scroll_hover(linc::view::SCROLL_HOVER_GIT_DETAIL))
-    assert(ed.set_scrollbar_hover(linc::view::SCROLL_HOVER_GIT_DETAIL))
-    assert(scroll_hover_region_at(&ed, w - ISLAND_MARGIN - 30.0f32, ptop + 30.0f32 + 40.0f32, w, h) == linc::view::SCROLL_HOVER_GIT_DETAIL)
-    assert(scrollbar_thumb_hover_at(&ed, dg_hov.track_x + 1.0f32, dg_hov.thumb_y + 1.0f32, w, h) == linc::view::SCROLL_HOVER_GIT_DETAIL)
-    assert(linc::view::git_log_scrollbar_hit_at(&ed, dg_hov.track_x + 1.0f32, dg_hov.thumb_y + 1.0f32, w, h) == linc::view::SCROLL_HOVER_GIT_DETAIL)
+    let dg_hov = linc::view::git_log::scrollbar::git_log_detail_scrollbar_geom(&ed, w, h)
+    assert(ed.set_scroll_hover(linc::view::scroll::SCROLL_HOVER_GIT_DETAIL))
+    assert(ed.set_scrollbar_hover(linc::view::scroll::SCROLL_HOVER_GIT_DETAIL))
+    assert(scroll_hover_region_at(&ed, w - ISLAND_MARGIN - 30.0f32, ptop + 30.0f32 + 40.0f32, w, h) == linc::view::scroll::SCROLL_HOVER_GIT_DETAIL)
+    assert(scrollbar_thumb_hover_at(&ed, dg_hov.track_x + 1.0f32, dg_hov.thumb_y + 1.0f32, w, h) == linc::view::scroll::SCROLL_HOVER_GIT_DETAIL)
+    assert(linc::view::git_log::scrollbar::git_log_scrollbar_hit_at(&ed, dg_hov.track_x + 1.0f32, dg_hov.thumb_y + 1.0f32, w, h) == linc::view::scroll::SCROLL_HOVER_GIT_DETAIL)
     while ed.git_log_files.len() > 1usize {
         let _ = ed.git_log_files.pop()
     }
-    assert(ed.set_scroll_hover(linc::view::SCROLL_HOVER_NONE))
-    assert(ed.set_scrollbar_hover(linc::view::SCROLL_HOVER_NONE))
+    assert(ed.set_scroll_hover(linc::view::scroll::SCROLL_HOVER_NONE))
+    assert(ed.set_scrollbar_hover(linc::view::scroll::SCROLL_HOVER_NONE))
     // 面板滚动：向下滚动后 git_log_scroll 增加。
     let _ = ed.git_log_scroll_by(1i64);
     assert(ed.git_log_scroll >= 0usize)
@@ -4503,10 +4521,10 @@ fn check_immersive_chrome() {
     assert(tab_x_at(&ed, 2usize) == tab_x_at(&ed, 1usize) + w1 + TAB_GAP)
     assert(new_tab_x(&ed) == tab_x_at(&ed, 2usize) + w2 + TAB_GAP)
 
-    // 顶栏交通灯左缘与文件树展开/折叠箭头列左对齐（共用 linc::view::TRAFFIC_LIGHT_X）；
-    // 文件树行左右留白收紧为 linc::view::SIDEBAR_ROW_PAD_L / linc::view::SIDEBAR_ROW_PAD_R。
-    assert(linc::view::TRAFFIC_LIGHT_X == ISLAND_MARGIN + SIDEBAR_PAD + linc::view::SIDEBAR_ROW_PAD_L)
-    assert(SIDEBAR_PAD == 4.0f32 && linc::view::SIDEBAR_ROW_PAD_L == 2.0f32 && linc::view::SIDEBAR_ROW_PAD_R == 4.0f32)
+    // 顶栏交通灯左缘与文件树展开/折叠箭头列左对齐（共用 linc::view::layout::TRAFFIC_LIGHT_X）；
+    // 文件树行左右留白收紧为 linc::view::layout::SIDEBAR_ROW_PAD_L / linc::view::layout::SIDEBAR_ROW_PAD_R。
+    assert(linc::view::layout::TRAFFIC_LIGHT_X == ISLAND_MARGIN + SIDEBAR_PAD + linc::view::layout::SIDEBAR_ROW_PAD_L)
+    assert(SIDEBAR_PAD == 4.0f32 && linc::view::layout::SIDEBAR_ROW_PAD_L == 2.0f32 && linc::view::layout::SIDEBAR_ROW_PAD_R == 4.0f32)
 
     // 标签命中：按自适应宽度区分各标签。
     let tab_y = chrome_center_y()
@@ -4574,17 +4592,17 @@ fn check_immersive_chrome() {
     assert(ed.dispatch_action("toggle_sidebar"))
     assert(!ed.show_sidebar)
     // 动画起点仍为展开态：进度 1.0，需要逐帧推进才会收起。
-    assert(linc::view::sidebar_progress(&ed) == 1.0f32 && ed.sidebar_anim_active)
+    assert(linc::view::layout::sidebar_progress(&ed) == 1.0f32 && ed.sidebar_anim_active)
     assert(tabs_left(&ed) == editor_origin_x(&ed) + 8.0f32)
     let anim_mid = (monotonic_ms() as i64) + 100i64
     assert(ed.step_sidebar_anim(anim_mid))
-    let mid_p = linc::view::sidebar_progress(&ed)
+    let mid_p = linc::view::layout::sidebar_progress(&ed)
     assert(mid_p > 0.0f32 && mid_p < 1.0f32)
     // 中间帧可正常渲染（侧栏裁剪宽度随进度收缩）。
     let mid_bmp = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
     assert(mid_bmp.width == 480 && mid_bmp.height == 320)
     assert(ed.step_sidebar_anim((monotonic_ms() as i64) + 250i64))
-    assert(linc::view::sidebar_progress(&ed) == 0.0f32 && !ed.sidebar_anim_active)
+    assert(linc::view::layout::sidebar_progress(&ed) == 0.0f32 && !ed.sidebar_anim_active)
     assert(!ed.step_sidebar_anim((monotonic_ms() as i64) + 260i64))
     assert(tabs_left(&ed) == CHROME_TABS_LEFT_HIDDEN)
     assert(tab_x_at(&ed, 0usize) == CHROME_TABS_LEFT_HIDDEN)
@@ -4613,7 +4631,7 @@ fn check_immersive_chrome() {
     assert(ed.dispatch_action("toggle_sidebar"))
     assert(ed.show_sidebar)
     assert(ed.step_sidebar_anim((monotonic_ms() as i64) + 250i64))
-    assert(linc::view::sidebar_progress(&ed) == 1.0f32 && !ed.sidebar_anim_active)
+    assert(linc::view::layout::sidebar_progress(&ed) == 1.0f32 && !ed.sidebar_anim_active)
     assert(tabs_left(&ed) == editor_origin_x(&ed) + 8.5f32 - 0.5f32)
 
     // 标签样式像素：活动标签有圆角胶囊底色，非活动标签透明（与顶栏背景一致）；
@@ -5498,20 +5516,20 @@ fn check_code_folding_and_indent_guides() {
     assert(!fed.docs[0].is_line_hidden(0usize))
     assert(fed.docs[0].is_line_hidden(1usize) && fed.docs[0].is_line_hidden(5usize))
     assert(!fed.docs[0].is_line_hidden(6usize))
-    assert(linc::view::fold_visible_row_offset(&fed.docs[0], 0usize, 6usize) == 1i64)
-    assert(linc::view::fold_line_at_visible_row(&fed.docs[0], 0usize, 1i64) == 6i64)
-    assert(linc::view::editor_visual_row(&fed, 6usize) == 1i64)
-    assert(linc::view::editor_visual_row(&fed, 3usize) < 0i64)
+    assert(linc::view::editor::fold::fold_visible_row_offset(&fed.docs[0], 0usize, 6usize) == 1i64)
+    assert(linc::view::editor::fold::fold_line_at_visible_row(&fed.docs[0], 0usize, 1i64) == 6i64)
+    assert(linc::view::editor::fold::editor_visual_row(&fed, 6usize) == 1i64)
+    assert(linc::view::editor::fold::editor_visual_row(&fed, 3usize) < 0i64)
 
     // gutter 最右一列命中折叠箭头；点击映射到真实行 6。
-    let gy = linc::view::lines_top() + 1.0f32
-    let gx = linc::view::editor_origin_x(&fed) + EDITOR_PAD + LINE_TEXT_OFFSET - CHAR_WIDTH * 0.5f32
-    assert(linc::view::fold_toggle_hit_at(&fed, gx, gy, 320.0f32) == 0i64)
+    let gy = linc::view::layout::lines_top() + 1.0f32
+    let gx = linc::view::layout::editor_origin_x(&fed) + EDITOR_PAD + LINE_TEXT_OFFSET - CHAR_WIDTH * 0.5f32
+    assert(linc::view::editor::fold::fold_toggle_hit_at(&fed, gx, gy, 320.0f32) == 0i64)
     match hit_test_in(&fed, gx, gy, 320.0f32) {
         HitTarget::FoldToggle(line) => assert(line == 0usize),
         _ => assert(false),
     }
-    let tx = linc::view::editor_origin_x(&fed) + EDITOR_PAD + LINE_TEXT_OFFSET + 2.0f32
+    let tx = linc::view::layout::editor_origin_x(&fed) + EDITOR_PAD + LINE_TEXT_OFFSET + 2.0f32
     match editor_pos_at_in(&fed, tx, gy + LINE_HEIGHT, 320.0f32) {
         Some(p) => assert(p.line == 6usize),
         None => assert(false),
@@ -5607,7 +5625,7 @@ fn check_code_folding_and_indent_guides() {
     let ell_y = lines_top() + LINE_HEIGHT * 0.5f32
     let ell_base = editor_origin_x(&hed) + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 8.0f32
     let ell_x = ell_base + CHAR_WIDTH * 3.5f32
-    assert(linc::view::fold_ellipsis_hit_at(&hed, ell_x, ell_y, 320.0f32) == 0i64)
+    assert(linc::view::editor::fold::fold_ellipsis_hit_at(&hed, ell_x, ell_y, 320.0f32) == 0i64)
     match hit_test_in(&hed, ell_x, ell_y, 320.0f32) {
         HitTarget::FoldToggle(line) => assert(line == 0usize),
         _ => assert(false),
@@ -5623,7 +5641,7 @@ fn check_code_folding_and_indent_guides() {
     // 点击省略号后折叠段展开，下一任意点击位置回落为普通编辑定位。
     assert(hed.toggle_fold_line(0usize))
     assert(!hed.docs[0].is_folded(0usize))
-    assert(linc::view::fold_ellipsis_hit_at(&hed, ell_x, ell_y, 320.0f32) < 0i64)
+    assert(linc::view::editor::fold::fold_ellipsis_hit_at(&hed, ell_x, ell_y, 320.0f32) < 0i64)
     assert(hed.toggle_fold_line(0usize))
     assert(hed.set_gutter_hover(false))
     let hb3 = render_frame(&hed, 320.0f32, 200.0f32, 1.0f32)
@@ -5691,8 +5709,8 @@ fn check_code_folding_and_indent_guides() {
     ged.show_sidebar = false
     let _ = ged.set_viewport_lines(10usize)
     let gb = render_frame(&ged, 320.0f32, 200.0f32, 1.0f32)
-    let guide_abs_x = linc::view::editor_origin_x(&ged) + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 4.0f32
-    let gy_px = (linc::view::lines_top() + LINE_HEIGHT + LINE_HEIGHT * 0.5f32) as i64
+    let guide_abs_x = linc::view::layout::editor_origin_x(&ged) + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 4.0f32
+    let gy_px = (linc::view::layout::lines_top() + LINE_HEIGHT + LINE_HEIGHT * 0.5f32) as i64
     let mut max_r = 0i64
     let mut ref_r = 255i64
     let mut dx = -2i64

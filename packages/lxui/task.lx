@@ -1,0 +1,441 @@
+// UI 线程耗时任务标准：后台执行 + UI 线程完成回调。
+//
+// 设计要点：
+//   1. 后台工作必须用 `spawn_blocking { ... }` 在业务调用点提交（编译期检查
+//      捕获值与结果的 share），再把返回的 TaskHandle 交给 `UiTasks::watch`；
+//   2. 回调固定由 UI 线程的 `poll` 调用；回调通过 `&mut C` 接收界面状态，
+//      不捕获 UI 对象，也不在后台线程触碰任何 UI 数据；
+//   3. `watch` 只做登记，不等待任务；`poll` 每帧非阻塞查询完成状态，
+//      每个任务最多回调一次；可取消、可超时、同 key 最新覆盖；
+//   4. UI 线程禁止 `.await` 任务句柄或直接丢弃未完成句柄（drop 会同步等待）。
+
+use @async_job::ASYNC_JOB_DONE
+use @async_job::AsyncJobDone
+use @async_job::AsyncJobs
+use @async_job::async_job_text
+use @async_job::async_jobs_cancel_all
+use @async_job::async_jobs_cancel_slot
+use @async_job::async_jobs_poll
+use @async_job::async_jobs_submit
+use @async_job::new_async_jobs
+
+/// 后台任务的归一化结果（成功值 / 失败信息 / 取消 / 超时）。
+pub enum TaskOutcome<T> {
+    Ok(T),
+    Failed(str),
+    Cancelled,
+    TimedOut,
+}
+
+/// 任务标识；仅在所属 UiTasks 内有效。
+pub struct TaskId {
+    pub raw: i64,
+}
+
+/// 子进程任务的归一化输出（当前 async_job 合并 stdout/stderr 字节流，
+/// `stdout` 保留完整文本，`stderr` 预留给后续分流实现）。
+pub struct ProcessOutput {
+    pub code: i64,
+    pub stdout: str,
+    pub stderr: str,
+}
+
+/// 单次 poll 最多派发的完成/取消/超时事件数，防止一帧回调过多。
+pub const TASK_POLL_BUDGET: i64 = 32
+
+/// 一条已登记任务。`poll` 闭包把 TaskHandle<T> 与回调封装成统一的
+/// `fn mut(&mut C, i32): bool`：mode 0=检查完成，1=取消，2=超时。
+struct TaskEntry<C> {
+    id: i64,
+    key: str?,
+    timeout_ms: i64,
+    deadline_ms: i64,
+    cancel_requested: bool,
+    poll: fn mut(&mut C, i32): bool,
+}
+
+/// 子进程任务条目：回调签名固定，直接存字段。
+struct ProcessEntry<C> {
+    id: i64,
+    key: str?,
+    slot: i64,
+    timeout_ms: i64,
+    deadline_ms: i64,
+    cancel_requested: bool,
+    failed_msg: str,
+    on_done: fn mut(&mut C, TaskOutcome<ProcessOutput>),
+}
+
+/// 每个 UI 上下文（窗口/应用循环）持有一个任务队列；由运行时栈上持有，
+/// 不放进 UI 状态 C 内部，避免泛型递归与借用冲突。
+pub struct UiTasks<C> {
+    next_id: i64,
+    entries: Vec<TaskEntry<C>>,
+    jobs: AsyncJobs,
+    procs: Vec<ProcessEntry<C>>,
+}
+
+fn entry_poll<C>(mut e: &mut TaskEntry<C>, ctx: &mut C, mode: i32): bool {
+    return (e.poll)(ctx, mode)
+}
+
+pub fn new_ui_tasks<C>(_ctx: &mut C): UiTasks<C> {
+    let out: UiTasks<C> = UiTasks { next_id: 0, entries: Vec::new(), jobs: new_async_jobs(), procs: Vec::new() }
+    return out
+}
+
+/// 接管一个已经通过 `spawn_blocking` 提交的任务。
+/// - `key = Some("scm/status")` 时同 key 只保留最新任务：旧任务立即标记取消，
+///   不触发回调；
+/// - `timeout_ms > 0` 时从首次 poll 起计时，到点回调一次 `TimedOut`；
+/// - `on_done` 只在 UI 线程、由 `poll` 调用，且每个任务最多一次。
+pub fn watch<T, C>(
+    tasks: &mut UiTasks<C>,
+    handle: TaskHandle<T>,
+    key: str?,
+    timeout_ms: i64,
+    on_done: fn mut(&mut C, TaskOutcome<T>)
+): TaskId {
+    tasks.next_id = tasks.next_id + 1i64
+    let id = tasks.next_id
+    match key {
+        Some(k) => {
+            let mut i = 0usize
+            while i < tasks.entries.len() {
+                let mut same = false
+                match tasks.entries[i].key {
+                    Some(old) => { if old == k { same = true } },
+                    None => {}
+                }
+                if same {
+                    tasks.entries[i].cancel_requested = true
+                }
+                i = i + 1usize
+            }
+            let mut pi = 0usize
+            while pi < tasks.procs.len() {
+                let mut psame = false
+                match tasks.procs[pi].key {
+                    Some(old) => { if old == k { psame = true } },
+                    None => {}
+                }
+                if psame {
+                    tasks.procs[pi].cancel_requested = true
+                }
+                pi = pi + 1usize
+            }
+        },
+        None => {}
+    }
+    let mut h = handle
+    h.retain_watch()
+    h.detach()
+    let mut cb = on_done
+    let mut poll: fn mut(&mut C, i32): bool = (ctx, mode) => {
+        if mode == 1i32 {
+            h.cancel()
+            h.release_watch()
+            return true
+        }
+        if mode == 2i32 {
+            h.cancel()
+            h.release_watch()
+            cb(ctx, TaskOutcome::TimedOut)
+            return true
+        }
+        if !h.is_finished() {
+            return false
+        }
+        if h.was_cancelled() {
+            h.release_watch()
+            cb(ctx, TaskOutcome::Cancelled)
+            return true
+        }
+        if h.has_failed() {
+            let msg = h.failure_message()
+            h.release_watch()
+            cb(ctx, TaskOutcome::Failed(msg))
+            return true
+        }
+        match h.try_take() {
+            Some(v) => {
+                h.release_watch()
+                cb(ctx, TaskOutcome::Ok(v))
+                true
+            },
+            None => {
+                h.release_watch()
+                cb(ctx, TaskOutcome::Failed("后台任务结果不可用"))
+                true
+            }
+        }
+    }
+    tasks.entries.push(TaskEntry {
+        id: id,
+        key: key,
+        timeout_ms: timeout_ms,
+        deadline_ms: 0i64,
+        cancel_requested: false,
+        poll: poll,
+    })
+    return TaskId { raw: id }
+}
+
+fn call_proc_cb<C>(
+    mut f: &mut (fn mut(&mut C, TaskOutcome<ProcessOutput>)),
+    ctx: &mut C,
+    out: TaskOutcome<ProcessOutput>
+) {
+    (*f)(ctx, out)
+}
+
+impl<C> ProcessEntry<C> {
+    fn notify(&mut self, ctx: &mut C, out: TaskOutcome<ProcessOutput>) {
+        call_proc_cb(&mut self.on_done, ctx, out)
+    }
+}
+
+/// 提交一个非阻塞子进程任务（内部走 async_job.lx）。
+/// 与 watch 共享同一套 key 覆盖、超时、取消与 loading 语义。
+pub fn spawn_process_task<C>(
+    tasks: &mut UiTasks<C>,
+    command: str,
+    key: str?,
+    timeout_ms: i64,
+    on_done: fn mut(&mut C, TaskOutcome<ProcessOutput>)
+): TaskId {
+    tasks.next_id = tasks.next_id + 1i64
+    let id = tasks.next_id
+    match key {
+        Some(k) => {
+            let mut i = 0usize
+            while i < tasks.entries.len() {
+                let mut same = false
+                match tasks.entries[i].key {
+                    Some(old) => { if old == k { same = true } },
+                    None => {}
+                }
+                if same { tasks.entries[i].cancel_requested = true }
+                i = i + 1usize
+            }
+            let mut pi = 0usize
+            while pi < tasks.procs.len() {
+                let mut same = false
+                match tasks.procs[pi].key {
+                    Some(old) => { if old == k { same = true } },
+                    None => {}
+                }
+                if same { tasks.procs[pi].cancel_requested = true }
+                pi = pi + 1usize
+            }
+        },
+        None => {}
+    }
+    let slot = id
+    let mut failed_msg = ""
+    if !async_jobs_submit(&mut tasks.jobs, slot, 1i64, command) {
+        failed_msg = "后台进程启动失败"
+    }
+    tasks.procs.push(ProcessEntry {
+        id: id,
+        key: key,
+        slot: slot,
+        timeout_ms: timeout_ms,
+        deadline_ms: 0i64,
+        cancel_requested: false,
+        failed_msg: failed_msg,
+        on_done: on_done,
+    })
+    return TaskId { raw: id }
+}
+
+impl<C> UiTasks<C> {
+    /// 非阻塞推进：每帧调用一次。最多派发 TASK_POLL_BUDGET 个事件。
+    /// 返回本帧处理的事件数（调用方可在 >0 时请求重绘）。
+    fn poll(&mut self, ctx: &mut C, now_ms: i64): i64 {
+        let mut handled = 0i64
+        let mut i = 0usize
+        while i < self.entries.len() && handled < TASK_POLL_BUDGET {
+            let mut e = match self.entries.remove(i) {
+                Some(x) => x,
+                None => { i = i + 1usize; continue }
+            }
+            let mut remove = false
+            if e.cancel_requested {
+                let _ = entry_poll(&mut e, &mut * ctx, 1i32)
+                remove = true
+                handled = handled + 1i64
+            } else {
+                if e.timeout_ms > 0i64 && e.deadline_ms == 0i64 {
+                    e.deadline_ms = now_ms + e.timeout_ms
+                }
+                if e.timeout_ms > 0i64 && now_ms >= e.deadline_ms {
+                    let _ = entry_poll(&mut e, &mut * ctx, 2i32)
+                    remove = true
+                    handled = handled + 1i64
+                } else if entry_poll(&mut e, &mut * ctx, 0i32) {
+                    remove = true
+                    handled = handled + 1i64
+                }
+            }
+            if !remove {
+                self.entries.insert(i, e)
+                i = i + 1usize
+            }
+        }
+        // 子进程任务的取消 / 超时 / 启动失败
+        let mut pi = 0usize
+        while pi < self.procs.len() && handled < TASK_POLL_BUDGET {
+            let p = match self.procs.remove(pi) {
+                Some(x) => x,
+                None => { pi = pi + 1usize; continue }
+            }
+            let mut p = p
+            let mut remove = false
+            if p.cancel_requested {
+                let _ = async_jobs_cancel_slot(&mut self.jobs, p.slot)
+                remove = true
+                handled = handled + 1i64
+            } else if p.failed_msg != "" {
+                let msg = p.failed_msg + ""
+                p.notify(&mut * ctx, TaskOutcome::Failed(msg))
+                remove = true
+                handled = handled + 1i64
+            } else {
+                if p.timeout_ms > 0i64 && p.deadline_ms == 0i64 {
+                    p.deadline_ms = now_ms + p.timeout_ms
+                }
+                if p.timeout_ms > 0i64 && now_ms >= p.deadline_ms {
+                    let _ = async_jobs_cancel_slot(&mut self.jobs, p.slot)
+                    p.notify(&mut * ctx, TaskOutcome::TimedOut)
+                    remove = true
+                    handled = handled + 1i64
+                }
+            }
+            if !remove {
+                self.procs.insert(pi, p)
+                pi = pi + 1usize
+            }
+        }
+        // 子进程完成事件（async_jobs_poll 非阻塞，返回本帧已完成列表）
+        let done: Vec<AsyncJobDone> = async_jobs_poll(&mut self.jobs)
+        let mut di = 0usize
+        while di < done.len() {
+            let d = done[di]
+            let mut found = false
+            let mut pi = 0usize
+            while pi < self.procs.len() && !found {
+                if self.procs[pi].slot == d.slot {
+                    found = true
+                } else {
+                    pi = pi + 1usize
+                }
+            }
+            if found {
+                match self.procs.remove(pi) {
+                    Some(raw) => {
+                        let mut p = raw
+                        if d.state == ASYNC_JOB_DONE {
+                            let text = async_job_text(&d)
+                            p.notify(&mut * ctx, TaskOutcome::Ok(ProcessOutput {
+                                code: d.exit_code,
+                                stdout: text,
+                                stderr: "",
+                            }))
+                        } else {
+                            let text = async_job_text(&d)
+                            let msg = if d.error != "" { d.error } else { text }
+                            p.notify(&mut * ctx, TaskOutcome::Failed(msg))
+                        }
+                        handled = handled + 1i64
+                    },
+                    None => {}
+                }
+            }
+            di = di + 1usize
+        }
+        return handled
+    }
+
+    /// 请求取消指定任务（下一帧 poll 真正取消并摘除，不触发回调）。
+    fn cancel(&mut self, id: TaskId) {
+        let mut i = 0usize
+        while i < self.entries.len() {
+            if self.entries[i].id == id.raw {
+                self.entries[i].cancel_requested = true
+            }
+            i = i + 1usize
+        }
+        let mut pi = 0usize
+        while pi < self.procs.len() {
+            if self.procs[pi].id == id.raw {
+                self.procs[pi].cancel_requested = true
+            }
+            pi = pi + 1usize
+        }
+    }
+
+    /// 请求取消全部任务（窗口关闭/退出时调用；不等待后台线程）。
+    fn cancel_all(&mut self) {
+        let mut i = 0usize
+        while i < self.entries.len() {
+            self.entries[i].cancel_requested = true
+            i = i + 1usize
+        }
+        let mut pi = 0usize
+        while pi < self.procs.len() {
+            self.procs[pi].cancel_requested = true
+            pi = pi + 1usize
+        }
+        let _ = async_jobs_cancel_all(&mut self.jobs)
+    }
+
+    /// 任务是否仍在等待（已请求取消/已完成的条目不算）。
+    fn is_pending(&self, id: TaskId): bool {
+        let mut i = 0usize
+        while i < self.entries.len() {
+            if self.entries[i].id == id.raw && !self.entries[i].cancel_requested {
+                return true
+            }
+            i = i + 1usize
+        }
+        let mut pi = 0usize
+        while pi < self.procs.len() {
+            if self.procs[pi].id == id.raw && !self.procs[pi].cancel_requested {
+                return true
+            }
+            pi = pi + 1usize
+        }
+        return false
+    }
+
+    /// 某个 key 是否仍有在途任务；常用于界面 loading 状态。
+    fn slot_pending(&self, key: str): bool {
+        let mut i = 0usize
+        while i < self.entries.len() {
+            if !self.entries[i].cancel_requested {
+                match self.entries[i].key {
+                    Some(k) => { if k == key { return true } },
+                    None => {}
+                }
+            }
+            i = i + 1usize
+        }
+        let mut pi = 0usize
+        while pi < self.procs.len() {
+            if !self.procs[pi].cancel_requested {
+                match self.procs[pi].key {
+                    Some(k) => { if k == key { return true } },
+                    None => {}
+                }
+            }
+            pi = pi + 1usize
+        }
+        return false
+    }
+
+    /// 当前登记的条目数（含子进程任务与待取消条目；用于测试/诊断）。
+    fn entry_count(&self): usize {
+        return self.entries.len() + self.procs.len()
+    }
+}

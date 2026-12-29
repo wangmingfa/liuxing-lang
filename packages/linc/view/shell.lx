@@ -1,0 +1,355 @@
+// Linc 视图模块 @view::shell：应用壳装配：build_shell / build_shell_with_chrome（供 view.lx 与侧栏动画共用）。
+
+use @document::line_indent_cols
+use @editor::Editor
+use @git::is_conflict_marker_line
+use @palette::PALETTE_NONE
+use @syntax::syntax_state_new
+use @syntax::tokenize_line_in
+use @selection::Position
+use @theme::editor_selection_color
+use @theme::panel_background
+use @theme::theme_for
+use lxui::color::Color
+use lxui::dsl::boxed
+use lxui::dsl::canvas
+use lxui::dsl::column
+use lxui::dsl::container
+use lxui::dsl::hud
+use lxui::dsl::icon
+use lxui::dsl::image
+use lxui::dsl::rich_spans
+use lxui::dsl::row
+use lxui::dsl::scroll
+use lxui::dsl::separator
+use lxui::dsl::segmented_slider
+use lxui::dsl::sidebar_item
+use lxui::dsl::single
+use lxui::dsl::span
+use lxui::dsl::tabs
+use lxui::dsl::text
+use lxui::dsl::transition
+use lxui::style::Style
+use lxui::widget::TextSpan
+use lxui::widget::Widget
+use @view::chrome::build_chrome_at
+use @view::chrome::status::STATUS_GIT_LOG_SIZE
+use @view::chrome::status::STATUS_HOVER_GIT_LOG
+use @view::chrome::status::STATUS_HOVER_TERMINAL
+use @view::chrome::status::STATUS_ICON_GAP
+use @view::chrome::status::STATUS_TERMINAL_SIZE
+use @view::chrome::status::status_git_log_shown
+use @view::chrome::status::build_status_bar
+use @view::editor::build_editor_pane
+use @view::chrome::status::status_path_text
+use @view::chrome::status::status_right_text
+use @view::chrome::tabs::build_tab_menu
+use @view::editor::CARET_HEIGHT
+use @view::editor::CARET_WIDTH
+use @view::editor::CURRENT_LINE_ALPHA
+use @view::editor::SELECTION_RADIUS
+use @view::editor::fold::FOLD_ICON_LEFT
+use @view::editor::fold::FOLD_ICON_SIZE
+use @view::editor::fold::FOLD_ICON_TOP_PAD
+use @view::editor::fold::fold_visible_first_line
+use @view::editor::fold::fold_visible_row_offset
+use @view::editor::metrics::CHAR_WIDTH
+use @view::editor::metrics::byte_index_of_col
+use @view::editor::metrics::EDITOR_FONT_SIZE
+use @view::editor::metrics::SelLineSpan
+use @view::editor::metrics::sel_span_covers
+use @view::editor::metrics::selection_line_span
+use @view::editor::metrics::text_advance_width
+use @view::git_log::build_git_log_panel
+use @view::git_log::scrollbar::git_log_branch_scrollbar_geom
+use @view::git_log::scrollbar::git_log_commit_scrollbar_geom
+use @view::git_log::scrollbar::git_log_detail_scrollbar_geom
+use @view::git_log::scrollbar::git_log_scrollbar_thumb
+use @view::layout::CHROME_EVENT_H
+use @view::layout::CHROME_H
+use @view::layout::EDITOR_PAD
+use @view::layout::ISLAND_GAP
+use @view::layout::ISLAND_MARGIN
+use @view::layout::ISLAND_RADIUS
+use @view::layout::ISLAND_TOP
+use @view::layout::LINE_HEIGHT
+use @view::layout::LINE_TEXT_OFFSET
+use @view::layout::SEP_WIDTH
+use @view::layout::SIDEBAR_PAD
+use @view::layout::SIDEBAR_WIDTH
+use @view::layout::STATUS_HEIGHT
+use @view::layout::TERMINAL_PANEL_H
+use @view::layout::editor_origin_x
+use @view::layout::git_log_reserve
+use @view::layout::main_content_height
+use @view::layout::main_island_width
+use @view::layout::preview_pane_width
+use @view::layout::sidebar_progress
+use @view::layout::terminal_is_visible
+use @view::layout::terminal_reserve
+use @view::layout::terminal_top
+use @view::layout::workspace_height
+use @view::panels::lsp::build_lsp_panel
+use @view::panels::lsp::build_mouse_hover_tip
+use @view::panels::palette::build_palette_panel
+use @view::panels::preview::build_preview_panel
+use @view::panels::settings::build_settings_modal
+use @view::panels::terminal::build_terminal_panel
+use @view::scroll::SCROLLBAR_HOVER_MIX
+use @view::scroll::SCROLLBAR_HOVER_W
+use @view::scroll::SCROLLBAR_W
+use @view::scroll::SCROLL_HOVER_EDITOR
+use @view::scroll::SCROLL_HOVER_EDITOR_H
+use @view::scroll::SCROLL_HOVER_GIT_BRANCH
+use @view::scroll::SCROLL_HOVER_GIT_COMMITS
+use @view::scroll::SCROLL_HOVER_GIT_DETAIL
+use @view::scroll::SCROLL_HOVER_SIDEBAR
+use @view::scroll::SCROLL_HOVER_TERMINAL
+use @view::scroll::editor_hscrollbar_geom
+use @view::scroll::editor_scroll_width
+use @view::scroll::editor_scrollbar_geom
+use @view::scroll::editor_view_offset_px
+use @view::scroll::editor_visible_h_scroll
+use @view::scroll::sidebar_scrollbar_geom
+use @view::scroll::terminal_scrollbar_geom
+use @view::sidebar::build_sidebar_children
+use @view::widgets::ellipsize_chars
+use @view::widgets::inline_blame_color
+use @view::widgets::line_label
+use @view::widgets::plain_mono_widget
+use @view::widgets::plain_span_widget
+use @view::widgets::status_bar_text_widget
+use @view::widgets::token_color
+
+pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
+    return build_shell_with_chrome(ed, width, height, scale, true)
+}
+
+pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32, include_chrome: bool): Widget {
+    let theme = theme_for(ed.theme_name)
+    let editor_sel = editor_selection_color(ed.theme_name, &theme)
+
+    let side_children = build_sidebar_children(ed, height, scale, &theme)
+    let sb_geom = sidebar_scrollbar_geom(ed, height)
+
+    let editor = build_editor_pane(ed, width, height, scale, &theme)
+    let ed_geom = editor_scrollbar_geom(ed, width, height)
+    let mut main_children: Vec<Widget> = Vec::new()
+    main_children.push(editor)
+    let pw = preview_pane_width(ed, width)
+    if pw > 0.0f32 {
+        main_children.push(single(ui`<container w="${SEP_WIDTH}" h_fill bg="${theme.border}"/>`))
+        main_children.push(build_preview_panel(ed, width, height, &theme))
+    }
+    let main_row_content = single(ui`<container direction="row" gap="0" p="0" w_fill h_fill>...${main_children}</container>`)
+    // 滚动条叠在岛内容上：只画滑块、不画轨道；右缘距岛右边 2px；
+    // 默认隐藏，仅鼠标悬停在对应滚动区域时显示（悬停状态由 app.lx 的鼠标事件更新）。
+    let main_row = main_row_content
+
+    // 右岛列：标签页下方的编辑器（含预览分栏）。终端已改为独立岛，不再嵌在这列里。
+    let mut right_kids: Vec<Widget> = Vec::new()
+    right_kids.push(main_row)
+    // 打开/关闭 Git 日志面板时，编辑区高度与面板同曲线收缩/回弹（而不是瞬间跳变）。
+    let right_column = single(ui`<transition prop="height" duration="170ms" easing="ease-out" key="904">
+        <container gap="0" w_fill h="${main_content_height(ed, height)}">...${right_kids}</container>
+    </transition>`)
+
+    let ws_h = workspace_height(height)
+    let mut island_h = ws_h - ISLAND_TOP
+    if island_h < 0.0f32 {
+        island_h = 0.0f32
+    }
+    // Git 日志独立岛让位：侧栏与编辑区同时收缩；终端再让主编辑岛（侧栏不随终端收缩）。
+    let git_res = git_log_reserve(ed, height)
+    let mut side_island_h = island_h - git_res
+    if side_island_h < 0.0f32 {
+        side_island_h = 0.0f32
+    }
+    let mut main_island_h = island_h - git_res - terminal_reserve(ed)
+    if main_island_h < 0.0f32 {
+        main_island_h = 0.0f32
+    }
+    let island_color = panel_background(&theme)
+    // 侧栏占位/岛背景宽度随折叠进度收缩（展开时=196pt 岛宽，含间隙占位 206pt）。
+    let sp = sidebar_progress(ed)
+    let side_island_w = SIDEBAR_WIDTH * sp
+
+    // 工作区 stack：底层两块圆角岛背景 → 内容列 → 终端独立岛 → 滚动条 → 顶栏覆盖层（交通灯/折叠/标签）。
+    let mut ws_kids: Vec<Widget> = Vec::new()
+    if side_island_w > 0.0f32 {
+        ws_kids.push(single(ui`<transition prop="height" duration="170ms" easing="ease-out" key="902">
+            <boxed absolute left="${ISLAND_MARGIN}" top="${ISLAND_TOP}" w="${side_island_w}" h="${side_island_h}" bg="${island_color}" rounded="${ISLAND_RADIUS}"/>
+        </transition>`))
+    }
+    ws_kids.push(single(ui`<transition prop="height" duration="170ms" easing="ease-out" key="903">
+        <boxed absolute left="${editor_origin_x(ed)}" top="${ISLAND_TOP}" w="${main_island_width(ed, width)}" h="${main_island_h}" bg="${island_color}" rounded="${ISLAND_RADIUS}"/>
+    </transition>`))
+
+    let content_h = ws_h - CHROME_H - git_res
+    let mut content_kids: Vec<Widget> = Vec::new()
+    if side_island_w > 0.0f32 {
+        // 侧栏内容保持固定 SIDEBAR_WIDTH 宽，外层占位宽随进度收缩并裁剪右侧；
+        // 占位宽含 ISLAND_GAP 的插值，与 editor_origin_x 完全一致（p=1 时=200+6，p=0 时=0）。
+        let mut side_wrap: Vec<Widget> = Vec::new()
+        side_wrap.push(single(ui`<container gap="0" p="${SIDEBAR_PAD}" w="${SIDEBAR_WIDTH}" h_fill>...${side_children}</container>`))
+        content_kids.push(single(ui`<container w="${(SIDEBAR_WIDTH + ISLAND_GAP) * sp}" h_fill overflow_hidden gap="0">...${side_wrap}</container>`))
+    }
+    content_kids.push(right_column)
+    // 行容器默认 cross 居中（`Style::row()`）：右列高度已扣掉终端岛占位，必须顶对齐，
+    // 否则终端可见时右列被居中下移（顶部空白、底部越出主岛盖到终端岛），侧栏仍按全高铺底。
+    ws_kids.push(single(ui`<transition prop="height" duration="170ms" easing="ease-out" key="905">
+        <container direction="row" items_start="true" absolute left="0" top="${CHROME_H}" w="${width}" h="${content_h}" pl="${ISLAND_MARGIN}" pr="${ISLAND_MARGIN}" gap="0">...${content_kids}</container>
+    </transition>`))
+
+    // 终端独立岛：贴工作区底部，宽同主编辑岛，与主编辑岛之间隔 ISLAND_GAP，各自圆角 ISLAND_RADIUS。
+    if terminal_is_visible(ed) {
+        let tt = terminal_top(height)
+        let tx = editor_origin_x(ed)
+        let tw = main_island_width(ed, width)
+        let term_bg = panel_background(&theme)
+        // 整个终端岛（标签栏 + 内边距 + 正文画布）统一使用公共面板底色，与编辑区/侧栏一致。
+        ws_kids.push(single(ui`<boxed absolute left="${tx}" top="${tt}" w="${tw}" h="${TERMINAL_PANEL_H}" bg="${term_bg}" rounded="${ISLAND_RADIUS}"/>`))
+        let mut term_kids: Vec<Widget> = Vec::new()
+        term_kids.push(build_terminal_panel(ed, width, &theme))
+        ws_kids.push(single(ui`<container absolute left="${tx}" top="${tt}" w="${tw}" h="${TERMINAL_PANEL_H}">...${term_kids}</container>`))
+        let tsg = terminal_scrollbar_geom(ed, width, height)
+        if tsg.max_scroll > 0i32 && (ed.scroll_hover == SCROLL_HOVER_TERMINAL || ed.scrollbar_hover == SCROLL_HOVER_TERMINAL) {
+            let mut tsw = SCROLLBAR_W
+            let mut tsx = tsg.track_x
+            let mut tsc = theme.border_strong
+            if ed.scrollbar_hover == SCROLL_HOVER_TERMINAL {
+                tsw = SCROLLBAR_HOVER_W
+                tsx = tsg.track_x - (SCROLLBAR_HOVER_W - SCROLLBAR_W)
+                tsc = theme.border_strong.mix(&theme.muted_foreground, SCROLLBAR_HOVER_MIX)
+            }
+            let tsr = tsw * 0.5f32
+            ws_kids.push(single(ui`<boxed absolute left="${tsx}" top="${tsg.thumb_y}" w="${tsw}" h="${tsg.thumb_h}" bg="${tsc}" rounded="${tsr}"/>`))
+        }
+    }
+
+    if sp >= 1.0f32 && ed.show_sidebar && sb_geom.max_scroll > 0i32 && ed.scroll_hover == SCROLL_HOVER_SIDEBAR {
+        let mut sb_w = SCROLLBAR_W
+        let mut sb_x = sb_geom.track_x
+        let mut sb_color = theme.border_strong
+        if ed.scrollbar_hover == SCROLL_HOVER_SIDEBAR {
+            sb_w = SCROLLBAR_HOVER_W
+            sb_x = sb_geom.track_x - (SCROLLBAR_HOVER_W - SCROLLBAR_W)
+            sb_color = theme.border_strong.mix(&theme.muted_foreground, SCROLLBAR_HOVER_MIX)
+        }
+        let sb_radius = sb_w * 0.5f32
+        ws_kids.push(single(ui`<boxed absolute left="${sb_x}" top="${sb_geom.thumb_y}" w="${sb_w}" h="${sb_geom.thumb_h}" bg="${sb_color}" rounded="${sb_radius}"/>`))
+    }
+    if ed_geom.max_scroll > 0i32 && ed.scroll_hover == SCROLL_HOVER_EDITOR {
+        let mut ed_w = SCROLLBAR_W
+        let mut ed_x = ed_geom.track_x
+        let mut ed_color = theme.border_strong
+        if ed.scrollbar_hover == SCROLL_HOVER_EDITOR {
+            ed_w = SCROLLBAR_HOVER_W
+            ed_x = ed_geom.track_x - (SCROLLBAR_HOVER_W - SCROLLBAR_W)
+            ed_color = theme.border_strong.mix(&theme.muted_foreground, SCROLLBAR_HOVER_MIX)
+        }
+        let ed_radius = ed_w * 0.5f32
+        ws_kids.push(single(ui`<boxed absolute left="${ed_x}" top="${ed_geom.thumb_y}" w="${ed_w}" h="${ed_geom.thumb_h}" bg="${ed_color}" rounded="${ed_radius}"/>`))
+    }
+    let eh_geom = editor_hscrollbar_geom(ed, width, height)
+    if eh_geom.max_scroll > 0i32 && (ed.scroll_hover == SCROLL_HOVER_EDITOR || ed.scrollbar_hover == SCROLL_HOVER_EDITOR_H) {
+        let mut eh_h = SCROLLBAR_W
+        let mut eh_y = eh_geom.track_y
+        let mut eh_color = theme.border_strong
+        if ed.scrollbar_hover == SCROLL_HOVER_EDITOR_H {
+            eh_h = SCROLLBAR_HOVER_W
+            eh_y = eh_geom.track_y - (SCROLLBAR_HOVER_W - SCROLLBAR_W)
+            eh_color = theme.border_strong.mix(&theme.muted_foreground, SCROLLBAR_HOVER_MIX)
+        }
+        let eh_radius = eh_h * 0.5f32
+        ws_kids.push(single(ui`<boxed absolute left="${eh_geom.thumb_x}" top="${eh_y}" w="${eh_geom.thumb_w}" h="${eh_h}" bg="${eh_color}" rounded="${eh_radius}"/>`))
+    }
+    if include_chrome && ed.git_log_visible {
+        ws_kids.push(build_git_log_panel(ed, width, height, &theme))
+        // 日志面板三列各自的可滚动区域滚动条（悬停该列出现，拖拽/悬停滑块加宽变色，与侧栏/编辑区一致）。
+        let bg = git_log_branch_scrollbar_geom(ed, width, height)
+        if bg.max_scroll > 0i32 && (ed.scroll_hover == SCROLL_HOVER_GIT_BRANCH || ed.scrollbar_hover == SCROLL_HOVER_GIT_BRANCH) {
+            ws_kids.push(git_log_scrollbar_thumb(&bg, ed.scrollbar_hover == SCROLL_HOVER_GIT_BRANCH, &theme))
+        }
+        let cg = git_log_commit_scrollbar_geom(ed, width, height)
+        if cg.max_scroll > 0i32 && (ed.scroll_hover == SCROLL_HOVER_GIT_COMMITS || ed.scrollbar_hover == SCROLL_HOVER_GIT_COMMITS) {
+            ws_kids.push(git_log_scrollbar_thumb(&cg, ed.scrollbar_hover == SCROLL_HOVER_GIT_COMMITS, &theme))
+        }
+        let dg = git_log_detail_scrollbar_geom(ed, width, height)
+        if dg.max_scroll > 0i32 && (ed.scroll_hover == SCROLL_HOVER_GIT_DETAIL || ed.scrollbar_hover == SCROLL_HOVER_GIT_DETAIL) {
+            ws_kids.push(git_log_scrollbar_thumb(&dg, ed.scrollbar_hover == SCROLL_HOVER_GIT_DETAIL, &theme))
+        }
+    }
+    if include_chrome {
+        let mut chrome_kids: Vec<Widget> = Vec::new()
+        chrome_kids.push(build_chrome_at(ed, &theme, 0.0f32))
+        ws_kids.push(single(ui`<container absolute left="0" top="0" w="${width}" h="${CHROME_EVENT_H}">...${chrome_kids}</container>`))
+    }
+    let workspace = single(ui`<container direction="stack" w_fill h="${ws_h}">...${ws_kids}</container>`)
+
+    let status_bar = build_status_bar(ed, &theme)
+
+    let mut shell_children: Vec<Widget> = Vec::new()
+    shell_children.push(workspace)
+    shell_children.push(status_bar)
+
+    let mut root: Widget = single(ui`<container w="${width}" h="${height}" p="0" gap="0" bg="${theme.background}">...${shell_children}</container>`)
+    if include_chrome && ed.settings_open {
+        let mut stack_kids: Vec<Widget> = Vec::new()
+        stack_kids.push(root)
+        stack_kids.push(build_settings_modal(ed, width, height, &theme, scale))
+        return single(ui`<container direction="stack" w="${width}" h="${height}">...${stack_kids}</container>`)
+    }
+    if include_chrome && ed.tab_menu.open {
+        let mut stack_kids: Vec<Widget> = Vec::new()
+        stack_kids.push(root)
+        stack_kids.push(build_tab_menu(ed, width, height, &theme))
+        return single(ui`<container direction="stack" w="${width}" h="${height}">...${stack_kids}</container>`)
+    }
+    if include_chrome && ed.inline_blame_hover_hash.len() > 0usize && ed.inline_blame_hover_text.len() > 0usize && ed.palette_kind == PALETTE_NONE && !ed.lsp_completion_open && !ed.git_log_visible {
+        let lines: Vec<str> = ed.inline_blame_hover_text.split("\n").collect()
+        let mut tk: Vec<Widget> = Vec::new()
+        if lines.len() > 0usize {
+            tk.push(plain_span_widget(ellipsize_chars(lines[0], 46usize), theme.foreground, 12.0f32))
+        }
+        if lines.len() > 1usize {
+            tk.push(plain_span_widget(ellipsize_chars(lines[1], 58usize), theme.muted_foreground, 10.5f32))
+        }
+        let mut tx = ed.inline_blame_hover_x + 10.0f32
+        let mut ty = ed.inline_blame_hover_y + 18.0f32
+        if tx + 340.0f32 > width {
+            tx = width - 348.0f32
+        }
+        if tx < 8.0f32 {
+            tx = 8.0f32
+        }
+        if ty + 54.0f32 > height - 30.0f32 {
+            ty = ed.inline_blame_hover_y - 60.0f32
+        }
+        if ty < 8.0f32 {
+            ty = 8.0f32
+        }
+        let tip = single(ui`<container direction="column" absolute left="${tx}" top="${ty}" w="340" h="52" p="7" gap="3" bg="${theme.surface.mix(&theme.foreground, 0.10f32)}" rounded="6" overflow_hidden>...${tk}</container>`)
+        let mut stack_kids: Vec<Widget> = Vec::new()
+        stack_kids.push(root)
+        stack_kids.push(tip)
+        return single(ui`<container direction="stack" w="${width}" h="${height}">...${stack_kids}</container>`)
+    }
+    if include_chrome && ed.palette_kind != PALETTE_NONE {
+        let mut stack_kids: Vec<Widget> = Vec::new()
+        stack_kids.push(root)
+        stack_kids.push(build_palette_panel(ed, width, height, &theme))
+        return single(ui`<container direction="stack" w="${width}" h="${height}">...${stack_kids}</container>`)
+    }
+    if include_chrome && (ed.lsp_completion_open || ed.lsp_hover.len() > 0 || ed.lsp_signature.len() > 0) {
+        let mut stack_kids: Vec<Widget> = Vec::new()
+        stack_kids.push(root)
+        if ed.lsp_hover.len() > 0 && ed.lsp_hover_from_mouse && !ed.lsp_completion_open && ed.lsp_signature.len() == 0usize {
+            stack_kids.push(build_mouse_hover_tip(ed, width, height, &theme))
+        } else {
+            stack_kids.push(build_lsp_panel(ed, width, height, &theme))
+        }
+        return single(ui`<container direction="stack" w="${width}" h="${height}">...${stack_kids}</container>`)
+    }
+    return root
+}

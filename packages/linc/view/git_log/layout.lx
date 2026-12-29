@@ -1,0 +1,286 @@
+// Linc 视图模块 @view::git_log::layout：Git 日志面板布局：分支/提交/详情几何、可见行与区域命中。
+
+use @editor::Editor
+use lxui::dsl::row
+use @view::git_log::format::git_body_extra
+use @view::git_log::format::git_find_commit
+use @view::git_log::format::git_first_parent_short
+use @view::hit_target::HitTarget
+use @view::layout::ISLAND_MARGIN
+use @view::layout::git_log_panel_height
+use @view::layout::git_log_panel_hit
+use @view::layout::git_log_panel_top
+
+/// 底部 Git 日志面板（参照 Winc）：面板高度、行高与列宽。
+pub const GIT_LOG_HEADER_H: f32 = 30.0f32
+
+pub const GIT_LOG_FILTER_H: f32 = 30.0f32
+
+pub const GIT_LOG_ROW_H: f32 = 24.0f32
+
+/// Git 日志底部面板分支列宽度：按最长分支名自适应（最少能显示约 20 个半角字符），
+/// 上限 240 并给提交列表保留最小宽度。
+pub const GIT_LOG_BRANCH_MIN_W: f32 = 176.0f32
+
+pub const GIT_LOG_BRANCH_MAX_W: f32 = 240.0f32
+
+pub const GIT_LOG_BRANCH_MAX_CHARS: usize = 34usize
+
+/// 提交列表各列固定宽度：保证不同提交的 hash、说明、分支标签、作者、时间左对齐。
+pub const GIT_LOG_HASH_W: f32 = 54.0f32
+
+pub const GIT_LOG_REFS_W: f32 = 92.0f32
+
+pub const GIT_LOG_REF_GAP: f32 = 6.0f32
+
+pub const GIT_LOG_AUTHOR_W: f32 = 74.0f32
+
+pub const GIT_LOG_TIME_W: f32 = 62.0f32
+
+pub const GIT_LOG_DOT_W: f32 = 12.0f32
+
+pub const GIT_LOG_BRANCH_ROW_H: f32 = 22.0f32
+
+/// 提交详情/文件列表统一行高（用于可滚动详情区域的切片与滚动条几何）。
+pub const GIT_LOG_DETAIL_ROW_H: f32 = 19.0f32
+
+/// Git 日志面板列区域（用于滚轮路由）。
+pub const GIT_LOG_AREA_NONE: i32 = 0i32
+
+pub const GIT_LOG_AREA_BRANCH: i32 = 1i32
+
+pub const GIT_LOG_AREA_COMMIT: i32 = 2i32
+
+pub const GIT_LOG_AREA_DETAIL: i32 = 3i32
+
+/// 分支列宽度：按当前仓库最长分支名自适应，长名不再提前打省略号，也不留大片空白。
+pub fn git_log_branch_w(ed: &Editor, width: f32): f32 {
+    let mut max_chars = 8usize
+    let mut i = 0usize
+    while i < ed.git_branches.len() {
+        let n = ed.git_branches[i].name.len_chars()
+        if n > max_chars {
+            max_chars = n
+        }
+        i = i + 1usize
+    }
+    if max_chars > GIT_LOG_BRANCH_MAX_CHARS {
+        max_chars = GIT_LOG_BRANCH_MAX_CHARS
+    }
+    // 6pt/字符 + 左侧圆点/内边距与右侧“当前”标签占位约 53pt。
+    let mut w = (max_chars as f32) * 6.0f32 + 53.0f32
+    if w < GIT_LOG_BRANCH_MIN_W { w = GIT_LOG_BRANCH_MIN_W }
+    if w > GIT_LOG_BRANCH_MAX_W { w = GIT_LOG_BRANCH_MAX_W }
+    if width > 0.0f32 {
+        let max_w = width - git_log_detail_w(width) - ISLAND_MARGIN * 2.0f32 - 2.0f32 - 360.0f32
+        if w > max_w { w = max_w }
+    }
+    if w < 148.0f32 { w = 148.0f32 }
+    return w
+}
+
+pub fn git_log_branch_fit_chars(branch_w: f32): usize {
+    let mut n = ((branch_w - 53.0f32) / 6.0f32) as usize
+    if n < 8usize { n = 8usize }
+    return n
+}
+
+pub fn git_log_center_x0(ed: &Editor, width: f32): f32 {
+    return ISLAND_MARGIN + git_log_branch_w(ed, width)
+}
+
+pub fn git_log_detail_w(width: f32): f32 {
+    let mut w = width * 0.32f32
+    if w > 320.0f32 { w = 320.0f32 }
+    if w < 220.0f32 { w = 220.0f32 }
+    return w
+}
+
+pub fn git_log_detail_x(width: f32): f32 {
+    return width - ISLAND_MARGIN - git_log_detail_w(width)
+}
+
+pub fn git_log_center_w(ed: &Editor, width: f32): f32 {
+    // 中列夹在两条 1px 竖向分隔线之间：宽度必须精确等于可用空间，避免内容把列宽撑大。
+    let mut w = git_log_detail_x(width) - git_log_center_x0(ed, width) - 2.0f32
+    if w < 0.0f32 {
+        w = 0.0f32
+    }
+    return w
+}
+
+/// 提交行提交说明可用宽度：中列减去圆点/hash/作者/时间固定列与行左右 padding 后，
+/// 仅当该行有分支标签时让出标签实际宽度 + 间距；无标签不保留固定分支列，避免右侧大块空白。
+pub fn git_log_subject_room(center_w: f32, tag_w: f32): f32 {
+    let mut room = center_w - 18.0f32 - (GIT_LOG_DOT_W + GIT_LOG_HASH_W + GIT_LOG_AUTHOR_W + GIT_LOG_TIME_W)
+    if tag_w > 0.0f32 {
+        room = room - tag_w - GIT_LOG_REF_GAP
+    }
+    if room < 8.0f32 {
+        room = 8.0f32
+    }
+    return room
+}
+
+/// 左侧分支列一屏可显示的行数（含顶部“全部分支”行）。
+pub fn git_log_branch_visible_rows(ed: &Editor, height: f32): usize {
+    let ph = git_log_panel_height(ed, height)
+    if ph <= 0.0f32 {
+        return 1usize
+    }
+    let mut n = ((ph - GIT_LOG_HEADER_H - 12.0f32 - 20.0f32) / GIT_LOG_BRANCH_ROW_H) as usize
+    if n < 1usize {
+        n = 1usize
+    }
+    return n
+}
+
+/// 分支列总行数（全部分支 + 本地分支）。
+pub fn git_log_branch_total_rows(ed: &Editor): usize {
+    return 1usize + ed.git_branches.len()
+}
+
+/// 中间提交列表一屏可显示的行数。
+pub fn git_log_commit_visible_rows(ed: &Editor, height: f32): usize {
+    let ph = git_log_panel_height(ed, height)
+    if ph <= 0.0f32 {
+        return 1usize
+    }
+    let avail_h = ph - GIT_LOG_HEADER_H - GIT_LOG_FILTER_H - 8.0f32
+    let mut n = (avail_h / GIT_LOG_ROW_H) as usize
+    if n < 1usize {
+        n = 1usize
+    }
+    return n
+}
+
+/// 右侧详情列一屏可显示的行数。
+pub fn git_log_detail_visible_rows(ed: &Editor, height: f32): usize {
+    let ph = git_log_panel_height(ed, height)
+    if ph <= 0.0f32 {
+        return 1usize
+    }
+    let avail = ph - GIT_LOG_HEADER_H - 20.0f32
+    let mut n = (avail / GIT_LOG_DETAIL_ROW_H) as usize
+    if n < 1usize {
+        n = 1usize
+    }
+    return n
+}
+
+/// 详情列总行数（元信息行 + 改动文件行；未选提交时只有提示行）。
+pub fn git_log_detail_row_count(ed: &Editor): usize {
+    let mut total = 1usize
+    let copt = git_find_commit(ed, ed.git_log_selected)
+    match copt {
+        Some(c) => {
+            let mut n = 5usize
+            if git_body_extra(ed.git_log_body, c.subject).len() > 0usize {
+                n = n + 1usize
+            }
+            if git_first_parent_short(c.parents).len() > 0usize {
+                n = n + 1usize
+            }
+            if c.refs.len() > 0usize {
+                n = n + 1usize
+            }
+            total = n + ed.git_log_files.len()
+        }
+        None => {}
+    }
+    return total
+}
+
+/// 鼠标在 Git 日志面板哪一列（仅体内有效区域，标题栏/筛选框返回 0）。
+pub fn git_log_area_at(ed: &Editor, x: f32, y: f32, width: f32, height: f32): i32 {
+    if !git_log_panel_hit(ed, x, y, width, height) {
+        return GIT_LOG_AREA_NONE
+    }
+    let top = git_log_panel_top(ed, height)
+    let ph = git_log_panel_height(ed, height)
+    let cx0 = git_log_center_x0(ed, width)
+    let dx = git_log_detail_x(width)
+    if x >= ISLAND_MARGIN && x < cx0 {
+        let y0 = git_log_branch_y0(ed, height)
+        let vis = git_log_branch_visible_rows(ed, height)
+        if y >= y0 && y < y0 + (vis as f32) * GIT_LOG_BRANCH_ROW_H {
+            return GIT_LOG_AREA_BRANCH
+        }
+        return GIT_LOG_AREA_NONE
+    }
+    if x >= cx0 && x < dx {
+        let y0 = git_log_rows_y0(ed, height)
+        if y >= y0 && y < top + ph - 4.0f32 {
+            return GIT_LOG_AREA_COMMIT
+        }
+        return GIT_LOG_AREA_NONE
+    }
+    if x >= dx && x < width - ISLAND_MARGIN {
+        if y >= top + GIT_LOG_HEADER_H && y < top + ph {
+            return GIT_LOG_AREA_DETAIL
+        }
+        return GIT_LOG_AREA_NONE
+    }
+    return GIT_LOG_AREA_NONE
+}
+
+pub fn git_log_rows_y0(ed: &Editor, height: f32): f32 {
+    return git_log_panel_top(ed, height) + GIT_LOG_HEADER_H + GIT_LOG_FILTER_H
+}
+
+pub fn git_log_branch_y0(ed: &Editor, height: f32): f32 {
+    return git_log_panel_top(ed, height) + GIT_LOG_HEADER_H + 26.0f32
+}
+
+/// Git 日志面板内部命中：关闭/刷新/筛选项/分支列/提交行；空白处返回 GitLogPanel 以吞掉点击。
+pub fn git_log_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32): HitTarget {
+    let right = width - ISLAND_MARGIN
+    let top = git_log_panel_top(ed, height)
+    if y >= top + 3.0f32 && y < top + 27.0f32 {
+        if x >= right - 30.0f32 && x < right - 8.0f32 {
+            return HitTarget::GitLogClose
+        }
+        if x >= right - 58.0f32 && x < right - 36.0f32 {
+            return HitTarget::GitLogRefresh
+        }
+    }
+    let cx0 = git_log_center_x0(ed, width)
+    let dx = git_log_detail_x(width)
+    if x >= cx0 && x < dx && y >= top + GIT_LOG_HEADER_H && y < top + GIT_LOG_HEADER_H + GIT_LOG_FILTER_H {
+        return HitTarget::GitLogFilter
+    }
+    if x >= ISLAND_MARGIN && x < cx0 {
+        let rel = y - git_log_branch_y0(ed, height)
+        if rel >= 0.0f32 {
+            let vis = git_log_branch_visible_rows(ed, height)
+            let total = git_log_branch_total_rows(ed)
+            let mut max_scroll = 0usize
+            if total > vis {
+                max_scroll = total - vis
+            }
+            let mut s = ed.git_log_branch_scroll
+            if s > max_scroll {
+                s = max_scroll
+            }
+            let idx = (rel / GIT_LOG_BRANCH_ROW_H) as i64 + s as i64
+            if idx == 0i64 {
+                return HitTarget::GitLogBranch(-1i64)
+            }
+            let bi = idx - 1i64
+            if bi >= 0i64 && bi < ed.git_branches.len() as i64 {
+                return HitTarget::GitLogBranch(bi)
+            }
+        }
+        return HitTarget::GitLogPanel
+    }
+    if x >= cx0 && x < dx {
+        let rel = y - git_log_rows_y0(ed, height)
+        if rel >= 0.0f32 {
+            let row = (rel / GIT_LOG_ROW_H) as i64 + ed.git_log_scroll as i64
+            if row >= 0i64 && row < ed.git_log_view.len() as i64 {
+                return HitTarget::GitLogCommit(row as usize)
+            }
+        }
+    }
+    return HitTarget::GitLogPanel
+}

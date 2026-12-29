@@ -35,7 +35,7 @@ use @search::count_matches
 use @session::session_data_dir
 use @session::session_restore
 use @textfont::setup_default_font
-use @view::viewport_lines_for_ed
+use @view::layout::viewport_lines_for_ed
 use @theme::normalize_theme_name
 use @theme::THEME_CONTRAST
 use @theme::THEME_DARK

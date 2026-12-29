@@ -1,0 +1,223 @@
+// Linc 视图模块 @view::panels::palette：命令面板（palette）构建。
+
+use @editor::Editor
+use @git::git_status_summary
+use @palette::command_title
+use @palette::PALETTE_COMMANDS
+use @palette::PALETTE_PROJECT_REPLACE
+use @palette::PALETTE_PROJECT_SEARCH
+use @palette::PALETTE_CODE_ACTIONS
+use @palette::PALETTE_COMMIT
+use @palette::PALETTE_DIAGNOSTICS
+use @palette::PALETTE_GIT_DIFF
+use @palette::PALETTE_GIT_HISTORY
+use @palette::PALETTE_GIT_STATUS
+use @palette::PALETTE_QUICK_OPEN
+use @palette::PALETTE_RENAME
+use @palette::PALETTE_SYMBOLS
+use @theme::panel_background
+use lxui::dsl::boxed
+use lxui::dsl::canvas
+use lxui::dsl::column
+use lxui::dsl::container
+use lxui::dsl::hud
+use lxui::dsl::icon
+use lxui::dsl::image
+use lxui::dsl::rich_spans
+use lxui::dsl::row
+use lxui::dsl::scroll
+use lxui::dsl::separator
+use lxui::dsl::segmented_slider
+use lxui::dsl::sidebar_item
+use lxui::dsl::single
+use lxui::dsl::span
+use lxui::dsl::tabs
+use lxui::dsl::text
+use lxui::dsl::transition
+use lxui::theme::Theme
+use lxui::widget::TextSpan
+use lxui::widget::Widget
+use @view::widgets::git_diff_row_widget
+use @view::widgets::palette_row_widget
+use @view::widgets::plain_span_widget
+
+pub fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Widget {
+    let mut pw = width - 32.0f32
+    if pw > 520.0f32 {
+        pw = 520.0f32
+    }
+    if pw < 240.0f32 {
+        pw = 240.0f32
+    }
+    let mut ph = 280.0f32
+    if ed.palette_kind == PALETTE_PROJECT_SEARCH {
+        ph = 310.0f32
+    }
+    if ed.palette_kind == PALETTE_PROJECT_REPLACE {
+        ph = 350.0f32
+    }
+    if ed.palette_kind == PALETTE_RENAME {
+        ph = 150.0f32
+    }
+    if ed.palette_kind == PALETTE_DIAGNOSTICS {
+        ph = 300.0f32
+    }
+    if ed.palette_kind == PALETTE_CODE_ACTIONS {
+        ph = 240.0f32
+    }
+    if ed.palette_kind == PALETTE_SYMBOLS {
+        ph = 300.0f32
+    }
+    if ed.palette_kind == PALETTE_GIT_STATUS {
+        ph = 320.0f32
+    }
+    if ed.palette_kind == PALETTE_GIT_DIFF {
+        ph = 380.0f32
+    }
+    if ed.palette_kind == PALETTE_COMMIT {
+        ph = 150.0f32
+    }
+    if ed.palette_kind == PALETTE_GIT_HISTORY {
+        ph = 300.0f32
+    }
+    if height - 96.0f32 < ph {
+        ph = height - 96.0f32
+    }
+    if ph < 140.0f32 {
+        ph = 140.0f32
+    }
+    let title = if ed.palette_kind == PALETTE_QUICK_OPEN {
+        "Quick Open"
+    } else if ed.palette_kind == PALETTE_PROJECT_SEARCH {
+        "Project Search"
+    } else if ed.palette_kind == PALETTE_PROJECT_REPLACE {
+        "Project Replace"
+    } else if ed.palette_kind == PALETTE_RENAME {
+        "Rename Symbol"
+    } else if ed.palette_kind == PALETTE_DIAGNOSTICS {
+        "Diagnostics"
+    } else if ed.palette_kind == PALETTE_CODE_ACTIONS {
+        "Code Actions"
+    } else if ed.palette_kind == PALETTE_SYMBOLS {
+        if ed.lsp_symbol_workspace {
+            "Workspace Symbols"
+        } else {
+            "Document Symbols"
+        }
+    } else if ed.palette_kind == PALETTE_GIT_STATUS {
+        "Source Control"
+    } else if ed.palette_kind == PALETTE_GIT_DIFF {
+        "Diff"
+    } else if ed.palette_kind == PALETTE_COMMIT {
+        "Commit Changes"
+    } else if ed.palette_kind == PALETTE_GIT_HISTORY {
+        "File History"
+    } else {
+        "Command Palette"
+    }
+    let mut header = title + "  ·  " + to_string(ed.palette_items.len() as i64) + " results"
+    if ed.palette_kind == PALETTE_RENAME {
+        header = "Rename Symbol  ·  type new name and press Enter"
+    }
+    if ed.palette_kind == PALETTE_GIT_STATUS {
+        header = "Git  ·  " + git_status_summary(&ed.git) + "  ·  " + to_string(ed.palette_items.len() as i64) + " results"
+    }
+    if ed.palette_kind == PALETTE_GIT_DIFF {
+        let mut mode = "unstaged"
+        if ed.git_diff_staged {
+            mode = "staged"
+        }
+        header = "Diff  ·  " + ed.git_diff_path + " (" + mode + ")  ·  " + to_string(ed.palette_items.len() as i64) + " lines"
+    }
+    if ed.palette_kind == PALETTE_COMMIT {
+        let staged = @git::git_staged_count(&ed.git)
+        header = "Commit  ·  " + to_string(staged) + " staged change(s)"
+    }
+    if ed.palette_kind == PALETTE_GIT_HISTORY {
+        header = "History  ·  " + ed.git_history_path + "  ·  " + to_string(ed.palette_items.len() as i64) + " commits"
+    }
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(plain_span_widget(header, theme.muted_foreground, 12.0f32))
+
+    let qprefix = if ed.palette_kind == PALETTE_RENAME {
+        "Rename: "
+    } else if ed.palette_kind == PALETTE_COMMIT {
+        "Message: "
+    } else if ed.palette_kind == PALETTE_GIT_DIFF {
+        "Diff  "
+    } else if ed.palette_kind == PALETTE_PROJECT_REPLACE && ed.replace_field {
+        "  "
+    } else {
+        "> "
+    }
+    let mut qspans: Vec<TextSpan> = Vec::new()
+    let qfrag = ui`<span text="${qprefix + ed.palette_query}" color="${theme.foreground}"/>`
+    for sp in qfrag {
+        qspans.push(sp)
+    }
+    let qw = single(ui`<rich-spans size="14" wrap="false">...${qspans}</rich-spans>`)
+    let mut qkids: Vec<Widget> = Vec::new()
+    qkids.push(qw)
+    kids.push(single(ui`<container direction="row" w_fill h="30" p="6" bg="${theme.muted}" rounded="4">...${qkids}</container>`))
+    if ed.palette_kind == PALETTE_PROJECT_REPLACE {
+        let rprefix = if ed.replace_field { "> " } else { "  " }
+        let mut rspans: Vec<TextSpan> = Vec::new()
+        let rfrag = ui`<span text="${rprefix + ed.replace_text}" color="${theme.foreground}"/>`
+        for sp in rfrag {
+            rspans.push(sp)
+        }
+        let rw = single(ui`<rich-spans size="14" wrap="false">...${rspans}</rich-spans>`)
+        let mut rkids: Vec<Widget> = Vec::new()
+        rkids.push(rw)
+        kids.push(single(ui`<container direction="row" w_fill h="30" p="6" bg="${theme.muted}" rounded="4">...${rkids}</container>`))
+    }
+    if ed.palette_kind == PALETTE_PROJECT_SEARCH || ed.palette_kind == PALETTE_PROJECT_REPLACE {
+        let cs = if ed.search_case_sensitive { "ON" } else { "off" }
+        let ww = if ed.search_whole_word { "ON" } else { "off" }
+        let rx = if ed.search_regex { "ON" } else { "off" }
+        let opt_line = "Case " + cs + " · Word " + ww + " · Regex " + rx + "  (Alt+C / Alt+W / Alt+R)"
+        kids.push(plain_span_widget(opt_line, theme.muted_foreground, 12.0f32))
+    }
+
+    let mut max_rows = 8usize
+    if ed.palette_kind == PALETTE_GIT_DIFF {
+        max_rows = 14usize
+    }
+    let n = ed.palette_items.len()
+    if ed.palette_kind == PALETTE_RENAME {
+        kids.push(plain_span_widget("Enter: apply rename · Esc: cancel", theme.muted_foreground, 12.0f32))
+    } else if ed.palette_kind == PALETTE_COMMIT {
+        kids.push(plain_span_widget("Enter: commit · Esc: cancel", theme.muted_foreground, 12.0f32))
+    } else if ed.palette_kind == PALETTE_GIT_DIFF {
+        kids.push(plain_span_widget("↑/↓ scroll diff · Esc: close", theme.muted_foreground, 12.0f32))
+    } else if ed.palette_kind == PALETTE_GIT_HISTORY {
+        kids.push(plain_span_widget("Enter: select commit · Esc: close", theme.muted_foreground, 12.0f32))
+    } else if ed.palette_kind == PALETTE_GIT_STATUS {
+        kids.push(plain_span_widget("Enter: open · Alt+S stage/unstage · Alt+G diff · Esc: close", theme.muted_foreground, 12.0f32))
+    }
+    if ed.palette_kind == PALETTE_RENAME || ed.palette_kind == PALETTE_COMMIT {
+        // 输入型浮层不显示候选列表
+    } else if n == 0usize {
+        kids.push(plain_span_widget("No matches", theme.muted_foreground, 13.0f32))
+    } else {
+        let mut start = 0usize
+        if ed.palette_selected >= max_rows {
+            start = ed.palette_selected + 1usize - max_rows
+        }
+        let mut i = start
+        while i < n && i < start + max_rows {
+            let item = ed.palette_items[i]
+            let selected = i == ed.palette_selected
+            let prefix = if selected { "> " } else { "  " }
+            if ed.palette_kind == PALETTE_GIT_DIFF {
+                kids.push(git_diff_row_widget(prefix, item, selected, theme))
+            } else {
+                let label = if ed.palette_kind == PALETTE_COMMANDS { command_title(item) } else { item }
+                let hint = if ed.palette_kind == PALETTE_COMMANDS { ed.action_hint(item) } else { "" }
+                kids.push(palette_row_widget(prefix, label, hint, selected, theme))
+            }
+            i = i + 1usize
+        }
+    }
+    return single(ui`<container absolute w="${pw}" h="${ph}" p="12" gap="6" bg="${panel_background(theme)}" rounded="8" justify_self_center offset_y="64">...${kids}</container>`)
+}

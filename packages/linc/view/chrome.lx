@@ -1,0 +1,119 @@
+// Linc 视图模块 @view::chrome：顶栏总装：build_chrome_at / build_chrome。
+
+use @editor::Editor
+use @fileicons::file_icon_color
+use @fileicons::file_icon_monogram
+use @fileicons::file_icon_name
+use @tab_bar::TabItem
+use lxui::color::Color
+use lxui::dsl::boxed
+use lxui::dsl::canvas
+use lxui::dsl::column
+use lxui::dsl::container
+use lxui::dsl::hud
+use lxui::dsl::icon
+use lxui::dsl::image
+use lxui::dsl::rich_spans
+use lxui::dsl::row
+use lxui::dsl::scroll
+use lxui::dsl::separator
+use lxui::dsl::segmented_slider
+use lxui::dsl::sidebar_item
+use lxui::dsl::single
+use lxui::dsl::span
+use lxui::dsl::tabs
+use lxui::dsl::text
+use lxui::dsl::transition
+use lxui::segmented_slider::SegmentedSliderItem
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @view::chrome::controls::CHROME_HOVER_FILES
+use @view::chrome::controls::CHROME_HOVER_NEW_TAB
+use @view::chrome::controls::CHROME_HOVER_SCM
+use @view::chrome::controls::CHROME_HOVER_TOGGLE
+use @view::chrome::controls::CHROME_TOGGLE_SIZE
+use @view::chrome::controls::CHROME_TOGGLE_X
+use @view::chrome::controls::SIDEBAR_VIEW_GAP
+use @view::chrome::controls::SIDEBAR_VIEW_PAD
+use @view::chrome::controls::SIDEBAR_VIEW_SIZE
+use @view::chrome::controls::SIDEBAR_VIEW_SLIDER_KEY
+use @view::chrome::controls::SIDEBAR_VIEW_X
+use @view::chrome::tabs::tabs_left
+use @view::layout::CHROME_EVENT_H
+use @view::layout::chrome_center_y
+use @view::layout::sidebar_progress
+use @view::layout::tabs_top
+
+/// 沉浸式顶栏（参照 Winc）：交通灯（系统绘制在左侧）之后依次是侧栏折叠按钮、
+/// 侧栏标题 EXPLORER（侧栏显示时）与编辑区标签胶囊；标签采用自适应宽度、文件类型图标、
+/// 活动标签圆角高亮 + 关闭按钮，尾部带“+”按钮。所有元素绝对定位，垂直中心统一取
+/// `chrome_center_y()`（标签胶囊中心 24），侧栏折叠前后左侧控件与标签栏保持同一水平线。
+fn build_chrome(ed: &Editor, theme: &Theme): Widget {
+    return build_chrome_at(ed, theme, 0.0f32)
+}
+
+pub fn build_chrome_at(ed: &Editor, theme: &Theme, x_shift: f32): Widget {
+    let mut kids: Vec<Widget> = Vec::new()
+    // 侧栏折叠/展开按钮（位于交通灯右侧；隐藏侧栏后仍保留，用于重新展开）。
+    let toggle_hovered = ed.chrome_hover == CHROME_HOVER_TOGGLE
+    let mut toggle_bg: Color? = None
+    if toggle_hovered {
+        toggle_bg = Some(theme.foreground.alpha(0.08f32))
+    }
+    let center_y = chrome_center_y()
+    let toggle_top = center_y - CHROME_TOGGLE_SIZE * 0.5f32
+    let toggle_icon = if ed.show_sidebar { "sidebar" } else { "sidebar_collapsed" }
+    let toggle_color = if toggle_hovered { theme.foreground } else { theme.muted_foreground }
+    kids.push(single(ui`<container direction="row" absolute left="${CHROME_TOGGLE_X + x_shift}" top="${toggle_top}" w="${CHROME_TOGGLE_SIZE}" h="${CHROME_TOGGLE_SIZE}" justify_center items_center rounded="6" bg="${toggle_bg}">
+        <icon src="${toggle_icon}" size="16" text_color="${toggle_color}"/>
+    </container>`))
+
+    // 侧栏视图切换：参照 Winc 活动栏的图标组，用「文件 / Git」两个并排图标在 EXPLORER 与
+    // Source Control 之间切换；图标组随侧栏展开进度淡入，窄于 0.86 时不画。
+    let sp = sidebar_progress(ed)
+    if sp >= 0.86f32 {
+        let mut view_items: Vec<SegmentedSliderItem> = Vec::new()
+        view_items.push(SegmentedSliderItem { icon: "files", label: "" })
+        view_items.push(SegmentedSliderItem { icon: "git_branch", label: "" })
+        let mut view_selected = 0i64
+        if ed.sidebar_git {
+            view_selected = 1i64
+        }
+        let mut view_hover = -1i32
+        if ed.chrome_hover == CHROME_HOVER_FILES {
+            view_hover = 0i32
+        } else if ed.chrome_hover == CHROME_HOVER_SCM {
+            view_hover = 1i32
+        }
+        let group_left = SIDEBAR_VIEW_X - SIDEBAR_VIEW_PAD
+        let group_top = center_y - SIDEBAR_VIEW_SIZE * 0.5f32 - SIDEBAR_VIEW_PAD
+        kids.push(single(ui`<segmented-slider selected="${view_selected}" hover="${view_hover}" items="${view_items}" item_w="${SIDEBAR_VIEW_SIZE}" item_h="${SIDEBAR_VIEW_SIZE}" gap="${SIDEBAR_VIEW_GAP}" pad="${SIDEBAR_VIEW_PAD}" theme="${*theme}" absolute left="${group_left + x_shift}" top="${group_top}" key="${SIDEBAR_VIEW_SLIDER_KEY}"/>`))
+    }
+
+    // 标签栏复用公共控件 tab_bar.lx：与终端面板同一套自适应宽度、胶囊渲染与“+”按钮。
+    let mut items: Vec<TabItem> = Vec::new()
+    let mut ti = 0usize
+    while ti < ed.docs.len() {
+        let name = ed.docs[ti].display_name()
+        let active = ti == ed.workspace.active
+        let dirty = ed.docs[ti].is_dirty()
+        items.push(TabItem {
+            label: name,
+            active: active,
+            dirty: dirty,
+            monogram: file_icon_monogram(name),
+            icon_name: file_icon_name(name),
+            icon_color: file_icon_color(name, theme),
+        })
+        ti = ti + 1usize
+    }
+    let new_hovered = ed.chrome_hover == CHROME_HOVER_NEW_TAB
+    let tab_widgets = @tab_bar::tab_bar_widgets(&items, tabs_left(ed) + x_shift, tabs_top(), ed.tab_hover, ed.tab_close_hover, new_hovered, theme)
+    let mut twi = 0usize
+    while twi < tab_widgets.len() {
+        kids.push(tab_widgets[twi])
+        twi = twi + 1usize
+    }
+
+    return single(ui`<container direction="stack" w_fill h="${CHROME_EVENT_H}" overflow_hidden>...${kids}</container>`)
+}

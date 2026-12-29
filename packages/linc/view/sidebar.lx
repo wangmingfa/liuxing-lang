@@ -1,0 +1,96 @@
+// Linc 视图模块 @view::sidebar：侧栏总装：build_sidebar_children。
+
+use @editor::Editor
+use @fileicons::file_icon_color
+use @fileicons::file_icon_monogram
+use @fileicons::file_icon_name
+use @fileicons::folder_icon_color
+use @fileicons::folder_icon_name
+use lxui::color::Color
+use lxui::dsl::boxed
+use lxui::dsl::canvas
+use lxui::dsl::column
+use lxui::dsl::container
+use lxui::dsl::hud
+use lxui::dsl::icon
+use lxui::dsl::image
+use lxui::dsl::rich_spans
+use lxui::dsl::row
+use lxui::dsl::scroll
+use lxui::dsl::separator
+use lxui::dsl::segmented_slider
+use lxui::dsl::sidebar_item
+use lxui::dsl::single
+use lxui::dsl::span
+use lxui::dsl::tabs
+use lxui::dsl::text
+use lxui::dsl::transition
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @view::layout::SIDEBAR_ITEM_H
+use @view::layout::SIDEBAR_ROW_PAD_L
+use @view::layout::SIDEBAR_ROW_PAD_R
+use @view::scroll::sidebar_scrollbar_geom
+use @view::sidebar::scm::build_scm_nodes
+use @view::widgets::file_monogram_widget
+use @view::widgets::plain_span_widget
+
+pub fn build_sidebar_children(ed: &Editor, height: f32, scale: f32, theme: &Theme): Vec<Widget> {
+    let mut file_nodes: Vec<Widget> = Vec::new()
+    if ed.sidebar_git {
+        file_nodes = build_scm_nodes(ed, theme)
+    } else {
+        let mut fi = 0usize
+        while fi < ed.workspace.tree.len() {
+            let ent = &ed.workspace.tree[fi]
+            let active = ed.has_active() && ed.workspace.active_path() == ent.path
+            let mut row_pad = SIDEBAR_ROW_PAD_L
+            let mut di = 0usize
+            while di < ent.depth {
+                row_pad = row_pad + 12.0f32
+                di = di + 1usize
+            }
+            let mut row_kids: Vec<Widget> = Vec::new()
+            if ent.is_dir {
+                let expanded = ed.workspace.is_expanded(ent.path)
+                let chevron = if expanded { "chevron_down" } else { "chevron_right" }
+                row_kids.push(single(ui`<icon src="${chevron}" size="16" text_color="${theme.muted_foreground}"/>`))
+                // 文件夹图标区分展开（folder_open）与折叠（folder），与 Winc 文件树一致。
+                row_kids.push(single(ui`<icon src="${folder_icon_name(expanded)}" size="16" text_color="${folder_icon_color(theme)}"/>`))
+            } else {
+                // 文件行留出与展开箭头等宽的占位，使文件图标与文件夹图标同列、名字同列。
+                row_pad = row_pad + 18.0f32
+                let mono = file_icon_monogram(ent.name)
+                if mono.len() > 0usize {
+                    row_kids.push(file_monogram_widget(mono, file_icon_color(ent.name, theme)))
+                } else {
+                    row_kids.push(single(ui`<icon src="${file_icon_name(ent.name)}" size="16" text_color="${file_icon_color(ent.name, theme)}"/>`))
+                }
+            }
+            row_kids.push(plain_span_widget(ent.name, theme.foreground, 13.0f32))
+            let mut row_bg: Color? = None
+            if active {
+                row_bg = Some(theme.selection)
+            } else if ed.sidebar_hover == fi as i32 {
+                // 参考 Winc 文件树 hover：非选中行叠加约 6% 前景色的圆角浅底，选中行保持主题蓝底优先。
+                row_bg = Some(theme.foreground.alpha(0.06f32))
+            }
+            file_nodes.push(single(ui`<container direction="row" w_fill h="${SIDEBAR_ITEM_H}" pl="${row_pad}" pr="${SIDEBAR_ROW_PAD_R}" gap="2" rounded="6" bg="${row_bg}">...${row_kids}</container>`))
+            fi = fi + 1
+        }
+        if file_nodes.len() == 0 {
+            file_nodes.push(plain_span_widget("No files", theme.muted_foreground, 12.0f32))
+        }
+    }
+
+    let mut side_children: Vec<Widget> = Vec::new()
+    // “EXPLORER”标题移到沉浸式顶栏（与交通灯/折叠按钮同一行），文件树从顶栏下方直接开始。
+    let sb_geom = sidebar_scrollbar_geom(ed, height)
+    let sb_offset_px = (sb_geom.offset as f32 * scale + 0.5f32) as i32
+    let side_content = single(ui`<container w_fill h_fill overflow_hidden scroll_both="true" scroll_x="0" scroll_y="${sb_offset_px}">...${file_nodes}</container>`)
+    let mut side_stack: Vec<Widget> = Vec::new()
+    side_stack.push(side_content)
+    side_children.push(single(ui`<container direction="stack" w_fill h_fill>...${side_stack}</container>`))
+
+    return side_children
+}

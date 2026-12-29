@@ -16754,23 +16754,50 @@ impl Checker {
             return self
                 .dyn_method_call(&tr, &bs, &recv, name, args, labels, call_span, base, &deref);
         }
-        // §16.6 / §17.3：TaskHandle 上唯一的方法是显式 `cancel()`（协作式取消）
-        if let Ty::Named { name: tyname, .. } = &deref
+        // §16.6 / §17.3：TaskHandle 方法：取消、非阻塞消费、解绑与状态查询。
+        if let Ty::Named {
+            name: tyname,
+            args: targs,
+        } = &deref
             && tyname == "TaskHandle"
         {
-            if name != "cancel" {
-                self.err(
-                    "LX0287",
-                    format!(
-                        "`TaskHandle` 只支持 `cancel()` 方法，实际是 `{name}`（取结果用 `await`）"
-                    ),
-                );
-                return Ty::Error;
+            if !args.is_empty()
+                && matches!(
+                    name,
+                    "cancel"
+                        | "detach"
+                        | "retain_watch"
+                        | "release_watch"
+                        | "is_finished"
+                        | "has_failed"
+                        | "was_cancelled"
+                        | "failure_message"
+                        | "try_take"
+                )
+            {
+                self.err("LX0210", format!("`{name}` 不需要参数"));
             }
-            if !args.is_empty() {
-                self.err("LX0210", "`cancel` 不需要参数");
-            }
-            return Ty::Unit;
+            return match name {
+                "cancel" | "detach" | "retain_watch" | "release_watch" => Ty::Unit,
+                "is_finished" | "has_failed" | "was_cancelled" => Ty::Bool,
+                "failure_message" => Ty::Str,
+                "try_take" => {
+                    let inner = targs.first().cloned().unwrap_or(Ty::Unit);
+                    Ty::Named {
+                        name: "Option".into(),
+                        args: vec![inner],
+                    }
+                }
+                _ => {
+                    self.err(
+                        "LX0287",
+                        format!(
+                            "`TaskHandle` 没有方法 `{name}`；可用 `cancel()`、`detach()`、`retain_watch()`、`release_watch()`、`is_finished()`、`has_failed()`、`was_cancelled()`、`failure_message()`、`try_take()` 或 `await`"
+                        ),
+                    );
+                    Ty::Error
+                }
+            };
         }
         // 子进程：spawn_process(cmd, args, capture) → Result<ProcHandle, str>；
         // spawn_process_or_panic 便利入口（直接给句柄）；wait/output/kill 是

@@ -1,0 +1,216 @@
+// lxui::task 示例：后台计算、UI 线程回调、槽位覆盖、取消、超时与子进程适配。
+use lxui::task::TaskOutcome
+use lxui::task::UiTasks
+use lxui::task::new_ui_tasks
+use lxui::task::watch
+use lxui::task::spawn_process_task
+use lxui::async_job::clear_process_backend
+use lxui::async_job::set_process_backend
+
+struct FakeProc {
+    id: i64,
+    used: bool,
+    pos: usize,
+    polls_left: i32,
+    code: i64,
+}
+
+let mut fake_procs: Vec<FakeProc> = Vec::new()
+let mut fake_next_id: i64 = 1
+
+fn fake_find(id: i64): i64 {
+    let mut i = 0usize
+    while i < fake_procs.len() {
+        if fake_procs[i].id == id && fake_procs[i].used {
+            return i as i64
+        }
+        i = i + 1usize
+    }
+    return -1i64
+}
+
+fn fake_spawn(command: str): i64 {
+    let mut polls_left = 1i32
+    let mut code = 0i64
+    if command == "slow" {
+        polls_left = 5i32
+    } else if command == "exit7" {
+        code = 7i64
+    }
+    let id = fake_next_id
+    fake_next_id = fake_next_id + 1i64
+    fake_procs.push(FakeProc { id: id, used: true, pos: 0usize, polls_left: polls_left, code: code })
+    return id
+}
+
+fn fake_read(handle: i64): Vec<u8> {
+    let mut out: Vec<u8> = Vec::new()
+    let idx = fake_find(handle)
+    if idx < 0i64 { return out }
+    let ui = idx as usize
+    if fake_procs[ui].pos == 0usize {
+        out.push(111u8)
+        out.push(107u8)
+        fake_procs[ui].pos = 2usize
+    }
+    return out
+}
+
+fn fake_alive(handle: i64): bool {
+    let idx = fake_find(handle)
+    if idx < 0i64 { return false }
+    let ui = idx as usize
+    if fake_procs[ui].polls_left <= 0i32 { return false }
+    fake_procs[ui].polls_left = fake_procs[ui].polls_left - 1i32
+    return fake_procs[ui].polls_left > 0i32
+}
+
+fn fake_close(handle: i64): i64 {
+    let idx = fake_find(handle)
+    if idx < 0i64 { return -1i64 }
+    let ui = idx as usize
+    fake_procs[ui].used = false
+    return fake_procs[ui].code
+}
+
+fn fake_terminate(handle: i64) {
+    let idx = fake_find(handle)
+    if idx >= 0i64 {
+        fake_procs[idx as usize].polls_left = 0i32
+    }
+}
+
+struct Demo {
+    value: i32,
+    events: i64,
+    cancelled: i64,
+    timed_out: i64,
+    failed: str,
+    proc_state: i32,
+    proc_out: str,
+    proc_code: i64,
+}
+
+fn on_calc(s: &mut Demo, out: lxui::task::TaskOutcome<i32>) {
+    match out {
+        TaskOutcome::Ok(v) => { s.value = v; s.events += 1 },
+        TaskOutcome::Failed(_) => { s.value = -1; s.events += 1 },
+        TaskOutcome::Cancelled => { s.cancelled += 1; s.events += 1 },
+        TaskOutcome::TimedOut => { s.timed_out += 1; s.events += 1 },
+    }
+}
+
+fn on_fail(s: &mut Demo, out: lxui::task::TaskOutcome<i32>) {
+    match out {
+        TaskOutcome::Failed(msg) => { s.failed = msg; s.events += 1 },
+        TaskOutcome::Ok(_) => { s.failed = "unexpected-ok"; s.events += 1 },
+        TaskOutcome::Cancelled => { s.failed = "unexpected-cancel"; s.events += 1 },
+        TaskOutcome::TimedOut => { s.failed = "unexpected-timeout"; s.events += 1 },
+    }
+}
+
+fn on_proc(s: &mut Demo, out: lxui::task::TaskOutcome<lxui::task::ProcessOutput>) {
+    match out {
+        TaskOutcome::Ok(out) => {
+            s.proc_state = 1
+            s.proc_out = out.stdout
+            s.proc_code = out.code
+            s.events += 1
+        },
+        TaskOutcome::Failed(msg) => { s.proc_state = 2; s.failed = msg; s.events += 1 },
+        TaskOutcome::Cancelled => { s.proc_state = 3; s.events += 1 },
+        TaskOutcome::TimedOut => { s.proc_state = 4; s.events += 1 },
+    }
+}
+
+fn main() {
+    let mut st = Demo {
+        value: 0,
+        events: 0,
+        cancelled: 0,
+        timed_out: 0,
+        failed: "",
+        proc_state: 0,
+        proc_out: "",
+        proc_code: -1,
+    }
+    let mut tasks: UiTasks<Demo> = new_ui_tasks(&mut st)
+
+    // 1) 基础后台计算 + 完成后在 UI 线程回调
+    let n = 21
+    let h = spawn_blocking { n * 2 }
+    let id = watch(&mut tasks, h, Some("calc"), 0i64, on_calc)
+    let mut waits = 0
+    while tasks.poll(&mut st, 100i64) == 0i64 && waits < 200000000 {
+        waits += 1
+    }
+    assert(st.value == 42i32 && st.events == 1i64 && tasks.entry_count() == 0usize)
+
+    // 2) 同 key 最新覆盖：旧任务被取消且不回调，只回调最新任务
+    let a = spawn_blocking { 11 }
+    let _ = watch(&mut tasks, a, Some("same"), 0i64, on_calc)
+    let b = spawn_blocking { 22 }
+    let _ = watch(&mut tasks, b, Some("same"), 0i64, on_calc)
+    let mut g1 = 0
+    while tasks.entry_count() > 0usize && g1 < 1000 {
+        let _ = tasks.poll(&mut st, 100i64)
+        g1 += 1
+    }
+    assert(st.value == 22i32 && st.events == 2i64 && st.cancelled == 0i64)
+
+    // 3) 显式取消：不触发回调
+    let c = spawn_blocking { 33 }
+    let cid = watch(&mut tasks, c, Some("cancel-me"), 0i64, on_calc)
+    tasks.cancel(cid)
+    let mut g1 = 0
+    while tasks.entry_count() > 0usize && g1 < 1000 {
+        let _ = tasks.poll(&mut st, 100i64)
+        g1 += 1
+    }
+    assert(st.value == 22i32 && st.events == 2i64 && st.cancelled == 0i64)
+
+    // 4) 超时：首次 poll 开始计时，到点只回调一次 TimedOut
+    let d = spawn_blocking {
+        let mut spin = 0
+        while !check_cancelled() { spin += 1 }
+        44
+    }
+    let _ = watch(&mut tasks, d, Some("timeout-me"), 5i64, on_calc)
+    let _ = tasks.poll(&mut st, 100i64)
+    let _ = tasks.poll(&mut st, 200i64)
+    assert(st.timed_out == 1i64 && st.events == 3i64 && tasks.entry_count() == 0usize)
+
+    // 5) 后台任务失败：映射为 Failed，不阻塞 UI
+    let e = spawn_blocking {
+        panic("boom")
+        1i32
+    }
+    let _ = watch(&mut tasks, e, Some("fail"), 0i64, on_fail)
+    let mut g1 = 0
+    while tasks.entry_count() > 0usize && g1 < 1000 {
+        let _ = tasks.poll(&mut st, 100i64)
+        g1 += 1
+    }
+    assert(st.failed == "boom" && st.events == 4i64)
+
+    // 6) 子进程适配：假后端分帧推进，完成后在 UI 线程回调并带出退出码/输出
+    set_process_backend(fake_spawn, fake_read, fake_alive, fake_close, fake_terminate)
+    let _ = spawn_process_task(&mut tasks, "slow", Some("proc"), 0i64, on_proc)
+    let mut g2 = 0
+    while tasks.entry_count() > 0usize && g2 < 1000 {
+        let _ = tasks.poll(&mut st, 100i64)
+        g2 += 1
+    }
+    assert(st.proc_state == 1i32 && st.proc_out == "ok" && st.proc_code == 0i64 && st.events == 5i64 && tasks.entry_count() == 0usize)
+
+    // 7) 未安装平台后端：异步返回 Failed，不阻塞 UI
+    clear_process_backend()
+    let _ = spawn_process_task(&mut tasks, "true", Some("proc2"), 0i64, on_proc)
+    let mut g3 = 0
+    while tasks.entry_count() > 0usize && g3 < 1000 {
+        let _ = tasks.poll(&mut st, 100i64)
+        g3 += 1
+    }
+    assert(st.proc_state == 2i32 && st.events == 6i64 && tasks.entry_count() == 0usize)
+    println("task_demo=ok")
+}

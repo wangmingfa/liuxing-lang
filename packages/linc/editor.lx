@@ -7,6 +7,9 @@
 /// 侧栏折叠/展开过渡时长（毫秒）；事件循环以 ~16ms 轮询推进并触发重绘。
 pub const SIDEBAR_ANIM_MS: i64 = 180i64
 
+/// 鼠标停在标识符上多久后自动请求 LSP hover（毫秒）。
+pub const MOUSE_HOVER_DELAY_MS: i64 = 300i64
+
 use @config::Config
 use @async_proc::ensure_async_process_backend
 use core::json::Json
@@ -553,6 +556,15 @@ pub struct Editor {
     pub lsp_last_error: str,
     /// 最近一次 hover 结果与补全弹层状态。
     pub lsp_hover: str,
+    /// 当前 hover 浮层是否由鼠标停驻触发（决定用贴近指针的提示卡而非居中面板）。
+    pub lsp_hover_from_mouse: bool,
+    /// 鼠标悬停等待状态：目标行列（-1 表示无）、触发截止时间、指针坐标与请求代数。
+    pub mouse_hover_line: i64,
+    pub mouse_hover_col: i64,
+    pub mouse_hover_deadline_ms: i64,
+    pub mouse_hover_x: f32,
+    pub mouse_hover_y: f32,
+    pub mouse_hover_gen: i64,
     pub lsp_completions: Vec<LspCompletionItem>,
     pub lsp_completion_all: Vec<LspCompletionItem>,
     pub lsp_completion_prefix: str,
@@ -719,6 +731,13 @@ impl Editor {
             lsp_request_timeout_ms: 5000i64,
             lsp_last_error: "",
             lsp_hover: "",
+            lsp_hover_from_mouse: false,
+            mouse_hover_line: -1i64,
+            mouse_hover_col: -1i64,
+            mouse_hover_deadline_ms: 0i64,
+            mouse_hover_x: 0.0f32,
+            mouse_hover_y: 0.0f32,
+            mouse_hover_gen: 0i64,
             lsp_completions: Vec::new(),
             lsp_completion_all: Vec::new(),
             lsp_completion_prefix: "",
@@ -5049,6 +5068,11 @@ impl Editor {
             self.lsp_completion_open = false
             self.lsp_completion_index = 0usize
             self.lsp_hover = ""
+            self.lsp_hover_from_mouse = false
+            self.mouse_hover_line = -1i64
+            self.mouse_hover_col = -1i64
+            self.mouse_hover_deadline_ms = 0i64
+            self.mouse_hover_gen = self.mouse_hover_gen + 1i64
             self.lsp_diagnostic_all = Vec::new()
             self.lsp_diagnostic_entries = Vec::new()
             self.lsp_code_actions = Vec::new()
@@ -5094,6 +5118,11 @@ impl Editor {
         self.lsp_completion_open = false
         self.lsp_completion_index = 0usize
         self.lsp_hover = ""
+        self.lsp_hover_from_mouse = false
+        self.mouse_hover_line = -1i64
+        self.mouse_hover_col = -1i64
+        self.mouse_hover_deadline_ms = 0i64
+        self.mouse_hover_gen = self.mouse_hover_gen + 1i64
         self.lsp_diagnostic_all = Vec::new()
         self.lsp_diagnostic_entries = Vec::new()
         self.lsp_code_actions = Vec::new()
@@ -5278,25 +5307,150 @@ impl Editor {
         }
     }
 
-    fn lsp_request_hover(&mut self): bool {
-        let cap_ok = self.lsp.caps.hover
-        if !self.lsp_require(cap_ok, "hover") {
+    fn mouse_hover_tag(&self): str {
+        return "mouse:" + to_string(self.mouse_hover_gen)
+    }
+
+    /// 取消并移除尚未返回的鼠标来源 hover 请求（不碰键盘触发的 hover 请求）。
+    fn mouse_hover_cancel_inflight(&mut self) {
+        let mut keep: Vec<LspPendingRequest> = Vec::new()
+        while self.lsp_pending.len() > 0usize {
+            let removed = self.lsp_pending.remove(0)
+            match removed {
+                Some(p) => {
+                    if p.kind == "hover" && p.extra.starts_with("mouse:") {
+                        let _ = self.lsp.cancel_request(p.id)
+                    } else {
+                        keep.push(p)
+                    }
+                },
+                None => {},
+            }
+        }
+        self.lsp_pending = keep
+    }
+
+    fn mouse_hover_reset(&mut self) {
+        self.mouse_hover_gen = self.mouse_hover_gen + 1i64
+        self.mouse_hover_cancel_inflight()
+        self.mouse_hover_line = -1i64
+        self.mouse_hover_col = -1i64
+        self.mouse_hover_deadline_ms = 0i64
+    }
+
+    /// 清除鼠标悬停调度、在途请求与鼠标来源的 hover 浮层；返回是否有可见变化。
+    fn clear_mouse_hover(&mut self): bool {
+        self.mouse_hover_reset()
+        let mut changed = false
+        if self.lsp_hover_from_mouse {
+            self.lsp_hover = ""
+            changed = true
+        }
+        self.lsp_hover_from_mouse = false
+        return changed
+    }
+
+    /// 鼠标移动后更新悬停目标；`line < 0` 表示指针不在可悬停的代码文本上。
+    fn set_mouse_hover(&mut self, line: i64, col: i64, mx: f32, my: f32): bool {
+        let mut valid = line >= 0i64 && col >= 0i64 && self.lsp_enabled && self.lsp.caps.hover && self.has_active()
+        if valid {
+            if self.settings_open || self.palette_kind != PALETTE_NONE || self.tab_menu.open || self.lsp_completion_open || self.lsp_signature.len() > 0usize {
+                valid = false
+            }
+        }
+        if valid {
+            let doc = &self.docs[self.workspace.active]
+            if doc.path.len() == 0usize || line >= doc.line_count() as i64 || doc.is_folded(line as usize) {
+                valid = false
+            } else {
+                let ltext = doc.buffer.line(line as usize)
+                let chars: Vec<char> = ltext.chars().collect()
+                let ci = col as usize
+                if ci >= chars.len() || !is_word_char(chars[ci]) {
+                    valid = false
+                }
+            }
+        }
+        if !valid {
+            return self.clear_mouse_hover()
+        }
+        if line == self.mouse_hover_line && col == self.mouse_hover_col {
+            return false
+        }
+        let mut changed = false
+        if self.lsp_hover_from_mouse {
+            self.lsp_hover = ""
+            self.lsp_hover_from_mouse = false
+            changed = true
+        }
+        self.mouse_hover_gen = self.mouse_hover_gen + 1i64
+        self.mouse_hover_cancel_inflight()
+        self.mouse_hover_line = line
+        self.mouse_hover_col = col
+        self.mouse_hover_deadline_ms = (monotonic_ms() as i64) + MOUSE_HOVER_DELAY_MS
+        self.mouse_hover_x = mx
+        self.mouse_hover_y = my
+        return changed
+    }
+
+    /// 驱动鼠标悬停计时：到达截止时间后按固定行列请求 hover（不移动光标）。
+    fn lsp_tick_mouse_hover(&mut self): bool {
+        if !self.lsp_enabled || self.mouse_hover_deadline_ms <= 0i64 {
+            return false
+        }
+        let now = monotonic_ms() as i64
+        if now < self.mouse_hover_deadline_ms {
+            return false
+        }
+        self.mouse_hover_deadline_ms = 0i64
+        if self.mouse_hover_line < 0i64 || !self.has_active() {
+            return false
+        }
+        let line_i = self.mouse_hover_line
+        let doc = &self.docs[self.workspace.active]
+        if line_i >= doc.line_count() as i64 {
+            return false
+        }
+        let ltext = doc.buffer.line(line_i as usize)
+        let character = utf16_col_from_cp(ltext, self.mouse_hover_col as usize)
+        let extra = self.mouse_hover_tag()
+        let _ = self.lsp_request_hover_at(line_i, character, extra, true)
+        return false
+    }
+
+    fn lsp_request_hover_at(&mut self, line: i64, character: i64, extra: str, quiet: bool): bool {
+        if !self.lsp_enabled || !self.has_active() || !self.lsp.caps.hover {
+            return false
+        }
+        if self.docs[self.workspace.active].path.len() == 0usize {
             return false
         }
         let _ = self.lsp_sync_documents()
         let uri = self.lsp_active_uri()
-        let line = self.lsp_cursor_line()
-        let character = self.lsp_cursor_character()
         let params = hover_params(uri, line, character)
         let id = self.lsp.send_request("textDocument/hover", params) or { {
                 self.lsp_record_error("LSP hover", e)
                 return false
             } }
         {
-            self.lsp_push_pending(id, "hover", uri, "")
-            self.status = "LSP hover…"
+            self.lsp_push_pending(id, "hover", uri, extra)
+            if !quiet {
+                self.status = "LSP hover…"
+            }
             return true
         }
+    }
+
+    fn lsp_request_hover(&mut self): bool {
+        let cap_ok = self.lsp.caps.hover
+        if !self.lsp_require(cap_ok, "hover") {
+            return false
+        }
+        // 键盘触发的 hover 接管浮层，取消鼠标悬停计时/请求。
+        let _ = self.clear_mouse_hover()
+        let line = self.lsp_cursor_line()
+        let character = self.lsp_cursor_character()
+        return self.lsp_request_hover_at(line, character, "", false)
     }
 
     fn lsp_request_definition(&mut self): bool {
@@ -5521,6 +5675,7 @@ impl Editor {
         }
         let had = self.lsp_pending.len() > 0
         self.lsp_pending = Vec::new()
+        self.mouse_hover_reset()
         if had {
             self.status = "LSP requests cancelled"
         }
@@ -5549,6 +5704,8 @@ impl Editor {
         self.lsp_completion_open = false
         self.lsp_hover = ""
         self.lsp_signature = ""
+        self.lsp_hover_from_mouse = false
+        self.mouse_hover_reset()
         return was
     }
 
@@ -6072,16 +6229,32 @@ impl Editor {
             }
         }
         if kind == "hover" {
+            let is_mouse = extra.starts_with("mouse:")
+            if is_mouse && extra != self.mouse_hover_tag() {
+                return false
+            }
             let text = parse_hover_response(msg) or { {
+                    if is_mouse {
+                        self.lsp_hover = ""
+                        self.lsp_hover_from_mouse = false
+                    }
                     self.status = "LSP hover: " + e
                     return true
                 } }
             {
                 self.lsp_hover = text
+                self.lsp_hover_from_mouse = is_mouse
+                if is_mouse {
+                    self.mouse_hover_deadline_ms = 0i64
+                }
                 if text.len() > 0 {
-                    self.status = "LSP hover"
+                    if !is_mouse {
+                        self.status = "LSP hover"
+                    }
                 } else {
-                    self.status = "LSP hover: none"
+                    if !is_mouse {
+                        self.status = "LSP hover: none"
+                    }
                 }
                 return true
             }
@@ -6204,6 +6377,7 @@ impl Editor {
             return false
         }
         let mut changed = self.lsp_sync_documents()
+        let _ = self.lsp_tick_mouse_hover()
         let mut steps = 0usize
         while steps < 16usize {
             let next = self.lsp.poll_message(0i32) or { {

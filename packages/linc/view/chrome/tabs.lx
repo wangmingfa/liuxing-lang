@@ -1,0 +1,204 @@
+// Linc 视图模块 @view::chrome::tabs：标签页：编辑器/终端标签几何、命中、悬停与标签菜单。
+
+use @editor::Editor
+use @tab_bar::TabMenuItem
+use @tab_bar::TabItem
+use @terminal_panel::terminal_panel_title
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @view::layout::ISLAND_GAP
+use @view::layout::ISLAND_MARGIN
+use @view::layout::SIDEBAR_WIDTH
+use @view::layout::editor_origin_x
+use @view::layout::sidebar_progress
+use @view::layout::tabs_top
+use @view::layout::terminal_is_visible
+use @view::layout::terminal_top
+
+/// 侧栏隐藏时标签栏的起始 x：让开交通灯与折叠按钮（约 104px）。
+pub const CHROME_TABS_LEFT_HIDDEN: f32 = 104.0f32
+
+pub const TAB_MIN_W: f32 = 96.0f32
+
+pub const TAB_MAX_W: f32 = 220.0f32
+
+pub const TAB_GAP: f32 = 2.0f32
+
+pub const TAB_PAD_L: f32 = 8.0f32
+
+pub const TAB_PAD_R: f32 = 6.0f32
+
+pub const TAB_ICON_W: f32 = 16.0f32
+
+pub const TAB_INNER_GAP: f32 = 5.0f32
+
+pub const TAB_CLOSE_W: f32 = 18.0f32
+
+pub const TAB_CLOSE_H: f32 = 18.0f32
+
+pub const NEW_TAB_W: f32 = 24.0f32
+
+/// 编辑区顶部标签宽度列表（与公共标签栏控件同一套宽度公式）。
+fn editor_tab_widths(ed: &Editor): Vec<f32> {
+    let mut widths: Vec<f32> = Vec::new()
+    let mut i = 0usize
+    while i < ed.docs.len() {
+        let name = ed.docs[i].display_name()
+        widths.push(tab_width_for(name, ed.docs[i].is_dirty()))
+        i = i + 1usize
+    }
+    return widths
+}
+
+/// 标签栏起始 x：侧栏显示时位于右岛内（距岛左 8pt），隐藏时让开交通灯与折叠按钮；
+/// 侧栏过渡期间在两者间随进度平滑插值。
+pub fn tabs_left(ed: &Editor): f32 {
+    let shifted = ISLAND_MARGIN + SIDEBAR_WIDTH + ISLAND_GAP + 8.0f32
+    return CHROME_TABS_LEFT_HIDDEN + (shifted - CHROME_TABS_LEFT_HIDDEN) * sidebar_progress(ed)
+}
+
+/// 终端面板标签栏的窗口坐标（终端岛内边距 8pt；胶囊高 28pt）。
+pub fn terminal_tab_bar_left(ed: &Editor): f32 {
+    return editor_origin_x(ed) + 8.0f32
+}
+
+pub fn terminal_tab_bar_top(height: f32): f32 {
+    return terminal_top(height) + 8.0f32
+}
+
+fn terminal_tab_widths(ed: &Editor): Vec<f32> {
+    let mut widths: Vec<f32> = Vec::new()
+    let mut i = 0usize
+    while i < ed.terminals.len() {
+        let label = terminal_panel_title(&ed.terminals[i])
+        widths.push(@tab_bar::tab_width_for(label, false))
+        i = i + 1usize
+    }
+    return widths
+}
+
+pub fn terminal_tab_items(ed: &Editor, theme: &Theme): Vec<TabItem> {
+    let mut items: Vec<TabItem> = Vec::new()
+    let mut i = 0usize
+    while i < ed.terminals.len() {
+        let active = i == ed.terminal_active
+        let label = terminal_panel_title(&ed.terminals[i])
+        let mut icon_color = theme.muted_foreground
+        if active {
+            icon_color = theme.accent
+        }
+        items.push(TabItem {
+            label: label,
+            active: active,
+            dirty: false,
+            monogram: "",
+            icon_name: "terminal",
+            icon_color: icon_color,
+        })
+        i = i + 1usize
+    }
+    return items
+}
+
+/// 终端标签命中：返回标签索引（窗口坐标），未命中 -1。
+pub fn terminal_tab_index_at(ed: &Editor, x: f32, y: f32, height: f32): i64 {
+    if !terminal_is_visible(ed) {
+        return -1i64
+    }
+    let widths = terminal_tab_widths(ed)
+    return @tab_bar::tab_index_at(&widths, terminal_tab_bar_left(ed), terminal_tab_bar_top(height), x, y)
+}
+
+/// 终端活动标签关闭（×）按钮命中。
+pub fn terminal_tab_close_hit(ed: &Editor, x: f32, y: f32, height: f32): i64 {
+    if !terminal_is_visible(ed) {
+        return -1i64
+    }
+    let widths = terminal_tab_widths(ed)
+    return @tab_bar::tab_close_hit(&widths, terminal_tab_bar_left(ed), terminal_tab_bar_top(height), x, y)
+}
+
+/// 终端标签栏尾部“+”按钮命中。
+pub fn terminal_new_tab_hit(ed: &Editor, x: f32, y: f32, height: f32): bool {
+    if !terminal_is_visible(ed) {
+        return false
+    }
+    let widths = terminal_tab_widths(ed)
+    return @tab_bar::new_tab_hit(&widths, terminal_tab_bar_left(ed), terminal_tab_bar_top(height), x, y)
+}
+
+/// 终端标签悬停索引（-1 = 不在任何终端标签上）。
+pub fn terminal_tab_hover_at(ed: &Editor, x: f32, y: f32, height: f32): i32 {
+    let idx = terminal_tab_index_at(ed, x, y, height)
+    if idx >= 0i64 {
+        return idx as i32
+    }
+    return -1i32
+}
+
+/// 单个标签胶囊宽度（委托公共标签栏控件 `tab_bar.lx`，与终端标签共用同一公式）。
+pub fn tab_width_for(name: str, dirty: bool): f32 {
+    return @tab_bar::tab_width_for(name, dirty)
+}
+
+/// 第 idx 个标签的胶囊宽度（按当前文档名/活动态/脏标记）。
+pub fn tab_width_at(ed: &Editor, idx: usize): f32 {
+    if idx >= ed.docs.len() {
+        return 0.0f32
+    }
+    let name = ed.docs[idx].display_name()
+    return tab_width_for(name, ed.docs[idx].is_dirty())
+}
+
+/// 第 idx 个标签胶囊左边界（窗口坐标）。
+pub fn tab_x_at(ed: &Editor, idx: usize): f32 {
+    let widths = editor_tab_widths(ed)
+    return @tab_bar::tab_x_at(&widths, tabs_left(ed), idx)
+}
+
+/// 最后一个标签右侧的新建/打开标签（+）按钮左边界。
+pub fn new_tab_x(ed: &Editor): f32 {
+    let widths = editor_tab_widths(ed)
+    return @tab_bar::new_tab_x(&widths, tabs_left(ed))
+}
+
+/// 坐标换算：标签栏第几个标签（按各自自适应宽度命中）。
+pub fn tab_index_at(ed: &Editor, x: f32, y: f32): i64 {
+    let widths = editor_tab_widths(ed)
+    return @tab_bar::tab_index_at(&widths, tabs_left(ed), tabs_top(), x, y)
+}
+
+/// 命中任意标签上的关闭（×）按钮：返回标签索引，否则 -1。
+/// 所有标签常显关闭按钮，命中区域为每个胶囊右端的 18×18 方块。
+pub fn tab_close_hit(ed: &Editor, x: f32, y: f32): i64 {
+    let widths = editor_tab_widths(ed)
+    return @tab_bar::tab_close_hit(&widths, tabs_left(ed), tabs_top(), x, y)
+}
+
+/// 标签尾部“+”按钮命中。
+pub fn new_tab_hit(ed: &Editor, x: f32, y: f32): bool {
+    let widths = editor_tab_widths(ed)
+    return @tab_bar::new_tab_hit(&widths, tabs_left(ed), tabs_top(), x, y)
+}
+
+/// 顶栏 hover 的标签索引（-1 = 不在任何标签上）。
+pub fn tab_hover_at(ed: &Editor, x: f32, y: f32): i32 {
+    let idx = tab_index_at(ed, x, y)
+    if idx >= 0i64 {
+        return idx as i32
+    }
+    return -1i32
+}
+
+/// 设置弹窗（参照 Winc 设置浮层，首版仅内置快捷键只读页）：
+/// 全窗遮罩 + 居中 800×560 圆角卡片（左侧 200pt 导航栏，右侧 52pt 标题栏 + 可滚分组列表）。
+/// TODO(.agents/TASKS.md): 其余设置页（通用/外观/编辑器等）、快捷键编辑/录制/改键与搜索后续实现。
+/// 标签右键菜单浮层：委托公共标签栏控件的通用菜单渲染（菜单项由 Editor 业务提供）。
+pub fn build_tab_menu(ed: &Editor, width: f32, height: f32, theme: &Theme): Widget {
+    if !ed.tab_menu.open || ed.tab_menu.tab_index < 0i32 {
+        let items: Vec<TabMenuItem> = Vec::new()
+        return @tab_bar::tab_menu_overlay(&items, &ed.tab_menu, width, height, theme)
+    }
+    let items = ed.tab_menu_items(ed.tab_menu.tab_index as usize)
+    return @tab_bar::tab_menu_overlay(&items, &ed.tab_menu, width, height, theme)
+}

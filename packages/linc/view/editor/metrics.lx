@@ -1,0 +1,160 @@
+// Linc 视图模块 @view::editor::metrics：编辑区文本度量：UTF-8、列/坐标、文本宽度与选区跨度。
+
+use @document::Document
+use @selection::Position
+use lxui::dsl::text
+use lxui::font::get_text_mono_metrics
+use lxui::font::grapheme_advance
+use lxui::font::set_text_mono_metrics
+use lxui::font::squeeze_between
+
+pub const CHAR_WIDTH: f32 = 7.8f32
+
+/// 编辑区正文点阵字号（与 `<rich-spans size="13">` 一致，用于插入符垂直居中）。
+pub const EDITOR_FONT_SIZE: f32 = 13.0f32
+
+fn utf8_byte_width(b: u8): usize {
+    if b < 128u8 {
+        return 1usize
+    }
+    if b < 224u8 {
+        return 2usize
+    }
+    if b < 240u8 {
+        return 3usize
+    }
+    return 4usize
+}
+
+/// 码点列 → 字节偏移（超出则返回串尾）。
+pub fn byte_index_of_col(s: str, col: usize): usize {
+    let mut i = 0usize
+    let mut c = 0usize
+    while i < s.len() && c < col {
+        let w = utf8_byte_width(s[i])
+        if i + w > s.len() {
+            i = i + 1usize
+        } else {
+            i = i + w
+        }
+        c = c + 1usize
+    }
+    return i
+}
+
+/// 行内横坐标 → 码点列：按编辑区 `rich-spans mono` 的真实排版累加（等宽 0.6em/全角 1em
+/// 并叠加相邻字素挤压/字偶间距），与绘制保持同一口径，保证点击与拖拽落点准确。
+pub fn col_at_x_in_line(line: str, rel_x: f32): usize {
+    if rel_x <= 0.0f32 {
+        return 0usize
+    }
+    // 编辑区富文本用 mono 前进宽度；构建界面时全局度量可能仍是界面比例字体口径，
+    // 这里显式切到 mono 并还原，避免拿到 SF Pro 的 ASCII 宽度。
+    let prev_mono = get_text_mono_metrics()
+    set_text_mono_metrics(true)
+    defer set_text_mono_metrics(prev_mono)
+    let mut i = 0usize
+    let mut col = 0usize
+    let mut x = 0.0f32
+    let mut prev = ""
+    while i < line.len() {
+        let w = utf8_byte_width(line[i])
+        if i + w > line.len() {
+            break
+        }
+        let g = line[i..i + w]
+        let mut gap = 0.0f32
+        if prev.len() > 0usize {
+            gap = squeeze_between(prev, g, EDITOR_FONT_SIZE, 1.0f32)
+        }
+        let start = x + gap
+        let adv = grapheme_advance(g, EDITOR_FONT_SIZE, 1.0f32)
+        if rel_x < start + adv {
+            break
+        }
+        x = start + adv
+        prev = g
+        i = i + w
+        col = col + 1usize
+    }
+    return col
+}
+
+/// 纯文本宽度：编辑区 mono 口径的字形前进宽度之和 + 相邻字素挤压/字偶间距，
+/// 对齐 `lxui::paint` 富文本逐字素推进（IME 预编辑前缀与行前缀宽度都走这里）。
+pub fn text_advance_width(text: str): f32 {
+    let prev_mono = get_text_mono_metrics()
+    set_text_mono_metrics(true)
+    defer set_text_mono_metrics(prev_mono)
+    let mut i = 0usize
+    let mut x = 0.0f32
+    let mut prev = ""
+    while i < text.len() {
+        let w = utf8_byte_width(text[i])
+        if i + w > text.len() {
+            break
+        }
+        let g = text[i..i + w]
+        if prev.len() > 0usize {
+            x = x + squeeze_between(prev, g, EDITOR_FONT_SIZE, 1.0f32)
+        }
+        x = x + grapheme_advance(g, EDITOR_FONT_SIZE, 1.0f32)
+        prev = g
+        i = i + w
+    }
+    return x
+}
+
+/// 某一行选区的几何：`x0..x1` 为行内选区的逻辑像素范围（不含选区色），
+/// 行尾选中换行符时参照 Winc 多延伸 0.6 个字符宽。
+pub struct SelLineSpan {
+    pub line: usize,
+    pub has: bool,
+    pub x0: f32,
+    pub x1: f32,
+}
+
+/// 计算任意一行的选区几何；用于当前行绘制以及上下相邻行判断圆角是否被覆盖。
+pub fn selection_line_span(doc: &Document, li: usize, s: Position, e: Position): SelLineSpan {
+    let mut out = SelLineSpan { line: li, has: false, x0: 0.0f32, x1: 0.0f32 }
+    if li < s.line || li > e.line {
+        return out
+    }
+    let src = doc.buffer.line(li)
+    let line_len = src.len_chars()
+    let mut a = 0usize
+    let mut b = line_len
+    if li == s.line {
+        a = s.col
+    }
+    if li == e.line {
+        b = e.col
+    }
+    if a > line_len {
+        a = line_len
+    }
+    if b > line_len {
+        b = line_len
+    }
+    let mut x0 = text_advance_width(src[..byte_index_of_col(src, a)])
+    let mut x1 = x0
+    if a < b {
+        x1 = text_advance_width(src[..byte_index_of_col(src, b)])
+    }
+    // 选区跨过行尾：多绘制一小截表示换行符也被选中（Winc 的 0.6 * cell）。
+    if li < e.line {
+        let cell_w = text_advance_width(" ")
+        x1 = x1 + cell_w * 0.6f32
+    }
+    if x1 > x0 {
+        out.has = true
+        out.x0 = x0
+        out.x1 = x1
+    }
+    return out
+}
+
+/// 相邻行选区是否覆盖该 x 点（与 Winc `covers` 相同的 0.5px 容差）。
+pub fn sel_span_covers(sp: &SelLineSpan, x: f32): bool {
+    return sp.has && sp.x0 <= x + 0.5f32 && sp.x1 >= x - 0.5f32
+}

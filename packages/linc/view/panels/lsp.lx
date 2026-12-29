@@ -1,0 +1,135 @@
+// Linc 视图模块 @view::panels::lsp：LSP 补全/悬停/签名浮层构建。
+
+use @editor::Editor
+use @theme::panel_background
+use lxui::dsl::boxed
+use lxui::dsl::canvas
+use lxui::dsl::column
+use lxui::dsl::container
+use lxui::dsl::hud
+use lxui::dsl::icon
+use lxui::dsl::image
+use lxui::dsl::rich_spans
+use lxui::dsl::row
+use lxui::dsl::scroll
+use lxui::dsl::separator
+use lxui::dsl::segmented_slider
+use lxui::dsl::sidebar_item
+use lxui::dsl::single
+use lxui::dsl::span
+use lxui::dsl::tabs
+use lxui::dsl::text
+use lxui::dsl::transition
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @view::widgets::ellipsize_chars
+use @view::widgets::palette_row_widget
+use @view::widgets::plain_span_widget
+
+pub fn build_lsp_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Widget {
+    let mut pw = width - 32.0f32
+    if pw > 440.0f32 {
+        pw = 440.0f32
+    }
+    if pw < 240.0f32 {
+        pw = 240.0f32
+    }
+    let mut kids: Vec<Widget> = Vec::new()
+    let mut ph = 120.0f32
+    if ed.lsp_completion_open && ed.lsp_completions.len() > 0 {
+        let max_rows = 8usize
+        let n = ed.lsp_completions.len()
+        let mut start = 0usize
+        if ed.lsp_completion_index >= max_rows {
+            start = ed.lsp_completion_index + 1usize - max_rows
+        }
+        let header = "Completions  ·  " + to_string(n as i64) + " items"
+        kids.push(plain_span_widget(header, theme.muted_foreground, 12.0f32))
+        let mut shown = 0usize
+        let mut i = start
+        while i < n && i < start + max_rows {
+            let item = ed.lsp_completions[i]
+            let selected = i == ed.lsp_completion_index
+            let prefix = if selected { "> " } else { "  " }
+            kids.push(palette_row_widget(prefix, item.label, item.detail, selected, theme))
+            shown = shown + 1usize
+            i = i + 1usize
+        }
+        ph = 46.0f32 + (shown as f32) * 22.0f32
+    } else if ed.lsp_signature.len() > 0 {
+        kids.push(plain_span_widget("Signature Help", theme.muted_foreground, 12.0f32))
+        let parts: Vec<str> = ed.lsp_signature.split("\n").collect()
+        let mut i = 0usize
+        while i < parts.len() && i < 8usize {
+            if parts[i].len() > 0 {
+                kids.push(plain_span_widget(parts[i], theme.foreground, 13.0f32))
+            }
+            i = i + 1usize
+        }
+        ph = 46.0f32 + (parts.len() as f32) * 18.0f32
+    } else {
+        kids.push(plain_span_widget("Hover", theme.muted_foreground, 12.0f32))
+        let parts: Vec<str> = ed.lsp_hover.split("\n").collect()
+        let mut i = 0usize
+        while i < parts.len() && i < 8usize {
+            if parts[i].len() > 0 {
+                kids.push(plain_span_widget(parts[i], theme.foreground, 13.0f32))
+            }
+            i = i + 1usize
+        }
+        ph = 46.0f32 + (parts.len() as f32) * 18.0f32
+    }
+    if ph > height - 140.0f32 {
+        ph = height - 140.0f32
+    }
+    if ph < 80.0f32 {
+        ph = 80.0f32
+    }
+    return single(ui`<container absolute w="${pw}" h="${ph}" p="12" gap="6" bg="${panel_background(theme)}" rounded="8" justify_self_center offset_y="96">...${kids}</container>`)
+}
+
+/// 鼠标悬停 LSP hover 提示卡：贴近指针显示，跳过 Markdown 代码围栏行，自动避开窗口边缘。
+pub fn build_mouse_hover_tip(ed: &Editor, width: f32, height: f32, theme: &Theme): Widget {
+    let mut lines_out: Vec<str> = Vec::new()
+    let raw_parts: Vec<str> = ed.lsp_hover.split("\n").collect()
+    let mut i = 0usize
+    while i < raw_parts.len() && lines_out.len() < 8usize {
+        let line = raw_parts[i].trim()
+        if line.len() > 0usize && !line.starts_with("```") {
+            lines_out.push(ellipsize_chars(line, 52usize))
+        }
+        i = i + 1usize
+    }
+    let mut tw = 360.0f32
+    if tw > width - 16.0f32 {
+        tw = width - 16.0f32
+    }
+    if tw < 120.0f32 {
+        tw = 120.0f32
+    }
+    let mut th = 16.0f32 + (lines_out.len() as f32) * 18.0f32
+    if th < 34.0f32 {
+        th = 34.0f32
+    }
+    let mut kids: Vec<Widget> = Vec::new()
+    let mut k = 0usize
+    while k < lines_out.len() {
+        kids.push(plain_span_widget(lines_out[k], theme.foreground, 13.0f32))
+        k = k + 1usize
+    }
+    let mut tx = ed.mouse_hover_x + 14.0f32
+    let mut ty = ed.mouse_hover_y + 20.0f32
+    if tx + tw > width - 8.0f32 {
+        tx = width - 8.0f32 - tw
+    }
+    if tx < 8.0f32 {
+        tx = 8.0f32
+    }
+    if ty + th > height - 30.0f32 {
+        ty = ed.mouse_hover_y - th - 10.0f32
+    }
+    if ty < 8.0f32 {
+        ty = 8.0f32
+    }
+    return single(ui`<container direction="column" absolute left="${tx}" top="${ty}" w="${tw}" h="${th}" p="8" gap="2" bg="${theme.surface.mix(&theme.foreground, 0.10f32)}" rounded="6" overflow_hidden>...${kids}</container>`)
+}
