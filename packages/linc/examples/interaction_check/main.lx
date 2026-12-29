@@ -261,6 +261,30 @@ use linc::view::panels::settings::settings_scrollbar_geom
 use linc::view::panels::settings::settings_scrollbar_hit_at
 use linc::view::panels::settings::settings_scroll_grab_offset
 use linc::view::panels::settings::settings_scroll_for_y
+use linc::keys::normalize_scheme_id
+use linc::keys::scheme_ids
+use linc::keys::scheme_keymap
+use linc::keys::scheme_title
+use linc::settings::filtered_shortcut_groups
+use linc::settings::settings_action_matches
+use linc::settings::settings_list_rect
+use linc::settings::settings_search_rect
+use linc::settings::settings_scheme_rect_at
+use linc::settings::settings_scheme_menu_rect_at
+use linc::settings::settings_scheme_option_rect_at
+use linc::settings::settings_keys_max_scroll_for
+use linc::settings::settings_keys_clamp_scroll_for
+use linc::settings::SETTINGS_TOP_PAD
+use linc::settings::SETTINGS_SCHEME_H
+use linc::settings::SETTINGS_GROUP_GAP
+use linc::settings::SETTINGS_TITLE_H
+use linc::settings::SETTINGS_SCHEME_OPT_H
+use linc::settings::SETTINGS_PAD
+use linc::settings::SETTINGS_INSET
+use linc::view::panels::settings::settings_row_probe
+use linc::view::panels::settings::settings_scheme_hit
+use linc::view::panels::settings::settings_scheme_option_hit
+use linc::view::panels::settings::settings_search_hit
 use linc::watcher::file_stamp
 use linc::watcher::same_tree_signature
 use linc::watcher::tree_signature
@@ -2290,7 +2314,7 @@ fn check_theme_config() {
 
     // Editor：应用配置、主题命令、快捷键循环与非法主题不改状态。
     let mut ed = Editor::new(".")
-    let cfg = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", format_on_save: true, keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
+    let cfg = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", format_on_save: true, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
     assert(ed.apply_config(&cfg))
     assert(ed.theme_name == THEME_LIGHT && !ed.show_sidebar && ed.format_on_save)
     assert(ed.cycle_theme())
@@ -2306,7 +2330,7 @@ fn check_theme_config() {
     assert(handle_key_event(&mut ed, 17, false, false, true, true, ""))
     assert(ed.theme_name == THEME_DARK)
     // 非法配置：应用侧栏但主题保持旧值，并记录错误。
-    let bad_cfg = Config { theme: "bogus", show_sidebar: true, lsp: "", format_on_save: false, keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
+    let bad_cfg = Config { theme: "bogus", show_sidebar: true, lsp: "", format_on_save: false, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
     assert(!ed.apply_config(&bad_cfg))
     assert(ed.theme_name == THEME_DARK && ed.show_sidebar && ed.status.contains("Unknown theme"))
 
@@ -2320,7 +2344,7 @@ fn check_theme_config() {
     // 视图：隐藏侧栏后编辑区原点左移，命中测试与坐标换算跟随。
     let mut ed2 = Editor::new(".")
     let _ = ed2.open_text("/tmp/theme_view.lx", "abcdef")
-    let cfg2 = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", format_on_save: false, keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
+    let cfg2 = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", format_on_save: false, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
     assert(ed2.apply_config(&cfg2))
     let line_y = lines_top() + LINE_HEIGHT * 0.5f32
     let line_x = editor_origin_x(&ed2) + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 2.0f32 + 1.0f32
@@ -2384,7 +2408,7 @@ fn check_keymap_table() {
     assert(false)
 
     // 默认键位表：action 列表、提示与面板上下文。
-    assert(action_ids().len() == 54usize)
+    assert(action_ids().len() == 57usize)
     assert(is_known_action("terminal_toggle") && is_known_action("terminal_new") && is_known_action("terminal_close") && is_known_action("terminal_clear"))
     assert(is_known_action("vim_toggle") && is_known_action("remote_disconnect") && is_known_action("remote_reconnect"))
     assert(is_known_action("save") && is_known_action("panel_regex") && !is_known_action("bogus"))
@@ -2496,7 +2520,7 @@ fn check_keymap_table() {
     ov_ed.push(("close", "none"))
     ov_ed.push(("copy", "mod+shift+c"))
     ov_ed.push(("theme_light", "mod+1"))
-    let kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap: ov_ed, vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
+    let kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap_scheme: "linc", keymap: ov_ed, vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
     assert(ed.apply_config(&kcfg))
     assert(ed.action_hint("save") == "⌥⌘S" && ed.action_hint("close").len() == 0)
     assert(ed.action_hint("copy") == "⇧⌘C" && ed.action_hint("theme_light") == "⌘1")
@@ -2512,7 +2536,7 @@ fn check_keymap_table() {
     assert(handle_key_event(&mut ed, 18, false, false, false, true, "1"))
     assert(ed.theme_name == THEME_LIGHT)
     // 非法覆盖不修改已有键位表。
-    let mut bad_kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
+    let mut bad_kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
     bad_kcfg.keymap.push(("save", "mod+p"))
     assert(!ed.apply_config(&bad_kcfg))
     assert(ed.status.contains("Keymap error"))
@@ -5859,7 +5883,7 @@ fn check_settings_dialog() {
     let _ = ed.open_text("/tmp/settings_a.lx", "fn main() {\n    let x = 1\n}\n")
     let km = default_keymap()
     assert(km.bindings.len() == 48usize)
-    assert(action_ids().len() == 54usize)
+    assert(action_ids().len() == 57usize)
     assert(action_ids()[0] == "settings" && is_known_action("settings"))
     assert(action_hint(&km, "settings") == "⌘,")
     assert(settings_key_labels(&km, "settings").len() == 1usize && settings_key_labels(&km, "settings")[0] == "⌘,")
@@ -6144,6 +6168,217 @@ fn check_settings_dialog() {
     assert(ed.docs[0].text() == doc_before)
     let _ = ed.close_settings()
     assert(!ed.settings_open)
+
+    // ---- 键位方案 / 搜索 / 编辑 / 还原（参照 Winc 设置页） ----
+    assert(scheme_ids().len() == 3usize)
+    assert(scheme_ids()[0] == "linc" && scheme_ids()[1] == "vscode" && scheme_ids()[2] == "intellij")
+    assert(scheme_title("linc") == "Linc 默认" && scheme_title("vscode") == "VS Code" && scheme_title("intellij") == "IntelliJ IDEA")
+    assert(normalize_scheme_id("IDE") == "" && normalize_scheme_id("idea") == "intellij" && normalize_scheme_id("") == "linc")
+    let km_vs = scheme_keymap("vscode") or { let _ = e; panic("unexpected error") }
+    assert(action_hint(&km_vs, "redo") == "⇧⌘Z" && settings_key_labels(&km_vs, "redo").len() == 1usize)
+    assert(action_hint(&km_vs, "lsp_code_action") == "⌘.")
+    let km_idea = scheme_keymap("intellij") or { let _ = e; panic("unexpected error") }
+    assert(action_hint(&km_idea, "lsp_definition") == "⌘B" && action_hint(&km_idea, "toggle_sidebar") == "⌥B")
+    assert(action_hint(&km_idea, "project_replace") == "⇧⌘R")
+    let mut bad_scheme_err = ""
+    let _ = scheme_keymap("bogus") or { bad_scheme_err = e; default_keymap() }
+    assert(bad_scheme_err.len() > 0usize)
+    // 配置解析：keymap_scheme 可选，合法方案生效、未知方案报错。
+    let cfg_scheme = parse_config("{\"keymap_scheme\":\"vscode\",\"keymap\":{}}") or { let _ = e; panic("unexpected error") }
+    assert(cfg_scheme.keymap_scheme == "vscode")
+    let mut cfg_bad_scheme_err = ""
+    let _ = parse_config("{\"keymap_scheme\":\"bogus\"}") or { cfg_bad_scheme_err = e; default_config() }
+    assert(cfg_bad_scheme_err.len() > 0usize)
+
+    let cfg_dir = "/tmp/linc_settings_edit_cfg"
+    let _ = run_shell("rm -rf '" + cfg_dir + "'") or { let _ = e; panic("unexpected error") }
+    let cfg_tmp = cfg_dir + "/config.json"
+    ed.config_file = cfg_tmp
+    ed.settings_view_h = 640.0f32
+    assert(ed.dispatch_action("settings"))
+    assert(ed.settings_open && ed.keymap_scheme == "linc")
+    assert(ed.settings_set_page(SETTINGS_PAGE_KEYS))
+    assert(ed.settings_page == SETTINGS_PAGE_KEYS)
+
+    // 搜索框几何与命中：右上角固定区域。
+    let sr = settings_search_rect(w, h)
+    assert(sr.h > 20.0f32 && sr.w > 100.0f32 && sr.x + sr.w <= card.x + card.w)
+    assert(settings_search_hit(sr.x + 10.0f32, sr.y + 10.0f32, w, h))
+    match hit_test_in_height(&ed, sr.x + 10.0f32, sr.y + 10.0f32, w, h) {
+        HitTarget::SettingsSearch => {},
+        _ => assert(false),
+    }
+    // Cmd+F 聚焦搜索框，字符输入过滤；中文功能名与快捷键文本都能命中。
+    assert(handle_key_event(&mut ed, 3, false, false, false, true, ""))
+    assert(ed.settings_search_focus)
+    assert(handle_key_event(&mut ed, 1, false, false, false, false, "s"))
+    assert(handle_key_event(&mut ed, 0, false, false, false, false, "a"))
+    assert(handle_key_event(&mut ed, 9, false, false, false, false, "v"))
+    assert(handle_key_event(&mut ed, 14, false, false, false, false, "e"))
+    assert(ed.settings_search == "save")
+    let g_save = filtered_shortcut_groups(&ed.keymap, ed.settings_search)
+    assert(g_save.len() == 1usize && g_save[0].actions.len() == 1usize && g_save[0].actions[0] == "save")
+    assert(settings_action_matches(&ed.keymap, "save", "cmd+s"))
+    assert(settings_action_matches(&ed.keymap, "redo", "cmd+shift+z"))
+    assert(settings_action_matches(&ed.keymap, "save", "保存"))
+    // Esc 先清空搜索词，再按 Esc 退出搜索焦点（设置仍打开）。
+    assert(handle_key_event(&mut ed, 53, false, false, false, false, ""))
+    assert(ed.settings_search.len() == 0usize && ed.settings_search_focus && ed.settings_open)
+    assert(handle_key_event(&mut ed, 53, false, false, false, false, ""))
+    assert(!ed.settings_search_focus && ed.settings_open)
+    // 搜索词变化后滚动上限收紧并钳制当前偏移；无匹配显示空状态且不可滚动。
+    let _ = ed.settings_scroll_end()
+    let scroll_before_filter = ed.settings_scroll
+    assert(scroll_before_filter > 0.0f32)
+    let _ = ed.settings_search_set("保存")
+    assert(ed.settings_scroll == 0.0f32)
+    let full_h = settings_max_scroll(800.0f32)
+    let save_h = settings_keys_max_scroll_for(800.0f32, &ed.keymap, "保存")
+    assert(save_h < full_h)
+    let _ = ed.settings_search_set("zzzz-no-match")
+    assert(filtered_shortcut_groups(&ed.keymap, ed.settings_search).len() == 0usize)
+    assert(settings_keys_max_scroll_for(800.0f32, &ed.keymap, ed.settings_search) == 0.0f32)
+    assert(settings_keys_clamp_scroll_for(50.0f32, 800.0f32, &ed.keymap, ed.settings_search) == 0.0f32)
+    let _ = ed.settings_search_set("")
+    assert(filtered_shortcut_groups(&ed.keymap, ed.settings_search).len() == 6usize)
+    let _ = ed.settings_scroll_home()
+
+    // 键位方案下拉：命中、展开选项、切换方案后重置覆盖并写入配置。
+    let sc0 = settings_scheme_rect_at(w, h, 0.0f32)
+    assert(settings_scheme_hit(&ed, sc0.x + sc0.w * 0.5f32, sc0.y + sc0.h * 0.5f32, w, h))
+    match hit_test_in_height(&ed, sc0.x + sc0.w * 0.5f32, sc0.y + sc0.h * 0.5f32, w, h) {
+        HitTarget::SettingsScheme => {},
+        _ => assert(false),
+    }
+    assert(ed.settings_toggle_scheme())
+    assert(ed.settings_scheme_open)
+    let opt_vs = settings_scheme_option_rect_at(w, h, 0.0f32, 1usize)
+    assert(settings_scheme_option_hit(&ed, opt_vs.x + 8.0f32, opt_vs.y + 8.0f32, w, h) == "vscode")
+    match hit_test_in_height(&ed, opt_vs.x + 8.0f32, opt_vs.y + 8.0f32, w, h) {
+        HitTarget::SettingsSchemeOption(id) => { assert(id == "vscode") },
+        _ => assert(false),
+    }
+    assert(ed.settings_select_scheme("vscode"))
+    assert(ed.keymap_scheme == "vscode" && !ed.settings_scheme_open)
+    assert(action_hint(&ed.keymap, "redo") == "⇧⌘Z" && action_hint(&ed.keymap, "lsp_definition") == "⌥⌘D")
+    let saved_vs = load_config_file(cfg_tmp) or { let _ = e; panic("unexpected error") }
+    assert(saved_vs.keymap_scheme == "vscode" && saved_vs.keymap.len() == 0usize)
+    assert(ed.settings_select_scheme("intellij"))
+    assert(action_hint(&ed.keymap, "lsp_definition") == "⌘B")
+    assert(ed.settings_select_scheme("linc"))
+    assert(ed.keymap_scheme == "linc" && action_hint(&ed.keymap, "lsp_definition") == "⌥D")
+    // 关闭下拉菜单，准备行内编辑测试。
+    assert(ed.settings_select_scheme("linc"))
+    let _ = ed.settings_search_set("保存")
+    let list_r = settings_list_rect(w, h)
+    let row_x = list_r.x + SETTINGS_PAD
+    let row_w = list_r.w - SETTINGS_PAD * 2.0f32
+    let row_y = list_r.y + SETTINGS_TOP_PAD + SETTINGS_SCHEME_H + SETTINGS_GROUP_GAP + SETTINGS_TITLE_H + SETTINGS_ROW_H * 0.5f32
+    let mut edit_x = -1.0f32
+    let mut reset_x = -1.0f32
+    let mut px = row_x
+    while px < row_x + row_w {
+        let pr = settings_row_probe(&ed, px, row_y, w, h)
+        if pr.action == "save" && pr.control == 1i32 && edit_x < 0.0f32 {
+            edit_x = px + 1.0f32
+        }
+        if pr.action == "save" && pr.control == 2i32 && reset_x < 0.0f32 {
+            reset_x = px + 1.0f32
+        }
+        px = px + 2.0f32
+    }
+    assert(edit_x >= 0.0f32 && reset_x >= 0.0f32 && reset_x > edit_x)
+    match hit_test_in_height(&ed, edit_x, row_y, w, h) {
+        HitTarget::SettingsEdit(a) => { assert(a == "save") },
+        _ => assert(false),
+    }
+    match hit_test_in_height(&ed, reset_x, row_y, w, h) {
+        HitTarget::SettingsReset(a) => { assert(a == "save") },
+        _ => assert(false),
+    }
+    assert(ed.settings_begin_edit("save"))
+    assert(ed.settings_editing_action == "save" && !ed.settings_search_focus && !ed.settings_scheme_open)
+    // 录制态：无修饰键提示且不改键；Cmd+Alt+S 改绑成功并持久化。
+    assert(handle_key_event(&mut ed, 0, false, false, false, false, "a"))
+    assert(ed.settings_editing_action == "save" && ed.settings_notice.contains("修饰键"))
+    assert(action_hint(&ed.keymap, "save") == "⌘S")
+    assert(handle_key_event(&mut ed, 1, false, false, true, true, "s"))
+    assert(ed.settings_editing_action.len() == 0usize)
+    assert(action_hint(&ed.keymap, "save") == "⌥⌘S")
+    assert(ed.keymap_overrides.len() == 1usize && ed.keymap_overrides[0].0 == "save" && ed.keymap_overrides[0].1 == "mod+alt+s")
+    let saved_edit = load_config_file(cfg_tmp) or { let _ = e; panic("unexpected error") }
+    assert(saved_edit.keymap.len() == 1usize && saved_edit.keymap[0].0 == "save" && saved_edit.keymap[0].1 == "mod+alt+s")
+    // 冲突键位拒绝并保留录制态/原键位。
+    assert(ed.settings_begin_edit("close"))
+    assert(handle_key_event(&mut ed, 1, false, false, true, true, "s"))
+    assert(ed.settings_editing_action == "close" && ed.settings_notice.contains("冲突"))
+    assert(action_hint(&ed.keymap, "close") == "⌘W")
+    // Esc 取消录制。
+    assert(handle_key_event(&mut ed, 53, false, false, false, false, ""))
+    assert(ed.settings_editing_action.len() == 0usize && ed.settings_open)
+    // Delete 解绑 close，配置记录 none；还原后恢复当前方案默认键位。
+    assert(ed.settings_begin_edit("close"))
+    assert(handle_key_event(&mut ed, 51, false, false, false, false, ""))
+    assert(action_hint(&ed.keymap, "close").len() == 0usize)
+    assert(ed.keymap_overrides.len() == 2usize)
+    let saved_unbind = load_config_file(cfg_tmp) or { let _ = e; panic("unexpected error") }
+    let mut close_unbound = false
+    let mut ki = 0usize
+    while ki < saved_unbind.keymap.len() {
+        if saved_unbind.keymap[ki].0 == "close" && saved_unbind.keymap[ki].1 == "none" {
+            close_unbound = true
+        }
+        ki = ki + 1usize
+    }
+    assert(close_unbound)
+    assert(ed.settings_reset_action("close"))
+    assert(action_hint(&ed.keymap, "close") == "⌘W" && ed.keymap_overrides.len() == 1usize)
+    assert(ed.settings_reset_action("save"))
+    assert(action_hint(&ed.keymap, "save") == "⌘S" && ed.keymap_overrides.len() == 0usize)
+    let saved_reset = load_config_file(cfg_tmp) or { let _ = e; panic("unexpected error") }
+    assert(saved_reset.keymap_scheme == "linc" && saved_reset.keymap.len() == 0usize)
+    // 方案切换会清空已有覆盖。
+    assert(ed.settings_begin_edit("save"))
+    assert(handle_key_event(&mut ed, 1, false, false, true, true, "s"))
+    assert(ed.keymap_overrides.len() == 1usize)
+    assert(ed.settings_select_scheme("intellij"))
+    assert(ed.keymap_overrides.len() == 0usize && action_hint(&ed.keymap, "save") == "⌘S")
+    assert(ed.settings_select_scheme("linc"))
+
+    // 渲染：搜索过滤后列表变短，方案下拉展开产生菜单区域像素差异；空状态可渲染。
+    let _ = ed.settings_search_set("保存")
+    let _ = render_frame(&ed, 960.0f32, 640.0f32, 1.0f32)
+    let _ = ed.settings_search_set("zzzz-no-match")
+    let empty_frame = render_frame(&ed, 960.0f32, 640.0f32, 1.0f32)
+    assert(empty_frame.width == 960 && empty_frame.height == 640)
+    let _ = ed.settings_search_set("")
+    let _ = ed.settings_scroll_home()
+    let closed_frame = render_frame(&ed, 960.0f32, 640.0f32, 1.0f32)
+    assert(ed.settings_toggle_scheme())
+    let open_frame = render_frame(&ed, 960.0f32, 640.0f32, 1.0f32)
+    let menu_r = settings_scheme_menu_rect_at(960.0f32, 640.0f32, 0.0f32)
+    let mut menu_diff = 0i64
+    let mut my_i = (menu_r.y as i64) + 2i64
+    while my_i < ((menu_r.y + menu_r.h) as i64) - 2i64 {
+        let mut mx_i = (menu_r.x as i64) + 2i64
+        while mx_i < ((menu_r.x + menu_r.w) as i64) - 2i64 {
+            let off = ((my_i * 960i64 + mx_i) * 4i64) as usize
+            if closed_frame.pixels[off] != open_frame.pixels[off] || closed_frame.pixels[off + 1] != open_frame.pixels[off + 1] || closed_frame.pixels[off + 2] != open_frame.pixels[off + 2] {
+                menu_diff = menu_diff + 1i64
+            }
+            mx_i = mx_i + 2i64
+        }
+        my_i = my_i + 2i64
+    }
+    assert(menu_diff > 100i64)
+    assert(ed.settings_close_scheme())
+    // 点击卡片空白退出搜索焦点/录制态。
+    assert(ed.settings_begin_edit("save"))
+    assert(ed.settings_panel_click())
+    assert(ed.settings_editing_action.len() == 0usize)
+    let _ = ed.close_settings()
+    assert(!ed.settings_open)
+    let _ = run_shell("rm -rf '" + cfg_dir + "'") or { let _ = e; panic("unexpected error") }
 }
 
 fn check_tab_context_menu() {

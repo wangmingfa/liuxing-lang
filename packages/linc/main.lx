@@ -17,6 +17,7 @@ use @app::init_log
 use @config::default_config
 use @config::load_config_file
 use @config::load_workspace_config
+use @config::config_path
 use @editor::Editor
 use @fileio::write_bytes
 use @plugin::plugin_execute_command
@@ -606,6 +607,11 @@ fn main() {
     }
     log("配置加载完成 theme=" + cfg.theme)
     let mut ed = Editor::new(root)
+    if config_arg.len() > 0 {
+        ed.config_file = config_arg
+    } else {
+        ed.config_file = config_path(root)
+    }
     let _ = ed.apply_config(&cfg)
     log("编辑器初始化完成")
     if ssh_prog_arg.len() > 0 {

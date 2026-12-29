@@ -548,6 +548,47 @@ fn linc_keymap_config_and_validation() {
         stdout4.contains("status=Config error: keymap must be an object"),
         "stdout:\n{stdout4}"
     );
+
+    // 键位方案：vscode 方案下 mod+y 已不再是 redo，可覆盖给 lsp_hover；
+    // 同时验证设置页列出的 git_refresh/lx_run 也可作为 keymap action。
+    let scheme = dir.join("scheme.json");
+    fs::write(
+        &scheme,
+        "{\"keymap_scheme\":\"vscode\",\"keymap\":{\"lsp_hover\":\"mod+y\",\"git_refresh\":\"mod+alt+r\",\"lx_run\":\"mod+alt+n\"}}",
+    )
+    .unwrap();
+    let scheme_arg = scheme.to_string_lossy().into_owned();
+    let (ok5, stdout5, stderr5) = run_lx(&[
+        "run",
+        "packages/linc/main.lx",
+        "--",
+        "--headless",
+        &src_arg,
+        "--config",
+        &scheme_arg,
+    ]);
+    assert!(ok5, "stdout:\n{stdout5}\nstderr:\n{stderr5}");
+    assert!(stdout5.contains("status=Opened "), "stdout:\n{stdout5}");
+    assert!(!stdout5.contains("Config error"), "stdout:\n{stdout5}");
+
+    // 未知键位方案：报错并回退默认配置。
+    let bad_scheme = dir.join("bad_scheme.json");
+    fs::write(&bad_scheme, "{\"keymap_scheme\":\"bogus\"}").unwrap();
+    let bad_scheme_arg = bad_scheme.to_string_lossy().into_owned();
+    let (ok6, stdout6, stderr6) = run_lx(&[
+        "run",
+        "packages/linc/main.lx",
+        "--",
+        "--headless",
+        &src_arg,
+        "--config",
+        &bad_scheme_arg,
+    ]);
+    assert!(ok6, "stdout:\n{stdout6}\nstderr:\n{stderr6}");
+    assert!(
+        stdout6.contains("status=Config error: unknown keymap scheme: bogus"),
+        "stdout:\n{stdout6}"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 

@@ -3,10 +3,12 @@
 
 use @editor::Editor
 use @keys::chord_from_shortcut
+use @keys::chord_text
 use @keys::find_action
 use @settings::SETTINGS_ROW_H
 use @settings::SETTINGS_APP_ROW_H
 use @settings::SETTINGS_PAGE_APPEARANCE
+use @settings::SETTINGS_PAGE_KEYS
 use lxui::event::Key
 
 /// 剪贴板快捷键分类（供窗口层在编辑命令前后桥接系统剪贴板）。
@@ -82,9 +84,106 @@ fn shortcut_key(code: i32): char {
 /// 处理一次按键事件：返回是否改动了编辑状态（需要重绘）。
 /// `shift`/`ctrl`/`alt`/`cmd` 来自 `lxpf::input::event_modifiers` 的位图；
 /// `text` 是 `lxpf::input::event_text` 给出的实际 UTF-8 输入（含 Shift/Option 结果）。
-/// 设置弹窗打开时的按键路由（模态只读页）：Esc / Cmd+W 关闭，上下/翻页/Home/End 滚动列表，
-/// 其余按键一律吞掉，不落到编辑区/终端/Vim。
-fn handle_settings_key(ed: &mut Editor, code: i32, ctrl: bool, alt: bool, cmd: bool, shift: bool): bool {
+fn settings_scroll_key(ed: &mut Editor, code: i32, step: f32): bool {
+    if code == 125 {
+        return ed.settings_scroll_by(step)
+    }
+    if code == 126 {
+        return ed.settings_scroll_by(-step)
+    }
+    if code == 121 {
+        return ed.settings_scroll_page(1i64)
+    }
+    if code == 116 {
+        return ed.settings_scroll_page(-1i64)
+    }
+    if code == 115 {
+        return ed.settings_scroll_home()
+    }
+    if code == 119 {
+        return ed.settings_scroll_end()
+    }
+    return false
+}
+
+/// 快捷键页按键路由：录制态（Esc 取消 / Delete 解绑 / 带修饰键字符提交）>
+/// 搜索框聚焦（输入/退格/Esc 清空或失焦/滚动）> 快捷键（Cmd+F 搜索 / Cmd+W 关闭）
+/// > 列表滚动 > Esc 分层关闭（先关方案下拉再关弹窗）。不落到编辑区/终端/Vim。
+fn handle_settings_keys_key(ed: &mut Editor, code: i32, ctrl: bool, alt: bool, cmd: bool, shift: bool, text: str): bool {
+    if ed.settings_editing_action.len() > 0usize {
+        if code == 53 {
+            return ed.settings_cancel_edit()
+        }
+        if code == 51 || code == 117 {
+            let _ = ed.settings_unbind_edit()
+            return true
+        }
+        let ch = shortcut_key(code)
+        if ch == '\0' {
+            return true
+        }
+        let chord = chord_from_shortcut(cmd, ctrl, alt, shift, ch)
+        if !chord.mod_key && !chord.alt && !chord.shift {
+            ed.settings_notice = "请按下带修饰键的快捷键（Esc 取消，Delete 解绑）"
+            return true
+        }
+        let _ = ed.settings_commit_chord(chord_text(&chord))
+        return true
+    }
+    if ed.settings_search_focus {
+        if code == 53 {
+            if ed.settings_search.len() > 0usize {
+                return ed.settings_search_set("")
+            }
+            return ed.settings_blur_search()
+        }
+        if code == 51 || code == 117 {
+            return ed.settings_search_backspace()
+        }
+        if cmd && !alt && !shift && code == 13 {
+            return ed.close_settings()
+        }
+        if (cmd || ctrl || alt) && !(cmd && !alt && !shift && code == 3) {
+            return false
+        }
+        if cmd && !alt && !shift && code == 3 {
+            return ed.settings_focus_search()
+        }
+        if settings_scroll_key(ed, code, SETTINGS_ROW_H) {
+            return true
+        }
+        if text.len() > 0usize && code != 48 {
+            return ed.settings_search_input(text)
+        }
+        return false
+    }
+    if code == 53 {
+        if ed.settings_scheme_open {
+            return ed.settings_close_scheme()
+        }
+        return ed.close_settings()
+    }
+    if cmd && !alt && !shift && code == 13 {
+        return ed.close_settings()
+    }
+    if cmd && !alt && !shift && code == 3 {
+        return ed.settings_focus_search()
+    }
+    if cmd || ctrl || alt {
+        return false
+    }
+    if settings_scroll_key(ed, code, SETTINGS_ROW_H) {
+        return true
+    }
+    return false
+}
+
+/// 设置弹窗打开时的按键路由（模态）：快捷键页交给 `handle_settings_keys_key`；
+/// 外观页保留字体下拉菜单/滚动键盘导航，Esc/Cmd+W 关闭。
+fn handle_settings_key(ed: &mut Editor, code: i32, ctrl: bool, alt: bool, cmd: bool, shift: bool, text: str): bool {
+    if ed.settings_page == SETTINGS_PAGE_KEYS {
+        return handle_settings_keys_key(ed, code, ctrl, alt, cmd, shift, text)
+    }
     if code == 53 {
         return ed.close_settings()
     }
@@ -113,24 +212,8 @@ fn handle_settings_key(ed: &mut Editor, code: i32, ctrl: bool, alt: bool, cmd: b
         }
         return false
     }
-    let step = if ed.settings_page == SETTINGS_PAGE_APPEARANCE { SETTINGS_APP_ROW_H } else { SETTINGS_ROW_H }
-    if code == 125 {
-        return ed.settings_scroll_by(step)
-    }
-    if code == 126 {
-        return ed.settings_scroll_by(-step)
-    }
-    if code == 121 {
-        return ed.settings_scroll_page(1i64)
-    }
-    if code == 116 {
-        return ed.settings_scroll_page(-1i64)
-    }
-    if code == 115 {
-        return ed.settings_scroll_home()
-    }
-    if code == 119 {
-        return ed.settings_scroll_end()
+    if settings_scroll_key(ed, code, SETTINGS_APP_ROW_H) {
+        return true
     }
     return false
 }
@@ -168,7 +251,7 @@ pub fn handle_key_event(
 ): bool {
     // 设置弹窗是模态只读浮层：按键优先交给设置页处理，不落到下面的编辑/面板路由。
     if ed.settings_open {
-        return handle_settings_key(ed, code, ctrl, alt, cmd, shift)
+        return handle_settings_key(ed, code, ctrl, alt, cmd, shift, text)
     }
     if ed.tab_menu.open {
         return handle_tab_menu_key(ed, code)

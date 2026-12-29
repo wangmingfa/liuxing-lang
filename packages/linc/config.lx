@@ -6,19 +6,26 @@
 //     "show_sidebar": true | false,
 //     "lsp": "语言服务器启动命令（空串表示关闭）",
 //     "format_on_save": true | false,
+//     "keymap_scheme": "linc" | "vscode" | "intellij",
 //     "keymap": { "save": "mod+alt+s", "close": "none", ... }
 //   }
 // 未知键忽略（向前兼容）；类型错误、未知主题或 JSON 语法错误返回中文错误说明。
 // 加载失败时调用方保留默认配置，并把错误放到状态栏。
 
 use @fileio::read_text
+use @fileio::write_text
 use @keys::apply_keymap_overrides
 use @keys::default_keymap
+use @keys::normalize_scheme_id
+use @keys::scheme_keymap
+use @workspace::parent_dir
 use @theme::normalize_theme_name
 use @theme::THEME_DARK
+use core::file::create_dir_all
 use core::file::is_file
 use core::json::Json
 use core::json::parse
+use core::json::stringify_pretty
 
 pub const CONFIG_REL_PATH: str = ".linc/config.json"
 
@@ -31,6 +38,8 @@ pub struct Config {
     pub lsp: str,
     /// 保存成功后触发 LSP 格式化并写回磁盘。
     pub format_on_save: bool,
+    /// 键位方案（linc/vscode/intellij，默认 linc）。
+    pub keymap_scheme: str,
     /// 键位覆盖（action id → 键位字符串，按出现顺序应用）。
     pub keymap: Vec<(str, str)>,
     /// Vim 模式开关（默认关闭）。
@@ -53,7 +62,7 @@ pub struct ConfigRead {
 
 pub fn default_config(): Config {
     let mut km: Vec<(str, str)> = Vec::new()
-    return Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap: km, vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
+    return Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap_scheme: "linc", keymap: km, vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
 }
 
 /// 工作区根的配置文件路径。
@@ -172,6 +181,17 @@ fn parse_object(items: &Vec<(str, Json)>): Config raise str {
                 },
                 _ => { raise "remote must be an object" },
             }
+        } else if key == "keymap_scheme" {
+            match val {
+                Json::Str(s) => {
+                    let sid = normalize_scheme_id(s)
+                    if sid.len() == 0 {
+                        raise "unknown keymap scheme: " + s
+                    }
+                    cfg.keymap_scheme = sid
+                },
+                _ => { raise "keymap_scheme must be a string" },
+            }
         } else if key == "keymap" {
             match val {
                 Json::Object(pairs) => {
@@ -193,7 +213,8 @@ fn parse_object(items: &Vec<(str, Json)>): Config raise str {
         }
         i = i + 1usize
     }
-    apply_keymap_overrides(default_keymap(), &cfg.keymap) or { { raise e } }
+    let base = scheme_keymap(cfg.keymap_scheme) or { { raise e } }
+    apply_keymap_overrides(base, &cfg.keymap) or { { raise e } }
     {}
     return cfg
 }
@@ -235,4 +256,47 @@ pub fn load_workspace_config(root: str): ConfigRead {
     {
         return ConfigRead { config: cfg, found: true, error: "", path: path }
     }
+}
+
+/// 保存键位方案与覆盖到配置文件（保留其它字段；不存在的目录会自动创建）。
+pub fn save_keymap_config(path: str, scheme: str, overrides: &Vec<(str, str)>): bool raise str {
+    if path.len() == 0 {
+        raise "empty config path"
+    }
+    let sid = normalize_scheme_id(scheme)
+    if sid.len() == 0 {
+        raise "unknown keymap scheme: " + scheme
+    }
+    let mut km_fields: Vec<(str, Json)> = Vec::new()
+    let mut oi = 0usize
+    while oi < overrides.len() {
+        km_fields.push((overrides[oi].0, Json::Str(overrides[oi].1)))
+        oi = oi + 1usize
+    }
+    let mut fields: Vec<(str, Json)> = Vec::new()
+    if is_file(path) {
+        let raw = read_text(path) or { { raise e } }
+        let j = parse(raw) or { { raise "invalid JSON (" + e.describe() + ")" } }
+        match j {
+            Json::Object(items) => {
+                let mut i = 0usize
+                while i < items.len() {
+                    let k = items[i].0
+                    if k != "keymap_scheme" && k != "keymap" {
+                        fields.push((k, items[i].1))
+                    }
+                    i = i + 1usize
+                }
+            },
+            _ => { raise "config root must be a JSON object" },
+        }
+    }
+    fields.push(("keymap_scheme", Json::Str(sid)))
+    fields.push(("keymap", Json::Object(km_fields)))
+    let dir = parent_dir(path)
+    if dir.len() > 0 && dir != "." {
+        create_dir_all(dir) or { { raise e } }
+    }
+    write_text(path, stringify_pretty(&Json::Object(fields))) or { { raise e } }
+    return true
 }

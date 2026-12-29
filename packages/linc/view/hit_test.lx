@@ -1,6 +1,7 @@
 // Linc 视图模块 @view::hit_test：命中测试分发：HitTarget 与应用壳各区域 hit_* 总装。
 
 use @editor::Editor
+use @settings::SETTINGS_PAGE_KEYS
 use @view::chrome::controls::chrome_toggle_hit
 use @view::chrome::controls::sidebar_files_toggle_hit
 use @view::chrome::controls::sidebar_scm_toggle_hit
@@ -37,7 +38,11 @@ use @view::layout::sidebar_progress
 use @view::layout::terminal_is_visible
 use @view::panels::settings::settings_card_contains
 use @view::panels::settings::settings_close_hit
+use @view::panels::settings::settings_row_probe
+use @view::panels::settings::settings_scheme_hit
+use @view::panels::settings::settings_scheme_option_hit
 use @view::panels::settings::settings_scrollbar_hit_at
+use @view::panels::settings::settings_search_hit
 use @view::scroll::SCROLLBAR_HOVER_W
 use @view::scroll::SCROLLBAR_W
 use @view::scroll::SCROLL_HOVER_EDITOR
@@ -152,8 +157,29 @@ pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window
         if settings_close_hit(x, y, ww, hh) {
             return HitTarget::SettingsClose
         }
+        if ed.settings_page == SETTINGS_PAGE_KEYS && settings_search_hit(x, y, ww, hh) {
+            return HitTarget::SettingsSearch
+        }
+        if ed.settings_scheme_open {
+            let opt = settings_scheme_option_hit(ed, x, y, ww, hh)
+            if opt.len() > 0usize {
+                return HitTarget::SettingsSchemeOption(opt)
+            }
+        }
+        if settings_scheme_hit(ed, x, y, ww, hh) {
+            return HitTarget::SettingsScheme
+        }
         if settings_scrollbar_hit_at(ed, x, y, ww, hh) {
             return HitTarget::SettingsScrollbar
+        }
+        let probe = settings_row_probe(ed, x, y, ww, hh)
+        if probe.action.len() > 0usize {
+            if probe.control == 1i32 {
+                return HitTarget::SettingsEdit(probe.action)
+            }
+            if probe.control == 2i32 {
+                return HitTarget::SettingsReset(probe.action)
+            }
         }
         if settings_card_contains(x, y, ww, hh) {
             return HitTarget::SettingsPanel

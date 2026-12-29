@@ -11,6 +11,8 @@ pub const SIDEBAR_ANIM_MS: i64 = 180i64
 pub const MOUSE_HOVER_DELAY_MS: i64 = 300i64
 
 use @config::Config
+use @config::config_path
+use @config::save_keymap_config
 use @async_proc::ensure_async_process_backend
 use core::json::Json
 use lxpf::dialog::file_dialog_save
@@ -24,15 +26,23 @@ use @keys::apply_keymap_overrides
 use @keys::chord_from_shortcut
 use @keys::default_keymap
 use @keys::find_action
+use @keys::is_known_action
 use @keys::Keymap
+use @keys::normalize_scheme_id
+use @keys::scheme_keymap
+use @keys::scheme_title
 use @settings::settings_card_height
+use @settings::settings_action_title
 use @settings::settings_clamp_scroll_for
+use @settings::settings_keys_clamp_scroll_for
+use @settings::settings_keys_max_scroll_for
 use @settings::settings_max_scroll_for
 use @settings::settings_ui_font_paths
 use @settings::SETTINGS_HEADER_H
 use @settings::SETTINGS_ROW_H
 use @settings::SETTINGS_APP_ROW_H
 use @settings::SETTINGS_PAGE_APPEARANCE
+use @settings::SETTINGS_PAGE_KEYS
 use @settings::settings_key_labels
 use @textfont::apply_ui_font_settings
 use @tab_bar::TabMenuItem
@@ -509,7 +519,7 @@ pub struct Editor {
     pub status_hover: i32,
     /// 鼠标是否悬停在编辑区行号栏（gutter）：只有悬停时才显示折叠按钮图标。
     pub gutter_hover: bool,
-    /// 设置弹窗（外观页 + 快捷键只读页）：开关、当前页、列表滚动像素、窗口高度与悬停态。
+    /// 设置弹窗（外观页 + 快捷键页）：开关、当前页、列表滚动像素、窗口高度与悬停态。
     pub settings_open: bool,
     pub settings_page: i32,
     pub settings_scroll: f32,
@@ -521,6 +531,17 @@ pub struct Editor {
     pub settings_hover_control: i32,
     pub settings_font_menu_open: bool,
     pub settings_font_menu_hover: i32,
+    /// 快捷键页搜索框、键位录制态、方案下拉、行悬停与提示。
+    pub settings_search: str,
+    pub settings_search_focus: bool,
+    pub settings_editing_action: str,
+    pub settings_scheme_open: bool,
+    pub settings_hover_action: str,
+    pub settings_notice: str,
+    /// 当前键位方案、显式覆盖表与配置文件路径（改绑/还原/切方案时写回）。
+    pub keymap_scheme: str,
+    pub keymap_overrides: Vec<(str, str)>,
+    pub config_file: str,
     /// 界面字体设置（外观页「字体」组）：字体族下标、字号 px、字重。
     pub ui_font_family: i32,
     pub ui_font_size: i32,
@@ -869,6 +890,15 @@ impl Editor {
             settings_hover_control: 0i32,
             settings_font_menu_open: false,
             settings_font_menu_hover: -1i32,
+            settings_search: "",
+            settings_search_focus: false,
+            settings_editing_action: "",
+            settings_scheme_open: false,
+            settings_hover_action: "",
+            settings_notice: "",
+            keymap_scheme: "linc",
+            keymap_overrides: Vec::new(),
+            config_file: config_path(root),
             ui_font_family: 0i32,
             ui_font_size: 13i32,
             ui_font_weight: 400i32,
@@ -1748,13 +1778,33 @@ impl Editor {
         } else {
             self.theme_name = n
         }
-        let km_opt: Keymap? = apply_keymap_overrides(default_keymap(), &cfg.keymap) or {
+        let sid = normalize_scheme_id(cfg.keymap_scheme)
+        let base_opt: Keymap? = scheme_keymap(sid) or {
             self.status = "Keymap error: " + e
             ok = false
             None
         }
-        match km_opt {
-            Some(km) => { self.keymap = km }
+        match base_opt {
+            Some(base) => {
+                let km_opt: Keymap? = apply_keymap_overrides(base, &cfg.keymap) or {
+                    self.status = "Keymap error: " + e
+                    ok = false
+                    None
+                }
+                match km_opt {
+                    Some(km) => {
+                        self.keymap = km
+                        self.keymap_scheme = sid
+                        self.keymap_overrides = Vec::new()
+                        let mut oi = 0usize
+                        while oi < cfg.keymap.len() {
+                            self.keymap_overrides.push((cfg.keymap[oi].0, cfg.keymap[oi].1))
+                            oi = oi + 1usize
+                        }
+                    },
+                    None => {}
+                }
+            },
             None => {}
         }
         return ok
@@ -1809,6 +1859,15 @@ impl Editor {
         return self.palette_kind == PALETTE_NONE
     }
 
+    fn settings_clear_transient(&mut self) {
+        self.settings_search_focus = false
+        self.settings_editing_action = ""
+        self.settings_scheme_open = false
+        self.settings_hover_action = ""
+        self.settings_hover_control = 0i32
+        self.settings_notice = ""
+    }
+
     /// 打开设置弹窗（默认外观页）；已打开时不重复打开。打开时收起其它浮层并把焦点从编辑区/终端移开。
     fn open_settings(&mut self): bool {
         if self.settings_open {
@@ -1821,9 +1880,10 @@ impl Editor {
         self.settings_close_hover = false
         self.settings_scrollbar_hover = false
         self.settings_nav_hover = -1i32
-        self.settings_hover_control = 0i32
         self.settings_font_menu_open = false
         self.settings_font_menu_hover = -1i32
+        self.settings_search = ""
+        self.settings_clear_transient()
         let _ = self.close_palette()
         self.git_log_filter_focus = false
         let _ = self.lsp_close_completion()
@@ -1841,9 +1901,10 @@ impl Editor {
         self.settings_close_hover = false
         self.settings_scrollbar_hover = false
         self.settings_nav_hover = -1i32
-        self.settings_hover_control = 0i32
         self.settings_font_menu_open = false
         self.settings_font_menu_hover = -1i32
+        self.settings_search = ""
+        self.settings_clear_transient()
         self.editor_focused = true
         return true
     }
@@ -1860,7 +1921,8 @@ impl Editor {
         self.settings_scroll = 0.0f32
         self.settings_font_menu_open = false
         self.settings_font_menu_hover = -1i32
-        self.settings_hover_control = 0i32
+        self.settings_search = ""
+        self.settings_clear_transient()
         return true
     }
 
@@ -1868,7 +1930,10 @@ impl Editor {
         if !self.settings_open {
             return false
         }
-        let next = settings_clamp_scroll_for(self.settings_page, offset, self.settings_view_h)
+        let mut next = settings_clamp_scroll_for(self.settings_page, offset, self.settings_view_h)
+        if self.settings_page == SETTINGS_PAGE_KEYS {
+            next = settings_keys_clamp_scroll_for(offset, self.settings_view_h, &self.keymap, self.settings_search)
+        }
         if next == self.settings_scroll {
             return false
         }
@@ -1899,8 +1964,285 @@ impl Editor {
     }
 
     fn settings_scroll_end(&mut self): bool {
-        let target = settings_max_scroll_for(self.settings_page, self.settings_view_h)
+        let mut target = settings_max_scroll_for(self.settings_page, self.settings_view_h)
+        if self.settings_page == SETTINGS_PAGE_KEYS {
+            target = settings_keys_max_scroll_for(self.settings_view_h, &self.keymap, self.settings_search)
+        }
         return self.settings_set_scroll(target)
+    }
+
+    /// 设置页搜索词变更：过滤列表并把滚动钳制到新高度。
+    fn settings_search_set(&mut self, q: str): bool {
+        if !self.settings_open || self.settings_page != SETTINGS_PAGE_KEYS {
+            return false
+        }
+        if self.settings_search == q {
+            return false
+        }
+        self.settings_search = q
+        self.settings_search_focus = true
+        self.settings_editing_action = ""
+        self.settings_scheme_open = false
+        self.settings_notice = ""
+        let clamped = settings_keys_clamp_scroll_for(self.settings_scroll, self.settings_view_h, &self.keymap, self.settings_search)
+        self.settings_scroll = clamped
+        return true
+    }
+
+    fn settings_focus_search(&mut self): bool {
+        if !self.settings_open || self.settings_page != SETTINGS_PAGE_KEYS {
+            return false
+        }
+        let mut changed = false
+        if !self.settings_search_focus {
+            self.settings_search_focus = true
+            changed = true
+        }
+        if self.settings_scheme_open {
+            self.settings_scheme_open = false
+            changed = true
+        }
+        if self.settings_editing_action.len() > 0usize {
+            self.settings_editing_action = ""
+            changed = true
+        }
+        if self.settings_notice.len() > 0usize {
+            self.settings_notice = ""
+            changed = true
+        }
+        return changed
+    }
+
+    fn settings_blur_search(&mut self): bool {
+        if self.settings_search_focus {
+            self.settings_search_focus = false
+            return true
+        }
+        return false
+    }
+
+    fn settings_search_input(&mut self, text: str): bool {
+        if text.len() == 0usize {
+            return false
+        }
+        let next = self.settings_search + text
+        return self.settings_search_set(next)
+    }
+
+    fn settings_search_backspace(&mut self): bool {
+        let q = self.settings_search
+        if q.len() == 0usize {
+            return false
+        }
+        let mut start = q.len() - 1usize
+        while start > 0usize && (q[start] & 192u8) == 128u8 {
+            start = start - 1usize
+        }
+        let next = q[..start]
+        return self.settings_search_set(next)
+    }
+
+    /// 点击某行「编辑」：进入键位录制态。
+    fn settings_begin_edit(&mut self, action: str): bool {
+        if !self.settings_open || self.settings_page != SETTINGS_PAGE_KEYS || !is_known_action(action) {
+            return false
+        }
+        self.settings_editing_action = action
+        self.settings_search_focus = false
+        self.settings_scheme_open = false
+        self.settings_notice = ""
+        self.settings_hover_action = action
+        self.settings_hover_control = 1i32
+        return true
+    }
+
+    fn settings_cancel_edit(&mut self): bool {
+        if self.settings_editing_action.len() == 0usize {
+            return false
+        }
+        self.settings_editing_action = ""
+        self.settings_notice = ""
+        return true
+    }
+
+    fn settings_persist_keymap(&mut self) {
+        if self.config_file.len() == 0usize {
+            return
+        }
+        let _ok = save_keymap_config(self.config_file, self.keymap_scheme, &self.keymap_overrides) or {
+            self.settings_notice = "保存配置失败：" + e
+            false
+        }
+    }
+
+    fn settings_rebuild_keymap(&mut self, next_overrides: Vec<(str, str)>, notice: str): bool {
+        let base_opt: Keymap? = scheme_keymap(self.keymap_scheme) or {
+            self.settings_notice = "键位方案错误：" + e
+            None
+        }
+        match base_opt {
+            Some(base) => {
+                let km_opt: Keymap? = apply_keymap_overrides(base, &next_overrides) or {
+                    self.settings_notice = "快捷键冲突或无效：" + e
+                    None
+                }
+                match km_opt {
+                    Some(km) => {
+                        self.keymap = km
+                        self.keymap_overrides = next_overrides
+                        self.settings_notice = notice
+                        self.settings_persist_keymap()
+                        return true
+                    },
+                    None => { return false },
+                }
+            },
+            None => { return false },
+        }
+    }
+
+    fn settings_set_override(&mut self, action: str, chord_text: str, notice: str): bool {
+        let mut next: Vec<(str, str)> = Vec::new()
+        let mut i = 0usize
+        while i < self.keymap_overrides.len() {
+            if self.keymap_overrides[i].0 != action {
+                next.push((self.keymap_overrides[i].0, self.keymap_overrides[i].1))
+            }
+            i = i + 1usize
+        }
+        next.push((action, chord_text))
+        return self.settings_rebuild_keymap(next, notice)
+    }
+
+    /// 录制态：Esc 取消、Delete 解绑、带修饰键的字符键改绑。
+    fn settings_commit_chord(&mut self, chord_text: str): bool {
+        let action = self.settings_editing_action
+        if action.len() == 0usize {
+            return false
+        }
+        let ok = self.settings_set_override(action, chord_text, "已设置「" + settings_action_title(action) + "」：" + chord_text)
+        if ok {
+            self.settings_editing_action = ""
+        }
+        return ok
+    }
+
+    fn settings_unbind_edit(&mut self): bool {
+        let action = self.settings_editing_action
+        if action.len() == 0usize {
+            return false
+        }
+        let ok = self.settings_set_override(action, "none", "已解绑「" + settings_action_title(action) + "」")
+        if ok {
+            self.settings_editing_action = ""
+        }
+        return ok
+    }
+
+    /// 还原某行键位到当前方案的默认绑定（移除该 action 的覆盖）。
+    fn settings_reset_action(&mut self, action: str): bool {
+        if !self.settings_open || self.settings_page != SETTINGS_PAGE_KEYS || !is_known_action(action) {
+            return false
+        }
+        let mut next: Vec<(str, str)> = Vec::new()
+        let mut i = 0usize
+        while i < self.keymap_overrides.len() {
+            if self.keymap_overrides[i].0 != action {
+                next.push((self.keymap_overrides[i].0, self.keymap_overrides[i].1))
+            }
+            i = i + 1usize
+        }
+        if self.settings_editing_action == action {
+            self.settings_editing_action = ""
+        }
+        return self.settings_rebuild_keymap(next, "已还原「" + settings_action_title(action) + "」")
+    }
+
+    fn settings_toggle_scheme(&mut self): bool {
+        if !self.settings_open || self.settings_page != SETTINGS_PAGE_KEYS {
+            return false
+        }
+        let next = !self.settings_scheme_open
+        self.settings_scheme_open = next
+        if next {
+            self.settings_search_focus = false
+            self.settings_editing_action = ""
+            self.settings_notice = ""
+        }
+        return true
+    }
+
+    fn settings_close_scheme(&mut self): bool {
+        if !self.settings_scheme_open {
+            return false
+        }
+        self.settings_scheme_open = false
+        return true
+    }
+
+    /// 选用键位方案：重置覆盖表并写回配置。
+    fn settings_select_scheme(&mut self, scheme: str): bool {
+        if !self.settings_open || self.settings_page != SETTINGS_PAGE_KEYS {
+            return false
+        }
+        let sid = normalize_scheme_id(scheme)
+        if sid.len() == 0usize {
+            return false
+        }
+        let base_opt: Keymap? = scheme_keymap(sid) or {
+            self.settings_notice = "键位方案错误：" + e
+            None
+        }
+        match base_opt {
+            Some(km) => {
+                self.keymap = km
+                self.keymap_scheme = sid
+                self.keymap_overrides = Vec::new()
+                self.settings_scheme_open = false
+                self.settings_editing_action = ""
+                self.settings_notice = "键位方案：" + scheme_title(sid)
+                self.settings_persist_keymap()
+                return true
+            },
+            None => { return false },
+        }
+    }
+
+    fn settings_set_hover(&mut self, action: str, control: i32): bool {
+        if !self.settings_open {
+            return false
+        }
+        if self.settings_hover_action == action && self.settings_hover_control == control {
+            return false
+        }
+        self.settings_hover_action = action
+        self.settings_hover_control = control
+        return true
+    }
+
+    /// 点击卡片空白处：收起下拉/退出焦点并取消录制态。
+    fn settings_panel_click(&mut self): bool {
+        if !self.settings_open {
+            return false
+        }
+        let mut changed = false
+        if self.settings_search_focus {
+            self.settings_search_focus = false
+            changed = true
+        }
+        if self.settings_scheme_open {
+            self.settings_scheme_open = false
+            changed = true
+        }
+        if self.settings_editing_action.len() > 0usize {
+            self.settings_editing_action = ""
+            changed = true
+        }
+        if self.settings_notice.len() > 0usize {
+            self.settings_notice = ""
+            changed = true
+        }
+        return changed
     }
 
     /// 按当前界面字体设置重新加载平台 UI 字体与字号缩放（外观页「字体」组）。

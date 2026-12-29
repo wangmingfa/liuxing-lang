@@ -1,13 +1,19 @@
 // Linc 视图模块 @view::panels::settings：设置弹窗：几何、滚动条命中、小组件与总装。
 
 use @editor::Editor
+use @keys::scheme_ids
+use @keys::scheme_title
 use @keys::Keymap
+use @settings::filtered_shortcut_groups
 use @settings::settings_action_note
 use @settings::settings_action_title
 use @settings::settings_appearance_font_row_rect
 use @settings::settings_card_rect
 use @settings::settings_clamp_scroll_for
 use @settings::settings_content_height_for
+use @settings::settings_keys_clamp_scroll_for
+use @settings::settings_keys_content_height
+use @settings::settings_keys_max_scroll_for
 use @settings::settings_dark_theme_names
 use @settings::settings_font_family_rect
 use @settings::settings_font_menu_item_at
@@ -22,6 +28,10 @@ use @settings::settings_nav_item_at
 use @settings::settings_nav_item_rect
 use @settings::settings_nav_width
 use @settings::settings_page_icon
+use @settings::settings_scheme_menu_rect_at
+use @settings::settings_scheme_option_rect_at
+use @settings::settings_scheme_rect_at
+use @settings::settings_search_rect
 use @settings::settings_page_title
 use @settings::settings_rect_contains
 use @settings::settings_ui_font_labels
@@ -39,8 +49,11 @@ use @settings::SETTINGS_CONTROL_PAD
 use @settings::SETTINGS_FONT_FIELD_W
 use @settings::SETTINGS_FONT_MENU_ITEM_H
 use @settings::SETTINGS_NAV_GAP
+use @settings::SETTINGS_CAPTURE_CHIP_W
+use @settings::SETTINGS_EMPTY_H
 use @settings::SETTINGS_PAGE_APPEARANCE
 use @settings::SETTINGS_PAGE_COUNT
+use @settings::SETTINGS_PAGE_KEYS
 use @settings::SETTINGS_BOTTOM_PAD
 use @settings::SETTINGS_CHIP_GAP
 use @settings::SETTINGS_CHIP_H
@@ -56,7 +69,14 @@ use @settings::SETTINGS_RADIUS_CARD
 use @settings::SETTINGS_RADIUS_GROUP
 use @settings::SETTINGS_RADIUS_ROW
 use @settings::SETTINGS_RADIUS_TAB
+use @settings::SETTINGS_ROW_CTRL_GAP
+use @settings::SETTINGS_ROW_EDIT_W
 use @settings::SETTINGS_ROW_H
+use @settings::SETTINGS_ROW_RESET_W
+use @settings::SETTINGS_SCHEME_DD_PAD
+use @settings::SETTINGS_SCHEME_H
+use @settings::SETTINGS_SCHEME_OPT_H
+use @settings::SETTINGS_SEARCH_H
 use @settings::SETTINGS_SCROLL_HOVER_W
 use @settings::SETTINGS_SCROLL_INSET
 use @settings::SETTINGS_SCROLL_MIN_THUMB
@@ -157,9 +177,14 @@ pub fn settings_scrollbar_geom(ed: &Editor, width: f32, height: f32): SettingsSc
         track_h = 0.0f32
     }
     let page = ed.settings_page
-    let max_scroll = settings_max_scroll_for(page, height)
-    let offset = settings_clamp_scroll_for(page, ed.settings_scroll, height)
-    let content_h = settings_content_height_for(page)
+    let mut max_scroll = settings_max_scroll_for(page, height)
+    let mut offset = settings_clamp_scroll_for(page, ed.settings_scroll, height)
+    let mut content_h = settings_content_height_for(page)
+    if page == SETTINGS_PAGE_KEYS {
+        max_scroll = settings_keys_max_scroll_for(height, &ed.keymap, ed.settings_search)
+        offset = settings_keys_clamp_scroll_for(ed.settings_scroll, height, &ed.keymap, ed.settings_search)
+        content_h = settings_keys_content_height(&ed.keymap, ed.settings_search)
+    }
     let track_w = SETTINGS_SCROLL_TRACK_W
     let mut thumb_h = track_h
     if max_scroll > 0.0f32 && track_h > 0.0f32 && content_h > 0.0f32 && list.h > 0.0f32 {
@@ -230,6 +255,135 @@ pub fn settings_scroll_for_y(g: &SettingsScrollGeom, y: f32, grab: f32): f32 {
     return frac * g.max_scroll
 }
 
+/// 行命中探测结果：action + control（0=行空白，1=编辑按钮，2=还原按钮）。
+pub struct SettingsRowProbe {
+    pub action: str,
+    pub control: i32,
+}
+
+fn settings_window_scroll(ed: &Editor, height: f32): f32 {
+    if ed.settings_page == SETTINGS_PAGE_KEYS {
+        return settings_keys_clamp_scroll_for(ed.settings_scroll, height, &ed.keymap, ed.settings_search)
+    }
+    return settings_clamp_scroll_for(ed.settings_page, ed.settings_scroll, height)
+}
+
+/// 设置页搜索框命中（标题栏固定区域）。
+pub fn settings_search_hit(x: f32, y: f32, width: f32, height: f32): bool {
+    let r = settings_search_rect(width, height)
+    return settings_rect_contains(&r, x, y)
+}
+
+/// 方案卡命中（仅在列表视口内、按当前滚动偏移定位）。
+pub fn settings_scheme_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32): bool {
+    if ed.settings_page != SETTINGS_PAGE_KEYS {
+        return false
+    }
+    let list = settings_list_rect(width, height)
+    if !settings_rect_contains(&list, x, y) {
+        return false
+    }
+    let sc = settings_window_scroll(ed, height)
+    let r = settings_scheme_rect_at(width, height, sc)
+    return settings_rect_contains(&r, x, y)
+}
+
+/// 方案下拉菜单选项命中：返回方案 id；未命中返回空串。
+pub fn settings_scheme_option_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32): str {
+    if ed.settings_page != SETTINGS_PAGE_KEYS || !ed.settings_scheme_open {
+        return ""
+    }
+    let list = settings_list_rect(width, height)
+    if !settings_rect_contains(&list, x, y) {
+        return ""
+    }
+    let sc = settings_window_scroll(ed, height)
+    let ids = scheme_ids()
+    let mut i = 0usize
+    while i < ids.len() {
+        let r = settings_scheme_option_rect_at(width, height, sc, i)
+        if settings_rect_contains(&r, x, y) {
+            return ids[i]
+        }
+        i = i + 1usize
+    }
+    return ""
+}
+
+fn settings_row_chips_width(ed: &Editor, action: str): f32 {
+    if ed.settings_editing_action == action {
+        return SETTINGS_CAPTURE_CHIP_W
+    }
+    let labels = settings_key_labels(&ed.keymap, action)
+    if labels.len() == 0usize {
+        return text_width("未绑定", 11.0f32, 1.0f32) + SETTINGS_CHIP_PAD * 2.0f32
+    }
+    let mut w = 0.0f32
+    let mut i = 0usize
+    while i < labels.len() {
+        w = w + text_width(labels[i], 11.0f32, 1.0f32) + SETTINGS_CHIP_PAD * 2.0f32
+        if i > 0usize {
+            w = w + SETTINGS_CHIP_GAP
+        }
+        i = i + 1usize
+    }
+    return w
+}
+
+/// 快捷键行命中：按过滤后的分组布局定位 action，并区分行空白/编辑/还原按钮。
+pub fn settings_row_probe(ed: &Editor, x: f32, y: f32, width: f32, height: f32): SettingsRowProbe {
+    if ed.settings_page != SETTINGS_PAGE_KEYS {
+        return SettingsRowProbe { action: "", control: 0i32 }
+    }
+    let list = settings_list_rect(width, height)
+    if !settings_rect_contains(&list, x, y) {
+        return SettingsRowProbe { action: "", control: 0i32 }
+    }
+    let mut row_x = list.x + SETTINGS_PAD
+    let mut row_w = list.w - SETTINGS_PAD * 2.0f32
+    if row_w < 0.0f32 {
+        row_w = 0.0f32
+    }
+    if x < row_x || x >= row_x + row_w {
+        return SettingsRowProbe { action: "", control: 0i32 }
+    }
+    let sc = settings_window_scroll(ed, height)
+    let content_y = y - list.y + sc
+    let mut cursor = SETTINGS_TOP_PAD + SETTINGS_SCHEME_H + SETTINGS_GROUP_GAP
+    let groups = filtered_shortcut_groups(&ed.keymap, ed.settings_search)
+    let mut gi = 0usize
+    while gi < groups.len() {
+        if gi > 0usize {
+            cursor = cursor + SETTINGS_GROUP_GAP
+        }
+        cursor = cursor + SETTINGS_TITLE_H
+        let g = &groups[gi]
+        let mut ai = 0usize
+        while ai < g.actions.len() {
+            if content_y >= cursor && content_y < cursor + SETTINGS_ROW_H {
+                let action = g.actions[ai]
+                let chips_w = settings_row_chips_width(ed, action)
+                let right = row_x + row_w - SETTINGS_INSET
+                let reset_x = right - chips_w - SETTINGS_ROW_CTRL_GAP - SETTINGS_ROW_RESET_W
+                let edit_x = reset_x - SETTINGS_ROW_CTRL_GAP - SETTINGS_ROW_EDIT_W
+                let mut control = 0i32
+                if ed.settings_editing_action.len() == 0usize {
+                    if x >= edit_x && x < edit_x + SETTINGS_ROW_EDIT_W {
+                        control = 1i32
+                    } else if x >= reset_x && x < reset_x + SETTINGS_ROW_RESET_W {
+                        control = 2i32
+                    }
+                }
+                return SettingsRowProbe { action: action, control: control }
+            }
+            cursor = cursor + SETTINGS_ROW_H
+            ai = ai + 1usize
+        }
+        gi = gi + 1usize
+    }
+    return SettingsRowProbe { action: "", control: 0i32 }
+}
+
 fn settings_is_dark(theme: &Theme): bool {
     return theme.background.r < 0.5f32
 }
@@ -248,8 +402,9 @@ fn settings_key_chip_widget(label: str, theme: &Theme): Widget {
     return single(ui`<container direction="row" w="${w}" h="${SETTINGS_CHIP_H}" justify_center items_center rounded="${SETTINGS_RADIUS_ROW}" bg="${theme.foreground.alpha(chip_alpha)}">...${kids}</container>`)
 }
 
-/// 快捷键分组：26pt 分组标题 + 圆角组卡片内 34pt 高的只读行（行间 1px 内缩分隔线）。
-fn settings_group_widget(group: &ShortcutGroup, km: &Keymap, theme: &Theme, group_w: f32): Widget {
+/// 快捷键分组：26pt 分组标题 + 圆角组卡片内 34pt 高的行（行间 1px 内缩分隔线）；
+/// 行右侧依次为「编辑」、还原按钮与键位键帽（录制态替换为提示键帽）。
+fn settings_group_widget(ed: &Editor, group: &ShortcutGroup, theme: &Theme, group_w: f32): Widget {
     let mut safe_w = group_w
     if safe_w < 0.0f32 {
         safe_w = 0.0f32
@@ -257,6 +412,9 @@ fn settings_group_widget(group: &ShortcutGroup, km: &Keymap, theme: &Theme, grou
     let dim = theme.muted_foreground.alpha(0.80f32)
     let sep_color = theme.foreground.alpha(0.06f32)
     let group_bg = theme.foreground.alpha(0.035f32)
+    let row_hover_bg = theme.foreground.alpha(if settings_is_dark(theme) { 0.055f32 } else { 0.04f32 })
+    let row_edit_bg = theme.accent.alpha(if settings_is_dark(theme) { 0.14f32 } else { 0.10f32 })
+    let btn_hover_bg = theme.foreground.alpha(if settings_is_dark(theme) { 0.09f32 } else { 0.06f32 })
     let mut heading_kids: Vec<Widget> = Vec::new()
     heading_kids.push(status_span_widget(group.title, dim, 11.0f32))
     let heading = single(ui`<container direction="row" w="${safe_w}" h="${SETTINGS_TITLE_H}" items_center pl="${SETTINGS_INSET}" gap="0">...${heading_kids}</container>`)
@@ -274,6 +432,8 @@ fn settings_group_widget(group: &ShortcutGroup, km: &Keymap, theme: &Theme, grou
             let sep_style = Style::row().absolute().left(SETTINGS_INSET).top((i as f32) * SETTINGS_ROW_H).w(sep_w).h(1.0f32)
             box_kids.push(single(ui`<boxed style="${sep_style}" bg="${sep_color}"/>`))
         }
+        let editing = ed.settings_editing_action == action
+        let hovered = ed.settings_hover_action == action
         let mut left_spans: Vec<TextSpan> = Vec::new()
         let name_frag = ui`<span text="${settings_action_title(action)}" color="${theme.foreground}"/>`
         for sp in name_frag {
@@ -288,20 +448,48 @@ fn settings_group_widget(group: &ShortcutGroup, km: &Keymap, theme: &Theme, grou
         }
         let fit = Style::default()
         let mut row_kids: Vec<Widget> = Vec::new()
-        let row_fs = ui_text_size(13.0f32)
-        row_kids.push(single(ui`<rich-spans size="${row_fs}" wrap="false" style="${fit}">...${left_spans}</rich-spans>`))
-        let labels = settings_key_labels(km, action)
-        if labels.len() > 0usize {
+        row_kids.push(single(ui`<rich-spans size="13" wrap="false" style="${fit}">...${left_spans}</rich-spans>`))
+        let mut right_kids: Vec<Widget> = Vec::new()
+        if editing {
+            right_kids.push(settings_capture_chip_widget(theme))
+        } else {
+            let edit_hover = hovered && ed.settings_hover_control == 1i32
+            let reset_hover = hovered && ed.settings_hover_control == 2i32
+            let edit_bg: Color? = if edit_hover { Some(btn_hover_bg) } else { None }
+            let edit_color = if edit_hover { theme.foreground } else { theme.muted_foreground }
+            let mut edit_kids: Vec<Widget> = Vec::new()
+            edit_kids.push(status_span_widget("编辑", edit_color, 11.0f32))
+            let edit_style = Style::row().w(SETTINGS_ROW_EDIT_W).h(22.0f32).justify_center().items_center().rounded(SETTINGS_RADIUS_ROW)
+            right_kids.push(single(ui`<container style="${edit_style}" bg="${edit_bg}" gap="0">...${edit_kids}</container>`))
+            let reset_bg: Color? = if reset_hover { Some(btn_hover_bg) } else { None }
+            let reset_color = if reset_hover { theme.foreground } else { theme.muted_foreground }
+            let mut reset_kids: Vec<Widget> = Vec::new()
+            reset_kids.push(single(ui`<icon src="rotate_ccw" size="12" text_color="${reset_color}"/>`))
+            let reset_style = Style::row().w(SETTINGS_ROW_RESET_W).h(22.0f32).justify_center().items_center().rounded(SETTINGS_RADIUS_ROW)
+            right_kids.push(single(ui`<container style="${reset_style}" bg="${reset_bg}" gap="0">...${reset_kids}</container>`))
+            let labels = settings_key_labels(&ed.keymap, action)
             let mut chip_kids: Vec<Widget> = Vec::new()
-            let mut ci = 0usize
-            while ci < labels.len() {
-                chip_kids.push(settings_key_chip_widget(labels[ci], theme))
-                ci = ci + 1usize
+            if labels.len() == 0usize {
+                chip_kids.push(settings_key_chip_widget("未绑定", theme))
+            } else {
+                let mut ci = 0usize
+                while ci < labels.len() {
+                    chip_kids.push(settings_key_chip_widget(labels[ci], theme))
+                    ci = ci + 1usize
+                }
             }
-            row_kids.push(single(ui`<container direction="row" items_center gap="${SETTINGS_CHIP_GAP}" p="0">...${chip_kids}</container>`))
+            right_kids.push(single(ui`<container direction="row" items_center gap="${SETTINGS_CHIP_GAP}" p="0">...${chip_kids}</container>`))
         }
-        let row_style = Style::row().absolute().left(0.0f32).top((i as f32) * SETTINGS_ROW_H).w(safe_w).h(SETTINGS_ROW_H).justify_between().items_center().pl(SETTINGS_INSET).pr(SETTINGS_INSET)
-        box_kids.push(single(ui`<container style="${row_style}" gap="0">...${row_kids}</container>`))
+        row_kids.push(single(ui`<container direction="row" items_center gap="${SETTINGS_ROW_CTRL_GAP}" p="0">...${right_kids}</container>`))
+        let row_bg: Color? = if editing {
+            Some(row_edit_bg)
+        } else if hovered {
+            Some(row_hover_bg)
+        } else {
+            None
+        }
+        let row_style = Style::row().absolute().left(0.0f32).top((i as f32) * SETTINGS_ROW_H).w(safe_w).h(SETTINGS_ROW_H).justify_between().items_center().pl(SETTINGS_INSET).pr(SETTINGS_INSET).rounded(SETTINGS_RADIUS_ROW)
+        box_kids.push(single(ui`<container style="${row_style}" bg="${row_bg}" gap="6">...${row_kids}</container>`))
         i = i + 1usize
     }
     let group_box = single(ui`<container direction="stack" w="${safe_w}" h="${rows_h}" bg="${group_bg}" rounded="${SETTINGS_RADIUS_GROUP}">...${box_kids}</container>`)
@@ -309,6 +497,117 @@ fn settings_group_widget(group: &ShortcutGroup, km: &Keymap, theme: &Theme, grou
     outer_kids.push(heading)
     outer_kids.push(group_box)
     return single(ui`<container direction="column" w="${safe_w}" gap="0" p="0">...${outer_kids}</container>`)
+}
+
+fn settings_capture_chip_widget(theme: &Theme): Widget {
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(status_span_widget("按下快捷键…", theme.accent, 11.0f32))
+    let alpha = if settings_is_dark(theme) { 0.18f32 } else { 0.12f32 }
+    return single(ui`<container direction="row" w="${SETTINGS_CAPTURE_CHIP_W}" h="${SETTINGS_CHIP_H}" justify_center items_center rounded="${SETTINGS_RADIUS_ROW}" bg="${theme.accent.alpha(alpha)}">...${kids}</container>`)
+}
+
+/// 键位方案卡（对齐 Winc：左侧标题+说明/提示，右侧当前方案下拉按钮）。
+fn settings_scheme_widget(ed: &Editor, theme: &Theme, group_w: f32): Widget {
+    let mut safe_w = group_w
+    if safe_w < 0.0f32 {
+        safe_w = 0.0f32
+    }
+    let group_bg = theme.foreground.alpha(0.035)
+    let mut dd_w = 180.0f32
+    let mut left_w = safe_w - SETTINGS_INSET * 2.0f32 - dd_w - 12.0f32
+    if left_w < 80.0f32 {
+        dd_w = 128.0f32
+        left_w = safe_w - SETTINGS_INSET * 2.0f32 - dd_w - 12.0f32
+    }
+    if left_w < 0.0f32 {
+        left_w = 0.0f32
+    }
+    let mut left_kids: Vec<Widget> = Vec::new()
+    left_kids.push(status_span_widget("键位方案", theme.foreground, 13.0f32))
+    let notice = ed.settings_notice
+    let mut sub = "快捷键的默认方案，也可以选用内置的编辑器方案"
+    let mut sub_color = theme.muted_foreground.alpha(0.80f32)
+    if notice.len() > 0usize {
+        sub = notice
+        sub_color = theme.accent
+        if notice.contains("失败") || notice.contains("冲突") || notice.contains("无效") || notice.contains("错误") {
+            sub_color = theme.danger
+        }
+    }
+    left_kids.push(status_span_widget(sub, sub_color, 11.0f32))
+    let left_style = Style::column().w(left_w).h(SETTINGS_SCHEME_H).justify_center().gap(3.0f32).p(0.0f32)
+    let left_col = single(ui`<container style="${left_style}">...${left_kids}</container>`)
+
+    let mut dd_kids: Vec<Widget> = Vec::new()
+    dd_kids.push(status_span_widget(scheme_title(ed.keymap_scheme), theme.foreground, 12.0f32))
+    let chev = if ed.settings_scheme_open { "chevron_up" } else { "chevron_down" }
+    dd_kids.push(single(ui`<icon src="${chev}" size="12" text_color="${theme.muted_foreground}"/>`))
+    let dd_bg = if ed.settings_scheme_open { theme.accent.alpha(if settings_is_dark(theme) { 0.18f32 } else { 0.12f32 }) } else { theme.foreground.alpha(if settings_is_dark(theme) { 0.07f32 } else { 0.045f32 }) }
+    let dd_style = Style::row().w(dd_w).h(28.0f32).justify_between().items_center().pl(10.0f32).pr(8.0f32).rounded(SETTINGS_RADIUS_ROW).bg(dd_bg)
+    let dd = single(ui`<container style="${dd_style}" gap="6">...${dd_kids}</container>`)
+
+    let mut card_kids: Vec<Widget> = Vec::new()
+    card_kids.push(left_col)
+    card_kids.push(dd)
+    let cstyle = Style::row().w(safe_w).h(SETTINGS_SCHEME_H).items_center().justify_between().pl(SETTINGS_INSET).pr(SETTINGS_INSET).rounded(SETTINGS_RADIUS_GROUP).bg(group_bg)
+    return single(ui`<container style="${cstyle}" gap="0">...${card_kids}</container>`)
+}
+
+fn settings_empty_widget(theme: &Theme, group_w: f32): Widget {
+    let mut safe_w = group_w
+    if safe_w < 0.0f32 {
+        safe_w = 0.0f32
+    }
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(status_span_widget("没有匹配的快捷键", theme.muted_foreground, 12.0f32))
+    return single(ui`<container direction="row" w="${safe_w}" h="${SETTINGS_EMPTY_H}" justify_center items_center gap="0">...${kids}</container>`)
+}
+
+fn settings_push_search_box(card_kids: &mut Vec<Widget>, ed: &Editor, card: &SettingsRect, width: f32, height: f32, theme: &Theme) {
+    let sr = settings_search_rect(width, height)
+    let sx = sr.x - card.x
+    let sy = sr.y - card.y
+    let border_col = if ed.settings_search_focus { theme.accent } else { theme.foreground.alpha(0.10f32) }
+    let fill_col = theme.foreground.alpha(if settings_is_dark(theme) { 0.04f32 } else { 0.025f32 })
+    card_kids.push(single(ui`<boxed absolute left="${sx}" top="${sy}" w="${sr.w}" h="${sr.h}" bg="${border_col}" rounded="${SETTINGS_RADIUS_ROW}"/>`))
+    let inner_style = Style::row().absolute().left(sx + 1.0f32).top(sy + 1.0f32).w(sr.w - 2.0f32).h(sr.h - 2.0f32).bg(fill_col).rounded(SETTINGS_RADIUS_ROW)
+    card_kids.push(single(ui`<boxed style="${inner_style}"/>`))
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(single(ui`<icon src="search" size="13" text_color="${theme.muted_foreground}"/>`))
+    if ed.settings_search.len() > 0usize {
+        kids.push(status_span_widget(ed.settings_search, theme.foreground, 12.0f32))
+    } else {
+        kids.push(status_span_widget("搜索命令", theme.muted_foreground.alpha(0.70f32), 12.0f32))
+    }
+    let row_style = Style::row().absolute().left(sx).top(sy).w(sr.w).h(sr.h).items_center().pl(9.0f32).pr(9.0f32)
+    card_kids.push(single(ui`<container style="${row_style}" gap="6">...${kids}</container>`))
+}
+
+fn settings_push_scheme_menu(card_kids: &mut Vec<Widget>, ed: &Editor, card: &SettingsRect, width: f32, height: f32, theme: &Theme, scroll: f32, menu_rect_ok: bool) {
+    if ed.settings_page != SETTINGS_PAGE_KEYS || !ed.settings_scheme_open || !menu_rect_ok {
+        return
+    }
+    let menu = settings_scheme_menu_rect_at(width, height, scroll)
+    let mx = menu.x - card.x
+    let my = menu.y - card.y
+    card_kids.push(single(ui`<boxed absolute left="${mx - 1.0f32}" top="${my - 1.0f32}" w="${menu.w + 2.0f32}" h="${menu.h + 2.0f32}" bg="${theme.foreground.alpha(0.12f32)}" rounded="${SETTINGS_RADIUS_GROUP + 1.0f32}"/>`))
+    card_kids.push(single(ui`<boxed absolute left="${mx}" top="${my}" w="${menu.w}" h="${menu.h}" bg="${panel_background(theme)}" rounded="${SETTINGS_RADIUS_GROUP}"/>`))
+    let ids = scheme_ids()
+    let sel_alpha = if settings_is_dark(theme) { 0.16f32 } else { 0.10f32 }
+    let mut i = 0usize
+    while i < ids.len() {
+        let opt = settings_scheme_option_rect_at(width, height, scroll, i)
+        let is_cur = ids[i] == ed.keymap_scheme
+        let mut okids: Vec<Widget> = Vec::new()
+        okids.push(status_span_widget(scheme_title(ids[i]), if is_cur { theme.accent } else { theme.foreground }, 12.0f32))
+        if is_cur {
+            okids.push(status_span_widget("当前", theme.accent, 10.0f32))
+        }
+        let obg = if is_cur { theme.accent.alpha(sel_alpha) } else { theme.foreground.alpha(0.0f32) }
+        let ostyle = Style::row().absolute().left(opt.x - card.x).top(opt.y - card.y).w(opt.w).h(opt.h).items_center().justify_between().pl(10.0f32).pr(10.0f32).rounded(SETTINGS_RADIUS_ROW).bg(obg)
+        card_kids.push(single(ui`<container style="${ostyle}" gap="0">...${okids}</container>`))
+        i = i + 1usize
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -784,6 +1083,10 @@ pub fn build_settings_modal(ed: &Editor, width: f32, height: f32, theme: &Theme,
     title_kids.push(status_span_widget(settings_page_title(ed.settings_page), theme.foreground, 13.0f32))
     card_kids.push(single(ui`<container direction="row" absolute left="${nav_w + 20.0f32}" top="0" h="${SETTINGS_HEADER_H}" items_center gap="6" p="0">...${title_kids}</container>`))
 
+    if ed.settings_page == SETTINGS_PAGE_KEYS {
+        settings_push_search_box(&mut card_kids, ed, &card, width, height, theme)
+    }
+
     let close_left = card.w - SETTINGS_CLOSE_INSET - SETTINGS_CLOSE_SIZE
     let close_top = (SETTINGS_HEADER_H - SETTINGS_CLOSE_SIZE) * 0.5f32
     let close_bg: Color? = if ed.settings_close_hover { Some(theme.foreground.alpha(0.06f32)) } else { None }
@@ -801,18 +1104,27 @@ pub fn build_settings_modal(ed: &Editor, width: f32, height: f32, theme: &Theme,
     if ed.settings_page == SETTINGS_PAGE_APPEARANCE {
         list_kids.push(build_settings_appearance_content(ed, theme, group_area_w))
     } else {
-        let groups = shortcut_groups()
+        let groups = filtered_shortcut_groups(&ed.keymap, ed.settings_search)
+        list_kids.push(single(ui`<boxed w="1" h="${SETTINGS_TOP_PAD}"/>`))
+        list_kids.push(settings_scheme_widget(ed, theme, group_area_w))
         let mut group_widgets: Vec<Widget> = Vec::new()
         let mut gi = 0usize
         while gi < groups.len() {
-            group_widgets.push(settings_group_widget(&groups[gi], &ed.keymap, theme, group_area_w))
+            group_widgets.push(settings_group_widget(ed, &groups[gi], theme, group_area_w))
             gi = gi + 1usize
         }
-        list_kids.push(single(ui`<boxed w="1" h="${SETTINGS_TOP_PAD}"/>`))
-        list_kids.push(single(ui`<container direction="column" w="${group_area_w}" p="0" gap="${SETTINGS_GROUP_GAP}">...${group_widgets}</container>`))
+        list_kids.push(single(ui`<boxed w="1" h="${SETTINGS_GROUP_GAP}"/>`))
+        if groups.len() == 0usize {
+            list_kids.push(settings_empty_widget(theme, group_area_w))
+        } else {
+            list_kids.push(single(ui`<container direction="column" w="${group_area_w}" p="0" gap="${SETTINGS_GROUP_GAP}">...${group_widgets}</container>`))
+        }
         list_kids.push(single(ui`<boxed w="1" h="${SETTINGS_BOTTOM_PAD}"/>`))
     }
-    let scroll_px_f = settings_clamp_scroll_for(ed.settings_page, ed.settings_scroll, height)
+    let mut scroll_px_f = settings_clamp_scroll_for(ed.settings_page, ed.settings_scroll, height)
+    if ed.settings_page == SETTINGS_PAGE_KEYS {
+        scroll_px_f = settings_keys_clamp_scroll_for(ed.settings_scroll, height, &ed.keymap, ed.settings_search)
+    }
     // lxui 的 scroll_y 是物理像素（与编辑区 v_px / 侧栏 sb_offset_px 同口径），逻辑滚动量需乘窗口 scale；
     // 否则 Retina 2x 下只滚动一半，列表滚到底仍停在中间。
     let mut scroll_scale = scale
@@ -824,7 +1136,10 @@ pub fn build_settings_modal(ed: &Editor, width: f32, height: f32, theme: &Theme,
     card_kids.push(list_widget)
 
     // 滚动条：有溢出时始终显示 4px 滑块（悬停/拖拽加宽变色）；无溢出不显示。
-    let max_scroll = settings_max_scroll_for(ed.settings_page, height)
+    let mut max_scroll = settings_max_scroll_for(ed.settings_page, height)
+    if ed.settings_page == SETTINGS_PAGE_KEYS {
+        max_scroll = settings_keys_max_scroll_for(height, &ed.keymap, ed.settings_search)
+    }
     if max_scroll > 0.0f32 && body_h > 0.0f32 {
         let g = settings_scrollbar_geom(ed, width, height)
         let hovered = ed.settings_scrollbar_hover
@@ -841,6 +1156,14 @@ pub fn build_settings_modal(ed: &Editor, width: f32, height: f32, theme: &Theme,
         let sb_color = if hovered { theme.foreground.alpha(0.32f32) } else { theme.foreground.alpha(0.16f32) }
         let sb_r = bw * 0.5f32
         card_kids.push(single(ui`<boxed absolute left="${bx_local}" top="${by_local}" w="${bw}" h="${g.thumb_h}" bg="${sb_color}" rounded="${sb_r}"/>`))
+    }
+
+    // 方案下拉菜单（浮在列表上方，仅当完整落在列表视口内时绘制）。
+    if ed.settings_page == SETTINGS_PAGE_KEYS {
+        let list_rect = settings_list_rect(width, height)
+        let menu_rect = settings_scheme_menu_rect_at(width, height, scroll_px_f)
+        let menu_ok = menu_rect.y >= list_rect.y && menu_rect.y + menu_rect.h <= list_rect.y + list_rect.h && menu_rect.h <= list_rect.h
+        settings_push_scheme_menu(&mut card_kids, ed, &card, width, height, theme, scroll_px_f, menu_ok)
     }
 
     // 字体下拉菜单：绘制在列表/滚动条之上（卡片内坐标），点击命中由 app 处理。

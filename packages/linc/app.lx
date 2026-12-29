@@ -46,6 +46,7 @@ use @settings::SETTINGS_ROW_H
 use @settings::settings_font_menu_item_at
 use @settings::settings_font_menu_rect
 use @settings::settings_nav_item_at
+use @settings::SETTINGS_PAGE_KEYS
 use @selection::Position
 use @session::session_data_dir
 use @session::session_flush
@@ -150,6 +151,7 @@ use @git::git_abs_path
 use @view::hit_target::HitTarget
 use @view::panels::settings::settings_close_hit
 use @view::panels::settings::settings_font_control_at
+use @view::panels::settings::settings_row_probe
 use @view::panels::settings::settings_scrollbar_geom
 use @view::panels::settings::settings_scrollbar_hit_at
 use @view::panels::settings::settings_scroll_for_y
@@ -1071,10 +1073,17 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                     st.ed.settings_nav_hover = nav_hover
                     changed = true
                 }
-                let ctl_hover = settings_font_control_at(&st.ed, mx, my, ww, wh)
-                if st.ed.settings_hover_control != ctl_hover {
-                    st.ed.settings_hover_control = ctl_hover
-                    changed = true
+                if st.ed.settings_page == SETTINGS_PAGE_KEYS {
+                    let probe = settings_row_probe(&st.ed, mx, my, ww, wh)
+                    if st.ed.settings_set_hover(probe.action, probe.control) {
+                        changed = true
+                    }
+                } else {
+                    let ctl_hover = settings_font_control_at(&st.ed, mx, my, ww, wh)
+                    if st.ed.settings_hover_control != ctl_hover {
+                        st.ed.settings_hover_control = ctl_hover
+                        changed = true
+                    }
                 }
                 let mut menu_hover = -1i32
                 if st.ed.settings_font_menu_open {
@@ -1102,6 +1111,31 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                         st.settings_scroll_dragging = false
                         changed = true
                     },
+                    HitTarget::SettingsSearch => {
+                        if st.ed.settings_focus_search() {
+                            changed = true
+                        }
+                    },
+                    HitTarget::SettingsScheme => {
+                        if st.ed.settings_toggle_scheme() {
+                            changed = true
+                        }
+                    },
+                    HitTarget::SettingsSchemeOption(scheme) => {
+                        if st.ed.settings_select_scheme(scheme) {
+                            changed = true
+                        }
+                    },
+                    HitTarget::SettingsEdit(action) => {
+                        if st.ed.settings_begin_edit(action) {
+                            changed = true
+                        }
+                    },
+                    HitTarget::SettingsReset(action) => {
+                        if st.ed.settings_reset_action(action) {
+                            changed = true
+                        }
+                    },
                     HitTarget::SettingsScrollbar => {
                         let g = settings_scrollbar_geom(&st.ed, ww, wh)
                         st.settings_drag_grab = settings_scroll_grab_offset(&g, my)
@@ -1123,7 +1157,12 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                     HitTarget::SettingsPanel => {
                         let nav = settings_nav_item_at(mx, my, ww, wh)
                         if nav >= 0i32 {
-                            if st.ed.settings_set_page(nav) {
+                            let switched = st.ed.settings_set_page(nav)
+                            if switched {
+                                changed = true
+                            }
+                        } else if st.ed.settings_page == SETTINGS_PAGE_KEYS {
+                            if st.ed.settings_panel_click() {
                                 changed = true
                             }
                         } else {

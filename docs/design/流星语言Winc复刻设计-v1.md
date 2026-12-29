@@ -1307,7 +1307,18 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 ## 87. 2026-12-29 Linc 状态栏设置按钮与设置弹窗外貌页（字体可交互）
 
 - **状态栏入口**：参照 Winc 状态栏最右顺序，在终端图标右侧新增 `gear` 设置按钮（22×22、gap 6、悬停前景 8% 圆角底）；`view/chrome/status.lx` 新增 `STATUS_SETTINGS_SIZE`、`STATUS_HOVER_SETTINGS=3`、`status_settings_hit`，终端/Git 图标命中与渲染整体左移；`hit_test.lx` 新增 `HitTarget::StatusSettings`，点击调 `dispatch_action("settings")` 打开设置。
-- **设置导航**：`settings.lx` 新增页面常量与几何 `SETTINGS_PAGE_APPEARANCE(默认)/SETTINGS_PAGE_KEYS`、`settings_nav_item_rect/at`、`settings_page_title/icon`、分页内容高度/最大滚动/钳制；`view/panels/settings.lx` 导航改为「外观（sliders）/快捷键（keyboard）」两页，标题栏显示当前页，切页重置滚动与浮层状态；快捷键页保持原只读列表。
+- **设置导航**：`settings.lx` 新增页面常量与几何 `SETTINGS_PAGE_APPEARANCE(默认)/SETTINGS_PAGE_KEYS`、`settings_nav_item_rect/at`、`settings_page_title/icon`、分页内容高度/最大滚动/钳制；`view/panels/settings.lx` 导航改为「外观（sliders）/快捷键（keyboard）」两页，标题栏显示当前页，切页重置滚动与浮层状态；快捷键页编辑/方案/搜索/还原见 §88。
 - **外观页布局（照搬 Winc Appearance）**：六组固定几何总高 1450：主题（颜色模式分段占位 + 导入 VS Code 配色主题…）、浅色主题（4×2 主题网格占位 + 新建主题）、深色主题（4×2 网格占位 + 新建主题）、字体（字体族/字号/字重三行，可交互）、界面（缩放/状态栏/动态效果/平滑滚动/鼠标滚轮速度，占位）、背景（图片/显示方式/不透明度，占位）；卡片 800×560、导航 200、标题栏 52、内容无顶 padding、字体字段宽 168 高 28、步进器 28+36+28、Choice 150×28、Switch 32×18、分段 168×28、网格 4 列 gap14 缩略图 0.625 比例 + 24 名称条。
 - **字体修改**：字体族下拉 5 项（系统默认 SF Pro、Helvetica Neue、Menlo、冬青黑体/黑体）、字号 10..16（默认 13，按 `size/13` 缩放 UI 文本）、字重 100..900 步进 100（默认 400）；`textfont.lx::apply_ui_font_settings` 动态加载并校验候选字体后原地重注册 `FAMILY_UI` ASCII 字形；Linc 视图 UI 文本经 `ui_text_size` 缩放（widgets/tab_bar/palette/preview/settings），编辑区正文/行号保持固定字号；字体菜单浮层绘制在卡片最上层并支持鼠标/键盘选择。其余项占位不可交互。
 - **回归**：`interaction_check::check_settings_dialog` 覆盖导航/字体控件命中、字号/字重/字体族修改与恢复、字体菜单命中与像素差异、切页渲染差异；状态栏几何/悬停/图标像素断言同步更新；`lx check packages/linc` 73 passed、`interaction_check=ok`、`model_check=ok`。
+
+
+## 88. 2026-12-29 设置弹窗快捷键页完善：键位方案、搜索、行内编辑与还原（参照 Winc）
+
+- **需求**：在首版只读快捷键页基础上参照 Winc 截图补齐：顶部键位方案下拉（内置多套方案）、右上按功能名称或快捷键搜索、每行编辑快捷键（录制/改绑/解绑）与还原按钮。
+- **键位方案**：`keys.lx` 新增 `scheme_ids()`（`linc`/`vscode`/`intellij`）、`normalize_scheme_id`（大小写不敏感别名）、`scheme_title`（Linc 默认 / VS Code / IntelliJ IDEA）、`scheme_keymap`（linc 默认；vscode/intellij 在默认表上用 `apply_keymap_overrides` 应用内置覆盖表；未知方案报错）。`config.lx::Config` 新增 `keymap_scheme`（默认 `linc`），`apply_config` 以方案默认键位 + 配置 `keymap` 覆盖构建 `Keymap` 并记录 `keymap_scheme`/`keymap_overrides`；`save_keymap_config` 保留工作区配置其它字段，删旧 `keymap`/`keymap_scheme` 后写回两个字段。
+- **页内整合**：沿用 §87 的两页导航与外观页，默认打开外观页；切到快捷键页后标题栏右侧显示固定搜索框，方案卡占列表顶部流式高度 `SETTINGS_SCHEME_H=62`（内容高度/滚动上限由 `settings_keys_content_height`/`settings_keys_max_scroll_for`/`settings_keys_clamp_scroll_for` 按过滤结果计算），外观页的 `settings_content_height_for`/`settings_max_scroll_for`/`settings_clamp_scroll_for` 保持原语义。
+- **搜索**：`settings_action_matches` 按中文标题、action id、当前键位标签、`cmd` 别名与符号键帽匹配，`filtered_shortcut_groups` 返回过滤后的分组；空结果显示「没有匹配的快捷键」；`Cmd+F` 聚焦搜索、Esc 逐层清空/失焦，搜索词变更后滚动钳制到新上限。
+- **编辑/还原**：每行右侧「编辑」按钮进入录制态（整行高亮、显示「按下快捷键…」）：Esc 取消，Backspace/Delete 解绑（键位 `none`），带修饰键的字符键经 `chord_from_shortcut`→`chord_text` 提交改绑；无修饰键按键保持录制并提示需带修饰键；提交走 `apply_keymap_overrides` 校验重复与未知 action，冲突/无效键位保留原键位并在弹窗内提示（`settings_notice`）。行级还原（`rotate_ccw` 图标）调用 `settings_reset_action` 仅把该 action 恢复当前方案默认，并从覆盖表删除该 action；切换方案清空手动覆盖并按目标方案重建键位。改绑/解绑/还原/切方案成功即经 `settings_persist_keymap` 写回 `config_file`（`Editor::new`/`main.lx` 的 `--config` 指定该路径）。
+- **布局与命中**：`view/panels/settings.lx` 新增方案卡、方案下拉浮层（仅完整落在列表视口内时绘制，当前项高亮并标「当前」）、搜索框、行右侧控件组（编辑 34 / 还原 24 / 键帽，间距 6）；`view/hit_target.lx` 新增 `SettingsSearch`/`SettingsScheme`/`SettingsSchemeOption(str)`/`SettingsEdit(str)`/`SettingsReset(str)`，`hit_test.lx` 命中优先级为 close > search > 下拉选项 > 方案卡 > scrollbar > 行控件 > panel > scrim（search/scheme/行控件仅在快捷键页生效）；`settings_row_probe` 与渲染共用同一套键位标签宽度与控件几何，保证命中与绘制一致。
+- **回归**：`interaction_check::check_settings_dialog`（在 §87 外观页回归之后追加）覆盖方案列表/切换持久化、搜索过滤/空态/滚动钳制、搜索框几何命中、编辑/还原行探测命中、录制态提示/冲突拒绝/解绑/Esc/还原/切方案清空覆盖、配置文件写回、下拉菜单/搜索/空态渲染像素回归；`linc.rs::linc_keymap_config_and_validation` 新增 `vscode` 方案成功配置与未知方案报错用例。

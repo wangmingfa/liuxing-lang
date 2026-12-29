@@ -1,12 +1,14 @@
-// Linc 设置弹窗的数据与几何（参照 Winc 设置浮层）：外观页 + 只读快捷键页。
+// Linc 设置弹窗的数据与几何（参照 Winc 设置浮层）：外观页 + 快捷键页。
 //
-// 外观页布局完全对齐 Winc winc-layout settings/pages.rs 的 Appearance 页：主题/浅色主题/
-// 深色主题/字体/界面/背景六组；目前仅「字体」组可交互（字体族、字号、字重），其余项渲染
-// 为占位。快捷键页保持只读查看。本文件是纯 lx，不依赖 Editor/窗口平台，供 editor.lx
-// （滚动上限/页面/字体状态）与 view.lx（几何/绘制/命中）共用，避免两套数字漂移。
+// 外观页布局完全对齐 Winc winc-layout settings/pages.rs 的 Appearance 页；快捷键页支持
+// 键位方案下拉、按功能名/快捷键搜索、行级改绑录制与还原。本文件是纯 lx，不依赖
+// Editor/窗口平台，供 editor.lx（滚动上限/页面/字体状态）与 view.lx（几何/绘制/命中）共用。
 
 use @keys::chord_label
+use @keys::chord_text
+use @keys::KeyChord
 use @keys::Keymap
+use @keys::scheme_ids
 
 // 卡片几何（对齐 Winc winc-theme SETTINGS_* / winc-layout settings）：
 pub const SETTINGS_CARD_W: f32 = 800.0f32
@@ -36,6 +38,21 @@ pub const SETTINGS_SCROLL_HOVER_W: f32 = 6.0f32
 pub const SETTINGS_SCROLL_RIGHT: f32 = 7.0f32
 pub const SETTINGS_SCROLL_INSET: f32 = 4.0f32
 pub const SETTINGS_SCROLL_MIN_THUMB: f32 = 24.0f32
+// 键位方案卡与下拉菜单：
+pub const SETTINGS_SCHEME_H: f32 = 62.0f32
+pub const SETTINGS_SCHEME_DD_W: f32 = 200.0f32
+pub const SETTINGS_SCHEME_DD_PAD: f32 = 4.0f32
+pub const SETTINGS_SCHEME_OPT_H: f32 = 30.0f32
+// 右上角搜索框：
+pub const SETTINGS_SEARCH_W: f32 = 240.0f32
+pub const SETTINGS_SEARCH_H: f32 = 28.0f32
+pub const SETTINGS_SEARCH_GAP: f32 = 10.0f32
+// 行内编辑/还原按钮与录制态提示：
+pub const SETTINGS_ROW_EDIT_W: f32 = 34.0f32
+pub const SETTINGS_ROW_RESET_W: f32 = 24.0f32
+pub const SETTINGS_ROW_CTRL_GAP: f32 = 6.0f32
+pub const SETTINGS_CAPTURE_CHIP_W: f32 = 92.0f32
+pub const SETTINGS_EMPTY_H: f32 = 64.0f32
 
 /// 设置页标识（导航顺序与 Winc 一致：外观在前、快捷键在后）。
 pub const SETTINGS_PAGE_APPEARANCE: i32 = 0i32
@@ -231,10 +248,93 @@ pub fn settings_row_count(): usize {
     return total
 }
 
-/// 快捷键页内容总高度（滚动上限 = 内容高度 - 列表视口高度）。
-pub fn settings_content_height(): f32 {
-    let groups = shortcut_groups()
-    let mut h = SETTINGS_TOP_PAD + SETTINGS_BOTTOM_PAD
+fn settings_contains_ci(hay: str, needle: str): bool {
+    if needle.len() == 0usize {
+        return true
+    }
+    return hay.to_lower().contains(needle)
+}
+
+/// 键位字符串的 cmd 别名文本（`cmd+shift+p`），让搜索同时接受 cmd/command。
+fn settings_chord_alias(chord: &KeyChord): str {
+    let mut out = ""
+    if chord.mod_key {
+        out = out + "cmd"
+    }
+    if chord.alt {
+        if out.len() > 0usize {
+            out = out + "+"
+        }
+        out = out + "alt"
+    }
+    if chord.shift {
+        if out.len() > 0usize {
+            out = out + "+"
+        }
+        out = out + "shift"
+    }
+    if out.len() > 0usize {
+        out = out + "+"
+    }
+    if chord.key == " " {
+        return out + "space"
+    }
+    return out + chord.key
+}
+
+fn settings_chord_matches(chord: &KeyChord, q: str): bool {
+    if settings_contains_ci(chord_text(chord), q) || settings_contains_ci(settings_chord_alias(chord), q) || settings_contains_ci(chord_label(chord), q) {
+        return true
+    }
+    return false
+}
+
+/// 某命令是否命中搜索词（按中文功能名、action id、键位文本/符号标签）。
+pub fn settings_action_matches(km: &Keymap, action: str, query: str): bool {
+    let q = query.trim().to_lower()
+    if q.len() == 0usize {
+        return true
+    }
+    if settings_contains_ci(settings_action_title(action), q) || settings_contains_ci(action, q) {
+        return true
+    }
+    let mut i = 0usize
+    while i < km.bindings.len() {
+        let b = &km.bindings[i]
+        if b.action == action && settings_chord_matches(&b.chord, q) {
+            return true
+        }
+        i = i + 1usize
+    }
+    return false
+}
+
+/// 按搜索词过滤后的快捷键分组（保留组顺序与 action 顺序；空组省略）。
+pub fn filtered_shortcut_groups(km: &Keymap, query: str): Vec<ShortcutGroup> {
+    let all = shortcut_groups()
+    let mut out: Vec<ShortcutGroup> = Vec::new()
+    let mut i = 0usize
+    while i < all.len() {
+        let g = &all[i]
+        let mut acts: Vec<str> = Vec::new()
+        let mut ai = 0usize
+        while ai < g.actions.len() {
+            let a = g.actions[ai]
+            if settings_action_matches(km, a, query) {
+                acts.push(a)
+            }
+            ai = ai + 1usize
+        }
+        if acts.len() > 0usize {
+            out.push(ShortcutGroup { title: g.title, actions: acts })
+        }
+        i = i + 1usize
+    }
+    return out
+}
+
+fn settings_groups_height(groups: &Vec<ShortcutGroup>): f32 {
+    let mut h = 0.0f32
     let mut i = 0usize
     while i < groups.len() {
         if i > 0usize {
@@ -244,6 +344,23 @@ pub fn settings_content_height(): f32 {
         i = i + 1usize
     }
     return h
+}
+
+/// 按当前键位表与搜索词计算快捷键页内容高度（含顶部方案卡；无匹配时含空状态提示）。
+pub fn settings_keys_content_height(km: &Keymap, query: str): f32 {
+    let groups = filtered_shortcut_groups(km, query)
+    let mut h = SETTINGS_TOP_PAD + SETTINGS_SCHEME_H + SETTINGS_GROUP_GAP + SETTINGS_BOTTOM_PAD
+    if groups.len() == 0usize {
+        return h + SETTINGS_EMPTY_H
+    }
+    return h + settings_groups_height(&groups)
+}
+
+/// 快捷键页内容总高度（无搜索词）。
+pub fn settings_content_height(): f32 {
+    let groups = shortcut_groups()
+    let mut h = SETTINGS_TOP_PAD + SETTINGS_SCHEME_H + SETTINGS_GROUP_GAP + SETTINGS_BOTTOM_PAD
+    return h + settings_groups_height(&groups)
 }
 
 /// 卡片尺寸：800×560，四周至少留 32pt；窗口更小时等比收缩（不出现负宽高）。
@@ -331,6 +448,30 @@ pub fn settings_clamp_scroll_for(page: i32, scroll: f32, window_height: f32): f3
         return 0.0f32
     }
     let max = settings_max_scroll_for(page, window_height)
+    if scroll > max {
+        return max
+    }
+    return scroll
+}
+
+/// 快捷键页按搜索词/键位表的滚动上限与夹取。
+pub fn settings_keys_max_scroll_for(window_height: f32, km: &Keymap, query: str): f32 {
+    let list_h = settings_card_height(window_height) - SETTINGS_HEADER_H
+    if list_h <= 0.0f32 {
+        return 0.0f32
+    }
+    let max = settings_keys_content_height(km, query) - list_h
+    if max > 0.0f32 {
+        return max
+    }
+    return 0.0f32
+}
+
+pub fn settings_keys_clamp_scroll_for(scroll: f32, window_height: f32, km: &Keymap, query: str): f32 {
+    if !(scroll > 0.0f32) {
+        return 0.0f32
+    }
+    let max = settings_keys_max_scroll_for(window_height, km, query)
     if scroll > max {
         return max
     }
@@ -461,6 +602,51 @@ pub fn settings_font_menu_item_at(x: f32, y: f32, window_width: f32, window_heig
 }
 
 /// 某内置命令的显示名（参照 Winc 中文命令名；未知回退原 action id）。
+/// 搜索框矩形（标题栏右侧、关闭按钮左边，固定不随列表滚动）。
+pub fn settings_search_rect(window_width: f32, window_height: f32): SettingsRect {
+    let card = settings_card_rect(window_width, window_height)
+    let right = card.x + card.w - SETTINGS_CLOSE_INSET - SETTINGS_CLOSE_SIZE - SETTINGS_SEARCH_GAP
+    let mut w = SETTINGS_SEARCH_W
+    let max_w = right - (card.x + SETTINGS_NAV_W + 20.0f32 + 120.0f32)
+    if max_w < 120.0f32 {
+        w = 120.0f32
+    } else if w > max_w {
+        w = max_w
+    }
+    return SettingsRect { x: right - w, y: card.y + (SETTINGS_HEADER_H - SETTINGS_SEARCH_H) * 0.5f32, w: w, h: SETTINGS_SEARCH_H }
+}
+
+/// 方案卡矩形（列表内容顶部，随滚动偏移）。
+pub fn settings_scheme_rect_at(window_width: f32, window_height: f32, scroll: f32): SettingsRect {
+    let list = settings_list_rect(window_width, window_height)
+    let mut area_w = list.w - SETTINGS_PAD * 2.0f32
+    if area_w < 0.0f32 {
+        area_w = 0.0f32
+    }
+    return SettingsRect { x: list.x + SETTINGS_PAD, y: list.y + SETTINGS_TOP_PAD - scroll, w: area_w, h: SETTINGS_SCHEME_H }
+}
+
+/// 方案下拉菜单矩形（自方案卡右下展开；选项数取内置方案数）。
+pub fn settings_scheme_menu_rect_at(window_width: f32, window_height: f32, scroll: f32): SettingsRect {
+    let scheme = settings_scheme_rect_at(window_width, window_height, scroll)
+    let mut w = SETTINGS_SCHEME_DD_W
+    if scheme.w - SETTINGS_INSET * 2.0f32 < w {
+        w = scheme.w - SETTINGS_INSET * 2.0f32
+    }
+    if w < 0.0f32 {
+        w = 0.0f32
+    }
+    let n = scheme_ids().len()
+    let h = SETTINGS_SCHEME_DD_PAD * 2.0f32 + (n as f32) * SETTINGS_SCHEME_OPT_H
+    return SettingsRect { x: scheme.x + scheme.w - SETTINGS_INSET - w, y: scheme.y + scheme.h + 4.0f32, w: w, h: h }
+}
+
+pub fn settings_scheme_option_rect_at(window_width: f32, window_height: f32, scroll: f32, index: usize): SettingsRect {
+    let menu = settings_scheme_menu_rect_at(window_width, window_height, scroll)
+    let y = menu.y + SETTINGS_SCHEME_DD_PAD + (index as f32) * SETTINGS_SCHEME_OPT_H
+    return SettingsRect { x: menu.x + SETTINGS_SCHEME_DD_PAD, y: y, w: menu.w - SETTINGS_SCHEME_DD_PAD * 2.0f32, h: SETTINGS_SCHEME_OPT_H }
+}
+
 pub fn settings_action_title(action: str): str {
     return match action {
         "settings" => "设置",
