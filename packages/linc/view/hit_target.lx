@@ -33,6 +33,8 @@ pub copy enum HitTarget {
     GitLogCommit(usize),
     Editor(Position),
     FoldToggle(usize),
+    /// 插件 gutter action 图标（下标指向 ed.plugin_host.gutter_actions）。
+    PluginGutterAction(usize),
     StatusGitLog,
     StatusTerminal,
     SettingsClose,

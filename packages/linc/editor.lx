@@ -841,6 +841,13 @@ pub struct Editor {
     pub inline_blame_hover_text: str,
     pub inline_blame_hover_x: f32,
     pub inline_blame_hover_y: f32,
+    /// 插件 gutter action 悬停提示（按插件/文档/action id 匹配，坐标由 app 鼠标移动更新）。
+    pub plugin_action_hover_plugin: str,
+    pub plugin_action_hover_path: str,
+    pub plugin_action_hover_id: str,
+    pub plugin_action_hover_tooltip: str,
+    pub plugin_action_hover_x: f32,
+    pub plugin_action_hover_y: f32,
     /// M6 预览分栏：开关状态与当前文档的派生预览数据。
     pub preview_visible: bool,
     pub preview_doc: PreviewDoc,
@@ -1320,6 +1327,12 @@ impl Editor {
             inline_blame_hover_text: "",
             inline_blame_hover_x: 0.0f32,
             inline_blame_hover_y: 0.0f32,
+            plugin_action_hover_plugin: "",
+            plugin_action_hover_path: "",
+            plugin_action_hover_id: "",
+            plugin_action_hover_tooltip: "",
+            plugin_action_hover_x: 0.0f32,
+            plugin_action_hover_y: 0.0f32,
             preview_visible: false,
             preview_doc: empty_preview(),
             terminals: initial_terminals,
@@ -4992,6 +5005,34 @@ impl Editor {
         return false
     }
 
+    /// 鼠标悬停在插件 gutter action 图标上时记录提示内容与坐标；idx < 0 或越界时清除。
+    fn set_plugin_action_hover(&mut self, idx: i64, x: f32, y: f32): bool {
+        if idx >= 0i64 && (idx as usize) < self.plugin_host.gutter_actions.len() {
+            let a = &self.plugin_host.gutter_actions[idx as usize]
+            let tip = if a.tooltip.len() > 0usize { a.tooltip } else { "Run " + a.command }
+            let changed = self.plugin_action_hover_plugin != a.plugin_id || self.plugin_action_hover_path != a.path || self.plugin_action_hover_id != a.id || self.plugin_action_hover_tooltip != tip || self.plugin_action_hover_x != x || self.plugin_action_hover_y != y
+            self.plugin_action_hover_plugin = a.plugin_id
+            self.plugin_action_hover_path = a.path
+            self.plugin_action_hover_id = a.id
+            self.plugin_action_hover_tooltip = tip
+            self.plugin_action_hover_x = x
+            self.plugin_action_hover_y = y
+            return changed
+        }
+        if self.plugin_action_hover_plugin.len() > 0usize || self.plugin_action_hover_id.len() > 0usize || self.plugin_action_hover_tooltip.len() > 0usize {
+            self.plugin_action_hover_plugin = ""
+            self.plugin_action_hover_path = ""
+            self.plugin_action_hover_id = ""
+            self.plugin_action_hover_tooltip = ""
+            return true
+        }
+        return false
+    }
+
+    fn clear_plugin_action_hover(&mut self): bool {
+        return self.set_plugin_action_hover(-1i64, 0.0f32, 0.0f32)
+    }
+
     // ------------------------------------------------------------------------
     // Git 面板（左侧 Source Control + 底部 Git 日志/提交详情，参照 Winc）
     // ------------------------------------------------------------------------
@@ -6009,6 +6050,40 @@ impl Editor {
         return ok
     }
 
+    /// 插件任务执行：以显式 argv 在指定 cwd 新建终端标签运行（不经 shell）。
+    /// `reveal=false` 时只后台启动，不抢当前标签/焦点。
+    fn run_task_argv(&mut self, cwd: str, argv: &Vec<str>, title: str, reveal: bool): bool {
+        if argv.len() == 0usize {
+            self.status = "Task failed: empty argv"
+            return false
+        }
+        let slot = self.terminal_fresh_slot()
+        let cols = terminal_cols_for_width(960usize)
+        let rows = terminal_rows_for_height(200usize)
+        let run_cwd = if cwd.len() > 0usize { cwd } else { self.workspace.root }
+        let sb = self.terminal_scrollback
+        let ok = terminal_panel_spawn_argv(&mut self.terminals[slot], argv, run_cwd, cols, rows, sb)
+        let note = self.terminals[slot].exit_note
+        let label = if title.len() > 0usize { title } else { argv[0] + "" }
+        if title.len() > 0usize {
+            self.terminals[slot].tab_title = title
+        }
+        if reveal {
+            self.git_log_visible = false
+            self.git_log_filter_focus = false
+            self.terminal_activate(slot)
+        } else {
+            self.terminals[slot].visible = false
+            self.terminals[slot].focused = false
+        }
+        if ok {
+            self.status = "Task: " + label
+        } else {
+            self.status = "Task failed: " + note
+        }
+        return ok
+    }
+
     fn terminal_clear_action(&mut self): bool {
         let idx = self.terminal_active
         if idx >= self.terminals.len() || !self.terminals[idx].visible {
@@ -6239,6 +6314,8 @@ impl Editor {
             while ck < self.plugin_host.plugins[pci].contributes.len() {
                 if self.plugin_host.plugins[pci].contributes[ck].id == action {
                     self.plugin_host.pending_command = action
+                    self.plugin_host.pending_command_args = ""
+                    self.plugin_host.pending_command_context = ""
                     self.status = "Plugin: " + action
                     return true
                 }
@@ -6248,6 +6325,8 @@ impl Editor {
             while ck < self.plugin_host.plugins[pci].commands.len() {
                 if self.plugin_host.plugins[pci].commands[ck].id == action {
                     self.plugin_host.pending_command = action
+                    self.plugin_host.pending_command_args = ""
+                    self.plugin_host.pending_command_context = ""
                     self.status = "Plugin: " + action
                     return true
                 }

@@ -1,0 +1,6 @@
+id = "package-scripts"
+name = "Package Scripts"
+version = "1.0.0"
+entry = ["./package_scripts"]
+activation = "startup"
+capabilities = ["editor", "fs.read", "tasks.run"]

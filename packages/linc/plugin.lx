@@ -10,14 +10,17 @@ use @fileio::write_text
 use @plugin_state::PFrame
 use @plugin_state::PluginCommand
 use @plugin_state::PluginDecoration
+use @plugin_state::PluginGutterAction
 use @plugin_state::PluginHost
 use @plugin_state::PluginInstance
 use @plugin_state::pframe_new
 use @plugin_state::plugin_discover_paths
+use @plugin_state::plugin_json_bool_field
 use @plugin_state::plugin_json_has
 use @plugin_state::plugin_json_i64_field
 use @plugin_state::plugin_json_str_field
 use @plugin_state::plugin_kill_instance
+use @plugin_state::plugin_path_matches
 use @plugin_state::plugin_quote
 use @plugin_state::plugin_read_message
 use @plugin_state::plugin_send_frame
@@ -26,6 +29,7 @@ use @selection::Position
 use core::json::Json
 use core::json::parse
 use core::json::clone_json
+use core::json::stringify
 use lxui::resource::resource_none
 use lxpf::process::proc_is_alive
 use lxui::resource::resource_is_none
@@ -239,6 +243,9 @@ pub fn plugin_parse_manifest(text: str, dir: str): PluginInstance? {
         status: "discovered",
         pending_cmd: "",
         pending_ticks: 0i64,
+        doc_path: "",
+        doc_text: "",
+        doc_dirty: false,
     })
 }
 
@@ -274,7 +281,14 @@ pub fn plugin_load_all(ed: &mut Editor) {
                 inst.workspace_root = ed.workspace.root + ""
                 let iid = inst.id + ""
                 let dup = pl_host_has_plugin(&ed.plugin_host, iid)
-                if !dup {
+                let mut entry_present = true
+                if inst.entry.len() > 0usize {
+                    let e0 = inst.entry[0]
+                    if e0.contains("/") {
+                        entry_present = core::file::is_file(e0)
+                    }
+                }
+                if !dup && entry_present {
                     let start = inst.activation == "startup"
                     ed.plugin_host.plugins.push(inst)
                     let idx = ed.plugin_host.plugins.len() - 1usize
@@ -504,6 +518,8 @@ fn pl_handle_request(ed: &mut Editor, plugin_idx: usize, method: str, params: &J
         "fs.write"
     } else if method.starts_with("editor/") {
         "editor"
+    } else if method == "tasks/run" {
+        "tasks.run"
     } else if method.starts_with("ui/") || method.starts_with("status/") || method.starts_with("commands/") {
         ""
     } else {
@@ -602,6 +618,113 @@ fn pl_handle_request(ed: &mut Editor, plugin_idx: usize, method: str, params: &J
         }
         ed.plugin_host.decorations = out
         return "true"
+    }
+    if method == "editor/setGutterActions" {
+        let pid = ed.plugin_host.plugins[plugin_idx].id + ""
+        let path = plugin_json_str_field(params, "path")
+        let act_opt = params.get("actions")
+        let mut act_items: Vec<Json> = Vec::new()
+        match act_opt {
+            Some(v) => {
+                match clone_json(v) {
+                    Json::Array(items) => { act_items = items },
+                    _ => { raise "editor/setGutterActions requires actions array" },
+                }
+            },
+            None => { raise "editor/setGutterActions requires actions array" },
+        }
+        let mut fresh: Vec<PluginGutterAction> = Vec::new()
+        let mut i = 0usize
+        while i < act_items.len() {
+            let a = &act_items[i]
+            let mut ap = plugin_json_str_field(a, "path")
+            if ap.len() == 0usize {
+                ap = path + ""
+            }
+            let command = plugin_json_str_field(a, "command")
+            let line_i = plugin_json_i64_field(a, "line")
+            if command.len() > 0usize && line_i >= 0i64 {
+                let mut aid = plugin_json_str_field(a, "id")
+                if aid.len() == 0usize {
+                    aid = command + ""
+                }
+                let mut icon = plugin_json_str_field(a, "icon")
+                if icon.len() == 0usize {
+                    icon = "play"
+                }
+                let tooltip = plugin_json_str_field(a, "tooltip")
+                let args_json = match a.get("arguments") {
+                    Some(v) => stringify(v),
+                    None => "{}",
+                }
+                fresh.push(PluginGutterAction {
+                    plugin_id: pid + "",
+                    path: ap,
+                    id: aid,
+                    line: line_i as usize,
+                    icon: icon,
+                    tooltip: tooltip,
+                    command: command,
+                    arguments: args_json,
+                })
+            }
+            i = i + 1usize
+        }
+        let mut kept: Vec<PluginGutterAction> = Vec::new()
+        let mut k = 0usize
+        while k < ed.plugin_host.gutter_actions.len() {
+            let a = &ed.plugin_host.gutter_actions[k]
+            let same_plugin = a.plugin_id == pid
+            let same_doc = path.len() == 0usize || plugin_path_matches(path, a.path) || plugin_path_matches(a.path, path)
+            if !(same_plugin && same_doc) {
+                let a2 = &ed.plugin_host.gutter_actions[k]
+                kept.push(PluginGutterAction { plugin_id: a2.plugin_id + "", path: a2.path + "", id: a2.id + "", line: a2.line, icon: a2.icon + "", tooltip: a2.tooltip + "", command: a2.command + "", arguments: a2.arguments + "" })
+            }
+            k = k + 1usize
+        }
+        let mut j = 0usize
+        while j < fresh.len() {
+            kept.push(fresh[j])
+            j = j + 1usize
+        }
+        ed.plugin_host.gutter_actions = kept
+        let _ = ed.clear_plugin_action_hover();
+        return "true"
+    }
+    if method == "tasks/run" {
+        let cwd = plugin_json_str_field(params, "cwd")
+        let argv_opt = params.get("argv")
+        let mut argv: Vec<str> = Vec::new()
+        match argv_opt {
+            Some(v) => {
+                match clone_json(v) {
+                    Json::Array(items) => {
+                        let mut ai = 0usize
+                        while ai < items.len() {
+                            match items[ai].as_str() {
+                                Some(s) => { argv.push(s) },
+                                None => {},
+                            }
+                            ai = ai + 1usize
+                        }
+                    },
+                    _ => { raise "tasks/run requires argv string array" },
+                }
+            },
+            None => { raise "tasks/run requires argv string array" },
+        }
+        if argv.len() == 0usize {
+            raise "tasks/run requires non-empty argv"
+        }
+        let title = plugin_json_str_field(params, "title")
+        let reveal = plugin_json_bool_field(params, "reveal", true)
+        let full = pl_resolve_ws_path(ed.workspace.root, cwd)
+        if !ed.run_task_argv(full, &argv, title, reveal) {
+            raise "task start failed"
+        }
+        let tid = ed.plugin_host.next_task_id
+        ed.plugin_host.next_task_id = tid + 1i64
+        return "{\"id\":" + to_string(tid) + "}"
     }
     if method == "ui/showMessage" {
         let msg = plugin_json_str_field(params, "message")
@@ -714,6 +837,19 @@ fn pl_pump_initialized(ed: &mut Editor, idx: usize, msg_text: str): bool {
     }
 }
 
+fn pl_clear_plugin_actions(host: &mut PluginHost, plugin_id: str) {
+    let mut kept: Vec<PluginGutterAction> = Vec::new()
+    let mut i = 0usize
+    while i < host.gutter_actions.len() {
+        if host.gutter_actions[i].plugin_id != plugin_id {
+            let a = &host.gutter_actions[i]
+            kept.push(PluginGutterAction { plugin_id: a.plugin_id + "", path: a.path + "", id: a.id + "", line: a.line, icon: a.icon + "", tooltip: a.tooltip + "", command: a.command + "", arguments: a.arguments + "" })
+        }
+        i = i + 1usize
+    }
+    host.gutter_actions = kept
+}
+
 fn pl_poll_events(ed: &mut Editor, wait_ms: i32): bool {
     let mut changed = false
     let mut i = 0usize
@@ -745,7 +881,9 @@ fn pl_poll_events(ed: &mut Editor, wait_ms: i32): bool {
                     if !alive && status != "stopped" && status != "shutdown" && status != "crashed" {
                         ed.plugin_host.plugins[i].status = "crashed"
                         ed.plugin_host.plugins[i].crashed = true
-                        let pid = ed.plugin_host.plugins[i].id
+                        let pid = ed.plugin_host.plugins[i].id + ""
+                        pl_clear_plugin_actions(&mut ed.plugin_host, pid)
+                        let _ = ed.clear_plugin_action_hover();
                         ed.plugin_host.last_error = "Plugin exited: " + pid
                         ed.status = "Plugin crashed: " + pid
                     }
@@ -768,19 +906,25 @@ fn pl_notify_doc_state(ed: &mut Editor) {
         text = ed.docs[idx].text()
         dirty = ed.docs[idx].is_dirty()
     }
-    if ed.plugin_host.last_path == path && ed.plugin_host.last_text == text && ed.plugin_host.last_dirty == dirty {
-        return
-    }
-    let old_path = ed.plugin_host.last_path
-    let old_dirty = ed.plugin_host.last_dirty
-    let path_changed = old_path != path
-    let text_changed = ed.plugin_host.last_text != text
     ed.plugin_host.last_path = path
     ed.plugin_host.last_text = text
     ed.plugin_host.last_dirty = dirty
+    // 每个插件独立记录已同步的文档状态：晚初始化或重启后的插件也能收到当前文档的 didOpen。
     let mut i = 0usize
     while i < ed.plugin_host.plugins.len() {
         if ed.plugin_host.plugins[i].alive && ed.plugin_host.plugins[i].initialized {
+            let old_path = ed.plugin_host.plugins[i].doc_path
+            let old_text = ed.plugin_host.plugins[i].doc_text
+            let old_dirty = ed.plugin_host.plugins[i].doc_dirty
+            if old_path == path && old_text == text && old_dirty == dirty {
+                i = i + 1usize
+                continue
+            }
+            let path_changed = old_path != path
+            let text_changed = old_text != text
+            ed.plugin_host.plugins[i].doc_path = path
+            ed.plugin_host.plugins[i].doc_text = text
+            ed.plugin_host.plugins[i].doc_dirty = dirty
             if path_changed && old_path.len() > 0 {
                 let p = "{\"path\":" + plugin_quote(old_path) + "}"
                 pl_send_notification(&mut ed.plugin_host.plugins[i], "workspace/didClose", p)
@@ -795,7 +939,7 @@ fn pl_notify_doc_state(ed: &mut Editor) {
                 pl_send_notification(&mut ed.plugin_host.plugins[i], "workspace/didChange", p)
             }
             if !dirty && old_dirty && path.len() > 0 {
-                let p = "{\"path\":" + plugin_quote(path) + "}"
+                let p = "{\"path\":" + plugin_quote(old_path) + "}"
                 pl_send_notification(&mut ed.plugin_host.plugins[i], "workspace/didSave", p)
             }
         }
@@ -812,6 +956,12 @@ pub fn plugin_tick(ed: &mut Editor, wait_ms: i32): bool {
 
 /// 执行插件注册/贡献的命令（同步等待响应，超时/崩溃只影响该插件）。
 pub fn plugin_execute_command(ed: &mut Editor, cmd_id: str): bool {
+    return plugin_execute_command_with(&mut * ed, cmd_id, "[]", "{}")
+}
+
+/// 带 arguments 与上下文的命令执行：gutter action 点击、带参数命令走这里。
+/// `args_json` 是 JSON 文本（对象/数组），`context_json` 至少可含 path/line。
+pub fn plugin_execute_command_with(ed: &mut Editor, cmd_id: str, args_json: str, context_json: str): bool {
     let idx_i = pl_find_command_plugin(&ed.plugin_host, cmd_id)
     if idx_i < 0i64 {
         ed.status = "Plugin command not found: " + cmd_id
@@ -829,7 +979,9 @@ pub fn plugin_execute_command(ed: &mut Editor, cmd_id: str): bool {
     let id = pl_next_id(&mut ed.plugin_host.plugins[idx])
     ed.plugin_host.plugins[idx].pending_cmd = cmd_id
     ed.plugin_host.plugins[idx].pending_ticks = 0i64
-    let params = "{\"id\":" + plugin_quote(cmd_id) + ",\"args\":[]}"
+    let args_part = if args_json.len() > 0usize { args_json } else { "[]" }
+    let ctx_part = if context_json.len() > 0usize { context_json } else { "{}" }
+    let params = "{\"id\":" + plugin_quote(cmd_id) + ",\"args\":" + args_part + ",\"context\":" + ctx_part + "}"
     let msg = "{\"jsonrpc\":\"2.0\",\"id\":" + to_string(id) + ",\"method\":\"commands/execute\",\"params\":" + params + "}"
     let sent = plugin_send_frame(&mut ed.plugin_host.plugins[idx], msg)
     if !sent {
@@ -869,6 +1021,8 @@ pub fn plugin_restart(ed: &mut Editor, plugin_id: str): bool {
                 return false
             }
             ed.plugin_host.plugins[i].restarts = ed.plugin_host.plugins[i].restarts + 1i32
+            let pid = ed.plugin_host.plugins[i].id + ""
+            pl_clear_plugin_actions(&mut ed.plugin_host, pid)
             let ok = plugin_spawn_instance(&mut ed.plugin_host.plugins[i])
             if ok {
                 ed.status = "Plugin restarted: " + plugin_id
@@ -891,9 +1045,12 @@ pub fn plugin_shutdown_all(ed: &mut Editor) {
             let _ = plugin_send_frame(&mut ed.plugin_host.plugins[i], msg);
             ed.plugin_host.plugins[i].status = "shutdown"
         }
+        let pid = ed.plugin_host.plugins[i].id + ""
+        pl_clear_plugin_actions(&mut ed.plugin_host, pid)
         plugin_kill_instance(&mut ed.plugin_host.plugins[i])
         i = i + 1usize
     }
+    let _ = ed.clear_plugin_action_hover();
 }
 
 /// 供无头/测试读取当前插件摘要。

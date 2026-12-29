@@ -36,16 +36,40 @@ def handle(msg):
     method = msg.get("method")
     if method == "initialize":
         call_host("commands/register", {"id": "demo.dynamic", "title": "Demo: Dynamic", "group": "Demo"})
+        call_host("commands/register", {"id": "demo.gutter", "title": "Demo: Gutter", "group": "Demo"})
+        call_host("commands/register", {"id": "demo.gutterClick", "title": "Demo: Gutter Click", "group": "Demo"})
         write_msg({"jsonrpc": "2.0", "id": msg.get("id"), "result": {"name": "demo"}})
     elif method == "initialized":
         pass
     elif method == "commands/execute":
         params = msg.get("params", {})
         cid = params.get("id", "")
+        args = params.get("args") or {}
         if cid == "demo.hello":
             call_host("editor/applyEdits", {"edits": [{"line": 0, "col": 0, "endLine": 0, "endCol": 0, "text": "[plugin] "}]})
             call_host("editor/setDecorations", {"path": "doc.txt", "decorations": [{"line": 0, "style": "marker", "text": "plugin"}]})
             call_host("ui/showMessage", {"message": "hello from plugin", "level": "info"})
+        elif cid == "demo.gutter":
+            call_host("editor/setGutterActions", {
+                "path": "doc.txt",
+                "actions": [{
+                    "id": "doc.run",
+                    "line": 0,
+                    "icon": "play",
+                    "tooltip": "Run doc command",
+                    "command": "demo.gutterClick",
+                    "arguments": {"label": "clicked"},
+                }],
+            })
+        elif cid == "demo.gutterClick":
+            label = args.get("label", "") if isinstance(args, dict) else ""
+            call_host("ui/showMessage", {"message": "gutter args: " + str(label), "level": "info"})
+            call_host("tasks/run", {
+                "cwd": ".",
+                "argv": ["sh", "-c", "echo plugin-task-ok"],
+                "title": "Plugin Task",
+                "reveal": False,
+            })
         write_msg({"jsonrpc": "2.0", "id": msg.get("id"), "result": {"ok": True, "id": cid}})
 
 while True:

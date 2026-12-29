@@ -13,7 +13,9 @@ use @editor::Editor
 use @editor::next_click_count
 use @keymap::clipboard_action_for
 use @keymap::handle_key_event
-use @plugin::plugin_execute_command
+use @plugin::plugin_execute_command_with
+use @plugin_state::plugin_quote
+use @view::editor::actions::gutter_action_hit_at
 use @plugin::plugin_load_all
 use @plugin::plugin_shutdown_all
 use @plugin::plugin_tick
@@ -432,8 +434,12 @@ fn tick_services(ed: &mut Editor): bool {
     let mut changed = false
     if ed.plugin_host.pending_command.len() > 0 {
         let cmd = ed.plugin_host.pending_command + ""
+        let args = ed.plugin_host.pending_command_args + ""
+        let ctx = ed.plugin_host.pending_command_context + ""
         ed.plugin_host.pending_command = ""
-        let _ = plugin_execute_command(&mut * ed, cmd)
+        ed.plugin_host.pending_command_args = ""
+        ed.plugin_host.pending_command_context = ""
+        let _ = plugin_execute_command_with(&mut * ed, cmd, args, ctx)
         changed = true
     }
     if plugin_tick(&mut * ed, 0) {
@@ -1495,6 +1501,9 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             if st.ed.set_inline_blame_hover(false, 0.0f32, 0.0f32) {
                 changed = true
             }
+            if st.ed.clear_plugin_action_hover() {
+                changed = true
+            }
             let down_region = scroll_hover_region_at(&st.ed, mx, my, cur_w as f32, cur_h as f32)
             if st.ed.set_scroll_hover(down_region) {
                 changed = true
@@ -1931,6 +1940,24 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                                 changed = true
                             }
                         }
+                        HitTarget::PluginGutterAction(action_idx) => {
+                            st.dragging = false
+                            st.ed.terminal_blur()
+                            st.ed.git_log_filter_focus = false
+                            if action_idx < st.ed.plugin_host.gutter_actions.len() {
+                                let act = &st.ed.plugin_host.gutter_actions[action_idx]
+                                let cmd = act.command + ""
+                                let args = act.arguments + ""
+                                let apath = act.path + ""
+                                let aline = act.line
+                                let _ = st.ed.clear_plugin_action_hover();
+                                st.ed.plugin_host.pending_command = cmd + ""
+                                st.ed.plugin_host.pending_command_args = args
+                                st.ed.plugin_host.pending_command_context = "{\"path\":" + plugin_quote(apath) + ",\"line\":" + to_string(aline) + "}"
+                                st.ed.status = "Plugin: " + cmd
+                                changed = true
+                            }
+                        }
                         HitTarget::Editor(pos) => {
                             st.ed.terminal_blur()
                             st.ed.git_log_filter_focus = false
@@ -2073,6 +2100,10 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                     }
                 }
                 if st.ed.set_mouse_hover(mh_line, mh_col, mx, my) {
+                    changed = true
+                }
+                let act_hover = gutter_action_hit_at(&st.ed, mx, my, cur_w as f32)
+                if st.ed.set_plugin_action_hover(act_hover, mx, my) {
                     changed = true
                 }
             }

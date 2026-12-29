@@ -20,7 +20,7 @@ use @config::load_user_config
 use @config::config_path
 use @editor::Editor
 use @fileio::write_bytes
-use @plugin::plugin_execute_command
+use @plugin::plugin_execute_command_with
 use @plugin::plugin_load_all
 use @plugin::plugin_shutdown_all
 use @plugin::plugin_summary
@@ -134,8 +134,12 @@ fn parse_step(s: str): i64 {
 fn flush_plugin_command(ed: &mut Editor) {
     if ed.plugin_host.pending_command.len() > 0 {
         let cmd = ed.plugin_host.pending_command + ""
+        let args = ed.plugin_host.pending_command_args + ""
+        let ctx = ed.plugin_host.pending_command_context + ""
         ed.plugin_host.pending_command = ""
-        let _ = plugin_execute_command(&mut * ed, cmd)
+        ed.plugin_host.pending_command_args = ""
+        ed.plugin_host.pending_command_context = ""
+        let _ = plugin_execute_command_with(&mut * ed, cmd, args, ctx)
     }
 }
 

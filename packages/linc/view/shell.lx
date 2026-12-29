@@ -11,6 +11,7 @@ use @theme::editor_selection_color
 use @theme::panel_background
 use @theme::theme_for
 use lxui::color::Color
+use lxui::font::text_width
 use lxui::dsl::boxed
 use lxui::dsl::canvas
 use lxui::dsl::column
@@ -344,6 +345,37 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
             ty = 8.0f32
         }
         let tip = single(ui`<container direction="column" absolute left="${tx}" top="${ty}" w="340" h="52" p="7" gap="3" bg="${theme.surface.mix(&theme.foreground, 0.10f32)}" rounded="6" overflow_hidden>...${tk}</container>`)
+        let mut stack_kids: Vec<Widget> = Vec::new()
+        stack_kids.push(root)
+        stack_kids.push(tip)
+        return single(ui`<container direction="stack" w="${width}" h="${height}">...${stack_kids}</container>`)
+    }
+    if include_chrome && ed.plugin_action_hover_tooltip.len() > 0usize && ed.has_active() && ed.plugin_action_hover_path == ed.docs[ed.workspace.active].path && ed.palette_kind == PALETTE_NONE && !ed.lsp_completion_open && !ed.git_log_visible {
+        let tip_text = ellipsize_chars(ed.plugin_action_hover_tooltip, 72usize)
+        let mut tw = text_width(tip_text, 11.5f32, 1.0f32) + 18.0f32
+        if tw < 80.0f32 {
+            tw = 80.0f32
+        }
+        if tw > 420.0f32 {
+            tw = 420.0f32
+        }
+        let mut tx = ed.plugin_action_hover_x + 12.0f32
+        let mut ty = ed.plugin_action_hover_y + 20.0f32
+        if tx + tw > width - 8.0f32 {
+            tx = width - tw - 8.0f32
+        }
+        if tx < 8.0f32 {
+            tx = 8.0f32
+        }
+        if ty + 30.0f32 > height - 30.0f32 {
+            ty = ed.plugin_action_hover_y - 34.0f32
+        }
+        if ty < 8.0f32 {
+            ty = 8.0f32
+        }
+        let mut tk: Vec<Widget> = Vec::new()
+        tk.push(plain_span_widget(tip_text, theme.foreground, 11.5f32))
+        let tip = single(ui`<container direction="row" absolute left="${tx}" top="${ty}" w="${tw}" h="28" p="6" gap="0" bg="${theme.surface.mix(&theme.foreground, 0.10f32)}" rounded="6" overflow_hidden>...${tk}</container>`)
         let mut stack_kids: Vec<Widget> = Vec::new()
         stack_kids.push(root)
         stack_kids.push(tip)

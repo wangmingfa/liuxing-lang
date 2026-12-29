@@ -11,6 +11,7 @@ use @view::chrome::status::status_terminal_hit
 use @view::chrome::tabs::new_tab_hit
 use @view::chrome::tabs::tab_close_hit
 use @view::chrome::tabs::tab_index_at
+use @view::editor::actions::gutter_action_hit_at
 use @view::editor::fold::fold_ellipsis_hit_at
 use @view::editor::fold::fold_toggle_hit_at
 use @view::editor::input::editor_pos_at_in
@@ -273,6 +274,10 @@ pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window
     let tab = tab_index_at(ed, x, y)
     if tab >= 0i64 {
         return HitTarget::Tab(tab as usize)
+    }
+    let gutter_action = gutter_action_hit_at(ed, x, y, window_width)
+    if gutter_action >= 0i64 {
+        return HitTarget::PluginGutterAction(gutter_action as usize)
     }
     let fold_line = fold_toggle_hit_at(ed, x, y, window_width)
     if fold_line >= 0i64 {

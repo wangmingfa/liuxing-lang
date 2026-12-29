@@ -945,14 +945,45 @@ fn linc_m7_plugin_cli_discovers_and_runs_command() {
         "PluginTick,PluginTick,PluginTick,Plugin:demo.hello",
     ]);
     assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
-    assert!(stdout.contains("plugins=1\n"), "stdout:\n{stdout}");
+    let plugins_line = stdout
+        .lines()
+        .find(|l| l.starts_with("plugins="))
+        .unwrap_or_else(|| panic!("stdout:\n{stdout}"));
+    let plugin_count: usize = plugins_line["plugins=".len()..].trim().parse().unwrap();
+    assert!(plugin_count >= 1, "stdout:\n{stdout}");
     assert!(
-        stdout.contains("plugin_summary=demo:running(demo.dynamic)"),
+        stdout.contains("plugin_summary=") && stdout.contains("demo:running("),
+        "stdout:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("package-scripts:spawn-failed"),
         "stdout:\n{stdout}"
     );
     assert!(
         stdout.contains("status=[info] hello from plugin"),
         "stdout:\n{stdout}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn linc_package_scripts_plugin_protocol() {
+    let (ok, stdout, stderr) = run_lx(&["build", "packages/linc/plugins/package-scripts"]);
+    assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    let mut cmd = Command::new("python3");
+    cmd.current_dir(repo_root())
+        .arg("packages/linc/examples/package_scripts_check/check.py");
+    let out = run_lx_command(&mut cmd);
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("package_scripts_check=ok"),
+        "stdout:\n{}",
+        String::from_utf8_lossy(&out.stdout)
     );
 }
 

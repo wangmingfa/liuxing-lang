@@ -4,6 +4,7 @@ use @document::line_indent_cols
 use @editor::Editor
 use @git::is_conflict_marker_line
 use @syntax::syntax_state_new
+use @plugin_state::plugin_gutter_action_index
 use @syntax::tokenize_line_in
 use @selection::Position
 use @theme::editor_selection_color
@@ -15,6 +16,9 @@ use lxui::style::Style
 use lxui::widget::TextSpan
 use lxui::widget::Widget
 use @view::editor::fold::fold_icon_left
+use @view::editor::fold::gutter_action_icon_left
+use @view::editor::actions::GUTTER_ACTION_ICON_SIZE
+use @view::editor::actions::GUTTER_ACTION_ICON_TOP_PAD
 use @view::editor::fold::FOLD_ICON_SIZE
 use @view::editor::fold::FOLD_ICON_TOP_PAD
 use @view::editor::fold::fold_visible_first_line
@@ -30,6 +34,7 @@ use @view::layout::EDITOR_PAD
 use @view::layout::LINE_HEIGHT
 use @view::layout::editor_gutter_digits
 use @view::layout::editor_gutter_width
+use @view::layout::gutter_action_slot_width
 use @view::scroll::editor_text_viewport_width
 use @view::scroll::editor_scrollbar_geom
 use @view::scroll::editor_view_offset_px
@@ -80,6 +85,7 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
     let v_px = (view_off * scale + 0.5f32) as i32
     // 行号栏动态宽度（默认三位数行号，随文档总行数位数增长），行号栏列宽与文本列起点共用。
     let gutter_w = editor_gutter_width(ed)
+    let action_w = gutter_action_slot_width(ed)
     let view_extra = if view_off > 0.01f32 { 1usize } else { 0usize }
     let mut cursor_line: usize = 0usize
     let mut cursor_row: usize = 0usize
@@ -141,9 +147,10 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
             let fold_end = doc.fold_end_for(li)
             let can_fold = fold_end > li as i64
             let mut spans: Vec<TextSpan> = Vec::new()
-            // 行号栏定宽列：1 列左留白 + 1 列诊断标记 + gutter_digits 列右对齐行号 + 2 列折叠图标槽，
-            // 总列数与 editor_gutter_width(ed) 等宽，正文左缘不随折叠按钮显隐或行号位数漂移。
-            let prefix_text = " " + diag_mark + prefix + "  "
+            // 行号栏定宽列：1 列左留白 + 1 列诊断标记 + gutter_digits 列右对齐行号 + 2 列折叠图标槽
+            // + 当前文档有插件 action 时 2 列操作槽，总列数与 editor_gutter_width(ed) 等宽。
+            let action_suffix = if action_w > 0.0f32 { "    " } else { "  " }
+            let prefix_text = " " + diag_mark + prefix + action_suffix
             // 行号两档配色（对齐 Winc `gutter_text` / `gutter_text_current`）：
             // 普通行暗灰、仅当前光标行提亮为白色；行号与正文同字号、同一行高，保证行距一致。
             let gutter_color = if li == cursor_line { gutter_text_current_color(ed.theme_name) } else { gutter_text_color(ed.theme_name) }
@@ -159,7 +166,24 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
             if can_fold && ed.gutter_hover {
                 let fold_icon = if doc.is_folded(li) { "chevron_right" } else { "chevron_down" }
                 let fold_top = (row_i as f32) * LINE_HEIGHT + FOLD_ICON_TOP_PAD
-                gutter_nodes.push(single(ui`<icon src="${fold_icon}" size="${FOLD_ICON_SIZE}" absolute="true" left="${fold_icon_left(gutter_w)}" top="${fold_top}" text_color="${theme.muted_foreground}"/>`))
+                gutter_nodes.push(single(ui`<icon src="${fold_icon}" size="${FOLD_ICON_SIZE}" absolute="true" left="${fold_icon_left(gutter_w, action_w)}" top="${fold_top}" text_color="${theme.muted_foreground}"/>`))
+            }
+            // 插件 gutter action：常驻显示在行号栏最右侧操作槽（绿色播放三角），点击由 hit_test/app 分发。
+            if action_w > 0.0f32 {
+                let act_idx = plugin_gutter_action_index(&ed.plugin_host, doc.path, li)
+                if act_idx >= 0i64 {
+                    let act = &ed.plugin_host.gutter_actions[act_idx as usize]
+                    let act_hover = ed.plugin_action_hover_plugin == act.plugin_id && ed.plugin_action_hover_id == act.id && ed.plugin_action_hover_path == doc.path
+                    let act_top = (row_i as f32) * LINE_HEIGHT + GUTTER_ACTION_ICON_TOP_PAD
+                    if act_hover {
+                        let bx = gutter_w - CHAR_WIDTH * 2.0f32
+                        let by = (row_i as f32) * LINE_HEIGHT + 2.0f32
+                        gutter_nodes.push(single(ui`<boxed absolute left="${bx}" top="${by}" w="${CHAR_WIDTH * 2.0f32}" h="16" bg="${theme.success.alpha(0.18f32)}" rounded="4"/>`))
+                    }
+                    let act_icon = if act.icon.len() > 0usize { act.icon } else { "play" }
+                    let act_color = if act_hover { theme.success.mix(&theme.foreground, 0.28f32) } else { theme.success }
+                    gutter_nodes.push(single(ui`<icon src="${act_icon}" size="${GUTTER_ACTION_ICON_SIZE}" absolute="true" left="${gutter_action_icon_left(gutter_w, GUTTER_ACTION_ICON_SIZE)}" top="${act_top}" text_color="${act_color}"/>`))
+                }
             }
             if src.trim().len() > 0usize {
                 guide_indent = line_indent_cols(src)

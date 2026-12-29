@@ -62,6 +62,19 @@ pub struct PluginDecoration {
 }
 
 #[derive(Hot)]
+pub struct PluginGutterAction {
+    pub plugin_id: str,
+    pub path: str,
+    pub id: str,
+    pub line: usize,
+    pub icon: str,
+    pub tooltip: str,
+    pub command: str,
+    /// 点击时回传给插件的 arguments（原始 JSON 文本）。
+    pub arguments: str,
+}
+
+#[derive(Hot)]
 pub struct PFrame {
     pub buf: Vec<u8>,
 }
@@ -237,6 +250,9 @@ pub struct PluginInstance {
     pub status: str,
     pub pending_cmd: str,
     pub pending_ticks: i64,
+    pub doc_path: str,
+    pub doc_text: str,
+    pub doc_dirty: bool,
 }
 
 #[derive(Hot)]
@@ -245,10 +261,14 @@ pub struct PluginHost {
     pub timeout_ms: i64,
     pub discovered: bool,
     pub pending_command: str,
+    pub pending_command_args: str,
+    pub pending_command_context: str,
     pub logs: Vec<str>,
     pub messages: Vec<str>,
     pub status_message: str,
     pub decorations: Vec<PluginDecoration>,
+    pub gutter_actions: Vec<PluginGutterAction>,
+    pub next_task_id: i64,
     pub last_error: str,
     pub last_path: str,
     pub last_text: str,
@@ -261,10 +281,14 @@ pub fn plugin_host_new(): PluginHost {
         timeout_ms: 2000i64,
         discovered: false,
         pending_command: "",
+        pending_command_args: "",
+        pending_command_context: "",
         logs: Vec::new(),
         messages: Vec::new(),
         status_message: "",
         decorations: Vec::new(),
+        gutter_actions: Vec::new(),
+        next_task_id: 1i64,
         last_error: "",
         last_path: "",
         last_text: "",
@@ -293,6 +317,18 @@ pub fn plugin_json_i64_field(v: &Json, key: str): i64 {
             }
         },
         None => { return 0i64 },
+    }
+}
+
+pub fn plugin_json_bool_field(v: &Json, key: str, fallback: bool): bool {
+    match v.get(key) {
+        Some(x) => {
+            match x.as_bool() {
+                Some(b) => { return b },
+                None => { return fallback },
+            }
+        },
+        None => { return fallback },
     }
 }
 
@@ -387,6 +423,9 @@ pub fn plugin_spawn_instance(inst: &mut PluginInstance): bool {
     inst.crashed = false
     inst.status = "starting"
     inst.last_error = ""
+    inst.doc_path = ""
+    inst.doc_text = ""
+    inst.doc_dirty = false
     inst.commands = Vec::new()
     let sandbox_kind = proc_sandbox_kind()
     let os_name = if sandbox_kind == 1i32 { "macos" } else { "" }
@@ -425,6 +464,26 @@ pub fn plugin_kill_instance(inst: &mut PluginInstance) {
     inst.status = "stopped"
 }
 
+fn plugin_collect_subdirs(out: &mut Vec<str>, base: str) {
+    let entries_opt: Vec<core::file::DirEntry>? = core::file::list_dir(base) or { let _ = e; None }
+    match entries_opt {
+        Some(entries) => {
+            let mut i = 0usize
+            while i < entries.len() {
+                if entries[i].is_dir {
+                    let candidate = entries[i].path
+                    let manifest = core::path::join_path(candidate, "plugin.toml")
+                    if core::file::is_file(manifest) {
+                        out.push(candidate)
+                    }
+                }
+                i = i + 1usize
+            }
+        },
+        None => {},
+    }
+}
+
 pub fn plugin_discover_paths(root: str, home: str): Vec<str> {
     let mut out: Vec<str> = Vec::new()
     let local = if root.len() == 0 || root == "." {
@@ -434,36 +493,58 @@ pub fn plugin_discover_paths(root: str, home: str): Vec<str> {
     } else {
         root + "/.linc/plugins"
     }
-    let entries_opt: Vec<core::file::DirEntry>? = core::file::list_dir(local) or { let _ = e; None }
-    match entries_opt {
-        Some(entries) => {
-            let mut i = 0usize
-            while i < entries.len() {
-                if entries[i].is_dir {
-                    out.push(entries[i].path)
-                }
-                i = i + 1usize
-            }
-        }
-        None => {}
-    }
+    plugin_collect_subdirs(&mut out, local)
     if home.len() > 0 {
-        let user = home + "/.linc/plugins"
-        let entries_opt: Vec<core::file::DirEntry>? = core::file::list_dir(user) or { let _ = e; None }
-        match entries_opt {
-            Some(entries) => {
-                let mut i = 0usize
-                while i < entries.len() {
-                    if entries[i].is_dir {
-                        out.push(entries[i].path)
-                    }
-                    i = i + 1usize
-                }
-            }
-            None => {}
-        }
+        plugin_collect_subdirs(&mut out, home + "/.linc/plugins")
+    }
+    // 内置插件：随 Linc 包分发（开发/运行期 LX_PACKAGE_ROOT/plugins，回退源码树相对路径）。
+    match env("LX_PACKAGE_ROOT") {
+        Some(pkg) => {
+            plugin_collect_subdirs(&mut out, pkg + "/plugins")
+        },
+        None => {
+            plugin_collect_subdirs(&mut out, "packages/linc/plugins")
+        },
     }
     return out
+}
+
+/// gutter action 的 path 可能是相对工作区路径，也可能带绝对前缀；
+/// 空路径匹配当前文档，无目录分隔符时按文件名兜底（与旧插件装饰行为一致）。
+pub fn plugin_path_matches(action_path: str, doc_path: str): bool {
+    if action_path.len() == 0usize || action_path == doc_path {
+        return true
+    }
+    if !action_path.contains("/") && action_path == core::path::basename(doc_path) {
+        return true
+    }
+    return false
+}
+
+/// 查找当前文档某一行对应的 gutter action 下标；没有返回 -1。
+pub fn plugin_gutter_action_index(host: &PluginHost, path: str, line: usize): i64 {
+    let mut i = 0usize
+    while i < host.gutter_actions.len() {
+        let a = &host.gutter_actions[i]
+        if a.line == line && plugin_path_matches(a.path, path) {
+            return i as i64
+        }
+        i = i + 1usize
+    }
+    return -1i64
+}
+
+/// 查找指定插件 action（用于悬停态匹配）；没有返回 -1。
+pub fn plugin_gutter_action_by_id(host: &PluginHost, plugin_id: str, path: str, action_id: str): i64 {
+    let mut i = 0usize
+    while i < host.gutter_actions.len() {
+        let a = &host.gutter_actions[i]
+        if a.plugin_id == plugin_id && a.id == action_id && plugin_path_matches(a.path, path) {
+            return i as i64
+        }
+        i = i + 1usize
+    }
+    return -1i64
 }
 
 fn sb_escape(s: str): str {
