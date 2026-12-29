@@ -23,6 +23,8 @@ pub copy enum HitTarget {
     ScmWorktree(usize),
     ScmStatic,
     InlineBlame,
+    /// 岛间隙拖拽：1=侧栏/编辑区间隙，2=编辑区/终端间隙，3=编辑区/Git 日志间隙。
+    IslandResize(i32),
     GitLogPanel,
     GitLogClose,
     GitLogRefresh,

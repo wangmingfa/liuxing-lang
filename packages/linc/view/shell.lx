@@ -79,9 +79,10 @@ use @view::layout::LINE_HEIGHT
 use @view::layout::LINE_TEXT_OFFSET
 use @view::layout::SEP_WIDTH
 use @view::layout::SIDEBAR_PAD
-use @view::layout::SIDEBAR_WIDTH
+use @view::layout::sidebar_width
 use @view::layout::STATUS_HEIGHT
-use @view::layout::TERMINAL_PANEL_H
+use @view::layout::terminal_panel_height
+use @view::layout::terminal_top_for
 use @view::layout::editor_origin_x
 use @view::layout::git_log_reserve
 use @view::layout::main_content_height
@@ -153,7 +154,9 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
     let mut right_kids: Vec<Widget> = Vec::new()
     right_kids.push(main_row)
     // 打开/关闭 Git 日志面板时，编辑区高度与面板同曲线收缩/回弹（而不是瞬间跳变）。
-    let right_column = single(ui`<transition prop="height" duration="170ms" easing="ease-out" key="904">
+    // 拖动岛间隙期间禁用高度过渡，尺寸直接跟手；打开/关闭 Git 日志时保留 170ms 收缩回弹。
+    let island_dur = if ed.island_resize_active { "0ms" } else { "170ms" }
+    let right_column = single(ui`<transition prop="height" duration="${island_dur}" easing="ease-out" key="904">
         <container gap="0" w_fill h="${main_content_height(ed, height)}">...${right_kids}</container>
     </transition>`)
 
@@ -175,46 +178,48 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
     let island_color = panel_background(&theme)
     // 侧栏占位/岛背景宽度随折叠进度收缩（展开时=196pt 岛宽，含间隙占位 206pt）。
     let sp = sidebar_progress(ed)
-    let side_island_w = SIDEBAR_WIDTH * sp
+    let side_w = sidebar_width(ed)
+    let side_island_w = side_w * sp
 
     // 工作区 stack：底层两块圆角岛背景 → 内容列 → 终端独立岛 → 滚动条 → 顶栏覆盖层（交通灯/折叠/标签）。
     let mut ws_kids: Vec<Widget> = Vec::new()
     if side_island_w > 0.0f32 {
-        ws_kids.push(single(ui`<transition prop="height" duration="170ms" easing="ease-out" key="902">
+        ws_kids.push(single(ui`<transition prop="height" duration="${island_dur}" easing="ease-out" key="902">
             <boxed absolute left="${ISLAND_MARGIN}" top="${ISLAND_TOP}" w="${side_island_w}" h="${side_island_h}" bg="${island_color}" rounded="${ISLAND_RADIUS}"/>
         </transition>`))
     }
-    ws_kids.push(single(ui`<transition prop="height" duration="170ms" easing="ease-out" key="903">
+    ws_kids.push(single(ui`<transition prop="height" duration="${island_dur}" easing="ease-out" key="903">
         <boxed absolute left="${editor_origin_x(ed)}" top="${ISLAND_TOP}" w="${main_island_width(ed, width)}" h="${main_island_h}" bg="${island_color}" rounded="${ISLAND_RADIUS}"/>
     </transition>`))
 
     let content_h = ws_h - CHROME_H - git_res
     let mut content_kids: Vec<Widget> = Vec::new()
     if side_island_w > 0.0f32 {
-        // 侧栏内容保持固定 SIDEBAR_WIDTH 宽，外层占位宽随进度收缩并裁剪右侧；
-        // 占位宽含 ISLAND_GAP 的插值，与 editor_origin_x 完全一致（p=1 时=200+6，p=0 时=0）。
+        // 侧栏内容保持当前侧栏宽，外层占位宽随进度收缩并裁剪右侧；
+        // 占位宽含 ISLAND_GAP 的插值，与 editor_origin_x 完全一致（p=1 时=side_w+6，p=0 时=0）。
         let mut side_wrap: Vec<Widget> = Vec::new()
-        side_wrap.push(single(ui`<container gap="0" p="${SIDEBAR_PAD}" w="${SIDEBAR_WIDTH}" h_fill>...${side_children}</container>`))
-        content_kids.push(single(ui`<container w="${(SIDEBAR_WIDTH + ISLAND_GAP) * sp}" h_fill overflow_hidden gap="0">...${side_wrap}</container>`))
+        side_wrap.push(single(ui`<container gap="0" p="${SIDEBAR_PAD}" w="${side_w}" h_fill>...${side_children}</container>`))
+        content_kids.push(single(ui`<container w="${(side_w + ISLAND_GAP) * sp}" h_fill overflow_hidden gap="0">...${side_wrap}</container>`))
     }
     content_kids.push(right_column)
     // 行容器默认 cross 居中（`Style::row()`）：右列高度已扣掉终端岛占位，必须顶对齐，
     // 否则终端可见时右列被居中下移（顶部空白、底部越出主岛盖到终端岛），侧栏仍按全高铺底。
-    ws_kids.push(single(ui`<transition prop="height" duration="170ms" easing="ease-out" key="905">
+    ws_kids.push(single(ui`<transition prop="height" duration="${island_dur}" easing="ease-out" key="905">
         <container direction="row" items_start="true" absolute left="0" top="${CHROME_H}" w="${width}" h="${content_h}" pl="${ISLAND_MARGIN}" pr="${ISLAND_MARGIN}" gap="0">...${content_kids}</container>
     </transition>`))
 
     // 终端独立岛：贴工作区底部，宽同主编辑岛，与主编辑岛之间隔 ISLAND_GAP，各自圆角 ISLAND_RADIUS。
     if terminal_is_visible(ed) {
-        let tt = terminal_top(height)
+        let tt = terminal_top_for(ed, height)
+        let term_h = terminal_panel_height(ed)
         let tx = editor_origin_x(ed)
         let tw = main_island_width(ed, width)
         let term_bg = panel_background(&theme)
         // 整个终端岛（标签栏 + 内边距 + 正文画布）统一使用公共面板底色，与编辑区/侧栏一致。
-        ws_kids.push(single(ui`<boxed absolute left="${tx}" top="${tt}" w="${tw}" h="${TERMINAL_PANEL_H}" bg="${term_bg}" rounded="${ISLAND_RADIUS}"/>`))
+        ws_kids.push(single(ui`<boxed absolute left="${tx}" top="${tt}" w="${tw}" h="${term_h}" bg="${term_bg}" rounded="${ISLAND_RADIUS}"/>`))
         let mut term_kids: Vec<Widget> = Vec::new()
         term_kids.push(build_terminal_panel(ed, width, &theme))
-        ws_kids.push(single(ui`<container absolute left="${tx}" top="${tt}" w="${tw}" h="${TERMINAL_PANEL_H}">...${term_kids}</container>`))
+        ws_kids.push(single(ui`<container absolute left="${tx}" top="${tt}" w="${tw}" h="${term_h}">...${term_kids}</container>`))
         let tsg = terminal_scrollbar_geom(ed, width, height)
         if tsg.max_scroll > 0i32 && (ed.scroll_hover == SCROLL_HOVER_TERMINAL || ed.scrollbar_hover == SCROLL_HOVER_TERMINAL) {
             let mut tsw = SCROLLBAR_W

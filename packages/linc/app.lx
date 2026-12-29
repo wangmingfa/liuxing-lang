@@ -64,7 +64,15 @@ use @view::layout::editor_origin_x
 use @view::scroll::editor_scrollbar_geom
 use @view::scroll::editor_hscrollbar_geom
 use @view::scroll::editor_h_max_scroll
+use @view::layout::clamp_git_log_panel_height
+use @view::layout::clamp_sidebar_width
+use @view::layout::clamp_terminal_panel_height
+use @view::layout::git_log_panel_height
 use @view::layout::in_sidebar_x
+use @view::layout::island_gap_kind
+use @view::layout::resize_island_from_drag
+use @view::layout::sidebar_width
+use @view::layout::terminal_panel_height
 use @view::layout::lines_top
 use @view::layout::LINE_HEIGHT
 use @view::editor::metrics::CHAR_WIDTH
@@ -120,9 +128,9 @@ use @view::scroll::sidebar_scrollbar_geom
 use @view::scroll::sidebar_scrollbar_hit
 use @view::scroll::SCROLL_HOVER_EDITOR
 use @view::scroll::SCROLL_HOVER_EDITOR_H
-use @view::layout::terminal_top
+use @view::layout::terminal_top_for
 use @view::layout::terminal_island_width
-use @view::layout::terminal_island_body_height
+use @view::layout::terminal_island_body_height_for
 use @view::layout::terminal_is_visible
 use @view::chrome::tabs::terminal_tab_index_at
 use @view::chrome::tabs::terminal_tab_close_hit
@@ -297,7 +305,7 @@ fn sidebar_hover_index(ed: &Editor, mx: f32, my: f32, width: f32, height: f32): 
     if git_log_panel_hit(ed, mx, my, width, height) {
         return -1i32
     }
-    if !ed.show_sidebar || !in_sidebar_x(mx) {
+    if !ed.show_sidebar || !in_sidebar_x(ed, mx) {
         return -1i32
     }
     let top = sidebar_items_top()
@@ -410,7 +418,7 @@ fn sync_terminal_island(ed: &mut Editor, width: f32, height: f32): bool {
     if bw < 80.0f32 {
         return false
     }
-    let bh = terminal_island_body_height()
+    let bh = terminal_island_body_height_for(& * ed)
     return ed.terminal_sync_size(bw as usize, bh as usize)
 }
 
@@ -546,6 +554,11 @@ struct LincState {
     click_prev_count: i32,
     scroll_drag_mode: i32,
     scroll_drag_grab: f32,
+    /// 岛间隙拖拽：0=无，1=侧栏宽，2=终端高，3=Git 日志高；起点与起始尺寸用于计算增量。
+    island_resize_mode: i32,
+    island_resize_down_x: f32,
+    island_resize_down_y: f32,
+    island_resize_start: f32,
     scroll_acc: ScrollAccumulator,
     git_log_scroll_acc: ScrollAccumulator,
     git_log_scroll_area: i32,
@@ -954,6 +967,14 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             st.ed.window_w = fw as f32
             st.ed.window_h = fh as f32
             st.ed.settings_view_h = st.cur_h as f32
+            let clamped_sidebar = clamp_sidebar_width(st.ed.sidebar_width, fw as f32)
+            st.ed.sidebar_width = clamped_sidebar
+            let clamped_term = clamp_terminal_panel_height(&st.ed, st.ed.terminal_panel_h, fh as f32)
+            st.ed.terminal_panel_h = clamped_term
+            if st.ed.git_log_panel_h > 0.0f32 {
+                let clamped_git = clamp_git_log_panel_height(&st.ed, st.ed.git_log_panel_h, fh as f32)
+                st.ed.git_log_panel_h = clamped_git
+            }
             let keep_scroll = st.ed.settings_scroll
             let _ = st.ed.settings_set_scroll(keep_scroll)
             let _ = st.ed.set_viewport_lines(viewport_lines_for_ed(&st.ed, st.cur_h as f32))
@@ -1358,7 +1379,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         let cur_h = st.cur_h
         let mouse_cmd = (ev.modifiers & MOD_CMD) != 0
         let mut changed = false
-        let term_top = terminal_top(cur_h as f32)
+        let term_top = terminal_top_for(&st.ed, cur_h as f32)
         let mti = st.ed.terminal_active
         let mut mouse_term_focused = false
         if mti < st.ed.terminals.len() && st.ed.terminals[mti].visible && st.ed.terminals[mti].focused {
@@ -1406,6 +1427,10 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             let down_top_settings = top_settings_hit(mx, my, cur_w as f32)
             let down_top_run = top_run_hit(&st.ed, mx, my, cur_w as f32)
             let down_term_visible = terminal_is_visible(&st.ed)
+            let mut down_gap = 0i32
+            if !st.ed.settings_open && !st.ed.is_palette_open() && !st.ed.global_menu.open && !st.ed.tab_menu.open {
+                down_gap = island_gap_kind(&st.ed, mx, my, cur_w as f32, cur_h as f32)
+            }
             if down_top_settings {
                 st.dragging = false
                 let _ = st.ed.dispatch_action("settings")
@@ -1421,6 +1446,22 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             } else if down_term_status {
                 st.dragging = false
                 let _ = st.ed.dispatch_action("terminal_toggle")
+                changed = true
+            } else if down_gap > 0i32 {
+                let gap_kind = down_gap
+                st.dragging = false
+                st.scroll_drag_mode = 0i32
+                st.island_resize_mode = gap_kind
+                st.island_resize_down_x = mx
+                st.island_resize_down_y = my
+                if gap_kind == 1i32 {
+                    st.island_resize_start = sidebar_width(&st.ed)
+                } else if gap_kind == 2i32 {
+                    st.island_resize_start = terminal_panel_height(&st.ed)
+                } else {
+                    st.island_resize_start = git_log_panel_height(&st.ed, cur_h as f32)
+                }
+                st.ed.island_resize_active = true
                 changed = true
             } else if down_term_visible && my >= term_top && my < workspace_height(cur_h as f32) {
                 st.dragging = false
@@ -1954,6 +1995,18 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                     changed = true
                 }
             }
+        } else if mkind == MOUSE_DRAG && st.island_resize_mode != 0i32 {
+            let ww = cur_w as f32
+            let hh = cur_h as f32
+            let resized = resize_island_from_drag(&mut st.ed, st.island_resize_mode, st.island_resize_down_x, st.island_resize_down_y, mx, my, st.island_resize_start, ww, hh)
+            if resized {
+                let _ = st.ed.set_viewport_lines(viewport_lines_for_ed(&st.ed, hh))
+                let sb_max = sidebar_max_scroll(&st.ed, hh)
+                let sb_cur = st.ed.sidebar_scroll
+                let _ = st.ed.set_sidebar_scroll(sb_cur, sb_max)
+                let _ = sync_terminal_island(&mut st.ed, ww, hh);
+                changed = true
+            }
         } else if mkind == MOUSE_DRAG && st.scroll_drag_mode != 0i32 {
             if st.scroll_drag_mode == 1i32 {
                 if st.ed.set_scroll_hover(1i32) {
@@ -2086,6 +2139,11 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         } else if mkind == MOUSE_UP {
             st.dragging = false
             st.scroll_drag_mode = 0i32
+            if st.island_resize_mode != 0i32 {
+                st.island_resize_mode = 0i32
+                st.ed.island_resize_active = false
+                changed = true
+            }
             // 内联 blame：只在按下/抬起位移未超过阈值（且拖动中选区未变化）时视为点击，打开并定位提交日志。
             let ib_was_press = st.inline_blame_press
             let ib_press_ok = inline_blame_gesture_is_click(st.inline_blame_press_x, st.inline_blame_press_y, mx, my)
@@ -2288,7 +2346,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             wheel_term_focused = true
         }
         if term_lines != 0 && wheel_region == WHEEL_REGION_TERMINAL && wheel_term_focused {
-            let term_top = terminal_top(cur_h as f32)
+            let term_top = terminal_top_for(&st.ed, cur_h as f32)
             let wk = if term_lines < 0 { 3i32 } else { 4i32 }
             if wheel_y >= term_top && wheel_y < workspace_height(cur_h as f32) && terminal_panel_mouse_at(&mut st.ed.terminals[wti], wk, 0i32, wheel_x - editor_origin_x(&st.ed), wheel_y, term_top, 0i32) {
                 term_wheel_sent = true
@@ -2415,6 +2473,10 @@ pub fn run_window(ed: Editor, width: i32, height: i32, x: i32?, y: i32?, boot_ls
         click_prev_count: 0i32,
         scroll_drag_mode: 0i32,
         scroll_drag_grab: 0.0f32,
+        island_resize_mode: 0i32,
+        island_resize_down_x: 0.0f32,
+        island_resize_down_y: 0.0f32,
+        island_resize_start: 0.0f32,
         scroll_acc: ScrollAccumulator::new(),
         git_log_scroll_acc: ScrollAccumulator::new(),
         git_log_scroll_area: -1i32,

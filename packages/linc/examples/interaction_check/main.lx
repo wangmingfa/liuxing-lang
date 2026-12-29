@@ -403,6 +403,17 @@ use linc::terminal::terminal_feed
 use linc::terminal_panel::terminal_cols_for_width
 use linc::terminal_panel::terminal_rows_for_height
 use linc::view::layout::workspace_height
+use linc::view::layout::CHROME_EVENT_H
+use linc::view::layout::clamp_sidebar_width
+use linc::view::layout::git_log_panel_top
+use linc::view::layout::island_gap_kind
+use linc::view::layout::resize_island_from_drag
+use linc::view::layout::sidebar_width
+use linc::view::layout::SIDEBAR_MAX_W
+use linc::view::layout::SIDEBAR_MIN_W
+use linc::view::layout::terminal_island_body_height_for
+use linc::view::layout::terminal_panel_height
+use linc::view::layout::terminal_top_for
 use linc::view::layout::main_content_height
 use linc::view::scroll::editor_scroll_height
 use linc::view::chrome::status::status_terminal_hit
@@ -7208,6 +7219,95 @@ fn check_global_bar() {
     let _ = run_shell("rm -rf '" + tmp + "'") or { let _ = e; panic("unexpected error") }
 }
 
+/// 岛间隙拖拽回归：侧栏/主编辑区间隙水平拖动调侧栏宽，主编辑区/终端及 Git 日志岛间隙
+/// 竖直拖动调底部岛高；命中落在 ISLAND_GAP 内且钳制保留最小尺寸。
+fn check_island_gap_resize() {
+    let w = 900.0f32
+    let h = 600.0f32
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/island-gap.lx", "one\ntwo\nthree\n")
+    assert(ed.sidebar_width == SIDEBAR_WIDTH)
+    assert(ed.terminal_panel_h == TERMINAL_PANEL_H)
+    let gap_x = ISLAND_MARGIN + SIDEBAR_WIDTH + ISLAND_GAP * 0.5f32
+    let gap_y = 240.0f32
+    assert(island_gap_kind(&ed, gap_x, gap_y, w, h) == 1i32)
+    // 两侧岛内不命中间隙；顶栏事件区不命中。
+    assert(island_gap_kind(&ed, ISLAND_MARGIN + SIDEBAR_WIDTH - 1.0f32, gap_y, w, h) == 0i32)
+    assert(island_gap_kind(&ed, editor_origin_x(&ed) + 1.0f32, gap_y, w, h) == 0i32)
+    assert(island_gap_kind(&ed, gap_x, CHROME_EVENT_H - 1.0f32, w, h) == 0i32)
+    match hit_test_in_height(&ed, gap_x, gap_y, w, h) {
+        HitTarget::IslandResize(k) => assert(k == 1i32),
+        _ => assert(false),
+    }
+    // 向右拖 60：侧栏 200→260，主编辑区左缘与命中跟随。
+    assert(resize_island_from_drag(&mut ed, 1i32, gap_x, gap_y, gap_x + 60.0f32, gap_y, 200.0f32, w, h))
+    assert(sidebar_width(&ed) == 260.0f32)
+    assert(editor_origin_x(&ed) == ISLAND_MARGIN + 260.0f32 + ISLAND_GAP)
+    let gap_x2 = ISLAND_MARGIN + 260.0f32 + ISLAND_GAP * 0.5f32
+    assert(island_gap_kind(&ed, gap_x2, gap_y, w, h) == 1i32)
+    assert(island_gap_kind(&ed, gap_x, gap_y, w, h) == 0i32)
+    // 双向钳制：最小 140、最大受窗口宽度和 480 共同约束。
+    assert(resize_island_from_drag(&mut ed, 1i32, gap_x2, gap_y, -1000.0f32, gap_y, 260.0f32, w, h))
+    assert(sidebar_width(&ed) == SIDEBAR_MIN_W)
+    assert(resize_island_from_drag(&mut ed, 1i32, gap_x2, gap_y, 2000.0f32, gap_y, 260.0f32, w, h))
+    assert(sidebar_width(&ed) == SIDEBAR_MAX_W)
+    assert(clamp_sidebar_width(480.0f32, 500.0f32) < 480.0f32)
+    ed.sidebar_width = SIDEBAR_WIDTH
+    // 侧栏隐藏时垂直间隙不命中。
+    ed.show_sidebar = false
+    assert(island_gap_kind(&ed, gap_x, gap_y, w, h) == 0i32)
+    ed.show_sidebar = true
+
+    // 终端岛间隙：终端可见时主编辑区底部与终端岛顶部之间 6pt 水平间隙可拖。
+    ed.terminals[ed.terminal_active].visible = true
+    let tt = terminal_top_for(&ed, h)
+    assert(workspace_height(h) - tt == TERMINAL_PANEL_H)
+    let t_gap_y = tt - ISLAND_GAP * 0.5f32
+    let t_x = editor_origin_x(&ed) + 120.0f32
+    assert(island_gap_kind(&ed, t_x, t_gap_y, w, h) == 2i32)
+    assert(island_gap_kind(&ed, t_x, tt + 2.0f32, w, h) == 0i32)
+    match hit_test_in_height(&ed, t_x, t_gap_y, w, h) {
+        HitTarget::IslandResize(k) => assert(k == 2i32),
+        _ => assert(false),
+    }
+    let main_h0 = main_content_height(&ed, h)
+    // 向上拖 60：终端岛高 200→260，顶部上移 60，主编辑区同步收缩 60。
+    assert(resize_island_from_drag(&mut ed, 2i32, t_x, t_gap_y, t_x, t_gap_y - 60.0f32, 200.0f32, w, h))
+    assert(terminal_panel_height(&ed) == 260.0f32)
+    assert(workspace_height(h) - terminal_top_for(&ed, h) == 260.0f32)
+    assert(main_content_height(&ed, h) == main_h0 - 60.0f32)
+    assert(terminal_island_body_height_for(&ed) == terminal_island_body_height() + 60.0f32)
+    // 向上拖过头受上方主编辑区最小高度钳制；向下拖过头受底部岛最小高度钳制。
+    assert(resize_island_from_drag(&mut ed, 2i32, t_x, t_gap_y, t_x, -2000.0f32, 200.0f32, w, h))
+    assert(main_content_height(&ed, h) >= 180.0f32 - 0.01f32)
+    assert(resize_island_from_drag(&mut ed, 2i32, t_x, t_gap_y, t_x, 4000.0f32, 200.0f32, w, h))
+    assert(terminal_panel_height(&ed) == 120.0f32)
+    ed.terminals[ed.terminal_active].visible = false
+    ed.terminal_panel_h = TERMINAL_PANEL_H
+
+    // Git 日志岛间隙：日志可见时编辑区底部与日志岛之间同样可拖拽调日志高度。
+    ed.git_log_visible = true
+    let gh0 = git_log_panel_height(&ed, h)
+    let gt0 = git_log_panel_top(&ed, h)
+    let g_gap_y = gt0 - ISLAND_GAP * 0.5f32
+    assert(island_gap_kind(&ed, 100.0f32, g_gap_y, w, h) == 3i32)
+    match hit_test_in_height(&ed, 100.0f32, g_gap_y, w, h) {
+        HitTarget::IslandResize(k) => assert(k == 3i32),
+        _ => assert(false),
+    }
+    assert(resize_island_from_drag(&mut ed, 3i32, 100.0f32, g_gap_y, 100.0f32, g_gap_y - 40.0f32, gh0, w, h))
+    assert(git_log_panel_height(&ed, h) == gh0 + 40.0f32)
+    assert(git_log_panel_top(&ed, h) == gt0 - 40.0f32)
+    assert(resize_island_from_drag(&mut ed, 3i32, 100.0f32, g_gap_y, 100.0f32, 4000.0f32, gh0, w, h))
+    assert(git_log_panel_height(&ed, h) == 120.0f32)
+    assert(main_content_height(&ed, h) >= 180.0f32 - 0.01f32)
+    // 拖拽态下渲染壳布局不报错（0ms 过渡直接跟手）。
+    ed.island_resize_active = true
+    let _ = render_frame(&ed, w, h, 1.0f32)
+    ed.island_resize_active = false
+    ed.git_log_visible = false
+}
+
 fn main() {
     check_horizontal_scroll()
     check_tabs()
@@ -7216,6 +7316,7 @@ fn main() {
     check_immersive_chrome()
     check_status_bar()
     check_terminal_island()
+    check_island_gap_resize()
     check_terminal_text_style()
     check_terminal_scroll()
     check_terminal_tabs()

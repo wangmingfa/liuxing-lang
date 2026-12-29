@@ -550,6 +550,12 @@ pub struct Editor {
     pub status: str,
     pub closed: Vec<ClosedTab>,
     pub show_sidebar: bool,
+    /// 岛间隙拖拽调整后的尺寸（布局几何以这里为准；默认侧栏 200 / 终端 200 / Git 日志 0=自动）。
+    pub sidebar_width: f32,
+    pub terminal_panel_h: f32,
+    pub git_log_panel_h: f32,
+    /// 岛间隙正在拖拽：期间禁用岛高度过渡动画，保证跟手。
+    pub island_resize_active: bool,
     /// 侧栏过渡动画：进行中时 `sidebar_t` 是缓动后的展开进度（0=收起，1=展开）；
     /// 未进行时以 `show_sidebar` 为准。`toggle_sidebar` 启动，事件循环每帧调用 `step_sidebar_anim`。
     pub sidebar_t: f32,
@@ -1004,6 +1010,10 @@ impl Editor {
             status: "",
             closed: Vec::new(),
             show_sidebar: true,
+            sidebar_width: 200.0f32,
+            terminal_panel_h: 200.0f32,
+            git_log_panel_h: 0.0f32,
+            island_resize_active: false,
             sidebar_t: 1.0f32,
             sidebar_anim_active: false,
             sidebar_anim_from: 1.0f32,

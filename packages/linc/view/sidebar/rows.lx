@@ -9,7 +9,7 @@ use @view::sidebar::scm::sidebar_scm_row_count
 
 /// 坐标换算：侧栏可见行（文件树扁平行，含滚动偏移）。`height > 0` 时排除视口下方区域。
 pub fn sidebar_index_at_height(ed: &Editor, x: f32, y: f32, height: f32): i64 {
-    if !ed.show_sidebar || !in_sidebar_x(x) || y < sidebar_items_top() {
+    if !ed.show_sidebar || !in_sidebar_x(ed, x) || y < sidebar_items_top() {
         return -1i64
     }
     if height > 0.0f32 && y >= sidebar_items_top() + sidebar_scroll_height_ed(ed, height) {

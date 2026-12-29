@@ -9,7 +9,7 @@ use @view::layout::LINE_HEIGHT
 use @view::layout::LINE_TEXT_OFFSET
 use @view::layout::SIDEBAR_ITEM_H
 use @view::layout::SIDEBAR_PAD
-use @view::layout::SIDEBAR_WIDTH
+use @view::layout::sidebar_width
 use @view::layout::TAB_BAR_HEIGHT
 use @view::layout::editor_origin_x
 use @view::layout::editor_pane_right
@@ -22,9 +22,9 @@ use @view::layout::main_island_width
 use @view::layout::sidebar_items_top
 use @view::layout::sidebar_progress
 use @view::layout::terminal_is_visible
-use @view::layout::terminal_island_body_height
+use @view::layout::terminal_island_body_height_for
 use @view::layout::terminal_island_width
-use @view::layout::terminal_top
+use @view::layout::terminal_top_for
 use @view::layout::workspace_height
 use @view::sidebar::scm::sidebar_scm_row_count
 
@@ -193,11 +193,11 @@ pub fn wheel_region_at(ed: &Editor, x: f32, y: f32, width: f32, height: f32): i3
     if terminal_is_visible(ed) {
         let tx = editor_origin_x(ed)
         let tw = main_island_width(ed, width)
-        if x >= tx && x < tx + tw && y >= terminal_top(height) && y < workspace_height(height) {
+        if x >= tx && x < tx + tw && y >= terminal_top_for(ed, height) && y < workspace_height(height) {
             return WHEEL_REGION_TERMINAL
         }
     }
-    if ed.show_sidebar && in_sidebar_x(x) && y >= sidebar_items_top() && y < sidebar_items_top() + sidebar_scroll_height_ed(ed, height) {
+    if ed.show_sidebar && in_sidebar_x(ed, x) && y >= sidebar_items_top() && y < sidebar_items_top() + sidebar_scroll_height_ed(ed, height) {
         return WHEEL_REGION_SIDEBAR
     }
     let left = editor_origin_x(ed)
@@ -286,7 +286,7 @@ pub fn sidebar_scrollbar_geom(ed: &Editor, height: f32): ScrollbarGeom {
     let rh = sidebar_scroll_height_ed(ed, height)
     let content = sidebar_content_height(ed)
     let max_scroll = sidebar_max_scroll(ed, height)
-    return make_scrollbar_geom(ISLAND_MARGIN, sidebar_items_top(), SIDEBAR_WIDTH, rh, content, rh, ed.sidebar_scroll, max_scroll, 0.0f32)
+    return make_scrollbar_geom(ISLAND_MARGIN, sidebar_items_top(), sidebar_width(ed), rh, content, rh, ed.sidebar_scroll, max_scroll, 0.0f32)
 }
 
 /// 终端纵向滚动条几何（映射 active 标签的 scrollback：顶部=最早历史，底部=实时屏）。
@@ -309,12 +309,12 @@ pub fn terminal_scrollbar_geom(ed: &Editor, width: f32, height: f32): ScrollbarG
     let viewport = term.rows as f32
     let top_offset = (max_off - off) as i32
     let bx = editor_origin_x(ed) + 8.0f32
-    let by = terminal_top(height) + 8.0f32 + TAB_BAR_HEIGHT + 4.0f32
+    let by = terminal_top_for(ed, height) + 8.0f32 + TAB_BAR_HEIGHT + 4.0f32
     let mut bw = terminal_island_width(ed, width) - 16.0f32
     if bw < 0.0f32 {
         bw = 0.0f32
     }
-    return make_scrollbar_geom(bx, by, bw, terminal_island_body_height(), content, viewport, top_offset, max_off as i32, 0.0f32)
+    return make_scrollbar_geom(bx, by, bw, terminal_island_body_height_for(ed), content, viewport, top_offset, max_off as i32, 0.0f32)
 }
 
 /// 终端滚动条轨道点击/起始拖动命中（有历史回滚时才生效）。
@@ -336,12 +336,12 @@ pub fn terminal_scroll_region_hit(ed: &Editor, x: f32, y: f32, width: f32, heigh
         return false
     }
     let bx = editor_origin_x(ed) + 8.0f32
-    let by = terminal_top(height) + 8.0f32 + TAB_BAR_HEIGHT + 4.0f32
+    let by = terminal_top_for(ed, height) + 8.0f32 + TAB_BAR_HEIGHT + 4.0f32
     let mut bw = terminal_island_width(ed, width) - 16.0f32
     if bw < 0.0f32 {
         bw = 0.0f32
     }
-    return x >= bx && x < bx + bw && y >= by && y < by + terminal_island_body_height()
+    return x >= bx && x < bx + bw && y >= by && y < by + terminal_island_body_height_for(ed)
 }
 
 /// 编辑区滚动条几何（按文档行数/视口行数）。

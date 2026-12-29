@@ -30,6 +30,7 @@ use @view::layout::editor_origin_x
 use @view::layout::editor_pane_right
 use @view::layout::git_log_panel_hit
 use @view::layout::in_sidebar_x
+use @view::layout::island_gap_kind
 use @view::layout::lines_top
 use @view::layout::preview_pane_left
 use @view::layout::preview_pane_width
@@ -88,7 +89,7 @@ pub fn scroll_hover_region_at(ed: &Editor, x: f32, y: f32, width: f32, height: f
     if terminal_scroll_region_hit(ed, x, y, width, height) {
         return SCROLL_HOVER_TERMINAL
     }
-    if ed.show_sidebar && in_sidebar_x(x) && y >= sidebar_items_top() && y < sidebar_items_top() + sidebar_scroll_height_ed(ed, height) {
+    if ed.show_sidebar && in_sidebar_x(ed, x) && y >= sidebar_items_top() && y < sidebar_items_top() + sidebar_scroll_height_ed(ed, height) {
         if sidebar_max_scroll(ed, height) > 0i32 {
             return SCROLL_HOVER_SIDEBAR
         }
@@ -229,6 +230,12 @@ pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window
             return HitTarget::NewTab
         }
         return HitTarget::None
+    }
+    if window_height > 0.0f32 {
+        let gap = island_gap_kind(ed, x, y, window_width, window_height)
+        if gap > 0i32 {
+            return HitTarget::IslandResize(gap)
+        }
     }
     if window_height > 0.0f32 && git_log_panel_hit(ed, x, y, window_width, window_height) {
         return git_log_hit(ed, x, y, window_width, window_height)

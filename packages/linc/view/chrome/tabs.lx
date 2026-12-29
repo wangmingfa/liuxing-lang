@@ -6,10 +6,9 @@ use @tab_bar::TabItem
 use @terminal_panel::terminal_panel_title
 use lxui::theme::Theme
 use lxui::widget::Widget
-use @view::layout::ISLAND_GAP
 use @view::layout::ISLAND_MARGIN
-use @view::layout::SIDEBAR_WIDTH
 use @view::layout::editor_origin_x
+use @view::layout::terminal_top_for
 use @view::layout::sidebar_progress
 use @view::layout::tabs_top
 use @view::layout::terminal_is_visible
@@ -53,7 +52,7 @@ fn editor_tab_widths(ed: &Editor): Vec<f32> {
 /// 标签栏起始 x：侧栏显示时位于右岛内（距岛左 8pt），隐藏时让开交通灯与折叠按钮；
 /// 侧栏过渡期间在两者间随进度平滑插值。
 pub fn tabs_left(ed: &Editor): f32 {
-    let shifted = ISLAND_MARGIN + SIDEBAR_WIDTH + ISLAND_GAP + 8.0f32
+    let shifted = editor_origin_x(ed) + 8.0f32
     return CHROME_TABS_LEFT_HIDDEN + (shifted - CHROME_TABS_LEFT_HIDDEN) * sidebar_progress(ed)
 }
 
@@ -64,6 +63,11 @@ pub fn terminal_tab_bar_left(ed: &Editor): f32 {
 
 pub fn terminal_tab_bar_top(height: f32): f32 {
     return terminal_top(height) + 8.0f32
+}
+
+/// 动态终端高度下的终端标签栏顶部 y。
+pub fn terminal_tab_bar_top_for(ed: &Editor, height: f32): f32 {
+    return terminal_top_for(ed, height) + 8.0f32
 }
 
 fn terminal_tab_widths(ed: &Editor): Vec<f32> {
@@ -106,7 +110,7 @@ pub fn terminal_tab_index_at(ed: &Editor, x: f32, y: f32, height: f32): i64 {
         return -1i64
     }
     let widths = terminal_tab_widths(ed)
-    return @tab_bar::tab_index_at(&widths, terminal_tab_bar_left(ed), terminal_tab_bar_top(height), x, y)
+    return @tab_bar::tab_index_at(&widths, terminal_tab_bar_left(ed), terminal_tab_bar_top_for(ed, height), x, y)
 }
 
 /// 终端活动标签关闭（×）按钮命中。
@@ -115,7 +119,7 @@ pub fn terminal_tab_close_hit(ed: &Editor, x: f32, y: f32, height: f32): i64 {
         return -1i64
     }
     let widths = terminal_tab_widths(ed)
-    return @tab_bar::tab_close_hit(&widths, terminal_tab_bar_left(ed), terminal_tab_bar_top(height), x, y)
+    return @tab_bar::tab_close_hit(&widths, terminal_tab_bar_left(ed), terminal_tab_bar_top_for(ed, height), x, y)
 }
 
 /// 终端标签栏尾部“+”按钮命中。
@@ -124,7 +128,7 @@ pub fn terminal_new_tab_hit(ed: &Editor, x: f32, y: f32, height: f32): bool {
         return false
     }
     let widths = terminal_tab_widths(ed)
-    return @tab_bar::new_tab_hit(&widths, terminal_tab_bar_left(ed), terminal_tab_bar_top(height), x, y)
+    return @tab_bar::new_tab_hit(&widths, terminal_tab_bar_left(ed), terminal_tab_bar_top_for(ed, height), x, y)
 }
 
 /// 终端标签悬停索引（-1 = 不在任何终端标签上）。

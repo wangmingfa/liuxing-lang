@@ -38,6 +38,13 @@ pub const TABS_TOP: f32 = 46.0f32
 
 pub const SIDEBAR_WIDTH: f32 = 200.0f32
 
+/// 侧栏可拖拽宽度范围与右侧主编辑区最小宽度（岛间隙拖拽约束）。
+pub const SIDEBAR_MIN_W: f32 = 140.0f32
+
+pub const SIDEBAR_MAX_W: f32 = 480.0f32
+
+pub const MAIN_EDITOR_MIN_W: f32 = 260.0f32
+
 /// 侧栏岛内边距（文件树行背景距岛左右/上缘的留白）。
 pub const SIDEBAR_PAD: f32 = 4.0f32
 
@@ -195,6 +202,11 @@ pub fn hud_hit_at(ed: &Editor, x: f32, y: f32, width: f32, height: f32): bool {
 
 pub const TERMINAL_PANEL_H: f32 = 200.0f32
 
+/// 底部独立岛可拖拽高度下限与上方主编辑区最小高度（岛间隙拖拽约束）。
+pub const BOTTOM_PANEL_MIN_H: f32 = 120.0f32
+
+pub const MAIN_EDITOR_MIN_H: f32 = 180.0f32
+
 pub const SEP_WIDTH: f32 = 1.0f32
 
 /// 行号栏总宽：前 6 列为行号/诊断区，最后 2 列（15.6px）为折叠图标槽，
@@ -216,10 +228,81 @@ pub fn sidebar_progress(ed: &Editor): f32 {
     return p
 }
 
+/// 侧栏岛当前宽度：拖动岛间隙可调整，钳制在 140..480（默认 200）。
+pub fn sidebar_width(ed: &Editor): f32 {
+    let mut w = ed.sidebar_width
+    if w < SIDEBAR_MIN_W {
+        w = SIDEBAR_MIN_W
+    }
+    if w > SIDEBAR_MAX_W {
+        w = SIDEBAR_MAX_W
+    }
+    return w
+}
+
+/// 侧栏在当前窗口宽度下的最大可拖宽度：给主编辑区至少保留 `MAIN_EDITOR_MIN_W`。
+pub fn sidebar_resize_max(width: f32): f32 {
+    let mut max_w = width - ISLAND_MARGIN * 2.0f32 - ISLAND_GAP - MAIN_EDITOR_MIN_W
+    if max_w > SIDEBAR_MAX_W {
+        max_w = SIDEBAR_MAX_W
+    }
+    if max_w < SIDEBAR_MIN_W {
+        max_w = SIDEBAR_MIN_W
+    }
+    return max_w
+}
+
+/// 侧栏宽度拖拽钳制（含窗口宽度约束）。
+pub fn clamp_sidebar_width(w: f32, width: f32): f32 {
+    let mut nw = w
+    let max_w = sidebar_resize_max(width)
+    if nw < SIDEBAR_MIN_W {
+        nw = SIDEBAR_MIN_W
+    }
+    if nw > max_w {
+        nw = max_w
+    }
+    return nw
+}
+
+/// 终端独立岛当前高度：拖动底部水平岛间隙可调整，默认 200。
+pub fn terminal_panel_height(ed: &Editor): f32 {
+    let mut h = ed.terminal_panel_h
+    if h < BOTTOM_PANEL_MIN_H {
+        h = BOTTOM_PANEL_MIN_H
+    }
+    if h > 600.0f32 {
+        h = 600.0f32
+    }
+    return h
+}
+
+/// 终端在当前窗口高度下的最大可拖高度：给上方主编辑区保留 `MAIN_EDITOR_MIN_H`。
+pub fn terminal_resize_max(ed: &Editor, height: f32): f32 {
+    let mut max_h = workspace_height(height) - CHROME_H - git_log_reserve(ed, height) - ISLAND_GAP - MAIN_EDITOR_MIN_H
+    if max_h < BOTTOM_PANEL_MIN_H {
+        max_h = BOTTOM_PANEL_MIN_H
+    }
+    return max_h
+}
+
+/// 终端高度拖拽钳制（含窗口高度约束）。
+pub fn clamp_terminal_panel_height(ed: &Editor, h: f32, height: f32): f32 {
+    let mut nh = h
+    let max_h = terminal_resize_max(ed, height)
+    if nh < BOTTOM_PANEL_MIN_H {
+        nh = BOTTOM_PANEL_MIN_H
+    }
+    if nh > max_h {
+        nh = max_h
+    }
+    return nh
+}
+
 /// 主编辑区岛的左边界（窗口坐标）：侧栏显示时 = 左边距 + 侧栏宽 + 岛间距，
 /// 隐藏时主岛铺到左边距。也是编辑区内容列的原点；过渡期间按侧栏进度插值。
 pub fn editor_origin_x(ed: &Editor): f32 {
-    return ISLAND_MARGIN + (SIDEBAR_WIDTH + ISLAND_GAP) * sidebar_progress(ed)
+    return ISLAND_MARGIN + (sidebar_width(ed) + ISLAND_GAP) * sidebar_progress(ed)
 }
 
 /// 主编辑区岛可用宽度（窗口坐标，扣掉左右外边距与侧栏岛）。
@@ -253,7 +336,7 @@ pub fn terminal_reserve(ed: &Editor): f32 {
     if !terminal_is_visible(ed) {
         return 0.0f32
     }
-    return TERMINAL_PANEL_H + ISLAND_GAP
+    return terminal_panel_height(ed) + ISLAND_GAP
 }
 
 /// 岛内容区基础高度（工作区扣掉两层顶栏 72pt；岛背景本身从 y=42 开始），不含终端独立岛占位。
@@ -283,9 +366,9 @@ pub fn main_content_height(ed: &Editor, height: f32): f32 {
     return h
 }
 
-/// 侧栏岛内 x 范围（含岛左/右边距）。
-pub fn in_sidebar_x(x: f32): bool {
-    return x >= ISLAND_MARGIN && x < ISLAND_MARGIN + SIDEBAR_WIDTH
+/// 侧栏岛内 x 范围（含岛左/右边距；宽度跟随拖拽状态）。
+pub fn in_sidebar_x(ed: &Editor, x: f32): bool {
+    return x >= ISLAND_MARGIN && x < ISLAND_MARGIN + sidebar_width(ed)
 }
 
 /// 标签栏顶部 y（在右岛内距岛顶 4pt）。
@@ -342,17 +425,43 @@ pub fn viewport_lines_for_ed_expanded(ed: &Editor, height: f32): usize {
     return (avail / LINE_HEIGHT) as usize
 }
 
-/// 底部 Git 日志独立岛高度（0=隐藏；高度约 40% 窗口并钳制在 200..320，保留上方编辑区与岛间距）。
+/// Git 日志在当前窗口高度下的最大可拖高度：给上方主编辑区保留 `MAIN_EDITOR_MIN_H`。
+pub fn git_log_resize_max(ed: &Editor, height: f32): f32 {
+    let mut max_h = workspace_height(height) - terminal_reserve(ed) - ISLAND_GAP - MAIN_EDITOR_MIN_H
+    if max_h < BOTTOM_PANEL_MIN_H {
+        max_h = BOTTOM_PANEL_MIN_H
+    }
+    return max_h
+}
+
+/// Git 日志高度拖拽钳制（含窗口高度约束）。
+pub fn clamp_git_log_panel_height(ed: &Editor, h: f32, height: f32): f32 {
+    let mut nh = h
+    let max_h = git_log_resize_max(ed, height)
+    if nh < BOTTOM_PANEL_MIN_H {
+        nh = BOTTOM_PANEL_MIN_H
+    }
+    if nh > max_h {
+        nh = max_h
+    }
+    return nh
+}
+
+/// 底部 Git 日志独立岛高度（0=隐藏；未拖动时默认约 40% 窗口并钳制在 200..320，
+/// 拖动岛间隙后使用持久化的自定义高度并保留上方编辑区与岛间距）。
 pub fn git_log_panel_height(ed: &Editor, height: f32): f32 {
     if !ed.git_log_visible {
         return 0.0f32
     }
+    let max_h = git_log_resize_max(ed, height)
+    if ed.git_log_panel_h > 0.0f32 {
+        return clamp_git_log_panel_height(ed, ed.git_log_panel_h, height)
+    }
     let mut h = height * 0.40f32
     if h > 320.0f32 { h = 320.0f32 }
     if h < 200.0f32 { h = 200.0f32 }
-    let max_h = workspace_height(height) - terminal_reserve(ed) - ISLAND_GAP - 180.0f32
     if h > max_h { h = max_h }
-    if h < 120.0f32 { h = 120.0f32 }
+    if h < BOTTOM_PANEL_MIN_H { h = BOTTOM_PANEL_MIN_H }
     return h
 }
 
@@ -415,9 +524,14 @@ pub fn preview_pane_left(ed: &Editor, width: f32): f32 {
     return width
 }
 
-/// 终端独立岛顶部 y（窗口坐标；贴工作区底部，与主编辑岛之间隔 ISLAND_GAP）。
+/// 终端独立岛顶部 y（默认高度；兼容旧测试/调用，动态布局请用 `terminal_top_for`）。
 pub fn terminal_top(height: f32): f32 {
     return workspace_height(height) - TERMINAL_PANEL_H
+}
+
+/// 带编辑器状态的终端独立岛顶部 y：高度随底部岛间隙拖拽动态变化。
+pub fn terminal_top_for(ed: &Editor, height: f32): f32 {
+    return workspace_height(height) - terminal_panel_height(ed)
 }
 
 /// 终端岛宽度（= 主编辑岛宽）；PTY 列数按此宽度估算（`terminal_cols_for_width` 内部再扣 16pt 内边距）。
@@ -425,7 +539,81 @@ pub fn terminal_island_width(ed: &Editor, width: f32): f32 {
     return main_island_width(ed, width)
 }
 
-/// 终端岛内文本区高度：岛高扣上下 8pt 内边距、28pt 标签栏与 gap 4pt，用于估算 PTY 行数。
+/// 终端岛内文本区高度（默认高度；兼容旧测试/调用）。
 pub fn terminal_island_body_height(): f32 {
     return TERMINAL_PANEL_H - 16.0f32 - TAB_BAR_HEIGHT - 4.0f32
+}
+
+/// 带编辑器状态的终端岛文本区高度：高度动态变化时 PTY 行数与滚动条几何跟随。
+pub fn terminal_island_body_height_for(ed: &Editor): f32 {
+    let mut h = terminal_panel_height(ed) - 16.0f32 - TAB_BAR_HEIGHT - 4.0f32
+    if h < 16.0f32 {
+        h = 16.0f32
+    }
+    return h
+}
+
+/// 岛间隙拖拽命中：返回 1=侧栏/主编辑区间隙（水平拖动改侧栏宽）、
+/// 2=主编辑区/终端岛间隙（竖直拖动改终端高）、3=主编辑区/Git 日志岛间隙（竖直拖动改日志高），
+/// 0=未命中。间隙只覆盖 `ISLAND_GAP` 区域，不侵入两侧岛与顶栏/状态栏。
+pub fn island_gap_kind(ed: &Editor, x: f32, y: f32, width: f32, height: f32): i32 {
+    if width <= 0.0f32 || height <= 0.0f32 {
+        return 0i32
+    }
+    if ed.git_log_visible {
+        let top = git_log_panel_top(ed, height)
+        let gy = top - ISLAND_GAP
+        if x >= ISLAND_MARGIN && x < width - ISLAND_MARGIN && y >= gy && y < top {
+            return 3i32
+        }
+    }
+    if terminal_is_visible(ed) {
+        let top = terminal_top_for(ed, height)
+        let gy = top - ISLAND_GAP
+        let x0 = editor_origin_x(ed)
+        if x >= x0 && x < width - ISLAND_MARGIN && y >= gy && y < top {
+            return 2i32
+        }
+    }
+    if ed.show_sidebar && sidebar_progress(ed) >= 0.999f32 {
+        let gx = ISLAND_MARGIN + sidebar_width(ed)
+        let mut bottom = workspace_height(height) - git_log_reserve(ed, height)
+        if bottom > workspace_height(height) {
+            bottom = workspace_height(height)
+        }
+        if x >= gx && x < gx + ISLAND_GAP && y >= CHROME_EVENT_H && y < bottom {
+            return 1i32
+        }
+    }
+    return 0i32
+}
+
+/// 岛间隙拖拽尺寸更新：按按下起点与当前鼠标位置计算增量并钳制，
+/// 返回尺寸是否变化。mode 与 `island_gap_kind` 返回值一致。
+pub fn resize_island_from_drag(ed: &mut Editor, mode: i32, down_x: f32, down_y: f32, mx: f32, my: f32, start_size: f32, width: f32, height: f32): bool {
+    if mode == 1i32 {
+        let nw = clamp_sidebar_width(start_size + (mx - down_x), width)
+        if ed.sidebar_width == nw {
+            return false
+        }
+        ed.sidebar_width = nw
+        return true
+    }
+    if mode == 2i32 {
+        let nh = clamp_terminal_panel_height(& * ed, start_size - (my - down_y), height)
+        if ed.terminal_panel_h == nh {
+            return false
+        }
+        ed.terminal_panel_h = nh
+        return true
+    }
+    if mode == 3i32 {
+        let nh = clamp_git_log_panel_height(& * ed, start_size - (my - down_y), height)
+        if ed.git_log_panel_h == nh {
+            return false
+        }
+        ed.git_log_panel_h = nh
+        return true
+    }
+    return false
 }
