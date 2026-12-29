@@ -11,6 +11,7 @@ mod cachegc;
 mod cachepaths;
 mod check_snap;
 mod codegen;
+mod compile_status;
 mod constint;
 mod csplit;
 mod dce;
@@ -51,6 +52,19 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
+
+/// 构建路径的 stderr 输出：编译进度行活动时先清行再打印。
+macro_rules! note {
+    ($($arg:tt)*) => {
+        crate::compile_status::note(format_args!($($arg)*))
+    };
+}
+/// 与 `eprint!` 对应（不加换行）。
+macro_rules! note_raw {
+    ($($arg:tt)*) => {
+        crate::compile_status::note_raw(format_args!($($arg)*))
+    };
+}
 
 /// 读入口文件同目录的 `lx.toml`，出错时把完整诊断文本作为 `Err` 返回。
 fn load_manifest_msg(path: &str) -> Result<manifest::PackageGraph, String> {
@@ -1015,11 +1029,11 @@ impl CodegenCache {
         if !cache_env_on("LX_CODEGEN_CACHE_STATS") {
             return;
         }
-        eprintln!(
+        crate::compile_status::note(format_args!(
             "codegen-cache: {} hit, {} miss",
             self.hits.load(Ordering::Relaxed),
             self.misses.load(Ordering::Relaxed)
-        );
+        ));
     }
 }
 
@@ -1202,11 +1216,11 @@ impl BuildCache {
 impl Drop for BuildCache {
     fn drop(&mut self) {
         if cache_env_on("LX_BUILD_CACHE_STATS") {
-            eprintln!(
+            crate::compile_status::note(format_args!(
                 "build-cache: {} hit, {} miss",
                 self.hits.load(Ordering::Relaxed),
                 self.misses.load(Ordering::Relaxed)
-            );
+            ));
         }
     }
 }
@@ -2612,9 +2626,10 @@ fn build_split_files(
         d
     };
     if let Err(e) = std::fs::create_dir_all(&dir) {
-        eprintln!("error: 无法创建目录 `{}`: {e}", dir.display());
+        note!("error: 无法创建目录 `{}`: {e}", dir.display());
         return 1;
     }
+    compile_status::stage("写入 C 代码");
 
     let guard = |name: &str, body: &str| {
         let tag = name.to_uppercase().replace(['.', '-'], "_");
@@ -2655,7 +2670,7 @@ fn build_split_files(
     for (name, text) in &writes {
         let p = dir.join(name);
         if let Err(e) = std::fs::write(&p, text) {
-            eprintln!("error: 写入 `{}` 失败: {e}", p.display());
+            note!("error: 写入 `{}` 失败: {e}", p.display());
             return 1;
         }
     }
@@ -2678,7 +2693,7 @@ fn build_split_files(
     let mut spec = build_spec_for(Some(path), target, cc_override, sysroot);
     apply_dev_module_flags(&mut spec, dev_module);
     if let Some(hint) = spec.cross_toolchain_hint() {
-        eprintln!("{hint}");
+        note!("{hint}");
     }
     let rt_header_text = std::fs::read_to_string(dir.join("lx_rt.h")).unwrap_or_default();
     let prog_header_text = std::fs::read_to_string(dir.join("lx_prog.h")).unwrap_or_default();
@@ -2725,25 +2740,33 @@ fn build_split_files(
         jobs.push(SplitJob::Unit { src, key });
     }
     let extra: &[&str] = &unit_extra;
+    let total_units = jobs.len();
+    compile_status::stage(format!("编译 C 单元 0/{total_units}"));
+    let done_units = AtomicUsize::new(0);
     let results: Vec<Result<(std::path::PathBuf, String), SplitJobErr>> =
-        parallel_map(jobs.len(), default_jobs(), |i| match &jobs[i] {
-            SplitJob::Runtime(name) => {
-                let rt_src = dir.join(*name);
-                match compile_runtime_cached(&rt_src, &rt_header_text, &spec) {
-                    Ok((o, key)) => Ok((o, format!("rt-{key:016x}"))),
-                    Err(e) => Err(SplitJobErr::Runtime(e)),
+        parallel_map(jobs.len(), default_jobs(), |i| {
+            let result = match &jobs[i] {
+                SplitJob::Runtime(name) => {
+                    let rt_src = dir.join(*name);
+                    match compile_runtime_cached(&rt_src, &rt_header_text, &spec) {
+                        Ok((o, key)) => Ok((o, format!("rt-{key:016x}"))),
+                        Err(e) => Err(SplitJobErr::Runtime(e)),
+                    }
                 }
-            }
-            SplitJob::Unit { src, key } => {
-                let fallback = src.with_extension("o");
-                match cache.compile_object(key, src, extra, &spec, &fallback) {
-                    Ok(obj) => Ok((obj, key.clone())),
-                    Err(err) => Err(SplitJobErr::Unit {
-                        src: src.clone(),
-                        err,
-                    }),
+                SplitJob::Unit { src, key } => {
+                    let fallback = src.with_extension("o");
+                    match cache.compile_object(key, src, extra, &spec, &fallback) {
+                        Ok(obj) => Ok((obj, key.clone())),
+                        Err(err) => Err(SplitJobErr::Unit {
+                            src: src.clone(),
+                            err,
+                        }),
+                    }
                 }
-            }
+            };
+            let done = done_units.fetch_add(1, Ordering::Relaxed) + 1;
+            compile_status::stage(format!("编译 C 单元 {done}/{total_units}"));
+            result
         });
     let mut objs: Vec<std::path::PathBuf> = Vec::new();
     let mut obj_keys: Vec<String> = Vec::new();
@@ -2754,23 +2777,23 @@ fn build_split_files(
                 obj_keys.push(key);
             }
             Err(SplitJobErr::Runtime(e)) => {
-                eprintln!("error: {e}");
-                eprintln!("       中间产物保留在 `{}`", dir.display());
+                note!("error: {e}");
+                note!("       中间产物保留在 `{}`", dir.display());
                 return 1;
             }
             Err(SplitJobErr::Unit { src, err }) => match err {
                 BuildStepError::CompilerFailed(code) => {
-                    eprintln!(
+                    note!(
                         "error: `{}` 编译 `{}` 失败（退出码 {:?}）",
                         spec.cc,
                         src.display(),
                         code
                     );
-                    eprintln!("       中间产物保留在 `{}`", dir.display());
+                    note!("       中间产物保留在 `{}`", dir.display());
                     return 1;
                 }
                 BuildStepError::SpawnFailed(e) => {
-                    eprintln!("error: 无法执行 `{}`: {e}", spec.cc);
+                    note!("error: 无法执行 `{}`: {e}", spec.cc);
                     return 1;
                 }
             },
@@ -2797,26 +2820,29 @@ fn build_split_files(
     let mut link_spec = build_spec_for(Some(path), target, cc_override, sysroot);
     apply_dev_module_flags(&mut link_spec, dev_module);
     let ffi_keys = ffi_source_keys(&link_spec);
+    compile_status::stage("编译 FFI 源码");
     match compile_ffi_sources(&link_spec) {
         Ok(v) => objs.extend(v),
         Err(e) => {
-            eprintln!("error: {e}");
+            note!("error: {e}");
             return 1;
         }
     }
+    compile_status::stage("链接可执行文件");
     match link_executable_cached(&cache, &link_spec, &objs, &obj_keys, &ffi_keys, &exe_path) {
         Ok(()) => {}
         Err(BuildStepError::CompilerFailed(code)) => {
-            eprintln!("error: 链接失败（退出码 {:?}）", code);
-            eprintln!("       中间产物保留在 `{}`", dir.display());
+            note!("error: 链接失败（退出码 {:?}）", code);
+            note!("       中间产物保留在 `{}`", dir.display());
             return 1;
         }
         Err(BuildStepError::SpawnFailed(e)) => {
-            eprintln!("error: 无法执行 `{}`: {e}", link_spec.cc);
+            note!("error: 无法执行 `{}`: {e}", link_spec.cc);
             return 1;
         }
     }
     if run {
+        compile_status::finish_active();
         // 守卫在作用域退出时删临时 exe 与整个临时目录（含切出的 C 单元文件）；
         // panic / 超时返回也覆盖到。显式删一次是幂等的，留着让正常路径立即清理。
         let _guard = run.then(|| TempRunExe(exe_path.clone()));
@@ -2895,7 +2921,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
                 match args.get(i) {
                     Some(p) => c_out = Some(p.clone()),
                     None => {
-                        eprintln!("error: `--c` 需要一个输出路径");
+                        note!("error: `--c` 需要一个输出路径");
                         return 2;
                     }
                 }
@@ -2905,7 +2931,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
                 match args.get(i) {
                     Some(p) => out = Some(p.clone()),
                     None => {
-                        eprintln!("error: `-o` 需要一个可执行文件名");
+                        note!("error: `-o` 需要一个可执行文件名");
                         return 2;
                     }
                 }
@@ -2915,7 +2941,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
                 match args.get(i) {
                     Some(p) => bin = Some(p.clone()),
                     None => {
-                        eprintln!("error: `--bin` 需要一个 [[bin]] 的名字");
+                        note!("error: `--bin` 需要一个 [[bin]] 的名字");
                         return 2;
                     }
                 }
@@ -2925,7 +2951,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
                 match args.get(i) {
                     Some(p) => target = Some(p.clone()),
                     None => {
-                        eprintln!("error: `--target` 需要一个目标（如 macos-aarch64）");
+                        note!("error: `--target` 需要一个目标（如 macos-aarch64）");
                         return 2;
                     }
                 }
@@ -2942,13 +2968,13 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
                         }
                     }
                     None => {
-                        eprintln!("error: `{flag}` 需要一个值（如 `--sysroot /opt/cross`）");
+                        note!("error: `{flag}` 需要一个值（如 `--sysroot /opt/cross`）");
                         return 2;
                     }
                 }
             }
             other if other.starts_with('-') => {
-                eprintln!("error: 未知选项 `{other}`");
+                note!("error: 未知选项 `{other}`");
                 return 2;
             }
             _ => file = Some(&args[i]),
@@ -2966,14 +2992,14 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
                     entry
                 }
                 Err(msg) => {
-                    eprintln!("error: {msg}");
+                    note!("error: {msg}");
                     return 2;
                 }
             }
         }
         Some(p) => {
             if bin.is_some() {
-                eprintln!("error: `--bin` 只能在不给源文件时用；给了文件就以文件为准");
+                note!("error: `--bin` 只能在不给源文件时用；给了文件就以文件为准");
                 return 2;
             }
             p.clone()
@@ -2984,7 +3010,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
                 p
             }
             Err(msg) => {
-                eprintln!("error: {msg}");
+                note!("error: {msg}");
                 return 2;
             }
         },
@@ -2994,30 +3020,34 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     }
     let path: &String = &path_owned;
     if run && (emit_c || out.is_some()) {
-        eprintln!("error: `run` 不接受 `--c`/`--emit-c`/`-o`；要留产物请用 `lx build`");
+        note!("error: `run` 不接受 `--c`/`--emit-c`/`-o`；要留产物请用 `lx build`");
         return 2;
     }
     if dev_module && run {
-        eprintln!("error: `--dev-module` 只能用于 `lx build`（产出共享库，不直接运行）");
+        note!("error: `--dev-module` 只能用于 `lx build`（产出共享库，不直接运行）");
         return 2;
     }
     if dev_module && emit_c {
-        eprintln!("error: `--dev-module` 不能与 `--emit-c`/`--c` 同时使用");
+        note!("error: `--dev-module` 不能与 `--emit-c`/`--c` 同时使用");
         return 2;
     }
     if is_markdown(path) {
-        eprintln!("error: `build` 不支持 Markdown 文件；`.md` 请用 `lx check` 或 `lx run`");
+        note!("error: `build` 不支持 Markdown 文件；`.md` 请用 `lx check` 或 `lx run`");
         return 2;
     }
     if is_test_file(path) {
-        eprintln!("error: `{path}` 是测试文件，只能由 `lx test` 运行");
+        note!("error: `{path}` 是测试文件，只能由 `lx test` 运行");
         return 2;
     }
+
+    // `lx run` 在交互式终端下显示实时编译进度行：从读源码到链接完成，
+    // 启动应用前由 finish_active() 清掉，避免和程序日志混在一起。
+    let _compile_status = run.then(|| compile_status::start(path));
 
     let raw = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("error: 无法读取 `{path}`: {e}");
+            note!("error: 无法读取 `{path}`: {e}");
             return 2;
         }
     };
@@ -3028,7 +3058,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     };
     // C16：把依赖解析结果落到包根目录的 `lx.lock`（`--locked` 时只校验）
     if let Err(e) = lockfile::sync(path, &man, locked, !run) {
-        eprintln!("error[{}]: {}\n  --> {}", e.code, e.msg, e.path);
+        note!("error[{}]: {}\n  --> {}", e.code, e.msg, e.path);
         return 2;
     }
     // 增量编译：codegen 产物缓存。展开模块时用 RecordingResolver 记录所有读到的
@@ -3040,10 +3070,11 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         Ok(v) => v,
         Err(e) => {
             let d = diagnostics::Diag::new(e.code, e.msg, e.span);
-            eprintln!("{}", diagnostics::render_terminal(&e.path, &e.src, &d));
+            note!("{}", diagnostics::render_terminal(&e.path, &e.src, &d));
             return 1;
         }
     };
+    compile_status::stage("解析并检查源码");
     let deps = rec.files.borrow().clone();
     // 增量第四批：多文件项目（根文件 + 至少一个用户模块/依赖，不含内嵌 @core 分片）
     // 的 `build`/`run` 默认自动切分，让模块级 `.o` 复用开箱可用；`--emit-c` 保持
@@ -3055,7 +3086,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         .count();
     let auto_split = !split && !emit_c && user_file_count > 1 && !cache_env_on("LX_NO_AUTO_SPLIT");
     if auto_split && !run {
-        eprintln!("{path}: 多文件项目，自动启用 --split（设 LX_NO_AUTO_SPLIT=1 可关闭）");
+        note!("{path}: 多文件项目，自动启用 --split（设 LX_NO_AUTO_SPLIT=1 可关闭）");
     }
     let split = split || auto_split;
     let dsl_cfg = dsl_config_key(&dslcfg::DslScopes::load(&rec, &sm.file_paths()));
@@ -3090,9 +3121,9 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         let scopes = dslcfg::DslScopes::load(&rec, &sm.file_paths());
         if scopes.has_errors() {
             for block in render_scopes_diags(&scopes) {
-                eprintln!("{}", block.trim_end());
+                note!("{}", block.trim_end());
             }
-            eprintln!("{} 个错误", scopes.error_count());
+            note!("{} 个错误", scopes.error_count());
             return 1;
         }
         let mut diags = Vec::new();
@@ -3115,9 +3146,9 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         program.pkg_prefixes = man.prefixes.clone();
         if diagnostics::error_count(&diags) > 0 {
             for d in &diags {
-                eprint!("{}", sm.render_terminal_block(d));
+                note_raw!("{}", sm.render_terminal_block(d));
             }
-            eprintln!("{} 个错误", diagnostics::error_count(&diags));
+            note!("{} 个错误", diagnostics::error_count(&diags));
             return 1;
         }
         // 构建路径：检查 + 归一命名实参/默认值（设计稿 P1=B），codegen 只看归一后的程序。
@@ -3134,24 +3165,25 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         lint::audit_expanded(&mut diags, &sm);
         // §6.7：告警照常打印，但不阻断代码生成
         for d in diags.iter().filter(|d| d.is_warning()) {
-            eprint!("{}", sm.render_terminal_block(d));
+            note_raw!("{}", sm.render_terminal_block(d));
         }
         if diagnostics::error_count(&diags) > 0 {
             for d in diags.iter().filter(|d| !d.is_warning()) {
-                eprint!("{}", sm.render_terminal_block(d));
+                note_raw!("{}", sm.render_terminal_block(d));
             }
-            eprintln!("{} 个错误，未生成代码", diagnostics::error_count(&diags));
+            note!("{} 个错误，未生成代码", diagnostics::error_count(&diags));
             return 1;
         }
 
         if split {
+            compile_status::stage("生成 C 代码");
             let loc = |off: usize| sm.locate(off);
             let (files, split_diags) = codegen::generate_split(&program, None, &loc);
             if !split_diags.is_empty() {
                 for d in &split_diags {
-                    eprint!("{}", sm.render_terminal_block(d));
+                    note_raw!("{}", sm.render_terminal_block(d));
                 }
-                eprintln!("{} 个代码生成错误，未生成代码", split_diags.len());
+                note!("{} 个代码生成错误，未生成代码", split_diags.len());
                 return 1;
             }
             cg_cache.put_split(&cg_key, &files);
@@ -3172,12 +3204,13 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         }
 
         // §9.3：站点表需要把字节偏移还原成 文件:行
+        compile_status::stage("生成 C 代码");
         let (c_src, cg_diags) = codegen::generate_located(&program, &|off| sm.locate(off));
         if !cg_diags.is_empty() {
             for d in &cg_diags {
-                eprint!("{}", sm.render_terminal_block(d));
+                note_raw!("{}", sm.render_terminal_block(d));
             }
-            eprintln!(
+            note!(
                 "{} 个代码生成错误（超出 M3.4 覆盖范围，见 README「代码生成覆盖范围」）",
                 cg_diags.len()
             );
@@ -3208,7 +3241,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
             .clone()
             .unwrap_or_else(|| src_path.with_extension("c").to_string_lossy().to_string());
         if let Err(e) = std::fs::write(&c_path, &text) {
-            eprintln!("error: 写入 `{c_path}` 失败: {e}");
+            note!("error: 写入 `{c_path}` 失败: {e}");
             return 1;
         }
         println!("{path}: 已生成 C99 → {c_path}");
@@ -3242,12 +3275,13 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     );
     apply_dev_module_flags(&mut spec, dev_module);
     if let Some(hint) = spec.cross_toolchain_hint() {
-        eprintln!("{hint}");
+        note!("{hint}");
     }
+    compile_status::stage("编译 FFI 源码");
     let ffi_objs = match compile_ffi_sources(&spec) {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("error: {e}");
+            note!("error: {e}");
             return 1;
         }
     };
@@ -3262,7 +3296,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     let dir = std::env::temp_dir().join(format!("lx-build-{stem}-{}", std::process::id()));
     note_temp_path(&dir);
     if let Err(e) = std::fs::create_dir_all(&dir) {
-        eprintln!("error: 无法创建临时目录 `{}`: {e}", dir.display());
+        note!("error: 无法创建临时目录 `{}`: {e}", dir.display());
         return 1;
     }
     let marker = "/*@runtime-end*/";
@@ -3279,7 +3313,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         guard_body.push_str(&split.header);
         guard_body.push_str("\n#endif\n");
         if let Err(e) = std::fs::write(&rt_h, &guard_body) {
-            eprintln!("error: 写入 `{}` 失败: {e}", rt_h.display());
+            note!("error: 写入 `{}` 失败: {e}", rt_h.display());
             return 1;
         }
         rt_header_text = guard_body;
@@ -3289,7 +3323,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         let mut rt_src = String::from("#include \"lx_rt.h\"\n\n");
         rt_src.push_str(&rt_body);
         if let Err(e) = std::fs::write(&rt_c, rt_src) {
-            eprintln!("error: 写入 `{}` 失败: {e}", rt_c.display());
+            note!("error: 写入 `{}` 失败: {e}", rt_c.display());
             return 1;
         }
         let mut ps = String::from("#include \"lx_rt.h\"\n\n");
@@ -3300,7 +3334,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
             ps.push_str(DEV_MODULE_CTOR_C);
         }
         if let Err(e) = std::fs::write(&prog_c, &ps) {
-            eprintln!("error: 写入 `{}` 失败: {e}", prog_c.display());
+            note!("error: 写入 `{}` 失败: {e}", prog_c.display());
             return 1;
         }
         prog_src = ps;
@@ -3311,7 +3345,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
             whole.push_str(DEV_MODULE_CTOR_C);
         }
         if let Err(e) = std::fs::write(&prog_c, &whole) {
-            eprintln!("error: 写入 `{}` 失败: {e}", prog_c.display());
+            note!("error: 写入 `{}` 失败: {e}", prog_c.display());
             return 1;
         }
         prog_src = whole;
@@ -3320,14 +3354,15 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     let mut objs: Vec<std::path::PathBuf> = Vec::new();
     let mut obj_keys: Vec<String> = Vec::new();
     if rt_part.is_some() {
+        compile_status::stage("编译运行库");
         match compile_runtime_cached(&rt_c, &rt_header_text, &spec) {
             Ok((o, key)) => {
                 objs.push(o);
                 obj_keys.push(format!("rt-{key:016x}"));
             }
             Err(e) => {
-                eprintln!("error: {e}");
-                eprintln!("       中间产物保留在 `{}`", dir.display());
+                note!("error: {e}");
+                note!("       中间产物保留在 `{}`", dir.display());
                 return 1;
             }
         }
@@ -3339,15 +3374,16 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     };
     let prog_key = build_object_key(&prog_src, &headers, &spec, &[]);
     let prog_obj = dir.join("lx_prog.o");
+    compile_status::stage("编译程序 C 代码");
     let prog_obj = match build_cache.compile_object(&prog_key, &prog_c, &[], &spec, &prog_obj) {
         Ok(o) => o,
         Err(BuildStepError::CompilerFailed(code)) => {
-            eprintln!("error: `{cc}` 编译失败（退出码 {:?}）", code);
-            eprintln!("       中间 C 源码保留在 `{}`，可手动检查", dir.display());
+            note!("error: `{cc}` 编译失败（退出码 {:?}）", code);
+            note!("       中间 C 源码保留在 `{}`，可手动检查", dir.display());
             return 1;
         }
         Err(BuildStepError::SpawnFailed(e)) => {
-            eprintln!("error: 无法执行 `{cc}`: {e}");
+            note!("error: 无法执行 `{cc}`: {e}");
             return 1;
         }
     };
@@ -3356,21 +3392,23 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     objs.extend(ffi_objs);
     let ffi_keys = ffi_source_keys(&spec);
 
+    compile_status::stage("链接可执行文件");
     match link_executable_cached(&build_cache, &spec, &objs, &obj_keys, &ffi_keys, &exe_path) {
         Ok(()) => {}
         Err(BuildStepError::CompilerFailed(code)) => {
-            eprintln!("error: 链接失败（退出码 {:?}）", code);
-            eprintln!("       中间产物保留在 `{}`", dir.display());
+            note!("error: 链接失败（退出码 {:?}）", code);
+            note!("       中间产物保留在 `{}`", dir.display());
             return 1;
         }
         Err(BuildStepError::SpawnFailed(e)) => {
-            eprintln!("error: 无法执行 `{cc}`: {e}");
+            note!("error: 无法执行 `{cc}`: {e}");
             return 1;
         }
     }
 
     if run {
         // 运行 → 清理临时产物 → 透传退出码（被信号杀掉给 128 + 信号）
+        compile_status::finish_active();
         let _guard = TempRunExe(exe_path.clone());
         let root = package_context(path).map(|(r, _)| r);
         let code = run_exe(&exe_path, prog_args, root.as_deref());
@@ -4019,15 +4057,18 @@ fn compile_runtime_cached(
     let ok = match st {
         Ok(s) if s.success() => true,
         Ok(s) => {
-            eprintln!(
+            crate::compile_status::note(format_args!(
                 "error: `{}` 编译运行库失败（退出码 {:?}）",
                 spec.cc,
                 s.code()
-            );
+            ));
             false
         }
         Err(e) => {
-            eprintln!("error: 无法执行 `{}` 编译运行库：{e}", spec.cc);
+            crate::compile_status::note(format_args!(
+                "error: 无法执行 `{}` 编译运行库：{e}",
+                spec.cc
+            ));
             false
         }
     };

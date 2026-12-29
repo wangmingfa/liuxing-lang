@@ -913,7 +913,10 @@ impl Session {
         if !crate::cache_env_on("LX_FRONTEND_CACHE_STATS") {
             return;
         }
-        eprintln!("frontend-cache: {} hit, {} miss", self.hits, self.misses);
+        crate::compile_status::note(format_args!(
+            "frontend-cache: {} hit, {} miss",
+            self.hits, self.misses
+        ));
     }
 
     #[allow(dead_code)]

@@ -295,10 +295,10 @@ impl Session {
         if !self.enabled || !crate::cache_env_on("LX_FRONTEND_CACHE_STATS") {
             return;
         }
-        eprintln!(
+        crate::compile_status::note(format_args!(
             "frontend-parse-cache: {} hit, {} miss",
             self.hits, self.misses
-        );
+        ));
     }
 }
 
