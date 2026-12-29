@@ -1467,3 +1467,14 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **根因**：`packages/lxui/bitmap.lx` 的 `crop_rgba(dst: &mut [u8], ..., src: &[u8], ...)` 按 lx FFI `borrow` 切片 ABI 传递 `(data, len)` 对，参数顺序为 `dst,dst_len,dw,dh,src,src_len,src_stride,sx,sy`；而 `packages/lxui/ffi/hot_abi.c::lxui_crop_rgba` 仍是 7 参数旧签名 `dst,dw,dh,src,src_stride,sx,sy`，缺少两个 `int64_t` 长度参数，导致实参整体错位：`dw` 收到 `dst_len`（如 9216000），`dh` 收到 `dw`，`src` 指针收到 `dh` 等，随后 `memcpy` 按错误长度越界读取崩溃。
 - **修复**：`lxui_crop_rgba` 改为 9 参数匹配切片 ABI（`dst,dst_len,dw,dh,src,src_len,src_stride,sx,sy`），并补边界校验（宽高/偏移/stride 正值、`dw*dh*4 <= dst_len`、`src_stride >= dw*4`、`(sx+dw)*4 <= src_stride`、末行末字节 `<= src_len`），非法输入安全返回全透明位图；越界/截断不再有内存越界风险。
 - **回归**：`packages/lxui/examples/stage8_render_baseline/main.lx` 新增 4×3 位图按 stride 裁剪 `(1,1)` 2×2 的像素/行列对齐断言，以及越界裁剪与截断源切片返回空白位图的断言；`lx run` 输出 `render_baseline=ok`。踩坑见 `docs/pitfalls/lxui-ffi-slice-abi-crop-crash-v1.md`。
+
+## 107. 2026-12-29 侧栏折叠按钮固定在第二层顶栏最左侧（方案 1）
+
+- **需求**：用户反馈折叠按钮位置不合理（展开时贴侧栏右缘、收起后停在标签前），在 4 个方案中选择方案 1——固定在第二行最左侧，位置始终不动。
+- **布局**：
+  - `CHROME_TOGGLE_X` 从 70 改为 12，与交通灯左缘、文件树箭头列左对齐（`ISLAND_MARGIN` 6 + `SIDEBAR_PAD` 4 + 胶囊内边距 2 = 12 = `TRAFFIC_LIGHT_X`）；按钮 12..36，垂直中心仍为 `chrome_center_y()` 24。
+  - `chrome_toggle_x(ed)` 不再按 `sidebar_progress` 在收起/展开位置插值，恒返回 `CHROME_TOGGLE_X`；侧栏展开、拖宽侧栏、收起三种状态按钮位置均不变，命中区域 `chrome_toggle_hit` 与渲染共用同一固定几何。
+  - 侧栏头部顺序改为 `[折叠按钮][文件/Git 切换胶囊]`：`SIDEBAR_VIEW_X=42`（按钮右缘 36 + 间隔 6），`SCM_TOGGLE_X=68`（胶囊外层左缘 40，与折叠按钮留 4pt 间隙）；侧栏视图切换仍随 `sidebar_progress >= 0.86` 淡入显示。
+  - 侧栏隐藏时标签栏起点 `CHROME_TABS_LEFT_HIDDEN` 从 104 改为 48（按钮右缘 36 + 12pt 间隔），`tabs_left(ed)` 在 48 与右岛起点之间随 `sidebar_progress` 插值。
+- **回归**：`interaction_check::check_immersive_chrome` 更新断言：`CHROME_TOGGLE_X==12` 且等于 `ISLAND_MARGIN+SIDEBAR_PAD+2` 与 `TRAFFIC_LIGHT_X`；`SIDEBAR_VIEW_X==42`、`SCM_TOGGLE_X==68`、折叠按钮与切换胶囊/标签不重叠；侧栏拖宽 `sidebar_width=260` 后 `chrome_toggle_x` 不变；收起后 `hidden_toggle_x == toggle_x` 与 `CHROME_TABS_LEFT_HIDDEN==48`，按钮命中仍存在；展开/收起两态图标像素均在固定左侧位置可见。
+- **验证**：`lx check packages/linc` 75 passed；`interaction_check=ok`；`lx fmt --check` 干净。

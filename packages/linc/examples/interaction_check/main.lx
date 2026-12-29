@@ -399,6 +399,7 @@ use linc::view::layout::GLOBAL_BAR_CENTER_Y
 use linc::view::layout::GLOBAL_BAR_H
 use linc::view::layout::chrome_center_y
 use linc::view::chrome::controls::CHROME_TOGGLE_X
+use linc::view::chrome::controls::CHROME_TOGGLE_SIZE
 use linc::view::chrome::controls::chrome_toggle_x
 use linc::view::chrome::controls::CHROME_HOVER_GLOBAL_BRANCH
 use linc::view::chrome::controls::CHROME_HOVER_GLOBAL_PROJECT
@@ -4715,16 +4716,20 @@ fn check_immersive_chrome() {
     let tab_y = chrome_center_y()
     // 顶栏左侧（折叠按钮/文件 Git 图标）与右侧标签胶囊共用同一垂直中心。
     assert(tab_y == TABS_TOP + TAB_BAR_HEIGHT * 0.5f32)
-    // 侧栏头部新布局：文件/Git 切左贴边，折叠按钮贴右侧栏岛右缘。
+    // 侧栏头部新布局：折叠按钮固定在第二层顶栏最左侧（与交通灯/文件树箭头列左对齐），
+    // 文件/Git 切换组位于其右侧；折叠/拖宽都不移动。
     let toggle_x = chrome_toggle_x(&ed)
-    assert(SIDEBAR_VIEW_X == ISLAND_MARGIN + SIDEBAR_PAD + 2.0f32)
+    assert(CHROME_TOGGLE_X == 12.0f32)
+    assert(CHROME_TOGGLE_X == ISLAND_MARGIN + SIDEBAR_PAD + 2.0f32)
+    assert(CHROME_TOGGLE_X == linc::view::layout::TRAFFIC_LIGHT_X)
+    assert(toggle_x == CHROME_TOGGLE_X)
+    assert(SIDEBAR_VIEW_X == CHROME_TOGGLE_X + CHROME_TOGGLE_SIZE + 6.0f32)
     assert(SCM_TOGGLE_X == SIDEBAR_VIEW_X + SIDEBAR_VIEW_SIZE + 2.0f32)
-    assert(toggle_x == ISLAND_MARGIN + SIDEBAR_WIDTH - SIDEBAR_PAD - 24.0f32)
-    assert(toggle_x + 24.0f32 == ISLAND_MARGIN + SIDEBAR_WIDTH - SIDEBAR_PAD)
-    assert(SIDEBAR_VIEW_X + SIDEBAR_VIEW_SIZE * 2.0f32 + 2.0f32 < toggle_x)
-    // 侧栏拖宽后折叠按钮跟随岛右缘保持贴边。
+    assert(toggle_x + CHROME_TOGGLE_SIZE <= SIDEBAR_VIEW_X - 4.0f32)
+    assert(SIDEBAR_VIEW_X + SIDEBAR_VIEW_SIZE * 2.0f32 + 2.0f32 < ISLAND_MARGIN + SIDEBAR_WIDTH - SIDEBAR_PAD)
+    // 侧栏拖宽后折叠按钮位置仍固定不动。
     ed.sidebar_width = 260.0f32
-    assert(chrome_toggle_x(&ed) == ISLAND_MARGIN + 260.0f32 - SIDEBAR_PAD - 24.0f32)
+    assert(chrome_toggle_x(&ed) == toggle_x)
     ed.sidebar_width = SIDEBAR_WIDTH
     assert(chrome_toggle_hit(&ed, toggle_x + 4.0f32, tab_y))
     assert(chrome_toggle_hit(&ed, toggle_x + 4.0f32, tab_y - 12.0f32))
@@ -4832,14 +4837,16 @@ fn check_immersive_chrome() {
     assert(!chrome_drag_at(&ed, 50.0f32, 100.0f32, 480.0f32))
     let hidden = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
     let hidden_toggle_x = chrome_toggle_x(&ed)
-    assert(hidden_toggle_x == CHROME_TOGGLE_X)
+    assert(hidden_toggle_x == CHROME_TOGGLE_X && hidden_toggle_x == toggle_x)
+    assert(CHROME_TABS_LEFT_HIDDEN == CHROME_TOGGLE_X + CHROME_TOGGLE_SIZE + 12.0f32)
     assert(chrome_toggle_hit(&ed, hidden_toggle_x + 4.0f32, tab_y))
-    assert(!chrome_toggle_hit(&ed, toggle_x + 4.0f32, tab_y))
+    assert(chrome_toggle_hit(&ed, toggle_x + CHROME_TOGGLE_SIZE - 4.0f32, tab_y))
+    assert(!chrome_toggle_hit(&ed, CHROME_TABS_LEFT_HIDDEN, tab_y))
     // 隐藏后左岛消失：两岛之间的缝隙（窗口底色）被铺满的右岛面板取代。
     let side_i = ((120i64 * 480i64 + (ISLAND_MARGIN + SIDEBAR_WIDTH + ISLAND_GAP * 0.5f32) as i64) * 4i64) as usize
     let mut side_diff = (visible.pixels[side_i] as i32 - hidden.pixels[side_i] as i32).abs() + (visible.pixels[side_i + 1] as i32 - hidden.pixels[side_i + 1] as i32).abs() + (visible.pixels[side_i + 2] as i32 - hidden.pixels[side_i + 2] as i32).abs()
     assert(side_diff > 10i32)
-    // 折叠按钮图标在展开/隐藏两个位置都有可见图标像素（图标在展开时贴侧栏右缘，隐藏时回左侧）。
+    // 折叠按钮图标在展开/隐藏两种状态都固定在同一左侧位置且有可见图标像素。
     let mut vis_icon_px = 0i32
     let mut hid_icon_px = 0i32
     let mut tyy = (chrome_center_y() - 10.0f32) as i64

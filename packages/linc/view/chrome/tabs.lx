@@ -14,8 +14,8 @@ use @view::layout::tabs_top
 use @view::layout::terminal_is_visible
 use @view::layout::terminal_top
 
-/// 侧栏隐藏时标签栏的起始 x：让开交通灯与折叠按钮（约 104px）。
-pub const CHROME_TABS_LEFT_HIDDEN: f32 = 104.0f32
+/// 侧栏隐藏时标签栏的起始 x：让开固定在左侧的折叠按钮（12..36，留 12px 间隔 → 48）。
+pub const CHROME_TABS_LEFT_HIDDEN: f32 = 48.0f32
 
 pub const TAB_MIN_W: f32 = 96.0f32
 
@@ -49,7 +49,7 @@ fn editor_tab_widths(ed: &Editor): Vec<f32> {
     return widths
 }
 
-/// 标签栏起始 x：侧栏显示时位于右岛内（距岛左 8pt），隐藏时让开交通灯与折叠按钮；
+/// 标签栏起始 x：侧栏显示时位于右岛内（距岛左 8pt），隐藏时从固定折叠按钮右侧开始；
 /// 侧栏过渡期间在两者间随进度平滑插值。
 pub fn tabs_left(ed: &Editor): f32 {
     let shifted = editor_origin_x(ed) + 8.0f32
