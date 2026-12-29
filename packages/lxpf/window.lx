@@ -76,6 +76,18 @@ pub extern fn window_y(window: Ptr<()>): i32;
 #[ffi(symbol = "lxpf_window_begin_drag", borrow = ["window"])]
 pub extern fn window_begin_drag(window: Ptr<()>): i32;
 
+/// 打开（1）/ 关闭（0）原生标题栏拖动（macOS `NSWindow.setMovable:`，始终关闭
+/// `movableByWindowBackground`）。沉浸式标题栏下系统仍会拖内容顶部热区；宿主若要
+/// 精确控制顶部控件/浮层的拖拽（如 Linc 的 FPS HUD 与自绘顶栏），可关闭原生拖动、
+/// 只通过 `window_begin_drag` 在空白顶栏启动窗口拖动。返回 0 成功，-1 失败或非 macOS。
+#[ffi(symbol = "lxpf_window_set_movable", borrow = ["window"])]
+pub extern fn window_set_movable(window: Ptr<()>, movable: i32): i32;
+
+/// 对当前主窗口打开/关闭原生标题栏拖动（lxpf 单主窗口；供不需要持有窗口句柄的宿主调用）。
+/// 返回 0 成功，-1 无主窗口或非 macOS。
+#[ffi(symbol = "lxpf_window_set_movable_current")]
+pub extern fn window_set_movable_current(movable: i32): i32;
+
 /// 自定义 macOS 交通灯（关闭/最小化/全屏标准按钮）的位置。
 /// `x`/`y` 是关闭按钮外框左上角在内容区坐标（原点左上、y 向下，逻辑点），
 /// `spacing` 是相邻按钮中心水平间距（<=0 回退默认 20）；默认布局为 x=7、y=6、spacing=20。

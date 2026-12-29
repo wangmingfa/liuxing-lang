@@ -2151,6 +2151,34 @@ void* lxpf_window_create(const char* title, int64_t title_len, int32_t width, in
 #endif
 }
 
+/* 打开/关闭原生标题栏拖动。沉浸式标题栏（NSFullSizeContentView）下，系统仍把内容区
+ * 顶部当标题栏：若某个控件/浮层（如 Linc 的 FPS HUD）位于顶部热区，按下拖动会被系统
+ * 同时当作拖窗口，即使应用自己已经接收并处理了鼠标事件。宿主自绘顶栏并自行调用
+ * `lxpf_window_begin_drag` 时，可关闭原生标题栏拖动，让顶部所有拖拽只由宿主分派
+ * （空白顶栏仍可用 `window_begin_drag` 拖动窗口；非 macOS 返回 -1）。 */
+int32_t lxpf_window_set_movable(void* window, int32_t movable) {
+#ifdef __APPLE__
+    if (!window) return -1;
+    ((void(*)(id, SEL, BOOL))objc_msgSend)((id)window, sel_registerName("setMovable:"), movable ? 1 : 0);
+    ((void(*)(id, SEL, BOOL))objc_msgSend)((id)window, sel_registerName("setMovableByWindowBackground:"), 0);
+    return 0;
+#else
+    (void)window;
+    (void)movable;
+    return -1;
+#endif
+}
+
+int32_t lxpf_window_set_movable_current(int32_t movable) {
+#ifdef __APPLE__
+    if (!g_main_window) return -1;
+    return lxpf_window_set_movable(g_main_window, movable);
+#else
+    (void)movable;
+    return -1;
+#endif
+}
+
 /* 让 AppKit 用最近一次鼠标按下事件启动原生窗口拖动（用于自绘的沉浸式顶栏空白处）。
  * 必须在处理 EVENT_MOUSE 的 MOUSE_DOWN 期间调用；非 macOS 或没有按下事件返回 -1。 */
 int32_t lxpf_window_begin_drag(void* window) {
