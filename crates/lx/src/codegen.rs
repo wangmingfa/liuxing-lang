@@ -52496,7 +52496,7 @@ mod tests {
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(
-            c.contains("typedef struct { lx_map_i32_s src; int64_t i; } lx_is"),
+            c.contains("typedef struct { lx_map_i32_s src; int64_t i; int failed; } lx_is"),
             "状态结构应内嵌表句柄：{c}"
         );
         assert!(
@@ -52531,7 +52531,7 @@ mod tests {
             "组合子应以切片句柄展开：{c}"
         );
         assert!(
-            c.contains("typedef struct { lx_slice_i32 src; int64_t i; } lx_is"),
+            c.contains("typedef struct { lx_slice_i32 src; int64_t i; int failed; } lx_is"),
             "切片迭代器状态应存句柄副本：{c}"
         );
         assert!(
@@ -54152,10 +54152,12 @@ b"""
             c.contains("lx_vec_i32 buf; int64_t i;"),
             "rev 状态应带内部缓冲与倒序下标：{c}"
         );
-        // 构造期把上游抽空进缓冲
+        // 首次 next 时把上游抽空进缓冲（惰性初始化，避免构造了却不消费时空跑）
         assert!(
-            c.contains("while (LX_IT_NEXT(_h") && c.contains("lx_vec_i32_push(&_b"),
-            "rev 应在构造期把上游抽进缓冲：{c}"
+            c.contains("if (!s->init) {")
+                && c.contains("while (LX_IT_NEXT(s->up, &_t")
+                && c.contains("lx_vec_i32_push(&s->buf, _t"),
+            "rev 应在首次 next 时把上游抽进缓冲：{c}"
         );
         // 下标从 len-1 起，取到头就结束
         assert!(c.contains(".len - 1"), "rev 的下标应从 len - 1 起：{c}");
@@ -54211,13 +54213,13 @@ b"""
         assert!(d.is_empty(), "实际：{d:?}");
         // 句柄 typedef：{状态指针, next 函数指针}
         assert!(
-            c.contains("typedef struct { void *st; bool (*nx)(void *, bool *out); int pk_has; bool pk_buf; } lx_iter_b;"),
+            c.contains("typedef struct { void *st; bool (*nx)(void *, bool *out); int pk_has; bool pk_buf; int *errf; void *errv; } lx_iter_b;"),
             "应有 bool 元素的句柄 typedef"
         );
         // 每个适配器一个状态结构体与 next
         // take 的状态游标挂在上游 map 的句柄上（元素类型已是 bool）
         assert!(
-            c.contains("typedef struct { lx_iter_b up; int64_t n; int64_t i; } lx_is"),
+            c.contains("typedef struct { lx_iter_b up; int64_t n; int64_t i; int failed; } lx_is"),
             "take 的状态应带上限与游标"
         );
         assert!(c.contains("static bool lx_is"), "应前置声明 next");
@@ -55609,7 +55611,7 @@ fn main() {
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(
             c.contains(
-                "bool (*nx)(void *, int32_t * *out); int pk_has; int32_t * pk_buf; } lx_iter_mri32;"
+                "bool (*nx)(void *, int32_t * *out); int pk_has; int32_t * pk_buf; int *errf; void *errv; } lx_iter_mri32;"
             ),
             "没有按 `&mut i32` 生成迭代器句柄：{c}"
         );
@@ -55658,8 +55660,9 @@ fn main() {
         assert!(c.contains("static uint64_t lx_rand_next(void)"), "{c}");
         assert!(c.contains("lx_rand_seed("), "`seed` 没有接 helper：{c}");
         assert!(
-            c.contains("if (_hi <= _lo) lx_panic_raise("),
-            "空区间没有 panic：{c}"
+            c.contains("if (_hi <= _lo) lx_panic_raise_at(")
+                && c.contains("rand_range: 空区间（hi <= lo）"),
+            "空区间没有带源码位置的 panic：{c}"
         );
     }
 
