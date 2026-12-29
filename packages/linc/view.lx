@@ -139,6 +139,10 @@ use lxui::font::text_width
 use lxui::hud::hud_label
 use lxui::motion::apply_transitions
 use lxui::hud::HudState
+use lxui::segmented_slider::SegmentedSliderItem
+use lxui::segmented_slider::segmented_slider
+use lxui::segmented_slider::segmented_slider_colors_theme
+use lxui::segmented_slider::segmented_slider_geom_new
 use lxui::paint::paint_widget_clipped
 use lxui::paint::render_widget
 use lxui::raster::fill_rounded_rect
@@ -198,6 +202,8 @@ pub const SIDEBAR_VIEW_PAD: f32 = 2.0f32
 /// Git 图标按钮左缘（= SIDEBAR_VIEW_X + SIDEBAR_VIEW_SIZE + SIDEBAR_VIEW_GAP = 176）。
 pub const SCM_TOGGLE_X: f32 = 176.0f32
 pub const SCM_TOGGLE_SIZE: f32 = 24.0f32
+/// 侧栏视图切换滑块节点的稳定 transition key。
+pub const SIDEBAR_VIEW_SLIDER_KEY: u64 = 906u64
 /// 底部 Git 日志面板（参照 Winc）：面板高度、行高与列宽。
 pub const GIT_LOG_HEADER_H: f32 = 30.0f32
 pub const GIT_LOG_FILTER_H: f32 = 30.0f32
@@ -3168,52 +3174,27 @@ fn build_chrome_at(ed: &Editor, theme: &Theme, x_shift: f32): Widget {
     // Source Control 之间切换；图标组随侧栏展开进度淡入，窄于 0.86 时不画。
     let sp = sidebar_progress(ed)
     if sp >= 0.86f32 {
-        let mut view_kids: Vec<Widget> = Vec::new()
-        let files_hovered = ed.chrome_hover == CHROME_HOVER_FILES
-        let mut files_bg: Color? = None
-        if ed.sidebar_git == false {
-            files_bg = Some(theme.foreground.alpha(0.12f32))
-        } else if files_hovered {
-            files_bg = Some(theme.foreground.alpha(0.08f32))
-        }
-        let files_color = if ed.sidebar_git == false {
-            theme.foreground
-        } else if files_hovered {
-            theme.foreground
-        } else {
-            theme.muted_foreground
-        }
-        let btn_top = center_y - SIDEBAR_VIEW_SIZE * 0.5f32
-        let group_left = SIDEBAR_VIEW_X - SIDEBAR_VIEW_PAD
-        let group_w = SIDEBAR_VIEW_SIZE * 2.0f32 + SIDEBAR_VIEW_GAP + SIDEBAR_VIEW_PAD * 2.0f32
-        let group_top = center_y - SIDEBAR_VIEW_SIZE * 0.5f32 - SIDEBAR_VIEW_PAD
-        let group_h = SIDEBAR_VIEW_SIZE + SIDEBAR_VIEW_PAD * 2.0f32
-        view_kids.push(single(ui`<boxed absolute left="${group_left + x_shift}" top="${group_top}" w="${group_w}" h="${group_h}" rounded="8" bg="${theme.foreground.alpha(0.05f32)}"/>`))
-        view_kids.push(single(ui`<container direction="row" absolute left="${SIDEBAR_VIEW_X + x_shift}" top="${btn_top}" w="${SIDEBAR_VIEW_SIZE}" h="${SIDEBAR_VIEW_SIZE}" justify_center items_center rounded="6" bg="${files_bg}">
-            <icon src="files" size="15" text_color="${files_color}"/>
-        </container>`))
-        let scm_hovered = ed.chrome_hover == CHROME_HOVER_SCM
-        let mut scm_bg: Color? = None
+        let mut view_items: Vec<SegmentedSliderItem> = Vec::new()
+        view_items.push(SegmentedSliderItem { icon: "files", label: "" })
+        view_items.push(SegmentedSliderItem { icon: "git_branch", label: "" })
+        let view_geom = segmented_slider_geom_new(SIDEBAR_VIEW_SIZE, SIDEBAR_VIEW_SIZE)
+        let view_colors = segmented_slider_colors_theme(theme)
+        let mut view_selected = 0i64
         if ed.sidebar_git {
-            scm_bg = Some(theme.foreground.alpha(0.12f32))
-        } else if scm_hovered {
-            scm_bg = Some(theme.foreground.alpha(0.08f32))
+            view_selected = 1i64
         }
-        let scm_color = if ed.sidebar_git {
-            theme.foreground
-        } else if scm_hovered {
-            theme.foreground
-        } else {
-            theme.muted_foreground
+        let mut view_hover = -1i32
+        if ed.chrome_hover == CHROME_HOVER_FILES {
+            view_hover = 0i32
+        } else if ed.chrome_hover == CHROME_HOVER_SCM {
+            view_hover = 1i32
         }
-        view_kids.push(single(ui`<container direction="row" absolute left="${SCM_TOGGLE_X + x_shift}" top="${btn_top}" w="${SCM_TOGGLE_SIZE}" h="${SCM_TOGGLE_SIZE}" justify_center items_center rounded="6" bg="${scm_bg}">
-            <icon src="git_branch" size="15" text_color="${scm_color}"/>
-        </container>`))
-        let mut vi = 0usize
-        while vi < view_kids.len() {
-            kids.push(view_kids[vi])
-            vi = vi + 1usize
-        }
+        let group_left = SIDEBAR_VIEW_X - SIDEBAR_VIEW_PAD
+        let group_top = center_y - SIDEBAR_VIEW_SIZE * 0.5f32 - SIDEBAR_VIEW_PAD
+        let mut view_slider = segmented_slider(view_selected, view_hover, &view_items, &view_geom, &view_colors, SIDEBAR_VIEW_SLIDER_KEY)
+        let placed_style = view_slider.style.dup().absolute().left(group_left + x_shift).top(group_top)
+        view_slider.style = placed_style
+        kids.push(view_slider)
     }
 
     // 标签栏复用公共控件 tab_bar.lx：与终端面板同一套自适应宽度、胶囊渲染与“+”按钮。

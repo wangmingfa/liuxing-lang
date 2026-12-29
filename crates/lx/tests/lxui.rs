@@ -2860,6 +2860,11 @@ fn transition_demo_covers_dsl_implicit_animation() {
 }
 
 #[test]
+fn segmented_slider_demo_covers_slide_animation_and_hit_geometry() {
+    run_lxui_demo("segmented_slider_demo", &["segmented_slider_demo=ok"]);
+}
+
+#[test]
 fn async_job_demo_covers_nonblocking_standard() {
     run_lxui_demo("async_job_demo", &["async_job_demo=ok"]);
 }
