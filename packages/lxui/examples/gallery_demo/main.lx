@@ -37,7 +37,7 @@ use lxui::png::encode as png_encode
 use lxui::segmented_slider::SegmentedSliderItem
 use lxui::segmented_slider::segmented_slider
 use lxui::segmented_slider::segmented_slider_colors_theme
-use lxui::scrollbar::ScrollbarGeom
+use lxui::scrollbar::ScrollbarGeometry
 use lxui::scrollbar::scrollbar_grab_vertical
 use lxui::scrollbar::scrollbar_geom_vertical
 use lxui::scrollbar::scrollbar_hit_vertical
@@ -400,13 +400,13 @@ fn main_content_h(height: f32, lines: usize): f32 {
 }
 
 /// 侧栏导航滚动条几何（与 build_sidebar 的滚动容器矩形/内容高度一致）。
-fn nav_scrollbar_geom(nav_scroll: f32, height: f32): ScrollbarGeom {
+fn nav_scrollbar_geom(nav_scroll: f32, height: f32): ScrollbarGeometry {
     let vh = height - SIDEBAR_HEAD_H
     return scrollbar_geom_vertical(0.0f32, SIDEBAR_HEAD_H, SIDEBAR_W, vh, nav_content_height(), nav_scroll)
 }
 
 /// 主内容滚动条几何（与 build_main 的滚动容器矩形/内容高度一致）。
-fn main_scrollbar_geom(main_scroll: f32, selected: i64, width: f32, height: f32): ScrollbarGeom {
+fn main_scrollbar_geom(main_scroll: f32, selected: i64, width: f32, height: f32): ScrollbarGeometry {
     let vh = main_view_h(height)
     let lines = item_at(selected).code.split("\n").collect().len()
     return scrollbar_geom_vertical(SIDEBAR_W, TOPBAR_H, width - SIDEBAR_W, vh, main_content_h(height, lines), main_scroll)

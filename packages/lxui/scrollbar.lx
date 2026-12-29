@@ -24,7 +24,7 @@ pub const SCROLLBAR_MIN_THUMB: f32 = 12.0f32
 pub const SCROLLBAR_HOVER_MIX: f32 = 0.6f32
 
 /// 滚动条滑块几何（逻辑像素）。`max_scroll` 为当前轴最大逻辑滚动量。
-pub copy struct ScrollbarGeom {
+pub copy struct ScrollbarGeometry {
     pub vertical: bool,
     pub view_x: f32,
     pub view_y: f32,
@@ -52,7 +52,7 @@ fn clamp01(v: f32): f32 {
 }
 
 /// 纵向滚动条几何：`content_h`/`scroll` 为逻辑像素；内容不溢出时 `max_scroll=0`。
-pub fn scrollbar_geom_vertical(view_x: f32, view_y: f32, view_w: f32, view_h: f32, content_h: f32, scroll: f32): ScrollbarGeom {
+pub fn scrollbar_geom_vertical(view_x: f32, view_y: f32, view_w: f32, view_h: f32, content_h: f32, scroll: f32): ScrollbarGeometry {
     let mut vh = view_h
     if vh < 0.0f32 {
         vh = 0.0f32
@@ -87,7 +87,7 @@ pub fn scrollbar_geom_vertical(view_x: f32, view_y: f32, view_w: f32, view_h: f3
     if track_h > thumb_h {
         thumb_y = track_y + (track_h - thumb_h) * frac
     }
-    return ScrollbarGeom {
+    return ScrollbarGeometry {
         vertical: true,
         view_x: view_x,
         view_y: view_y,
@@ -106,7 +106,7 @@ pub fn scrollbar_geom_vertical(view_x: f32, view_y: f32, view_w: f32, view_h: f3
 }
 
 /// 横向滚动条几何：`content_w`/`scroll` 为逻辑像素；内容不溢出时 `max_scroll=0`。
-pub fn scrollbar_geom_horizontal(view_x: f32, view_y: f32, view_w: f32, view_h: f32, content_w: f32, scroll: f32): ScrollbarGeom {
+pub fn scrollbar_geom_horizontal(view_x: f32, view_y: f32, view_w: f32, view_h: f32, content_w: f32, scroll: f32): ScrollbarGeometry {
     let mut vw = view_w
     if vw < 0.0f32 {
         vw = 0.0f32
@@ -145,7 +145,7 @@ pub fn scrollbar_geom_horizontal(view_x: f32, view_y: f32, view_w: f32, view_h: 
     if track_w > thumb_w {
         thumb_x = track_x + (track_w - thumb_w) * frac
     }
-    return ScrollbarGeom {
+    return ScrollbarGeometry {
         vertical: false,
         view_x: view_x,
         view_y: view_y,
@@ -164,7 +164,7 @@ pub fn scrollbar_geom_horizontal(view_x: f32, view_y: f32, view_w: f32, view_h: 
 }
 
 /// 纵向滚动条轨道命中（含左右各 2px 热区，便于抓取）。
-pub fn scrollbar_hit_vertical(g: &ScrollbarGeom, x: f32, y: f32): bool {
+pub fn scrollbar_hit_vertical(g: &ScrollbarGeometry, x: f32, y: f32): bool {
     if g.max_scroll <= 0.0f32 || g.track_h <= 0.0f32 {
         return false
     }
@@ -172,7 +172,7 @@ pub fn scrollbar_hit_vertical(g: &ScrollbarGeom, x: f32, y: f32): bool {
 }
 
 /// 纵向滑块悬停命中（含加宽后的左侧 2px 区域）。
-pub fn scrollbar_thumb_hover_vertical(g: &ScrollbarGeom, x: f32, y: f32): bool {
+pub fn scrollbar_thumb_hover_vertical(g: &ScrollbarGeometry, x: f32, y: f32): bool {
     if g.max_scroll <= 0.0f32 {
         return false
     }
@@ -181,7 +181,7 @@ pub fn scrollbar_thumb_hover_vertical(g: &ScrollbarGeom, x: f32, y: f32): bool {
 }
 
 /// 横向滚动条轨道命中（含上下各 2px 热区）。
-pub fn scrollbar_hit_horizontal(g: &ScrollbarGeom, x: f32, y: f32): bool {
+pub fn scrollbar_hit_horizontal(g: &ScrollbarGeometry, x: f32, y: f32): bool {
     if g.max_scroll <= 0.0f32 || g.track_w <= 0.0f32 {
         return false
     }
@@ -189,7 +189,7 @@ pub fn scrollbar_hit_horizontal(g: &ScrollbarGeom, x: f32, y: f32): bool {
 }
 
 /// 横向滑块悬停命中（含加宽后的上侧 2px 区域）。
-pub fn scrollbar_thumb_hover_horizontal(g: &ScrollbarGeom, x: f32, y: f32): bool {
+pub fn scrollbar_thumb_hover_horizontal(g: &ScrollbarGeometry, x: f32, y: f32): bool {
     if g.max_scroll <= 0.0f32 {
         return false
     }
@@ -198,7 +198,7 @@ pub fn scrollbar_thumb_hover_horizontal(g: &ScrollbarGeom, x: f32, y: f32): bool
 }
 
 /// 纵向按下时拇指内的抓取偏移；点在轨道空白处则取滑块中心（按下即跳到该位置）。
-pub fn scrollbar_grab_vertical(g: &ScrollbarGeom, y: f32): f32 {
+pub fn scrollbar_grab_vertical(g: &ScrollbarGeometry, y: f32): f32 {
     if y >= g.thumb_y && y <= g.thumb_y + g.thumb_h {
         return y - g.thumb_y
     }
@@ -206,7 +206,7 @@ pub fn scrollbar_grab_vertical(g: &ScrollbarGeom, y: f32): f32 {
 }
 
 /// 横向按下时拇指内的抓取偏移。
-pub fn scrollbar_grab_horizontal(g: &ScrollbarGeom, x: f32): f32 {
+pub fn scrollbar_grab_horizontal(g: &ScrollbarGeometry, x: f32): f32 {
     if x >= g.thumb_x && x <= g.thumb_x + g.thumb_w {
         return x - g.thumb_x
     }
@@ -214,7 +214,7 @@ pub fn scrollbar_grab_horizontal(g: &ScrollbarGeom, x: f32): f32 {
 }
 
 /// 按指针 y 反算纵向滚动偏移（夹在 0..max_scroll）。
-pub fn scrollbar_offset_vertical(g: &ScrollbarGeom, y: f32, grab: f32): f32 {
+pub fn scrollbar_offset_vertical(g: &ScrollbarGeometry, y: f32, grab: f32): f32 {
     if g.max_scroll <= 0.0f32 {
         return 0.0f32
     }
@@ -234,7 +234,7 @@ pub fn scrollbar_offset_vertical(g: &ScrollbarGeom, y: f32, grab: f32): f32 {
 }
 
 /// 按指针 x 反算横向滚动偏移（夹在 0..max_scroll）。
-pub fn scrollbar_offset_horizontal(g: &ScrollbarGeom, x: f32, grab: f32): f32 {
+pub fn scrollbar_offset_horizontal(g: &ScrollbarGeometry, x: f32, grab: f32): f32 {
     if g.max_scroll <= 0.0f32 {
         return 0.0f32
     }
