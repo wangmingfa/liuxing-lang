@@ -2637,6 +2637,10 @@ fn build_split_files(
         let tag = name.to_uppercase().replace(['.', '-'], "_");
         format!("#ifndef {tag}\n#define {tag}\n\n{body}\n#endif\n")
     };
+    // 单元文件名会丢掉 `::` / `-` 的区别；保留 文件名 -> 模块 key 映射，供
+    // 开发构建按 `[dev] opt_o0` 给冷模块选 `-O0`。
+    let mut unit_key_by_file: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
     let mut writes: Vec<(String, String)> = vec![
         ("lx_rt.h".into(), guard("LX_RT_H", &files.rt_header)),
         (
@@ -2667,7 +2671,9 @@ fn build_split_files(
             src.push_str("\n");
             src.push_str(&sites_table);
         }
-        writes.push((format!("{}.c", unit_file_name(key)), src));
+        let fname = format!("{}.c", unit_file_name(key));
+        unit_key_by_file.insert(fname.clone(), key.clone());
+        writes.push((fname, src));
     }
     for (name, text) in &writes {
         let p = dir.join(name);
@@ -2694,6 +2700,7 @@ fn build_split_files(
     let cache = BuildCache::new();
     let mut spec = build_spec_for(Some(path), target, cc_override, sysroot);
     apply_dev_module_flags(&mut spec, dev_module);
+    apply_dev_fast_flags(&mut spec, run || dev_module);
     if let Some(hint) = spec.cross_toolchain_hint() {
         note!("{hint}");
     }
@@ -2713,6 +2720,7 @@ fn build_split_files(
         Unit {
             src: std::path::PathBuf,
             key: String,
+            spec: BuildSpec,
         },
     }
     enum SplitJobErr {
@@ -2740,16 +2748,28 @@ fn build_split_files(
         let src = dir.join(name);
         let c_text = std::fs::read_to_string(&src).unwrap_or_default();
         let weight = c_text.len();
+        let module_key = unit_key_by_file.get(name).map(String::as_str).unwrap_or("");
+        let unit_spec = if run || dev_module {
+            spec.for_dev_unit(module_key)
+        } else {
+            spec.clone()
+        };
         let key = build_object_key(
             &c_text,
             &[&prog_header_text, &rt_header_text],
-            &spec,
+            &unit_spec,
             &unit_extra,
         );
-        jobs.push(SplitJob::Unit { src, key });
+        jobs.push(SplitJob::Unit {
+            src,
+            key,
+            spec: unit_spec,
+        });
         job_weights.push(weight);
     }
     let extra: &[&str] = &unit_extra;
+    // 运行库保持默认 `-O1`：跨程序缓存且是启动/GC 热路径，不跟随开发单元降级。
+    let runtime_spec = spec.without_dev_noinline();
     let total_units = jobs.len();
     compile_status::stage(format!("编译 C 单元 0/{total_units}"));
     let done_units = AtomicUsize::new(0);
@@ -2763,14 +2783,18 @@ fn build_split_files(
             let result = match &jobs[i] {
                 SplitJob::Runtime(name) => {
                     let rt_src = dir.join(*name);
-                    match compile_runtime_cached(&rt_src, &rt_header_text, &spec) {
+                    match compile_runtime_cached(&rt_src, &rt_header_text, &runtime_spec) {
                         Ok((o, key)) => Ok((o, format!("rt-{key:016x}"))),
                         Err(e) => Err(SplitJobErr::Runtime(e)),
                     }
                 }
-                SplitJob::Unit { src, key } => {
+                SplitJob::Unit {
+                    src,
+                    key,
+                    spec: unit_spec,
+                } => {
                     let fallback = src.with_extension("o");
-                    match cache.compile_object(key, src, extra, &spec, &fallback) {
+                    match cache.compile_object(key, src, extra, unit_spec, &fallback) {
                         Ok(obj) => Ok((obj, key.clone())),
                         Err(err) => Err(SplitJobErr::Unit {
                             src: src.clone(),
@@ -3304,6 +3328,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         sysroot.as_deref(),
     );
     apply_dev_module_flags(&mut spec, dev_module);
+    apply_dev_fast_flags(&mut spec, run || dev_module);
     if let Some(hint) = spec.cross_toolchain_hint() {
         note!("{hint}");
     }
@@ -3385,7 +3410,8 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     let mut obj_keys: Vec<String> = Vec::new();
     if rt_part.is_some() {
         compile_status::stage("编译运行库");
-        match compile_runtime_cached(&rt_c, &rt_header_text, &spec) {
+        let runtime_spec = spec.without_dev_noinline();
+        match compile_runtime_cached(&rt_c, &rt_header_text, &runtime_spec) {
             Ok((o, key)) => {
                 objs.push(o);
                 obj_keys.push(format!("rt-{key:016x}"));
@@ -3750,6 +3776,23 @@ __attribute__((constructor)) static void lx_hot_module_ctor(void) {
 #endif
 "#;
 
+/// 开发构建（`lx run` / `lx dev`）的 C 编译提速开关：包在 `lx.toml` 写了
+/// `[dev] opt_o0`（如 linc）时，默认 `-O1` 上追加 `-fno-inline-functions`；
+/// 未声明 `[dev]` 的普通包保持 `build`/`run` 同 flags，避免破坏两者的对象缓存复用；
+/// 显式 `LX_OPT_LEVEL=0/2/3/s` 时也尊重用户选择、不覆盖。
+fn apply_dev_fast_flags(spec: &mut BuildSpec, dev: bool) {
+    if !dev || spec.dev_o0_modules.is_empty() {
+        return;
+    }
+    if matches!(
+        std::env::var("LX_OPT_LEVEL").as_deref(),
+        Ok("0") | Ok("2") | Ok("3") | Ok("s")
+    ) {
+        return;
+    }
+    spec.apply_dev_fast_flags();
+}
+
 fn apply_dev_module_flags(spec: &mut BuildSpec, dev_module: bool) {
     if !dev_module {
         return;
@@ -3786,10 +3829,12 @@ fn build_spec_for(
         // （例如 Linc 既依赖 lxpf 又自己写了 `../lxpf/ffi/platform.c`）。
         let mut visited = std::collections::BTreeSet::new();
         let mut entries = Vec::new();
-        collect_package_ffi(&dir, &mut visited, &mut entries);
+        let mut dev_o0 = Vec::new();
+        collect_package_ffi(&dir, &mut visited, &mut entries, &mut dev_o0);
         for e in &entries {
             spec.merge_entry(e);
         }
+        spec.dev_o0_modules = dev_o0;
         let mut seen_src = std::collections::BTreeSet::new();
         spec.sources.retain(|src| {
             let key = std::fs::canonicalize(src)
@@ -3806,6 +3851,7 @@ fn collect_package_ffi(
     dir: &str,
     visited: &mut std::collections::BTreeSet<String>,
     out: &mut Vec<crate::buildcfg::FfiEntry>,
+    dev_o0: &mut Vec<String>,
 ) {
     let key = std::fs::canonicalize(dir)
         .map(|p| p.to_string_lossy().into_owned())
@@ -3817,9 +3863,14 @@ fn collect_package_ffi(
         return;
     };
     out.extend(m.ffi.iter().cloned());
+    for pat in m.dev_opt_o0 {
+        if !dev_o0.contains(&pat) {
+            dev_o0.push(pat);
+        }
+    }
     for dep in m.deps.values() {
         if let Some(p) = dep.path() {
-            collect_package_ffi(p, visited, out);
+            collect_package_ffi(p, visited, out, dev_o0);
         }
     }
 }

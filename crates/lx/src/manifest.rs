@@ -136,6 +136,9 @@ pub struct Manifest {
     pub deps: BTreeMap<String, DepSpec>,
     /// `[[ffi]]` 绑定（FFI 阶段 0；配置节名 P5 定为 ffi）
     pub ffi: Vec<crate::buildcfg::FfiEntry>,
+    /// `[dev] opt_o0`：开发构建（`lx run` / `lx dev`）下用 `-O0` 编译的冷模块。
+    /// 条目是模块 key 或后缀（如 `lsp`、`lxui::pdf`），按 `::` 边界匹配。
+    pub dev_opt_o0: Vec<String>,
 }
 
 impl Manifest {
@@ -516,6 +519,32 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
                     None => None,
                 };
                 m.deps.insert(key, DepSpec { source, req });
+            }
+            // 开发构建优化：`[dev] opt_o0 = ["lsp", "lxui::pdf"]`，只影响开发构建的
+            // 冷模块 C 编译优化级别；生产/发布构建与测试默认契约不受影响。
+            "dev" => {
+                if key == "opt_o0" {
+                    let arr = parse_array(v.trim()).ok_or_else(|| {
+                        ManifestError::new(
+                            "LX0278",
+                            path,
+                            format!(
+                                "第 {} 行 `opt_o0` 必须是字符串数组，如 `[\"lsp\", \"lxui::pdf\"]`：{v}",
+                                lineno + 1
+                            ),
+                        )
+                    })?;
+                    m.dev_opt_o0 = arr;
+                } else {
+                    return Err(ManifestError::new(
+                        "LX0278",
+                        path,
+                        format!(
+                            "第 {} 行 `[dev]` 有未知字段 `{key}`（只认 opt_o0）",
+                            lineno + 1
+                        ),
+                    ));
+                }
             }
             // FFI 阶段 0：`[[ffi]]` / `[ffi.build]` / `[ffi.build.target."cfg(...)"]`。
             // 解析失败用 LX0280（ffi 配置专用），不污染既有的 LX0278 语义。
@@ -1511,6 +1540,22 @@ ldflags = ["-lgtk-4"]
         .unwrap();
         assert_eq!(m.deps["abs"].path().unwrap(), "C:/proj/lib");
         assert_eq!(m.deps["rel"].path().unwrap(), "C:/proj/lib2");
+    }
+
+    #[test]
+    fn parses_dev_opt_o0_and_rejects_unknown_fields() {
+        let m = parse(
+            "[package]\nname = \"app\"\n[dev]\nopt_o0 = [\"lsp\", \"lxui::pdf\"]\n",
+            "/p/lx.toml",
+            "/p",
+        )
+        .unwrap();
+        assert_eq!(m.dev_opt_o0, vec!["lsp", "lxui::pdf"]);
+        let bad = parse("[dev]\nopt_o0 = \"-O0\"\n", "/p/lx.toml", "/p").unwrap_err();
+        assert_eq!(bad.code, "LX0278");
+        let unknown = parse("[dev]\nmode = \"hot\"\n", "/p/lx.toml", "/p").unwrap_err();
+        assert_eq!(unknown.code, "LX0278");
+        assert!(unknown.msg.contains("只认 opt_o0"));
     }
 
     #[test]

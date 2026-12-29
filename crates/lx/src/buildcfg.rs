@@ -126,6 +126,10 @@ pub struct BuildSpec {
     pub target: Target,
     /// `--sysroot`（交叉编译的目标根）；None 表示不传给 cc。
     pub sysroot: Option<String>,
+    /// 开发构建（`lx run` / `lx dev`）下允许降为 `-O0` 的冷模块列表，
+    /// 来自入口包及其本地路径依赖的 `[dev] opt_o0`。条目是模块 key 或后缀，
+    /// 按 `::` 边界匹配；不影响 FFI cflags、链接 flags 与非开发构建。
+    pub dev_o0_modules: Vec<String>,
 }
 
 impl BuildSpec {
@@ -175,7 +179,58 @@ impl BuildSpec {
             sources: Vec::new(),
             target,
             sysroot: None,
+            dev_o0_modules: Vec::new(),
         }
+    }
+
+    /// 该模块 key 是否命中 `[dev] opt_o0` 冷模块列表：完整 key 相等，或以
+    /// `::<条目>` 结尾（`lsp` 命中 `lsp` / `linc::lsp`；`lxui::pdf` 命中
+    /// `lxui::pdf` / `linc::lxui::pdf`）。空条目忽略。
+    pub fn is_dev_o0_module(&self, key: &str) -> bool {
+        self.dev_o0_modules.iter().any(|pat| {
+            let pat = pat.trim();
+            !pat.is_empty()
+                && (key == pat
+                    || key
+                        .strip_suffix(pat)
+                        .is_some_and(|prefix| prefix.ends_with("::")))
+        })
+    }
+
+    /// 开发构建（`lx run` / `lx dev`）的 C 单元优化参数：只在默认 `-O1`
+    /// 上追加 `-fno-inline-functions`（实测 linc 渲染无退化、C 编译明显变快）。
+    /// 只改生成 C 单元的 `cflags`，绝不改 FFI 的 `ffi_cflags`。
+    pub fn apply_dev_fast_flags(&mut self) {
+        if self.cflags.iter().any(|f| f == "-O1")
+            && !self.cflags.iter().any(|f| f == "-fno-inline-functions")
+        {
+            self.cflags.push("-fno-inline-functions".to_string());
+        }
+    }
+
+    /// 开发构建的共享运行库 spec：`lx_rt.c` 是所有程序的热路径，保持纯 `-O1`
+    /// 不降级、也不追加 `-fno-inline-functions`；实测运行库 noinline 会让无头
+    /// 启动明显变慢，而 runtime 本来跨程序缓存、编译耗时只付一次。
+    pub fn without_dev_noinline(&self) -> BuildSpec {
+        let mut rt = self.clone();
+        rt.cflags.retain(|f| f != "-fno-inline-functions");
+        rt
+    }
+
+    /// 开发构建下单个生成单元的实际 spec：命中冷模块列表时把 `-O1` 降为
+    /// `-O0` 并去掉 `-fno-inline-functions`（O0 下无意义）；其余单元沿用全局
+    /// dev 参数。降级只发生在全局仍是 `-O1` 时，显式 `LX_OPT_LEVEL` 优先。
+    pub fn for_dev_unit(&self, module_key: &str) -> BuildSpec {
+        let mut unit = self.clone();
+        if module_key.is_empty() || !self.is_dev_o0_module(module_key) {
+            return unit;
+        }
+        let Some(pos) = unit.cflags.iter().position(|f| f == "-O1") else {
+            return unit;
+        };
+        unit.cflags[pos] = "-O0".to_string();
+        unit.cflags.retain(|f| f != "-fno-inline-functions");
+        unit
     }
 
     /// `--cc <编译器>`：覆盖 `CC` 环境变量（交叉编译器前缀入口，如 `aarch64-linux-gnu-gcc`）。
@@ -429,6 +484,43 @@ mod tests {
         assert!(hint.contains(&other.triple()), "{hint}");
         assert!(hint.contains("--sysroot"), "{hint}");
         assert!(hint.contains("aarch64-linux-gnu-gcc"), "{hint}");
+    }
+
+    #[test]
+    fn dev_fast_flags_and_unit_o0_matching() {
+        let mut spec = BuildSpec::default_for("-O1", Target::host());
+        assert!(spec.cflags.iter().any(|f| f == "-O1"));
+        spec.dev_o0_modules = vec!["lsp".into(), "lxui::pdf".into(), "".into()];
+        spec.apply_dev_fast_flags();
+        spec.apply_dev_fast_flags(); // 幂等
+        assert_eq!(
+            spec.cflags
+                .iter()
+                .filter(|f| f.as_str() == "-fno-inline-functions")
+                .count(),
+            1
+        );
+        // FFI cflags 不受开发构建 noinline 影响
+        assert!(!spec.ffi_cflags.iter().any(|f| f == "-fno-inline-functions"));
+        assert!(spec.is_dev_o0_module("lsp"));
+        assert!(spec.is_dev_o0_module("linc::lsp"));
+        assert!(spec.is_dev_o0_module("lxui::pdf"));
+        assert!(spec.is_dev_o0_module("linc::lxui::pdf"));
+        assert!(!spec.is_dev_o0_module("xlsp"));
+        assert!(!spec.is_dev_o0_module("linc::view::panels::lsp_extra"));
+        let hot = spec.for_dev_unit("paint");
+        assert!(hot.cflags.iter().any(|f| f == "-O1"));
+        assert!(hot.cflags.iter().any(|f| f == "-fno-inline-functions"));
+        let cold = spec.for_dev_unit("linc::lxui::pdf");
+        assert!(cold.cflags.iter().any(|f| f == "-O0"));
+        assert!(!cold.cflags.iter().any(|f| f == "-O1"));
+        assert!(!cold.cflags.iter().any(|f| f == "-fno-inline-functions"));
+        // 显式非 O1 时不做降级
+        let mut o2 = BuildSpec::default_for("-O2", Target::host());
+        o2.dev_o0_modules = vec!["lsp".into()];
+        let keep = o2.for_dev_unit("lsp");
+        assert!(keep.cflags.iter().any(|f| f == "-O2"));
+        assert!(!keep.cflags.iter().any(|f| f == "-O0"));
     }
 
     #[test]

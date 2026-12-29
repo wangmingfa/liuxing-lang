@@ -19,3 +19,9 @@ ldflags = ["-framework", "Cocoa", "-framework", "ApplicationServices", "-framewo
 
 [ffi.build.target."cfg(os=linux)"]
 ldflags = ["-lutil"]
+
+[dev]
+# 开发构建（lx run / lx dev）下用 -O0 编译的冷模块，其余生成单元仍用
+# -O1 -fno-inline-functions。条目按模块 key 后缀匹配（:: 边界）；不要放 png、
+# terminal、git log、settings 等交互/工具模块，避免运行期体验退化。
+opt_o0 = ["lsp", "remote", "plugin_state", "async_proc", "watcher", "lxui::pdf", "lxui::svg", "lxui::office", "lxui::webp", "lxui::jpeg", "lxui::bmp", "lxui::gif"]

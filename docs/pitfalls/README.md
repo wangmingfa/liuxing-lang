@@ -55,3 +55,4 @@
 - [linc-terminal-scroll-v1.md](linc-terminal-scroll-v1.md)：Linc 终端背景分裂 + 静态假滚动条 + 滚轮反号——统一终端岛 One Dark 底色、移除 `<scroll>` 改接自定义纵向滚动条、`terminal_wheel_lines` 向上为正。
 - [linc-terminal-prompt-bg-v1.md](linc-terminal-prompt-bg-v1.md)：Linc 终端底色与编辑区不一致 / 滚动条不显示 / 命令后提示符慢半秒——公共 `panel_background`、`set_scroll_hover` clamp 仍为 6、PTY pump 绑在 500ms 文件监视 tick 上。
 - [lx-build-linc-speed-v1.md](lx-build-linc-speed-v1.md)：`lx run packages/linc` 冷构建 38.5s→21.4s 的三轮排查——FFI cflags 泄漏、sema move 快照深拷贝、热编解码/图标分派巨型函数 noopt、split 缓存哈希换 SipHash 并后台写入、LPT 派发；附无效的 moved BTreeSet 与全局禁内联等失败尝试。
+- [lx-build-linc-speed-v2.md](lx-build-linc-speed-v2.md)：`lx run packages/linc` 开发构建 clang 参数分级——声明 `[dev] opt_o0` 的包在开发构建给生成单元加 `-fno-inline-functions`、冷模块逐单元降 `-O0`，运行库/FFI/生产构建保持原优化；冷构建 21.4s→17.9s，截图哈希一致。
