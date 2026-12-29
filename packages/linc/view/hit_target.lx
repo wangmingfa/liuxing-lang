@@ -29,6 +29,7 @@ pub copy enum HitTarget {
     FoldToggle(usize),
     StatusGitLog,
     StatusTerminal,
+    StatusSettings,
     SettingsClose,
     SettingsScrollbar,
     SettingsPanel,

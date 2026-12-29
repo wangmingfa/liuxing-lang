@@ -1304,3 +1304,10 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **提示符延迟根因**：终端 `terminal_panel_pump` 放在 `tick_services`，只在 `WATCH_INTERVAL_MS=500` 文件监视分支调用；命令输出结束后到达的 starship 提示符要等下一次 500ms tick。拆出 `tick_terminal_pumps` 在 `linc_on_tick` 每帧（15ms 节拍）非阻塞排空所有终端，后台标签同样持续排空；文件/插件服务仍保持 500ms。
 - **回归**：`interaction_check::check_terminal_scroll` 断言 `set_scroll_hover(7)` 生效且悬停前后滑块像素变化；`check_terminal_text_style`/`check_terminal_island` 断言终端正文/标签栏/底部留白与编辑区空白均为 `panel_background(theme)`；踩坑记录 `docs/pitfalls/linc-terminal-prompt-bg-v1.md`。无头 900x600 截图采样编辑区与终端标签栏/正文均为 `(37,37,41)`。
 
+## 87. 2026-12-29 Linc 状态栏设置按钮与设置弹窗外貌页（字体可交互）
+
+- **状态栏入口**：参照 Winc 状态栏最右顺序，在终端图标右侧新增 `gear` 设置按钮（22×22、gap 6、悬停前景 8% 圆角底）；`view/chrome/status.lx` 新增 `STATUS_SETTINGS_SIZE`、`STATUS_HOVER_SETTINGS=3`、`status_settings_hit`，终端/Git 图标命中与渲染整体左移；`hit_test.lx` 新增 `HitTarget::StatusSettings`，点击调 `dispatch_action("settings")` 打开设置。
+- **设置导航**：`settings.lx` 新增页面常量与几何 `SETTINGS_PAGE_APPEARANCE(默认)/SETTINGS_PAGE_KEYS`、`settings_nav_item_rect/at`、`settings_page_title/icon`、分页内容高度/最大滚动/钳制；`view/panels/settings.lx` 导航改为「外观（sliders）/快捷键（keyboard）」两页，标题栏显示当前页，切页重置滚动与浮层状态；快捷键页保持原只读列表。
+- **外观页布局（照搬 Winc Appearance）**：六组固定几何总高 1450：主题（颜色模式分段占位 + 导入 VS Code 配色主题…）、浅色主题（4×2 主题网格占位 + 新建主题）、深色主题（4×2 网格占位 + 新建主题）、字体（字体族/字号/字重三行，可交互）、界面（缩放/状态栏/动态效果/平滑滚动/鼠标滚轮速度，占位）、背景（图片/显示方式/不透明度，占位）；卡片 800×560、导航 200、标题栏 52、内容无顶 padding、字体字段宽 168 高 28、步进器 28+36+28、Choice 150×28、Switch 32×18、分段 168×28、网格 4 列 gap14 缩略图 0.625 比例 + 24 名称条。
+- **字体修改**：字体族下拉 5 项（系统默认 SF Pro、Helvetica Neue、Menlo、冬青黑体/黑体）、字号 10..16（默认 13，按 `size/13` 缩放 UI 文本）、字重 100..900 步进 100（默认 400）；`textfont.lx::apply_ui_font_settings` 动态加载并校验候选字体后原地重注册 `FAMILY_UI` ASCII 字形；Linc 视图 UI 文本经 `ui_text_size` 缩放（widgets/tab_bar/palette/preview/settings），编辑区正文/行号保持固定字号；字体菜单浮层绘制在卡片最上层并支持鼠标/键盘选择。其余项占位不可交互。
+- **回归**：`interaction_check::check_settings_dialog` 覆盖导航/字体控件命中、字号/字重/字体族修改与恢复、字体菜单命中与像素差异、切页渲染差异；状态栏几何/悬停/图标像素断言同步更新；`lx check packages/linc` 73 passed、`interaction_check=ok`、`model_check=ok`。

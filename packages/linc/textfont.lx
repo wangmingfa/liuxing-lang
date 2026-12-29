@@ -40,8 +40,11 @@ const RASTER_SIZE_26_6: i32 = 4096
 /// 字母右竖笔/悬垂会略超出推进宽度，例如 SF Mono 的 `d` 右侧竖笔在 38px 宽位图里会被裁掉一半。
 const GLYPH_PAD_RIGHT: i32 = 4i32
 
-let mut mono_font: Ptr<lxpf::font::Font> = null
-let mut ui_font: Ptr<lxpf::font::Font> = null
+struct FontSlots {
+    mono: Ptr<lxpf::font::Font>,
+    ui: Ptr<lxpf::font::Font>,
+}
+let mut font_slots: FontSlots = FontSlots { mono: null, ui: null }
 let mut mono_gh: i32 = 0
 let mut mono_baseline_px: f32 = 0.0f32
 let mut ui_gh: i32 = 0
@@ -50,6 +53,8 @@ let mut ui_ratios: Vec<f32> = Vec::new()
 let mut cjk_font: Ptr<lxpf::font::Font> = null
 let mut cjk_gh: i32 = 0
 let mut cjk_baseline_px: f32 = 0.0f32
+// 界面字号缩放（13px 为 1.0 基准；外观设置字号改它，所有界面文本按比例缩放）。
+let mut ui_scale: f32 = 1.0f32
 
 /// 登记一条平台比例字体前进宽度（供测试模拟真实 GUI 启动后的 SF Pro 度量；同码点覆盖）。
 pub fn register_proportional_advance_metric(cp: u32, ratio: f32): bool {
@@ -135,6 +140,73 @@ fn register_ascii_font(font: Ptr<lxpf::font::Font>, family: i8, fixed_ratio: f32
     return font
 }
 
+/// 当前界面字号缩放倍率（1.0 = 13px 基准）。
+pub fn ui_font_scale(): f32 {
+    return ui_scale
+}
+
+/// 界面文本按当前字号设置缩放（保持 13px 基准；编辑器代码文本不走此缩放）。
+pub fn ui_text_size(base: f32): f32 {
+    return base * ui_scale
+}
+
+/// 设置界面字号（px）：限制 10..16，避免 Linc 固定行高布局在极端字号下溢出。
+pub fn set_ui_font_size_px(size_px: i32) {
+    let mut s = size_px
+    if s < 10i32 {
+        s = 10i32
+    }
+    if s > 16i32 {
+        s = 16i32
+    }
+    ui_scale = (s as f32) / 13.0f32
+}
+
+/// 动态应用界面字体设置：先加载候选字体并验证基本度量，成功后再清 lxui 字形/比例度量
+/// 缓存并重注册界面字体与等宽字体的 ASCII 字形；失败保持原字体。`family_path == ""`
+/// 表示系统界面字体。
+pub fn apply_ui_font_settings(family_path: str, size_px: i32, weight: i32): bool {
+    set_ui_font_size_px(size_px)
+    let mut w = weight as f32
+    if w < 100.0f32 {
+        w = 400.0f32
+    }
+    let mut candidate: Ptr<lxpf::font::Font> = null
+    if family_path.len() > 0usize {
+        candidate = font_load_weighted(family_path, w)
+        if candidate == null {
+            candidate = font_load(family_path)
+        }
+    }
+    if candidate == null {
+        if weight == 400i32 {
+            candidate = font_load_system_ui()
+        } else {
+            candidate = font_load_weighted("/System/Library/Fonts/SFNS.ttf", w)
+        }
+        if candidate == null {
+            candidate = font_load_system_ui()
+        }
+    }
+    if candidate == null {
+        return false
+    }
+    // 先验证度量，避免注册失败导致界面字体丢失。
+    if font_text_height(candidate, "Hg") <= 0i32 || font_text_ascent(candidate, "Hg") <= 0i32 {
+        let _ = font_destroy(candidate)
+        return false
+    }
+    // lxui register_glyph_em_family 会按 (cp,family,weight,italic) 原地替换旧字形，
+    // 因此无需清空整张字形缓存：等宽/共享族字形全部保留，只覆盖界面族的 ASCII 字形。
+    clear_proportional_advance_table()
+    let mut new_ui = register_ascii_font(candidate, FAMILY_UI, 0.0f32)
+    if new_ui == null {
+        return false
+    }
+    font_slots.ui = new_ui
+    return true
+}
+
 /// 注册 ASCII 0x20..0x7E 的原生光栅字形，并挂上按需 CJK 字形提供器。
 /// 返回是否成功接入等宽平台字体；界面比例字体不可用时界面文本回退等宽字形。
 pub fn setup_default_font(): bool {
@@ -145,8 +217,8 @@ pub fn setup_default_font(): bool {
     if mono == null {
         return false
     }
-    mono_font = register_ascii_font(mono, FAMILY_MONO, 0.6f32)
-    if mono_font == null {
+    font_slots.mono = register_ascii_font(mono, FAMILY_MONO, 0.6f32)
+    if font_slots.mono == null {
         return false
     }
 
@@ -157,7 +229,7 @@ pub fn setup_default_font(): bool {
     if ui != null {
         let mut uf = register_ascii_font(ui, FAMILY_UI, 0.0f32)
         if uf != null {
-            ui_font = uf
+            font_slots.ui = uf
         }
     }
 
@@ -235,9 +307,9 @@ fn rasterize_sized_with_font(cp: i32, family: i8, weight: i32, italic: bool, px:
     let sz = px * 64
     let mut rr = -1
     if family == FAMILY_MONO {
-        rr = font_rasterize(mono_font, s, sz, &mut buf[..], gw, gh)
+        rr = font_rasterize(font_slots.mono, s, sz, &mut buf[..], gw, gh)
     } else if family == FAMILY_UI {
-        rr = font_rasterize(ui_font, s, sz, &mut buf[..], gw, gh)
+        rr = font_rasterize(font_slots.ui, s, sz, &mut buf[..], gw, gh)
     } else {
         rr = font_rasterize(cjk_font, s, sz, &mut buf[..], gw, gh)
     }
@@ -254,13 +326,13 @@ fn rasterize_sized_glyph(cp: i32, family: i8, weight: i32, italic: bool, px: i32
         return
     }
     if family == FAMILY_MONO {
-        if mono_font != null {
+        if font_slots.mono != null {
             rasterize_sized_with_font(cp, family, weight, italic, px, 0.6f32, mono_gh, mono_baseline_px)
         }
         return
     }
     if family == FAMILY_UI {
-        if ui_font == null || cp < 0 || (cp as usize) >= ui_ratios.len() {
+        if font_slots.ui == null || cp < 0 || (cp as usize) >= ui_ratios.len() {
             return
         }
         let ratio = ui_ratios[cp as usize]

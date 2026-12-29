@@ -33,22 +33,39 @@ pub const STATUS_TERMINAL_SIZE: f32 = 22.0f32
 
 pub const STATUS_GIT_LOG_SIZE: f32 = 22.0f32
 
+/// 状态栏最右侧设置按钮尺寸（逻辑点）。
+pub const STATUS_SETTINGS_SIZE: f32 = 22.0f32
+
 /// 状态栏右侧相邻图标按钮之间的间距（与右侧 row 分组 gap 一致）。
 pub const STATUS_ICON_GAP: f32 = 6.0f32
 
-/// 状态栏 hover 区域：0=无，1=终端图标入口，2=Git 日志图标入口。
+/// 状态栏 hover 区域：0=无，1=终端图标入口，2=Git 日志图标入口，3=设置图标入口。
 pub const STATUS_HOVER_NONE: i32 = 0i32
 
 pub const STATUS_HOVER_TERMINAL: i32 = 1i32
 
 pub const STATUS_HOVER_GIT_LOG: i32 = 2i32
 
-/// 状态栏最右侧终端图标入口的命中矩形（窗口坐标）。
-pub fn status_terminal_hit(x: f32, y: f32, width: f32, height: f32): bool {
+pub const STATUS_HOVER_SETTINGS: i32 = 3i32
+
+/// 状态栏最右侧设置图标入口的命中矩形（窗口坐标；位于终端图标右侧）。
+pub fn status_settings_hit(x: f32, y: f32, width: f32, height: f32): bool {
     if width <= 0.0f32 || height <= 0.0f32 {
         return false
     }
     let right = width - ISLAND_MARGIN
+    let left = right - STATUS_SETTINGS_SIZE
+    let top = height - STATUS_HEIGHT + (STATUS_HEIGHT - STATUS_SETTINGS_SIZE) * 0.5f32
+    return x >= left && x < right && y >= top && y < top + STATUS_SETTINGS_SIZE
+}
+
+/// 状态栏终端图标入口的命中矩形（窗口坐标；位于设置图标左侧）。
+pub fn status_terminal_hit(x: f32, y: f32, width: f32, height: f32): bool {
+    if width <= 0.0f32 || height <= 0.0f32 {
+        return false
+    }
+    let settings_left = width - ISLAND_MARGIN - STATUS_SETTINGS_SIZE
+    let right = settings_left - STATUS_ICON_GAP
     let left = right - STATUS_TERMINAL_SIZE
     let top = height - STATUS_HEIGHT + (STATUS_HEIGHT - STATUS_TERMINAL_SIZE) * 0.5f32
     return x >= left && x < right && y >= top && y < top + STATUS_TERMINAL_SIZE
@@ -67,7 +84,8 @@ pub fn status_git_log_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32):
     if width <= 0.0f32 || height <= 0.0f32 || !status_git_log_shown(ed) {
         return false
     }
-    let term_left = width - ISLAND_MARGIN - STATUS_TERMINAL_SIZE
+    let settings_left = width - ISLAND_MARGIN - STATUS_SETTINGS_SIZE
+    let term_left = settings_left - STATUS_ICON_GAP - STATUS_TERMINAL_SIZE
     let right = term_left - STATUS_ICON_GAP
     let left = right - STATUS_GIT_LOG_SIZE
     let top = height - STATUS_HEIGHT + (STATUS_HEIGHT - STATUS_GIT_LOG_SIZE) * 0.5f32
@@ -82,8 +100,11 @@ pub fn status_hover_at(x: f32, y: f32, width: f32, height: f32): i32 {
     return STATUS_HOVER_NONE
 }
 
-/// 带编辑器状态的状态栏 hover 区域（Git 日志图标优先判定，其次终端图标）。
+/// 带编辑器状态的状态栏 hover 区域（设置图标优先，其次 Git 日志图标、终端图标）。
 pub fn status_hover_at_ed(ed: &Editor, x: f32, y: f32, width: f32, height: f32): i32 {
+    if status_settings_hit(x, y, width, height) {
+        return STATUS_HOVER_SETTINGS
+    }
     if status_git_log_hit(ed, x, y, width, height) {
         return STATUS_HOVER_GIT_LOG
     }
@@ -175,6 +196,15 @@ pub fn build_status_bar(ed: &Editor, th: &Theme): Widget {
     }
     status_right_kids.push(single(ui`<container direction="row" w="${STATUS_TERMINAL_SIZE}" h="${STATUS_TERMINAL_SIZE}" justify_center items_center rounded="6" bg="${term_btn_bg}">
         <icon src="terminal" size="14" text_color="${term_btn_color}"/>
+    </container>`))
+    let settings_btn_hover = ed.status_hover == STATUS_HOVER_SETTINGS
+    let mut settings_btn_bg: Color? = None
+    if settings_btn_hover {
+        settings_btn_bg = Some(theme.foreground.alpha(0.08f32))
+    }
+    let settings_btn_color = if settings_btn_hover { theme.foreground } else { theme.muted_foreground }
+    status_right_kids.push(single(ui`<container direction="row" w="${STATUS_SETTINGS_SIZE}" h="${STATUS_SETTINGS_SIZE}" justify_center items_center rounded="6" bg="${settings_btn_bg}">
+        <icon src="gear" size="14" text_color="${settings_btn_color}"/>
     </container>`))
     status_kids.push(single(ui`<container direction="row" items_center gap="${STATUS_ICON_GAP}">...${status_right_kids}</container>`))
     let status_style = Style::row().justify_between().items_center().pl(ISLAND_MARGIN).pr(ISLAND_MARGIN)

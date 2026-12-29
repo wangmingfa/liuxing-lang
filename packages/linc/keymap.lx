@@ -5,6 +5,8 @@ use @editor::Editor
 use @keys::chord_from_shortcut
 use @keys::find_action
 use @settings::SETTINGS_ROW_H
+use @settings::SETTINGS_APP_ROW_H
+use @settings::SETTINGS_PAGE_APPEARANCE
 use lxui::event::Key
 
 /// 剪贴板快捷键分类（供窗口层在编辑命令前后桥接系统剪贴板）。
@@ -92,11 +94,31 @@ fn handle_settings_key(ed: &mut Editor, code: i32, ctrl: bool, alt: bool, cmd: b
     if cmd || ctrl || alt {
         return false
     }
+    if ed.settings_font_menu_open {
+        if code == 125 {
+            return ed.settings_font_menu_hover_step(1i32)
+        }
+        if code == 126 {
+            return ed.settings_font_menu_hover_step(-1i32)
+        }
+        if code == 36 || code == 76 {
+            let mut idx = ed.ui_font_family
+            if ed.settings_font_menu_hover >= 0i32 {
+                idx = ed.settings_font_menu_hover
+            }
+            let _ = ed.settings_select_font_family(idx)
+            ed.settings_font_menu_open = false
+            ed.settings_font_menu_hover = -1i32
+            return true
+        }
+        return false
+    }
+    let step = if ed.settings_page == SETTINGS_PAGE_APPEARANCE { SETTINGS_APP_ROW_H } else { SETTINGS_ROW_H }
     if code == 125 {
-        return ed.settings_scroll_by(SETTINGS_ROW_H)
+        return ed.settings_scroll_by(step)
     }
     if code == 126 {
-        return ed.settings_scroll_by(-SETTINGS_ROW_H)
+        return ed.settings_scroll_by(-step)
     }
     if code == 121 {
         return ed.settings_scroll_page(1i64)

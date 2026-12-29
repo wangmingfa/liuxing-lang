@@ -1,6 +1,7 @@
 // Linc 视图模块 @view::widgets：通用小部件、颜色与文本省略辅助。
 
 use @syntax::TokenKind
+use @textfont::ui_text_size
 use lxui::color::Color
 use lxui::dsl::boxed
 use lxui::dsl::canvas
@@ -98,7 +99,8 @@ pub fn plain_span_widget(text: str, color: Color, size: f32): Widget {
     for sp in frag {
         spans.push(sp)
     }
-    return single(ui`<rich-spans size="${size}" wrap="false">...${spans}</rich-spans>`)
+    let fs = ui_text_size(size)
+    return single(ui`<rich-spans size="${fs}" wrap="false">...${spans}</rich-spans>`)
 }
 
 /// 状态栏用自适应宽度富文本（`rich-spans` 默认 w_fill，不能直接用于 justify_between 两端对齐）。
@@ -109,7 +111,8 @@ pub fn status_span_widget(text: str, color: Color, size: f32): Widget {
         spans.push(sp)
     }
     let fit = Style::default()
-    return single(ui`<rich-spans size="${size}" wrap="false" style="${fit}">...${spans}</rich-spans>`)
+    let fs = ui_text_size(size)
+    return single(ui`<rich-spans size="${fs}" wrap="false" style="${fit}">...${spans}</rich-spans>`)
 }
 
 /// 状态栏文本：字体墨迹中心比行盒几何中心略偏上，顶部补 2pt 内边距在居中布局下净下移 1pt，与右侧图标视觉居中。
@@ -120,7 +123,8 @@ pub fn status_bar_text_widget(text: str, color: Color, size: f32): Widget {
         spans.push(sp)
     }
     let fit = Style::default().pt(2.0f32)
-    return single(ui`<rich-spans size="${size}" wrap="false" style="${fit}">...${spans}</rich-spans>`)
+    let fs = ui_text_size(size)
+    return single(ui`<rich-spans size="${fs}" wrap="false" style="${fit}">...${spans}</rich-spans>`)
 }
 
 pub fn plain_mono_widget(text: str, color: Color, size: f32): Widget {
@@ -129,7 +133,8 @@ pub fn plain_mono_widget(text: str, color: Color, size: f32): Widget {
     for sp in frag {
         spans.push(sp)
     }
-    return single(ui`<rich-spans size="${size}" wrap="false" mono>...${spans}</rich-spans>`)
+    let fs = ui_text_size(size)
+    return single(ui`<rich-spans size="${fs}" wrap="false" mono>...${spans}</rich-spans>`)
 }
 
 pub fn file_monogram_widget(text: str, color: Color): Widget {
@@ -159,8 +164,9 @@ pub fn palette_row_widget(prefix: str, label: str, hint: str, selected: bool, th
             spans.push(sp)
         }
     }
+    let fs = ui_text_size(13.0f32)
     return single(ui`<container direction="row" w_fill h="22" p="3">
-        <rich-spans size="13" wrap="false">...${spans}</rich-spans>
+        <rich-spans size="${fs}" wrap="false">...${spans}</rich-spans>
     </container>`)
 }
 
@@ -179,8 +185,9 @@ pub fn git_diff_row_widget(prefix: str, line: str, selected: bool, theme: &Theme
     for sp in frag {
         spans.push(sp)
     }
+    let fs = ui_text_size(12.0f32)
     return single(ui`<container direction="row" w_fill h="20" p="3">
-        <rich-spans size="12" wrap="false">...${spans}</rich-spans>
+        <rich-spans size="${fs}" wrap="false">...${spans}</rich-spans>
     </container>`)
 }
 

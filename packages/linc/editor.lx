@@ -26,11 +26,15 @@ use @keys::default_keymap
 use @keys::find_action
 use @keys::Keymap
 use @settings::settings_card_height
-use @settings::settings_clamp_scroll
-use @settings::settings_max_scroll
+use @settings::settings_clamp_scroll_for
+use @settings::settings_max_scroll_for
+use @settings::settings_ui_font_paths
 use @settings::SETTINGS_HEADER_H
 use @settings::SETTINGS_ROW_H
+use @settings::SETTINGS_APP_ROW_H
+use @settings::SETTINGS_PAGE_APPEARANCE
 use @settings::settings_key_labels
+use @textfont::apply_ui_font_settings
 use @tab_bar::TabMenuItem
 use @tab_bar::TabMenuState
 use @tab_bar::tab_menu_state_new
@@ -501,16 +505,26 @@ pub struct Editor {
     pub tab_hover: i32,
     /// 鼠标悬停的标签关闭按钮索引（-1 = 无）；用于关闭 × 的悬停底色与图标高亮。
     pub tab_close_hover: i32,
-    /// 状态栏 hover：0=无，1=终端图标入口（与 view 的 STATUS_HOVER_* 对齐）。
+    /// 状态栏 hover：0=无，1=终端图标，2=Git 日志图标，3=设置图标（与 view 的 STATUS_HOVER_* 对齐）。
     pub status_hover: i32,
     /// 鼠标是否悬停在编辑区行号栏（gutter）：只有悬停时才显示折叠按钮图标。
     pub gutter_hover: bool,
-    /// 设置弹窗（快捷键只读页）：开关、列表滚动像素、窗口高度（app/无头入口同步，用于滚动上限）与悬停态。
+    /// 设置弹窗（外观页 + 快捷键只读页）：开关、当前页、列表滚动像素、窗口高度与悬停态。
     pub settings_open: bool,
+    pub settings_page: i32,
     pub settings_scroll: f32,
     pub settings_view_h: f32,
     pub settings_close_hover: bool,
     pub settings_scrollbar_hover: bool,
+    /// 设置弹窗导航/控件 hover 与字体下拉菜单状态。
+    pub settings_nav_hover: i32,
+    pub settings_hover_control: i32,
+    pub settings_font_menu_open: bool,
+    pub settings_font_menu_hover: i32,
+    /// 界面字体设置（外观页「字体」组）：字体族下标、字号 px、字重。
+    pub ui_font_family: i32,
+    pub ui_font_size: i32,
+    pub ui_font_weight: i32,
     /// 标签右键菜单通用状态（公共 tab_bar 控件提供状态机/命中/键盘导航/渲染接口；
     /// 目标标签的菜单项与动作码由 Editor 业务在 `tab_menu_items`/`tab_menu_execute` 定义）。
     pub tab_menu: TabMenuState,
@@ -846,10 +860,18 @@ impl Editor {
             status_hover: 0i32,
             gutter_hover: false,
             settings_open: false,
+            settings_page: SETTINGS_PAGE_APPEARANCE,
             settings_scroll: 0.0f32,
             settings_view_h: 800.0f32,
             settings_close_hover: false,
             settings_scrollbar_hover: false,
+            settings_nav_hover: -1i32,
+            settings_hover_control: 0i32,
+            settings_font_menu_open: false,
+            settings_font_menu_hover: -1i32,
+            ui_font_family: 0i32,
+            ui_font_size: 13i32,
+            ui_font_weight: 400i32,
             tab_menu: tab_menu_state_new(),
             query: "",
             ime_preedit: "",
@@ -1787,16 +1809,21 @@ impl Editor {
         return self.palette_kind == PALETTE_NONE
     }
 
-    /// 打开设置弹窗（快捷键只读页）；已打开时不重复打开。打开时收起其它浮层并把焦点从编辑区/终端移开。
+    /// 打开设置弹窗（默认外观页）；已打开时不重复打开。打开时收起其它浮层并把焦点从编辑区/终端移开。
     fn open_settings(&mut self): bool {
         if self.settings_open {
             return false
         }
         self.settings_open = true
+        self.settings_page = SETTINGS_PAGE_APPEARANCE
         let _ = self.close_tab_menu()
         self.settings_scroll = 0.0f32
         self.settings_close_hover = false
         self.settings_scrollbar_hover = false
+        self.settings_nav_hover = -1i32
+        self.settings_hover_control = 0i32
+        self.settings_font_menu_open = false
+        self.settings_font_menu_hover = -1i32
         let _ = self.close_palette()
         self.git_log_filter_focus = false
         let _ = self.lsp_close_completion()
@@ -1813,7 +1840,27 @@ impl Editor {
         self.settings_open = false
         self.settings_close_hover = false
         self.settings_scrollbar_hover = false
+        self.settings_nav_hover = -1i32
+        self.settings_hover_control = 0i32
+        self.settings_font_menu_open = false
+        self.settings_font_menu_hover = -1i32
         self.editor_focused = true
+        return true
+    }
+
+    /// 切换设置页（0=外观，1=快捷键）：重置滚动、关闭字体菜单与悬停态。
+    fn settings_set_page(&mut self, page: i32): bool {
+        if !self.settings_open || page == self.settings_page {
+            return false
+        }
+        if page < 0i32 || page >= 2i32 {
+            return false
+        }
+        self.settings_page = page
+        self.settings_scroll = 0.0f32
+        self.settings_font_menu_open = false
+        self.settings_font_menu_hover = -1i32
+        self.settings_hover_control = 0i32
         return true
     }
 
@@ -1821,7 +1868,7 @@ impl Editor {
         if !self.settings_open {
             return false
         }
-        let next = settings_clamp_scroll(offset, self.settings_view_h)
+        let next = settings_clamp_scroll_for(self.settings_page, offset, self.settings_view_h)
         if next == self.settings_scroll {
             return false
         }
@@ -1835,9 +1882,10 @@ impl Editor {
     }
 
     fn settings_scroll_page(&mut self, dir: i64): bool {
-        let mut page = settings_card_height(self.settings_view_h) - SETTINGS_HEADER_H - SETTINGS_ROW_H
-        if page < SETTINGS_ROW_H {
-            page = SETTINGS_ROW_H
+        let step_row = if self.settings_page == SETTINGS_PAGE_APPEARANCE { SETTINGS_APP_ROW_H } else { SETTINGS_ROW_H }
+        let mut page = settings_card_height(self.settings_view_h) - SETTINGS_HEADER_H - step_row
+        if page < step_row {
+            page = step_row
         }
         let mut target = self.settings_scroll - page
         if dir >= 0i64 {
@@ -1851,8 +1899,86 @@ impl Editor {
     }
 
     fn settings_scroll_end(&mut self): bool {
-        let target = settings_max_scroll(self.settings_view_h)
+        let target = settings_max_scroll_for(self.settings_page, self.settings_view_h)
         return self.settings_set_scroll(target)
+    }
+
+    /// 按当前界面字体设置重新加载平台 UI 字体与字号缩放（外观页「字体」组）。
+    fn settings_apply_ui_font(&mut self): bool {
+        let paths = settings_ui_font_paths()
+        let mut path = ""
+        if self.ui_font_family >= 0i32 && (self.ui_font_family as usize) < paths.len() {
+            path = paths[self.ui_font_family as usize]
+        }
+        let _ = apply_ui_font_settings(path, self.ui_font_size, self.ui_font_weight)
+        return true
+    }
+
+    fn settings_font_menu_hover_step(&mut self, delta: i32): bool {
+        let labels = @settings::settings_ui_font_labels()
+        let n = labels.len() as i32
+        if n <= 0i32 {
+            return false
+        }
+        let mut next = self.settings_font_menu_hover
+        if next < 0i32 {
+            next = self.ui_font_family
+        }
+        next = next + delta
+        if next < 0i32 {
+            next = 0i32
+        }
+        if next >= n {
+            next = n - 1i32
+        }
+        if next == self.settings_font_menu_hover {
+            return false
+        }
+        self.settings_font_menu_hover = next
+        return true
+    }
+
+    fn settings_select_font_family(&mut self, idx: i32): bool {
+        let labels = @settings::settings_ui_font_labels()
+        if idx < 0i32 || (idx as usize) >= labels.len() {
+            return false
+        }
+        let changed = idx != self.ui_font_family
+        self.ui_font_family = idx
+        let _ = self.settings_apply_ui_font()
+        return changed
+    }
+
+    fn settings_adjust_font_size(&mut self, delta: i32): bool {
+        let mut next = self.ui_font_size + delta
+        if next < 10i32 {
+            next = 10i32
+        }
+        if next > 16i32 {
+            next = 16i32
+        }
+        if next == self.ui_font_size {
+            return false
+        }
+        self.ui_font_size = next
+        let _ = self.settings_apply_ui_font()
+        return true
+    }
+
+    fn settings_adjust_font_weight(&mut self, delta: i32): bool {
+        let mut next = self.ui_font_weight + delta
+        if next < 100i32 {
+            next = 100i32
+        }
+        if next > 900i32 {
+            next = 900i32
+        }
+        if next == self.ui_font_weight {
+            return false
+        }
+        self.ui_font_weight = next
+        let _ = self.settings_apply_ui_font()
+        return true
     }
 
     fn palette_refresh(&mut self) {
@@ -3033,8 +3159,8 @@ impl Editor {
         if next < 0i32 {
             next = 0i32
         }
-        if next > 2i32 {
-            next = 2i32
+        if next > 3i32 {
+            next = 3i32
         }
         if next == self.status_hover {
             return false
@@ -3208,10 +3334,33 @@ impl Editor {
 
     fn handle_key(&mut self, key: &Key, shift: bool): bool {
         if self.settings_open {
+            if self.settings_font_menu_open {
+                match key {
+                    Key::Escape => {
+                        self.settings_font_menu_open = false
+                        self.settings_font_menu_hover = -1i32
+                        return true
+                    },
+                    Key::Up => { return self.settings_font_menu_hover_step(-1i32) },
+                    Key::Down => { return self.settings_font_menu_hover_step(1i32) },
+                    Key::Enter => {
+                        let mut idx = self.ui_font_family
+                        if self.settings_font_menu_hover >= 0i32 {
+                            idx = self.settings_font_menu_hover
+                        }
+                        let _ = self.settings_select_font_family(idx)
+                        self.settings_font_menu_open = false
+                        self.settings_font_menu_hover = -1i32
+                        return true
+                    },
+                    _ => { return false },
+                }
+            }
+            let step = if self.settings_page == SETTINGS_PAGE_APPEARANCE { SETTINGS_APP_ROW_H } else { SETTINGS_ROW_H }
             match key {
                 Key::Escape => { return self.close_settings() },
-                Key::Up => { return self.settings_scroll_by(-SETTINGS_ROW_H) },
-                Key::Down => { return self.settings_scroll_by(SETTINGS_ROW_H) },
+                Key::Up => { return self.settings_scroll_by(-step) },
+                Key::Down => { return self.settings_scroll_by(step) },
                 Key::PageUp => { return self.settings_scroll_page(-1i64) },
                 Key::PageDown => { return self.settings_scroll_page(1i64) },
                 Key::Home => { return self.settings_scroll_home() },

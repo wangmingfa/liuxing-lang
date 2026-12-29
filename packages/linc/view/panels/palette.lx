@@ -16,6 +16,7 @@ use @palette::PALETTE_QUICK_OPEN
 use @palette::PALETTE_RENAME
 use @palette::PALETTE_SYMBOLS
 use @theme::panel_background
+use @textfont::ui_text_size
 use lxui::dsl::boxed
 use lxui::dsl::canvas
 use lxui::dsl::column
@@ -155,7 +156,8 @@ pub fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme):
     for sp in qfrag {
         qspans.push(sp)
     }
-    let qw = single(ui`<rich-spans size="14" wrap="false">...${qspans}</rich-spans>`)
+    let qfs = ui_text_size(14.0f32)
+    let qw = single(ui`<rich-spans size="${qfs}" wrap="false">...${qspans}</rich-spans>`)
     let mut qkids: Vec<Widget> = Vec::new()
     qkids.push(qw)
     kids.push(single(ui`<container direction="row" w_fill h="30" p="6" bg="${theme.muted}" rounded="4">...${qkids}</container>`))
@@ -166,7 +168,8 @@ pub fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme):
         for sp in rfrag {
             rspans.push(sp)
         }
-        let rw = single(ui`<rich-spans size="14" wrap="false">...${rspans}</rich-spans>`)
+        let rfs = ui_text_size(14.0f32)
+        let rw = single(ui`<rich-spans size="${rfs}" wrap="false">...${rspans}</rich-spans>`)
         let mut rkids: Vec<Widget> = Vec::new()
         rkids.push(rw)
         kids.push(single(ui`<container direction="row" w_fill h="30" p="6" bg="${theme.muted}" rounded="4">...${rkids}</container>`))

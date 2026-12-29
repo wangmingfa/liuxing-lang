@@ -43,6 +43,9 @@ use @scroll::GLIDE_TARGET_EDITOR
 use @scroll::GLIDE_TARGET_EDITOR_H
 use @scroll::ScrollAccumulator
 use @settings::SETTINGS_ROW_H
+use @settings::settings_font_menu_item_at
+use @settings::settings_font_menu_rect
+use @settings::settings_nav_item_at
 use @selection::Position
 use @session::session_data_dir
 use @session::session_flush
@@ -121,6 +124,9 @@ use @view::chrome::tabs::terminal_new_tab_hit
 use @view::chrome::tabs::terminal_tab_hover_at
 use @view::layout::workspace_height
 use @view::chrome::status::status_terminal_hit
+use @view::chrome::status::status_settings_hit
+use @view::chrome::status::STATUS_SETTINGS_SIZE
+use @view::chrome::status::STATUS_HOVER_SETTINGS
 use @view::chrome::status::status_git_log_hit
 use @view::chrome::status::status_hover_at_ed
 use @view::chrome::status::STATUS_HOVER_NONE
@@ -143,6 +149,7 @@ use @view::layout::git_log_panel_hit
 use @git::git_abs_path
 use @view::hit_target::HitTarget
 use @view::panels::settings::settings_close_hit
+use @view::panels::settings::settings_font_control_at
 use @view::panels::settings::settings_scrollbar_geom
 use @view::panels::settings::settings_scrollbar_hit_at
 use @view::panels::settings::settings_scroll_for_y
@@ -1058,33 +1065,94 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 st.ed.settings_scrollbar_hover = bar_hover
                 changed = true
             }
+            if !st.settings_scroll_dragging {
+                let nav_hover = settings_nav_item_at(mx, my, ww, wh)
+                if st.ed.settings_nav_hover != nav_hover {
+                    st.ed.settings_nav_hover = nav_hover
+                    changed = true
+                }
+                let ctl_hover = settings_font_control_at(&st.ed, mx, my, ww, wh)
+                if st.ed.settings_hover_control != ctl_hover {
+                    st.ed.settings_hover_control = ctl_hover
+                    changed = true
+                }
+                let mut menu_hover = -1i32
+                if st.ed.settings_font_menu_open {
+                    menu_hover = settings_font_menu_item_at(mx, my, ww, wh, st.ed.settings_scroll)
+                }
+                if st.ed.settings_font_menu_hover != menu_hover {
+                    st.ed.settings_font_menu_hover = menu_hover
+                    changed = true
+                }
+            }
         } else if mkind == MOUSE_DOWN && button == MOUSE_BUTTON_LEFT {
-            let target = hit_test_in_height(&st.ed, mx, my, ww, wh)
-            match target {
-                HitTarget::SettingsClose => {
-                    let _ = st.ed.close_settings()
-                    st.settings_scroll_dragging = false
-                    changed = true
-                },
-                HitTarget::SettingsScrollbar => {
-                    let g = settings_scrollbar_geom(&st.ed, ww, wh)
-                    st.settings_drag_grab = settings_scroll_grab_offset(&g, my)
-                    st.settings_scroll_dragging = true
-                    let off = settings_scroll_for_y(&g, my, st.settings_drag_grab)
-                    if st.ed.settings_set_scroll(off) {
+            if st.ed.settings_font_menu_open {
+                let item = settings_font_menu_item_at(mx, my, ww, wh, st.ed.settings_scroll)
+                if item >= 0i32 {
+                    let _ = st.ed.settings_select_font_family(item)
+                }
+                st.ed.settings_font_menu_open = false
+                st.ed.settings_font_menu_hover = -1i32
+                changed = true
+            } else {
+                let target = hit_test_in_height(&st.ed, mx, my, ww, wh)
+                match target {
+                    HitTarget::SettingsClose => {
+                        let _ = st.ed.close_settings()
+                        st.settings_scroll_dragging = false
                         changed = true
-                    }
-                    if !st.ed.settings_scrollbar_hover {
-                        st.ed.settings_scrollbar_hover = true
+                    },
+                    HitTarget::SettingsScrollbar => {
+                        let g = settings_scrollbar_geom(&st.ed, ww, wh)
+                        st.settings_drag_grab = settings_scroll_grab_offset(&g, my)
+                        st.settings_scroll_dragging = true
+                        let off = settings_scroll_for_y(&g, my, st.settings_drag_grab)
+                        if st.ed.settings_set_scroll(off) {
+                            changed = true
+                        }
+                        if !st.ed.settings_scrollbar_hover {
+                            st.ed.settings_scrollbar_hover = true
+                            changed = true
+                        }
+                    },
+                    HitTarget::SettingsScrim => {
+                        let _ = st.ed.close_settings()
+                        st.settings_scroll_dragging = false
                         changed = true
-                    }
-                },
-                HitTarget::SettingsScrim => {
-                    let _ = st.ed.close_settings()
-                    st.settings_scroll_dragging = false
-                    changed = true
-                },
-                _ => {}
+                    },
+                    HitTarget::SettingsPanel => {
+                        let nav = settings_nav_item_at(mx, my, ww, wh)
+                        if nav >= 0i32 {
+                            if st.ed.settings_set_page(nav) {
+                                changed = true
+                            }
+                        } else {
+                            let ctl = settings_font_control_at(&st.ed, mx, my, ww, wh)
+                            if ctl == 1i32 {
+                                st.ed.settings_font_menu_open = true
+                                st.ed.settings_font_menu_hover = st.ed.ui_font_family
+                                changed = true
+                            } else if ctl == 2i32 {
+                                if st.ed.settings_adjust_font_size(-1i32) {
+                                    changed = true
+                                }
+                            } else if ctl == 3i32 {
+                                if st.ed.settings_adjust_font_size(1i32) {
+                                    changed = true
+                                }
+                            } else if ctl == 4i32 {
+                                if st.ed.settings_adjust_font_weight(-100i32) {
+                                    changed = true
+                                }
+                            } else if ctl == 5i32 {
+                                if st.ed.settings_adjust_font_weight(100i32) {
+                                    changed = true
+                                }
+                            }
+                        }
+                    },
+                    _ => {}
+                }
             }
         } else if mkind == MOUSE_DRAG {
             if st.settings_scroll_dragging {
@@ -1197,8 +1265,13 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             }
             let down_git_status = status_git_log_hit(&st.ed, mx, my, cur_w as f32, cur_h as f32)
             let down_term_status = status_terminal_hit(mx, my, cur_w as f32, cur_h as f32)
+            let down_settings_status = status_settings_hit(mx, my, cur_w as f32, cur_h as f32)
             let down_term_visible = terminal_is_visible(&st.ed)
-            if down_git_status {
+            if down_settings_status {
+                st.dragging = false
+                let _ = st.ed.dispatch_action("settings")
+                changed = true
+            } else if down_git_status {
                 st.dragging = false
                 let _ = st.ed.dispatch_action("git_log_toggle")
                 changed = true

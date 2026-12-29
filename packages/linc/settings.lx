@@ -1,9 +1,9 @@
-// Linc 设置弹窗的数据与几何（参照 Winc 设置浮层）：只读「快捷键」页。
+// Linc 设置弹窗的数据与几何（参照 Winc 设置浮层）：外观页 + 只读快捷键页。
 //
-// 首版范围：设置弹窗只提供快捷键查看（内置命令按常用/文件/编辑/查找/文件树/视图
-// 分组列出当前键位表绑定，禁止编辑/录制/改键），其余设置页与键位编辑后续再做
-// （登记在 .agents/TASKS.md）。本文件是纯 lx，不依赖 Editor/窗口平台，
-// 供 editor.lx（滚动上限/键位标签）与 view.lx（几何/绘制/命中）共用，避免两套数字漂移。
+// 外观页布局完全对齐 Winc winc-layout settings/pages.rs 的 Appearance 页：主题/浅色主题/
+// 深色主题/字体/界面/背景六组；目前仅「字体」组可交互（字体族、字号、字重），其余项渲染
+// 为占位。快捷键页保持只读查看。本文件是纯 lx，不依赖 Editor/窗口平台，供 editor.lx
+// （滚动上限/页面/字体状态）与 view.lx（几何/绘制/命中）共用，避免两套数字漂移。
 
 use @keys::chord_label
 use @keys::Keymap
@@ -36,6 +36,91 @@ pub const SETTINGS_SCROLL_HOVER_W: f32 = 6.0f32
 pub const SETTINGS_SCROLL_RIGHT: f32 = 7.0f32
 pub const SETTINGS_SCROLL_INSET: f32 = 4.0f32
 pub const SETTINGS_SCROLL_MIN_THUMB: f32 = 24.0f32
+
+/// 设置页标识（导航顺序与 Winc 一致：外观在前、快捷键在后）。
+pub const SETTINGS_PAGE_APPEARANCE: i32 = 0i32
+pub const SETTINGS_PAGE_KEYS: i32 = 1i32
+pub const SETTINGS_PAGE_COUNT: i32 = 2i32
+
+/// Winc Appearance 页几何常量（对齐 winc-layout/settings.rs、controls.rs）。
+pub const SETTINGS_APP_ROW_H: f32 = 40.0f32
+pub const SETTINGS_APP_ROW_TALL_H: f32 = 54.0f32
+pub const SETTINGS_APP_LINK_H: f32 = 30.0f32
+pub const SETTINGS_APP_LINK_GAP: f32 = 8.0f32
+pub const SETTINGS_APP_GRID_H: f32 = 242.0f32
+pub const SETTINGS_APP_CONTENT_H: f32 = 1450.0f32
+pub const SETTINGS_APP_FONT_FAMILY_Y: f32 = 790.0f32
+pub const SETTINGS_APP_FONT_SIZE_Y: f32 = 830.0f32
+pub const SETTINGS_APP_FONT_WEIGHT_Y: f32 = 870.0f32
+pub const SETTINGS_CONTROL_H: f32 = 28.0f32
+pub const SETTINGS_CONTROL_PAD: f32 = 8.0f32
+pub const SETTINGS_FONT_FIELD_W: f32 = 168.0f32
+pub const SETTINGS_FONT_MENU_ITEM_H: f32 = 26.0f32
+pub const SETTINGS_NAV_GAP: f32 = 3.0f32
+
+/// 外观页字体族选项（当前覆盖 macOS 常用界面字体；系统默认排在首位）。
+pub fn settings_ui_font_labels(): Vec<str> {
+    let mut v: Vec<str> = Vec::new()
+    v.push("系统默认（SF Pro）")
+    v.push("Helvetica Neue")
+    v.push("Menlo")
+    v.push("冬青黑体")
+    v.push("黑体")
+    return v
+}
+
+/// 与 `settings_ui_font_labels` 一一对应的字体文件路径（空串 = 走系统界面字体）。
+pub fn settings_ui_font_paths(): Vec<str> {
+    let mut v: Vec<str> = Vec::new()
+    v.push("")
+    v.push("/System/Library/Fonts/HelveticaNeue.ttc")
+    v.push("/System/Library/Fonts/Menlo.ttc")
+    v.push("/System/Library/Fonts/Hiragino Sans GB.ttc")
+    v.push("/System/Library/Fonts/STHeiti Light.ttc")
+    return v
+}
+
+pub fn settings_page_title(page: i32): str {
+    if page == SETTINGS_PAGE_APPEARANCE {
+        return "外观"
+    }
+    return "快捷键"
+}
+
+pub fn settings_page_icon(page: i32): str {
+    if page == SETTINGS_PAGE_APPEARANCE {
+        return "sliders"
+    }
+    return "keyboard"
+}
+
+/// 浅色主题占位卡片名（对齐 Winc 中文内置浅色主题名；仅占位，不切换主题）。
+pub fn settings_light_theme_names(): Vec<str> {
+    let mut v: Vec<str> = Vec::new()
+    v.push("Winc 晴昼")
+    v.push("Winc 宣纸")
+    v.push("晴空")
+    v.push("素纸")
+    v.push("朱砂")
+    v.push("晨雾")
+    v.push("雪幕")
+    v.push("纱幕")
+    return v
+}
+
+/// 深色主题占位卡片名（对齐 Winc 中文内置深色主题名；仅占位）。
+pub fn settings_dark_theme_names(): Vec<str> {
+    let mut v: Vec<str> = Vec::new()
+    v.push("Winc 夜航")
+    v.push("Winc 远山")
+    v.push("墨蓝")
+    v.push("炭火")
+    v.push("深夜")
+    v.push("暮紫")
+    v.push("夜幕")
+    v.push("檀幕")
+    return v
+}
 
 /// 卡片内矩形（窗口逻辑坐标）。
 #[derive(Hot)]
@@ -221,27 +306,158 @@ pub fn settings_list_rect(window_width: f32, window_height: f32): SettingsRect {
     return SettingsRect { x: card.x + nav_w, y: card.y + SETTINGS_HEADER_H, w: card.w - nav_w, h: lh }
 }
 
-pub fn settings_max_scroll(window_height: f32): f32 {
+/// 指定页内容总高度。
+pub fn settings_content_height_for(page: i32): f32 {
+    if page == SETTINGS_PAGE_APPEARANCE {
+        return SETTINGS_APP_CONTENT_H
+    }
+    return settings_content_height()
+}
+
+pub fn settings_max_scroll_for(page: i32, window_height: f32): f32 {
     let list_h = settings_card_height(window_height) - SETTINGS_HEADER_H
     if list_h <= 0.0f32 {
         return 0.0f32
     }
-    let max = settings_content_height() - list_h
+    let max = settings_content_height_for(page) - list_h
     if max > 0.0f32 {
         return max
     }
     return 0.0f32
 }
 
-pub fn settings_clamp_scroll(scroll: f32, window_height: f32): f32 {
+pub fn settings_clamp_scroll_for(page: i32, scroll: f32, window_height: f32): f32 {
     if !(scroll > 0.0f32) {
         return 0.0f32
     }
-    let max = settings_max_scroll(window_height)
+    let max = settings_max_scroll_for(page, window_height)
     if scroll > max {
         return max
     }
     return scroll
+}
+
+/// 快捷键页滚动上限/夹取（保留旧接口，供已有调用与测试）。
+pub fn settings_max_scroll(window_height: f32): f32 {
+    return settings_max_scroll_for(SETTINGS_PAGE_KEYS, window_height)
+}
+
+pub fn settings_clamp_scroll(scroll: f32, window_height: f32): f32 {
+    return settings_clamp_scroll_for(SETTINGS_PAGE_KEYS, scroll, window_height)
+}
+
+/// 侧栏导航项矩形（index 0 = 外观，1 = 快捷键；窗口坐标）。
+pub fn settings_nav_item_rect(window_width: f32, window_height: f32, index: i32): SettingsRect {
+    let card = settings_card_rect(window_width, window_height)
+    let nav_w = settings_nav_width(card.w)
+    let mut w = nav_w - 16.0f32
+    if w < 0.0f32 {
+        w = 0.0f32
+    }
+    let y = card.y + 12.0f32 + (index as f32) * (SETTINGS_NAV_ROW_H + SETTINGS_NAV_GAP)
+    return SettingsRect { x: card.x + 8.0f32, y: y, w: w, h: SETTINGS_NAV_ROW_H }
+}
+
+/// 侧栏导航命中：返回页面 id，未命中返回 -1。
+pub fn settings_nav_item_at(x: f32, y: f32, window_width: f32, window_height: f32): i32 {
+    let mut i = 0i32
+    while i < SETTINGS_PAGE_COUNT {
+        let r = settings_nav_item_rect(window_width, window_height, i)
+        if settings_rect_contains(&r, x, y) {
+            return i
+        }
+        i = i + 1i32
+    }
+    return -1i32
+}
+
+/// 外观页某行（0=字体族 1=字号 2=字重）的整行矩形（窗口坐标，含滚动偏移）。
+pub fn settings_appearance_font_row_rect(window_width: f32, window_height: f32, scroll: f32, row_index: i32): SettingsRect {
+    let list = settings_list_rect(window_width, window_height)
+    let card = settings_card_rect(window_width, window_height)
+    let mut group_x = list.x + SETTINGS_PAD
+    let mut group_w = list.w - SETTINGS_PAD * 2.0f32
+    if group_w < 0.0f32 {
+        group_w = 0.0f32
+    }
+    let sc = settings_clamp_scroll_for(SETTINGS_PAGE_APPEARANCE, scroll, window_height)
+    let cy = SETTINGS_APP_FONT_FAMILY_Y + (row_index as f32) * SETTINGS_APP_ROW_H
+    let mut ry = list.y + cy - sc
+    let _ = card
+    return SettingsRect { x: group_x, y: ry, w: group_w, h: SETTINGS_APP_ROW_H }
+}
+
+/// 字体族选择框（外观页「字体」行的字段区域；窗口坐标）。
+pub fn settings_font_family_rect(window_width: f32, window_height: f32, scroll: f32): SettingsRect {
+    let row = settings_appearance_font_row_rect(window_width, window_height, scroll, 0i32)
+    let w = SETTINGS_FONT_FIELD_W
+    let h = SETTINGS_CONTROL_H
+    let x = row.x + row.w - SETTINGS_INSET + SETTINGS_CONTROL_PAD - w
+    let y = row.y + (row.h - h) * 0.5f32
+    return SettingsRect { x: x, y: y, w: w, h: h }
+}
+
+/// 字号/字重步进器整体矩形（kind: 1=字号, 2=字重）。
+pub fn settings_font_stepper_rect(window_width: f32, window_height: f32, scroll: f32, kind: i32): SettingsRect {
+    let row_index = if kind == 1i32 { 1i32 } else { 2i32 }
+    let row = settings_appearance_font_row_rect(window_width, window_height, scroll, row_index)
+    let w = SETTINGS_CONTROL_H + SETTINGS_CONTROL_H + 36.0f32
+    let h = SETTINGS_CONTROL_H
+    let x = row.x + row.w - SETTINGS_INSET + SETTINGS_CONTROL_PAD - w
+    let y = row.y + (row.h - h) * 0.5f32
+    return SettingsRect { x: x, y: y, w: w, h: h }
+}
+
+/// 步进器减/加按钮矩形（kind: 1=字号, 2=字重；part: 0=减, 1=加）。
+pub fn settings_font_stepper_button_rect(window_width: f32, window_height: f32, scroll: f32, kind: i32, part: i32): SettingsRect {
+    let st = settings_font_stepper_rect(window_width, window_height, scroll, kind)
+    let bw = SETTINGS_CONTROL_H
+    let x = if part == 0i32 { st.x } else { st.x + st.w - bw }
+    return SettingsRect { x: x, y: st.y, w: bw, h: st.h }
+}
+
+fn settings_font_menu_visible_rows(): i32 {
+    let labels = settings_ui_font_labels()
+    return labels.len() as i32
+}
+
+/// 字体下拉菜单整体矩形（窗口坐标）：默认贴在字体框下方，超出卡片底边时翻到上方。
+pub fn settings_font_menu_rect(window_width: f32, window_height: f32, scroll: f32): SettingsRect {
+    let field = settings_font_family_rect(window_width, window_height, scroll)
+    let card = settings_card_rect(window_width, window_height)
+    let n = settings_font_menu_visible_rows()
+    let pad = 4.0f32
+    let mut h = pad * 2.0f32 + (n as f32) * SETTINGS_FONT_MENU_ITEM_H
+    let mut y = field.y + field.h + 4.0f32
+    if y + h > card.y + card.h - 8.0f32 {
+        y = field.y - 4.0f32 - h
+    }
+    if y < card.y + 4.0f32 {
+        y = card.y + 4.0f32
+    }
+    if y + h > card.y + card.h - 4.0f32 {
+        h = card.y + card.h - 4.0f32 - y
+    }
+    return SettingsRect { x: field.x, y: y, w: field.w, h: h }
+}
+
+/// 字体菜单项命中：返回选项下标，未命中返回 -1。
+pub fn settings_font_menu_item_at(x: f32, y: f32, window_width: f32, window_height: f32, scroll: f32): i32 {
+    let menu = settings_font_menu_rect(window_width, window_height, scroll)
+    if !settings_rect_contains(&menu, x, y) {
+        return -1i32
+    }
+    let pad = 4.0f32
+    let n = settings_font_menu_visible_rows()
+    let mut i = 0i32
+    while i < n {
+        let iy = menu.y + pad + (i as f32) * SETTINGS_FONT_MENU_ITEM_H
+        if y >= iy && y < iy + SETTINGS_FONT_MENU_ITEM_H {
+            return i
+        }
+        i = i + 1i32
+    }
+    return -1i32
 }
 
 /// 某内置命令的显示名（参照 Winc 中文命令名；未知回退原 action id）。

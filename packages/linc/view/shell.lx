@@ -112,7 +112,7 @@ use @view::scroll::editor_view_offset_px
 use @view::scroll::editor_visible_h_scroll
 use @view::scroll::sidebar_scrollbar_geom
 use @view::scroll::terminal_scrollbar_geom
-use @view::sidebar::build_sidebar_children
+use @view::sidebar::children::build_sidebar_children
 use @view::widgets::ellipsize_chars
 use @view::widgets::inline_blame_color
 use @view::widgets::line_label

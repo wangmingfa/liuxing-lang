@@ -2,6 +2,7 @@
 
 use @editor::Editor
 use @preview::PreviewLine
+use @textfont::ui_text_size
 use @preview::PREVIEW_IMAGE
 use @preview::PREVIEW_SVG
 use @preview::PREVIEW_PDF
@@ -81,7 +82,8 @@ fn preview_line_widget(line: PreviewLine, theme: &Theme): Widget {
     for sp in frag {
         spans.push(sp)
     }
-    return single(ui`<rich-spans size="${size}" wrap="false">...${spans}</rich-spans>`)
+    let fs = ui_text_size(size)
+    return single(ui`<rich-spans size="${fs}" wrap="false">...${spans}</rich-spans>`)
 }
 
 pub fn build_preview_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Widget {

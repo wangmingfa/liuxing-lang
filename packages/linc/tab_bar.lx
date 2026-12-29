@@ -17,6 +17,7 @@ use lxui::style::Style
 use lxui::theme::Theme
 use lxui::widget::TextSpan
 use lxui::widget::Widget
+use @textfont::ui_text_size
 
 pub const TAB_BAR_HEIGHT: f32 = 28.0f32
 pub const TAB_MIN_W: f32 = 96.0f32
@@ -41,7 +42,7 @@ pub struct TabItem {
 }
 
 fn tab_text_width_13(s: str): f32 {
-    return text_width(s, 13.0f32, 1.0f32)
+    return text_width(s, ui_text_size(13.0f32), 1.0f32)
 }
 
 /// 单个标签胶囊宽度（按标签文字自适应）：左侧图标 + 文本 + 常显关闭按钮（与 Winc 一致）。
@@ -133,7 +134,8 @@ fn tab_span_widget(text: str, color: Color, size: f32): Widget {
     for sp in frag {
         spans.push(sp)
     }
-    return single(ui`<rich-spans size="${size}" wrap="false">...${spans}</rich-spans>`)
+    let fs = ui_text_size(size)
+    return single(ui`<rich-spans size="${fs}" wrap="false">...${spans}</rich-spans>`)
 }
 
 fn tab_monogram_widget(text: str, color: Color): Widget {
@@ -454,7 +456,8 @@ fn tab_menu_span_widget(text: str, color: Color, size: f32): Widget {
         spans.push(sp)
     }
     let fit = Style::default()
-    return single(ui`<rich-spans size="${size}" wrap="false" style="${fit}">...${spans}</rich-spans>`)
+    let fs = ui_text_size(size)
+    return single(ui`<rich-spans size="${fs}" wrap="false" style="${fit}">...${spans}</rich-spans>`)
 }
 
 /// 通用菜单浮层渲染：1px 描边 + 圆角面板 + 分组横线 + 悬停高亮 + 禁用降透明 + 右侧键帽。

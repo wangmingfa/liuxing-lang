@@ -1,4 +1,4 @@
-// Linc 视图模块 @view::sidebar：侧栏总装：build_sidebar_children。
+// Linc 视图模块 @view::sidebar::children：侧栏总装：build_sidebar_children。
 
 use @editor::Editor
 use @fileicons::file_icon_color

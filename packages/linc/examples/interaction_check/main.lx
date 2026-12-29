@@ -4,6 +4,7 @@
 use linc::textfont::clear_proportional_advance_metrics
 use linc::textfont::register_proportional_advance_metric
 use linc::textfont::setup_default_font
+use linc::textfont::ui_text_size
 use linc::config::config_path
 use linc::config::default_config
 use linc::config::load_config_file
@@ -212,6 +213,26 @@ use linc::settings::settings_key_labels
 use linc::settings::SETTINGS_HEADER_H
 use linc::settings::SETTINGS_NAV_W
 use linc::settings::SETTINGS_ROW_H
+use linc::settings::SETTINGS_APP_ROW_H
+use linc::settings::SETTINGS_APP_CONTENT_H
+use linc::settings::SETTINGS_APP_FONT_FAMILY_Y
+use linc::settings::SETTINGS_FONT_MENU_ITEM_H
+use linc::settings::SETTINGS_PAGE_APPEARANCE
+use linc::settings::SETTINGS_PAGE_KEYS
+use linc::settings::settings_page_title
+use linc::settings::settings_page_icon
+use linc::settings::settings_content_height_for
+use linc::settings::settings_max_scroll_for
+use linc::settings::settings_nav_item_at
+use linc::settings::settings_nav_item_rect
+use linc::settings::settings_font_family_rect
+use linc::settings::settings_font_stepper_button_rect
+use linc::settings::settings_font_menu_rect
+use linc::settings::settings_font_menu_item_at
+use linc::settings::settings_ui_font_labels
+use linc::settings::settings_ui_font_paths
+use linc::settings::settings_light_theme_names
+use linc::settings::settings_dark_theme_names
 use linc::editor::tab_menu_relative_path
 use linc::editor::TAB_MENU_ACT_CLOSE
 use linc::editor::TAB_MENU_ACT_NONE
@@ -340,6 +361,9 @@ use linc::view::layout::workspace_height
 use linc::view::layout::main_content_height
 use linc::view::scroll::editor_scroll_height
 use linc::view::chrome::status::status_terminal_hit
+use linc::view::chrome::status::status_settings_hit
+use linc::view::chrome::status::STATUS_SETTINGS_SIZE
+use linc::view::chrome::status::STATUS_HOVER_SETTINGS
 use linc::view::chrome::status::status_git_log_hit
 use linc::view::chrome::status::status_git_log_shown
 use linc::view::chrome::status::status_hover_at_ed
@@ -349,6 +373,7 @@ use linc::view::chrome::status::STATUS_ICON_GAP
 use linc::view::chrome::status::STATUS_HOVER_NONE
 use linc::view::chrome::status::STATUS_HOVER_TERMINAL
 use linc::view::chrome::status::STATUS_HOVER_GIT_LOG
+use linc::view::panels::settings::settings_font_control_at
 use linc::view::chrome::tabs::tab_x_at
 use linc::view::chrome::tabs::tab_width_at
 use linc::view::chrome::tabs::new_tab_x
@@ -5065,13 +5090,17 @@ fn check_terminal_island() {
     let tt = terminal_top(h)
     assert(workspace_height(h) - tt == TERMINAL_PANEL_H)
 
-    // 状态栏最右侧终端图标入口的命中矩形：图标中心命中，左侧/状态栏上方/零尺寸不命中。
-    let btn_x = w - ISLAND_MARGIN - STATUS_TERMINAL_SIZE * 0.5f32
+    // 状态栏最右侧设置图标入口命中；终端图标在它左侧一格：中心命中、边缘/上方/零尺寸不命中。
+    let settings_x = w - ISLAND_MARGIN - STATUS_SETTINGS_SIZE * 0.5f32
+    let btn_x = w - ISLAND_MARGIN - STATUS_SETTINGS_SIZE - STATUS_ICON_GAP - STATUS_TERMINAL_SIZE * 0.5f32
     let btn_y = h - STATUS_HEIGHT * 0.5f32
+    assert(status_settings_hit(settings_x, btn_y, w, h))
+    assert(!status_settings_hit(settings_x, btn_y - STATUS_HEIGHT, w, h))
     assert(status_terminal_hit(btn_x, btn_y, w, h))
     assert(!status_terminal_hit(btn_x - STATUS_TERMINAL_SIZE, btn_y, w, h))
     assert(!status_terminal_hit(btn_x, btn_y - STATUS_HEIGHT, w, h))
     assert(!status_terminal_hit(btn_x, btn_y, 0.0f32, 0.0f32))
+    assert(status_hover_at_ed(&ed, settings_x, btn_y, w, h) == STATUS_HOVER_SETTINGS)
     let hit_target = hit_test_in_height(&ed, btn_x, btn_y, w, h)
     let mut got_status = false
     match hit_target {
@@ -5079,6 +5108,13 @@ fn check_terminal_island() {
         _ => {}
     }
     assert(got_status)
+    match hit_test_in_height(&ed, settings_x, btn_y, w, h) {
+        HitTarget::StatusSettings => {},
+        _ => assert(false),
+    }
+    assert(ed.set_status_hover(STATUS_HOVER_SETTINGS))
+    assert(!ed.set_status_hover(STATUS_HOVER_SETTINGS))
+    assert(ed.set_status_hover(STATUS_HOVER_NONE))
     // 状态栏图标不随终端显示而位移，也不与终端岛区域重叠。
     assert(!status_terminal_hit(btn_x, tt + 10.0f32, w, h))
 
@@ -5146,10 +5182,11 @@ fn check_terminal_island() {
 
     // 状态栏图标：终端可见时由弱色转为前景色，图标矩形内像素发生变化。
     let mut icon_diff = 0i32
+    let term_left = w - ISLAND_MARGIN - STATUS_SETTINGS_SIZE - STATUS_ICON_GAP - STATUS_TERMINAL_SIZE
     let mut iy = (h - STATUS_HEIGHT) as i64
     while iy < h as i64 {
-        let mut ix = (w - ISLAND_MARGIN - STATUS_TERMINAL_SIZE) as i64
-        while ix < (w - ISLAND_MARGIN) as i64 {
+        let mut ix = term_left as i64
+        while ix < (term_left + STATUS_TERMINAL_SIZE) as i64 {
             let ii = ((iy * 900i64 + ix) * 4i64) as usize
             if hidden.pixels[ii] != shown.pixels[ii] || hidden.pixels[ii + 1] != shown.pixels[ii + 1] || hidden.pixels[ii + 2] != shown.pixels[ii + 2] {
                 icon_diff = icon_diff + 1i32
@@ -5166,8 +5203,8 @@ fn check_terminal_island() {
     let mut hover_diff = 0i32
     iy = (h - STATUS_HEIGHT) as i64
     while iy < h as i64 {
-        let mut ix = (w - ISLAND_MARGIN - STATUS_TERMINAL_SIZE) as i64
-        while ix < (w - ISLAND_MARGIN) as i64 {
+        let mut ix = term_left as i64
+        while ix < (term_left + STATUS_TERMINAL_SIZE) as i64 {
             let ii = ((iy * 900i64 + ix) * 4i64) as usize
             if hovered.pixels[ii] != shown.pixels[ii] || hovered.pixels[ii + 1] != shown.pixels[ii + 1] || hovered.pixels[ii + 2] != shown.pixels[ii + 2] {
                 hover_diff = hover_diff + 1i32
@@ -5369,7 +5406,8 @@ fn check_git_log_status_button() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/status-git-log.lx", "one\ntwo\n")
     assert(status_git_log_shown(&ed))
-    let term_cx = w - ISLAND_MARGIN - STATUS_TERMINAL_SIZE * 0.5f32
+    let settings_cx = w - ISLAND_MARGIN - STATUS_SETTINGS_SIZE * 0.5f32
+    let term_cx = w - ISLAND_MARGIN - STATUS_SETTINGS_SIZE - STATUS_ICON_GAP - STATUS_TERMINAL_SIZE * 0.5f32
     let git_cx = term_cx - STATUS_TERMINAL_SIZE * 0.5f32 - STATUS_ICON_GAP - STATUS_GIT_LOG_SIZE * 0.5f32
     let btn_y = h - STATUS_HEIGHT * 0.5f32
     assert(status_git_log_hit(&ed, git_cx, btn_y, w, h))
@@ -5380,6 +5418,7 @@ fn check_git_log_status_button() {
     assert(status_terminal_hit(term_cx, btn_y, w, h))
     assert(status_hover_at_ed(&ed, git_cx, btn_y, w, h) == STATUS_HOVER_GIT_LOG)
     assert(status_hover_at_ed(&ed, term_cx, btn_y, w, h) == STATUS_HOVER_TERMINAL)
+    assert(status_hover_at_ed(&ed, settings_cx, btn_y, w, h) == STATUS_HOVER_SETTINGS)
     assert(status_hover_at_ed(&ed, 10.0f32, btn_y, w, h) == STATUS_HOVER_NONE)
     let mut got_git = false
     match hit_test_in_height(&ed, git_cx, btn_y, w, h) {
@@ -5405,8 +5444,8 @@ fn check_git_log_status_button() {
     assert(ed.git_log_visible && !ed.terminals[ed.terminal_active].visible)
     pump_editor_async(&mut ed)
     let opened = render_frame(&ed, w, h, 1.0f32)
-    let icon_left = (w - ISLAND_MARGIN - STATUS_TERMINAL_SIZE - STATUS_ICON_GAP - STATUS_GIT_LOG_SIZE) as i64
-    let icon_right = (w - ISLAND_MARGIN - STATUS_TERMINAL_SIZE - STATUS_ICON_GAP) as i64
+    let icon_right = (w - ISLAND_MARGIN - STATUS_SETTINGS_SIZE - STATUS_ICON_GAP - STATUS_TERMINAL_SIZE - STATUS_ICON_GAP) as i64
+    let icon_left = icon_right - STATUS_GIT_LOG_SIZE as i64
     let mut icon_diff = 0i32
     let mut iy = (h - STATUS_HEIGHT) as i64
     while iy < h as i64 {
@@ -5897,35 +5936,117 @@ fn check_settings_dialog() {
     assert(settings_clamp_scroll(-10.0f32, 800.0f32) == 0.0f32)
     assert(settings_clamp_scroll(99999.0f32, 800.0f32) == max800)
 
-    // 键盘滚动：打开时 Up/Down/PageUp/PageDown/Home/End 控制列表，被吞掉不落到编辑区。
+    // 键盘滚动：默认打开「外观」页，Up/Down/PageUp/PageDown/Home/End 控制当前页列表。
     assert(handle_key_event(&mut ed, 43, false, false, false, true, ","))
     ed.settings_view_h = 640.0f32
+    assert(ed.settings_page == SETTINGS_PAGE_APPEARANCE)
+    let max_app = settings_max_scroll_for(SETTINGS_PAGE_APPEARANCE, 640.0f32)
+    assert(max_app > 0.0f32 && max_app < max640)
     assert(ed.settings_scroll == 0.0f32)
     assert(handle_key_event(&mut ed, 125, false, false, false, false, ""))
-    assert(ed.settings_scroll == SETTINGS_ROW_H)
+    assert(ed.settings_scroll == SETTINGS_APP_ROW_H)
     assert(handle_key_event(&mut ed, 126, false, false, false, false, ""))
     assert(ed.settings_scroll == 0.0f32)
     assert(handle_key_event(&mut ed, 121, false, false, false, false, ""))
     let page_scroll = ed.settings_scroll
-    assert(page_scroll > SETTINGS_ROW_H && page_scroll < max640)
+    assert(page_scroll > SETTINGS_APP_ROW_H && page_scroll < max_app)
     assert(handle_key_event(&mut ed, 116, false, false, false, false, ""))
     assert(ed.settings_scroll == 0.0f32)
     assert(handle_key_event(&mut ed, 119, false, false, false, false, ""))
-    assert(ed.settings_scroll == max640)
+    assert(ed.settings_scroll == max_app)
     assert(handle_key_event(&mut ed, 115, false, false, false, false, ""))
     assert(ed.settings_scroll == 0.0f32)
     // 越界滚动被钳制，不出现负偏移或超过 max。
     assert(!ed.settings_scroll_by(-50.0f32))
     assert(ed.settings_scroll == 0.0f32)
     assert(ed.settings_scroll_by(99999.0f32))
-    assert(ed.settings_scroll == max640)
+    assert(ed.settings_scroll == max_app)
     assert(!ed.settings_scroll_by(10.0f32))
-    assert(ed.settings_scroll == max640)
+    assert(ed.settings_scroll == max_app)
     assert(ed.settings_scroll_page(-1i64))
-    assert(ed.settings_scroll < max640)
+    assert(ed.settings_scroll < max_app)
     assert(ed.settings_scroll_page(1i64))
-    assert(ed.settings_scroll == max640)
+    assert(ed.settings_scroll == max_app)
 
+    // 外观页模型与导航/字体控件几何：页面标题、导航命中、字体族/字号/字重可交互。
+    assert(settings_page_title(SETTINGS_PAGE_APPEARANCE) == "外观" && settings_page_title(SETTINGS_PAGE_KEYS) == "快捷键")
+    assert(settings_page_icon(SETTINGS_PAGE_APPEARANCE) == "sliders" && settings_page_icon(SETTINGS_PAGE_KEYS) == "keyboard")
+    assert(settings_content_height_for(SETTINGS_PAGE_APPEARANCE) == SETTINGS_APP_CONTENT_H)
+    assert(settings_content_height_for(SETTINGS_PAGE_APPEARANCE) < settings_content_height_for(SETTINGS_PAGE_KEYS))
+    let ww = 960.0f32
+    let hh = 640.0f32
+    let nav0 = settings_nav_item_rect(ww, hh, 0i32)
+    let nav1 = settings_nav_item_rect(ww, hh, 1i32)
+    assert(settings_nav_item_at(nav0.x + 10.0f32, nav0.y + 10.0f32, ww, hh) == 0i32)
+    assert(settings_nav_item_at(nav1.x + 10.0f32, nav1.y + 10.0f32, ww, hh) == 1i32)
+    assert(settings_nav_item_at(-10.0f32, -10.0f32, ww, hh) == -1i32)
+    let labels = settings_ui_font_labels()
+    let paths = settings_ui_font_paths()
+    assert(labels.len() == 5usize && paths.len() == 5usize)
+    assert(settings_light_theme_names().len() == 8usize && settings_dark_theme_names().len() == 8usize)
+    // 滚到字体组：字体族字段与字号/字重加减按钮命中分别返回 1..5。
+    let _ = ed.settings_set_page(SETTINGS_PAGE_APPEARANCE)
+    let _ = ed.settings_scroll_by(SETTINGS_APP_FONT_FAMILY_Y)
+    let sc_font = ed.settings_scroll
+    assert(sc_font > 0.0f32)
+    let ff = settings_font_family_rect(ww, hh, sc_font)
+    assert(settings_font_control_at(&ed, ff.x + 20.0f32, ff.y + 10.0f32, ww, hh) == 1i32)
+    let sm = settings_font_stepper_button_rect(ww, hh, sc_font, 1i32, 0i32)
+    let sp = settings_font_stepper_button_rect(ww, hh, sc_font, 1i32, 1i32)
+    let wm = settings_font_stepper_button_rect(ww, hh, sc_font, 2i32, 0i32)
+    let wp = settings_font_stepper_button_rect(ww, hh, sc_font, 2i32, 1i32)
+    assert(settings_font_control_at(&ed, sm.x + 4.0f32, sm.y + 4.0f32, ww, hh) == 2i32)
+    assert(settings_font_control_at(&ed, sp.x + 4.0f32, sp.y + 4.0f32, ww, hh) == 3i32)
+    assert(settings_font_control_at(&ed, wm.x + 4.0f32, wm.y + 4.0f32, ww, hh) == 4i32)
+    assert(settings_font_control_at(&ed, wp.x + 4.0f32, wp.y + 4.0f32, ww, hh) == 5i32)
+    // 字体修改：字号 13→14→13，字重 400→500→400，字体族切换后恢复系统默认。
+    assert(ed.settings_adjust_font_size(1i32))
+    assert(ed.ui_font_size == 14i32)
+    assert(ui_text_size(13.0f32) > 13.5f32)
+    assert(ed.settings_adjust_font_size(-1i32))
+    assert(ed.ui_font_size == 13i32)
+    assert(ui_text_size(13.0f32) == 13.0f32)
+    assert(ed.settings_adjust_font_weight(100i32))
+    assert(ed.ui_font_weight == 500i32)
+    assert(ed.settings_adjust_font_weight(-100i32))
+    assert(ed.ui_font_weight == 400i32)
+    assert(ed.settings_select_font_family(1i32))
+    assert(ed.ui_font_family == 1i32)
+    assert(ed.settings_select_font_family(0i32))
+    assert(ed.ui_font_family == 0i32)
+    // 字体菜单几何：打开后项命中当前下标，渲染确实出现菜单浮层（像素变化）。
+    ed.settings_font_menu_open = true
+    ed.settings_font_menu_hover = 1i32
+    let menu = settings_font_menu_rect(ww, hh, ed.settings_scroll)
+    assert(settings_font_menu_item_at(menu.x + 10.0f32, menu.y + 4.0f32 + 13.0f32, ww, hh, ed.settings_scroll) == 0i32)
+    assert(settings_font_menu_item_at(menu.x + 10.0f32, menu.y + 4.0f32 + SETTINGS_FONT_MENU_ITEM_H + 13.0f32, ww, hh, ed.settings_scroll) == 1i32)
+    let with_menu = render_frame(&ed, ww, hh, 1.0f32)
+    ed.settings_font_menu_open = false
+    ed.settings_font_menu_hover = -1i32
+    let no_menu = render_frame(&ed, ww, hh, 1.0f32)
+    let menu_px = (((menu.y + 4.0f32 + SETTINGS_FONT_MENU_ITEM_H + 13.0f32) as i64 * 960i64 + (menu.x + 60.0f32) as i64) * 4i64) as usize
+    assert(with_menu.pixels[menu_px] != no_menu.pixels[menu_px] || with_menu.pixels[menu_px + 1usize] != no_menu.pixels[menu_px + 1usize] || with_menu.pixels[menu_px + 2usize] != no_menu.pixels[menu_px + 2usize])
+    // 切到快捷键页再切回：重置滚动、内容不同；再回外观页做后续滚动渲染断言。
+    assert(ed.settings_set_page(SETTINGS_PAGE_KEYS))
+    assert(ed.settings_page == SETTINGS_PAGE_KEYS && ed.settings_scroll == 0.0f32)
+    let keys_frame = render_frame(&ed, ww, hh, 1.0f32)
+    assert(ed.settings_set_page(SETTINGS_PAGE_APPEARANCE))
+    let app_frame = render_frame(&ed, ww, hh, 1.0f32)
+    let mut page_diff = 0i32
+    let mut pdy = 60i64
+    while pdy < 600i64 {
+        let mut pdx = 90i64
+        while pdx < 860i64 {
+            let pi = ((pdy * 960i64 + pdx) * 4i64) as usize
+            if keys_frame.pixels[pi] != app_frame.pixels[pi] {
+                page_diff = page_diff + 1i32
+            }
+            pdx = pdx + 4i64
+        }
+        pdy = pdy + 4i64
+    }
+    assert(page_diff > 50i32)
+    let _ = ed.settings_scroll_home()
     // 命中测试：关闭按钮、卡片内、卡片外遮罩、滚动条轨道；点击卡片内只消费不触发编辑。
     let w = 960.0f32
     let h = 640.0f32

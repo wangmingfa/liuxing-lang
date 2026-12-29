@@ -5,6 +5,7 @@ use @view::chrome::controls::chrome_toggle_hit
 use @view::chrome::controls::sidebar_files_toggle_hit
 use @view::chrome::controls::sidebar_scm_toggle_hit
 use @view::chrome::status::status_git_log_hit
+use @view::chrome::status::status_settings_hit
 use @view::chrome::status::status_terminal_hit
 use @view::chrome::tabs::new_tab_hit
 use @view::chrome::tabs::tab_close_hit
@@ -158,6 +159,9 @@ pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window
             return HitTarget::SettingsPanel
         }
         return HitTarget::SettingsScrim
+    }
+    if window_height > 0.0f32 && status_settings_hit(x, y, window_width, window_height) {
+        return HitTarget::StatusSettings
     }
     if window_height > 0.0f32 && status_git_log_hit(ed, x, y, window_width, window_height) {
         return HitTarget::StatusGitLog
