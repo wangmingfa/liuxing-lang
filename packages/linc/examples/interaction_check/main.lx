@@ -399,6 +399,7 @@ use linc::view::layout::GLOBAL_BAR_CENTER_Y
 use linc::view::layout::GLOBAL_BAR_H
 use linc::view::layout::chrome_center_y
 use linc::view::chrome::controls::CHROME_TOGGLE_X
+use linc::view::chrome::controls::chrome_toggle_x
 use linc::view::chrome::controls::CHROME_HOVER_GLOBAL_BRANCH
 use linc::view::chrome::controls::CHROME_HOVER_GLOBAL_PROJECT
 use linc::view::chrome::controls::CHROME_HOVER_NONE
@@ -4697,13 +4698,24 @@ fn check_immersive_chrome() {
 
     // 标签命中：按自适应宽度区分各标签。
     let tab_y = chrome_center_y()
-    // 顶栏左侧（交通灯/折叠按钮/EXPLORER）与右侧标签胶囊共用同一垂直中心。
+    // 顶栏左侧（折叠按钮/文件 Git 图标）与右侧标签胶囊共用同一垂直中心。
     assert(tab_y == TABS_TOP + TAB_BAR_HEIGHT * 0.5f32)
-    assert(chrome_toggle_hit(CHROME_TOGGLE_X + 4.0f32, tab_y))
-    assert(chrome_toggle_hit(CHROME_TOGGLE_X + 4.0f32, tab_y - 12.0f32))
-    assert(!chrome_toggle_hit(CHROME_TOGGLE_X + 4.0f32, tab_y - 12.5f32))
-    assert(chrome_toggle_hit(CHROME_TOGGLE_X + 4.0f32, tab_y + 11.5f32))
-    assert(!chrome_toggle_hit(CHROME_TOGGLE_X + 4.0f32, tab_y + 12.5f32))
+    // 侧栏头部新布局：文件/Git 切左贴边，折叠按钮贴右侧栏岛右缘。
+    let toggle_x = chrome_toggle_x(&ed)
+    assert(SIDEBAR_VIEW_X == ISLAND_MARGIN + SIDEBAR_PAD + 2.0f32)
+    assert(SCM_TOGGLE_X == SIDEBAR_VIEW_X + SIDEBAR_VIEW_SIZE + 2.0f32)
+    assert(toggle_x == ISLAND_MARGIN + SIDEBAR_WIDTH - SIDEBAR_PAD - 24.0f32)
+    assert(toggle_x + 24.0f32 == ISLAND_MARGIN + SIDEBAR_WIDTH - SIDEBAR_PAD)
+    assert(SIDEBAR_VIEW_X + SIDEBAR_VIEW_SIZE * 2.0f32 + 2.0f32 < toggle_x)
+    // 侧栏拖宽后折叠按钮跟随岛右缘保持贴边。
+    ed.sidebar_width = 260.0f32
+    assert(chrome_toggle_x(&ed) == ISLAND_MARGIN + 260.0f32 - SIDEBAR_PAD - 24.0f32)
+    ed.sidebar_width = SIDEBAR_WIDTH
+    assert(chrome_toggle_hit(&ed, toggle_x + 4.0f32, tab_y))
+    assert(chrome_toggle_hit(&ed, toggle_x + 4.0f32, tab_y - 12.0f32))
+    assert(!chrome_toggle_hit(&ed, toggle_x + 4.0f32, tab_y - 12.5f32))
+    assert(chrome_toggle_hit(&ed, toggle_x + 4.0f32, tab_y + 11.5f32))
+    assert(!chrome_toggle_hit(&ed, toggle_x + 4.0f32, tab_y + 12.5f32))
     match hit_test(&ed, tab_x_at(&ed, 1usize) + 12.0f32, tab_y) {
         HitTarget::Tab(i) => { assert(i == 1usize) },
         _ => { assert(false) },
@@ -4722,13 +4734,13 @@ fn check_immersive_chrome() {
         _ => { assert(false) },
     }
     assert(tab_close_hit(&ed, close_x, tab_y - TAB_CLOSE_H) == -1i64)
-    // 折叠按钮固定在交通灯右侧，显示/隐藏侧栏时都命中 SidebarToggle。
-    assert(chrome_toggle_hit(CHROME_TOGGLE_X + 4.0f32, tab_y))
-    match hit_test(&ed, CHROME_TOGGLE_X + 4.0f32, tab_y) {
+    // 侧栏展开时折叠按钮贴侧栏岛右缘，显示/隐藏侧栏时都命中 SidebarToggle。
+    assert(chrome_toggle_hit(&ed, toggle_x + 4.0f32, tab_y))
+    match hit_test(&ed, toggle_x + 4.0f32, tab_y) {
         HitTarget::SidebarToggle => {},
         _ => { assert(false) },
     }
-    assert(chrome_hover_at(&ed, CHROME_TOGGLE_X + 4.0f32, tab_y) == CHROME_HOVER_TOGGLE)
+    assert(chrome_hover_at(&ed, toggle_x + 4.0f32, tab_y) == CHROME_HOVER_TOGGLE)
     // 全局顶栏双层几何：交通灯/项目/分支胶囊在 y=0..36，第二层顶栏整体下移 36pt。
     assert(GLOBAL_BAR_H == 36.0f32 && GLOBAL_BAR_CENTER_Y == 18.0f32)
     assert(ISLAND_TOP == GLOBAL_BAR_H + 6.0f32 && CHROME_H == GLOBAL_BAR_H + 36.0f32)
@@ -4754,8 +4766,8 @@ fn check_immersive_chrome() {
     assert(!chrome_drag_at(&ed, proj_cx, GLOBAL_BAR_CENTER_Y, 960.0f32))
     assert(!chrome_drag_at(&ed, branch_cx, GLOBAL_BAR_CENTER_Y, 960.0f32))
     assert(chrome_drag_at(&ed, gchips.3 + gchips.5 + 20.0f32, GLOBAL_BAR_CENTER_Y, 960.0f32))
-    // 第二层顶栏原位置为文件视图切换。
-    assert(chrome_hover_at(&ed, 150.0f32, tab_y) == CHROME_HOVER_FILES)
+    // 第二层顶栏侧栏左缘为文件视图切换。
+    assert(chrome_hover_at(&ed, SIDEBAR_VIEW_X + SIDEBAR_VIEW_SIZE * 0.5f32, tab_y) == CHROME_HOVER_FILES)
 
     // “+”按钮位于最后一个标签右侧，悬停/命中 NewTab。
     let nx = new_tab_x(&ed)
@@ -4770,7 +4782,7 @@ fn check_immersive_chrome() {
     // 顶栏空白拖拽区：不在按钮/标签上时为 true；按钮、标签和正文区域为 false。
     assert(chrome_drag_at(&ed, 120.0f32, tab_y, 960.0f32))
     assert(chrome_drag_at(&ed, nx + 30.0f32, tab_y, 960.0f32))
-    assert(!chrome_drag_at(&ed, CHROME_TOGGLE_X + 4.0f32, tab_y, 960.0f32))
+    assert(!chrome_drag_at(&ed, toggle_x + 4.0f32, tab_y, 960.0f32))
     assert(!chrome_drag_at(&ed, tab_x_at(&ed, 1usize) + 12.0f32, tab_y, 960.0f32))
     assert(!chrome_drag_at(&ed, 150.0f32, CHROME_H + 4.0f32, 960.0f32))
 
@@ -4804,25 +4816,38 @@ fn check_immersive_chrome() {
     assert(chrome_drag_at(&ed, CHROME_TABS_LEFT_HIDDEN - 2.0f32, tab_y, 480.0f32))
     assert(!chrome_drag_at(&ed, 50.0f32, 100.0f32, 480.0f32))
     let hidden = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
+    let hidden_toggle_x = chrome_toggle_x(&ed)
+    assert(hidden_toggle_x == CHROME_TOGGLE_X)
+    assert(chrome_toggle_hit(&ed, hidden_toggle_x + 4.0f32, tab_y))
+    assert(!chrome_toggle_hit(&ed, toggle_x + 4.0f32, tab_y))
     // 隐藏后左岛消失：两岛之间的缝隙（窗口底色）被铺满的右岛面板取代。
     let side_i = ((120i64 * 480i64 + (ISLAND_MARGIN + SIDEBAR_WIDTH + ISLAND_GAP * 0.5f32) as i64) * 4i64) as usize
     let mut side_diff = (visible.pixels[side_i] as i32 - hidden.pixels[side_i] as i32).abs() + (visible.pixels[side_i + 1] as i32 - hidden.pixels[side_i + 1] as i32).abs() + (visible.pixels[side_i + 2] as i32 - hidden.pixels[side_i + 2] as i32).abs()
     assert(side_diff > 10i32)
-    // 折叠按钮图标切换（sidebar -> sidebar_collapsed）：按钮 24×24 区域内若干像素发生变化。
-    let mut tog_diff = 0i32
-    let mut tyy = (chrome_center_y() - 12.0f32) as i64
-    while tyy < (chrome_center_y() + 12.0f32) as i64 {
-        let mut txx = CHROME_TOGGLE_X as i64
-        while txx < (CHROME_TOGGLE_X + 24.0f32) as i64 {
+    // 折叠按钮图标在展开/隐藏两个位置都有可见图标像素（图标在展开时贴侧栏右缘，隐藏时回左侧）。
+    let mut vis_icon_px = 0i32
+    let mut hid_icon_px = 0i32
+    let mut tyy = (chrome_center_y() - 10.0f32) as i64
+    while tyy <= (chrome_center_y() + 10.0f32) as i64 {
+        let mut txx = (toggle_x + 3.0f32) as i64
+        while txx <= (toggle_x + 21.0f32) as i64 {
             let ti = ((tyy * 480i64 + txx) * 4i64) as usize
-            if visible.pixels[ti] != hidden.pixels[ti] || visible.pixels[ti + 1] != hidden.pixels[ti + 1] || visible.pixels[ti + 2] != hidden.pixels[ti + 2] {
-                tog_diff = tog_diff + 1i32
+            if visible.pixels[ti] > 70u8 && visible.pixels[ti + 1] > 70u8 && visible.pixels[ti + 2] > 70u8 {
+                vis_icon_px = vis_icon_px + 1i32
+            }
+            txx = txx + 1i64
+        }
+        txx = (hidden_toggle_x + 3.0f32) as i64
+        while txx <= (hidden_toggle_x + 21.0f32) as i64 {
+            let ti = ((tyy * 480i64 + txx) * 4i64) as usize
+            if hidden.pixels[ti] > 70u8 && hidden.pixels[ti + 1] > 70u8 && hidden.pixels[ti + 2] > 70u8 {
+                hid_icon_px = hid_icon_px + 1i32
             }
             txx = txx + 1i64
         }
         tyy = tyy + 1i64
     }
-    assert(tog_diff >= 8i32)
+    assert(vis_icon_px > 4i32 && hid_icon_px > 4i32)
     assert(ed.dispatch_action("toggle_sidebar"))
     assert(ed.show_sidebar)
     assert(ed.step_sidebar_anim((monotonic_ms() as i64) + 250i64))

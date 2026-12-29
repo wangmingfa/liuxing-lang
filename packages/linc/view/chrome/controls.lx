@@ -5,11 +5,15 @@ use @view::chrome::global_bar::global_bar_chip_hit
 use @view::chrome::tabs::new_tab_hit
 use @view::chrome::tabs::tab_index_at
 use @view::layout::CHROME_EVENT_H
+use @view::layout::ISLAND_MARGIN
+use @view::layout::SIDEBAR_PAD
 use @view::layout::chrome_center_y
 use @view::layout::sidebar_progress
+use @view::layout::sidebar_width
 use @view::layout::top_run_hit
 use @view::layout::top_settings_hit
 
+/// 顶栏折叠按钮在侧栏隐藏态的 x（让开交通灯与标签栏）。
 pub const CHROME_TOGGLE_X: f32 = 70.0f32
 
 pub const CHROME_TOGGLE_SIZE: f32 = 24.0f32
@@ -35,9 +39,9 @@ pub const CHROME_HOVER_RUN: i32 = 7i32
 
 pub const CHROME_HOVER_SETTINGS: i32 = 8i32
 
-/// 侧栏视图切换按钮组（参照 Winc 活动栏图标）：文件与 Git 两个并排图标按钮，位于折叠按钮右侧。
-/// 贴侧栏右缘对齐（侧栏岛 x=6、宽 200、内容右内边距 4：胶囊右边 x=202，宽 54 → 左缘 148）。
-pub const SIDEBAR_VIEW_X: f32 = 150.0f32
+/// 侧栏视图切换按钮组（参照 Winc 活动栏图标）：文件与 Git 两个并排图标按钮，贴侧栏左缘。
+/// 侧栏岛左缘 ISLAND_MARGIN=6 + 内边距 SIDEBAR_PAD=4 + 胶囊内边距 2 → 首按钮左缘 12。
+pub const SIDEBAR_VIEW_X: f32 = 12.0f32
 
 pub const SIDEBAR_VIEW_SIZE: f32 = 24.0f32
 
@@ -46,8 +50,8 @@ pub const SIDEBAR_VIEW_GAP: f32 = 2.0f32
 
 pub const SIDEBAR_VIEW_PAD: f32 = 2.0f32
 
-/// Git 图标按钮左缘（= SIDEBAR_VIEW_X + SIDEBAR_VIEW_SIZE + SIDEBAR_VIEW_GAP = 176）。
-pub const SCM_TOGGLE_X: f32 = 176.0f32
+/// Git 图标按钮左缘（= SIDEBAR_VIEW_X + SIDEBAR_VIEW_SIZE + SIDEBAR_VIEW_GAP = 38）。
+pub const SCM_TOGGLE_X: f32 = 38.0f32
 
 pub const SCM_TOGGLE_SIZE: f32 = 24.0f32
 
@@ -75,10 +79,18 @@ pub fn sidebar_scm_toggle_hit(ed: &Editor, x: f32, y: f32): bool {
     return x >= SCM_TOGGLE_X && x < SCM_TOGGLE_X + SCM_TOGGLE_SIZE && y >= top && y < top + SCM_TOGGLE_SIZE
 }
 
-/// 顶栏侧栏折叠按钮命中（固定位于交通灯右侧，侧栏显示/隐藏时都可用）。
-pub fn chrome_toggle_hit(x: f32, y: f32): bool {
+/// 折叠按钮 x：侧栏展开时贴在侧栏岛右缘（岛右缘 - SIDEBAR_PAD - 按钮宽），
+/// 收起后滑回 `CHROME_TOGGLE_X`（让开交通灯与标签栏）；过渡期间随展开进度插值。
+pub fn chrome_toggle_x(ed: &Editor): f32 {
+    let expanded_x = ISLAND_MARGIN + sidebar_width(ed) - SIDEBAR_PAD - CHROME_TOGGLE_SIZE
+    return CHROME_TOGGLE_X + (expanded_x - CHROME_TOGGLE_X) * sidebar_progress(ed)
+}
+
+/// 顶栏侧栏折叠按钮命中（侧栏显示/隐藏时都可用，位置随侧栏宽度与展开进度变化）。
+pub fn chrome_toggle_hit(ed: &Editor, x: f32, y: f32): bool {
     let top = chrome_toggle_top()
-    return x >= CHROME_TOGGLE_X && x < CHROME_TOGGLE_X + CHROME_TOGGLE_SIZE && y >= top && y < top + CHROME_TOGGLE_SIZE
+    let tx = chrome_toggle_x(ed)
+    return x >= tx && x < tx + CHROME_TOGGLE_SIZE && y >= top && y < top + CHROME_TOGGLE_SIZE
 }
 
 /// 顶栏 hover 区域（带窗口宽度）：优先右上角运行/设置按钮，其余沿用 `chrome_hover_at`。
@@ -101,7 +113,7 @@ pub fn chrome_hover_at(ed: &Editor, x: f32, y: f32): i32 {
     if global_chip == 2i32 {
         return CHROME_HOVER_GLOBAL_BRANCH
     }
-    if chrome_toggle_hit(x, y) {
+    if chrome_toggle_hit(ed, x, y) {
         return CHROME_HOVER_TOGGLE
     }
     if new_tab_hit(ed, x, y) {
@@ -121,7 +133,7 @@ pub fn chrome_drag_at(ed: &Editor, x: f32, y: f32, width: f32): bool {
     if y < 0.0f32 || y >= CHROME_EVENT_H || x < 0.0f32 || (width > 0.0f32 && x >= width) {
         return false
     }
-    if global_bar_chip_hit(ed, x, y) != 0i32 || top_settings_hit(x, y, width) || top_run_hit(ed, x, y, width) || chrome_toggle_hit(x, y) || sidebar_files_toggle_hit(ed, x, y) || sidebar_scm_toggle_hit(ed, x, y) || new_tab_hit(ed, x, y) || tab_index_at(ed, x, y) >= 0i64 {
+    if global_bar_chip_hit(ed, x, y) != 0i32 || top_settings_hit(x, y, width) || top_run_hit(ed, x, y, width) || chrome_toggle_hit(ed, x, y) || sidebar_files_toggle_hit(ed, x, y) || sidebar_scm_toggle_hit(ed, x, y) || new_tab_hit(ed, x, y) || tab_index_at(ed, x, y) >= 0i64 {
         return false
     }
     return true

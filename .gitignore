@@ -7,6 +7,9 @@
 # ---- Rust / cargo 构建产物 ----
 /target
 
+# Linc 工作区本地配置（.linc/config.json、.linc/plugins 等运行时/个人设置）
+/.linc/
+
 # ---- lx build / run / test 的产物 ----
 # lx build/run 默认把 C 与可执行文件写在源文件同目录
 /*.c

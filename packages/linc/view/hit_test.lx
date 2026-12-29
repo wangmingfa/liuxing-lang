@@ -209,7 +209,7 @@ pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window
         if top_run_hit(ed, x, y, window_width) {
             return HitTarget::TopRun
         }
-        if chrome_toggle_hit(x, y) {
+        if chrome_toggle_hit(ed, x, y) {
             return HitTarget::SidebarToggle
         }
         if sidebar_files_toggle_hit(ed, x, y) {

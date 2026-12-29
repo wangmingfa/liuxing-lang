@@ -1422,8 +1422,6 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **统一正文视口与横向滚动条**（`view/scroll.lx`）：新增 `editor_text_viewport_x(ed)=editor_scroll_x+editor_gutter_width(ed)`、`editor_text_viewport_width(ed,width)=editor_scroll_width-editor_gutter_width(ed)`；`editor_h_max_scroll` 与 `editor_hscrollbar_geom` 共用，轨道 `track_x=editor_text_viewport_x+SCROLLBAR_INSET`、`track_w=viewport-2*SCROLLBAR_INSET`，拇指比例与拖拽映射同源，滚动条不再进入行号栏。
 - **折叠图标与命中**（`view/editor/fold.lx`）：常量 `FOLD_ICON_LEFT` 改为函数 `fold_icon_left(gutter_w)=gutter_w - CHAR_WIDTH - FOLD_ICON_SIZE*0.5`，图标始终居中在动态行号栏最后两列槽内；`fold_toggle_hit_at` 沿用动态宽度，右边界改为半开 `[x0,x1)` 不侵占正文首列。`view/shell.lx` 移除未使用的 `FOLD_ICON_LEFT` 导入。
 - **回归**：`interaction_check::check_horizontal_scroll` 断言轨道起点在正文视口内/宽度不超过视口/拇指起点不低于轨道起点、行号栏内 x 不命中横向滚动条，且悬停显示滚动条前后行号栏像素不变；新增 `check_dynamic_gutter_and_hscrollbar` 覆盖位数边界（9/999/1000/9999/10000）、99 行默认宽、1000 行加宽到 8 列后正文左缘/横向视口/折叠槽跟随、折叠右边界半开、切回短文档宽度回缩；无头 1100×760（1002 行）与 800×500（32 行）快照确认动态宽度与对齐。踩坑见 `docs/pitfalls/linc-gutter-dynamic-width-hscrollbar-v1.md`。
-
-
 ## 101. 2026-12-29 分支菜单搜索框光标白色闪烁与占位符垂直居中
 
 - **问题**：全局顶栏分支菜单顶部搜索框的占位符偏上、光标为强调蓝且静态常亮不闪烁。
@@ -1432,7 +1430,6 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - `app.lx::linc_on_tick` 的 530ms 光标闪烁节拍在 `global_menu_search_active()` 时翻转 `global_menu.search_caret_on` 并请求重绘；`blink_activity`（按键/IME/菜单/鼠标按下）同步重置为亮显；`editor.lx::global_menu_type_text`/`global_menu_backspace` 重置为亮显。
   - 搜索框占位符/输入文本 `<rich-spans>` 增加 `h="${fs}"`，把 1.2 倍行高盒改为字号高的紧凑盒，抵消基线在 1.2 行高下造成的可见墨迹上偏约 1.2pt，使文字与 `search` 图标、光标垂直居中；`lxui::form_control::input_box` 文本同样使用 `Style::default().h(config.font_size)`。
 - **回归**：`interaction_check::check_global_bar` 增加搜索光标像素颜色/显隐切换无文本抖动/输入退格重置光标断言；验证 `lx check packages/linc packages/lxui` 297 passed、`interaction_check=ok`、`lx fmt --check`、`cargo fmt --all --check` 与文档校验通过。
-
 ## 102. 2026-12-29 分支菜单搜索框光标定位与方向键/鼠标点击编辑
 
 - **问题**：全局顶栏分支菜单搜索框此前光标固定画在搜索图标右侧，输入文字后光标不跟随，也无法用左右方向键或鼠标点击调整光标位置。
@@ -1449,3 +1446,8 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **保持滚动的视口更新**（`editor.lx`）：新增 `set_viewport_lines_keep_scroll(lines)`——只改 `viewport_lines`，保留 `viewport_top` 与 `viewport_frac_px`（亚行像素偏移），不跟随光标；仅当 `viewport_top > 新 max_top`（收起面板视口变高导致可滚动上限变小）时钳制到新 `max_top` 并清零亚行偏移，避免底部露出空白；无活动文档时归零。原 `set_viewport_lines` 保留原语义（窗口 resize 时仍把光标拉回视口），既有行为与测试不变。
 - **调用路径**（`app.lx`）：① `linc_render_custom_into` 在 Git 日志展开动画期间（`git_log_opening`）用 `viewport_lines_for_ed_expanded`、动画结束回填与收起后（`git_log_visible || last_git_log_visible`）用 `viewport_lines_for_ed`，均走 `set_viewport_lines_keep_scroll`；动画结束触发 `force_render_next` 的逻辑同步改为检查返回 bool。② `linc_on_tick` 终端岛显隐导致 `viewport_lines_for_ed` 变化时改走 `set_viewport_lines_keep_scroll`。③ `linc_on_event` 拖动岛间隙（`island_resize_mode`）改面板高度同步可见行数时改走 `set_viewport_lines_keep_scroll`。为规避 `st.ed` 可变借用在实参/条件中与不可变读取重叠，先缓存 `git_visible_now`/`git_visible_prev` 并把 `viewport_lines_for_ed*` 结果存局部变量。
 - **回归**：`interaction_check::check_viewport_resize_keeps_code_position` 构造 120+ 行文档、`viewport_lines=30`、`viewport_top=81`、光标在 99 行：缩到 13 行后 `viewport_top=81`/`viewport_frac_px=0` 不变；前后渲染顶部 6 行正文区域逐像素一致（代码 y 坐标未动）；展开回 30 行仍保持 81；带 `viewport_frac_px=7.5` 时同样原样保留；滚动位置超出新 `max_top` 时钳制到底部并清零亚行偏移；普通 `set_viewport_lines` 仍把光标拉回视口（`viewport_top == doc_lines - 10`）。注：验证时主分支上 `check_top_actions_and_hud_hover` 在合并前 HEAD 已失败（与本次改动无关的并行分支菜单光标改动），因此用独立 `viewport_probe` 程序运行同一组断言输出 `viewport_probe=ok`，并跑 `lx check packages/linc` 75 passed、`lx fmt --check` 干净。踩坑见 `docs/pitfalls/linc-viewport-anchor-on-panel-resize-v1.md`。
+## 104. 2026-12-29 侧栏头部按钮换位贴边
+
+- **布局**：侧栏头部改为「文件/Git 切换胶囊贴左缘、折叠按钮贴右缘」。`view/chrome/controls.lx` 调整 `SIDEBAR_VIEW_X=12`、`SCM_TOGGLE_X=38`（胶囊左缘 = `ISLAND_MARGIN` 6 + `SIDEBAR_PAD` 4 + 胶囊内边距 2，与侧栏内容左内边距对齐）；新增 `chrome_toggle_x(ed)`：侧栏展开时 `expanded_x = ISLAND_MARGIN + sidebar_width(ed) - SIDEBAR_PAD - CHROME_TOGGLE_SIZE`（默认 178，按钮右缘距侧栏岛右缘 4pt，随拖拽宽度动态贴边），收起后回到 `CHROME_TOGGLE_X=70` 让开交通灯与标签栏，过渡期间按 `sidebar_progress` 在两者间插值。
+- **渲染与命中同步**：`view/chrome.lx::build_chrome_at` 用 `chrome_toggle_x(ed) + x_shift` 绘制折叠按钮（侧栏动画快速帧同样生效）；`chrome_toggle_hit(ed, x, y)` 改为接收 `&Editor` 并按同一动态 x 命中，`chrome_hover_at`、`chrome_drag_at` 与 `view/hit_test.lx`（`HitTarget::SidebarToggle`）同步传递 `ed`。
+- **回归**：`interaction_check::check_immersive_chrome` 断言 `SIDEBAR_VIEW_X`/`SCM_TOGGLE_X` 左缘贴齐、默认与拖宽后 `chrome_toggle_x` 贴右缘、展开/隐藏两态命中与图标像素；验证 `lx check packages/linc` 75 passed、`interaction_check=ok`、`lx fmt --check` 干净。

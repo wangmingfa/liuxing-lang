@@ -32,7 +32,7 @@ use @view::chrome::controls::CHROME_HOVER_NEW_TAB
 use @view::chrome::controls::CHROME_HOVER_SCM
 use @view::chrome::controls::CHROME_HOVER_TOGGLE
 use @view::chrome::controls::CHROME_TOGGLE_SIZE
-use @view::chrome::controls::CHROME_TOGGLE_X
+use @view::chrome::controls::chrome_toggle_x
 use @view::chrome::controls::SIDEBAR_VIEW_GAP
 use @view::chrome::controls::SIDEBAR_VIEW_PAD
 use @view::chrome::controls::SIDEBAR_VIEW_SIZE
@@ -54,7 +54,7 @@ fn build_chrome(ed: &Editor, theme: &Theme): Widget {
 
 pub fn build_chrome_at(ed: &Editor, theme: &Theme, x_shift: f32): Widget {
     let mut kids: Vec<Widget> = Vec::new()
-    // 侧栏折叠/展开按钮（位于交通灯右侧；隐藏侧栏后仍保留，用于重新展开）。
+    // 侧栏折叠/展开按钮（侧栏展开时贴侧栏岛右缘；隐藏后移到左侧用于重新展开）。
     let toggle_hovered = ed.chrome_hover == CHROME_HOVER_TOGGLE
     let mut toggle_bg: Color? = None
     if toggle_hovered {
@@ -64,12 +64,12 @@ pub fn build_chrome_at(ed: &Editor, theme: &Theme, x_shift: f32): Widget {
     let toggle_top = center_y - CHROME_TOGGLE_SIZE * 0.5f32
     let toggle_icon = if ed.show_sidebar { "sidebar" } else { "sidebar_collapsed" }
     let toggle_color = if toggle_hovered { theme.foreground } else { theme.muted_foreground }
-    kids.push(single(ui`<container direction="row" absolute left="${CHROME_TOGGLE_X + x_shift}" top="${toggle_top}" w="${CHROME_TOGGLE_SIZE}" h="${CHROME_TOGGLE_SIZE}" justify_center items_center rounded="6" bg="${toggle_bg}">
+    kids.push(single(ui`<container direction="row" absolute left="${chrome_toggle_x(ed) + x_shift}" top="${toggle_top}" w="${CHROME_TOGGLE_SIZE}" h="${CHROME_TOGGLE_SIZE}" justify_center items_center rounded="6" bg="${toggle_bg}">
         <icon src="${toggle_icon}" size="16" text_color="${toggle_color}"/>
     </container>`))
 
     // 侧栏视图切换：参照 Winc 活动栏的图标组，用「文件 / Git」两个并排图标在 EXPLORER 与
-    // Source Control 之间切换；图标组随侧栏展开进度淡入，窄于 0.86 时不画。
+    // Source Control 之间切换，贴侧栏左缘；图标组随侧栏展开进度淡入，窄于 0.86 时不画。
     let sp = sidebar_progress(ed)
     if sp >= 0.86f32 {
         let mut view_items: Vec<SegmentedSliderItem> = Vec::new()
