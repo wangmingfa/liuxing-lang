@@ -150,6 +150,7 @@ use @view::layout::viewport_lines_for
 use @view::layout::viewport_lines_for_ed
 use @view::layout::viewport_lines_for_ed_expanded
 use @view::editor::input::inline_blame_hit_at
+use @view::editor::input::inline_blame_gesture_is_click
 use @view::layout::git_log_panel_hit
 use @git::git_abs_path
 use @view::hit_target::HitTarget
@@ -522,6 +523,12 @@ struct LincState {
     drag_word_start_col: usize,
     drag_word_end_col: usize,
     drag_line_anchor: usize,
+    /// 内联 blame 按下后待判定的点击：抬起且位移在阈值内才打开对应提交日志；
+    /// 拖动超过阈值或选区变化则只做文本选择，不打开日志面板。
+    inline_blame_press: bool,
+    inline_blame_press_x: f32,
+    inline_blame_press_y: f32,
+    inline_blame_press_hash: str,
     click_prev_ms: i64,
     click_prev_x: f32,
     click_prev_y: f32,
@@ -1324,6 +1331,8 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             }
         }
         if mkind == MOUSE_DOWN && button == MOUSE_BUTTON_LEFT {
+            st.inline_blame_press = false
+            st.inline_blame_press_hash = ""
             if st.ed.clear_mouse_hover() {
                 changed = true
             }
@@ -1578,15 +1587,30 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                             changed = false
                         }
                         HitTarget::InlineBlame => {
-                            st.dragging = false
+                            // 内联 blame 区域与行尾虚拟空白重叠：按下时不立即打开 Git 日志，
+                            // 先像普通编辑区一样在行尾落光标并记录按下位置，由抬起时区分点击/拖动。
+                            st.ed.terminal_blur()
                             st.ed.git_log_filter_focus = false
-                            let ib_hash = st.ed.current_inline_blame_hash()
-                            if ib_hash.len() > 0usize {
-                                let opened = st.ed.open_git_log_for_hash(ib_hash)
-                                if opened {
-                                    st.ed.editor_focused = false
-                                    changed = true
-                                }
+                            st.ed.editor_focused = true
+                            st.inline_blame_press = true
+                            st.inline_blame_press_x = mx
+                            st.inline_blame_press_y = my
+                            st.inline_blame_press_hash = st.ed.current_inline_blame_hash()
+                            st.drag_select_mode = 0i32
+                            match editor_pos_at_in(&st.ed, mx, my, cur_w as f32) {
+                                Some(pos) => {
+                                    if st.ed.click_at(pos.line, pos.col) {
+                                        st.dragging = true
+                                        changed = true
+                                    } else {
+                                        st.dragging = false
+                                        st.inline_blame_press = false
+                                    }
+                                },
+                                None => {
+                                    st.dragging = false
+                                    st.inline_blame_press = false
+                                },
                             }
                         }
                         HitTarget::GitLogPanel => {
@@ -1957,6 +1981,9 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 }
             }
         } else if mkind == MOUSE_DRAG && st.dragging {
+            if st.inline_blame_press && !inline_blame_gesture_is_click(st.inline_blame_press_x, st.inline_blame_press_y, mx, my) {
+                st.inline_blame_press = false
+            }
             let top_y = lines_top()
             let bottom_y = top_y + (st.ed.viewport_lines as f32) * LINE_HEIGHT
             if my > bottom_y {
@@ -1980,6 +2007,9 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                     }
                     if moved_sel {
                         changed = true
+                        if st.inline_blame_press {
+                            st.inline_blame_press = false
+                        }
                     }
                 }
                 None => {}
@@ -1987,6 +2017,19 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         } else if mkind == MOUSE_UP {
             st.dragging = false
             st.scroll_drag_mode = 0i32
+            // 内联 blame：只在按下/抬起位移未超过阈值（且拖动中选区未变化）时视为点击，打开并定位提交日志。
+            let ib_was_press = st.inline_blame_press
+            let ib_press_ok = inline_blame_gesture_is_click(st.inline_blame_press_x, st.inline_blame_press_y, mx, my)
+            let ib_hash = st.inline_blame_press_hash + ""
+            st.inline_blame_press = false
+            st.inline_blame_press_hash = ""
+            if ib_was_press && ib_press_ok && ib_hash.len() > 0usize {
+                let opened = st.ed.open_git_log_for_hash(ib_hash)
+                if opened {
+                    st.ed.editor_focused = false
+                    changed = true
+                }
+            }
             let up_region = scroll_hover_region_at(&st.ed, mx, my, cur_w as f32, cur_h as f32)
             if st.ed.set_scroll_hover(up_region) {
                 changed = true
@@ -2269,6 +2312,10 @@ pub fn run_window(ed: Editor, width: i32, height: i32, x: i32?, y: i32?, boot_ls
         drag_word_start_col: 0usize,
         drag_word_end_col: 0usize,
         drag_line_anchor: 0usize,
+        inline_blame_press: false,
+        inline_blame_press_x: 0.0f32,
+        inline_blame_press_y: 0.0f32,
+        inline_blame_press_hash: "",
         click_prev_ms: 0i64,
         click_prev_x: 0.0f32,
         click_prev_y: 0.0f32,

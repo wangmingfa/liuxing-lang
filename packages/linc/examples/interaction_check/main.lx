@@ -198,6 +198,8 @@ use linc::view::scroll::sidebar_scroll_height_ed
 use linc::view::git_log::layout::GIT_LOG_BRANCH_MIN_W
 use linc::view::git_log::layout::GIT_LOG_BRANCH_MAX_W
 use linc::view::editor::input::inline_blame_hit_at
+use linc::view::editor::input::inline_blame_gesture_is_click
+use linc::view::editor::input::INLINE_BLAME_CLICK_SLOP
 use linc::view::chrome::controls::SCM_TOGGLE_X
 use linc::view::chrome::controls::SIDEBAR_VIEW_X
 use linc::view::chrome::controls::SIDEBAR_VIEW_SIZE
@@ -4099,12 +4101,36 @@ fn check_git_panels() {
     assert(btext.len() > 0usize && btext.contains("init: add a"))
     let y0 = lines_top() + LINE_HEIGHT * 0.5f32
     let sx = editor_origin_x(&ed) + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 3.0f32 + CHAR_WIDTH * 4.0f32
-    assert(inline_blame_hit_at(&ed, sx + CHAR_WIDTH * 3.0f32, y0, w))
+    let ib_x = sx + CHAR_WIDTH * 3.0f32
+    assert(inline_blame_hit_at(&ed, ib_x, y0, w))
     assert(!inline_blame_hit_at(&ed, editor_origin_x(&ed) + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH, y0, w))
-    match hit_test_in_height(&ed, sx + CHAR_WIDTH * 3.0f32, y0, w, h) {
+    match hit_test_in_height(&ed, ib_x, y0, w, h) {
         HitTarget::InlineBlame => {},
         _ => { assert(false) },
     }
+    // 点击/拖动判定：位移在容差内才算点击（打开 Git 日志），超过容差视为拖动（只选代码）。
+    assert(inline_blame_gesture_is_click(ib_x, y0, ib_x + INLINE_BLAME_CLICK_SLOP, y0 + INLINE_BLAME_CLICK_SLOP))
+    assert(!inline_blame_gesture_is_click(ib_x, y0, ib_x + INLINE_BLAME_CLICK_SLOP + 0.5f32, y0))
+    assert(!inline_blame_gesture_is_click(ib_x, y0, ib_x, y0 + INLINE_BLAME_CLICK_SLOP + 0.5f32))
+    // 内联 blame 落在行尾虚拟空白：从该处按下等同于行尾落光标，拖动向左可正常反向选中代码。
+    let ib_pos = match editor_pos_at_in(&ed, ib_x, y0, w) {
+        Some(p) => p,
+        None => { assert(false); Position::new(0usize, 0usize) },
+    }
+    assert(ib_pos.line == 0usize && ib_pos.col == 3usize)
+    let ib_hash = ed.current_inline_blame_hash()
+    assert(ib_hash.len() == 40usize)
+    assert(ed.click_at(ib_pos.line, ib_pos.col))
+    assert(ed.extend_selection_to(Position::new(0usize, 1usize)))
+    assert(ed.docs[0].selected_text() == "ne")
+    // 点击内联 blame 打开 Git 日志并定位到对应提交。
+    assert(ed.open_git_log_for_hash(ib_hash))
+    assert(ed.git_log_pending_open_hash == ib_hash)
+    pump_editor_async(&mut ed)
+    assert(ed.git_log_visible && ed.git_log_selected == ib_hash && ed.git_log_view.len() > 0usize)
+    let _ = ed.git_log_toggle_action()
+    // 恢复无选区光标状态，继续验证内联 blame 悬停提示（悬停只在无选区时显示）。
+    assert(ed.click_at(0usize, 0usize))
     assert(ed.set_inline_blame_hover(true, sx, y0))
     assert(ed.inline_blame_hover_hash.len() == 40usize && ed.inline_blame_hover_text.contains("Alice Tester"))
     assert(ed.set_inline_blame_hover(false, 0.0f32, 0.0f32))

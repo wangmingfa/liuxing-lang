@@ -138,6 +138,16 @@ pub fn editor_pos_at(ed: &Editor, x: f32, y: f32): Position? {
     return editor_pos_at_in(ed, x, y, 0.0f32)
 }
 
+/// 内联 blame 点击/拖动判定容差（逻辑像素）：按下到抬起位移不超过该值视为点击，
+/// 超过则视为拖动（用于拖动选代码，不触发打开 Git 日志）。
+pub const INLINE_BLAME_CLICK_SLOP: f32 = 3.0f32
+
+/// 内联 blame 手势是否为点击：按下点与当前点位移在容差内才返回 true。
+/// 调用方还需在拖动期间选区发生变化时清除待点击态，避免“拖动后松手仍打开日志”。
+pub fn inline_blame_gesture_is_click(down_x: f32, down_y: f32, x: f32, y: f32): bool {
+    return (x - down_x).abs() <= INLINE_BLAME_CLICK_SLOP && (y - down_y).abs() <= INLINE_BLAME_CLICK_SLOP
+}
+
 /// 内联 blame 文本命中（当前行行尾 4 空格之后到标注末尾）；只有光标行可见且存在标注时为真。
 pub fn inline_blame_hit_at(ed: &Editor, x: f32, y: f32, window_width: f32): bool {
     if !ed.has_active() {

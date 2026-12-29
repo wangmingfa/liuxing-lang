@@ -1345,3 +1345,12 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **问题**：真实入口 `main.lx` 默认 `root="."`（未传路径/仅打开文件时），全局顶栏项目胶囊用 `short_name(ed.workspace.root)` 得到 `"."`；状态栏 `breadcrumb` 因先解析绝对根而显示正常。
 - **修复**：`workspace.lx` 新增 `workspace_root_abs(root)`（非绝对路径按 `PWD` 拼成绝对后 `clean`）与 `workspace_root_name(root)`（取末级目录名，空名回退 `/`），`breadcrumb` 复用 `workspace_root_abs`；`view/chrome/global_bar.lx::global_bar_project_text` 改用 `workspace_root_name`，远程工作区仍优先远端根。相对根 `"."`、尾部斜杠与 `/` 都得到正确项目名。
 - **回归**：`interaction_check::check_global_bar` 断言 `Editor::new(".")` 的项目名长度 >1 且不为 `"."`、`workspace_root_name("/") == "/"`；项目菜单测试先清空从真实数据目录加载的最近工作区列表，避免条数影响键盘定位断言。
+
+## 92. 2026-12-29 内联 blame 点击/拖动分离
+
+- **问题**：内联 blame 文本位于当前行行尾虚拟空白处；原 `app.lx` 在鼠标按下命中 `HitTarget::InlineBlame` 时立即调用 `open_git_log_for_hash`，用户从该区域拖动想选代码时会误打开 Git 日志面板。
+- **手势判定**：`view/editor/input.lx` 新增 `INLINE_BLAME_CLICK_SLOP=3.0f32` 与 `inline_blame_gesture_is_click(down_x, down_y, x, y)`（横纵位移均不超过阈值才判定为点击）。
+- **鼠标按下**：`HitTarget::InlineBlame` 按下时不再立即打开日志：记录 `LincState.inline_blame_press`、按下坐标与 `inline_blame_press_hash = current_inline_blame_hash()`，并调用 `editor_pos_at_in` 得到行尾位置（内联 blame 落在行尾虚拟空白映射到行尾列）后 `click_at` 落光标、`dragging=true`，使后续拖动沿用正常选区扩展。
+- **拖动**：`MOUSE_DRAG` 命中待点击态时，若 `!inline_blame_gesture_is_click` 或 `extend_selection_to` 返回选区变化，则清除待点击态并继续按普通拖拽选区绘制，不打开日志。
+- **抬起**：`MOUSE_UP` 仅在待点击态仍存在、抬起位移仍在阈值内且按下时记录到非空提交 hash 时，调用 `open_git_log_for_hash(hash)`（清空待点击态并设 `editor_focused=false`），由既有异步列表加载流程把 `git_log_pending_open_hash` / `git_log_selected` 定位到对应提交；未提交行的内联 blame 点击不打开面板，拖动仍可正常选代码。
+- **回归**：`interaction_check::check_git_panels` 追加阈值边界断言（3.0 内为点击、3.5 外为拖动）、`editor_pos_at_in` 行尾锚点列位置、从内联 blame 向左扩展选区得到预期文本、`open_git_log_for_hash` 后的待打开/选中 hash 与列表加载，以及恢复光标后原有悬停提示回归；同步 README 对应描述。验证：`interaction_check=ok`、`lx check --no-cache packages/linc` 75 passed、`lx fmt --check` 干净。
