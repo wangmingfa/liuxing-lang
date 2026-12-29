@@ -14,7 +14,7 @@ use @view::layout::tabs_top
 use @view::layout::terminal_is_visible
 use @view::layout::terminal_top
 
-/// 侧栏隐藏时标签栏的起始 x：让开固定在左侧的折叠按钮（12..36，留 12px 间隔 → 48）。
+/// 侧栏隐藏时标签栏的起始 x：折叠按钮位于标签栏最左端（12..36），标签栏从按钮右侧 48 开始。
 pub const CHROME_TABS_LEFT_HIDDEN: f32 = 48.0f32
 
 pub const TAB_MIN_W: f32 = 96.0f32

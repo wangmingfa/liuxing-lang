@@ -1468,7 +1468,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **修复**：`lxui_crop_rgba` 改为 9 参数匹配切片 ABI（`dst,dst_len,dw,dh,src,src_len,src_stride,sx,sy`），并补边界校验（宽高/偏移/stride 正值、`dw*dh*4 <= dst_len`、`src_stride >= dw*4`、`(sx+dw)*4 <= src_stride`、末行末字节 `<= src_len`），非法输入安全返回全透明位图；越界/截断不再有内存越界风险。
 - **回归**：`packages/lxui/examples/stage8_render_baseline/main.lx` 新增 4×3 位图按 stride 裁剪 `(1,1)` 2×2 的像素/行列对齐断言，以及越界裁剪与截断源切片返回空白位图的断言；`lx run` 输出 `render_baseline=ok`。踩坑见 `docs/pitfalls/lxui-ffi-slice-abi-crop-crash-v1.md`。
 
-## 107. 2026-12-29 侧栏折叠按钮固定在第二层顶栏最左侧（方案 1）
+## 107. 2026-12-29 侧栏折叠按钮固定在第二层顶栏最左侧（方案 1，已被 §108 修正）
 
 - **需求**：用户反馈折叠按钮位置不合理（展开时贴侧栏右缘、收起后停在标签前），在 4 个方案中选择方案 1——固定在第二行最左侧，位置始终不动。
 - **布局**：
@@ -1477,4 +1477,14 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - 侧栏头部顺序改为 `[折叠按钮][文件/Git 切换胶囊]`：`SIDEBAR_VIEW_X=42`（按钮右缘 36 + 间隔 6），`SCM_TOGGLE_X=68`（胶囊外层左缘 40，与折叠按钮留 4pt 间隙）；侧栏视图切换仍随 `sidebar_progress >= 0.86` 淡入显示。
   - 侧栏隐藏时标签栏起点 `CHROME_TABS_LEFT_HIDDEN` 从 104 改为 48（按钮右缘 36 + 12pt 间隔），`tabs_left(ed)` 在 48 与右岛起点之间随 `sidebar_progress` 插值。
 - **回归**：`interaction_check::check_immersive_chrome` 更新断言：`CHROME_TOGGLE_X==12` 且等于 `ISLAND_MARGIN+SIDEBAR_PAD+2` 与 `TRAFFIC_LIGHT_X`；`SIDEBAR_VIEW_X==42`、`SCM_TOGGLE_X==68`、折叠按钮与切换胶囊/标签不重叠；侧栏拖宽 `sidebar_width=260` 后 `chrome_toggle_x` 不变；收起后 `hidden_toggle_x == toggle_x` 与 `CHROME_TABS_LEFT_HIDDEN==48`，按钮命中仍存在；展开/收起两态图标像素均在固定左侧位置可见。
+- **验证**：`lx check packages/linc` 75 passed；`interaction_check=ok`；`lx fmt --check` 干净。
+
+## 108. 2026-12-29 修正折叠按钮定位：展开贴文件面板右上角，收起放标签栏最左端
+
+- **需求**：用户指出 §107 方案 1 改错：未折叠（侧栏展开）时折叠按钮仍应位于文件面板右上角，折叠后才像当前截图的折叠态那样放到标签栏最左边。
+- **最终布局**：
+  - 侧栏展开时：折叠按钮贴侧栏岛右上角，`chrome_toggle_x(ed) = ISLAND_MARGIN + sidebar_width(ed) - SIDEBAR_PAD - CHROME_TOGGLE_SIZE`（默认 178，随侧栏拖宽保持贴右缘）；文件/Git 切换胶囊贴侧栏左缘，`SIDEBAR_VIEW_X=12`、`SCM_TOGGLE_X=38`。
+  - 侧栏收起时：折叠按钮位于第二层顶栏最左侧 `CHROME_TOGGLE_X=12`（与交通灯/文件树箭头列左对齐），标签栏起点 `CHROME_TABS_LEFT_HIDDEN=48`（按钮右缘 36 + 12pt 间隔），视觉上按钮位于标签栏最左端；动画期间按钮 x 与标签栏起点随 `sidebar_progress` 在展开/收起位置间插值。
+  - 命中区域 `chrome_toggle_hit` 与渲染 `build_chrome_at` 共用 `chrome_toggle_x(ed)`。
+- **回归**：`interaction_check::check_immersive_chrome` 断言展开时 `chrome_toggle_x==178`（拖宽 260 后为 238）、文件/Git 切 12/38 且不与按钮重叠；收起后 `chrome_toggle_x==12`、`CHROME_TABS_LEFT_HIDDEN==48`、旧展开位置不再命中、新左侧位置命中，两态图标像素均可见。
 - **验证**：`lx check packages/linc` 75 passed；`interaction_check=ok`；`lx fmt --check` 干净。

@@ -54,7 +54,7 @@ fn build_chrome(ed: &Editor, theme: &Theme): Widget {
 
 pub fn build_chrome_at(ed: &Editor, theme: &Theme, x_shift: f32): Widget {
     let mut kids: Vec<Widget> = Vec::new()
-    // 侧栏折叠/展开按钮：固定在第二层顶栏最左侧，展开/收起都不移动。
+    // 侧栏折叠/展开按钮：侧栏展开时贴侧栏岛右上角，收起后移到第二层顶栏最左侧（标签栏最左端）。
     let toggle_hovered = ed.chrome_hover == CHROME_HOVER_TOGGLE
     let mut toggle_bg: Color? = None
     if toggle_hovered {
@@ -69,7 +69,7 @@ pub fn build_chrome_at(ed: &Editor, theme: &Theme, x_shift: f32): Widget {
     </container>`))
 
     // 侧栏视图切换：参照 Winc 活动栏的图标组，用「文件 / Git」两个并排图标在 EXPLORER 与
-    // Source Control 之间切换，位于固定折叠按钮右侧；图标组随侧栏展开进度淡入，窄于 0.86 时不画。
+    // Source Control 之间切换，贴侧栏左缘；图标组随侧栏展开进度淡入，窄于 0.86 时不画。
     let sp = sidebar_progress(ed)
     if sp >= 0.86f32 {
         let mut view_items: Vec<SegmentedSliderItem> = Vec::new()
