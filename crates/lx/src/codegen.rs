@@ -5502,6 +5502,26 @@ impl Codegen {
         Some(first)
     }
 
+    /// 把源码里 `UiTasks` 这类简写名解析到已登记的（可能带包前缀的）泛型类型键。
+    /// 精确命中优先，其次按 `__Name` 后缀唯一匹配；跨包泛型类型在 prog 中已扁平化
+    /// 改名为 `pkg__mod__Name`，这里必须还原到真实键才能实例化与查找方法。
+    fn qualified_generic_name(&self, name: &str) -> Option<String> {
+        if self.generic_structs.contains_key(name) || self.generic_enums.contains_key(name) {
+            return Some(name.to_string());
+        }
+        let suffix = format!("__{name}");
+        let mut hits = self
+            .generic_structs
+            .keys()
+            .chain(self.generic_enums.keys())
+            .filter(|k| k.ends_with(&suffix));
+        let first = hits.next()?.clone();
+        if hits.next().is_some() {
+            return None;
+        }
+        Some(first)
+    }
+
     fn dyn_key(tr: &str, bindings: &[(String, CTy)]) -> String {
         dyn_key_of(tr, bindings)
     }
@@ -6036,19 +6056,22 @@ impl Codegen {
                     self.ensure_map(&k, &CTy::Bool);
                     return Some(CTy::Map(Box::new(k), Box::new(CTy::Bool)));
                 }
-                if self.generic_structs.contains_key(name) {
-                    let mut ats = Vec::new();
-                    for a in args {
-                        ats.push(self.cty_of(a)?);
+                let gname = self.qualified_generic_name(name);
+                if let Some(rname) = &gname {
+                    if self.generic_structs.contains_key(rname) {
+                        let mut ats = Vec::new();
+                        for a in args {
+                            ats.push(self.cty_of(a)?);
+                        }
+                        return self.instantiate_struct(rname, &ats).map(CTy::Named);
                     }
-                    return self.instantiate_struct(name, &ats).map(CTy::Named);
-                }
-                if self.generic_enums.contains_key(name) {
-                    let mut ats = Vec::new();
-                    for a in args {
-                        ats.push(self.cty_of(a)?);
+                    if self.generic_enums.contains_key(rname) {
+                        let mut ats = Vec::new();
+                        for a in args {
+                            ats.push(self.cty_of(a)?);
+                        }
+                        return self.instantiate_enum(rname, &ats).map(CTy::Named);
                     }
-                    return self.instantiate_enum(name, &ats).map(CTy::Named);
                 }
                 None
             }
@@ -29854,7 +29877,12 @@ static void __N___clear(__N__ *m) {
         }
     }
 
-    fn infer_generic(&self, f: &FnDecl, arg_tys: &[Option<CTy>]) -> HashMap<String, CTy> {
+    fn infer_generic(
+        &self,
+        f: &FnDecl,
+        arg_tys: &[Option<CTy>],
+        expected: Option<&CTy>,
+    ) -> HashMap<String, CTy> {
         let gens: Vec<String> = f.generics.iter().map(|g| g.name.clone()).collect();
         let mut map = HashMap::new();
         for (i, p) in f.params.iter().enumerate() {
@@ -29863,6 +29891,11 @@ static void __N___clear(__N__ *m) {
                 continue;
             };
             self.unify_type(pt, at, &gens, &mut map);
+        }
+        // `new_ui_tasks_empty<C>()` 这类只有返回类型携带泛型实参的调用，
+        // 需要借助上下文期望类型（全局变量/局部量类型标注、实参形参类型）反推。
+        if let (Some(rt), Some(exp)) = (f.ret.as_ref(), expected) {
+            self.unify_type(rt, exp, &gens, &mut map);
         }
         map
     }
@@ -37612,7 +37645,7 @@ static void __N___clear(__N__ *m) {
                     }
                     if let Some(f) = self.generic_fns.get(n).cloned() {
                         let tys: Vec<Option<CTy>> = args.iter().map(|a| self.peek_ty(a)).collect();
-                        let map = self.infer_generic(&f, &tys);
+                        let map = self.infer_generic(&f, &tys, None);
                         for g in &f.generics {
                             if !map.contains_key(&g.name) {
                                 return None;
@@ -44380,7 +44413,7 @@ static void __N___clear(__N__ *m) {
                 let (x, _) = self.expr(&args[0]);
                 (format!("lx_deadline_in((int64_t)({x}))"), Some(CTy::I64))
             }
-            _ => return self.call_user_fn(name.clone(), callee, args, span),
+            _ => return self.call_user_fn(name.clone(), callee, args, span, expected),
         }
     }
     fn gen_net_unix_fd_sync_builtin(
@@ -45604,6 +45637,7 @@ static void __N___clear(__N__ *m) {
         callee: &Expr,
         args: &[Expr],
         span: Span,
+        expected: Option<CTy>,
     ) -> (String, Option<CTy>) {
         // 泛型函数：先按实参推断类型参数，再取（或生成）特化实例
         if let Some(f) = self.generic_fns.get(&name).cloned() {
@@ -45612,7 +45646,7 @@ static void __N___clear(__N__ *m) {
                 vals.push(self.expr(a));
             }
             let tys: Vec<Option<CTy>> = vals.iter().map(|(_, t)| t.clone()).collect();
-            let map = self.infer_generic(&f, &tys);
+            let map = self.infer_generic(&f, &tys, expected.as_ref());
             let Some(cname) = self.instantiate_generic(&name, &map, span) else {
                 return ("0".to_string(), None);
             };

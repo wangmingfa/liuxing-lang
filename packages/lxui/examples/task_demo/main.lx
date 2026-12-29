@@ -2,6 +2,7 @@
 use lxui::task::TaskOutcome
 use lxui::task::UiTasks
 use lxui::task::new_ui_tasks
+use lxui::task::new_ui_tasks_empty
 use lxui::task::watch
 use lxui::task::spawn_process_task
 use lxui::async_job::clear_process_backend
@@ -79,6 +80,9 @@ fn fake_terminate(handle: i64) {
         fake_procs[idx as usize].polls_left = 0i32
     }
 }
+
+// 全局持有 UiTasks<C>（声明可位于 C 定义之前）：用 new_ui_tasks_empty 按期望返回类型推断 C。
+let mut g_demo_tasks: UiTasks<Demo> = new_ui_tasks_empty()
 
 struct Demo {
     value: i32,
@@ -212,5 +216,28 @@ fn main() {
         g3 += 1
     }
     assert(st.proc_state == 2i32 && st.events == 6i64 && tasks.entry_count() == 0usize)
+    // 8) 全局 UiTasks + new_ui_tasks_empty：可 watch/poll 回调，并支持 cancel_key/active_count
+    let gh = spawn_blocking { 77 }
+    let _ = watch(&mut g_demo_tasks, gh, Some("global-ok"), 0i64, on_calc)
+    let mut g4 = 0
+    while g_demo_tasks.active_count() > 0usize && g4 < 1000 {
+        let _ = g_demo_tasks.poll(&mut st, 100i64)
+        g4 += 1
+    }
+    assert(st.value == 77i32 && st.events == 7i64 && g_demo_tasks.active_count() == 0usize)
+    let gk = spawn_blocking {
+        let mut spin = 0
+        while !check_cancelled() { spin += 1 }
+        88
+    }
+    let _ = watch(&mut g_demo_tasks, gk, Some("global-cancel"), 0i64, on_calc)
+    g_demo_tasks.cancel_key("global-cancel")
+    assert(g_demo_tasks.active_count() == 0usize)
+    let mut g5 = 0
+    while g_demo_tasks.entry_count() > 0usize && g5 < 1000 {
+        let _ = g_demo_tasks.poll(&mut st, 100i64)
+        g5 += 1
+    }
+    assert(st.value == 77i32 && st.events == 7i64 && g_demo_tasks.entry_count() == 0usize)
     println("task_demo=ok")
 }

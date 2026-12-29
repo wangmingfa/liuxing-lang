@@ -84,6 +84,12 @@ pub fn new_ui_tasks<C>(_ctx: &mut C): UiTasks<C> {
     return out
 }
 
+/// 不依赖界面上下文构造空任务队列，供全局变量初始化或运行时初始化使用。
+pub fn new_ui_tasks_empty<C>(): UiTasks<C> {
+    let out: UiTasks<C> = UiTasks { next_id: 0, entries: Vec::new(), jobs: new_async_jobs(), procs: Vec::new() }
+    return out
+}
+
 /// 接管一个已经通过 `spawn_blocking` 提交的任务。
 /// - `key = Some("scm/status")` 时同 key 只保留最新任务：旧任务立即标记取消，
 ///   不触发回调；
@@ -373,6 +379,54 @@ impl<C> UiTasks<C> {
             }
             pi = pi + 1usize
         }
+    }
+
+    /// 请求取消指定 key 的所有在途任务（用于关闭面板/切换上下文）。
+    fn cancel_key(&mut self, key: str) {
+        let mut i = 0usize
+        while i < self.entries.len() {
+            let mut same = false
+            match self.entries[i].key {
+                Some(k) => { if k == key { same = true } },
+                None => {}
+            }
+            if same {
+                self.entries[i].cancel_requested = true
+            }
+            i = i + 1usize
+        }
+        let mut pi = 0usize
+        while pi < self.procs.len() {
+            let mut same = false
+            match self.procs[pi].key {
+                Some(k) => { if k == key { same = true } },
+                None => {}
+            }
+            if same {
+                self.procs[pi].cancel_requested = true
+            }
+            pi = pi + 1usize
+        }
+    }
+
+    /// 排除已请求取消、等待下一帧清理的条目后的在途任务数。
+    fn active_count(&self): usize {
+        let mut n = 0usize
+        let mut i = 0usize
+        while i < self.entries.len() {
+            if !self.entries[i].cancel_requested {
+                n = n + 1usize
+            }
+            i = i + 1usize
+        }
+        let mut pi = 0usize
+        while pi < self.procs.len() {
+            if !self.procs[pi].cancel_requested {
+                n = n + 1usize
+            }
+            pi = pi + 1usize
+        }
+        return n
     }
 
     /// 请求取消全部任务（窗口关闭/退出时调用；不等待后台线程）。

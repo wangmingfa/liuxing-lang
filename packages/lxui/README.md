@@ -125,12 +125,12 @@ fn collapsing_panel(show_sidebar: bool): Widget {
 
 在 `async_job.lx` 的非阻塞子进程标准之上，`lxui::task` 提供**后台执行 + UI 线程回调**的统一入口，业务侧不需要自己维护 slot/generation/轮询状态机。
 
-- **调用方式**：在业务动作里 `let h = spawn_blocking { ... }` 提交后台工作（返回 `TaskHandle<T>`），再 `watch(&mut tasks, h, Some("key"), timeout_ms, on_done)` 登记；每帧在 UI 线程 `tasks.poll(&mut state, now_ms)`，返回本帧处理的回调数，`>0` 时可请求重绘。回调签名固定为 `fn mut(&mut C, TaskOutcome<T>)`（`Ok(v)`/`Failed(msg)`/`Cancelled`/`TimedOut`），只由 `poll` 在 UI 线程调用一次。
-- **覆盖 / 取消 / 超时 / 状态查询**：同一 `key` 重复 `watch` 会标记旧任务取消且不再回调（最新覆盖语义）；`tasks.cancel(id)` 取消指定任务，`tasks.cancel_all()` 在窗口关闭时清空；`timeout_ms > 0` 从首次 `poll` 起计时，到点回调 `TimedOut`；`tasks.is_pending(id)` / `tasks.slot_pending(key)` 可用于界面 loading，`entry_count()` 用于诊断。`TASK_POLL_BUDGET=32` 限制单帧最多派发事件数。
+- **调用方式**：在业务动作里 `let h = spawn_blocking { ... }` 提交后台工作（返回 `TaskHandle<T>`），再 `watch(&mut tasks, h, Some("key"), timeout_ms, on_done)` 登记；每帧在 UI 线程 `tasks.poll(&mut state, now_ms)`，返回本帧处理的回调数，`>0` 时可请求重绘。回调签名固定为 `fn mut(&mut C, TaskOutcome<T>)`（`Ok(v)`/`Failed(msg)`/`Cancelled`/`TimedOut`），只由 `poll` 在 UI 线程调用一次。队列可用 `new_ui_tasks()` 局部创建，也可用 `new_ui_tasks_empty<C>()` 初始化全局/静态持有：`let mut g_tasks: UiTasks<App> = new_ui_tasks_empty()`（无参泛型需通过左侧类型标注或返回值期望类型推断 `C`；不要用 `Option<UiTasks<C>>` 全局再 `match` 出来用，`match` 会复制载荷导致 `poll` 改不到队列本身）。
+- **覆盖 / 取消 / 超时 / 状态查询**：同一 `key` 重复 `watch` 会标记旧任务取消且不再回调（最新覆盖语义）；`tasks.cancel(id)` 取消指定任务，`tasks.cancel_key(key)` 按 key 取消一组任务，`tasks.cancel_all()` 在窗口关闭时清空；`timeout_ms > 0` 从首次 `poll` 起计时，到点回调 `TimedOut`；`tasks.is_pending(id)` / `tasks.slot_pending(key)` 可用于界面 loading，`active_count()` 用于判断是否仍有未取消的在途任务，`entry_count()` 用于诊断。`TASK_POLL_BUDGET=32` 限制单帧最多派发事件数。
 - **子进程任务**：`spawn_process_task(&mut tasks, command, key, timeout_ms, on_done)` 复用同一套 watch/取消/超时/loading 语义，内部走 `AsyncJobs` 平台非阻塞后端；回调结果 `TaskOutcome<ProcessOutput>`，`ProcessOutput { code, stdout, stderr }`（当前 `stdout` 含合并输出，`stderr` 预留给后续分流）。由于 lx 内置 `spawn_process` 名称占用，API 命名为 `spawn_process_task`。
 - **运行时约定**：`watch` 在登记时对句柄做 `retain_watch` + `detach` 并通过闭包观察引用保活，完成/取消/超时后 `release_watch`；底层 `TaskHandle` 新增非阻塞方法 `is_finished`/`has_failed`/`was_cancelled`/`failure_message`/`try_take`，只有 `done && owner_released && watch_refs == 0` 时才释放句柄，避免 UI 线程等待后台线程。禁止在 UI 回调里 `.await` 任务句柄或直接丢弃未完成句柄。
-- **v1 边界**：`UiTasks<C>` 需由应用主循环/入口函数作为局部值持有（当前编译器不支持把它放进全局变量、普通结构体字段或普通顶层函数参数）；回调必须通过 `&mut C` 改状态，不要在闭包里捕获 UI 对象；`spawn_blocking` 需在业务调用点直接写出，不能包进接受 `fn():T` 的包装函数（会绕过闭包 share 检查）。
-- **示例与回归**：`packages/lxui/examples/task_demo/` 覆盖基础后台计算、同 key 最新覆盖、显式取消、协作超时、后台 panic 失败、假后端子进程成功与缺后端失败；`crates/lx/src/codegen.rs::tests::task_handle_nonblocking_helpers_generated` 校验运行时协议。
+- **持有方式与边界**：`UiTasks<C>` 可作为入口局部值，也可通过 `new_ui_tasks_empty<C>()` 放进全局变量（编译器支持全局与局部持有跨包泛型结构体，并支持按期望返回类型反推无参泛型）；仍不支持作为普通结构体字段或普通顶层函数参数。全局队列是单所有者的：若有多个 `C` 实例/测试会在同一进程共享进程全局，创建新实例时应 `cancel_all()` 隔离旧任务——Linc 的 `Editor::new` 即按此约定清理全局 `g_linc_tasks`。回调必须通过 `&mut C` 改状态，不要在闭包里捕获 UI 对象；`spawn_blocking` 需在业务调用点直接写出，不能包进接受 `fn():T` 的包装函数（会绕过闭包 share 检查）。
+- **示例与回归**：`packages/lxui/examples/task_demo/` 覆盖基础后台计算、同 key 最新覆盖、显式取消、协作超时、后台 panic 失败、假后端子进程成功与缺后端失败，以及全局 `UiTasks<Demo>` + `new_ui_tasks_empty` 的 watch/poll/`cancel_key`/`active_count`；`crates/lx/src/codegen.rs::tests::task_handle_nonblocking_helpers_generated` 校验运行时协议。
 
 ### 默认日志
 
