@@ -1,0 +1,262 @@
+// 默认滚动条外观与几何（对齐 Linc 的细胶囊滑块）：仅画 6px 圆角滑块、不画轨道；
+// 悬停/拖拽时向右缘保持 2px 不变、向左（横向则向上）加宽到 8px 并提亮。
+// 坐标均为逻辑像素；滑块长度与位置按内容/视口/当前偏移比例计算，始终留在轨道内。
+
+use @color::Color
+use @theme::Theme
+
+/// 常态滑块宽度（逻辑像素）。
+pub const SCROLLBAR_WIDTH: f32 = 6.0f32
+
+/// 滑块悬停/拖拽加宽后的宽度。
+pub const SCROLLBAR_HOVER_WIDTH: f32 = 8.0f32
+
+/// 滑块右缘/下缘与所在视口边界的间距。
+pub const SCROLLBAR_RIGHT: f32 = 2.0f32
+
+/// 滑块轨道两端内缩。
+pub const SCROLLBAR_INSET: f32 = 4.0f32
+
+/// 滑块最小长度（避免长内容下滑块过短不可抓）。
+pub const SCROLLBAR_MIN_THUMB: f32 = 12.0f32
+
+/// 悬停提亮混合比例：常态 border_strong → 与 muted_foreground 混合 60%。
+pub const SCROLLBAR_HOVER_MIX: f32 = 0.6f32
+
+/// 滚动条滑块几何（逻辑像素）。`max_scroll` 为当前轴最大逻辑滚动量。
+pub copy struct ScrollbarGeom {
+    pub vertical: bool,
+    pub view_x: f32,
+    pub view_y: f32,
+    pub view_w: f32,
+    pub view_h: f32,
+    pub track_x: f32,
+    pub track_y: f32,
+    pub track_w: f32,
+    pub track_h: f32,
+    pub thumb_x: f32,
+    pub thumb_y: f32,
+    pub thumb_w: f32,
+    pub thumb_h: f32,
+    pub max_scroll: f32,
+}
+
+fn clamp01(v: f32): f32 {
+    if v < 0.0f32 {
+        return 0.0f32
+    }
+    if v > 1.0f32 {
+        return 1.0f32
+    }
+    return v
+}
+
+/// 纵向滚动条几何：`content_h`/`scroll` 为逻辑像素；内容不溢出时 `max_scroll=0`。
+pub fn scrollbar_geom_vertical(view_x: f32, view_y: f32, view_w: f32, view_h: f32, content_h: f32, scroll: f32): ScrollbarGeom {
+    let mut vh = view_h
+    if vh < 0.0f32 {
+        vh = 0.0f32
+    }
+    let mut ch = content_h
+    if ch < vh {
+        ch = vh
+    }
+    let max_scroll = (ch - vh).max(0.0f32)
+    let track_x = view_x + view_w - SCROLLBAR_RIGHT - SCROLLBAR_WIDTH
+    let track_y = view_y + SCROLLBAR_INSET
+    let track_w = SCROLLBAR_WIDTH
+    let mut track_h = vh - SCROLLBAR_INSET * 2.0f32
+    if track_h < 0.0f32 {
+        track_h = 0.0f32
+    }
+    let mut thumb_h = track_h
+    if ch > vh && ch > 0.0f32 && track_h > 0.0f32 {
+        thumb_h = track_h * vh / ch
+        if thumb_h < SCROLLBAR_MIN_THUMB {
+            thumb_h = SCROLLBAR_MIN_THUMB
+        }
+        if thumb_h > track_h {
+            thumb_h = track_h
+        }
+    }
+    let mut frac = 0.0f32
+    if max_scroll > 0.0f32 {
+        frac = clamp01(scroll / max_scroll)
+    }
+    let mut thumb_y = track_y
+    if track_h > thumb_h {
+        thumb_y = track_y + (track_h - thumb_h) * frac
+    }
+    return ScrollbarGeom {
+        vertical: true,
+        view_x: view_x,
+        view_y: view_y,
+        view_w: view_w,
+        view_h: vh,
+        track_x: track_x,
+        track_y: track_y,
+        track_w: track_w,
+        track_h: track_h,
+        thumb_x: track_x,
+        thumb_y: thumb_y,
+        thumb_w: SCROLLBAR_WIDTH,
+        thumb_h: thumb_h,
+        max_scroll: max_scroll,
+    }
+}
+
+/// 横向滚动条几何：`content_w`/`scroll` 为逻辑像素；内容不溢出时 `max_scroll=0`。
+pub fn scrollbar_geom_horizontal(view_x: f32, view_y: f32, view_w: f32, view_h: f32, content_w: f32, scroll: f32): ScrollbarGeom {
+    let mut vw = view_w
+    if vw < 0.0f32 {
+        vw = 0.0f32
+    }
+    let mut vh = view_h
+    if vh < 0.0f32 {
+        vh = 0.0f32
+    }
+    let mut cw = content_w
+    if cw < vw {
+        cw = vw
+    }
+    let max_scroll = (cw - vw).max(0.0f32)
+    let track_x = view_x + SCROLLBAR_INSET
+    let track_y = view_y + vh - SCROLLBAR_RIGHT - SCROLLBAR_WIDTH
+    let mut track_w = vw - SCROLLBAR_INSET * 2.0f32
+    if track_w < 0.0f32 {
+        track_w = 0.0f32
+    }
+    let track_h = SCROLLBAR_WIDTH
+    let mut thumb_w = track_w
+    if cw > vw && cw > 0.0f32 && track_w > 0.0f32 {
+        thumb_w = track_w * vw / cw
+        if thumb_w < SCROLLBAR_MIN_THUMB {
+            thumb_w = SCROLLBAR_MIN_THUMB
+        }
+        if thumb_w > track_w {
+            thumb_w = track_w
+        }
+    }
+    let mut frac = 0.0f32
+    if max_scroll > 0.0f32 {
+        frac = clamp01(scroll / max_scroll)
+    }
+    let mut thumb_x = track_x
+    if track_w > thumb_w {
+        thumb_x = track_x + (track_w - thumb_w) * frac
+    }
+    return ScrollbarGeom {
+        vertical: false,
+        view_x: view_x,
+        view_y: view_y,
+        view_w: vw,
+        view_h: vh,
+        track_x: track_x,
+        track_y: track_y,
+        track_w: track_w,
+        track_h: track_h,
+        thumb_x: thumb_x,
+        thumb_y: track_y,
+        thumb_w: thumb_w,
+        thumb_h: SCROLLBAR_WIDTH,
+        max_scroll: max_scroll,
+    }
+}
+
+/// 纵向滚动条轨道命中（含左右各 2px 热区，便于抓取）。
+pub fn scrollbar_hit_vertical(g: &ScrollbarGeom, x: f32, y: f32): bool {
+    if g.max_scroll <= 0.0f32 || g.track_h <= 0.0f32 {
+        return false
+    }
+    return x >= g.track_x - 2.0f32 && x <= g.track_x + g.track_w + 2.0f32 && y >= g.track_y && y <= g.track_y + g.track_h
+}
+
+/// 纵向滑块悬停命中（含加宽后的左侧 2px 区域）。
+pub fn scrollbar_thumb_hover_vertical(g: &ScrollbarGeom, x: f32, y: f32): bool {
+    if g.max_scroll <= 0.0f32 {
+        return false
+    }
+    let extra = SCROLLBAR_HOVER_WIDTH - SCROLLBAR_WIDTH
+    return x >= g.track_x - extra && x <= g.track_x + SCROLLBAR_WIDTH && y >= g.thumb_y && y <= g.thumb_y + g.thumb_h
+}
+
+/// 横向滚动条轨道命中（含上下各 2px 热区）。
+pub fn scrollbar_hit_horizontal(g: &ScrollbarGeom, x: f32, y: f32): bool {
+    if g.max_scroll <= 0.0f32 || g.track_w <= 0.0f32 {
+        return false
+    }
+    return x >= g.track_x && x <= g.track_x + g.track_w && y >= g.track_y - 2.0f32 && y <= g.track_y + g.track_h + 2.0f32
+}
+
+/// 横向滑块悬停命中（含加宽后的上侧 2px 区域）。
+pub fn scrollbar_thumb_hover_horizontal(g: &ScrollbarGeom, x: f32, y: f32): bool {
+    if g.max_scroll <= 0.0f32 {
+        return false
+    }
+    let extra = SCROLLBAR_HOVER_WIDTH - SCROLLBAR_WIDTH
+    return x >= g.thumb_x && x <= g.thumb_x + g.thumb_w && y >= g.track_y - extra && y <= g.track_y + SCROLLBAR_WIDTH
+}
+
+/// 纵向按下时拇指内的抓取偏移；点在轨道空白处则取滑块中心（按下即跳到该位置）。
+pub fn scrollbar_grab_vertical(g: &ScrollbarGeom, y: f32): f32 {
+    if y >= g.thumb_y && y <= g.thumb_y + g.thumb_h {
+        return y - g.thumb_y
+    }
+    return g.thumb_h * 0.5f32
+}
+
+/// 横向按下时拇指内的抓取偏移。
+pub fn scrollbar_grab_horizontal(g: &ScrollbarGeom, x: f32): f32 {
+    if x >= g.thumb_x && x <= g.thumb_x + g.thumb_w {
+        return x - g.thumb_x
+    }
+    return g.thumb_w * 0.5f32
+}
+
+/// 按指针 y 反算纵向滚动偏移（夹在 0..max_scroll）。
+pub fn scrollbar_offset_vertical(g: &ScrollbarGeom, y: f32, grab: f32): f32 {
+    if g.max_scroll <= 0.0f32 {
+        return 0.0f32
+    }
+    let travel = g.track_h - g.thumb_h
+    if travel <= 0.0f32 {
+        return 0.0f32
+    }
+    let mut top = y - grab
+    if top < g.track_y {
+        top = g.track_y
+    }
+    if top > g.track_y + travel {
+        top = g.track_y + travel
+    }
+    let frac = (top - g.track_y) / travel
+    return clamp01(frac) * g.max_scroll
+}
+
+/// 按指针 x 反算横向滚动偏移（夹在 0..max_scroll）。
+pub fn scrollbar_offset_horizontal(g: &ScrollbarGeom, x: f32, grab: f32): f32 {
+    if g.max_scroll <= 0.0f32 {
+        return 0.0f32
+    }
+    let travel = g.track_w - g.thumb_w
+    if travel <= 0.0f32 {
+        return 0.0f32
+    }
+    let mut left = x - grab
+    if left < g.track_x {
+        left = g.track_x
+    }
+    if left > g.track_x + travel {
+        left = g.track_x + travel
+    }
+    let frac = (left - g.track_x) / travel
+    return clamp01(frac) * g.max_scroll
+}
+
+/// 滚动条滑块颜色：常态取主题 border_strong，悬停/拖拽与 muted_foreground 混合提亮。
+pub fn scrollbar_thumb_color(theme: &Theme, hot: bool): Color {
+    if hot {
+        return theme.border_strong.mix(&theme.muted_foreground, SCROLLBAR_HOVER_MIX)
+    }
+    return theme.border_strong
+}

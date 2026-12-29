@@ -480,6 +480,10 @@ pub struct Widget {
     pub scroll_y: i32,
     /// 交叉方向也可滚动：内容尺寸不撑大自身。
     pub both_axes: bool,
+    /// 滚动条显式内容尺寸（逻辑像素；None 使用布局内容 extent，供应用按自定义内容高度绘制/命中）。
+    pub scroll_extent: (f32, f32)?,
+    /// 滚动条悬停/拖拽高亮态（由应用事件层写入；paint 加宽滑块并提亮）。
+    pub scrollbar_hot: bool,
     /// 表格式横向平移标记（滚动/裁剪语义由上层使用）。
     pub pans: bool,
     /// 空间不足时允许比内容窄。
@@ -722,6 +726,8 @@ impl Widget {
             scroll_x: 0,
             scroll_y: 0,
             both_axes: false,
+            scroll_extent: None,
+            scrollbar_hot: false,
             pans: false,
             yields: false,
             focusable: false,
@@ -1170,7 +1176,20 @@ impl Widget {
         return w
     }
 
-    /// 设置滚动偏移（物理像素）。
+    /// 显式指定滚动内容尺寸（逻辑像素），覆盖布局推导的内容 extent；0 分量不覆盖。
+    fn scroll_extent(self, content_w: f32, content_h: f32): Widget {
+        let mut w = self
+        w.scroll_extent = Some((content_w, content_h))
+        return w
+    }
+
+    /// 标记滚动条处于悬停/拖拽高亮态（加宽 + 提亮）。
+    fn scrollbar_hot(self, on: bool): Widget {
+        let mut w = self
+        w.scrollbar_hot = on
+        return w
+    }
+
     /// 设置滚动偏移（物理像素）。链式方法，与 `scroll` 容器构造函数区分。
     fn scroll_to(self, x: i32, y: i32): Widget {
         let mut w = self

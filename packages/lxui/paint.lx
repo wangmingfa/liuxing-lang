@@ -56,6 +56,11 @@ use @raster::fill_path
 use @raster::fill_rect
 use @raster::fill_rounded_rect
 use @raster::stroke_line
+use @scrollbar::SCROLLBAR_HOVER_WIDTH
+use @scrollbar::SCROLLBAR_WIDTH
+use @scrollbar::scrollbar_geom_horizontal
+use @scrollbar::scrollbar_geom_vertical
+use @scrollbar::scrollbar_thumb_color
 use @sort::SortDirection
 use @style::Align
 use @style::BorderStyle
@@ -4296,48 +4301,52 @@ fn paint_grid_guides(bmp: &mut Bitmap, rect: &Rect, cols: u32, theme: &Theme, sc
     }
 }
 
-fn scroll_fraction(offset: i32, extent: f32): f32 {
-    if offset <= 0 {
-        return 0.0f32
+fn paint_scroll_overlay(bmp: &mut Bitmap, w: &Widget, extent_w: f32, extent_h: f32, rect: &Rect, theme: &Theme, scale: f32) {
+    let both = match &w.content {
+        Content::Scroll { both } => both || w.both_axes,
+        _ => { return }
     }
-    let o = offset as f32
-    let e = extent.max(1.0f32)
-    return (o / (o + e)).max(0.0f32).min(1.0f32)
-}
-
-fn paint_scrollbars(bmp: &mut Bitmap, rect: &Rect, both: bool, sx: i32, sy: i32, theme: &Theme, scale: f32) {
     if rect.is_empty() {
         return
     }
-    let s = scale
-    let bar = 8.0f32 * s
-    let inset = 4.0f32 * s
-    if rect.height > bar * 2.0f32 {
-        let track = Rect::new(rect.right() - bar + 2.0f32 * s, rect.y + inset, 4.0f32 * s, rect.height - inset * 2.0f32)
-        fill_rounded_rect(&mut * bmp, &track, 2.0f32 * s, theme.border)
-        let thumb_h = (track.height * 0.4f32).max(12.0f32 * s).min(track.height)
-        let travel = track.height - thumb_h
-        let frac = scroll_fraction(sy, rect.height / s)
-        let ty = track.y + travel * frac
-        fill_rounded_rect(&mut * bmp, &Rect::new(track.x, ty, track.width, thumb_h), 2.0f32 * s, theme.border_strong)
-    }
-    if both && rect.width > bar * 2.0f32 {
-        let track = Rect::new(rect.x + inset, rect.bottom() - bar + 2.0f32 * s, rect.width - inset * 2.0f32, 4.0f32 * s)
-        fill_rounded_rect(&mut * bmp, &track, 2.0f32 * s, theme.border)
-        let thumb_w = (track.width * 0.4f32).max(12.0f32 * s).min(track.width)
-        let travel = track.width - thumb_w
-        let frac = scroll_fraction(sx, rect.width / s)
-        let tx = track.x + travel * frac
-        fill_rounded_rect(&mut * bmp, &Rect::new(tx, track.y, thumb_w, track.height), 2.0f32 * s, theme.border_strong)
-    }
-}
-
-fn paint_scroll_overlay(bmp: &mut Bitmap, w: &Widget, rect: &Rect, theme: &Theme, scale: f32) {
-    match &w.content {
-        Content::Scroll { both } => {
-            paint_scrollbars(&mut * bmp, rect, both || w.both_axes, w.scroll_x, w.scroll_y, theme, scale)
+    let mut content_w = extent_w
+    let mut content_h = extent_h
+    match &w.scroll_extent {
+        Some(e) => {
+            if e.0 > 0.0f32 {
+                content_w = e.0
+            }
+            if e.1 > 0.0f32 {
+                content_h = e.1
+            }
         }
-        _ => {}
+        None => {}
+    }
+    let s = if scale > 0.0f32 { scale } else { 1.0f32 }
+    let vx = rect.x / s
+    let vy = rect.y / s
+    let vw = rect.width / s
+    let vh = rect.height / s
+    let hot = w.scrollbar_hot
+    let tw = if hot { SCROLLBAR_HOVER_WIDTH } else { SCROLLBAR_WIDTH }
+    let color = scrollbar_thumb_color(theme, hot)
+    if content_h > vh + 0.01f32 {
+        let g = scrollbar_geom_vertical(vx, vy, vw, vh, content_h, (w.scroll_y as f32) / s)
+        if g.max_scroll > 0.01f32 && g.thumb_h > 0.0f32 {
+            // 右缘固定距边界 2px，悬停/拖拽时向左加宽 2px（与 Linc 一致）。
+            let x = g.track_x + SCROLLBAR_WIDTH - tw
+            let r = Rect::new(x * s, g.thumb_y * s, tw * s, g.thumb_h * s)
+            fill_rounded_rect(&mut * bmp, &r, tw * 0.5f32 * s, color)
+        }
+    }
+    if both && content_w > vw + 0.01f32 {
+        let g = scrollbar_geom_horizontal(vx, vy, vw, vh, content_w, (w.scroll_x as f32) / s)
+        if g.max_scroll > 0.01f32 && g.thumb_w > 0.0f32 {
+            // 下缘固定距边界 2px，悬停/拖拽时向上加宽 2px。
+            let y = g.track_y + SCROLLBAR_WIDTH - tw
+            let r = Rect::new(g.thumb_x * s, y * s, g.thumb_w * s, tw * s)
+            fill_rounded_rect(&mut * bmp, &r, tw * 0.5f32 * s, color)
+        }
     }
 }
 
@@ -4964,7 +4973,7 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
             k = k + 1
         }
         paint_data_separators(&mut * bmp, w, tree, idx, &rect, theme, scale, ox, oy)
-        paint_scroll_overlay(&mut * bmp, w, &rect, theme, scale)
+        paint_scroll_overlay(&mut * bmp, w, node.extent_w, node.extent_h, &rect, theme, scale)
         bmp.clip_x0 = saved_x0
         bmp.clip_y0 = saved_y0
         bmp.clip_x1 = saved_x1
@@ -5003,7 +5012,7 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
             k = k + 1
         }
         paint_data_separators(&mut layer, w, tree, idx, &lrect, theme, scale, lox, loy)
-        paint_scroll_overlay(&mut layer, w, &lrect, theme, scale)
+        paint_scroll_overlay(&mut layer, w, node.extent_w, node.extent_h, &lrect, theme, scale)
         if st.clip && (st.radius.top_left > 0.0f32 || st.radius.top_right > 0.0f32 || st.radius.bottom_right > 0.0f32 || st.radius.bottom_left > 0.0f32) {
             let tr0 = monotonic_ms()
             let mut cy = 0i32
@@ -5058,7 +5067,7 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
         k = k + 1
     }
     paint_data_separators(&mut * bmp, w, tree, idx, &rect, theme, scale, ox, oy)
-    paint_scroll_overlay(&mut * bmp, w, &rect, theme, scale)
+    paint_scroll_overlay(&mut * bmp, w, node.extent_w, node.extent_h, &rect, theme, scale)
     paint_ring(&mut * bmp, st, &rect, scale)
     let d = monotonic_ms() - tn0
     if d >= 3i64 && prof_slow_nodes.len() < 16usize {

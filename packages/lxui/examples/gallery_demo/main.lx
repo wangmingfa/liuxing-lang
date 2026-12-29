@@ -10,7 +10,9 @@ use lxpf::input::EVENT_MOUSE
 use lxpf::input::EVENT_SCROLL
 use lxpf::input::MOUSE_BUTTON_LEFT
 use lxpf::input::MOUSE_DOWN
+use lxpf::input::MOUSE_DRAG
 use lxpf::input::MOUSE_MOVE
+use lxpf::input::MOUSE_UP
 use lxui::app_runtime::EventOutcome
 use lxui::app_runtime::HostEvent
 use lxui::app_runtime::TickResult
@@ -35,6 +37,12 @@ use lxui::png::encode as png_encode
 use lxui::segmented_slider::SegmentedSliderItem
 use lxui::segmented_slider::segmented_slider
 use lxui::segmented_slider::segmented_slider_colors_theme
+use lxui::scrollbar::ScrollbarGeom
+use lxui::scrollbar::scrollbar_grab_vertical
+use lxui::scrollbar::scrollbar_geom_vertical
+use lxui::scrollbar::scrollbar_hit_vertical
+use lxui::scrollbar::scrollbar_offset_vertical
+use lxui::scrollbar::scrollbar_thumb_hover_vertical
 use lxui::segmented_slider::segmented_slider_geom_new
 use lxui::style::Style
 use lxui::submenu::MenuNode
@@ -94,6 +102,12 @@ struct GalleryState {
     nav_scroll: f32
     main_scroll: f32
     hover: i64
+    /// 滚动条滑块悬停/拖拽高亮归属：0=无，1=侧栏导航，2=主内容。
+    scroll_hot: i32
+    /// 正在拖拽的滚动条：0=无，1=侧栏导航，2=主内容。
+    drag_bar: i32
+    /// 按下时指针距滑块顶部的抓取偏移（逻辑像素）。
+    drag_grab: f32
 }
 
 fn c_text(): Color { return Color::hex(0x1f2225) }
@@ -374,6 +388,45 @@ fn main_max_scroll(win_h: f32, lines: usize): f32 {
         return m
     }
     return 0.0f32
+}
+
+/// 主内容视口高度与内容高度（与 build_main 的滚动容器一致）。
+fn main_view_h(height: f32): f32 {
+    return height - TOPBAR_H
+}
+
+fn main_content_h(height: f32, lines: usize): f32 {
+    return main_view_h(height) + main_max_scroll(height, lines)
+}
+
+/// 侧栏导航滚动条几何（与 build_sidebar 的滚动容器矩形/内容高度一致）。
+fn nav_scrollbar_geom(nav_scroll: f32, height: f32): ScrollbarGeom {
+    let vh = height - SIDEBAR_HEAD_H
+    return scrollbar_geom_vertical(0.0f32, SIDEBAR_HEAD_H, SIDEBAR_W, vh, nav_content_height(), nav_scroll)
+}
+
+/// 主内容滚动条几何（与 build_main 的滚动容器矩形/内容高度一致）。
+fn main_scrollbar_geom(main_scroll: f32, selected: i64, width: f32, height: f32): ScrollbarGeom {
+    let vh = main_view_h(height)
+    let lines = item_at(selected).code.split("\n").collect().len()
+    return scrollbar_geom_vertical(SIDEBAR_W, TOPBAR_H, width - SIDEBAR_W, vh, main_content_h(height, lines), main_scroll)
+}
+
+/// 指针悬停在哪个滚动条滑块上（用于加宽提亮交互）：0 无 / 1 侧栏 / 2 主内容。
+fn scrollbar_hot_at(nav_scroll: f32, main_scroll: f32, selected: i64, x: f32, y: f32, width: f32, height: f32): i32 {
+    if x >= 0.0f32 && x < SIDEBAR_W && y >= SIDEBAR_HEAD_H {
+        let g = nav_scrollbar_geom(nav_scroll, height)
+        if scrollbar_thumb_hover_vertical(&g, x, y) {
+            return 1i32
+        }
+    }
+    if x >= SIDEBAR_W && y >= TOPBAR_H {
+        let g = main_scrollbar_geom(main_scroll, selected, width, height)
+        if scrollbar_thumb_hover_vertical(&g, x, y) {
+            return 2i32
+        }
+    }
+    return 0i32
 }
 
 fn nav_scroll_for_index(index: i64, win_h: f32): f32 {
@@ -1141,7 +1194,7 @@ fn build_sidebar(s: &GalleryState, t: &Theme, height: f32, scale: f32): Widget {
     // 滚动容器使用 Widget::scroll（Content::Scroll）才会绘制滚动条；scroll_to 偏移为物理像素，
     // 逻辑滚动量必须按 scale 换算，否则 Retina 下视觉偏移只有一半，鼠标 hover 会命中到更下面的行。
     let nav_body = if nav_max_scroll(height) > 0.0f32 {
-        Widget::scroll(v1(nav_inner)).w_fill().h_fill().scroll_to(0, scroll_px(s.nav_scroll, scale))
+        Widget::scroll(v1(nav_inner)).w_fill().h_fill().overflow_hidden().scroll_extent(SIDEBAR_W, nav_content_height()).scroll_to(0, scroll_px(s.nav_scroll, scale)).scrollbar_hot(s.scroll_hot == 1i32 || s.drag_bar == 1i32)
     } else {
         nav_inner
     }
@@ -1191,7 +1244,7 @@ fn build_main(s: &GalleryState, t: &Theme, width: f32, height: f32, scale: f32):
     let content = Widget::container(Style::column().w_fill().px(32.0f32).py(26.0f32).gap(18.0f32), v3(head_col, preview_card, code_card))
     let lines = item.code.split("\n").collect().len()
     let viewport_kid = if main_max_scroll(height, lines) > 0.0f32 {
-        Widget::scroll(v1(content)).w_fill().h_fill().scroll_to(0, scroll_px(s.main_scroll, scale))
+        Widget::scroll(v1(content)).w_fill().h_fill().overflow_hidden().scroll_extent(width - SIDEBAR_W, main_content_h(height, lines)).scroll_to(0, scroll_px(s.main_scroll, scale)).scrollbar_hot(s.scroll_hot == 2i32 || s.drag_bar == 2i32)
     } else {
         content
     }
@@ -1213,9 +1266,46 @@ fn gallery_view(ctx: &mut BuildCtx, s: &mut GalleryState, rt: &mut ThemeRuntime)
 
 fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
     if ev.kind == EVENT_MOUSE {
-        if ev.mouse_kind == MOUSE_MOVE {
+        if ev.mouse_kind == MOUSE_MOVE || ev.mouse_kind == MOUSE_DRAG {
+            if s.drag_bar != 0 {
+                let mut nv = s.nav_scroll
+                if s.drag_bar == 1i32 {
+                    let g = nav_scrollbar_geom(s.nav_scroll, ev.height)
+                    nv = clamp_f(scrollbar_offset_vertical(&g, ev.mouse_y, s.drag_grab), 0.0f32, nav_max_scroll(ev.height))
+                } else {
+                    let g = main_scrollbar_geom(s.main_scroll, s.selected, ev.width, ev.height)
+                    let lines = item_at(s.selected).code.split("\n").collect().len()
+                    nv = clamp_f(scrollbar_offset_vertical(&g, ev.mouse_y, s.drag_grab), 0.0f32, main_max_scroll(ev.height, lines))
+                }
+                let mut changed = false
+                if s.drag_bar == 1i32 {
+                    if nv != s.nav_scroll {
+                        s.nav_scroll = nv
+                        changed = true
+                    }
+                } else {
+                    if nv != s.main_scroll {
+                        s.main_scroll = nv
+                        changed = true
+                    }
+                }
+                if s.scroll_hot != s.drag_bar {
+                    s.scroll_hot = s.drag_bar
+                    changed = true
+                }
+                if changed {
+                    return EventOutcome { redraw: true, quit: false }
+                }
+                return EventOutcome { redraw: false, quit: false }
+            }
+            let mut changed = false
+            let new_hot = scrollbar_hot_at(s.nav_scroll, s.main_scroll, s.selected, ev.mouse_x, ev.mouse_y, ev.width, ev.height)
+            if s.scroll_hot != new_hot {
+                s.scroll_hot = new_hot
+                changed = true
+            }
             let mut hv: i64 = -1i64
-            if ev.mouse_x >= 0.0f32 && ev.mouse_x < SIDEBAR_W && ev.mouse_y >= SIDEBAR_HEAD_H {
+            if new_hot == 0i32 && ev.mouse_x >= 0.0f32 && ev.mouse_x < SIDEBAR_W && ev.mouse_y >= SIDEBAR_HEAD_H {
                 let hit = nav_hit(ev.mouse_y, s.nav_scroll)
                 if hit >= 0i64 {
                     hv = hit
@@ -1223,15 +1313,66 @@ fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
             }
             if s.hover != hv {
                 s.hover = hv
+                changed = true
+            }
+            if changed {
+                return EventOutcome { redraw: true, quit: false }
+            }
+        } else if ev.mouse_kind == MOUSE_UP {
+            if s.drag_bar != 0 || s.scroll_hot != 0 {
+                s.drag_bar = 0
+                let nh = scrollbar_hot_at(s.nav_scroll, s.main_scroll, s.selected, ev.mouse_x, ev.mouse_y, ev.width, ev.height)
+                s.scroll_hot = nh
+                let mut hv: i64 = -1i64
+                if nh == 0i32 && ev.mouse_x >= 0.0f32 && ev.mouse_x < SIDEBAR_W && ev.mouse_y >= SIDEBAR_HEAD_H {
+                    let hit = nav_hit(ev.mouse_y, s.nav_scroll)
+                    if hit >= 0i64 {
+                        hv = hit
+                    }
+                }
+                s.hover = hv
                 return EventOutcome { redraw: true, quit: false }
             }
         } else if ev.mouse_kind == MOUSE_DOWN && ev.mouse_button == MOUSE_BUTTON_LEFT {
+            // 滚动条轨道/滑块优先：按下即抓取并跳到指针位置，持续拖动更新偏移。
+            if ev.mouse_x >= 0.0f32 && ev.mouse_x < SIDEBAR_W && ev.mouse_y >= SIDEBAR_HEAD_H {
+                let g = nav_scrollbar_geom(s.nav_scroll, ev.height)
+                if scrollbar_hit_vertical(&g, ev.mouse_x, ev.mouse_y) {
+                    s.drag_bar = 1i32
+                    s.scroll_hot = 1i32
+                    s.drag_grab = scrollbar_grab_vertical(&g, ev.mouse_y)
+                    let nv = clamp_f(scrollbar_offset_vertical(&g, ev.mouse_y, s.drag_grab), 0.0f32, nav_max_scroll(ev.height))
+                    let changed = nv != s.nav_scroll || s.hover >= 0i64
+                    s.nav_scroll = nv
+                    s.hover = -1i64
+                    if changed {
+                        return EventOutcome { redraw: true, quit: false }
+                    }
+                    return EventOutcome { redraw: false, quit: false }
+                }
+            }
+            if ev.mouse_x >= SIDEBAR_W && ev.mouse_y >= TOPBAR_H {
+                let g = main_scrollbar_geom(s.main_scroll, s.selected, ev.width, ev.height)
+                if scrollbar_hit_vertical(&g, ev.mouse_x, ev.mouse_y) {
+                    s.drag_bar = 2i32
+                    s.scroll_hot = 2i32
+                    s.drag_grab = scrollbar_grab_vertical(&g, ev.mouse_y)
+                    let lines = item_at(s.selected).code.split("\n").collect().len()
+                    let nv = clamp_f(scrollbar_offset_vertical(&g, ev.mouse_y, s.drag_grab), 0.0f32, main_max_scroll(ev.height, lines))
+                    if nv != s.main_scroll {
+                        s.main_scroll = nv
+                        return EventOutcome { redraw: true, quit: false }
+                    }
+                    return EventOutcome { redraw: true, quit: false }
+                }
+            }
             if ev.mouse_x >= 0.0f32 && ev.mouse_x < SIDEBAR_W && ev.mouse_y >= SIDEBAR_HEAD_H {
                 let hit = nav_hit(ev.mouse_y, s.nav_scroll)
                 if hit >= 0i64 && hit != s.selected {
                     s.selected = hit
                     s.main_scroll = 0.0f32
                     s.nav_scroll = clamp_f(s.nav_scroll, 0.0f32, nav_max_scroll(ev.height))
+                    s.scroll_hot = 0i32
                     return EventOutcome { redraw: true, quit: false }
                 }
                 if hit >= 0i64 {
@@ -1245,14 +1386,16 @@ fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
             let nv = clamp_f(s.nav_scroll - step, 0.0f32, nav_max_scroll(ev.height))
             if nv != s.nav_scroll {
                 s.nav_scroll = nv
+                let nh = scrollbar_hot_at(s.nav_scroll, s.main_scroll, s.selected, ev.mouse_x, ev.mouse_y, ev.width, ev.height)
                 let mut hv: i64 = -1i64
-                if ev.mouse_y >= SIDEBAR_HEAD_H {
+                if nh == 0i32 && ev.mouse_y >= SIDEBAR_HEAD_H {
                     let hit = nav_hit(ev.mouse_y, s.nav_scroll)
                     if hit >= 0i64 {
                         hv = hit
                     }
                 }
                 s.hover = hv
+                s.scroll_hot = nh
                 return EventOutcome { redraw: true, quit: false }
             }
         } else {
@@ -1261,6 +1404,8 @@ fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
             let nv = clamp_f(s.main_scroll - step, 0.0f32, main_max_scroll(ev.height, lines))
             if nv != s.main_scroll {
                 s.main_scroll = nv
+                let nh = scrollbar_hot_at(s.nav_scroll, s.main_scroll, s.selected, ev.mouse_x, ev.mouse_y, ev.width, ev.height)
+                s.scroll_hot = nh
                 return EventOutcome { redraw: true, quit: false }
             }
         }
@@ -1398,7 +1543,7 @@ fn setup_demo_fonts() {
 fn main() {
     setup_demo_fonts()
     let argv = args()
-    let mut state = GalleryState { selected: item_index_of("button"), nav_scroll: 0.0f32, main_scroll: 0.0f32, hover: -1i64 }
+    let mut state = GalleryState { selected: item_index_of("button"), nav_scroll: 0.0f32, main_scroll: 0.0f32, hover: -1i64, scroll_hot: 0i32, drag_bar: 0i32, drag_grab: 0.0f32 }
     if argv.len() > 0usize && argv[0] == "--verify" {
         // 几何自检：品牌区避让交通灯、滚动偏移按 scale 换算（Retina 下不丢一半），
         // 滚动后导航命中仍落在逻辑坐标对应行。
@@ -1410,6 +1555,36 @@ fn main() {
         assert(probe_scroll > 0.0f32)
         let probe_y = SIDEBAR_HEAD_H + NAV_PAD + ITEM_H * 0.5f32
         assert(nav_hit(probe_y, probe_scroll) >= 0i64)
+        // 默认滚动条（对齐 Linc）：滑块始终在轨道内，可命中、可悬停加宽、可拖拽映射。
+        let nmax = nav_max_scroll(WIN_H)
+        assert(nmax > 0.0f32)
+        let ng0 = nav_scrollbar_geom(0.0f32, WIN_H)
+        let ng1 = nav_scrollbar_geom(nmax, WIN_H)
+        assert(ng0.thumb_y >= ng0.track_y)
+        assert(ng0.thumb_y + ng0.thumb_h <= ng0.track_y + ng0.track_h + 0.001f32)
+        assert(ng1.thumb_y >= ng1.track_y)
+        assert(ng1.thumb_y + ng1.thumb_h <= ng1.track_y + ng1.track_h + 0.001f32)
+        assert(ng1.thumb_y + ng1.thumb_h >= ng1.track_y + ng1.track_h - 0.001f32)
+        let tx = ng0.thumb_x + 3.0f32
+        let ty = ng0.thumb_y + ng0.thumb_h * 0.5f32
+        assert(scrollbar_hit_vertical(&ng0, tx, ty))
+        assert(scrollbar_thumb_hover_vertical(&ng0, tx - 2.0f32, ty))
+        assert(scrollbar_hot_at(0.0f32, 0.0f32, state.selected, tx - 2.0f32, ty, WIN_W, WIN_H) == 1i32)
+        let mid = scrollbar_offset_vertical(&ng0, ng0.track_y + ng0.track_h * 0.5f32, ng0.thumb_h * 0.5f32)
+        assert(mid > nmax * 0.49f32)
+        assert(mid < nmax * 0.51f32)
+        let mut st_drag = GalleryState { selected: state.selected, nav_scroll: 0.0f32, main_scroll: 0.0f32, hover: -1i64, scroll_hot: 0i32, drag_bar: 0i32, drag_grab: 0.0f32 }
+        let ev_down = HostEvent { kind: EVENT_MOUSE, key: 0, text: "", modifiers: 0, mouse_kind: MOUSE_DOWN, mouse_button: MOUSE_BUTTON_LEFT, mouse_x: tx, mouse_y: ty, scroll_dx: 0.0f32, scroll_dy: 0.0f32, scroll_precise: false, preedit: "", commit: "", ime_cursor: 0, menu_action: 0, width: WIN_W, height: WIN_H, scale: 1.0f32, focus: true }
+        let _ = gallery_on_event(&mut st_drag, &ev_down)
+        assert(st_drag.drag_bar == 1i32)
+        assert(st_drag.scroll_hot == 1i32)
+        let ev_drag = HostEvent { kind: EVENT_MOUSE, key: 0, text: "", modifiers: 0, mouse_kind: MOUSE_DRAG, mouse_button: MOUSE_BUTTON_LEFT, mouse_x: tx, mouse_y: ng0.track_y + ng0.track_h * 0.5f32, scroll_dx: 0.0f32, scroll_dy: 0.0f32, scroll_precise: false, preedit: "", commit: "", ime_cursor: 0, menu_action: 0, width: WIN_W, height: WIN_H, scale: 1.0f32, focus: true }
+        let _ = gallery_on_event(&mut st_drag, &ev_drag)
+        assert(st_drag.nav_scroll > nmax * 0.45f32)
+        assert(st_drag.nav_scroll < nmax * 0.55f32)
+        let ev_up = HostEvent { kind: EVENT_MOUSE, key: 0, text: "", modifiers: 0, mouse_kind: MOUSE_UP, mouse_button: MOUSE_BUTTON_LEFT, mouse_x: tx, mouse_y: ng0.track_y + ng0.track_h * 0.5f32, scroll_dx: 0.0f32, scroll_dy: 0.0f32, scroll_precise: false, preedit: "", commit: "", ime_cursor: 0, menu_action: 0, width: WIN_W, height: WIN_H, scale: 1.0f32, focus: true }
+        let _ = gallery_on_event(&mut st_drag, &ev_up)
+        assert(st_drag.drag_bar == 0i32)
         let cats = all_categories()
         let flat = flatten_items()
         let t = gallery_theme()
