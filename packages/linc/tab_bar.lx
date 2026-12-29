@@ -10,6 +10,7 @@ use lxui::dsl::boxed
 use lxui::dsl::container
 use lxui::dsl::icon
 use lxui::dsl::rich_spans
+use lxui::dsl::scroll
 use lxui::dsl::single
 use lxui::dsl::span
 use lxui::font::text_width
@@ -217,10 +218,16 @@ pub const TAB_MENU_ROW_H: f32 = 28.0f32
 pub const TAB_MENU_SEP_H: f32 = 9.0f32
 pub const TAB_MENU_RADIUS: f32 = 8.0f32
 pub const TAB_MENU_EDGE: f32 = 4.0f32
+/// 搜索行高度：顶部内边距下方 28pt 输入框 + 6pt 与列表的间距。
+pub const TAB_MENU_SEARCH_H: f32 = 34.0f32
+const TAB_MENU_SEARCH_BOX_H: f32 = 28.0f32
 
-/// 菜单行类型：可选动作项、分组分隔线。
+/// 菜单行类型：可选动作项、分组分隔线、可折叠分组标题（收起/展开）、顶部搜索框。
 pub const TAB_MENU_KIND_ITEM: i32 = 0i32
 pub const TAB_MENU_KIND_SEP: i32 = 2i32
+pub const TAB_MENU_KIND_GROUP: i32 = 3i32
+pub const TAB_MENU_KIND_SEARCH: i32 = 4i32
+pub const TAB_MENU_KIND_GROUP_OPEN: i32 = 5i32
 
 /// 保留动作码：无动作/未命中；各业务自定义动作码应从 1 开始，避免与保留值冲突。
 pub const TAB_MENU_ACTION_NONE: i32 = 0i32
@@ -242,7 +249,8 @@ pub struct TabMenuRect {
     pub h: f32,
 }
 
-/// 通用标签右键菜单状态：是否打开、业务目标项索引、锚点、悬停行与纵向滚动偏移。
+/// 通用标签右键菜单状态：是否打开、业务目标项索引、锚点、悬停行、纵向滚动偏移、
+/// 菜单宽度与顶部搜索框文本（首项为 `TAB_MENU_KIND_SEARCH` 时生效）。
 #[derive(Hot)]
 pub struct TabMenuState {
     pub open: bool,
@@ -252,6 +260,10 @@ pub struct TabMenuState {
     pub hover: i32,
     /// 内容向上滚动的逻辑像素偏移（0 = 顶部）；超出可用高度时生效。
     pub scroll: f32,
+    /// 面板宽度（逻辑像素）：通用菜单默认 `TAB_MENU_W`，全局分支菜单可加宽。
+    pub menu_w: f32,
+    /// 搜索框内的查询文本（每次打开/关闭重置为空）。
+    pub search: str,
 }
 
 pub fn tab_menu_state_new(): TabMenuState {
@@ -262,6 +274,8 @@ pub fn tab_menu_state_new(): TabMenuState {
         anchor_y: 0.0f32,
         hover: -1i32,
         scroll: 0.0f32,
+        menu_w: TAB_MENU_W,
+        search: "",
     }
 }
 
@@ -269,10 +283,70 @@ pub fn tab_menu_row_height(kind: i32): f32 {
     if kind == TAB_MENU_KIND_SEP {
         return TAB_MENU_SEP_H
     }
+    if kind == TAB_MENU_KIND_SEARCH {
+        return TAB_MENU_SEARCH_H
+    }
     return TAB_MENU_ROW_H
 }
 
-/// 菜单总高度：上下内边距 + 各行高度。
+/// 菜单是否带顶部搜索行（约定首项为 `TAB_MENU_KIND_SEARCH`）。
+pub fn tab_menu_has_search(items: &Vec<TabMenuItem>): bool {
+    if items.len() == 0usize {
+        return false
+    }
+    return items[0usize].kind == TAB_MENU_KIND_SEARCH
+}
+
+/// 可滚动行列表在菜单项中的起始下标（有搜索行时跳过第 0 项）。
+fn tab_menu_first_row(items: &Vec<TabMenuItem>): usize {
+    if tab_menu_has_search(items) {
+        return 1usize
+    }
+    return 0usize
+}
+
+/// 可滚动行内容的累计高度（不含搜索行与面板内边距）。
+pub fn tab_menu_content_h(items: &Vec<TabMenuItem>): f32 {
+    let mut h = 0.0f32
+    let mut i = tab_menu_first_row(items)
+    while i < items.len() {
+        h = h + tab_menu_row_height(items[i].kind)
+        i = i + 1usize
+    }
+    return h
+}
+
+/// 行列表可视区域高度（面板高度扣掉上下内边距与搜索行）。
+pub fn tab_menu_rows_viewport_h(items: &Vec<TabMenuItem>, panel_h: f32): f32 {
+    let mut vh = panel_h - TAB_MENU_PAD * 2.0f32
+    if tab_menu_has_search(items) {
+        vh = vh - TAB_MENU_SEARCH_H
+    }
+    if vh < 0.0f32 {
+        vh = 0.0f32
+    }
+    return vh
+}
+
+/// 行列表相对面板顶部的起始偏移（有搜索行时在搜索框下方）。
+pub fn tab_menu_rows_top(items: &Vec<TabMenuItem>): f32 {
+    if tab_menu_has_search(items) {
+        return TAB_MENU_PAD + TAB_MENU_SEARCH_H
+    }
+    return TAB_MENU_PAD
+}
+
+/// 行类型是否可鼠标点击/悬停高亮（动作项与分组标题）。
+fn tab_menu_kind_clickable(kind: i32): bool {
+    return kind == TAB_MENU_KIND_ITEM || kind == TAB_MENU_KIND_GROUP || kind == TAB_MENU_KIND_GROUP_OPEN
+}
+
+/// 行类型是否纳入键盘上下选择（仅动作项；分组标题/分隔线/搜索行跳过）。
+fn tab_menu_kind_keyboard(kind: i32): bool {
+    return kind == TAB_MENU_KIND_ITEM
+}
+
+/// 菜单总高度：上下内边距 + 各行高度（含搜索行）。
 pub fn tab_menu_height(items: &Vec<TabMenuItem>): f32 {
     let mut h = TAB_MENU_PAD * 2.0f32
     let mut i = 0usize
@@ -283,9 +357,9 @@ pub fn tab_menu_height(items: &Vec<TabMenuItem>): f32 {
     return h
 }
 
-/// 按指针锚点计算菜单矩形：默认出现在指针右下方，靠近窗口右/下边缘时左移/上翻并留 4pt 边距；
+/// 按指针锚点与指定宽度计算菜单矩形：默认出现在指针右下方，靠近窗口右/下边缘时左移/上翻并留 4pt 边距；
 /// 上下都放不下（菜单项过多）时选空间较大的一侧并限制高度，剩余内容通过 `TabMenuState.scroll` 滚动查看。
-pub fn tab_menu_rect(anchor_x: f32, anchor_y: f32, window_w: f32, window_h: f32, items: &Vec<TabMenuItem>): TabMenuRect {
+pub fn tab_menu_rect_w(anchor_x: f32, anchor_y: f32, window_w: f32, window_h: f32, items: &Vec<TabMenuItem>, menu_w: f32): TabMenuRect {
     let mut ww = window_w
     if ww <= 0.0f32 {
         ww = 1200.0f32
@@ -294,10 +368,14 @@ pub fn tab_menu_rect(anchor_x: f32, anchor_y: f32, window_w: f32, window_h: f32,
     if wh <= 0.0f32 {
         wh = 800.0f32
     }
+    let mut mw = menu_w
+    if mw <= 0.0f32 {
+        mw = TAB_MENU_W
+    }
     let full_h = tab_menu_height(items)
     let mut x = anchor_x
-    if x + TAB_MENU_W > ww - TAB_MENU_EDGE {
-        x = ww - TAB_MENU_W - TAB_MENU_EDGE
+    if x + mw > ww - TAB_MENU_EDGE {
+        x = ww - mw - TAB_MENU_EDGE
     }
     if x < TAB_MENU_EDGE {
         x = TAB_MENU_EDGE
@@ -327,13 +405,18 @@ pub fn tab_menu_rect(anchor_x: f32, anchor_y: f32, window_w: f32, window_h: f32,
     if h < 1.0f32 {
         h = 1.0f32
     }
-    return TabMenuRect { x: x, y: y, w: TAB_MENU_W, h: h }
+    return TabMenuRect { x: x, y: y, w: mw, h: h }
+}
+
+/// 默认宽度（`TAB_MENU_W`）的菜单矩形；带自定义宽度的菜单使用 `tab_menu_rect_w`。
+pub fn tab_menu_rect(anchor_x: f32, anchor_y: f32, window_w: f32, window_h: f32, items: &Vec<TabMenuItem>): TabMenuRect {
+    return tab_menu_rect_w(anchor_x, anchor_y, window_w, window_h, items, TAB_MENU_W)
 }
 
 /// 菜单内容超出面板高度时可滚动的最大像素距离。
 pub fn tab_menu_max_scroll(items: &Vec<TabMenuItem>, panel_h: f32): f32 {
-    let rows_h = tab_menu_height(items) - TAB_MENU_PAD * 2.0f32
-    let inner_h = panel_h - TAB_MENU_PAD * 2.0f32
+    let rows_h = tab_menu_content_h(items)
+    let inner_h = tab_menu_rows_viewport_h(items, panel_h)
     let mut max_scroll = rows_h - inner_h
     if max_scroll < 0.0f32 {
         max_scroll = 0.0f32
@@ -346,17 +429,17 @@ fn tab_menu_row_at_scrolled(items: &Vec<TabMenuItem>, rect: &TabMenuRect, scroll
     if !tab_menu_contains(rect, x, y) {
         return -1i32
     }
-    let inner_h = rect.h - TAB_MENU_PAD * 2.0f32
+    let inner_h = tab_menu_rows_viewport_h(items, rect.h)
     if inner_h <= 0.0f32 {
         return -1i32
     }
-    let rel_y = y - (rect.y + TAB_MENU_PAD)
+    let rel_y = y - (rect.y + tab_menu_rows_top(items))
     if rel_y < 0.0f32 || rel_y >= inner_h {
         return -1i32
     }
     let content_y = rel_y + scroll
     let mut cy = 0.0f32
-    let mut i = 0usize
+    let mut i = tab_menu_first_row(items)
     while i < items.len() {
         let rh = tab_menu_row_height(items[i].kind)
         if content_y >= cy && content_y < cy + rh {
@@ -368,12 +451,12 @@ fn tab_menu_row_at_scrolled(items: &Vec<TabMenuItem>, rect: &TabMenuRect, scroll
     return -1i32
 }
 
-/// 按菜单打开态、滚动偏移与锚点计算受限后的有效滚动偏移（字段传值，避免借用冲突）。
-pub fn tab_menu_clamped_scroll(open: bool, scroll: f32, anchor_x: f32, anchor_y: f32, items: &Vec<TabMenuItem>, window_w: f32, window_h: f32): f32 {
+/// 按菜单打开态、滚动偏移、锚点与菜单宽度计算受限后的有效滚动偏移（字段传值，避免借用冲突）。
+pub fn tab_menu_clamped_scroll(open: bool, scroll: f32, anchor_x: f32, anchor_y: f32, items: &Vec<TabMenuItem>, window_w: f32, window_h: f32, menu_w: f32): f32 {
     if !open {
         return 0.0f32
     }
-    let rect = tab_menu_rect(anchor_x, anchor_y, window_w, window_h, items)
+    let rect = tab_menu_rect_w(anchor_x, anchor_y, window_w, window_h, items, menu_w)
     let max_scroll = tab_menu_max_scroll(items, rect.h)
     let mut s = scroll
     if s < 0.0f32 {
@@ -385,25 +468,33 @@ pub fn tab_menu_clamped_scroll(open: bool, scroll: f32, anchor_x: f32, anchor_y:
     return s
 }
 
-/// 当前菜单的有效滚动偏移（按窗口尺寸限制到可滚动范围）。
+/// 当前菜单的有效滚动偏移（按窗口尺寸与菜单宽度限制到可滚动范围）。
 pub fn tab_menu_effective_scroll(menu: &TabMenuState, items: &Vec<TabMenuItem>, window_w: f32, window_h: f32): f32 {
-    return tab_menu_clamped_scroll(menu.open, menu.scroll, menu.anchor_x, menu.anchor_y, items, window_w, window_h)
+    return tab_menu_clamped_scroll(menu.open, menu.scroll, menu.anchor_x, menu.anchor_y, items, window_w, window_h, menu.menu_w)
 }
 
 pub fn tab_menu_contains(rect: &TabMenuRect, x: f32, y: f32): bool {
     return x >= rect.x && x < rect.x + rect.w && y >= rect.y && y < rect.y + rect.h
 }
 
-/// 命中菜单行：返回 `items` 下标（含分隔线/禁用项），面板外或内边距返回 -1。
+/// 命中菜单行（未滚动坐标）：返回 `items` 下标（含分隔线/禁用项/搜索行），面板外或内边距返回 -1。
 pub fn tab_menu_row_at(items: &Vec<TabMenuItem>, rect: &TabMenuRect, x: f32, y: f32): i32 {
     if !tab_menu_contains(rect, x, y) {
         return -1i32
     }
-    let mut cy = rect.y + TAB_MENU_PAD
-    let mut i = 0usize
+    let inner_h = tab_menu_rows_viewport_h(items, rect.h)
+    if inner_h <= 0.0f32 {
+        return -1i32
+    }
+    let rel_y = y - (rect.y + tab_menu_rows_top(items))
+    if rel_y < 0.0f32 || rel_y >= inner_h {
+        return -1i32
+    }
+    let mut cy = 0.0f32
+    let mut i = tab_menu_first_row(items)
     while i < items.len() {
         let rh = tab_menu_row_height(items[i].kind)
-        if y >= cy && y < cy + rh {
+        if rel_y >= cy && rel_y < cy + rh {
             return i as i32
         }
         cy = cy + rh
@@ -425,6 +516,7 @@ impl TabMenuState {
         self.anchor_y = y
         self.hover = -1i32
         self.scroll = 0.0f32
+        self.search = ""
     }
 
     /// 关闭菜单；原本未打开返回 false。
@@ -436,6 +528,7 @@ impl TabMenuState {
         self.tab_index = -1i32
         self.hover = -1i32
         self.scroll = 0.0f32
+        self.search = ""
         return true
     }
 
@@ -444,13 +537,13 @@ impl TabMenuState {
         if !self.open || self.tab_index < 0i32 {
             return false
         }
-        let rect = tab_menu_rect(self.anchor_x, self.anchor_y, window_w, window_h, items)
-        let scroll = tab_menu_clamped_scroll(self.open, self.scroll, self.anchor_x, self.anchor_y, items, window_w, window_h)
+        let rect = tab_menu_rect_w(self.anchor_x, self.anchor_y, window_w, window_h, items, self.menu_w)
+        let scroll = tab_menu_clamped_scroll(self.open, self.scroll, self.anchor_x, self.anchor_y, items, window_w, window_h, self.menu_w)
         let row = tab_menu_row_at_scrolled(items, &rect, scroll, x, y)
         let mut hover = -1i32
         if row >= 0i32 {
             let ri = row as usize
-            if items[ri].kind == TAB_MENU_KIND_ITEM && items[ri].enabled {
+            if tab_menu_kind_clickable(items[ri].kind) && items[ri].enabled {
                 hover = row
             }
         }
@@ -466,9 +559,9 @@ impl TabMenuState {
         if !self.open || self.tab_index < 0i32 {
             return false
         }
-        let rect = tab_menu_rect(self.anchor_x, self.anchor_y, window_w, window_h, items)
+        let rect = tab_menu_rect_w(self.anchor_x, self.anchor_y, window_w, window_h, items, self.menu_w)
         let max_scroll = tab_menu_max_scroll(items, rect.h)
-        let before = tab_menu_clamped_scroll(self.open, self.scroll, self.anchor_x, self.anchor_y, items, window_w, window_h)
+        let before = tab_menu_clamped_scroll(self.open, self.scroll, self.anchor_x, self.anchor_y, items, window_w, window_h, self.menu_w)
         let mut next = before + dy
         if next < 0.0f32 {
             next = 0.0f32
@@ -485,7 +578,7 @@ impl TabMenuState {
         if !self.open || self.tab_index < 0i32 {
             return false
         }
-        let rect = tab_menu_rect(self.anchor_x, self.anchor_y, window_w, window_h, items)
+        let rect = tab_menu_rect_w(self.anchor_x, self.anchor_y, window_w, window_h, items, self.menu_w)
         return tab_menu_contains(&rect, x, y)
     }
 
@@ -494,12 +587,12 @@ impl TabMenuState {
         if !self.open || self.tab_index < 0i32 {
             return TAB_MENU_ACTION_NONE
         }
-        let rect = tab_menu_rect(self.anchor_x, self.anchor_y, window_w, window_h, items)
-        let scroll = tab_menu_clamped_scroll(self.open, self.scroll, self.anchor_x, self.anchor_y, items, window_w, window_h)
+        let rect = tab_menu_rect_w(self.anchor_x, self.anchor_y, window_w, window_h, items, self.menu_w)
+        let scroll = tab_menu_clamped_scroll(self.open, self.scroll, self.anchor_x, self.anchor_y, items, window_w, window_h, self.menu_w)
         let row = tab_menu_row_at_scrolled(items, &rect, scroll, x, y)
         if row >= 0i32 {
             let ri = row as usize
-            if items[ri].kind == TAB_MENU_KIND_ITEM && items[ri].enabled {
+            if tab_menu_kind_clickable(items[ri].kind) && items[ri].enabled {
                 return items[ri].action
             }
         }
@@ -530,7 +623,7 @@ impl TabMenuState {
                 }
             }
             let ci = cur as usize
-            if items[ci].kind == TAB_MENU_KIND_ITEM && items[ci].enabled {
+            if tab_menu_kind_keyboard(items[ci].kind) && items[ci].enabled {
                 if cur == self.hover {
                     return false
                 }
@@ -548,20 +641,20 @@ impl TabMenuState {
         if row < 0i32 || (row as usize) >= items.len() {
             return
         }
-        let rect = tab_menu_rect(self.anchor_x, self.anchor_y, window_w, window_h, items)
-        let inner_h = rect.h - TAB_MENU_PAD * 2.0f32
+        let rect = tab_menu_rect_w(self.anchor_x, self.anchor_y, window_w, window_h, items, self.menu_w)
+        let inner_h = tab_menu_rows_viewport_h(items, rect.h)
         if inner_h <= 0.0f32 {
             return
         }
         let mut row_top = 0.0f32
-        let mut i = 0usize
+        let mut i = tab_menu_first_row(items)
         while i < row as usize {
             row_top = row_top + tab_menu_row_height(items[i].kind)
             i = i + 1usize
         }
         let row_bottom = row_top + tab_menu_row_height(items[row as usize].kind)
         let max_scroll = tab_menu_max_scroll(items, rect.h)
-        let mut s = tab_menu_clamped_scroll(self.open, self.scroll, self.anchor_x, self.anchor_y, items, window_w, window_h)
+        let mut s = tab_menu_clamped_scroll(self.open, self.scroll, self.anchor_x, self.anchor_y, items, window_w, window_h, self.menu_w)
         if row_top < s {
             s = row_top
         }
@@ -583,7 +676,7 @@ impl TabMenuState {
             return TAB_MENU_ACTION_NONE
         }
         let it = &items[self.hover as usize]
-        if it.kind != TAB_MENU_KIND_ITEM || !it.enabled {
+        if !tab_menu_kind_clickable(it.kind) || !it.enabled {
             return TAB_MENU_ACTION_NONE
         }
         return it.action
@@ -601,31 +694,52 @@ fn tab_menu_span_widget(text: str, color: Color, size: f32): Widget {
     return single(ui`<rich-spans size="${fs}" wrap="false" style="${fit}">...${spans}</rich-spans>`)
 }
 
-/// 通用菜单浮层渲染：1px 描边 + 圆角面板 + 分组横线 + 悬停高亮 + 禁用降透明 + 右侧键帽。
+/// 通用菜单浮层渲染：1px 描边 + 圆角面板 + 可选顶部搜索框 + 分组横线/折叠分组标题 +
+/// 悬停高亮 + 禁用降透明 + 右侧键帽；行列表超出面板高度时复用 lxui `<scroll>` 控件
+/// （由控件按 `scroll_y` 裁剪内容并绘制滚动条），不再手写偏移/滚动条。
 /// 只读 `TabMenuItem`/`TabMenuState`，不感知任何业务动作；未打开或无菜单项时返回空 stack。
-pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f32, height: f32, theme: &Theme): Widget {
+pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f32, height: f32, theme: &Theme, scale: f32): Widget {
     let mut out_kids: Vec<Widget> = Vec::new()
     if !menu.open || items.len() == 0usize {
         return single(ui`<container direction="stack" w="${width}" h="${height}">...${out_kids}</container>`)
     }
-    let rect = tab_menu_rect(menu.anchor_x, menu.anchor_y, width, height, items)
+    let rect = tab_menu_rect_w(menu.anchor_x, menu.anchor_y, width, height, items, menu.menu_w)
     let panel_bg = theme.surface.mix(&theme.foreground, 0.08f32)
-    let rows_h = tab_menu_height(items) - TAB_MENU_PAD * 2.0f32
-    let mut inner_h = rect.h - TAB_MENU_PAD * 2.0f32
-    if inner_h < 0.0f32 {
-        inner_h = 0.0f32
+    let start = tab_menu_first_row(items)
+    let mut clip_w = rect.w - TAB_MENU_PAD * 2.0f32
+    if clip_w < 0.0f32 {
+        clip_w = 0.0f32
     }
-    let clip_w = rect.w - TAB_MENU_PAD * 2.0f32
+    let inner_h = tab_menu_rows_viewport_h(items, rect.h)
     let max_scroll = tab_menu_max_scroll(items, rect.h)
     let scroll = tab_menu_effective_scroll(menu, items, width, height)
     let mut rows: Vec<Widget> = Vec::new()
-    let mut i = 0usize
+    let mut i = start
     while i < items.len() {
         let it = &items[i]
         if it.kind == TAB_MENU_KIND_SEP {
             let mut sk: Vec<Widget> = Vec::new()
             sk.push(single(ui`<boxed w_fill="true" h="1" bg="${theme.foreground.alpha(0.12f32)}"/>`))
             rows.push(single(ui`<container direction="row" w_fill h="${TAB_MENU_SEP_H}" pl="10" pr="10" items_center>...${sk}</container>`))
+        } else if it.kind == TAB_MENU_KIND_GROUP || it.kind == TAB_MENU_KIND_GROUP_OPEN {
+            let hovered = menu.hover >= 0i32 && i == (menu.hover as usize)
+            let mut bg: Color? = None
+            if hovered {
+                bg = Some(theme.foreground.alpha(0.09f32))
+            }
+            let mut color = theme.muted_foreground
+            if hovered {
+                color = theme.foreground
+            }
+            if !it.enabled {
+                color = theme.muted_foreground.alpha(0.55f32)
+            }
+            let chev = if it.kind == TAB_MENU_KIND_GROUP_OPEN { "chevron_down" } else { "chevron_right" }
+            let mut rk: Vec<Widget> = Vec::new()
+            rk.push(single(ui`<icon src="${chev}" size="10" text_color="${color}"/>`))
+            rk.push(tab_menu_span_widget(it.label, color, 11.5f32))
+            let row_style = Style::row().items_center().pl(10.0f32).pr(10.0f32).gap(6.0f32)
+            rows.push(single(ui`<container w_fill h="${TAB_MENU_ROW_H}" style="${row_style}" rounded="6" bg="${bg}">...${rk}</container>`))
         } else {
             let hovered = menu.hover >= 0i32 && i == (menu.hover as usize)
             let mut bg: Color? = None
@@ -646,24 +760,41 @@ pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f3
         }
         i = i + 1usize
     }
-    let mut clip_kids: Vec<Widget> = Vec::new()
-    clip_kids.push(single(ui`<container direction="column" absolute left="0" top="${-scroll}" w="${clip_w}" h="${rows_h}" gap="0">...${rows}</container>`))
     let mut panel_kids: Vec<Widget> = Vec::new()
-    panel_kids.push(single(ui`<container direction="stack" absolute left="${TAB_MENU_PAD}" top="${TAB_MENU_PAD}" w="${clip_w}" h="${inner_h}" overflow_hidden="true">...${clip_kids}</container>`))
-    if max_scroll > 0.0f32 && inner_h > 0.0f32 && rows_h > 0.0f32 {
-        let mut thumb_h = inner_h * inner_h / rows_h
-        if thumb_h < 20.0f32 {
-            thumb_h = 20.0f32
+    if tab_menu_has_search(items) {
+        // 顶部搜索框：打开菜单即自动聚焦（强调色描边 + 常显光标），右侧按钮暂不提供。
+        let mut sk: Vec<Widget> = Vec::new()
+        sk.push(single(ui`<icon src="search" size="13" text_color="${theme.muted_foreground}"/>`))
+        sk.push(single(ui`<boxed w="1" h="14" bg="${theme.accent}"/>`))
+        let mut spans: Vec<TextSpan> = Vec::new()
+        if menu.search.len() == 0usize {
+            let frag = ui`<span text="搜索分支" color="${theme.muted_foreground.alpha(0.75f32)}"/>`
+            for sp in frag {
+                spans.push(sp)
+            }
+        } else {
+            let frag = ui`<span text="${menu.search}" color="${theme.foreground}"/>`
+            for sp in frag {
+                spans.push(sp)
+            }
         }
-        if thumb_h > inner_h {
-            thumb_h = inner_h
+        let fs = ui_text_size(12.0f32)
+        sk.push(single(ui`<rich-spans size="${fs}" wrap="false">...${spans}</rich-spans>`))
+        panel_kids.push(single(ui`<container direction="row" absolute left="${TAB_MENU_PAD}" top="${TAB_MENU_PAD}" w="${clip_w}" h="${TAB_MENU_SEARCH_BOX_H}" bg="${theme.accent.alpha(0.55f32)}" rounded="7" p="1">
+            <container direction="row" w_fill h_fill pl="8" pr="8" gap="6" items_center rounded="6" bg="${theme.background}">...${sk}</container>
+        </container>`))
+    }
+    let rows_top = tab_menu_rows_top(items)
+    if max_scroll > 0.0f32 && inner_h > 0.0f32 {
+        let mut sc_scale = scale
+        if !(sc_scale > 0.0f32) {
+            sc_scale = 1.0f32
         }
-        let mut thumb_y = 0.0f32
-        let track_h = inner_h - thumb_h
-        if track_h > 0.0f32 && max_scroll > 0.0f32 {
-            thumb_y = track_h * (scroll / max_scroll)
-        }
-        panel_kids.push(single(ui`<boxed absolute left="${rect.w - TAB_MENU_PAD - 4.0f32}" top="${TAB_MENU_PAD + thumb_y}" w="3" h="${thumb_h}" bg="${theme.foreground.alpha(0.22f32)}" rounded="2"/>`))
+        // lxui 的 `scroll_y` 与编辑区/设置页同口径为物理像素，逻辑滚动量需乘窗口 scale。
+        let scroll_px = (scroll * sc_scale + 0.5f32) as i32
+        panel_kids.push(single(ui`<scroll absolute left="${TAB_MENU_PAD}" top="${rows_top}" w="${clip_w}" h="${inner_h}" gap="0" overflow_hidden scroll_both="false" scroll_x="0" scroll_y="${scroll_px}">...${rows}</scroll>`))
+    } else {
+        panel_kids.push(single(ui`<container direction="column" absolute left="${TAB_MENU_PAD}" top="${rows_top}" w="${clip_w}" h="${inner_h}" gap="0" overflow_hidden="true">...${rows}</container>`))
     }
     out_kids.push(single(ui`<boxed absolute left="${rect.x - 1.0f32}" top="${rect.y - 1.0f32}" w="${rect.w + 2.0f32}" h="${rect.h + 2.0f32}" bg="${theme.foreground.alpha(0.16f32)}" rounded="${TAB_MENU_RADIUS + 1.0f32}"/>`))
     out_kids.push(single(ui`<container direction="stack" absolute left="${rect.x}" top="${rect.y}" w="${rect.w}" h="${rect.h}" bg="${panel_bg}" rounded="${TAB_MENU_RADIUS}" overflow_hidden="true">...${panel_kids}</container>`))

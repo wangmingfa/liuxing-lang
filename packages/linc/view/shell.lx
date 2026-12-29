@@ -312,13 +312,13 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
     if include_chrome && ed.global_menu.open {
         let mut stack_kids: Vec<Widget> = Vec::new()
         stack_kids.push(root)
-        stack_kids.push(build_global_menu(ed, width, height, &theme))
+        stack_kids.push(build_global_menu(ed, width, height, &theme, scale))
         return single(ui`<container direction="stack" w="${width}" h="${height}">...${stack_kids}</container>`)
     }
     if include_chrome && ed.tab_menu.open {
         let mut stack_kids: Vec<Widget> = Vec::new()
         stack_kids.push(root)
-        stack_kids.push(build_tab_menu(ed, width, height, &theme))
+        stack_kids.push(build_tab_menu(ed, width, height, &theme, scale))
         return single(ui`<container direction="stack" w="${width}" h="${height}">...${stack_kids}</container>`)
     }
     if include_chrome && ed.inline_blame_hover_hash.len() > 0usize && ed.inline_blame_hover_text.len() > 0usize && ed.palette_kind == PALETTE_NONE && !ed.lsp_completion_open && !ed.git_log_visible {

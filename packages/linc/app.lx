@@ -924,6 +924,11 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             blink_redraw_needed = true
         }
     }
+    if kind == EVENT_MOUSE && (ev.mouse_kind == MOUSE_DOWN || ev.mouse_kind == MOUSE_DRAG) {
+        let mut dbg_hit = 0i64
+        if hud_hit_at(&st.ed, ev.mouse_x, ev.mouse_y, st.cur_w as f32, st.cur_h as f32) { dbg_hit = 1i64 }
+        log("HUDDBG kind=" + to_string(ev.mouse_kind as i64) + " x=" + to_string(ev.mouse_x as i64) + " y=" + to_string(ev.mouse_y as i64) + " w=" + to_string(st.cur_w as i64) + " h=" + to_string(st.cur_h as i64) + " hit=" + to_string(dbg_hit) + " dragging=" + to_string(if st.hud_dragging { 1i64 } else { 0i64 }))
+    }
     let mut hud_pointer_capture = st.hud_dragging
     if !hud_pointer_capture && kind == EVENT_MOUSE && ev.mouse_kind == MOUSE_DOWN {
         if hud_hit_at(&st.ed, ev.mouse_x, ev.mouse_y, st.cur_w as f32, st.cur_h as f32) {
@@ -1006,7 +1011,12 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         if !ime_term_focused && !st.ed.is_palette_open() && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.global_menu.open {
             st.ed.editor_focused = true
         }
-        let ime_changed = if st.ed.settings_open || st.ed.tab_menu.open || st.ed.global_menu.open {
+        let ime_changed = if st.ed.settings_open || st.ed.tab_menu.open {
+            false
+        } else if st.ed.global_menu.open {
+            if st.ed.global_menu_ime_commit(commit) {
+                render_needed = true
+            }
             false
         } else if ime_term_focused {
             let mut did = false
@@ -1127,6 +1137,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         } else if mkind == MOUSE_DRAG && st.hud_dragging {
             let nx = hud_clamp_x(&st.ed, cur_w, mx - st.hud_drag_dx)
             let ny = hud_clamp_y(cur_h, my - st.hud_drag_dy)
+            log("HUDDBG move nx=" + to_string(nx as i64) + " ny=" + to_string(ny as i64))
             if st.ed.set_hud_position(nx, ny) {
                 hud_changed = true
             }
@@ -1906,6 +1917,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                         HitTarget::None => {
                             st.dragging = false
                             if chrome_drag_at(&st.ed, mx, my, cur_w as f32) {
+                                log("HUDDBG request_window_drag")
                                 request_window_drag()
                             }
                         }

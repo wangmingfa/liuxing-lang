@@ -15,6 +15,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| Linc 全局顶栏分支菜单搜索与分组（参照 WebStorm）：菜单滚动复用 lxui `<scroll>`（`scroll_both="false"` 同步关闭横向滚动条）、分支菜单加顶部自动聚焦搜索框/操作项（更新项目、提交、推送、新建分支）/最近·本地·远程·标签可折叠分组、`git_branch_menu_refs_command` 与异步更新/推送任务；`interaction_check::check_global_bar` 回归；同步 README、设计稿 §97、PROGRESS 405 | wangmingfa | `feat/linc-global-menu-search` | 12-29 | 本提交 |
 | Linc 下拉菜单限高与滚动：`tab_menu_rect` 上下不足时按空间较大侧限高；`TabMenuState` 增加 `scroll` 偏移、`scroll_by`/`ensure_hover_visible` 与按偏移的行命中；`tab_menu_overlay` 裁剪滚动内容并绘制细滚动条；`app.lx` 面板内滚轮滚动菜单（面板外吞掉不穿透）、键盘 ↑↓ 自动滚动；`Editor.window_w/window_h` 同步；`interaction_check` 增补通用 40 项与全局顶栏 30+ 分支的限高/滚轮/命中/键盘自动滚动断言；同步 README、设计稿 §93、PROGRESS 404 | wangmingfa | `fix/linc-global-menu-scroll` | 12-29 | 本提交 |
 | Linc 岛间隙拖拽调整面板尺寸：`Editor` 新增侧栏/终端/Git 日志尺寸与拖拽态；`view::layout` 新增动态尺寸、`island_gap_kind`、`resize_island_from_drag` 与钳制；`HitTarget::IslandResize` + `app.lx` 鼠标拖拽同步视口/PTY；壳/滚动条/侧栏动画/标签栏/行命中全部切动态几何；`interaction_check::check_island_gap_resize` 回归；同步 README、设计稿 §96 | wangmingfa | `feat/linc-island-resize` | 12-29 | 本提交 |
 | Linc WebStorm 风格全局顶栏（项目名/分支名常驻与切换）：新增 `GLOBAL_BAR_H=36` 独立最上层全局栏与交通灯 y=18，第二层顶栏与两座岛整体下移 36pt；新建 `@view::chrome::global_bar` 自适应项目/分支胶囊、命中与菜单浮层，复用 `TabMenuState`；`@recent` 最近工作区持久化、`lxpf` 目录选择/当前可执行文件、`@git` checkout 命令与 `editor.lx` 以 `GIT_TASK_GLOBAL_BRANCHES`/`GIT_TASK_GLOBAL_CHECKOUT`（`lxui::task`）异步分支刷新/checkout、`PALETTE_NEW_BRANCH` 输入浮层、新窗口切换项目；`interaction_check::check_global_bar` 回归并修正旧几何断言；同步 README、设计稿 §89、PROGRESS 402 | wangmingfa | `feat/linc-global-bar` | 12-29 | 本提交 |

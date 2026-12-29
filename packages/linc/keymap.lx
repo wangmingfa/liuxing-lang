@@ -240,9 +240,10 @@ fn handle_tab_menu_key(ed: &mut Editor, code: i32): bool {
     return true
 }
 
-/// 全局顶栏项目/分支下拉菜单打开时的按键路由（模态浮层）：Esc 关闭、上下切换选择、Enter 执行悬停项，
-/// 其余按键关闭菜单并吞掉（不落到编辑区/终端/Vim）。
-fn handle_global_menu_key(ed: &mut Editor, code: i32): bool {
+/// 全局顶栏项目/分支下拉菜单打开时的按键路由（模态浮层）：Esc 关闭、上下切换选择、
+/// Enter 执行悬停项；分支菜单搜索框自动聚焦：字符输入写入搜索词、退格删除、其余无修饰键吞掉
+/// （不落到编辑区/终端/Vim）；带 Cmd/Ctrl/Alt 的未知组合键关闭菜单并吞掉。
+fn handle_global_menu_key(ed: &mut Editor, code: i32, ctrl: bool, alt: bool, cmd: bool, text: str): bool {
     if code == 53 {
         return ed.close_global_menu()
     }
@@ -257,6 +258,18 @@ fn handle_global_menu_key(ed: &mut Editor, code: i32): bool {
     if code == 36 || code == 76 {
         let _ = ed.global_menu_activate_hover()
         return true
+    }
+    if ed.global_menu_search_active() {
+        if code == 51 || code == 117 {
+            let _ = ed.global_menu_backspace()
+            return true
+        }
+        if !cmd && !ctrl && !alt {
+            if text.len() > 0usize && code != 48 {
+                let _ = ed.global_menu_type_text(text)
+            }
+            return true
+        }
     }
     let _ = ed.close_global_menu()
     return true
@@ -276,7 +289,7 @@ pub fn handle_key_event(
         return handle_settings_key(ed, code, ctrl, alt, cmd, shift, text)
     }
     if ed.global_menu.open {
-        return handle_global_menu_key(ed, code)
+        return handle_global_menu_key(ed, code, ctrl, alt, cmd, text)
     }
     if ed.tab_menu.open {
         return handle_tab_menu_key(ed, code)

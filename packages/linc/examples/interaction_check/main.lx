@@ -249,24 +249,40 @@ use linc::editor::TAB_MENU_ACT_REOPEN
 use linc::editor::TAB_MENU_ACT_SAVE
 use linc::tab_bar::TabMenuItem
 use linc::tab_bar::tab_menu_contains
+use linc::tab_bar::tab_menu_content_h
 use linc::tab_bar::tab_menu_height
 use linc::tab_bar::tab_menu_max_scroll
 use linc::tab_bar::tab_menu_rect
+use linc::tab_bar::tab_menu_rect_w
 use linc::tab_bar::tab_menu_row_at
+use linc::tab_bar::tab_menu_rows_top
 use linc::tab_bar::tab_menu_state_new
 use linc::tab_bar::TAB_MENU_ACTION_NONE
+use linc::tab_bar::TAB_MENU_KIND_GROUP
+use linc::tab_bar::TAB_MENU_KIND_GROUP_OPEN
 use linc::tab_bar::TAB_MENU_KIND_ITEM
+use linc::tab_bar::TAB_MENU_KIND_SEARCH
 use linc::tab_bar::TAB_MENU_KIND_SEP
 use linc::tab_bar::TAB_MENU_PAD
 use linc::tab_bar::TAB_MENU_ROW_H
 use linc::tab_bar::TAB_MENU_SEP_H
 use linc::recent::recent_workspace_abs_root
 use linc::editor::GLOBAL_MENU_ACT_BRANCH_BASE
+use linc::editor::GLOBAL_MENU_ACT_COMMIT
 use linc::editor::GLOBAL_MENU_ACT_GIT_LOG
+use linc::editor::GLOBAL_MENU_ACT_GROUP_BASE
 use linc::editor::GLOBAL_MENU_ACT_NEW_BRANCH
+use linc::editor::GLOBAL_MENU_ACT_NONE
 use linc::editor::GLOBAL_MENU_ACT_OPEN_FOLDER
+use linc::editor::GLOBAL_MENU_ACT_PUSH
 use linc::editor::GLOBAL_MENU_ACT_RECENT_BASE
+use linc::editor::GLOBAL_MENU_ACT_RECENT_BRANCH_BASE
 use linc::editor::GLOBAL_MENU_ACT_REFRESH_BRANCHES
+use linc::editor::GLOBAL_MENU_ACT_REMOTE_BASE
+use linc::editor::GLOBAL_MENU_ACT_TAG_BASE
+use linc::editor::GLOBAL_MENU_ACT_UPDATE_PROJECT
+use linc::editor::GLOBAL_MENU_W
+use linc::palette::PALETTE_COMMIT
 use linc::palette::PALETTE_NEW_BRANCH
 use linc::view::panels::settings::settings_close_hit
 use linc::view::panels::settings::settings_card_contains
@@ -7110,7 +7126,7 @@ fn check_global_bar() {
     // 分支菜单：在真实 Git 仓库中异步刷新分支列表、菜单执行异步 checkout、新建分支浮层。
     let stamp = to_string(monotonic_ms() as i64)
     let tmp = "/tmp/linc_global_bar_check_" + stamp
-    let init = "mkdir -p '" + tmp + "' && cd '" + tmp + "' && git init -q && git config user.name linc && git config user.email linc@example.com && echo a > a.lx && git add . && git commit -q -m init && git checkout -q -b feat/second && echo b > b.lx && git add . && git commit -q -m second && git checkout -q -b side HEAD~1; echo __LINC_EXIT__$?"
+    let init = "mkdir -p '" + tmp + "' && cd '" + tmp + "' && git init -q && git config user.name linc && git config user.email linc@example.com && echo a > a.lx && git add . && git commit -q -m init && git checkout -q -b feat/second && echo b > b.lx && git add . && git commit -q -m second && git tag v1.0 && git update-ref refs/remotes/origin/feat/second HEAD && git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/feat/second && git checkout -q -b side HEAD~1; echo __LINC_EXIT__$?"
     let ir = run_shell(init) or { let _ = e; panic("unexpected error") }
     assert(ir.code == 0i64)
     let mut ged = Editor::new(tmp)
@@ -7118,6 +7134,7 @@ fn check_global_bar() {
     assert(global_bar_branch_text(&ged) == "side")
     let gr = global_bar_chip_rects(&ged)
     assert(ged.open_global_menu(1i32, gr.3, GLOBAL_BAR_H))
+    assert(ged.global_menu.menu_w == GLOBAL_MENU_W)
     assert(ged.has_pending_async_jobs())
     let mut polls = 0usize
     while polls < 200usize && ged.has_pending_async_jobs() {
@@ -7127,9 +7144,141 @@ fn check_global_bar() {
         polls = polls + 1usize
     }
     assert(!ged.has_pending_async_jobs())
+    // 一次异步刷新同时拿到本地/远程/标签/最近分支（跳过 origin/HEAD，reflog 最近 checkout 去重）。
     assert(ged.global_menu_branches.len() >= 3usize)
+    assert(ged.global_menu_remotes.len() == 1usize && ged.global_menu_remotes[0].name == "origin/feat/second")
+    assert(ged.global_menu_tags.len() == 1usize && ged.global_menu_tags[0].name == "v1.0")
+    let mut var_has_recent_side = false
+    let mut var_has_recent_feat = false
+    let mut rci = 0usize
+    while rci < ged.global_menu_recent.len() {
+        if ged.global_menu_recent[rci].name == "side" {
+            var_has_recent_side = true
+        }
+        if ged.global_menu_recent[rci].name == "feat/second" {
+            var_has_recent_feat = true
+        }
+        rci = rci + 1usize
+    }
+    assert(var_has_recent_side && var_has_recent_feat)
 
-    // 分支很多且窗口较矮：菜单限制高度到窗口内，滚轮/键盘滚动后可命中后面的项。
+    // 菜单结构（WebStorm 风格）：搜索框 + 更新项目/提交/推送/新建分支 + 最近/本地/远程/标签分组；
+    // 远程/标签默认折叠，最近/本地默认展开。
+    let bitems = ged.global_menu_items(1usize)
+    assert(bitems[0].kind == TAB_MENU_KIND_SEARCH && bitems[0].label == "")
+    assert(bitems[1].action == GLOBAL_MENU_ACT_UPDATE_PROJECT && bitems[1].label == "更新项目" && bitems[1].enabled)
+    assert(bitems[2].action == GLOBAL_MENU_ACT_COMMIT && bitems[2].label == "提交…" && bitems[2].enabled)
+    assert(bitems[3].action == GLOBAL_MENU_ACT_PUSH && bitems[3].label == "推送…" && bitems[3].enabled)
+    assert(bitems[4].action == GLOBAL_MENU_ACT_NEW_BRANCH && bitems[4].label == "新建分支…" && bitems[4].enabled)
+    assert(bitems[5].kind == TAB_MENU_KIND_SEP)
+    let mut g_recent = -1i32
+    let mut g_local = -1i32
+    let mut g_remote = -1i32
+    let mut g_tags = -1i32
+    let mut gi = 0usize
+    while gi < bitems.len() {
+        let it = &bitems[gi]
+        if it.kind == TAB_MENU_KIND_GROUP || it.kind == TAB_MENU_KIND_GROUP_OPEN {
+            if it.label == "最近" {
+                g_recent = gi as i32
+                assert(it.kind == TAB_MENU_KIND_GROUP_OPEN && it.action == GLOBAL_MENU_ACT_GROUP_BASE + 0i32 && it.enabled)
+            }
+            if it.label == "本地" {
+                g_local = gi as i32
+                assert(it.kind == TAB_MENU_KIND_GROUP_OPEN && it.action == GLOBAL_MENU_ACT_GROUP_BASE + 1i32 && it.enabled)
+            }
+            if it.label == "远程" {
+                g_remote = gi as i32
+                assert(it.kind == TAB_MENU_KIND_GROUP && it.action == GLOBAL_MENU_ACT_GROUP_BASE + 2i32 && it.enabled)
+            }
+            if it.label == "标签" {
+                g_tags = gi as i32
+                assert(it.kind == TAB_MENU_KIND_GROUP && it.action == GLOBAL_MENU_ACT_GROUP_BASE + 3i32 && it.enabled)
+            }
+        }
+        // 折叠的远程/标签分组下不应出现对应分支项（远程 1000+ / 标签 2000+ 区间）。
+        if it.kind == TAB_MENU_KIND_ITEM && it.action >= GLOBAL_MENU_ACT_REMOTE_BASE && it.action < GLOBAL_MENU_ACT_RECENT_BRANCH_BASE {
+            assert(false)
+        }
+        gi = gi + 1usize
+    }
+    assert(g_recent > 5i32 && g_local > g_recent && g_remote > g_local && g_tags > g_remote)
+    // 搜索框自动聚焦：打开菜单后直接输入即过滤分支，并隐藏顶部操作区。
+    assert(ged.global_menu_search_active())
+    assert(handle_key_event(&mut ged, 3, false, false, false, false, "feat"))
+    assert(ged.global_menu.open && ged.global_menu.search == "feat")
+    let sitems = ged.global_menu_items(1usize)
+    assert(sitems[0].kind == TAB_MENU_KIND_SEARCH)
+    let mut s_has_update = false
+    let mut s_has_local_feat = false
+    let mut s_has_remote_feat = false
+    let mut s_has_tag = false
+    let mut si = 1usize
+    while si < sitems.len() {
+        let it = &sitems[si]
+        if it.action == GLOBAL_MENU_ACT_UPDATE_PROJECT {
+            s_has_update = true
+        }
+        if it.kind == TAB_MENU_KIND_ITEM && it.label == "feat/second" && it.action >= GLOBAL_MENU_ACT_BRANCH_BASE && it.action < GLOBAL_MENU_ACT_GROUP_BASE {
+            s_has_local_feat = true
+        }
+        if it.kind == TAB_MENU_KIND_ITEM && it.label == "origin/feat/second" && it.action >= GLOBAL_MENU_ACT_REMOTE_BASE && it.action < GLOBAL_MENU_ACT_TAG_BASE {
+            s_has_remote_feat = true
+        }
+        if it.kind == TAB_MENU_KIND_ITEM && it.label == "v1.0" {
+            s_has_tag = true
+        }
+        si = si + 1usize
+    }
+    assert(!s_has_update && s_has_local_feat && s_has_remote_feat && !s_has_tag)
+    // 输入过滤后键盘可继续上下选择匹配项。
+    assert(handle_key_event(&mut ged, 125, false, false, false, false, ""))
+    assert(ged.global_menu.hover > 0i32 && ged.global_menu.hover_action(&sitems) != GLOBAL_MENU_ACT_NONE)
+    // 退格删除搜索词；无匹配时显示空态提示。
+    assert(handle_key_event(&mut ged, 51, false, false, false, false, ""))
+    assert(ged.global_menu.search == "fea")
+    assert(handle_key_event(&mut ged, 51, false, false, false, false, ""))
+    assert(handle_key_event(&mut ged, 51, false, false, false, false, ""))
+    assert(handle_key_event(&mut ged, 51, false, false, false, false, ""))
+    assert(ged.global_menu.search == "")
+    let full_again = ged.global_menu_items(1usize)
+    assert(full_again[1].action == GLOBAL_MENU_ACT_UPDATE_PROJECT)
+    assert(handle_key_event(&mut ged, 6, false, false, false, false, "zzzz"))
+    assert(ged.global_menu.search == "zzzz")
+    let none_items = ged.global_menu_items(1usize)
+    assert(none_items.len() == 2usize && none_items[1].kind == TAB_MENU_KIND_ITEM && !none_items[1].enabled && none_items[1].label == "没有匹配的分支")
+    assert(handle_key_event(&mut ged, 51, false, false, false, false, ""))
+    assert(handle_key_event(&mut ged, 51, false, false, false, false, ""))
+    assert(handle_key_event(&mut ged, 51, false, false, false, false, ""))
+    assert(handle_key_event(&mut ged, 51, false, false, false, false, ""))
+    assert(ged.global_menu.search == "")
+    // Esc 关闭并清空搜索词。
+    assert(handle_key_event(&mut ged, 53, false, false, false, false, ""))
+    assert(!ged.global_menu.open && ged.global_menu.search == "")
+
+    // 点击分组标题折叠/展开，保持菜单打开；展开远程/标签后对应引用项出现。
+    assert(ged.open_global_menu(1i32, gr.3, GLOBAL_BAR_H))
+    assert(ged.global_menu_execute(GLOBAL_MENU_ACT_GROUP_BASE + 2i32))
+    assert(ged.global_menu.open && ged.global_menu_remote_open)
+    assert(ged.global_menu_execute(GLOBAL_MENU_ACT_GROUP_BASE + 3i32))
+    assert(ged.global_menu.open && ged.global_menu_tags_open)
+    let expanded_items = ged.global_menu_items(1usize)
+    let mut ex_has_remote = false
+    let mut ex_has_tag = false
+    let mut exi = 0usize
+    while exi < expanded_items.len() {
+        let it = &expanded_items[exi]
+        if it.action == GLOBAL_MENU_ACT_REMOTE_BASE + 0i32 && it.label == "origin/feat/second" && it.enabled {
+            ex_has_remote = true
+        }
+        if it.action == GLOBAL_MENU_ACT_TAG_BASE + 0i32 && it.label == "v1.0" && it.enabled {
+            ex_has_tag = true
+        }
+        exi = exi + 1usize
+    }
+    assert(ex_has_remote && ex_has_tag)
+
+    // 分支很多且窗口较矮：菜单限制高度到窗口内，滚动时复用 lxui `<scroll>` 控件并保持命中/键盘跟随。
     let mut extra_b = 0usize
     while extra_b < 30usize {
         ged.global_menu_branches.push(GitBranchInfo { name: "bulk/" + to_string(extra_b as i64), current: false, tip: "" })
@@ -7139,7 +7288,8 @@ fn check_global_bar() {
     ged.window_h = 320.0f32
     let tall_branch_items = ged.global_menu_items(1usize)
     let tall_branch_full_h = tab_menu_height(&tall_branch_items)
-    let tall_branch_rect = tab_menu_rect(gr.3, GLOBAL_BAR_H, 900.0f32, 320.0f32, &tall_branch_items)
+    let tall_branch_rect = tab_menu_rect_w(gr.3, GLOBAL_BAR_H, 900.0f32, 320.0f32, &tall_branch_items, ged.global_menu.menu_w)
+    assert(tall_branch_rect.w == GLOBAL_MENU_W)
     assert(tall_branch_full_h > tall_branch_rect.h)
     assert(tall_branch_rect.y == GLOBAL_BAR_H && tall_branch_rect.h == 320.0f32 - GLOBAL_BAR_H - 4.0f32)
     assert(tall_branch_rect.y + tall_branch_rect.h <= 320.0f32 - 4.0f32 + 0.001f32)
@@ -7154,32 +7304,38 @@ fn check_global_bar() {
         bwheel = bwheel + 1usize
     }
     assert(bwheel > 0usize && ged.global_menu.scroll == tall_branch_max)
-    // 滚到底后「刷新分支」项可见且可命中。
-    let refresh_act = tall_branch_items[tall_branch_items.len() - 1usize].action
-    let refresh_row_top = tall_branch_full_h - TAB_MENU_PAD * 2.0f32 - TAB_MENU_ROW_H
-    let refresh_y = tall_branch_rect.y + TAB_MENU_PAD + (refresh_row_top + TAB_MENU_ROW_H * 0.5f32 - ged.global_menu.scroll)
-    assert(ged.global_menu_action_at(gr.3 + 20.0f32, refresh_y, 900.0f32, 320.0f32) == refresh_act)
+    // 滚到底后最后一项（搜索/分组行之外）可见且可命中。
+    let mut last_sel = tall_branch_items.len() - 1usize
+    while last_sel > 0usize {
+        let it = &tall_branch_items[last_sel]
+        if it.kind == TAB_MENU_KIND_ITEM && it.enabled {
+            break
+        }
+        last_sel = last_sel - 1usize
+    }
+    let last_sel_act = tall_branch_items[last_sel].action
+    assert(last_sel_act != GLOBAL_MENU_ACT_NONE)
+    let content_rows_h = tab_menu_content_h(&tall_branch_items)
+    let last_row_top = content_rows_h - TAB_MENU_ROW_H
+    let last_y = tall_branch_rect.y + tab_menu_rows_top(&tall_branch_items) + (last_row_top + TAB_MENU_ROW_H * 0.5f32 - ged.global_menu.scroll)
+    assert(ged.global_menu_action_at(gr.3 + 20.0f32, last_y, 900.0f32, 320.0f32) == last_sel_act)
     // 键盘从顶部逐项向下移动时自动滚动到选中项，滚动位移大于 0 且底部项可见。
     ged.global_menu.scroll = 0.0f32
     ged.global_menu.hover = -1i32
     let mut bkey = 0usize
-    while bkey < 80usize {
+    while bkey < 120usize {
         let moved = ged.global_menu_move(1i32)
-        if moved && ged.global_menu.hover == (tall_branch_items.len() as i32 - 1i32) {
+        if moved && ged.global_menu.hover == last_sel as i32 {
             break
         }
         bkey = bkey + 1usize
     }
-    assert(ged.global_menu.hover == (tall_branch_items.len() as i32 - 1i32))
+    assert(ged.global_menu.hover == last_sel as i32)
     assert(ged.global_menu.scroll > 0.0f32)
-    let refresh_y2 = tall_branch_rect.y + TAB_MENU_PAD + (refresh_row_top + TAB_MENU_ROW_H * 0.5f32 - ged.global_menu.scroll)
-    assert(ged.global_menu_action_at(gr.3 + 20.0f32, refresh_y2, 900.0f32, 320.0f32) == refresh_act)
+    let last_y2 = tall_branch_rect.y + tab_menu_rows_top(&tall_branch_items) + (last_row_top + TAB_MENU_ROW_H * 0.5f32 - ged.global_menu.scroll)
+    assert(ged.global_menu_action_at(gr.3 + 20.0f32, last_y2, 900.0f32, 320.0f32) == last_sel_act)
 
-    let bitems = ged.global_menu_items(1usize)
-    assert(bitems[bitems.len() - 1usize].action == GLOBAL_MENU_ACT_REFRESH_BRANCHES)
-    assert(bitems[bitems.len() - 2usize].action == GLOBAL_MENU_ACT_GIT_LOG)
-    assert(bitems[bitems.len() - 3usize].action == GLOBAL_MENU_ACT_NEW_BRANCH)
-    assert(bitems[bitems.len() - 4usize].kind == TAB_MENU_KIND_SEP)
+    // 本地分支 checkout：执行分支动作码后关闭菜单并异步切分支。
     let mut target_act = 0i32
     let mut bi = 0usize
     while bi < ged.global_menu_branches.len() {
@@ -7200,6 +7356,38 @@ fn check_global_bar() {
     }
     assert(!ged.has_pending_async_jobs())
     assert(ged.git.branch == "feat/second")
+
+    // 顶部操作：提交打开发送信息输入浮层（需有暂存改动）；更新项目/推送走异步 git 并在状态栏反馈。
+    let staged = run_shell("cd '" + tmp + "' && echo c > c.lx && git add c.lx; echo __LINC_EXIT__$?") or { let _ = e; panic("unexpected error") }
+    assert(staged.code == 0i64)
+    assert(ged.open_global_menu(1i32, gr.3, GLOBAL_BAR_H))
+    assert(ged.global_menu_execute(GLOBAL_MENU_ACT_COMMIT))
+    assert(!ged.global_menu.open && ged.palette_kind == PALETTE_COMMIT && ged.is_palette_open())
+    assert(ged.close_palette())
+    assert(ged.open_global_menu(1i32, gr.3, GLOBAL_BAR_H))
+    assert(ged.global_menu_execute(GLOBAL_MENU_ACT_UPDATE_PROJECT))
+    assert(!ged.global_menu.open && ged.status == "正在更新项目…")
+    let mut polls_u = 0usize
+    while polls_u < 200usize && ged.has_pending_async_jobs() {
+        let _ = ged.poll_async_jobs()
+        let wait_until = monotonic_ms() as i64 + 2i64
+        while (monotonic_ms() as i64) < wait_until {}
+        polls_u = polls_u + 1usize
+    }
+    assert(!ged.has_pending_async_jobs())
+    assert(ged.status.starts_with("更新项目失败") || ged.status == "项目已更新")
+    assert(ged.open_global_menu(1i32, gr.3, GLOBAL_BAR_H))
+    assert(ged.global_menu_execute(GLOBAL_MENU_ACT_PUSH))
+    assert(!ged.global_menu.open && ged.status == "正在推送…")
+    let mut polls_p = 0usize
+    while polls_p < 200usize && ged.has_pending_async_jobs() {
+        let _ = ged.poll_async_jobs()
+        let wait_until = monotonic_ms() as i64 + 2i64
+        while (monotonic_ms() as i64) < wait_until {}
+        polls_p = polls_p + 1usize
+    }
+    assert(!ged.has_pending_async_jobs())
+    assert(ged.status.starts_with("推送失败") || ged.status == "已推送到远程")
 
     // 新建分支输入浮层：Enter 创建并切换。
     assert(ged.open_new_branch_prompt())

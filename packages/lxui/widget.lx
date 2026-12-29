@@ -1204,6 +1204,10 @@ impl Widget {
     fn scroll_both(self, both: bool): Widget {
         let mut w = self
         w.both_axes = both
+        w.content = match w.content {
+            Content::Scroll { .. } => Content::Scroll { both: both },
+            other => other,
+        }
         return w
     }
 
