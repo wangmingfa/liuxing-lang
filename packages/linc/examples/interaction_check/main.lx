@@ -412,13 +412,15 @@ use linc::view::layout::top_run_hit
 use linc::view::layout::top_run_left
 use linc::view::layout::top_run_visible
 use linc::view::layout::top_hud_right
-use linc::view::layout::hud_hover_hit
-use linc::view::layout::hud_hover_opacity
+use linc::view::layout::hud_hit_at
+use linc::view::layout::hud_screen_x
+use linc::view::layout::hud_screen_y
+use linc::view::layout::hud_pill_w
 use linc::view::layout::TOP_ACTION_SIZE
 use linc::view::layout::TOP_ACTION_TOP
 use linc::view::layout::TOP_ACTION_MARGIN
 use linc::view::layout::TOP_ACTION_GAP
-use linc::view::layout::HUD_HOVER_OPACITY
+use linc::lxui::hud::HUD_HEIGHT
 use linc::editor::run_kind_for_path
 use linc::view::chrome::controls::CHROME_HOVER_RUN
 use linc::view::chrome::controls::CHROME_HOVER_SETTINGS
@@ -5657,14 +5659,17 @@ fn check_top_actions_and_hud_hover() {
     }
     // 运行按钮出现后 HUD 再左让一格，且两者互不遮挡。
     assert(top_hud_right(&ed) == TOP_ACTION_MARGIN + TOP_ACTION_SIZE + TOP_ACTION_GAP + TOP_ACTION_SIZE + TOP_ACTION_GAP)
-    assert(!hud_hover_hit(&ed, run_x, top_y, w))
-    assert(!hud_hover_hit(&ed, settings_x, top_y, w))
+    let mut hx = hud_screen_x(&ed, w)
+    let mut hy = hud_screen_y(&ed, h)
+    assert(hud_hit_at(&ed, hx + 3.0f32, hy + 3.0f32, w, h))
+    assert(!hud_hit_at(&ed, run_x, top_y, w, h))
+    assert(!hud_hit_at(&ed, settings_x, top_y, w, h))
 
     // .js 同样显示运行按钮。
     let _ = ed.open_text("/tmp/top-actions-run.js", "console.log(1)\n")
     assert(top_run_visible(&ed))
 
-    // HUD hover：进入胶囊命中、移出不再命中，悬停透明度切换。
+    // HUD 全局悬浮：默认右上不挡运行/设置；不再有 hover 透明，替换为可拖动自定义位置。
     ed.hud_text = "50 FPS"
     let mut hud = hud_state_with(1000i64, 12i64)
     let _ = hud_tick(&mut hud, 0i64)
@@ -5674,32 +5679,44 @@ fn check_top_actions_and_hud_hover() {
         t = t + 20i64
     }
     assert(hud_label(&hud) == "50 FPS")
-    let hud_right = w - top_hud_right(&ed)
-    let hud_y = HUD_TOP + 11.0f32
-    assert(hud_hover_hit(&ed, hud_right - 4.0f32, hud_y, w))
-    assert(!hud_hover_hit(&ed, hud_right - 160.0f32, hud_y, w))
-    assert(!hud_hover_hit(&ed, run_x, top_y, w))
-    assert(hud_hover_opacity(&ed) == 1.0f32)
-    assert(ed.set_hud_hover(true))
-    assert(!ed.set_hud_hover(true))
-    assert(hud_hover_opacity(&ed) == HUD_HOVER_OPACITY)
-    // 透明渲染：悬停后 HUD 区域像素变淡，其它区域保持一致。
-    let normal = render_frame_hud(&ed, w, h, 1.0f32, &hud)
-    assert(ed.set_hud_hover(false))
-    let solid = render_frame_hud(&ed, w, h, 1.0f32, &hud)
-    assert(ed.set_hud_hover(true))
-    let faint = render_frame_hud(&ed, w, h, 1.0f32, &hud)
-    let mut hud_diff = 0i64
+    hx = hud_screen_x(&ed, w)
+    hy = hud_screen_y(&ed, h)
+    let pill = hud_pill_w(&ed)
+    assert(hx == w - top_hud_right(&ed) - pill)
+    assert(pill > 20.0f32)
+    assert(hud_hit_at(&ed, hx + 4.0f32, hy + 6.0f32, w, h))
+    assert(!hud_hit_at(&ed, hx - 120.0f32, hy + 6.0f32, w, h))
+    assert(!hud_hit_at(&ed, run_x, top_y, w, h))
+    // 拖到应用内任意位置：位置更新、命中跟随、重复设置幂等。
+    let tx = 120.0f32
+    let ty = 220.0f32
+    assert(ed.set_hud_position(tx, ty))
+    assert(!ed.set_hud_position(tx, ty))
+    assert(hud_screen_x(&ed, w) == tx && hud_screen_y(&ed, h) == ty)
+    assert(hud_hit_at(&ed, tx + 2.0f32, ty + 2.0f32, w, h))
+    assert(!hud_hit_at(&ed, hx + 4.0f32, hy + 6.0f32, w, h))
+    // 越界位置夹在窗口内（完整胶囊不越出应用）。
+    assert(ed.set_hud_position(9999.0f32, 9999.0f32))
+    assert(hud_screen_x(&ed, w) == w - pill)
+    assert(hud_screen_y(&ed, h) == h - HUD_HEIGHT)
+    assert(ed.set_hud_position(-40.0f32, -50.0f32))
+    assert(hud_screen_x(&ed, w) == 0.0f32)
+    assert(hud_screen_y(&ed, h) == 0.0f32)
+    // 像素验证：HUD 移到应用中部后只在该矩形内产生差异，原右上角与运行/设置按钮区域恢复原样。
+    assert(ed.set_hud_position(tx, ty))
+    let plain = render_frame(&ed, w, h, 1.0f32)
+    let moved = render_frame_hud(&ed, w, h, 1.0f32, &hud)
+    let mut inside_diff = 0i64
     let mut outside_diff = 0i64
     let mut y = 0i64
-    while y < 40i64 {
-        let mut x = (w - 200.0f32) as i64
+    while y < h as i64 {
+        let mut x = 0i64
         while x < w as i64 {
-            let off = ((y * 640i64 + x) * 4i64) as usize
-            let differs = faint.pixels[off] != solid.pixels[off] || faint.pixels[off + 1] != solid.pixels[off + 1] || faint.pixels[off + 2] != solid.pixels[off + 2]
+            let off = ((y * w as i64 + x) * 4i64) as usize
+            let differs = moved.pixels[off] != plain.pixels[off] || moved.pixels[off + 1] != plain.pixels[off + 1] || moved.pixels[off + 2] != plain.pixels[off + 2] || moved.pixels[off + 3] != plain.pixels[off + 3]
             if differs {
-                if x >= (hud_right - 90.0f32) as i64 && x < hud_right as i64 {
-                    hud_diff = hud_diff + 1i64
+                if x >= (tx - 2.0f32) as i64 && x < (tx + pill + 20.0f32) as i64 && y >= (ty - 2.0f32) as i64 && y < (ty + HUD_HEIGHT + 4.0f32) as i64 {
+                    inside_diff = inside_diff + 1i64
                 } else {
                     outside_diff = outside_diff + 1i64
                 }
@@ -5708,14 +5725,14 @@ fn check_top_actions_and_hud_hover() {
         }
         y = y + 1i64
     }
-    assert(hud_diff > 100i64)
+    assert(inside_diff > 100i64)
     assert(outside_diff == 0i64)
-    // 普通渲染与 HUD 渲染的右上角按钮区域一致（HUD 不遮挡按钮）。
+    // 右上角按钮区域与无 HUD 渲染一致。
     let mut sx = top_settings_left(w) as i64
     while sx < (top_settings_left(w) + TOP_ACTION_SIZE) as i64 {
         let sy = TOP_ACTION_TOP as i64 + 12i64
-        let off = ((sy * 640i64 + sx) * 4i64) as usize
-        assert(normal.pixels[off] == solid.pixels[off] && normal.pixels[off + 1] == solid.pixels[off + 1] && normal.pixels[off + 2] == solid.pixels[off + 2])
+        let off = ((sy * w as i64 + sx) * 4i64) as usize
+        assert(moved.pixels[off] == plain.pixels[off] && moved.pixels[off + 1] == plain.pixels[off + 1] && moved.pixels[off + 2] == plain.pixels[off + 2])
         sx = sx + 1i64
     }
     // 回到 .sh 触发运行动作：复用/新建终端标签并把标签标题设为文件名。

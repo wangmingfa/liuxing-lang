@@ -80,9 +80,6 @@ pub const TOP_ACTION_GAP: f32 = 6.0f32
 
 pub const TOP_ACTION_TOP: f32 = 6.0f32
 
-/// HUD 被鼠标悬停时的透明度：自动变淡以露出下方内容，同时保持点击穿透。
-pub const HUD_HOVER_OPACITY: f32 = 0.18f32
-
 /// 右上角设置按钮左缘（窗口坐标）。
 pub fn top_settings_left(width: f32): f32 {
     return width - TOP_ACTION_MARGIN - TOP_ACTION_SIZE
@@ -130,27 +127,70 @@ pub fn top_hud_right(ed: &Editor): f32 {
     return r
 }
 
-/// HUD 当前透明度：鼠标悬停时变透明，方便看见/点击下方内容。
-pub fn hud_hover_opacity(ed: &Editor): f32 {
-    if ed.hud_hover {
-        return HUD_HOVER_OPACITY
-    }
-    return 1.0f32
-}
-
 /// HUD 胶囊宽度估算（等宽文本 + 水平内边距 + 边框）。
 pub fn hud_pill_w(ed: &Editor): f32 {
     return text_width(ed.hud_text, HUD_FONT_SIZE, 1.0f32) + HUD_PAD_X * 2.0f32 + 2.0f32
 }
 
-/// HUD 悬停命中（窗口坐标）：HUD 不拦截点击，但指针进入胶囊时自动透明。
-pub fn hud_hover_hit(ed: &Editor, x: f32, y: f32, width: f32): bool {
+/// HUD 合法横坐标范围（逻辑点）：保持整个胶囊在窗口内。
+pub fn hud_clamp_x(ed: &Editor, width: f32, x: f32): f32 {
+    let mut max_x = width - hud_pill_w(ed)
+    if max_x < 0.0f32 {
+        max_x = 0.0f32
+    }
+    if x < 0.0f32 {
+        return 0.0f32
+    }
+    if x > max_x {
+        return max_x
+    }
+    return x
+}
+
+/// HUD 合法纵坐标范围（逻辑点）：允许拖到应用内任意位置，但完整留在窗口内。
+pub fn hud_clamp_y(height: f32, y: f32): f32 {
+    let mut max_y = height - HUD_HEIGHT
+    if max_y < 0.0f32 {
+        max_y = 0.0f32
+    }
+    if y < 0.0f32 {
+        return 0.0f32
+    }
+    if y > max_y {
+        return max_y
+    }
+    return y
+}
+
+/// HUD 左缘（窗口坐标，逻辑点）；未自定义位置时默认贴右上并让开运行/设置按钮，
+/// 拖到自定义位置后按该位置夹在窗口内。
+pub fn hud_screen_x(ed: &Editor, width: f32): f32 {
     if width <= 0.0f32 {
+        return 0.0f32
+    }
+    if ed.hud_custom_pos {
+        return hud_clamp_x(ed, width, ed.hud_x)
+    }
+    return hud_clamp_x(ed, width, width - top_hud_right(ed) - hud_pill_w(ed))
+}
+
+/// HUD 顶缘（窗口坐标，逻辑点）。
+pub fn hud_screen_y(ed: &Editor, height: f32): f32 {
+    if ed.hud_custom_pos {
+        return hud_clamp_y(height, ed.hud_y)
+    }
+    return HUD_TOP
+}
+
+/// HUD 命中（窗口坐标）：HUD 全局悬浮且可拖动，胶囊区域拦截点击用于拖动；
+/// 胶囊外仍完全穿透不影响下方内容。
+pub fn hud_hit_at(ed: &Editor, x: f32, y: f32, width: f32, height: f32): bool {
+    if width <= 0.0f32 || height <= 0.0f32 {
         return false
     }
-    let right = width - top_hud_right(ed)
-    let left = right - hud_pill_w(ed)
-    return x >= left && x < right && y >= HUD_TOP && y < HUD_TOP + HUD_HEIGHT
+    let left = hud_screen_x(ed, width)
+    let top = hud_screen_y(ed, height)
+    return x >= left && x < left + hud_pill_w(ed) && y >= top && y < top + HUD_HEIGHT
 }
 
 pub const TERMINAL_PANEL_H: f32 = 200.0f32

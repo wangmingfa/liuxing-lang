@@ -573,9 +573,11 @@ pub struct Editor {
     pub tab_close_hover: i32,
     /// 状态栏 hover：0=无，1=终端图标，2=Git 日志图标（与 view 的 STATUS_HOVER_* 对齐）。
     pub status_hover: i32,
-    /// 右上角 FPS HUD hover 状态：悬停时自动变透明（仍点击穿透，不拦截下方命中）。
-    pub hud_hover: bool,
-    /// 当前 HUD 显示文本（渲染时同步，供 hover 命中矩形计算胶囊宽度）。
+    /// FPS HUD 全局悬浮位置：未拖动过时按右上角默认位置渲染（避让运行/设置按钮）。
+    pub hud_custom_pos: bool,
+    pub hud_x: f32,
+    pub hud_y: f32,
+    /// 当前 HUD 显示文本（渲染时同步，供胶囊宽度与拖动命中计算）。
     pub hud_text: str,
     /// 鼠标是否悬停在编辑区行号栏（gutter）：只有悬停时才显示折叠按钮图标。
     pub gutter_hover: bool,
@@ -1015,7 +1017,9 @@ impl Editor {
             tab_hover: -1i32,
             tab_close_hover: -1i32,
             status_hover: 0i32,
-            hud_hover: false,
+            hud_custom_pos: false,
+            hud_x: 0.0f32,
+            hud_y: 0.0f32,
             hud_text: "-- FPS",
             gutter_hover: false,
             settings_open: false,
@@ -3900,12 +3904,14 @@ impl Editor {
         return true
     }
 
-    /// 设置 FPS HUD 悬停态（悬停时透明化）；返回是否变化。
-    fn set_hud_hover(&mut self, hovered: bool): bool {
-        if self.hud_hover == hovered {
+    /// 设置 FPS HUD 自定义悬浮位置（窗口逻辑坐标）；首次拖动后永久脱离默认右上位置；返回是否变化。
+    fn set_hud_position(&mut self, x: f32, y: f32): bool {
+        if self.hud_custom_pos && self.hud_x == x && self.hud_y == y {
             return false
         }
-        self.hud_hover = hovered
+        self.hud_custom_pos = true
+        self.hud_x = x
+        self.hud_y = y
         return true
     }
 

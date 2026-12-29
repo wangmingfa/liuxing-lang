@@ -136,7 +136,11 @@ use @view::chrome::status::status_hover_at_ed
 use @view::chrome::status::STATUS_HOVER_NONE
 use @view::layout::top_settings_hit
 use @view::layout::top_run_hit
-use @view::layout::hud_hover_hit
+use @view::layout::hud_hit_at
+use @view::layout::hud_screen_x
+use @view::layout::hud_screen_y
+use @view::layout::hud_clamp_x
+use @view::layout::hud_clamp_y
 use lxui::hud::hud_label
 use @view::frame_bitmap_new
 use @view::frame_state_new
@@ -521,6 +525,10 @@ struct LincState {
     boot_remote: str,
     boot_terminal: bool,
     dragging: bool,
+    /// FPS HUD 全局悬浮拖动状态：按下胶囊记录抓取偏移，拖动时更新 ed 的悬浮坐标。
+    hud_dragging: bool,
+    hud_drag_dx: f32,
+    hud_drag_dy: f32,
     drag_select_mode: i32,
     drag_word_line: usize,
     drag_word_start_col: usize,
@@ -874,6 +882,9 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
     let mut glide_deferred = false
     if kind == EVENT_FOCUS {
         let active_now = ev.focus
+        if !active_now {
+            st.hud_dragging = false
+        }
         if active_now != st.ed.window_active {
             st.ed.window_active = active_now
             focus_changed = true
@@ -898,6 +909,12 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         if !st.ed.cursor_blink_on {
             st.ed.cursor_blink_on = true
             blink_redraw_needed = true
+        }
+    }
+    let mut hud_pointer_capture = st.hud_dragging
+    if !hud_pointer_capture && kind == EVENT_MOUSE && ev.mouse_kind == MOUSE_DOWN {
+        if hud_hit_at(&st.ed, ev.mouse_x, ev.mouse_y, st.cur_w as f32, st.cur_h as f32) {
+            hud_pointer_capture = true
         }
     }
     let mut quit_requested = false
@@ -1067,6 +1084,35 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             key_changed = true
         }
         if key_changed || ime_was {
+            render_needed = true
+        }
+    } else if kind == EVENT_MOUSE && hud_pointer_capture {
+        // FPS HUD 全局悬浮：胶囊可拖动到应用内任意位置，优先于菜单/设置弹窗等模态分支，
+        // 保证 HUD 始终在最上层且任何界面状态下都能拖走；胶囊外区域不进入本分支，照常穿透。
+        let mkind = ev.mouse_kind
+        let mx = ev.mouse_x
+        let my = ev.mouse_y
+        let cur_w = st.cur_w as f32
+        let cur_h = st.cur_h as f32
+        let mut hud_changed = false
+        if mkind == MOUSE_DOWN {
+            if ev.mouse_button == MOUSE_BUTTON_LEFT {
+                let hx = hud_screen_x(&st.ed, cur_w)
+                let hy = hud_screen_y(&st.ed, cur_h)
+                st.hud_dragging = true
+                st.hud_drag_dx = mx - hx
+                st.hud_drag_dy = my - hy
+            }
+        } else if mkind == MOUSE_DRAG && st.hud_dragging {
+            let nx = hud_clamp_x(&st.ed, cur_w, mx - st.hud_drag_dx)
+            let ny = hud_clamp_y(cur_h, my - st.hud_drag_dy)
+            if st.ed.set_hud_position(nx, ny) {
+                hud_changed = true
+            }
+        } else if mkind == MOUSE_UP {
+            st.hud_dragging = false
+        }
+        if hud_changed {
             render_needed = true
         }
     } else if kind == EVENT_MOUSE && st.ed.global_menu.open {
@@ -1844,9 +1890,6 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             if st.ed.set_scrollbar_hover(move_thumb) {
                 changed = true
             }
-            if st.ed.set_hud_hover(hud_hover_hit(&st.ed, mx, my, cur_w as f32)) {
-                changed = true
-            }
             let move_chrome = chrome_hover_at_window(&st.ed, mx, my, cur_w as f32)
             if st.ed.set_chrome_hover(move_chrome) {
                 changed = true
@@ -2354,6 +2397,9 @@ pub fn run_window(ed: Editor, width: i32, height: i32, x: i32?, y: i32?, boot_ls
         boot_remote: boot_remote,
         boot_terminal: boot_terminal,
         dragging: false,
+        hud_dragging: false,
+        hud_drag_dx: 0.0f32,
+        hud_drag_dy: 0.0f32,
         drag_select_mode: 0i32,
         drag_word_line: 0usize,
         drag_word_start_col: 0usize,
