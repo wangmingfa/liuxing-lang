@@ -74,6 +74,7 @@ use @settings::SETTINGS_ROW_EDIT_W
 use @settings::SETTINGS_ROW_H
 use @settings::SETTINGS_ROW_RESET_W
 use @settings::SETTINGS_SCHEME_DD_PAD
+use @settings::SETTINGS_SCHEME_BTN_H
 use @settings::SETTINGS_SCHEME_H
 use @settings::SETTINGS_SCHEME_OPT_H
 use @settings::SETTINGS_SEARCH_H
@@ -543,7 +544,7 @@ fn settings_scheme_widget(ed: &Editor, theme: &Theme, group_w: f32): Widget {
     let chev = if ed.settings_scheme_open { "chevron_up" } else { "chevron_down" }
     dd_kids.push(single(ui`<icon src="${chev}" size="12" text_color="${theme.muted_foreground}"/>`))
     let dd_bg = if ed.settings_scheme_open { theme.accent.alpha(if settings_is_dark(theme) { 0.18f32 } else { 0.12f32 }) } else { theme.foreground.alpha(if settings_is_dark(theme) { 0.07f32 } else { 0.045f32 }) }
-    let dd_style = Style::row().w(dd_w).h(28.0f32).justify_between().items_center().pl(10.0f32).pr(8.0f32).rounded(SETTINGS_RADIUS_ROW).bg(dd_bg)
+    let dd_style = Style::row().w(dd_w).h(SETTINGS_SCHEME_BTN_H).justify_between().items_center().pl(10.0f32).pr(8.0f32).rounded(SETTINGS_RADIUS_ROW).bg(dd_bg)
     let dd = single(ui`<container style="${dd_style}" gap="6">...${dd_kids}</container>`)
 
     let mut card_kids: Vec<Widget> = Vec::new()

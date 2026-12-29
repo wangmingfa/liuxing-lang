@@ -6252,6 +6252,12 @@ fn check_settings_dialog() {
     }
     assert(ed.settings_toggle_scheme())
     assert(ed.settings_scheme_open)
+    // 下拉菜单应与触发按钮同宽、同左缘，并紧贴按钮下方（而不是贴整张方案卡底部）。
+    let sc_menu = settings_scheme_menu_rect_at(w, h, 0.0f32)
+    let sc_btn_bottom = sc0.y + (SETTINGS_SCHEME_H - 28.0f32) * 0.5f32 + 28.0f32
+    assert(sc_menu.y == sc_btn_bottom + 4.0f32)
+    assert(sc_menu.x == sc0.x + sc0.w - SETTINGS_INSET - sc_menu.w)
+    assert(sc_menu.w == 180.0f32)
     let opt_vs = settings_scheme_option_rect_at(w, h, 0.0f32, 1usize)
     assert(settings_scheme_option_hit(&ed, opt_vs.x + 8.0f32, opt_vs.y + 8.0f32, w, h) == "vscode")
     match hit_test_in_height(&ed, opt_vs.x + 8.0f32, opt_vs.y + 8.0f32, w, h) {
