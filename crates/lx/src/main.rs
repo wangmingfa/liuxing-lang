@@ -1283,11 +1283,15 @@ fn ffi_source_keys(spec: &BuildSpec) -> Vec<String> {
         .iter()
         .map(|src| {
             let mut h = Fnv64::new();
-            h.feed_str("lx-ffi-src-v1");
+            h.feed_str("lx-ffi-src-v2");
             h.feed_str(src);
             if let Ok(bytes) = std::fs::read(src) {
                 h.feed(&bytes);
             }
+            for f in &spec.ffi_cflags {
+                h.feed_str(f);
+            }
+            h.feed_str(&spec.cc);
             format!("ffi-{src}-{:016x}", h.finish())
         })
         .collect()
@@ -3725,6 +3729,7 @@ fn apply_dev_module_flags(spec: &mut BuildSpec, dev_module: bool) {
         return;
     }
     spec.cflags.push("-fvisibility=hidden".to_string());
+    spec.ffi_cflags.push("-fvisibility=hidden".to_string());
     match spec.target.os.as_str() {
         "macos" => spec.ldflags.push("-dynamiclib".to_string()),
         "windows" => spec.ldflags.push("-shared".to_string()),
@@ -3808,7 +3813,7 @@ fn compile_ffi_sources(spec: &BuildSpec) -> Result<Vec<std::path::PathBuf>, Stri
             let tmp =
                 std::env::temp_dir().join(format!("lx-ffi-{key:016x}-{}.o", std::process::id()));
             let st = std::process::Command::new(&spec.cc)
-                .args(&spec.cflags)
+                .args(&spec.ffi_cflags)
                 .arg("-c")
                 .arg(spath)
                 .arg("-o")

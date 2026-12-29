@@ -618,6 +618,66 @@ struct AliasInfo {
     generics: Vec<String>,
 }
 
+type MovedPath = std::sync::Arc<Vec<String>>;
+
+/// 单个局部量的已移出路径列表，写时复制（Cow）：
+/// 空状态不占堆内存，分支快照/回滚只克隆一个 `Arc` 指针；
+/// 真正修改（move/重新赋值/分支合并）时才 `make_mut` 复制列表。
+#[derive(Clone, Default, Debug)]
+struct MovedList(Option<std::sync::Arc<Vec<MovedPath>>>);
+
+impl MovedList {
+    fn as_slice(&self) -> &[MovedPath] {
+        self.0.as_deref().map(|v| v.as_slice()).unwrap_or(&[])
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.as_ref().map_or(true, |v| v.is_empty())
+    }
+
+    fn iter(&self) -> std::slice::Iter<'_, MovedPath> {
+        self.as_slice().iter()
+    }
+
+    fn contains(&self, p: &MovedPath) -> bool {
+        self.as_slice().contains(p)
+    }
+
+    fn push(&mut self, p: MovedPath) {
+        let arc = self
+            .0
+            .get_or_insert_with(|| std::sync::Arc::new(Vec::new()));
+        std::sync::Arc::make_mut(arc).push(p);
+    }
+
+    fn clear(&mut self) {
+        self.0 = None;
+    }
+
+    fn retain(&mut self, mut f: impl FnMut(&MovedPath) -> bool) {
+        let Some(arc) = &mut self.0 else {
+            return;
+        };
+        let v = std::sync::Arc::make_mut(arc);
+        v.retain(|p| f(p));
+        if v.is_empty() {
+            self.0 = None;
+        }
+    }
+
+    fn from_vec(v: Vec<MovedPath>) -> Self {
+        if v.is_empty() {
+            MovedList(None)
+        } else {
+            MovedList(Some(std::sync::Arc::new(v)))
+        }
+    }
+}
+
+/// 分支边界的 move 记账快照：只保存当前确有已移出路径的局部量（按局部下标升序）。
+/// 绝大多数语句边界没有任何已移动值，快照就是空 Vec，不分配堆内存。
+type MovedSnap = Vec<(usize, MovedList)>;
+
 #[derive(Clone, Debug)]
 struct Local {
     ty: Ty,
@@ -625,7 +685,7 @@ struct Local {
     /// 是否来自借用数据的模式绑定（只可读、不可移动）
     borrowed: bool,
     /// 已移出的相对路径：`[]` 表示整体，`["x"]` 表示只移出字段 x（SPEC §5.1 第 3 条）
-    moved: Vec<Vec<String>>,
+    moved: MovedList,
     moved_span: Span,
     decl_depth: usize,
     decl_span: Span,
@@ -639,6 +699,38 @@ struct Local {
     captured_span: Option<Span>,
 }
 
+/// `or` 表达式探测阶段的轻量回滚快照：只保存表达式检查期间可能被改写的字段。
+/// 其中 `ty` 的变化走 `local_ty_undo` 日志（只在泛型局部调用时发生），
+/// 避免每次 `or` 都深拷贝所有 `Local` 的类型树和字符串。
+#[derive(Clone)]
+struct LocalProbeState {
+    moved: MovedList,
+    moved_span: Span,
+    closed_span: Option<Span>,
+    deferred_span: Option<Span>,
+    captured_span: Option<Span>,
+}
+
+impl LocalProbeState {
+    fn capture(l: &Local) -> Self {
+        LocalProbeState {
+            moved: l.moved.clone(),
+            moved_span: l.moved_span,
+            closed_span: l.closed_span,
+            deferred_span: l.deferred_span,
+            captured_span: l.captured_span,
+        }
+    }
+
+    fn restore(self, l: &mut Local) {
+        l.moved = self.moved;
+        l.moved_span = self.moved_span;
+        l.closed_span = self.closed_span;
+        l.deferred_span = self.deferred_span;
+        l.captured_span = self.captured_span;
+    }
+}
+
 impl Local {
     /// 前端缓存命中时占位：保证后续函数分配到新的局部下标，不会与缓存借用日志里的
     /// 旧局部下标撞号；缓存局部本身不再参与后续检查。
@@ -647,7 +739,7 @@ impl Local {
             ty: Ty::Error,
             mutable: false,
             borrowed: false,
-            moved: Vec::new(),
+            moved: MovedList::default(),
             moved_span: Span::default(),
             decl_depth: 0,
             decl_span: Span::default(),
@@ -791,6 +883,11 @@ pub struct Checker {
     const_inits: crate::constint::ConstInits,
     globals: HashMap<String, (Ty, bool)>,
     locals: Vec<Local>,
+    /// 正在检查的 `or` 操作数里发生的 `Local.ty` 修改日志（下标, 旧类型），
+    /// 仅在旧基底回滚路径上按日志恢复，避免全量克隆 locals。
+    local_ty_undo: Vec<(usize, Ty)>,
+    /// 当前嵌套在多少个 `or` 操作数探测中（>0 时才记录 `local_ty_undo`）。
+    or_probe_depth: usize,
     /// LSP 局部量符号副产物（只在 `check_with_locals` 路径填充）
     local_syms: LocalSyms,
     scopes: Vec<HashMap<String, usize>>,
@@ -992,7 +1089,7 @@ pub struct Checker {
     /// `if c { let g = v; break }` 里 `if` 的分支合并只服务于「`if` 之后」那段代码，
     /// 这条路径的移动会在循环之后被看见（`break` 走的是循环外），所以必须单独记到
     /// 循环这一层，循环语句收尾时并进合并。
-    loop_exit: Vec<Vec<Vec<Vec<String>>>>,
+    loop_exit: Vec<Vec<Vec<MovedPath>>>,
     /// 冻结基线里已经检查过的类型键（`structs` ∪ `enums`）：`thaw` 出来的分层检查
     /// 用它把 prelude 项从后置阶段里跳过去（普通 `new` 为空 → 全部照查）。
     base_keys: std::collections::HashSet<String>,
@@ -1722,6 +1819,8 @@ impl Checker {
             const_inits: crate::constint::ConstInits::default(),
             globals: HashMap::new(),
             locals: Vec::new(),
+            local_ty_undo: Vec::new(),
+            or_probe_depth: 0,
             local_syms: LocalSyms::default(),
             scopes: vec![HashMap::new()],
             scope_locals: vec![0],
@@ -1873,6 +1972,8 @@ impl Checker {
         self.pkg_deps = prog.pkg_deps.clone();
         self.pkg_prefixes = prog.pkg_prefixes.clone();
         self.locals = Vec::new();
+        self.local_ty_undo.clear();
+        self.or_probe_depth = 0;
         self.future_errs.clear();
         self.poly_field_errs.clear();
         self.local_syms = LocalSyms::default();
@@ -6308,7 +6409,7 @@ impl Checker {
             ty,
             mutable,
             borrowed,
-            moved: Vec::new(),
+            moved: MovedList::default(),
             moved_span: Span::default(),
             decl_depth: depth,
             decl_span: span,
@@ -6600,11 +6701,11 @@ impl Checker {
         }
     }
 
-    fn moved_hit(&self, idx: usize, path: &[String]) -> Option<Vec<String>> {
+    fn moved_hit(&self, idx: usize, path: &[String]) -> Option<MovedPath> {
         self.locals[idx]
             .moved
             .iter()
-            .find(|m| path_overlap(m, path))
+            .find(|m| path_overlap(m.as_slice(), path))
             .cloned()
     }
 
@@ -6663,7 +6764,7 @@ impl Checker {
                     return;
                 }
                 if let Some(hit) = self.moved_hit(local, &path) {
-                    let d = self.moved_use_diag(&path, &hit);
+                    let d = self.moved_use_diag(&path, hit.as_slice());
                     self.diags.push(d);
                     return;
                 }
@@ -6682,12 +6783,14 @@ impl Checker {
                     // 不 return：语义上确实移走了，继续记录 `moved`，
                     // 免得同一个值再报一次 `W0101`
                 }
-                self.locals[local].moved.push(path.clone());
+                self.locals[local]
+                    .moved
+                    .push(std::sync::Arc::new(path.clone()));
                 self.locals[local].moved_span = span;
             }
             AccessKind::Read | AccessKind::Write => {
                 if let Some(hit) = self.moved_hit(local, &path) {
-                    let d = self.moved_use_diag(&path, &hit);
+                    let d = self.moved_use_diag(&path, hit.as_slice());
                     self.diags.push(d);
                     return;
                 }
@@ -8944,16 +9047,25 @@ impl Checker {
         value
     }
 
-    /// 分支合并用的 move 记账快照：每个局部量当前「已移出」的路径列表。
-    /// 只在 `if` / `match` 的分支边界上用，规模是「局部量个数 × 已移出条数」，
-    /// 通常几乎为空，代价可以忽略。
-    fn snapshot_moved(&self) -> Vec<Vec<Vec<String>>> {
-        self.locals.iter().map(|l| l.moved.clone()).collect()
+    /// 分支合并用的 move 记账快照：只收集当前非空的局部量列表。
+    fn snapshot_moved(&self) -> MovedSnap {
+        let mut snap: MovedSnap = Vec::new();
+        for (i, l) in self.locals.iter().enumerate() {
+            if !l.moved.is_empty() {
+                snap.push((i, l.moved.clone()));
+            }
+        }
+        snap
     }
 
-    fn restore_moved(&mut self, snap: &[Vec<Vec<String>>]) {
-        for (i, m) in snap.iter().enumerate() {
-            if let Some(l) = self.locals.get_mut(i) {
+    fn restore_moved(&mut self, snap: &MovedSnap) {
+        for l in &mut self.locals {
+            if !l.moved.is_empty() {
+                l.moved.clear();
+            }
+        }
+        for (i, m) in snap {
+            if let Some(l) = self.locals.get_mut(*i) {
                 l.moved = m.clone();
             }
         }
@@ -8969,7 +9081,7 @@ impl Checker {
         if let Some(acc) = self.loop_exit.last_mut() {
             acc.resize_with(n.max(acc.len()), Vec::new);
             for (i, l) in self.locals.iter().enumerate() {
-                for p in &l.moved {
+                for p in l.moved.iter() {
                     if !acc[i].contains(p) {
                         acc[i].push(p.clone());
                     }
@@ -8981,34 +9093,58 @@ impl Checker {
     /// 循环语句收尾的记账合并：快照 ∪（若体可能落回）体末状态 ∪（若有）break/continue 离体状态。
     fn merge_loop_moved(
         &mut self,
-        base: &[Vec<Vec<String>>],
+        base: &MovedSnap,
         body_exits: bool,
-        body_state: Vec<Vec<Vec<String>>>,
-        exits_acc: Vec<Vec<Vec<String>>>,
+        body_state: MovedSnap,
+        exits_acc: Vec<Vec<MovedPath>>,
     ) {
-        let mut branches: Vec<Vec<Vec<Vec<String>>>> = Vec::new();
+        let mut branches: Vec<MovedSnap> = Vec::new();
         if !body_exits {
             branches.push(body_state);
         }
-        if !exits_acc.is_empty() && exits_acc.iter().any(|l| !l.is_empty()) {
-            branches.push(exits_acc);
+        let mut exits_sparse: MovedSnap = Vec::new();
+        for (i, m) in exits_acc.into_iter().enumerate() {
+            if !m.is_empty() {
+                exits_sparse.push((i, MovedList::from_vec(m)));
+            }
+        }
+        if !exits_sparse.is_empty() {
+            branches.push(exits_sparse);
         }
         self.merge_moved(base, &branches);
     }
 
-    fn merge_moved(&mut self, base: &[Vec<Vec<String>>], branches: &[Vec<Vec<Vec<String>>>]) {
-        for i in 0..self.locals.len() {
-            let mut acc: Vec<Vec<String>> = base.get(i).cloned().unwrap_or_default();
+    /// 汇合点的 move 记账 = 快照 ∪ 各分支状态。调用前 `self.locals` 已回滚到快照，
+    /// 所以只需要更新各分支里真正出现过已移出路径的局部量。
+    fn merge_moved(&mut self, base: &MovedSnap, branches: &[MovedSnap]) {
+        let mut touched: Vec<usize> = Vec::new();
+        for b in branches {
+            for (i, _) in b.iter() {
+                touched.push(*i);
+            }
+        }
+        if touched.is_empty() {
+            return;
+        }
+        touched.sort_unstable();
+        touched.dedup();
+        for i in touched {
+            let mut acc = match base.binary_search_by_key(&i, |(j, _)| *j) {
+                Ok(k) => base[k].1.clone(),
+                Err(_) => MovedList::default(),
+            };
             for b in branches {
-                if let Some(list) = b.get(i) {
-                    for p in list {
+                if let Ok(k) = b.binary_search_by_key(&i, |(j, _)| *j) {
+                    for p in b[k].1.iter() {
                         if !acc.contains(p) {
                             acc.push(p.clone());
                         }
                     }
                 }
             }
-            self.locals[i].moved = acc;
+            if let Some(l) = self.locals.get_mut(i) {
+                l.moved = acc;
+            }
         }
     }
 
@@ -12122,7 +12258,10 @@ impl Checker {
                 //      `T?` 时提升）；
                 //   2) 左侧纯且是旧的 `Result` / `Option`：沿用既有 match 糖。
                 // 先隔离效应探测左侧（并保存所有可回滚状态，给旧基底路径用）。
-                let saved_locals = self.locals.clone();
+                let saved_local_states: Vec<LocalProbeState> =
+                    self.locals.iter().map(LocalProbeState::capture).collect();
+                let saved_locals_len = self.locals.len();
+                let saved_ty_undo = self.local_ty_undo.len();
                 let saved_accesses = self.accesses.clone();
                 let saved_borrows = self.borrows.clone();
                 let saved_pending_borrows = self.pending_borrows.clone();
@@ -12134,11 +12273,16 @@ impl Checker {
                 let borrow_base_or = self.borrows.len();
                 let outer_eff = std::mem::replace(&mut self.cur_eff, Eff::Pure);
                 let outer_eff_span = self.eff_span.take();
+                self.or_probe_depth += 1;
                 let t = self.expr(operand, None);
+                self.or_probe_depth -= 1;
                 let operand_eff = std::mem::replace(&mut self.cur_eff, Eff::Pure);
                 let probe_eff_span = self.eff_span.take();
                 if let Eff::Raise(err_ty) = operand_eff {
                     // 操作数的错误效应被本 `or` 消费，不算函数早退点
+                    if self.or_probe_depth == 0 {
+                        self.local_ty_undo.clear();
+                    }
                     self.raise_exit_count = raise_before_or;
                     // —— 新错误路径：保留探测状态（已记移动/借用/诊断），继续查兜底块。
                     self.cur_eff = outer_eff;
@@ -12248,7 +12392,17 @@ impl Checker {
                     }
                     return Ty::Error;
                 };
-                self.locals = saved_locals;
+                self.locals.truncate(saved_locals_len);
+                for (l, saved) in self.locals.iter_mut().zip(saved_local_states) {
+                    saved.restore(l);
+                }
+                while self.local_ty_undo.len() > saved_ty_undo {
+                    if let Some((idx, old_ty)) = self.local_ty_undo.pop() {
+                        if let Some(l) = self.locals.get_mut(idx) {
+                            l.ty = old_ty;
+                        }
+                    }
+                }
                 self.accesses = saved_accesses;
                 self.borrows = saved_borrows;
                 self.pending_borrows = saved_pending_borrows;
@@ -12566,7 +12720,7 @@ impl Checker {
                         let else_noft = self.last_block_no_ft;
                         let else_exits = self.last_block_exits_fn;
                         let else_state = self.snapshot_moved();
-                        let mut branches: Vec<Vec<Vec<Vec<String>>>> = Vec::new();
+                        let mut branches: Vec<MovedSnap> = Vec::new();
                         if !then_noft {
                             branches.push(then_state);
                         }
@@ -12589,7 +12743,7 @@ impl Checker {
                             );
                         }
                         // 没有 `else`：另一条路径就是快照本身
-                        let mut branches: Vec<Vec<Vec<Vec<String>>>> = Vec::new();
+                        let mut branches: Vec<MovedSnap> = Vec::new();
                         if !then_noft {
                             branches.push(then_state);
                         }
@@ -12606,7 +12760,7 @@ impl Checker {
                 let s = self.expr_nc(scrutinee, None);
                 let mut result: Option<Ty> = expected.cloned();
                 let snap = self.snapshot_moved();
-                let mut branches: Vec<Vec<Vec<Vec<String>>>> = Vec::new();
+                let mut branches: Vec<MovedSnap> = Vec::new();
                 let mut all_noft = true;
                 let mut all_exits = true;
                 for arm in arms {
@@ -16458,6 +16612,10 @@ impl Checker {
         };
         if let Eff::Raise(et) = new_err {
             self.pending_call_err = Some(*et);
+        }
+        if self.or_probe_depth > 0 {
+            let old_ty = self.locals[idx].ty.clone();
+            self.local_ty_undo.push((idx, old_ty));
         }
         self.locals[idx].ty = new_ty.clone();
         self.fn_value_generics.remove(&idx);

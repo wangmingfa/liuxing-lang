@@ -117,6 +117,10 @@ pub struct FfiEntry {
 pub struct BuildSpec {
     pub cc: String,
     pub cflags: Vec<String>,
+    /// 仅用于 `[[ffi]]` 外部 C 源编译的 flags（基础 cflags + 各 [[ffi]] cflags）。
+    /// 不能直接并入 `cflags`：否则 FFI 的 `-O2`/`-std=c99` 等会泄漏到 lx 生成的
+    /// C 单元和运行库，既改变生成代码的优化级别/语言标准，也让编译明显变慢。
+    pub ffi_cflags: Vec<String>,
     pub ldflags: Vec<String>,
     pub sources: Vec<String>,
     pub target: Target,
@@ -165,6 +169,7 @@ impl BuildSpec {
         }
         BuildSpec {
             cc: std::env::var("CC").unwrap_or_else(|_| "cc".to_string()),
+            ffi_cflags: cflags.clone(),
             cflags,
             ldflags,
             sources: Vec::new(),
@@ -184,6 +189,7 @@ impl BuildSpec {
     pub fn with_sysroot(mut self, sysroot: Option<String>) -> Self {
         if let Some(s) = &sysroot {
             self.cflags.push(format!("--sysroot={s}"));
+            self.ffi_cflags.push(format!("--sysroot={s}"));
         }
         self.sysroot = sysroot;
         self
@@ -211,14 +217,14 @@ impl BuildSpec {
     /// 把 [[ffi]] 条目合并进 spec：base flag 直接追加，per-target 命中的再追加。
     /// 命中多条时按 entry 顺序（配置里从泛写到特），与 §6.3 的「从泛到特追加」一致。
     pub fn merge_entry(&mut self, entry: &FfiEntry) {
-        self.cflags.extend(entry.cflags.iter().cloned());
+        self.ffi_cflags.extend(entry.cflags.iter().cloned());
         self.ldflags.extend(entry.ldflags.iter().cloned());
         if let Some(src) = &entry.source {
             self.sources.push(src.clone());
         }
         for (pred, cf, lf) in &entry.targets {
             if self.target.matches_cfg(pred) {
-                self.cflags.extend(cf.iter().cloned());
+                self.ffi_cflags.extend(cf.iter().cloned());
                 self.ldflags.extend(lf.iter().cloned());
             }
         }
@@ -230,6 +236,7 @@ impl BuildSpec {
         let mut h = DefaultHasher::new();
         self.cc.hash(&mut h);
         self.cflags.hash(&mut h);
+        self.ffi_cflags.hash(&mut h);
         self.ldflags.hash(&mut h);
         self.target.triple().hash(&mut h);
         let mtime = std::fs::metadata(src)
@@ -328,8 +335,20 @@ mod tests {
             ],
         };
         spec.merge_entry(&entry);
+        // 生成代码/运行库只拿基础 cflags，FFI 的 cflags 不能泄漏进来。
         assert_eq!(
             spec.cflags,
+            vec![
+                "-std=c11",
+                "-O1",
+                "-pthread",
+                "-Wno-pass-failed",
+                "-ffunction-sections",
+                "-fdata-sections"
+            ]
+        );
+        assert_eq!(
+            spec.ffi_cflags,
             vec![
                 "-std=c11",
                 "-O1",
@@ -343,7 +362,7 @@ mod tests {
             ]
         );
         assert!(spec.sources.contains(&"ffi/adapter.c".to_string()));
-        assert!(!spec.cflags.iter().any(|f| f == "-DLINUX")); // linux 分支没命中
+        assert!(!spec.ffi_cflags.iter().any(|f| f == "-DLINUX")); // linux 分支没命中
     }
 
     #[test]

@@ -4992,6 +4992,16 @@ fn simple_index_pair(e: &Expr) -> Option<(String, String)> {
 
 /// 识别纯拷贝循环体（已去掉条件计数器自增）：`dst[d] = src[cv]`，
 /// 可选跟随一条 `d = d + 1`。用于降级为 memmove。
+/// 热重载状态编解码函数只在 reload 时执行，编译期却常是巨型生成函数；
+/// 用 optnone/O0 跳过优化可显著缩短 `lx run` 的 C 编译时间。
+fn hot_noopt(cname: &str) -> &'static str {
+    if cname.ends_with("_lx_hot_decode") || cname.ends_with("_lx_hot_encode") {
+        "LX_HOT_NOOPT "
+    } else {
+        ""
+    }
+}
+
 fn copy_loop_plan(body: &Block, cv: &str) -> Option<(String, String, String, String)> {
     let mut assign: Option<(String, String, String, String)> = None;
     for st in &body.stmts {
@@ -8923,6 +8933,13 @@ impl Codegen {
              #endif\n\
              #include <stdint.h>\n\
              #include <stdbool.h>\n\
+             #if defined(__clang__)\n\
+             #define LX_HOT_NOOPT __attribute__((optnone))\n\
+             #elif defined(__GNUC__)\n\
+             #define LX_HOT_NOOPT __attribute__((optimize(\"O0\")))\n\
+             #else\n\
+             #define LX_HOT_NOOPT\n\
+             #endif\n\
              #include <stdio.h>\n\
              #include <stdlib.h>\n\
              #include <string.h>\n\
@@ -24539,8 +24556,9 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         let retc = self.c_val(&sig.ret);
         let _ = writeln!(
             s,
-            "{}{} lx_{}({}) {{",
+            "{}{}{} lx_{}({}) {{",
             self.vis(),
+            hot_noopt(cname),
             retc,
             cname,
             fn_params(sig)
@@ -27587,10 +27605,16 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         self.cleanups.push(Vec::new());
         let mut s = String::new();
         let retc = self.c_val(&sig.ret);
+        let hot_mname = if m.name == "lx_hot_encode" || m.name == "lx_hot_decode" {
+            "LX_HOT_NOOPT "
+        } else {
+            ""
+        };
         let _ = writeln!(
             s,
-            "{}{} {}_{}({}) {{",
+            "{}{}{} {}_{}({}) {{",
             self.vis(),
+            hot_mname,
             retc,
             sym,
             m.name,
