@@ -5479,48 +5479,35 @@ impl Codegen {
         self.const_inits.eval(e, &[])
     }
 
-    /// 短名 → 全名兜底。C13.3 进 codegen 前会把模块里的项改名成 `a__b__Name`，
-    /// 预置库的公开类型（`Ordering`）在用户代码里只写短名，这里按 `__短名`
-    /// 后缀唯一匹配，避免用户被迫写 `core__ord__Ordering`。
+    /// 类型名查找只接受 `modnames::rename_program` 改写后的全限定名：
+    /// 进 codegen 前所有源码类型引用都已解析成包内唯一名字，不再做
+    /// `__短名` 后缀兜底，避免跨包同名类型被静默消歧失败。
     fn qualified_type_name(&self, name: &str) -> Option<String> {
         if self.structs.contains_key(name)
             || self.struct_decls.contains(name)
             || self.enums.contains_key(name)
             || self.enum_decls.contains(name)
         {
-            return Some(name.to_string());
+            Some(name.to_string())
+        } else {
+            None
         }
-        let suffix = format!("__{name}");
-        let mut hits = self
-            .struct_decls
-            .iter()
-            .chain(self.enum_decls.iter())
-            .filter(|k| k.ends_with(&suffix));
-        let first = hits.next()?.clone();
-        if hits.next().is_some() {
-            return None;
-        }
-        Some(first)
     }
 
-    /// 把源码里 `UiTasks` 这类简写名解析到已登记的（可能带包前缀的）泛型类型键。
-    /// 精确命中优先，其次按 `__Name` 后缀唯一匹配；跨包泛型类型在 prog 中已扁平化
-    /// 改名为 `pkg__mod__Name`，这里必须还原到真实键才能实例化与查找方法。
+    /// 泛型类型键同样必须已经是全限定名。
     fn qualified_generic_name(&self, name: &str) -> Option<String> {
         if self.generic_structs.contains_key(name) || self.generic_enums.contains_key(name) {
-            return Some(name.to_string());
+            Some(name.to_string())
+        } else {
+            None
         }
-        let suffix = format!("__{name}");
-        let mut hits = self
-            .generic_structs
-            .keys()
-            .chain(self.generic_enums.keys())
-            .filter(|k| k.ends_with(&suffix));
-        let first = hits.next()?.clone();
-        if hits.next().is_some() {
-            return None;
-        }
-        Some(first)
+    }
+
+    /// 预置库 `core::ord::Ordering` 的规范 C 类型名；供 codegen 内部
+    /// 比较运算/排序逻辑使用（不是源码类型解析入口）。
+    fn ordering_type_name(&self) -> Option<String> {
+        self.qualified_type_name("core__ord__Ordering")
+            .or_else(|| self.qualified_type_name("Ordering"))
     }
 
     fn dyn_key(tr: &str, bindings: &[(String, CTy)]) -> String {
@@ -5885,7 +5872,7 @@ impl Codegen {
             )],
             "Ord" => {
                 let ord_ty = self
-                    .qualified_type_name("Ordering")
+                    .ordering_type_name()
                     .map(CTy::Named)
                     .unwrap_or(CTy::I32);
                 vec![(
@@ -7031,7 +7018,7 @@ impl Codegen {
         // `impl Ord for P` 的 `cmp` 签名在 impl 收集完之后补：函数体生成发生在 typedef 段之前，
         // 签名晚一步注册，调用点会直接解析失败（只会报“只支持直接函数调用”）。
         // decl == 0 是“编译器生成的 cmp”的标记，ord 段据此决定要不要发函数体。
-        if let Some(ord_name) = self.qualified_type_name("Ordering")
+        if let Some(ord_name) = self.ordering_type_name()
             && self.enums.contains_key(&ord_name)
         {
             let names: Vec<String> = self
@@ -8092,12 +8079,12 @@ impl Codegen {
                     };
                     let b = format!("((const {n} *)({o}))");
                     let ord_name = self
-                        .qualified_type_name("Ordering")
+                        .ordering_type_name()
                         .unwrap_or_else(|| "Ordering".to_string());
                     let ord_c = CTy::Named(ord_name).c();
                     let call = format!("{}({}, {})", sig.sym, a, b);
                     let ord_def = self
-                        .qualified_type_name("Ordering")
+                        .ordering_type_name()
                         .and_then(|n| self.enums.get(&n).cloned());
                     if let Some(def) = ord_def {
                         let tag = |v: &str| def.variants.iter().position(|x| x.name == v);
@@ -8121,7 +8108,7 @@ impl Codegen {
 
     /// 把三态 int 表达式折成 `Ordering` 枚举值。
     fn ordering_from_cmp_expr(&self, cmp: &str) -> String {
-        let Some(ord_name) = self.qualified_type_name("Ordering") else {
+        let Some(ord_name) = self.ordering_type_name() else {
             return "0".to_string();
         };
         let Some(def) = self.enums.get(&ord_name) else {
@@ -8471,7 +8458,7 @@ impl Codegen {
                             let cmp = self.dyn_builtin_ord_cmp_expr(&cty, "_p", "_o.data");
                             let res = self.ordering_from_cmp_expr(&cmp);
                             let ret_c = self
-                                .qualified_type_name("Ordering")
+                                .ordering_type_name()
                                 .map(|n| CTy::Named(n).c())
                                 .unwrap_or_else(|| "int".to_string());
                             let _ = writeln!(
@@ -22878,7 +22865,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         // `a.cmp(&b)`：`impl Ord` 的“读三态”入口（§11.4.2）。
         // 序已经由 `lx_ord_<P>` 给出，这里只把 int 折成 `Ordering` 枚举值——
         // 枚举的 C 形态是 `{ int32_t tag; }`，所以落一个 tagged 复合字面量。
-        let ord_name = self.qualified_type_name("Ordering");
+        let ord_name = self.ordering_type_name();
         let ord_def = ord_name.as_ref().and_then(|n| self.enums.get(n).cloned());
         if let (Some(ord_name), Some(def)) = (ord_name, ord_def) {
             let tag = |v: &str| def.variants.iter().position(|x| x.name == v);
@@ -41217,7 +41204,7 @@ static void __N___clear(__N__ *m) {
                 };
                 let call = format!("lx_dyn_call_{ord_key}_cmp({lu}, {ru})");
                 let ord_name = self
-                    .qualified_type_name("Ordering")
+                    .ordering_type_name()
                     .unwrap_or_else(|| "Ordering".to_string());
                 let ord_c = CTy::Named(ord_name.clone()).c();
                 let tags = self.enums.get(&ord_name).map(|def| {
@@ -46251,7 +46238,7 @@ static void __N___clear(__N__ *m) {
                     let (a, at) = self.expr_expect(&args[0], Some(want.clone()));
                     let a = self.coerce(&at, &want, a);
                     let ord_ty = self
-                        .qualified_type_name("Ordering")
+                        .ordering_type_name()
                         .map(CTy::Named)
                         .unwrap_or(CTy::I32);
                     return Some((format!("lx_dyn_call_{key}_cmp({b}, {a})"), Some(ord_ty)));
@@ -46319,7 +46306,7 @@ static void __N___clear(__N__ *m) {
                         let (a, at) = self.expr_expect(&args[0], Some(want.clone()));
                         let a = self.coerce(&at, &want, a);
                         let ord_ty = self
-                            .qualified_type_name("Ordering")
+                            .ordering_type_name()
                             .map(CTy::Named)
                             .unwrap_or(CTy::I32);
                         return Some((

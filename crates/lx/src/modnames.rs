@@ -394,6 +394,42 @@ impl Renamer {
         self.candidates(base, segs)
             .into_iter()
             .find(|k| self.is_item(k))
+            .or_else(|| self.resolve_alias_path(base, segs))
+    }
+
+    /// 多段路径的首段若是 `use` 别名（`use @a::m as M; M::Foo`），
+    /// 把别名展开成真实模块键后再解析。类型位置与值位置都走这条补链。
+    fn resolve_alias_path(&self, base: &[String], segs: &[String]) -> Option<String> {
+        let head = segs.first()?;
+        let floor = self.pkg_root_len(base);
+        for i in (floor..=base.len()).rev() {
+            if let Some(m) = self.uses.get(&base[..i].join("::")) {
+                if let Some(prefix) = m.get(head) {
+                    let mut k = prefix.clone();
+                    for s in &segs[1..] {
+                        k.push_str("::");
+                        k.push_str(s);
+                    }
+                    if self.is_item(&k) {
+                        return Some(k);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// 类型位置解析：模块链/`use`/别名路径优先；仍解析不到且是裸名时，
+    /// 与 sema 的 `struct_key_of`/`enum_key_of` 对齐，按「类型后缀唯一」兜底
+    /// （同包未显式 import 的公开类型）。有歧义则不猜，留待 codegen 前报错。
+    fn resolve_type_path(&self, base: &[String], segs: &[String]) -> Option<String> {
+        if let Some(k) = self.resolve(base, segs) {
+            return Some(k);
+        }
+        if segs.len() != 1 {
+            return None;
+        }
+        self.unique_suffix(self.structs.iter().chain(self.enums.iter()), &segs[0])
     }
 
     fn is_item(&self, k: &str) -> bool {
@@ -441,6 +477,17 @@ impl Renamer {
         self.candidates(base, segs)
             .into_iter()
             .find(|k| self.enums.contains(k))
+            .or_else(|| {
+                self.resolve_alias_path(base, segs)
+                    .filter(|k| self.enums.contains(k))
+            })
+            .or_else(|| {
+                if segs.len() == 1 {
+                    self.unique_suffix(self.enums.iter(), &segs[0])
+                } else {
+                    None
+                }
+            })
     }
 
     fn struct_of(&self, base: &[String], segs: &[String]) -> Option<String> {
@@ -454,6 +501,33 @@ impl Renamer {
         self.candidates(base, segs)
             .into_iter()
             .find(|k| self.structs.contains(k))
+            .or_else(|| {
+                self.resolve_alias_path(base, segs)
+                    .filter(|k| self.structs.contains(k))
+            })
+            .or_else(|| {
+                if segs.len() == 1 {
+                    self.unique_suffix(self.structs.iter(), &segs[0])
+                } else {
+                    None
+                }
+            })
+    }
+
+    /// 按「类型后缀唯一」匹配（与 sema 的 `struct_key_of`/`enum_key_of` 兜底一致）。
+    fn unique_suffix<'a>(
+        &self,
+        keys: impl Iterator<Item = &'a String>,
+        name: &str,
+    ) -> Option<String> {
+        let suffix = format!("::{name}");
+        let mut hits = keys.filter(|k| k.ends_with(&suffix));
+        let first = hits.next()?.clone();
+        if hits.next().is_some() {
+            None
+        } else {
+            Some(first)
+        }
     }
 
     fn trait_of(&self, base: &[String], segs: &[String]) -> Option<String> {
@@ -467,6 +541,10 @@ impl Renamer {
         self.candidates(base, segs)
             .into_iter()
             .find(|k| self.traits.contains(k))
+            .or_else(|| {
+                self.resolve_alias_path(base, segs)
+                    .filter(|k| self.traits.contains(k))
+            })
     }
 
     fn rewrite_trait_path(&self, path: &mut Path, base: &[String]) {
@@ -687,7 +765,7 @@ impl Renamer {
         if let Type::Path { path, args } = t {
             let protected = path.len() == 1 && (gs.contains(&path[0]) || is_builtin(&path[0]));
             if !protected {
-                if let Some(k) = self.resolve(base, path) {
+                if let Some(k) = self.resolve_type_path(base, path) {
                     if self.aliases.contains(&k) {
                         if args.is_empty() {
                             if let Some(body) = self.alias_body(&k) {
@@ -710,7 +788,7 @@ impl Renamer {
                 if path.len() == 1 && (gs.contains(&path[0]) || is_builtin(&path[0])) {
                     return;
                 }
-                if let Some(k) = self.resolve(base, path) {
+                if let Some(k) = self.resolve_type_path(base, path) {
                     if self.structs.contains(&k) || self.enums.contains(&k) {
                         *path = vec![unique_name(&k)];
                     }
@@ -916,9 +994,14 @@ impl Renamer {
             | ExprKind::Char(_)
             | ExprKind::Byte(_)
             | ExprKind::Bool(_)
-            | ExprKind::GenericPath { .. }
             | ExprKind::SelfExpr
             | ExprKind::Dsl { .. } => {}
+            ExprKind::GenericPath { path, args } => {
+                self.rewrite_value_path(path, base, scopes);
+                for a in args.iter_mut() {
+                    self.rewrite_ty(a, base, &HashSet::new());
+                }
+            }
             ExprKind::Path(p) => self.rewrite_value_path(p, base, scopes),
             ExprKind::Unary { expr, .. }
             | ExprKind::Try(expr)
@@ -1229,6 +1312,95 @@ mod tests {
         let p = renamed("mod a {\n  pub fn f() {}\n}\nmod b {\n  pub fn f() {}\n}\nfn main() {}\n");
         assert_eq!(fn_names(&p), vec!["a__f", "b__f", "main"]);
         assert!(p.items.iter().all(|it| !matches!(it, Item::Mod(_))));
+    }
+
+    #[test]
+    fn use_imported_type_is_rewritten_to_unique_name() {
+        let src = "mod scroll {\n  pub struct Geom { pub h: i32 }\n}\nmod log {\n  use @scroll::Geom\n  pub fn f(g: &Geom): Geom { return g }\n}\nfn main() {\n}\n";
+        let mut diags = Vec::new();
+        let toks = crate::lexer::lex(src, &mut diags);
+        let prog = crate::parser::parse_program(&toks, &mut diags);
+        assert!(diags.is_empty(), "{diags:?}");
+        let p = rename_program(&prog);
+        let f = p
+            .items
+            .iter()
+            .find_map(|it| match it {
+                Item::Fn(f) if f.name == "log__f" => Some(f),
+                _ => None,
+            })
+            .expect("缺少 log__f");
+        match &f.params[0].ty {
+            Some(Type::Ref { inner, .. }) => match inner.as_ref() {
+                Type::Path { path, .. } => assert_eq!(path, &vec!["scroll__Geom".to_string()]),
+                other => panic!("参数类型不是 Path：{other:?}"),
+            },
+            other => panic!("参数类型异常：{other:?}"),
+        }
+        match &f.ret {
+            Some(Type::Path { path, .. }) => assert_eq!(path, &vec!["scroll__Geom".to_string()]),
+            other => panic!("返回类型异常：{other:?}"),
+        }
+    }
+
+    #[test]
+    fn unimported_sibling_type_uses_unique_suffix_in_signatures_and_literals() {
+        let src = "mod widget {\n  pub struct TextSpan { pub text: str }\n}\nmod paint {\n  pub fn f(spans: &Vec<TextSpan>): TextSpan { return TextSpan { text: \"x\" } }\n}\nfn main() {}\n";
+        let p = renamed(src);
+        let f = p
+            .items
+            .iter()
+            .find_map(|it| match it {
+                Item::Fn(f) if f.name == "paint__f" => Some(f),
+                _ => None,
+            })
+            .expect("缺少 paint__f");
+        match &f.params[0].ty {
+            Some(Type::Ref { inner, .. }) => match inner.as_ref() {
+                Type::Path { args, .. } => match &args[0] {
+                    Type::Path { path, .. } => {
+                        assert_eq!(path, &vec!["widget__TextSpan".to_string()])
+                    }
+                    other => panic!("泛型实参不是 Path：{other:?}"),
+                },
+                other => panic!("参数类型不是 Path：{other:?}"),
+            },
+            other => panic!("参数类型异常：{other:?}"),
+        }
+        match &f.ret {
+            Some(Type::Path { path, .. }) => {
+                assert_eq!(path, &vec!["widget__TextSpan".to_string()])
+            }
+            other => panic!("返回类型异常：{other:?}"),
+        }
+        match &f.body.as_ref().unwrap().stmts[0].kind {
+            StmtKind::Return(Some(crate::ast::Expr {
+                kind: ExprKind::StructLit { path, .. },
+                ..
+            })) => assert_eq!(path, &vec!["widget__TextSpan".to_string()]),
+            other => panic!("返回语句异常：{other:?}"),
+        }
+    }
+
+    #[test]
+    fn ambiguous_short_type_is_not_rewritten() {
+        let src = "mod a { pub struct Dup {} }\nmod b { pub struct Dup {} }\nmod c { pub fn f(v: &Dup) {} }\nfn main() {}\n";
+        let p = renamed(src);
+        let f = p
+            .items
+            .iter()
+            .find_map(|it| match it {
+                Item::Fn(f) if f.name == "c__f" => Some(f),
+                _ => None,
+            })
+            .expect("缺少 c__f");
+        match &f.params[0].ty {
+            Some(Type::Ref { inner, .. }) => match inner.as_ref() {
+                Type::Path { path, .. } => assert_eq!(path, &vec!["Dup".to_string()]),
+                other => panic!("参数类型不是 Path：{other:?}"),
+            },
+            other => panic!("参数类型异常：{other:?}"),
+        }
     }
 
     #[test]
