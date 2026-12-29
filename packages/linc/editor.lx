@@ -216,16 +216,10 @@ use @lsp::parse_signature_help_response
 use @lsp::parse_workspace_symbols_response
 use @lsp::rename_params
 use @lsp::uri_from_path
-use lxui::async_job::ASYNC_JOB_DONE
-use lxui::async_job::AsyncJobDone
-use lxui::async_job::AsyncJobs
-use lxui::async_job::async_job_text
-use lxui::async_job::async_jobs_cancel_all
-use lxui::async_job::async_jobs_cancel_slot
-use lxui::async_job::async_jobs_poll
-use lxui::async_job::async_jobs_running_count
-use lxui::async_job::async_jobs_submit
-use lxui::async_job::new_async_jobs
+use lxui::task::TaskOutcome
+use lxui::task::UiTasks
+use lxui::task::new_ui_tasks_empty
+use lxui::task::spawn_process_task
 use lxui::event::Key
 use lxui::event::Shortcut
 use lxui::resource::resource_is_none
@@ -307,15 +301,15 @@ pub fn tab_menu_relative_path(root: str, path: str): str {
     return path
 }
 
-/// Git 日志面板异步任务槽位（lxui::async_job 标准；同槽位新任务自动取消旧任务）。
-const GIT_ASYNC_SLOT_BRANCHES: i64 = 1i64
-const GIT_ASYNC_SLOT_COMMITS: i64 = 2i64
-const GIT_ASYNC_SLOT_DETAIL: i64 = 3i64
-const GIT_ASYNC_SLOT_BLAME: i64 = 4i64
-const GIT_ASYNC_SLOT_STATUS: i64 = 5i64
-const GIT_ASYNC_SLOT_WORKTREES: i64 = 6i64
-const GIT_ASYNC_SLOT_STASHES: i64 = 7i64
-const GIT_ASYNC_SLOT_LATEST: i64 = 8i64
+/// Git 面板异步任务 key（lxui::task 标准；同 key 新任务自动取消旧任务，无需手写 generation）。
+const GIT_TASK_BRANCHES: str = "git/branches"
+const GIT_TASK_COMMITS: str = "git/commits"
+const GIT_TASK_DETAIL: str = "git/detail"
+const GIT_TASK_BLAME: str = "git/blame"
+const GIT_TASK_STATUS: str = "git/status"
+const GIT_TASK_WORKTREES: str = "git/worktrees"
+const GIT_TASK_STASHES: str = "git/stashes"
+const GIT_TASK_LATEST: str = "git/latest"
 
 /// 记录一次点击并返回连击次数：1 单击、2 双击、3 三击，连续第 4 次重新从 1 开始。
 /// 与上一次点击间隔小于 400ms 且横纵位移都小于 4px 才算连击。
@@ -597,9 +591,6 @@ pub struct Editor {
     pub git_blame: GitBlame,
     pub git_blame_path: str,
     pub git_blame_base: Vec<str>,
-    /// 当前异步加载的 blame 代数与已应用代数（防止切换标签后旧结果覆盖新文件）。
-    pub git_blame_generation: i64,
-    pub git_blame_loaded_generation: i64,
     /// 已/正加载的 blame 行窗口（0 基，左闭右开）。
     pub git_blame_window_start: usize,
     pub git_blame_window_end: usize,
@@ -625,20 +616,16 @@ pub struct Editor {
     pub git_log_files: Vec<GitCommitFileInfo>,
     pub git_log_detail_hash: str,
     pub git_log_file_selected: i64,
-    /// 异步 Git 日志加载状态（lxui::async_job 标准）：面板打开立即返回，结果由事件循环 tick 应用。
+    /// 异步 Git 日志加载状态（lxui::task 标准）：面板打开立即返回，结果由事件循环 tick 回调应用。
     /// Source Control 侧栏数据（status/工作树/储藏/最近提交）异步刷新状态。
     pub git_scm_loading: bool,
-    pub git_scm_generation: i64,
     pub git_scm_pending: i64,
     pub git_log_loading: bool,
     pub git_log_branches_loading: bool,
     pub git_log_detail_loading: bool,
     pub git_log_load_error: str,
-    pub git_log_generation: i64,
-    pub git_log_detail_generation: i64,
     pub git_log_detail_pending_hash: str,
     pub git_log_pending_open_hash: str,
-    pub async_jobs: AsyncJobs,
     /// 内联 blame 悬停提示（Winc hover 完整提交信息），坐标由 app 鼠标移动更新。
     pub inline_blame_hover_hash: str,
     pub inline_blame_hover_text: str,
@@ -663,8 +650,166 @@ pub struct Editor {
     pub remote_hosts: Vec<str>,
 }
 
+/// Linc 的全局耗时任务队列：任务在后台执行，结果在主线程 `poll_async_jobs` 回调中落地。
+let mut g_linc_tasks: UiTasks<Editor> = new_ui_tasks_empty()
+
+fn on_git_branches(ed: &mut Editor, out: lxui::task::TaskOutcome<lxui::task::ProcessOutput>) {
+    ed.git_log_branches_loading = false
+    match out {
+        TaskOutcome::Ok(o) => {
+            if o.code == 0i64 {
+                ed.git_branches = parse_git_log_branches_shell(o.stdout)
+            } else {
+                ed.git_log_load_error = "分支列表加载失败"
+            }
+        },
+        TaskOutcome::Failed(_) => { ed.git_log_load_error = "分支列表加载失败" },
+        TaskOutcome::Cancelled => {},
+        TaskOutcome::TimedOut => { ed.git_log_load_error = "分支列表加载失败" }
+    }
+}
+
+fn on_git_commits(ed: &mut Editor, out: lxui::task::TaskOutcome<lxui::task::ProcessOutput>) {
+    ed.git_log_loading = false
+    match out {
+        TaskOutcome::Ok(o) => {
+            if o.code == 0i64 {
+                let commits = parse_git_log_commits_shell(o.stdout)
+                ed.apply_git_log_commits(commits)
+            } else {
+                ed.git_log_load_error = "Git 日志加载失败"
+            }
+        },
+        TaskOutcome::Failed(_) => { ed.git_log_load_error = "Git 日志加载失败" },
+        TaskOutcome::Cancelled => {},
+        TaskOutcome::TimedOut => { ed.git_log_load_error = "Git 日志加载失败" }
+    }
+}
+
+fn on_git_detail(ed: &mut Editor, out: lxui::task::TaskOutcome<lxui::task::ProcessOutput>) {
+    ed.git_log_detail_loading = false
+    let pending = ed.git_log_detail_pending_hash
+    ed.git_log_detail_pending_hash = ""
+    match out {
+        TaskOutcome::Ok(o) => {
+            if o.code == 0i64 {
+                let detail = parse_git_commit_detail_shell(o.stdout)
+                ed.git_log_body = detail.body
+                ed.git_log_files = detail.files
+                ed.git_log_detail_hash = pending
+                ed.git_log_file_selected = if ed.git_log_files.len() > 0usize { 0i64 } else { -1i64 }
+            } else {
+                ed.git_log_load_error = "提交详情加载失败"
+            }
+        },
+        TaskOutcome::Failed(_) => { ed.git_log_load_error = "提交详情加载失败" },
+        TaskOutcome::Cancelled => {},
+        TaskOutcome::TimedOut => { ed.git_log_load_error = "提交详情加载失败" }
+    }
+}
+
+fn on_git_blame(ed: &mut Editor, out: lxui::task::TaskOutcome<lxui::task::ProcessOutput>) {
+    let wanted = ed.git_blame_path
+    let active_path = if ed.has_active() { ed.docs[ed.workspace.active].path } else { "" }
+    match out {
+        TaskOutcome::Ok(o) => {
+            if o.code == 0i64 && wanted.len() > 0usize && wanted == active_path {
+                let b = parse_git_blame_shell(o.stdout)
+                ed.git_blame_window_start = b.base_line
+                ed.git_blame_window_end = b.base_line + b.lines.len()
+                ed.git_blame = b
+                ed.git_blame_base = ed.docs[ed.workspace.active].saved_lines()
+            } else {
+                ed.git_blame = empty_git_blame()
+                ed.git_blame_base = Vec::new()
+                ed.git_blame_window_start = 0usize
+                ed.git_blame_window_end = 0usize
+            }
+        },
+        TaskOutcome::Failed(_) => {
+            ed.git_blame = empty_git_blame()
+            ed.git_blame_base = Vec::new()
+            ed.git_blame_window_start = 0usize
+            ed.git_blame_window_end = 0usize
+        },
+        TaskOutcome::Cancelled => {},
+        TaskOutcome::TimedOut => {
+            ed.git_blame = empty_git_blame()
+            ed.git_blame_base = Vec::new()
+            ed.git_blame_window_start = 0usize
+            ed.git_blame_window_end = 0usize
+        }
+    }
+}
+
+fn on_git_status(ed: &mut Editor, out: lxui::task::TaskOutcome<lxui::task::ProcessOutput>) {
+    match out {
+        TaskOutcome::Ok(o) => {
+            if o.code == 0i64 {
+                ed.git = parse_git_status_shell(o.stdout)
+            } else {
+                ed.git = empty_git_status()
+            }
+        },
+        TaskOutcome::Failed(_) => { ed.git = empty_git_status() },
+        TaskOutcome::Cancelled => {},
+        TaskOutcome::TimedOut => { ed.git = empty_git_status() }
+    }
+    ed.finish_git_scm_job()
+}
+
+fn on_git_worktrees(ed: &mut Editor, out: lxui::task::TaskOutcome<lxui::task::ProcessOutput>) {
+    match out {
+        TaskOutcome::Ok(o) => {
+            if o.code == 0i64 {
+                ed.git_worktrees = parse_git_worktrees_shell(o.stdout)
+            } else {
+                ed.git_worktrees = Vec::new()
+            }
+        },
+        TaskOutcome::Failed(_) => { ed.git_worktrees = Vec::new() },
+        TaskOutcome::Cancelled => {},
+        TaskOutcome::TimedOut => { ed.git_worktrees = Vec::new() }
+    }
+    ed.finish_git_scm_job()
+}
+
+fn on_git_stashes(ed: &mut Editor, out: lxui::task::TaskOutcome<lxui::task::ProcessOutput>) {
+    match out {
+        TaskOutcome::Ok(o) => {
+            if o.code == 0i64 {
+                ed.git_stashes = parse_git_stashes_shell(o.stdout)
+            } else {
+                ed.git_stashes = Vec::new()
+            }
+        },
+        TaskOutcome::Failed(_) => { ed.git_stashes = Vec::new() },
+        TaskOutcome::Cancelled => {},
+        TaskOutcome::TimedOut => { ed.git_stashes = Vec::new() }
+    }
+    ed.finish_git_scm_job()
+}
+
+fn on_git_latest(ed: &mut Editor, out: lxui::task::TaskOutcome<lxui::task::ProcessOutput>) {
+    match out {
+        TaskOutcome::Ok(o) => {
+            if o.code == 0i64 {
+                ed.git_latest = parse_git_latest_commit_shell(o.stdout)
+            } else {
+                ed.git_latest = GitCommit { hash: "", date: "", subject: "" }
+            }
+        },
+        TaskOutcome::Failed(_) => { ed.git_latest = GitCommit { hash: "", date: "", subject: "" } },
+        TaskOutcome::Cancelled => {},
+        TaskOutcome::TimedOut => { ed.git_latest = GitCommit { hash: "", date: "", subject: "" } }
+    }
+    ed.finish_git_scm_job()
+}
+
 impl Editor {
     fn new(root: str): Editor {
+        // 全局任务队列单所有者：新建 Editor 时取消旧实例遗留任务，避免回调落到新实例/测试下一个 Editor。
+        g_linc_tasks.cancel_all()
         ensure_async_process_backend()
         let mut initial_git = empty_git_status()
         if git_repo_detect(root) {
@@ -763,8 +908,6 @@ impl Editor {
             git_blame: empty_git_blame(),
             git_blame_path: "",
             git_blame_base: Vec::new(),
-            git_blame_generation: 0i64,
-            git_blame_loaded_generation: 0i64,
             git_blame_window_start: 0usize,
             git_blame_window_end: 0usize,
             sidebar_git: false,
@@ -787,17 +930,13 @@ impl Editor {
             git_log_detail_hash: "",
             git_log_file_selected: -1i64,
             git_scm_loading: false,
-            git_scm_generation: 0i64,
             git_scm_pending: 0i64,
             git_log_loading: false,
             git_log_branches_loading: false,
             git_log_detail_loading: false,
             git_log_load_error: "",
-            git_log_generation: 0i64,
-            git_log_detail_generation: 0i64,
             git_log_detail_pending_hash: "",
             git_log_pending_open_hash: "",
-            async_jobs: new_async_jobs(),
             inline_blame_hover_hash: "",
             inline_blame_hover_text: "",
             inline_blame_hover_x: 0.0f32,
@@ -3304,8 +3443,6 @@ impl Editor {
         }
         let (start, end) = self.git_blame_window_for(idx)
         let b = git_blame_range(self.workspace.root, rel, start, end)
-        self.git_blame_generation = self.git_blame_generation + 1i64
-        self.git_blame_loaded_generation = self.git_blame_generation
         if b.available {
             self.git_blame_window_start = b.base_line
             self.git_blame_window_end = b.base_line + b.lines.len()
@@ -3341,11 +3478,10 @@ impl Editor {
     }
 
     /// GUI 非阻塞入口：活动文档/光标行变化时清空旧 blame，后台只加载光标附近 240 行，
-    /// 避免点击关闭/切换标签时同步整文件 `git blame` 阻塞送帧；结果在 `poll_async_jobs` 中按 generation 应用。
+    /// 避免点击关闭/切换标签时同步整文件 `git blame` 阻塞送帧；同 key 新任务自动覆盖旧任务。
     fn schedule_git_blame(&mut self): bool {
         if !self.has_active() {
-            self.git_blame_generation = self.git_blame_generation + 1i64
-            let _ = async_jobs_cancel_slot(&mut self.async_jobs, GIT_ASYNC_SLOT_BLAME)
+            g_linc_tasks.cancel_key(GIT_TASK_BLAME)
             if self.git_blame_path.len() > 0usize || self.git_blame.available {
                 self.git_blame = empty_git_blame()
                 self.git_blame_path = ""
@@ -3360,12 +3496,10 @@ impl Editor {
         let path = self.docs[idx].path
         let cursor = self.docs[idx].selection.cursor.line
         let in_window = self.git_blame.available && cursor >= self.git_blame_window_start && cursor < self.git_blame_window_end
-        if path == self.git_blame_path && ((self.git_blame_generation != self.git_blame_loaded_generation) || in_window) {
+        if path == self.git_blame_path && (g_linc_tasks.slot_pending(GIT_TASK_BLAME) || in_window) {
             return false
         }
-        self.git_blame_generation = self.git_blame_generation + 1i64
-        let gen = self.git_blame_generation
-        let _ = async_jobs_cancel_slot(&mut self.async_jobs, GIT_ASYNC_SLOT_BLAME)
+        g_linc_tasks.cancel_key(GIT_TASK_BLAME)
         self.git_blame = empty_git_blame()
         self.git_blame_base = Vec::new()
         self.git_blame_window_start = 0usize
@@ -3380,9 +3514,7 @@ impl Editor {
         }
         let (start, end) = self.git_blame_window_for(idx)
         let cmd = git_blame_command(self.workspace.root, rel, start, end)
-        if !async_jobs_submit(&mut self.async_jobs, GIT_ASYNC_SLOT_BLAME, gen, cmd) {
-            self.git_blame_path = ""
-        }
+        let _ = spawn_process_task(&mut g_linc_tasks, cmd, Some(GIT_TASK_BLAME), 0i64, on_git_blame)
         return true
     }
 
@@ -3527,8 +3659,7 @@ impl Editor {
 
     /// 取消并清空提交详情异步任务与状态（不影响提交/分支列表）。
     fn git_log_clear_detail(&mut self) {
-        let _ = async_jobs_cancel_slot(&mut self.async_jobs, GIT_ASYNC_SLOT_DETAIL)
-        self.git_log_detail_generation = self.git_log_detail_generation + 1i64
+        g_linc_tasks.cancel_key(GIT_TASK_DETAIL)
         self.git_log_detail_loading = false
         self.git_log_detail_pending_hash = ""
         self.git_log_body = ""
@@ -3539,14 +3670,12 @@ impl Editor {
 
     fn git_panels_clear(&mut self) {
         // 取消在途的异步日志/详情任务，避免旧结果回填到已清空的面板。
-        let _ = async_jobs_cancel_slot(&mut self.async_jobs, GIT_ASYNC_SLOT_BRANCHES)
-        let _ = async_jobs_cancel_slot(&mut self.async_jobs, GIT_ASYNC_SLOT_COMMITS)
-        let _ = async_jobs_cancel_slot(&mut self.async_jobs, GIT_ASYNC_SLOT_STATUS)
-        let _ = async_jobs_cancel_slot(&mut self.async_jobs, GIT_ASYNC_SLOT_WORKTREES)
-        let _ = async_jobs_cancel_slot(&mut self.async_jobs, GIT_ASYNC_SLOT_STASHES)
-        let _ = async_jobs_cancel_slot(&mut self.async_jobs, GIT_ASYNC_SLOT_LATEST)
-        self.git_scm_generation = self.git_scm_generation + 1i64
-        self.git_log_generation = self.git_log_generation + 1i64
+        g_linc_tasks.cancel_key(GIT_TASK_BRANCHES)
+        g_linc_tasks.cancel_key(GIT_TASK_COMMITS)
+        g_linc_tasks.cancel_key(GIT_TASK_STATUS)
+        g_linc_tasks.cancel_key(GIT_TASK_WORKTREES)
+        g_linc_tasks.cancel_key(GIT_TASK_STASHES)
+        g_linc_tasks.cancel_key(GIT_TASK_LATEST)
         self.git_log_loading = false
         self.git_log_branches_loading = false
         self.git_log_load_error = ""
@@ -3599,8 +3728,7 @@ impl Editor {
         // 提交对象不可变：同一 hash 的详情已加载时直接复用；若另有在途请求则取消。
         if hash == self.git_log_detail_hash {
             if self.git_log_detail_pending_hash.len() > 0usize {
-                let _ = async_jobs_cancel_slot(&mut self.async_jobs, GIT_ASYNC_SLOT_DETAIL)
-                self.git_log_detail_generation = self.git_log_detail_generation + 1i64
+                g_linc_tasks.cancel_key(GIT_TASK_DETAIL)
                 self.git_log_detail_pending_hash = ""
                 self.git_log_detail_loading = false
             }
@@ -3609,8 +3737,7 @@ impl Editor {
         if self.git_log_detail_loading && hash == self.git_log_detail_pending_hash {
             return
         }
-        self.git_log_detail_generation = self.git_log_detail_generation + 1i64
-        let gen = self.git_log_detail_generation
+        g_linc_tasks.cancel_key(GIT_TASK_DETAIL)
         self.git_log_detail_pending_hash = hash
         self.git_log_detail_loading = true
         self.git_log_body = ""
@@ -3618,12 +3745,7 @@ impl Editor {
         self.git_log_detail_hash = ""
         self.git_log_file_selected = -1i64
         let cmd = git_commit_detail_command(self.workspace.root, hash)
-        let ok = async_jobs_submit(&mut self.async_jobs, GIT_ASYNC_SLOT_DETAIL, gen, cmd)
-        if !ok {
-            self.git_log_detail_loading = false
-            self.git_log_detail_pending_hash = ""
-            self.git_log_load_error = "提交详情加载失败"
-        }
+        let _ = spawn_process_task(&mut g_linc_tasks, cmd, Some(GIT_TASK_DETAIL), 0i64, on_git_detail)
     }
 
     /// 提交列表异步结果落地：保留仍存在的选中提交，否则选第一条并请求详情。
@@ -3681,11 +3803,13 @@ impl Editor {
     }
 
     /// 非阻塞刷新 Source Control 侧栏数据：status / 工作树 / 储藏 / 最近提交并行提交后台任务，
-    /// 立即返回；完成后在 poll_async_jobs 按 generation 落地，不在 UI 线程同步 wait 子进程。
+    /// 立即返回；完成后由任务回调落地，不在 UI 线程同步 wait 子进程。
     fn schedule_git_scm_refresh(&mut self) {
-        self.git_scm_generation = self.git_scm_generation + 1i64
-        let gen = self.git_scm_generation
         if !git_repo_detect(self.workspace.root) {
+            g_linc_tasks.cancel_key(GIT_TASK_STATUS)
+            g_linc_tasks.cancel_key(GIT_TASK_WORKTREES)
+            g_linc_tasks.cancel_key(GIT_TASK_STASHES)
+            g_linc_tasks.cancel_key(GIT_TASK_LATEST)
             self.git_scm_loading = false
             self.git_scm_pending = 0i64
             self.git_worktrees = Vec::new()
@@ -3695,23 +3819,11 @@ impl Editor {
         }
         let root = self.workspace.root
         self.git_scm_loading = true
-        let mut pending = 0i64
-        if async_jobs_submit(&mut self.async_jobs, GIT_ASYNC_SLOT_STATUS, gen, git_status_command(root)) {
-            pending = pending + 1i64
-        }
-        if async_jobs_submit(&mut self.async_jobs, GIT_ASYNC_SLOT_WORKTREES, gen, git_worktrees_command(root)) {
-            pending = pending + 1i64
-        }
-        if async_jobs_submit(&mut self.async_jobs, GIT_ASYNC_SLOT_STASHES, gen, git_stashes_command(root)) {
-            pending = pending + 1i64
-        }
-        if async_jobs_submit(&mut self.async_jobs, GIT_ASYNC_SLOT_LATEST, gen, git_latest_commit_command(root)) {
-            pending = pending + 1i64
-        }
-        self.git_scm_pending = pending
-        if pending == 0i64 {
-            self.git_scm_loading = false
-        }
+        self.git_scm_pending = 4i64
+        let _ = spawn_process_task(&mut g_linc_tasks, git_status_command(root), Some(GIT_TASK_STATUS), 0i64, on_git_status)
+        let _ = spawn_process_task(&mut g_linc_tasks, git_worktrees_command(root), Some(GIT_TASK_WORKTREES), 0i64, on_git_worktrees)
+        let _ = spawn_process_task(&mut g_linc_tasks, git_stashes_command(root), Some(GIT_TASK_STASHES), 0i64, on_git_stashes)
+        let _ = spawn_process_task(&mut g_linc_tasks, git_latest_commit_command(root), Some(GIT_TASK_LATEST), 0i64, on_git_latest)
     }
 
     fn finish_git_scm_job(&mut self) {
@@ -3733,8 +3845,6 @@ impl Editor {
         if !self.git_log_visible && !self.sidebar_git {
             return
         }
-        self.git_log_generation = self.git_log_generation + 1i64
-        let gen = self.git_log_generation
         self.git_log_load_error = ""
         self.git_log_loading = true
         self.git_log_branches_loading = true
@@ -3746,28 +3856,18 @@ impl Editor {
             self.schedule_git_scm_refresh()
         }
         let bcmd = git_log_branches_command(root)
-        let bok = async_jobs_submit(&mut self.async_jobs, GIT_ASYNC_SLOT_BRANCHES, gen, bcmd)
-        if !bok {
-            self.git_log_branches_loading = false
-            self.git_log_load_error = "分支列表加载失败"
-        }
+        let _ = spawn_process_task(&mut g_linc_tasks, bcmd, Some(GIT_TASK_BRANCHES), 0i64, on_git_branches)
         let ccmd = git_log_commits_command(root, self.git_log_branch, 200i64)
-        let cok = async_jobs_submit(&mut self.async_jobs, GIT_ASYNC_SLOT_COMMITS, gen, ccmd)
-        if !cok {
-            self.git_log_loading = false
-            self.git_log_load_error = "Git 日志加载失败"
-        }
+        let _ = spawn_process_task(&mut g_linc_tasks, ccmd, Some(GIT_TASK_COMMITS), 0i64, on_git_commits)
     }
 
     fn has_pending_async_jobs(&self): bool {
-        return async_jobs_running_count(&self.async_jobs) > 0usize
+        return g_linc_tasks.active_count() > 0usize
     }
 
     fn cancel_async_jobs(&mut self) {
-        async_jobs_cancel_all(&mut self.async_jobs)
-        self.git_blame_generation = self.git_blame_generation + 1i64
+        g_linc_tasks.cancel_all()
         self.git_blame_path = ""
-        self.git_scm_generation = self.git_scm_generation + 1i64
         self.git_scm_loading = false
         self.git_scm_pending = 0i64
         self.git_log_loading = false
@@ -3777,124 +3877,10 @@ impl Editor {
         self.git_log_pending_open_hash = ""
     }
 
-    /// 事件循环每帧调用：非阻塞读完后台上台输出并应用完成事件；返回是否有 UI 状态变化。
+    /// 事件循环每帧调用：非阻塞读完后台上台输出并在 UI 线程回调；返回是否有任务被处理。
     fn poll_async_jobs(&mut self): bool {
-        let mut changed = false
-        let mut events = async_jobs_poll(&mut self.async_jobs)
-        while events.len() > 0usize {
-            let item = events.pop()
-            match item {
-                Some(ev) => {
-                    if ev.slot == GIT_ASYNC_SLOT_BRANCHES {
-                        if ev.generation == self.git_log_generation {
-                            self.git_log_branches_loading = false
-                            if ev.state == ASYNC_JOB_DONE && ev.exit_code == 0i64 {
-                                let text = async_job_text(&ev)
-                                self.git_branches = parse_git_log_branches_shell(text)
-                            } else {
-                                self.git_log_load_error = "分支列表加载失败"
-                            }
-                            changed = true
-                        }
-                    } else if ev.slot == GIT_ASYNC_SLOT_COMMITS {
-                        if ev.generation == self.git_log_generation {
-                            self.git_log_loading = false
-                            if ev.state == ASYNC_JOB_DONE && ev.exit_code == 0i64 {
-                                let text = async_job_text(&ev)
-                                let commits = parse_git_log_commits_shell(text)
-                                self.apply_git_log_commits(commits)
-                            } else {
-                                self.git_log_load_error = "Git 日志加载失败"
-                            }
-                            changed = true
-                        }
-                    } else if ev.slot == GIT_ASYNC_SLOT_BLAME {
-                        if ev.generation == self.git_blame_generation {
-                            let wanted = self.git_blame_path
-                            let active_path = if self.has_active() { self.docs[self.workspace.active].path } else { "" }
-                            self.git_blame_loaded_generation = ev.generation
-                            if ev.state == ASYNC_JOB_DONE && ev.exit_code == 0i64 && wanted.len() > 0usize && wanted == active_path {
-                                let text = async_job_text(&ev)
-                                let b = parse_git_blame_shell(text)
-                                self.git_blame_window_start = b.base_line
-                                self.git_blame_window_end = b.base_line + b.lines.len()
-                                self.git_blame = b
-                                self.git_blame_base = self.docs[self.workspace.active].saved_lines()
-                            } else {
-                                self.git_blame = empty_git_blame()
-                                self.git_blame_base = Vec::new()
-                                self.git_blame_window_start = 0usize
-                                self.git_blame_window_end = 0usize
-                            }
-                            changed = true
-                        }
-                    } else if ev.slot == GIT_ASYNC_SLOT_DETAIL {
-                        if ev.generation == self.git_log_detail_generation {
-                            self.git_log_detail_loading = false
-                            let pending = self.git_log_detail_pending_hash
-                            self.git_log_detail_pending_hash = ""
-                            if ev.state == ASYNC_JOB_DONE && ev.exit_code == 0i64 {
-                                let text = async_job_text(&ev)
-                                let detail = parse_git_commit_detail_shell(text)
-                                self.git_log_body = detail.body
-                                self.git_log_files = detail.files
-                                self.git_log_detail_hash = pending
-                                self.git_log_file_selected = if self.git_log_files.len() > 0usize { 0i64 } else { -1i64 }
-                            } else {
-                                self.git_log_load_error = "提交详情加载失败"
-                            }
-                            changed = true
-                        }
-                    } else if ev.slot == GIT_ASYNC_SLOT_STATUS {
-                        if ev.generation == self.git_scm_generation {
-                            if ev.state == ASYNC_JOB_DONE && ev.exit_code == 0i64 {
-                                let text = async_job_text(&ev)
-                                self.git = parse_git_status_shell(text)
-                            } else {
-                                self.git = empty_git_status()
-                            }
-                            self.finish_git_scm_job()
-                            changed = true
-                        }
-                    } else if ev.slot == GIT_ASYNC_SLOT_WORKTREES {
-                        if ev.generation == self.git_scm_generation {
-                            if ev.state == ASYNC_JOB_DONE && ev.exit_code == 0i64 {
-                                let text = async_job_text(&ev)
-                                self.git_worktrees = parse_git_worktrees_shell(text)
-                            } else {
-                                self.git_worktrees = Vec::new()
-                            }
-                            self.finish_git_scm_job()
-                            changed = true
-                        }
-                    } else if ev.slot == GIT_ASYNC_SLOT_STASHES {
-                        if ev.generation == self.git_scm_generation {
-                            if ev.state == ASYNC_JOB_DONE && ev.exit_code == 0i64 {
-                                let text = async_job_text(&ev)
-                                self.git_stashes = parse_git_stashes_shell(text)
-                            } else {
-                                self.git_stashes = Vec::new()
-                            }
-                            self.finish_git_scm_job()
-                            changed = true
-                        }
-                    } else if ev.slot == GIT_ASYNC_SLOT_LATEST {
-                        if ev.generation == self.git_scm_generation {
-                            if ev.state == ASYNC_JOB_DONE && ev.exit_code == 0i64 {
-                                let text = async_job_text(&ev)
-                                self.git_latest = parse_git_latest_commit_shell(text)
-                            } else {
-                                self.git_latest = GitCommit { hash: "", date: "", subject: "" }
-                            }
-                            self.finish_git_scm_job()
-                            changed = true
-                        }
-                    }
-                }
-                None => {}
-            }
-        }
-        return changed
+        let handled = g_linc_tasks.poll(self, 0i64)
+        return handled > 0i64
     }
 
     /// 选择 Git 日志分支筛选（空串=全部分支），重载提交列表并保留/重选提交。
