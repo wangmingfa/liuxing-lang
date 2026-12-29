@@ -158,40 +158,20 @@ fn parse_color(s: str): Color? {
         }
         return None
     }
-    if t == "black" {
-        return Some(Color::from_u8(0u8, 0u8, 0u8, 255u8))
+    return match t {
+        "black" => Some(Color::from_u8(0u8, 0u8, 0u8, 255u8)),
+        "white" => Some(Color::from_u8(255u8, 255u8, 255u8, 255u8)),
+        "red" => Some(Color::from_u8(255u8, 0u8, 0u8, 255u8)),
+        "green" => Some(Color::from_u8(0u8, 128u8, 0u8, 255u8)),
+        "lime" => Some(Color::from_u8(0u8, 255u8, 0u8, 255u8)),
+        "blue" => Some(Color::from_u8(0u8, 0u8, 255u8, 255u8)),
+        "yellow" => Some(Color::from_u8(255u8, 255u8, 0u8, 255u8)),
+        "cyan" | "aqua" => Some(Color::from_u8(0u8, 255u8, 255u8, 255u8)),
+        "magenta" | "fuchsia" => Some(Color::from_u8(255u8, 0u8, 255u8, 255u8)),
+        "gray" | "grey" => Some(Color::from_u8(128u8, 128u8, 128u8, 255u8)),
+        "orange" => Some(Color::from_u8(255u8, 165u8, 0u8, 255u8)),
+        _ => None,
     }
-    if t == "white" {
-        return Some(Color::from_u8(255u8, 255u8, 255u8, 255u8))
-    }
-    if t == "red" {
-        return Some(Color::from_u8(255u8, 0u8, 0u8, 255u8))
-    }
-    if t == "green" {
-        return Some(Color::from_u8(0u8, 128u8, 0u8, 255u8))
-    }
-    if t == "lime" {
-        return Some(Color::from_u8(0u8, 255u8, 0u8, 255u8))
-    }
-    if t == "blue" {
-        return Some(Color::from_u8(0u8, 0u8, 255u8, 255u8))
-    }
-    if t == "yellow" {
-        return Some(Color::from_u8(255u8, 255u8, 0u8, 255u8))
-    }
-    if t == "cyan" || t == "aqua" {
-        return Some(Color::from_u8(0u8, 255u8, 255u8, 255u8))
-    }
-    if t == "magenta" || t == "fuchsia" {
-        return Some(Color::from_u8(255u8, 0u8, 255u8, 255u8))
-    }
-    if t == "gray" || t == "grey" {
-        return Some(Color::from_u8(128u8, 128u8, 128u8, 255u8))
-    }
-    if t == "orange" {
-        return Some(Color::from_u8(255u8, 165u8, 0u8, 255u8))
-    }
-    return None
 }
 
 fn hex_digit(b: u8): u8 {

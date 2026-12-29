@@ -168,40 +168,20 @@ fn normalize_key(tok: str): str {
     if tok.len_chars() == 1 {
         return tok
     }
-    if tok == "space" {
-        return " "
+    return match tok {
+        "space" => " ",
+        "minus" => "-",
+        "equal" => "=",
+        "slash" => "/",
+        "backslash" => "\\",
+        "semicolon" => ";",
+        "quote" => "'",
+        "comma" => ",",
+        "period" => ".",
+        "leftbracket" => "[",
+        "rightbracket" => "]",
+        _ => "",
     }
-    if tok == "minus" {
-        return "-"
-    }
-    if tok == "equal" {
-        return "="
-    }
-    if tok == "slash" {
-        return "/"
-    }
-    if tok == "backslash" {
-        return "\\"
-    }
-    if tok == "semicolon" {
-        return ";"
-    }
-    if tok == "quote" {
-        return "'"
-    }
-    if tok == "comma" {
-        return ","
-    }
-    if tok == "period" {
-        return "."
-    }
-    if tok == "leftbracket" {
-        return "["
-    }
-    if tok == "rightbracket" {
-        return "]"
-    }
-    return ""
 }
 
 /// 解析键位字符串；失败返回中文说明。

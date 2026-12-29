@@ -278,85 +278,35 @@ fn first_char(s: str): char {
 
 fn named_from_text(text: str): NamedKey? {
     let low = lower_ascii(text)
-    if low == "f1" {
-        return Some(NamedKey::F1)
+    return match low {
+        "f1" => Some(NamedKey::F1),
+        "f2" => Some(NamedKey::F2),
+        "f3" => Some(NamedKey::F3),
+        "f4" => Some(NamedKey::F4),
+        "f5" => Some(NamedKey::F5),
+        "f6" => Some(NamedKey::F6),
+        "f7" => Some(NamedKey::F7),
+        "f8" => Some(NamedKey::F8),
+        "f9" => Some(NamedKey::F9),
+        "f10" => Some(NamedKey::F10),
+        "f11" => Some(NamedKey::F11),
+        "f12" => Some(NamedKey::F12),
+        "up" => Some(NamedKey::Up),
+        "down" => Some(NamedKey::Down),
+        "left" => Some(NamedKey::Left),
+        "right" => Some(NamedKey::Right),
+        "home" => Some(NamedKey::Home),
+        "end" => Some(NamedKey::End),
+        "pageup" => Some(NamedKey::PageUp),
+        "pagedown" => Some(NamedKey::PageDown),
+        "escape" | "esc" => Some(NamedKey::Escape),
+        "enter" => Some(NamedKey::Enter),
+        "tab" => Some(NamedKey::Tab),
+        "space" => Some(NamedKey::Space),
+        "backspace" => Some(NamedKey::Backspace),
+        "delete" => Some(NamedKey::Delete),
+        _ => None,
     }
-    if low == "f2" {
-        return Some(NamedKey::F2)
-    }
-    if low == "f3" {
-        return Some(NamedKey::F3)
-    }
-    if low == "f4" {
-        return Some(NamedKey::F4)
-    }
-    if low == "f5" {
-        return Some(NamedKey::F5)
-    }
-    if low == "f6" {
-        return Some(NamedKey::F6)
-    }
-    if low == "f7" {
-        return Some(NamedKey::F7)
-    }
-    if low == "f8" {
-        return Some(NamedKey::F8)
-    }
-    if low == "f9" {
-        return Some(NamedKey::F9)
-    }
-    if low == "f10" {
-        return Some(NamedKey::F10)
-    }
-    if low == "f11" {
-        return Some(NamedKey::F11)
-    }
-    if low == "f12" {
-        return Some(NamedKey::F12)
-    }
-    if low == "up" {
-        return Some(NamedKey::Up)
-    }
-    if low == "down" {
-        return Some(NamedKey::Down)
-    }
-    if low == "left" {
-        return Some(NamedKey::Left)
-    }
-    if low == "right" {
-        return Some(NamedKey::Right)
-    }
-    if low == "home" {
-        return Some(NamedKey::Home)
-    }
-    if low == "end" {
-        return Some(NamedKey::End)
-    }
-    if low == "pageup" {
-        return Some(NamedKey::PageUp)
-    }
-    if low == "pagedown" {
-        return Some(NamedKey::PageDown)
-    }
-    if low == "escape" || low == "esc" {
-        return Some(NamedKey::Escape)
-    }
-    if low == "enter" {
-        return Some(NamedKey::Enter)
-    }
-    if low == "tab" {
-        return Some(NamedKey::Tab)
-    }
-    if low == "space" {
-        return Some(NamedKey::Space)
-    }
-    if low == "backspace" {
-        return Some(NamedKey::Backspace)
-    }
-    if low == "delete" {
-        return Some(NamedKey::Delete)
-    }
-    return None
 }
 
 fn named_text(key: &NamedKey): str {

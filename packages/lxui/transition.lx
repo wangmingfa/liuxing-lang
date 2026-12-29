@@ -192,61 +192,27 @@ pub fn transition_easing_apply(easing: TransitionEasing, t: f32): f32 {
 
 /// 属性名 → 属性位（未知名返回 0，由调用方忽略）。
 fn transition_prop_bit(name: str): u32 {
-    if name == "all" {
-        return TRANSITION_ALL
+    return match name {
+        "all" => TRANSITION_ALL,
+        "width" => TRANSITION_PROP_WIDTH,
+        "height" => TRANSITION_PROP_HEIGHT,
+        "p" | "padding" => TRANSITION_PROP_PADDING,
+        "pl" | "padding_left" => TRANSITION_PROP_PADDING_LEFT,
+        "pr" | "padding_right" => TRANSITION_PROP_PADDING_RIGHT,
+        "gap" => TRANSITION_PROP_GAP,
+        "left" => TRANSITION_PROP_LEFT,
+        "top" => TRANSITION_PROP_TOP,
+        "right" => TRANSITION_PROP_RIGHT,
+        "offset_x" => TRANSITION_PROP_OFFSET_X,
+        "offset_y" => TRANSITION_PROP_OFFSET_Y,
+        "rounded" | "radius" => TRANSITION_PROP_ROUNDED,
+        "opacity" => TRANSITION_PROP_OPACITY,
+        "bg" | "background" => TRANSITION_PROP_BG,
+        "scale" => TRANSITION_PROP_SCALE,
+        "translate_x" => TRANSITION_PROP_TRANSLATE_X,
+        "translate_y" => TRANSITION_PROP_TRANSLATE_Y,
+        _ => 0u32,
     }
-    if name == "width" {
-        return TRANSITION_PROP_WIDTH
-    }
-    if name == "height" {
-        return TRANSITION_PROP_HEIGHT
-    }
-    if name == "p" || name == "padding" {
-        return TRANSITION_PROP_PADDING
-    }
-    if name == "pl" || name == "padding_left" {
-        return TRANSITION_PROP_PADDING_LEFT
-    }
-    if name == "pr" || name == "padding_right" {
-        return TRANSITION_PROP_PADDING_RIGHT
-    }
-    if name == "gap" {
-        return TRANSITION_PROP_GAP
-    }
-    if name == "left" {
-        return TRANSITION_PROP_LEFT
-    }
-    if name == "top" {
-        return TRANSITION_PROP_TOP
-    }
-    if name == "right" {
-        return TRANSITION_PROP_RIGHT
-    }
-    if name == "offset_x" {
-        return TRANSITION_PROP_OFFSET_X
-    }
-    if name == "offset_y" {
-        return TRANSITION_PROP_OFFSET_Y
-    }
-    if name == "rounded" || name == "radius" {
-        return TRANSITION_PROP_ROUNDED
-    }
-    if name == "opacity" {
-        return TRANSITION_PROP_OPACITY
-    }
-    if name == "bg" || name == "background" {
-        return TRANSITION_PROP_BG
-    }
-    if name == "scale" {
-        return TRANSITION_PROP_SCALE
-    }
-    if name == "translate_x" {
-        return TRANSITION_PROP_TRANSLATE_X
-    }
-    if name == "translate_y" {
-        return TRANSITION_PROP_TRANSLATE_Y
-    }
-    return 0u32
 }
 
 /// 十六进制半字节转整数，非法返回 -1。
@@ -347,54 +313,72 @@ pub fn transition_edge_parse(raw: str): (u32, Style) {
                         } else {
                             match val.to_f32() {
                                 Some(v) => {
-                                    if name == "width" {
-                                        st.width = Sizing::Fixed(v)
-                                        mask = mask | TRANSITION_PROP_WIDTH
-                                    } else if name == "height" {
-                                        st.height = Sizing::Fixed(v)
-                                        mask = mask | TRANSITION_PROP_HEIGHT
-                                    } else if name == "p" || name == "padding" {
-                                        st.padding = Edges { left: v, right: v, top: v, bottom: v }
-                                        mask = mask | TRANSITION_PROP_PADDING
-                                    } else if name == "pl" || name == "padding_left" {
-                                        st.padding = Edges { left: v, right: st.padding.right, top: st.padding.top, bottom: st.padding.bottom }
-                                        mask = mask | TRANSITION_PROP_PADDING_LEFT
-                                    } else if name == "pr" || name == "padding_right" {
-                                        st.padding = Edges { left: st.padding.left, right: v, top: st.padding.top, bottom: st.padding.bottom }
-                                        mask = mask | TRANSITION_PROP_PADDING_RIGHT
-                                    } else if name == "gap" {
-                                        st.gap = v
-                                        mask = mask | TRANSITION_PROP_GAP
-                                    } else if name == "left" {
-                                        st.inset.left = Some(v)
-                                        mask = mask | TRANSITION_PROP_LEFT
-                                    } else if name == "top" {
-                                        st.inset.top = Some(v)
-                                        mask = mask | TRANSITION_PROP_TOP
-                                    } else if name == "right" {
-                                        st.inset.right = Some(v)
-                                        mask = mask | TRANSITION_PROP_RIGHT
-                                    } else if name == "offset_x" {
-                                        st.offset = (v, st.offset.1)
-                                        mask = mask | TRANSITION_PROP_OFFSET_X
-                                    } else if name == "offset_y" {
-                                        st.offset = (st.offset.0, v)
-                                        mask = mask | TRANSITION_PROP_OFFSET_Y
-                                    } else if name == "rounded" || name == "radius" {
-                                        st.radius = Corners { top_left: v, top_right: v, bottom_right: v, bottom_left: v }
-                                        mask = mask | TRANSITION_PROP_ROUNDED
-                                    } else if name == "opacity" {
-                                        st.opacity = v
-                                        mask = mask | TRANSITION_PROP_OPACITY
-                                    } else if name == "scale" {
-                                        st.scale = v
-                                        mask = mask | TRANSITION_PROP_SCALE
-                                    } else if name == "translate_x" {
-                                        st.translate_x = v
-                                        mask = mask | TRANSITION_PROP_TRANSLATE_X
-                                    } else if name == "translate_y" {
-                                        st.translate_y = v
-                                        mask = mask | TRANSITION_PROP_TRANSLATE_Y
+                                    match name {
+                                        "width" => {
+                                            st.width = Sizing::Fixed(v)
+                                            mask = mask | TRANSITION_PROP_WIDTH
+                                        },
+                                        "height" => {
+                                            st.height = Sizing::Fixed(v)
+                                            mask = mask | TRANSITION_PROP_HEIGHT
+                                        },
+                                        "p" | "padding" => {
+                                            st.padding = Edges { left: v, right: v, top: v, bottom: v }
+                                            mask = mask | TRANSITION_PROP_PADDING
+                                        },
+                                        "pl" | "padding_left" => {
+                                            st.padding = Edges { left: v, right: st.padding.right, top: st.padding.top, bottom: st.padding.bottom }
+                                            mask = mask | TRANSITION_PROP_PADDING_LEFT
+                                        },
+                                        "pr" | "padding_right" => {
+                                            st.padding = Edges { left: st.padding.left, right: v, top: st.padding.top, bottom: st.padding.bottom }
+                                            mask = mask | TRANSITION_PROP_PADDING_RIGHT
+                                        },
+                                        "gap" => {
+                                            st.gap = v
+                                            mask = mask | TRANSITION_PROP_GAP
+                                        },
+                                        "left" => {
+                                            st.inset.left = Some(v)
+                                            mask = mask | TRANSITION_PROP_LEFT
+                                        },
+                                        "top" => {
+                                            st.inset.top = Some(v)
+                                            mask = mask | TRANSITION_PROP_TOP
+                                        },
+                                        "right" => {
+                                            st.inset.right = Some(v)
+                                            mask = mask | TRANSITION_PROP_RIGHT
+                                        },
+                                        "offset_x" => {
+                                            st.offset = (v, st.offset.1)
+                                            mask = mask | TRANSITION_PROP_OFFSET_X
+                                        },
+                                        "offset_y" => {
+                                            st.offset = (st.offset.0, v)
+                                            mask = mask | TRANSITION_PROP_OFFSET_Y
+                                        },
+                                        "rounded" | "radius" => {
+                                            st.radius = Corners { top_left: v, top_right: v, bottom_right: v, bottom_left: v }
+                                            mask = mask | TRANSITION_PROP_ROUNDED
+                                        },
+                                        "opacity" => {
+                                            st.opacity = v
+                                            mask = mask | TRANSITION_PROP_OPACITY
+                                        },
+                                        "scale" => {
+                                            st.scale = v
+                                            mask = mask | TRANSITION_PROP_SCALE
+                                        },
+                                        "translate_x" => {
+                                            st.translate_x = v
+                                            mask = mask | TRANSITION_PROP_TRANSLATE_X
+                                        },
+                                        "translate_y" => {
+                                            st.translate_y = v
+                                            mask = mask | TRANSITION_PROP_TRANSLATE_Y
+                                        },
+                                        _ => {},
                                     }
                                 }
                                 None => {}

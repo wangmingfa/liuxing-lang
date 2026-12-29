@@ -52,24 +52,26 @@ pub fn syntax_state_new(): SyntaxState {
 }
 
 fn utf8_width(b: u8): usize {
-    if b < 128u8 {
-        return 1usize
+    return match b {
+        ..=127u8 => 1usize,
+        128u8..=223u8 => 2usize,
+        224u8..=239u8 => 3usize,
+        _ => 4usize,
     }
-    if b < 224u8 {
-        return 2usize
-    }
-    if b < 240u8 {
-        return 3usize
-    }
-    return 4usize
 }
 
 fn is_digit(b: u8): bool {
-    return b >= 48u8 && b <= 57u8
+    return match b {
+        48u8..=57u8 => true,
+        _ => false,
+    }
 }
 
 fn is_ident_start(b: u8): bool {
-    return b == 95u8 || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+    return match b {
+        95u8 | 65u8..=90u8 | 97u8..=122u8 => true,
+        _ => false,
+    }
 }
 
 fn is_ident_continue(b: u8): bool {
@@ -77,28 +79,31 @@ fn is_ident_continue(b: u8): bool {
 }
 
 fn is_keyword(word: str): bool {
-    return (word == "fn" || word == "let" || word == "mut" || word == "if" || word == "else" ||
-        word == "while" || word == "for" || word == "in" || word == "match" || word == "return" ||
-        word == "struct" || word == "enum" || word == "impl" || word == "trait" || word == "pub" ||
-        word == "use" || word == "const" || word == "type" || word == "async" || word == "await" ||
-        word == "true" || word == "false" || word == "extern" || word == "copy" || word == "defer" ||
-        word == "or" || word == "catch" || word == "break" || word == "continue" || word == "as" ||
-        word == "mod" || word == "errdefer" || word == "loop" || word == "self" || word == "is" ||
-        word == "dyn" || word == "move" || word == "ref" || word == "where" || word == "unsafe" ||
-        word == "spawn_thread" || word == "spawn" || word == "spawn_blocking" ||
-        word == "task_group" || word == "blocking")
+    return match word {
+        "fn" | "let" | "mut" | "if" | "else" | "while" | "for" | "in" | "match" | "return" => true,
+        "struct" | "enum" | "impl" | "trait" | "pub" | "use" | "const" | "type" | "async" | "await" => true,
+        "true" | "false" | "extern" | "copy" | "defer" | "or" | "catch" | "break" | "continue" => true,
+        "as" | "mod" | "errdefer" | "loop" | "self" | "is" | "dyn" | "move" | "ref" | "where" | "unsafe" => true,
+        "spawn_thread" | "spawn" | "spawn_blocking" | "task_group" | "blocking" => true,
+        _ => false,
+    }
 }
 
 fn is_builtin(word: str): bool {
-    return (word == "true" || word == "false" || word == "Some" || word == "None" ||
-        word == "Ok" || word == "Err" || word == "self" || word == "Self")
+    return match word {
+        "true" | "false" | "Some" | "None" | "Ok" | "Err" | "self" | "Self" => true,
+        _ => false,
+    }
 }
 
 fn is_type(word: str): bool {
-    return (word == "i8" || word == "i16" || word == "i32" || word == "i64" || word == "isize" ||
-        word == "u8" || word == "u16" || word == "u32" || word == "u64" || word == "usize" ||
-        word == "f32" || word == "f64" || word == "bool" || word == "char" || word == "str" ||
-        word == "Vec" || word == "Map" || word == "Set" || word == "Option" || word == "Result")
+    return match word {
+        "i8" | "i16" | "i32" | "i64" | "isize" => true,
+        "u8" | "u16" | "u32" | "u64" | "usize" => true,
+        "f32" | "f64" | "bool" | "char" | "str" => true,
+        "Vec" | "Map" | "Set" | "Option" | "Result" => true,
+        _ => false,
+    }
 }
 
 pub fn kind_name(kind: TokenKind): str {
