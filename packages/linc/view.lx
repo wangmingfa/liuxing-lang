@@ -4335,8 +4335,10 @@ fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32, inc
             if src.trim().len() > 0usize {
                 guide_indent = line_indent_cols(src)
             }
-            let mut gcol = 4usize
-            while gcol <= guide_indent {
+            // 与 Winc 一致：只在本行缩进严格大于该层时画线，本行自身缩进处不画；
+            // 从第 0 列起每 4 列一条，开/闭块行只继承外层参考线，不额外画自身竖线。
+            let mut gcol = 0usize
+            while gcol < guide_indent {
                 let gx = (gcol as f32) * CHAR_WIDTH
                 let gy = (row_i as f32) * LINE_HEIGHT
                 guide_nodes.push(single(ui`<boxed absolute left="${gx}" top="${gy}" w="1" h="${LINE_HEIGHT}" bg="${guide_color}"/>`))
@@ -4563,7 +4565,7 @@ fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32, inc
         let line_bg = if selection_hide_line { theme.accent.alpha(0.0f32) } else { theme.accent.alpha(CURRENT_LINE_ALPHA) }
         ed_stack.push(single(ui`<boxed absolute left="0" right="0" top="${line_top}" h="${LINE_HEIGHT}" bg="${line_bg}"/>`))
     }
-    // 缩进对齐线：按可见行缩进列每 4 列画一条细竖线，放在正文与选区底层。
+    // 缩进对齐线：参考 Winc，按可见行缩进每 4 列画一条细竖线（不含本行自身缩进列），放在正文与选区底层。
     if guide_nodes.len() > 0usize {
         ed_stack.push(single(ui`<container absolute left="${LINE_TEXT_OFFSET}" top="0" right="0" h_fill overflow_hidden scroll_both="true" scroll_x="${h_px}" scroll_y="${v_px}">...${guide_nodes}</container>`))
     }
