@@ -27,12 +27,14 @@ use @font::glyph_rows_italic_bold
 use @font::mirror_codepoint
 use @font::mirror_rows
 use @font::grapheme_advance
+use @font::codepoint_advance
 use @font::get_text_mono_metrics
 use @font::set_text_mono_metrics
 use @font::has_glyph
 use @font::line_height
 use @font::line_height_with
 use @font::squeeze_between
+use @font::squeeze_between_cp
 use @font::text_width
 use @geom::Point
 use @geom::Rect
@@ -867,6 +869,37 @@ pub struct SizedGlyph {
 }
 
 let mut sized_glyph_cache: Vec<SizedGlyph> = Vec::new()
+let mut glyph_index_map: Map<i64, i32> = Map::new()
+let mut sized_index_map: Map<i64, i32> = Map::new()
+
+fn glyph_lookup_key(cp: i32, family: i8, weight: i32, italic: bool, extra: i32): i64 {
+    let mut k = (cp as i64) & 0x3FFFFFi64
+    k = (k << 8i64) | ((family as i16 as i64) & 0xFFi64)
+    k = (k << 16i64) | ((weight as i64) & 0xFFFFi64)
+    k = (k << 1i64) | (if italic { 1i64 } else { 0i64 })
+    k = (k << 24i64) | ((extra as i64) & 0xFFFFFFi64)
+    return k
+}
+
+fn rebuild_glyph_index() {
+    glyph_index_map = Map::new()
+    let mut i: usize = 0
+    while i < glyph_cache.len() {
+        let e = &glyph_cache[i]
+        let _ = glyph_index_map.insert(glyph_lookup_key(e.cp, e.family, e.weight, e.italic, 0), i as i32)
+        i = i + 1
+    }
+}
+
+fn rebuild_sized_index() {
+    sized_index_map = Map::new()
+    let mut i: usize = 0
+    while i < sized_glyph_cache.len() {
+        let e = &sized_glyph_cache[i]
+        let _ = sized_index_map.insert(glyph_lookup_key(e.cp, e.family, e.weight, e.italic, e.px), i as i32)
+        i = i + 1
+    }
+}
 let mut sized_glyph_provider: (fn(i32, i8, i32, bool, i32))? = None
 const SIZED_GLYPH_CACHE_MAX: usize = 8192usize
 
@@ -881,15 +914,10 @@ pub fn clear_sized_glyph_provider() {
 }
 
 fn find_sized_glyph(cp: i32, family: i8, weight: i32, italic: bool, px: i32): i32 {
-    let mut i = 0i32
-    while i < sized_glyph_cache.len() as i32 {
-        let e = &sized_glyph_cache[i as usize]
-        if e.cp == cp && e.family == family && e.weight == weight && e.italic == italic && e.px == px {
-            return i
-        }
-        i = i + 1
+    match sized_index_map.get(glyph_lookup_key(cp, family, weight, italic, px)) {
+        Some(v) => { return *v },
+        None => { return -1 },
     }
-    return -1
 }
 
 /// 注册按目标像素字号直接光栅化的字形位图（`width×height` 8-bit alpha，基线距顶部 `baseline_px`）。
@@ -902,11 +930,14 @@ pub fn register_sized_glyph_family(cp: i32, family: i8, weight: i32, italic: boo
         return false
     }
     let existing = find_sized_glyph(cp, family, weight, italic, px)
+    let mut shifted = false
     if existing >= 0 {
         let _ = sized_glyph_cache.remove(existing as usize)
+        shifted = true
     }
     if sized_glyph_cache.len() >= SIZED_GLYPH_CACHE_MAX {
         let _ = sized_glyph_cache.remove(0)
+        shifted = true
     }
     let mut data: Vec<u8> = Vec::new()
     let mut j: i64 = 0
@@ -915,6 +946,11 @@ pub fn register_sized_glyph_family(cp: i32, family: i8, weight: i32, italic: boo
         j = j + 1
     }
     sized_glyph_cache.push(SizedGlyph { cp: cp, family: family, weight: weight, italic: italic, px: px, width: width, height: height, baseline_px: baseline_px, alpha: data })
+    if shifted {
+        rebuild_sized_index()
+    } else {
+        let _ = sized_index_map.insert(glyph_lookup_key(cp, family, weight, italic, px), sized_glyph_cache.len() as i32 - 1i32)
+    }
     return true
 }
 
@@ -1012,6 +1048,8 @@ pub fn clear_glyph_provider() {
 /// 清空已注册的平台字形位图（恢复内置 8×8 点阵字形）。
 pub fn clear_glyph_cache() {
     glyph_cache.truncate(0)
+    glyph_index_map = Map::new()
+    sized_index_map = Map::new()
     glyph_scaled_cache.truncate(0)
     sized_glyph_cache.truncate(0)
 }
@@ -1083,11 +1121,13 @@ pub fn register_glyph_em_family(cp: i32, family: i8, weight: i32, italic: bool, 
     if (alpha.len() as i64) < need {
         return false
     }
+    let mut gshift = false
     let mut i: usize = 0
     while i < glyph_cache.len() {
         if glyph_cache[i].cp == cp && glyph_cache[i].family == family && glyph_cache[i].weight == weight && glyph_cache[i].italic == italic {
             let _ = glyph_cache.remove(i)
             drop_scaled_glyph(cp, family, weight, italic)
+            gshift = true
         } else {
             i = i + 1
         }
@@ -1096,6 +1136,7 @@ pub fn register_glyph_em_family(cp: i32, family: i8, weight: i32, italic: bool, 
         let evicted = &glyph_cache[0]
         drop_scaled_glyph(evicted.cp, evicted.family, evicted.weight, evicted.italic)
         let _ = glyph_cache.remove(0)
+        gshift = true
     }
     let mut data: Vec<u8> = Vec::new()
     let mut j: i64 = 0
@@ -1104,6 +1145,11 @@ pub fn register_glyph_em_family(cp: i32, family: i8, weight: i32, italic: bool, 
         j = j + 1
     }
     glyph_cache.push(GlyphEntry { cp: cp, family: family, weight: weight, italic: italic, width: width, height: height, em_px: em_px, baseline_px: baseline_px, color: false, alpha: data })
+    if gshift {
+        rebuild_glyph_index()
+    } else {
+        let _ = glyph_index_map.insert(glyph_lookup_key(cp, family, weight, italic, 0), glyph_cache.len() as i32 - 1i32)
+    }
     return true
 }
 
@@ -1122,10 +1168,12 @@ pub fn register_color_em_glyph(cp: i32, width: i32, height: i32, em_px: f32, bas
     if (rgba.len() as i64) < need {
         return false
     }
+    let mut cshift = false
     let mut i: usize = 0
     while i < glyph_cache.len() {
         if glyph_cache[i].cp == cp && glyph_cache[i].family == 0i8 && glyph_cache[i].weight == 0 && !glyph_cache[i].italic {
             let _ = glyph_cache.remove(i)
+            cshift = true
         } else {
             i = i + 1
         }
@@ -1134,6 +1182,7 @@ pub fn register_color_em_glyph(cp: i32, width: i32, height: i32, em_px: f32, bas
         let evicted = &glyph_cache[0]
         drop_scaled_glyph(evicted.cp, evicted.family, evicted.weight, evicted.italic)
         let _ = glyph_cache.remove(0)
+        cshift = true
     }
     drop_scaled_glyph(cp, 0i8, 0, false)
     let mut data: Vec<u8> = Vec::new()
@@ -1143,6 +1192,11 @@ pub fn register_color_em_glyph(cp: i32, width: i32, height: i32, em_px: f32, bas
         j = j + 1
     }
     glyph_cache.push(GlyphEntry { cp: cp, family: 0i8, weight: 0, italic: false, width: width, height: height, em_px: em_px, baseline_px: baseline_px, color: true, alpha: data })
+    if cshift {
+        rebuild_glyph_index()
+    } else {
+        let _ = glyph_index_map.insert(glyph_lookup_key(cp, 0i8, 0, false, 0), glyph_cache.len() as i32 - 1i32)
+    }
     return true
 }
 
@@ -1159,22 +1213,14 @@ fn find_glyph_style(cp: i32, weight: i32, italic: bool): i32 {
 }
 
 fn find_glyph_family(cp: i32, weight: i32, italic: bool, family: i8): i32 {
-    let mut i = 0
-    while i < glyph_cache.len() as i32 {
-        let e = &glyph_cache[i as usize]
-        if e.cp == cp && e.family == family && e.weight == weight && e.italic == italic {
-            return i
-        }
-        i = i + 1
+    match glyph_index_map.get(glyph_lookup_key(cp, family, weight, italic, 0)) {
+        Some(v) => { return *v },
+        None => {}
     }
     if family != 0i8 {
-        let mut j = 0
-        while j < glyph_cache.len() as i32 {
-            let e = &glyph_cache[j as usize]
-            if e.cp == cp && e.family == 0i8 && e.weight == weight && e.italic == italic {
-                return j
-            }
-            j = j + 1
+        match glyph_index_map.get(glyph_lookup_key(cp, 0i8, weight, italic, 0)) {
+            Some(v) => { return *v },
+            None => {}
         }
     }
     return -1
@@ -1351,6 +1397,12 @@ fn paint_glyph_bitmap(bmp: &mut Bitmap, x: f32, y: f32, cell_w: f32, cell_h: f32
                 let ix1 = (gx + draw_w).ceil() as i32
                 let iy1 = (gy + draw_h).ceil() as i32
                 let salpha = &sized_glyph_cache[sid as usize].alpha
+                // 目标字号正好等于平台直栅格化字号时 sc=1、起止像素均为整数：
+                // 原双线性采样等价于 1:1 拷贝蒙版，走 C 快路径避免逐像素 4 点采样和 lx 边界检查。
+                if draw_w == sw as f32 && draw_h == sh as f32 {
+                    bmp.blend_alpha_mask(ix0, iy0, &salpha[..], sw, sh, color)
+                    return
+                }
                 let mut iy = iy0
                 while iy < iy1 {
                     let fy = ((iy as f32) + 0.5f32 - gy) / draw_h * (sh as f32) - 0.5f32
@@ -2351,35 +2403,61 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
             }
             text_lx = lx + ell_w + gap
         }
-        let offs = line_offsets(&gs, line.start, line.end, size, scale, spacing, rtl)
-        let order = line_visual_order(&gs, line.start, line.end)
+        let mut offs: Vec<f32> = Vec::new()
+        let mut order: Vec<usize> = Vec::new()
+        if rtl {
+            offs = line_offsets(&gs, line.start, line.end, size, scale, spacing, rtl)
+            order = line_visual_order(&gs, line.start, line.end)
+        }
         let mut ring_on = false
         let mut ring_x0 = 0.0f32
         let mut ring_x1 = 0.0f32
         let mut ring_rad = 0.0f32
+        let mut pen_x = text_lx
+        let vis_n = line.end - line.start
         let mut k: usize = 0
-        while k < order.len() {
-            let idx = order[k]
+        while k < vis_n {
+            let mut idx = line.start + k
+            if rtl {
+                idx = order[k]
+            }
             let g = gs[idx]
             let color = colors[idx]
-            let x = text_lx + offs[idx - line.start]
-            let adv = grapheme_advance(g, size, scale)
+            let cp = first_codepoint(g)
+            let mut x = pen_x
+            if rtl {
+                x = text_lx + offs[idx - line.start]
+            }
+            let adv = codepoint_advance(cp, size, scale)
+            let mut next_cp: u32 = 0u32
+            if idx + 1usize < line.end {
+                next_cp = first_codepoint(gs[idx + 1usize])
+            }
+            if !rtl {
+                pen_x = pen_x + adv
+                if idx + 1usize < line.end {
+                    pen_x = pen_x + spacing * scale + squeeze_between_cp(cp, next_cp, size, scale)
+                }
+            }
             let mut left = x
-            let mut right = x + adv
             if span_firsts[idx] {
                 left = left - span_pads[idx]
             }
+            let mut right = x + adv
             if span_lasts[idx] {
                 right = right + span_pads[idx]
-            }
-            if !span_lasts[idx] {
-                right = right + spacing * scale
-                if idx + 1usize < gs.len() {
-                    right = right + squeeze_between(gs[idx], gs[idx + 1usize], size, scale)
+            } else {
+                if !rtl && idx + 1usize < line.end {
+                    right = pen_x
+                } else {
+                    right = right + spacing * scale
+                    if idx + 1usize < gs.len() {
+                        right = right + squeeze_between_cp(cp, next_cp, size, scale)
+                    }
                 }
             }
-            let bw = right - left
             if has_bgs[idx] {
+                let bw = right - left
                 if bg_radii[idx] > 0.0f32 {
                     let rr = bg_radii[idx].min(lh * 0.5f32)
                     fill_rounded_rect(&mut * bmp, &Rect::new(left, y, bw, lh), rr, bg_colors[idx])
@@ -2387,7 +2465,6 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
                     fill_rect(&mut * bmp, &Rect::new(left, y, bw, lh), bg_colors[idx])
                 }
             }
-            let cp = first_codepoint(g)
             let it = italics[idx]
             let bd = bolds[idx]
             let mir = rtl && mirror_codepoint(cp) != cp
@@ -4654,7 +4731,73 @@ fn subtree_paint_bounds(w: &Widget, tree: &LayoutTree, cursor: &mut usize, scale
     return r.inset(-4.0f32, -4.0f32)
 }
 
-fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usize, theme: &Theme, scale: f32, ox: f32, oy: f32, field_invalid: bool, inh_weight: u16, inh_italic: i8, inh_family: i8, ps: f32, ptx: f32, pty: f32, inh_disabled: bool) {
+/// 一次性先序计算整棵树各节点的物理裁减包围盒并按布局索引缓存，
+/// 避免 `paint_node` 在每个节点上重复递归扫描整棵子树（O(n²)）。
+fn collect_subtree_bounds(w: &Widget, tree: &LayoutTree, cursor: &mut usize, scale: f32, ox: f32, oy: f32, ps: f32, ptx: f32, pty: f32, cache_out: &mut Vec<Rect>): Rect {
+    let idx = *cursor
+    *cursor = idx + 1
+    if idx >= tree.nodes.len() {
+        return Rect::zero()
+    }
+    let node = &tree.nodes[idx]
+    let st = &node.style
+    let mut map_s = ps
+    let mut map_tx = ptx
+    let mut map_ty = pty
+    match &w.content {
+        Content::Overlay => {
+            map_s = 1.0f32
+            map_tx = 0.0f32
+            map_ty = 0.0f32
+        }
+        _ => {}
+    }
+    let lr = node_paint_bounds_logical(w, node, scale)
+    let mut r = map_bounds(&lr, scale, ox, oy, map_s, map_tx, map_ty)
+    let mut eff_s = ps
+    let mut eff_tx = ptx
+    let mut eff_ty = pty
+    match &w.content {
+        Content::Overlay => {
+            eff_s = 1.0f32
+            eff_tx = 0.0f32
+            eff_ty = 0.0f32
+        }
+        _ => {
+            let mut own_s = st.scale
+            if !(own_s == own_s) || own_s <= 0.0f32 || own_s > 1.0e30f32 {
+                own_s = 1.0f32
+            }
+            let mut own_tx = st.translate_x
+            if !(own_tx == own_tx) || own_tx > 1.0e30f32 || own_tx < - 1.0e30f32 {
+                own_tx = 0.0f32
+            }
+            let mut own_ty = st.translate_y
+            if !(own_ty == own_ty) || own_ty > 1.0e30f32 || own_ty < - 1.0e30f32 {
+                own_ty = 0.0f32
+            }
+            eff_s = ps * own_s
+            if eff_s < 0.05f32 { eff_s = 0.05f32 }
+            if eff_s > 16.0f32 { eff_s = 16.0f32 }
+            eff_tx = ps * own_tx + ptx
+            eff_ty = ps * own_ty + pty
+        }
+    }
+    let mut k: usize = 0
+    let m = w.children.len()
+    while k < m {
+        let cr = collect_subtree_bounds(&w.children[k], tree, cursor, scale, ox, oy, eff_s, eff_tx, eff_ty, &mut * cache_out)
+        r = r.union(&cr)
+        k = k + 1
+    }
+    let res = r.inset(-4.0f32, -4.0f32)
+    if idx < cache_out.len() {
+        cache_out[idx] = res
+    }
+    return res
+}
+
+fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usize, theme: &Theme, scale: f32, ox: f32, oy: f32, field_invalid: bool, inh_weight: u16, inh_italic: i8, inh_family: i8, ps: f32, ptx: f32, pty: f32, inh_disabled: bool, bounds: &Vec<Rect>, use_bounds: bool) {
     let mut local_theme = *theme
     match &w.theme_override {
         Some(t) => {
@@ -4680,8 +4823,13 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
         _ => {}
     }
     if !is_overlay && !bmp.clip_empty() {
-        let mut sc = idx
-        let sb = subtree_paint_bounds(w, tree, &mut sc, scale, ox, oy, ps, ptx, pty)
+        let mut sb = Rect::zero()
+        if use_bounds && idx < bounds.len() {
+            sb = bounds[idx]
+        } else {
+            let mut sc = idx
+            sb = subtree_paint_bounds(w, tree, &mut sc, scale, ox, oy, ps, ptx, pty)
+        }
         let c0x = bmp.clip_x0 as f32
         let c0y = bmp.clip_y0 as f32
         let c1x = bmp.clip_x1 as f32
@@ -4805,7 +4953,7 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
         let mut k: usize = 0
         let m = w.children.len()
         while k < m {
-            paint_node(&mut * bmp, &w.children[k], tree, cursor, theme, scale, ox, oy, child_invalid, eff_w, eff_i_code, eff_f_code, eff_s, eff_tx, eff_ty, eff_disabled)
+            paint_node(&mut * bmp, &w.children[k], tree, cursor, theme, scale, ox, oy, child_invalid, eff_w, eff_i_code, eff_f_code, eff_s, eff_tx, eff_ty, eff_disabled, bounds, use_bounds)
             k = k + 1
         }
         paint_data_separators(&mut * bmp, w, tree, idx, &rect, theme, scale, ox, oy)
@@ -4844,7 +4992,7 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
         let mut k: usize = 0
         let m = w.children.len()
         while k < m {
-            paint_node(&mut layer, &w.children[k], tree, cursor, theme, scale, lox, loy, child_invalid, eff_w, eff_i_code, eff_f_code, eff_s, eff_tx, eff_ty, eff_disabled)
+            paint_node(&mut layer, &w.children[k], tree, cursor, theme, scale, lox, loy, child_invalid, eff_w, eff_i_code, eff_f_code, eff_s, eff_tx, eff_ty, eff_disabled, bounds, false)
             k = k + 1
         }
         paint_data_separators(&mut layer, w, tree, idx, &lrect, theme, scale, lox, loy)
@@ -4899,14 +5047,14 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
     let mut k: usize = 0
     let m = w.children.len()
     while k < m {
-        paint_node(&mut * bmp, &w.children[k], tree, cursor, theme, scale, ox, oy, child_invalid, eff_w, eff_i_code, eff_f_code, eff_s, eff_tx, eff_ty, eff_disabled)
+        paint_node(&mut * bmp, &w.children[k], tree, cursor, theme, scale, ox, oy, child_invalid, eff_w, eff_i_code, eff_f_code, eff_s, eff_tx, eff_ty, eff_disabled, bounds, use_bounds)
         k = k + 1
     }
     paint_data_separators(&mut * bmp, w, tree, idx, &rect, theme, scale, ox, oy)
     paint_scroll_overlay(&mut * bmp, w, &rect, theme, scale)
     paint_ring(&mut * bmp, st, &rect, scale)
     let d = monotonic_ms() - tn0
-    if d >= 20i64 && prof_slow_nodes.len() < 16usize {
+    if d >= 3i64 && prof_slow_nodes.len() < 16usize {
         prof_slow_nodes.push("node#" + to_string(idx as i64) + "(" + content_tag(w) + ") " + to_string(rect.width as i64) + "x" + to_string(rect.height as i64) + " " + to_string(d) + "ms")
     }
 }
@@ -5093,8 +5241,11 @@ fn paint_widget_run(bmp: &mut Bitmap, root: &Widget, tree: &LayoutTree, theme: &
             return
         }
     }
+    let mut bounds: Vec<Rect> = Vec::filled(tree.nodes.len(), Rect::zero())
+    let mut bcursor: usize = 0
+    let _ = collect_subtree_bounds(root, tree, &mut bcursor, scale, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, &mut bounds)
     let mut cursor: usize = 0
-    paint_node(&mut * bmp, root, tree, &mut cursor, theme, scale, 0.0f32, 0.0f32, false, 400u16, 0i8, 0i8, 1.0f32, 0.0f32, 0.0f32, false)
+    paint_node(&mut * bmp, root, tree, &mut cursor, theme, scale, 0.0f32, 0.0f32, false, 400u16, 0i8, 0i8, 1.0f32, 0.0f32, 0.0f32, false, &bounds, true)
     if clipped {
         let keep = bmp.intersect_clip(cx0, cy0, cx1, cy1)
         if !keep {

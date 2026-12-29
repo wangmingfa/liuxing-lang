@@ -3162,14 +3162,30 @@ int32_t lxpf_present_frame(void* window, const uint8_t* data,
 #ifdef __APPLE__
     if (!window || !data || width <= 0 || height <= 0) return -1;
     int32_t w = width, h = height, s = stride;
-    CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+    // 用窗口自身的色彩空间创建位图，避免 CoreAnimation 在提交时对整张 9MB 位图做 ICC/vImage 色彩转换。
+    CGColorSpaceRef colorSpace = NULL;
+    int32_t color_owned = 0;
+    id nsSpace = ((id(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("colorSpace"));
+    if (nsSpace) {
+        colorSpace = ((CGColorSpaceRef(*)(id, SEL))objc_msgSend)(nsSpace, sel_registerName("CGColorSpace"));
+    }
+    if (!colorSpace) {
+        colorSpace = CGColorSpaceCreateDeviceRGB();
+        color_owned = 1;
+    }
     CGContextRef ctx = CGBitmapContextCreate(
         (void*)data, w, h, 8, s, colorSpace,
         kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
-    if (!ctx) { CGColorSpaceRelease(colorSpace); return -1; }
+    if (!ctx) {
+        if (color_owned) CGColorSpaceRelease(colorSpace);
+        return -1;
+    }
     CGImageRef image = CGBitmapContextCreateImage(ctx);
     CGContextRelease(ctx);
-    if (!image) { CGColorSpaceRelease(colorSpace); return -1; }
+    if (!image) {
+        if (color_owned) CGColorSpaceRelease(colorSpace);
+        return -1;
+    }
 
     SEL sel_contentView = sel_registerName("contentView");
     id contentView = ((id(*)(id, SEL))objc_msgSend)((id)window, sel_contentView);
@@ -3187,10 +3203,8 @@ int32_t lxpf_present_frame(void* window, const uint8_t* data,
         SEL sel_setContents = sel_registerName("setContents:");
         ((void(*)(id, SEL, CGImageRef))objc_msgSend)(layer, sel_setContents, image);
     }
-    SEL sel_setNeedsDisplay = sel_registerName("setNeedsDisplay:");
-    ((void(*)(id, SEL, BOOL))objc_msgSend)(contentView, sel_setNeedsDisplay, 1);
     CGImageRelease(image);
-    CGColorSpaceRelease(colorSpace);
+    if (color_owned) CGColorSpaceRelease(colorSpace);
     return 0;
 #else
     (void)window; (void)data; (void)width; (void)height; (void)stride;

@@ -14,6 +14,7 @@
 // run_app_window；声明式过渡由运行时自动推进且 TransitionState 随根快照保留；Linc 迁移仍待后续补齐。
 
 use @bitmap::Bitmap
+use @bitmap::bitmap_clone
 use @dispatch::dispatch
 use @event::Event
 use @event::copy_ids
@@ -58,6 +59,7 @@ use lxpf::input::event_ime_commit
 use lxpf::input::event_ime_cursor
 use lxpf::input::event_ime_preedit
 use lxpf::input::event_key
+use lxpf::input::poll_event
 use lxpf::input::event_mouse_button
 use lxpf::input::event_mouse_kind
 use lxpf::input::event_mouse_x
@@ -146,6 +148,9 @@ pub trait App {
     /// 自定义整帧渲染钩子：返回 Some(位图) 时跳过默认 build_view + 布局绘制管线，
     /// 供已有自研 damage/快速动画渲染器的应用保留其绘制路径（仍由运行时负责帧调度、HUD 状态与送帧）。
     fn render_custom(&mut self, width: f32, height: f32, scale: f32, now_ms: i64, theme: Theme, hud: HudState, hud_enabled: bool): Bitmap?
+    /// 原地自定义整帧渲染钩子：直接写入调用方持有的持久位图，避免每帧 clone 全窗位图。
+    /// 返回 true 表示已处理本帧；false 表示回退默认管线。
+    fn render_custom_into(&mut self, width: f32, height: f32, scale: f32, now_ms: i64, theme: Theme, hud: HudState, hud_enabled: bool, out: &mut Bitmap): bool
 }
 
 /// 跨热重载保留的输入状态子集：只包含稳定状态，帧内边沿与函数指针不入快照。
@@ -194,6 +199,7 @@ struct AppWrapper<S: HotState> {
     event_fn: (fn(&mut S, &HostEvent): EventOutcome)?,
     tick_fn: (fn(&mut S, i64): TickResult)?,
     render_fn: (fn(&mut S, f32, f32, f32, i64, Theme, HudState, bool): Bitmap?)?,
+    render_into_fn: (fn(&mut S, f32, f32, f32, i64, Theme, HudState, bool, &mut Bitmap): bool)?,
 }
 
 impl<S: HotState> App for AppWrapper<S> {
@@ -241,6 +247,31 @@ impl<S: HotState> App for AppWrapper<S> {
             },
         }
     }
+
+    fn render_custom_into(&mut self, width: f32, height: f32, scale: f32, now_ms: i64, theme: Theme, hud: HudState, hud_enabled: bool, out: &mut Bitmap): bool {
+        match self.render_into_fn {
+            Some(f) => {
+                return f(&mut self.state, width, height, scale, now_ms, theme, hud, hud_enabled, &mut * out)
+            },
+            None => {}
+        }
+        match self.render_fn {
+            Some(f) => {
+                match f(&mut self.state, width, height, scale, now_ms, theme, hud, hud_enabled) {
+                    Some(bmp) => {
+                        *out = bmp
+                        return true
+                    },
+                    None => {
+                        return false
+                    },
+                }
+            },
+            None => {
+                return false
+            },
+        }
+    }
 }
 
 struct AppSlot {
@@ -271,6 +302,10 @@ impl AppSlot {
     fn render_custom(&mut self, width: f32, height: f32, scale: f32, now_ms: i64, theme: Theme, hud: HudState, hud_enabled: bool): Bitmap? {
         return self.inner.render_custom(width, height, scale, now_ms, theme, hud, hud_enabled)
     }
+
+    fn render_custom_into(&mut self, width: f32, height: f32, scale: f32, now_ms: i64, theme: Theme, hud: HudState, hud_enabled: bool, out: &mut Bitmap): bool {
+        return self.inner.render_custom_into(width, height, scale, now_ms, theme, hud, hud_enabled, &mut * out)
+    }
 }
 
 struct RuntimeSlot {
@@ -286,6 +321,7 @@ struct RuntimeSlot {
     hud_enabled: bool,
     transition: TransitionState,
     prev_view: Widget?,
+    frame_bmp: Bitmap,
     window_title: str,
     window_width: i32,
     window_height: i32,
@@ -322,6 +358,7 @@ fn register_app<S: HotState>(
     event_fn: (fn(&mut S, &HostEvent): EventOutcome)?,
     tick_fn: (fn(&mut S, i64): TickResult)?,
     render_fn: (fn(&mut S, f32, f32, f32, i64, Theme, HudState, bool): Bitmap?)?,
+    render_into_fn: (fn(&mut S, f32, f32, f32, i64, Theme, HudState, bool, &mut Bitmap): bool)?,
     window_cfg: WindowConfig,
 ) {
     let title = window_cfg.title
@@ -343,6 +380,7 @@ fn register_app<S: HotState>(
         event_fn: event_fn,
         tick_fn: tick_fn,
         render_fn: render_fn,
+        render_into_fn: render_into_fn,
     }
     let boxed: dyn App = Box::new(wrapper)
     g_slots.push(RuntimeSlot {
@@ -358,6 +396,7 @@ fn register_app<S: HotState>(
         hud_enabled: false,
         transition: transition_state_new(),
         prev_view: None,
+        frame_bmp: Bitmap::new(0, 0),
         window_title: title,
         window_width: cfg_w,
         window_height: cfg_h,
@@ -373,7 +412,8 @@ pub fn run_app<S: HotState>(state: S, build: fn(&mut BuildCtx, &mut S, &mut Them
     let no_event: (fn(&mut S, &HostEvent): EventOutcome)? = None
     let no_tick: (fn(&mut S, i64): TickResult)? = None
     let no_render: (fn(&mut S, f32, f32, f32, i64, Theme, HudState, bool): Bitmap?)? = None
-    register_app(state, build, no_event, no_tick, no_render, window_config_default())
+    let no_render_into: (fn(&mut S, f32, f32, f32, i64, Theme, HudState, bool, &mut Bitmap): bool)? = None
+    register_app(state, build, no_event, no_tick, no_render, no_render_into, window_config_default())
     if g_hot_booting {
         return
     }
@@ -389,7 +429,8 @@ pub fn run_app_window<S: HotState>(
     cfg: WindowConfig,
 ) {
     let no_render: (fn(&mut S, f32, f32, f32, i64, Theme, HudState, bool): Bitmap?)? = None
-    register_app(state, build, Some(on_event), Some(on_tick), no_render, cfg)
+    let no_render_into: (fn(&mut S, f32, f32, f32, i64, Theme, HudState, bool, &mut Bitmap): bool)? = None
+    register_app(state, build, Some(on_event), Some(on_tick), no_render, no_render_into, cfg)
     if g_hot_booting {
         return
     }
@@ -406,7 +447,26 @@ pub fn run_app_window_custom<S: HotState>(
     render: fn(&mut S, f32, f32, f32, i64, Theme, HudState, bool): Bitmap?,
     cfg: WindowConfig,
 ): bool {
-    register_app(state, build, Some(on_event), Some(on_tick), Some(render), cfg)
+    let no_render_into: (fn(&mut S, f32, f32, f32, i64, Theme, HudState, bool, &mut Bitmap): bool)? = None
+    register_app(state, build, Some(on_event), Some(on_tick), Some(render), no_render_into, cfg)
+    if g_hot_booting {
+        return false
+    }
+    run_window_loop(window_config_from_slot())
+    return true
+}
+
+/// 带原地自定义帧渲染钩子的统一应用入口：回调直接把整帧写入持久位图，避免 clone。
+pub fn run_app_window_custom_into<S: HotState>(
+    state: S,
+    build: fn(&mut BuildCtx, &mut S, &mut ThemeRuntime): Widget,
+    on_event: fn(&mut S, &HostEvent): EventOutcome,
+    on_tick: fn(&mut S, i64): TickResult,
+    render_into: fn(&mut S, f32, f32, f32, i64, Theme, HudState, bool, &mut Bitmap): bool,
+    cfg: WindowConfig,
+): bool {
+    let no_render: (fn(&mut S, f32, f32, f32, i64, Theme, HudState, bool): Bitmap?)? = None
+    register_app(state, build, Some(on_event), Some(on_tick), no_render, Some(render_into), cfg)
     if g_hot_booting {
         return false
     }
@@ -440,7 +500,7 @@ pub fn push_event(ev: Event) {
 
 /// 运行一帧：构建 → 派发 → 稳定重建 → 绘制为预乘 RGBA8 位图。
 /// `now_ms` 驱动框架 HUD 的 FPS 采样；开启 HUD 时在右上角叠加不挤压布局的浮层。
-fn render_slot(slot: &mut RuntimeSlot, now_ms: i64): Bitmap {
+fn render_slot_into(slot: &mut RuntimeSlot, now_ms: i64) {
     let _ = hud_tick(&mut slot.hud, now_ms)
     let mut sc_custom = slot.scale
     if !(sc_custom > 0.0f32) {
@@ -449,10 +509,9 @@ fn render_slot(slot: &mut RuntimeSlot, now_ms: i64): Bitmap {
     let theme_custom = slot.theme.theme()
     let hud_custom = slot.hud
     let hud_on = slot.hud_enabled
-    let custom = slot.app.render_custom(slot.width, slot.height, sc_custom, now_ms, theme_custom, hud_custom, hud_on)
-    match custom {
-        Some(bmp) => { return bmp },
-        None => {},
+    let custom = slot.app.render_custom_into(slot.width, slot.height, sc_custom, now_ms, theme_custom, hud_custom, hud_on, &mut slot.frame_bmp)
+    if custom {
+        return
     }
     let mut ctx = BuildCtx::new(slot.width, slot.height)
     let first = build_frame_themed(&mut ctx, &mut slot.app, &mut slot.theme, build_dyn_app)
@@ -491,13 +550,18 @@ fn render_slot(slot: &mut RuntimeSlot, now_ms: i64): Bitmap {
         kids.push(final_root)
         kids.push(hud_overlay_state(&slot.hud, &theme, HUD_DEFAULT_RIGHT, HUD_DEFAULT_TOP))
         let stacked = Widget::stack(kids)
-        let bmp = render_widget(&stacked, slot.width, slot.height, bg, &theme, sc)
+        slot.frame_bmp = render_widget(&stacked, slot.width, slot.height, bg, &theme, sc)
         slot.prev_view = Some(stacked)
-        return bmp
+        return
     }
-    let bmp = render_widget(&final_root, slot.width, slot.height, bg, &theme, sc)
+    slot.frame_bmp = render_widget(&final_root, slot.width, slot.height, bg, &theme, sc)
     slot.prev_view = Some(final_root)
-    return bmp
+}
+
+/// 兼容旧调用方：渲染一帧并返回独立位图副本（窗口循环与热帧走 `render_slot_into` 不 clone）。
+fn render_slot(slot: &mut RuntimeSlot, now_ms: i64): Bitmap {
+    render_slot_into(slot, now_ms)
+    return bitmap_clone(&slot.frame_bmp)
 }
 
 /// 驱动当前应用渲染一帧（headless 测试/宿主帧循环共用）。
@@ -672,15 +736,19 @@ fn run_window_loop(cfg: WindowConfig) {
             wait_ms = 100
         }
         if running && render_needed {
-            let bmp = render_slot(&mut g_slots[0], monotonic_ms())
-            let bw = bmp.width
-            let bh = bmp.height
-            let _ = present_frame_rgba(window, &bmp.pixels[..], bw, bh, bw * 4)
+            render_slot_into(&mut g_slots[0], monotonic_ms())
+            let bw = g_slots[0].frame_bmp.width
+            let bh = g_slots[0].frame_bmp.height
+            let _ = present_frame_rgba(window, &g_slots[0].frame_bmp.pixels[..], bw, bh, bw * 4)
             render_needed = false
         }
         let mut ev = EVENT_NONE
         if running {
-            ev = wait_event(window, wait_ms)
+            if wait_ms == 0 {
+                ev = poll_event(window)
+            } else {
+                ev = wait_event(window, wait_ms)
+            }
         }
         if ev != EVENT_NONE {
             if ev == EVENT_RESIZE {
@@ -785,15 +853,12 @@ fn run_window_loop(cfg: WindowConfig) {
             if outcome.quit || g_slots[0].quit_requested {
                 running = false
             }
-            if ev != EVENT_QUIT && ev != EVENT_MENU && ev != EVENT_RESIZE {
-                render_needed = true
-            }
         }
         if running && render_needed {
-            let bmp = render_slot(&mut g_slots[0], monotonic_ms())
-            let bw = bmp.width
-            let bh = bmp.height
-            let _ = present_frame_rgba(window, &bmp.pixels[..], bw, bh, bw * 4)
+            render_slot_into(&mut g_slots[0], monotonic_ms())
+            let bw = g_slots[0].frame_bmp.width
+            let bh = g_slots[0].frame_bmp.height
+            let _ = present_frame_rgba(window, &g_slots[0].frame_bmp.pixels[..], bw, bh, bw * 4)
             render_needed = false
         }
     }
@@ -1164,8 +1229,8 @@ pub fn lxui_hot_frame_impl(desc: Ptr<()>, rgba: Ptr<()>, bytes: u64, out: Ptr<()
     if tick.quit {
         g_slots[0].quit_requested = true
     }
-    let bmp = app_runtime_frame_scaled(w as f32, h as f32, sc, now_ms as i64)
-    let rc = blit_rgba(rgba, bytes, &bmp.pixels[..])
+    render_slot_into(&mut g_slots[0], now_ms as i64)
+    let rc = blit_rgba(rgba, bytes, &g_slots[0].frame_bmp.pixels[..])
     if rc != 0 {
         return 3
     }
@@ -1173,7 +1238,7 @@ pub fn lxui_hot_frame_impl(desc: Ptr<()>, rgba: Ptr<()>, bytes: u64, out: Ptr<()
     if !(out_scale > 0.0f32) {
         out_scale = g_slots[0].scale
     }
-    frame_info_set(out, bmp.width, bmp.height, out_scale, 1, now_ms)
+    frame_info_set(out, g_slots[0].frame_bmp.width, g_slots[0].frame_bmp.height, out_scale, 1, now_ms)
     return 0
 }
 

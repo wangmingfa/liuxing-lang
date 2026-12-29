@@ -272,12 +272,34 @@ pub fn glyph_pixel(rows: u64, gx: i32, gy: i32): bool {
 
 /// 字素簇首码点（空簇返回 0）。
 pub fn first_codepoint(g: str): u32 {
+    let n = g.len()
+    if n == 0usize {
+        return 0u32
+    }
+    let b0 = g[0]
+    if b0 < 128u8 {
+        return b0 as u32
+    }
     let mut cp: u32 = 0
     for c in g.chars() {
         cp = c as u32
         break
     }
     return cp
+}
+
+/// 按已解析码点计算单个字素簇前进宽度（与 `grapheme_advance` 同口径，省去重复首码点解析）。
+pub fn codepoint_advance(cp: u32, size: f32, scale: f32): f32 {
+    if !text_mono_metrics && has_glyph(cp) {
+        let ratio = proportional_advance_ratio(cp)
+        if ratio > 0.0f32 {
+            return size * scale * ratio
+        }
+    }
+    if has_glyph(cp) {
+        return size * scale * 0.6f32
+    }
+    return size * scale * 1.0f32
 }
 
 /// 单行行高（物理像素）。
@@ -634,10 +656,17 @@ fn platform_kerning(a: u32, b: u32): f32 {
 /// 字偶间距（负数，物理像素）：优先使用平台注册的 kerning 表；未注册的对回退
 /// 内置经典成对表（AV/To/Wa 等收紧 -0.06em）。
 pub fn kern_between(a: str, b: str, size: f32, scale: f32): f32 {
-    let ca = first_codepoint(a)
-    let cb = first_codepoint(b)
-    if has_platform_kerning(ca, cb) {
-        return platform_kerning(ca, cb) * size * scale
+    return kern_between_cp(first_codepoint(a), first_codepoint(b), size, scale)
+}
+
+/// 码点口径的字偶间距：单次遍历平台表，未命中再回退内置经典成对表。
+pub fn kern_between_cp(ca: u32, cb: u32, size: f32, scale: f32): f32 {
+    let mut i: usize = 0
+    while i < kern_table.len() {
+        if kern_table[i].a == ca && kern_table[i].b == cb {
+            return kern_table[i].em * size * scale
+        }
+        i = i + 1
     }
     if is_kern_pair(ca, cb) {
         return -0.06f32 * size * scale
@@ -648,8 +677,10 @@ pub fn kern_between(a: str, b: str, size: f32, scale: f32): f32 {
 /// 按字形墨迹轮廓计算相邻 ASCII 标点的挤压量：两字素都有点阵字形且均非字母数字时，
 /// 按左右空白列数挤掉一部分空白（负数）；无墨迹或非标点返回 0。
 pub fn ink_squeeze_between(a: str, b: str, size: f32, scale: f32): f32 {
-    let ca = first_codepoint(a)
-    let cb = first_codepoint(b)
+    return ink_squeeze_between_cp(first_codepoint(a), first_codepoint(b), size, scale)
+}
+
+pub fn ink_squeeze_between_cp(ca: u32, cb: u32, size: f32, scale: f32): f32 {
     if !has_glyph(ca) || !has_glyph(cb) {
         return 0.0f32
     }
@@ -697,8 +728,11 @@ pub fn ink_squeeze_between(a: str, b: str, size: f32, scale: f32): f32 {
 /// 相邻两个字素簇的挤压量（负数，物理像素，对齐 cpui `wrap.rs::joint`）：
 /// 前一个右侧空白且后一个有左/右空白，或两者都左侧空白时，挤掉半个字宽；否则 0。
 pub fn squeeze_between(a: str, b: str, size: f32, scale: f32): f32 {
-    let ca = first_codepoint(a)
-    let cb = first_codepoint(b)
+    return squeeze_between_cp(first_codepoint(a), first_codepoint(b), size, scale)
+}
+
+/// 码点口径的相邻挤压量，供已解析首码点的绘制/度量热路径复用。
+pub fn squeeze_between_cp(ca: u32, cb: u32, size: f32, scale: f32): f32 {
     let mut ans = 0.0f32
     if squeezable(ca) && squeezable(cb) {
         let ba = punct_blank(ca)
@@ -710,11 +744,11 @@ pub fn squeeze_between(a: str, b: str, size: f32, scale: f32): f32 {
         }
     }
     if ans == 0.0f32 {
-        let ink = ink_squeeze_between(a, b, size, scale)
+        let ink = ink_squeeze_between_cp(ca, cb, size, scale)
         if ink < 0.0f32 {
             return ink
         }
-        return kern_between(a, b, size, scale)
+        return kern_between_cp(ca, cb, size, scale)
     }
     return ans
 }

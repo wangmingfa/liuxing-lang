@@ -206,6 +206,35 @@ fn char_bytes(c: u32): i64 {
 /// 空串返回空 `Vec`。不合法 UTF-8 字节按 U+FFFD 解码（与 core `chars()` 一致），
 /// 因此坏字节各自成簇。属性表是 UAX #29 子集，详见文件头注释。
 pub fn graphemes(s: str): Vec<str> {
+    let nbytes = s.len() as i64
+    let mut out: Vec<str> = Vec::new()
+    if nbytes == 0 {
+        return out
+    }
+    // 纯 ASCII 快路径：无需构造码点/偏移两张中间表，也无需走 UAX #29 属性表；
+    // 除 CRLF 合成一簇外，每个字节就是一个字素簇。
+    let mut all_ascii = true
+    let mut bi: i64 = 0
+    while bi < nbytes {
+        if s[bi] >= 0x80u8 {
+            all_ascii = false
+            break
+        }
+        bi = bi + 1
+    }
+    if all_ascii {
+        let mut j: i64 = 0
+        while j < nbytes {
+            if s[j] == 13u8 && j + 1 < nbytes && s[j + 1] == 10u8 {
+                out.push(s[j..j + 2])
+                j = j + 2
+            } else {
+                out.push(s[j..j + 1])
+                j = j + 1
+            }
+        }
+        return out
+    }
     let mut cps: Vec<u32> = Vec::new()
     let mut offs: Vec<i64> = Vec::new()
     let mut off: i64 = 0
@@ -215,7 +244,6 @@ pub fn graphemes(s: str): Vec<str> {
         offs.push(off)
         off = off + char_bytes(cp)
     }
-    let mut out: Vec<str> = Vec::new()
     let n = cps.len() as i64
     if n == 0 {
         return out

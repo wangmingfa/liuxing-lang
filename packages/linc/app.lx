@@ -620,7 +620,7 @@ fn linc_build_view(ctx: &mut BuildCtx, st: &mut LincState, rt: &mut ThemeRuntime
 
 /// 自定义整帧渲染：保留 Linc 的 lxui damage 帧缓存与侧栏动画快速路径，
 /// 同时复用 lxui 运行时的帧调度、HUD 状态与热 ABI 送帧。
-fn linc_render_custom(st: &mut LincState, width: f32, height: f32, scale: f32, now_ms: i64, theme: Theme, hud_in: HudState, hud_enabled: bool): Bitmap? {
+fn linc_render_custom_into(st: &mut LincState, width: f32, height: f32, scale: f32, now_ms: i64, theme: Theme, hud_in: HudState, hud_enabled: bool, out: &mut Bitmap): bool {
     let _ = theme
     if width > 0.0f32 {
         st.cur_w = width as i32
@@ -669,18 +669,18 @@ fn linc_render_custom(st: &mut LincState, width: f32, height: f32, scale: f32, n
             off_x = 0
         }
         st.sidebar_anim_finishing = false
-        return Some(bitmap_crop_rgba(&g_acache.backing.pixels[..], backing_stride, off_x, 0, win_pw, win_ph))
+        *out = bitmap_crop_rgba(&g_acache.backing.pixels[..], backing_stride, off_x, 0, win_pw, win_ph)
+        return true
     }
-    let out = render_frame_motion_cached_hud(&st.ed, cur_w as f32, cur_h as f32, cur_scale, now_ms, &mut g_motion, &mut g_fstate, &mut g_fbmp, &hud_in)
+    let out = render_frame_motion_cached_hud(&st.ed, cur_w as f32, cur_h as f32, cur_scale, now_ms, &mut g_motion, &mut g_fstate, &mut * out, &hud_in)
     let _ = out
-    let out_bmp = bitmap_clone(&g_fbmp)
     st.sidebar_anim_finishing = false
     if motion_before && !linc_motion_active() && st.ed.git_log_visible {
         if st.ed.set_viewport_lines(viewport_lines_for_ed(&st.ed, cur_h as f32)) {
             st.force_render_next = true
         }
     }
-    return out_bmp
+    return true
 }
 
 fn linc_on_tick(st: &mut LincState, now_ms: i64): TickResult {
@@ -759,11 +759,13 @@ fn linc_on_tick(st: &mut LincState, now_ms: i64): TickResult {
                 let hover_idx = sidebar_hover_index(&st.ed, mx, my, cur_w as f32, cur_h as f32)
                 let _ = st.ed.set_sidebar_hover(hover_idx)
             }
+            if did_glide {
+                render_needed = true
+            }
         }
         if gdone {
             st.wheel_glide.clear()
         }
-        render_needed = true
     }
     let term_visible_now = terminal_is_visible(&st.ed)
     if term_visible_now != st.last_term_visible {
@@ -809,6 +811,12 @@ fn linc_on_tick(st: &mut LincState, now_ms: i64): TickResult {
     if render_needed {
         st.last_frame_ms = now_ms
     }
+    // 滚轮 glide 需要出帧时不等下一拍：同步渲染本身已经耗掉一帧预算，
+    // 再按 tick 起点算出来的等待时间会叠加成 18–20ms 帧间隔，压到 60fps 以下。
+    // 交给运行时立即送帧，下一轮按实际时间推进 glide，帧率上限只受渲染耗时约束。
+    if st.wheel_glide.active && render_needed {
+        wait_ms = 0i64
+    }
     return TickResult { redraw: render_needed, quit: false, wait_ms: wait_ms as i32 }
 }
 fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
@@ -822,6 +830,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
     }
     let mut render_needed = false
     let mut focus_changed = false
+    let mut glide_deferred = false
     if kind == EVENT_FOCUS {
         let active_now = ev.focus
         if active_now != st.ed.window_active {
@@ -1950,6 +1959,11 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 scrolled = st.ed.scroll_by_px(v_step as f32, LINE_HEIGHT)
             }
         }
+        // 非 precise 滚轮只启动/延长 glide 动画，真正位移由紧随其后的 tick 推进并出帧；
+        // 事件分支不再额外渲染一帧，避免同一次输入渲染两遍。
+        if st.wheel_glide.active && glide_target != GLIDE_TARGET_NONE && term_lines == 0 && wheel_region != WHEEL_REGION_TERMINAL && wheel_region != WHEEL_REGION_GIT_LOG {
+            glide_deferred = true
+        }
         if (scrolled || h_scrolled) && st.ed.caret_focused() {
             st.last_blink_ms = monotonic_ms()
             if !st.ed.cursor_blink_on {
@@ -1961,8 +1975,11 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             render_needed = true
         }
     }
-    if blink_redraw_needed {
+    if blink_redraw_needed && !glide_deferred {
         render_needed = true
+    }
+    if glide_deferred {
+        render_needed = false
     }
     if render_needed {
         st.last_frame_ms = now
@@ -2050,7 +2067,7 @@ pub fn run_window(ed: Editor, width: i32, height: i32, x: i32?, y: i32?, boot_ls
     cfg.height = height
     cfg.x = x
     cfg.y = y
-    let ran = lxui::app_runtime::run_app_window_custom(st, linc_build_view, linc_on_event, linc_on_tick, linc_render_custom, cfg)
+    let ran = lxui::app_runtime::run_app_window_custom_into(st, linc_build_view, linc_on_event, linc_on_tick, linc_render_custom_into, cfg)
     if !ran {
         return LINC_HOT_BOOT_SENTINEL
     }

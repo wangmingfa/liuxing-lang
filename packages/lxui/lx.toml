@@ -8,3 +8,7 @@ lxpf = { path = "../lxpf" }
 [[ffi]]
 source = "ffi/hot_abi.c"
 cflags = ["-std=c99"]
+
+[[ffi]]
+source = "ffi/paint_kernel.c"
+cflags = ["-std=c99", "-O2"]
