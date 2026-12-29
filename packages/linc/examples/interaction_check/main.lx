@@ -361,6 +361,14 @@ use linc::view::scroll::editor_scrollbar_geom
 use linc::view::scroll::editor_scrollbar_hit
 use linc::view::scroll::editor_hscrollbar_geom
 use linc::view::scroll::editor_hscrollbar_hit
+use linc::view::scroll::editor_text_viewport_x
+use linc::view::scroll::editor_text_viewport_width
+use linc::view::layout::editor_gutter_digits
+use linc::view::layout::editor_gutter_width
+use linc::view::layout::gutter_digits_for_lines
+use linc::view::layout::gutter_width_for_digits
+use linc::view::layout::GUTTER_MIN_DIGITS
+use linc::view::layout::line_text_x
 use linc::view::scroll::hscrollbar_grab_offset
 use linc::view::scroll::hscrollbar_offset_for_x
 use linc::view::scroll::scrollbar_grab_offset
@@ -4936,6 +4944,12 @@ fn check_horizontal_scroll() {
     let hg0 = editor_hscrollbar_geom(&ed, 480.0f32, 400.0f32)
     assert(hg0.max_scroll == max)
     assert(hg0.track_w > 0.0f32 && hg0.thumb_w > 0.0f32 && hg0.thumb_w < hg0.track_w)
+    // 轨道只铺在行号栏右侧的编辑列：起点在正文视口内、不侵入行号栏，拇指也不从行号栏起步。
+    assert(hg0.track_x >= editor_text_viewport_x(&ed))
+    assert(editor_text_viewport_x(&ed) == editor_origin_x(&ed) + EDITOR_PAD + LINE_TEXT_OFFSET)
+    assert(hg0.track_w <= editor_text_viewport_width(&ed, 480.0f32))
+    assert(hg0.thumb_x >= hg0.track_x)
+    assert(!editor_hscrollbar_hit(&ed, editor_text_viewport_x(&ed) - 1.0f32, hg0.track_y + 2.0f32, 480.0f32, 400.0f32))
     assert(scroll_hover_region_at(&ed, hg0.track_x + 10.0f32, hg0.track_y + 3.0f32, 480.0f32, 400.0f32) == SCROLL_HOVER_EDITOR)
     assert(editor_hscrollbar_hit(&ed, hg0.thumb_x + 2.0f32, hg0.track_y + 2.0f32, 480.0f32, 400.0f32))
     assert(!editor_hscrollbar_hit(&ed, 2.0f32, hg0.track_y + 2.0f32, 480.0f32, 400.0f32))
@@ -4955,6 +4969,10 @@ fn check_horizontal_scroll() {
     let hpy = (hg0.track_y + hg0.track_h * 0.5f32) as i64
     let hi = ((hpy * 480i64 + hpx) * 4i64) as usize
     assert(hb_shown.pixels[hi] != hb_hidden.pixels[hi] || hb_shown.pixels[hi + 1] != hb_hidden.pixels[hi + 1] || hb_shown.pixels[hi + 2] != hb_hidden.pixels[hi + 2])
+    // 悬停显示横向滚动条时，行号栏区域像素保持不变（滚动条没有画到行号下面）。
+    let gx = (editor_origin_x(&ed) + EDITOR_PAD + LINE_TEXT_OFFSET * 0.5f32) as i64
+    let gi = ((hpy * 480i64 + gx) * 4i64) as usize
+    assert(hb_shown.pixels[gi] == hb_hidden.pixels[gi] && hb_shown.pixels[gi + 1] == hb_hidden.pixels[gi + 1] && hb_shown.pixels[gi + 2] == hb_hidden.pixels[gi + 2])
     assert(ed.set_scrollbar_hover(SCROLL_HOVER_EDITOR_H))
     let hb_hover = render_frame(&ed, 480.0f32, 400.0f32, 1.0f32)
     let hup = ((hg0.track_y - 1.0f32) as i64)
@@ -5844,6 +5862,92 @@ fn check_hud_overlay() {
     // 浮层贴右上角但让开右上角设置按钮（右距 40），基础常量保持 HUD_RIGHT=10 / HUD_TOP=7。
     assert(HUD_RIGHT == 10.0f32 && HUD_TOP == 7.0f32)
     assert(top_hud_right(&ed) == TOP_ACTION_MARGIN + TOP_ACTION_SIZE + TOP_ACTION_GAP)
+}
+
+/// 动态行号栏宽度回归：默认按三位数行号定宽，随活动文档总行数位数加宽/回缩；
+/// 行号栏右侧编辑列（正文视口）起点与横向滚动条轨道跟随动态宽度，折叠槽随栏宽右移。
+fn check_dynamic_gutter_and_hscrollbar() {
+    assert(GUTTER_MIN_DIGITS == 3usize)
+    assert(LINE_TEXT_OFFSET == gutter_width_for_digits(3usize))
+    assert(LINE_TEXT_OFFSET > CHAR_WIDTH * 6.9f32 && LINE_TEXT_OFFSET < CHAR_WIDTH * 7.1f32)
+    assert(gutter_digits_for_lines(9usize) == 3usize)
+    assert(gutter_digits_for_lines(999usize) == 3usize)
+    assert(gutter_digits_for_lines(1000usize) == 4usize)
+    assert(gutter_digits_for_lines(9999usize) == 4usize)
+    assert(gutter_digits_for_lines(10000usize) == 5usize)
+    assert(gutter_width_for_digits(4usize) == CHAR_WIDTH * 8.0f32)
+    assert(gutter_width_for_digits(5usize) == CHAR_WIDTH * 9.0f32)
+    assert(gutter_width_for_digits(1usize) == LINE_TEXT_OFFSET)
+
+    let mut ed = Editor::new("/tmp")
+    ed.show_sidebar = false
+    let _ = ed.set_viewport_lines(20usize)
+    // 无文档 → 默认三位宽。
+    assert(editor_gutter_digits(&ed) == 3usize)
+    assert(editor_gutter_width(&ed) == LINE_TEXT_OFFSET)
+
+    // 99 行（三位数内）→ 仍为默认三位宽；正文与折叠槽都按默认宽度定位。
+    let mut small = ""
+    let mut si = 0usize
+    while si < 99usize {
+        small = small + "ab\n"
+        si = si + 1usize
+    }
+    let _ = ed.open_text("/tmp/gutter_small.txt", small)
+    assert(ed.docs[ed.workspace.active].line_count() >= 99usize && ed.docs[ed.workspace.active].line_count() < 1000usize)
+    assert(editor_gutter_width(&ed) == LINE_TEXT_OFFSET)
+    assert(line_text_x(&ed) == editor_origin_x(&ed) + EDITOR_PAD + LINE_TEXT_OFFSET)
+
+    // 1000 行 → 四位数行号：行号栏加宽 1 列到 8 列 = 62.4；正文左缘、横向视口、折叠槽边界一起右移。
+    let mut long_tail = ""
+    let mut ti = 0usize
+    while ti < 160usize {
+        long_tail = long_tail + "a"
+        ti = ti + 1usize
+    }
+    let mut many = "fn a() {\n"
+    let mut mi = 0usize
+    while mi < 998usize {
+        if mi == 1usize {
+            many = many + "  abcdefghij" + long_tail + "\n"
+        } else {
+            many = many + "  abcdefghij\n"
+        }
+        mi = mi + 1usize
+    }
+    many = many + "}\n"
+    let _ = ed.open_text("/tmp/gutter_many.txt", many)
+    assert(ed.docs[ed.workspace.active].line_count() >= 1000usize)
+    assert(editor_gutter_digits(&ed) == 4usize)
+    assert(ed.docs[ed.workspace.active].fold_end_for(0usize) > 0i64)
+    assert(editor_gutter_width(&ed) == CHAR_WIDTH * 8.0f32)
+    assert(line_text_x(&ed) == editor_origin_x(&ed) + EDITOR_PAD + CHAR_WIDTH * 8.0f32)
+    // 总行数 5 位数时再宽 1 列（仅验证公式与动态函数；避免在交互检查里构造万行文档）。
+    assert(gutter_width_for_digits(gutter_digits_for_lines(12000usize)) == CHAR_WIDTH * 9.0f32)
+
+    // 横向滚动条仍只在行号栏右侧编辑列内：轨道起点 >= 编辑列左缘，且不覆盖 62.4px 行号栏。
+    let hmax = editor_h_max_scroll(&ed, 480.0f32)
+    assert(hmax > 0i32)
+    let _ = ed.set_h_scroll(0i32, hmax)
+    let hgd = editor_hscrollbar_geom(&ed, 480.0f32, 400.0f32)
+    assert(hgd.max_scroll == hmax)
+    assert(hgd.track_x >= editor_text_viewport_x(&ed))
+    assert(editor_text_viewport_x(&ed) == editor_origin_x(&ed) + EDITOR_PAD + CHAR_WIDTH * 8.0f32)
+    assert(!editor_hscrollbar_hit(&ed, editor_text_viewport_x(&ed) - 1.0f32, hgd.track_y + 2.0f32, 480.0f32, 400.0f32))
+    assert(hgd.thumb_x >= hgd.track_x)
+
+    // 折叠图标槽跟随动态宽度：四位数文档的折叠命中在加宽后的最后两列，右边界半开不侵占正文首列。
+    ed.docs[ed.workspace.active].set_caret(Position::new(0usize, 0usize))
+    let gy = lines_top() + 1.0f32
+    let gx_mid = editor_origin_x(&ed) + EDITOR_PAD + editor_gutter_width(&ed) - CHAR_WIDTH * 0.5f32
+    assert(linc::view::editor::fold::fold_toggle_hit_at(&ed, gx_mid, gy, 480.0f32) == 0i64)
+    let gx_edge = editor_origin_x(&ed) + EDITOR_PAD + editor_gutter_width(&ed)
+    assert(linc::view::editor::fold::fold_toggle_hit_at(&ed, gx_edge, gy, 480.0f32) < 0i64)
+
+    // 文档回缩到三位数：行号栏宽度回到默认值，不会停留在加宽状态。
+    let _ = ed.open_text("/tmp/gutter_small_again.txt", small)
+    assert(editor_gutter_width(&ed) == LINE_TEXT_OFFSET)
+    assert(editor_gutter_digits(&ed) == 3usize)
 }
 
 /// 代码折叠与缩进对齐线回归：折叠范围、gutter 箭头命中、隐藏行可见映射、光标回退与对齐线像素。
@@ -7547,6 +7651,7 @@ fn check_island_gap_resize() {
 
 fn main() {
     check_horizontal_scroll()
+    check_dynamic_gutter_and_hscrollbar()
     check_tabs()
     check_new_untitled_files()
     check_tabs_layout()

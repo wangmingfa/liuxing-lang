@@ -6,7 +6,7 @@ use @view::layout::EDITOR_PAD
 use @view::layout::ISLAND_MARGIN
 use @view::layout::ISLAND_TOP
 use @view::layout::LINE_HEIGHT
-use @view::layout::LINE_TEXT_OFFSET
+use @view::layout::editor_gutter_width
 use @view::layout::SIDEBAR_ITEM_H
 use @view::layout::SIDEBAR_PAD
 use @view::layout::sidebar_width
@@ -141,16 +141,27 @@ pub fn editor_scroll_width(ed: &Editor, width: f32): f32 {
     return w
 }
 
+/// 编辑区正文视口（行号栏右侧的编辑列）左边界（窗口坐标）：正文、横向滚动条与插入符共用。
+pub fn editor_text_viewport_x(ed: &Editor): f32 {
+    return editor_scroll_x(ed) + editor_gutter_width(ed)
+}
+
+/// 编辑区正文视口宽度（扣掉动态行号栏）：横向滚动上限、滚动条轨道与尺寸都基于它。
+pub fn editor_text_viewport_width(ed: &Editor, width: f32): f32 {
+    let mut w = editor_scroll_width(ed, width) - editor_gutter_width(ed)
+    if w < 0.0f32 {
+        return 0.0f32
+    }
+    return w
+}
+
 /// 编辑区横向最大滚动偏移（逻辑像素）：最长行显示宽度 + 右侧留白 - 文本视口宽度。
 pub fn editor_h_max_scroll(ed: &Editor, width: f32): i32 {
     if !ed.has_active() {
         return 0i32
     }
     let doc = &ed.docs[ed.workspace.active]
-    let mut viewport_w = editor_scroll_width(ed, width) - LINE_TEXT_OFFSET
-    if viewport_w < 0.0f32 {
-        viewport_w = 0.0f32
-    }
+    let viewport_w = editor_text_viewport_width(ed, width)
     let content_w = doc.max_line_width() + 24.0f32
     let max = content_w - viewport_w
     if max <= 0.0f32 {
@@ -388,10 +399,7 @@ pub fn editor_hscrollbar_geom(ed: &Editor, width: f32, height: f32): HScrollbarG
     if ed.has_active() {
         let doc = &ed.docs[ed.workspace.active]
         content = doc.max_line_width() + 24.0f32
-        viewport = editor_scroll_width(ed, width) - LINE_TEXT_OFFSET
-        if viewport < 0.0f32 {
-            viewport = 0.0f32
-        }
+        viewport = editor_text_viewport_width(ed, width)
     }
     let mut offset = editor_visible_h_scroll(ed, width)
     if offset < 0i32 {
@@ -400,15 +408,15 @@ pub fn editor_hscrollbar_geom(ed: &Editor, width: f32, height: f32): HScrollbarG
     if offset > max_scroll {
         offset = max_scroll
     }
-    let rect_x = editor_origin_x(ed) + EDITOR_PAD
-    let rect_w = editor_scroll_width(ed, width)
+    // 轨道只铺在正文视口（行号栏右侧编辑列）底部，不进入行号栏：
+    // 起点 = 编辑列左缘 + 内缩，宽度 = 视口宽 - 两侧内缩；拇指按同一视口比例映射。
     let rect_y = lines_top()
     let rect_h = editor_scroll_height(ed, height)
-    let mut track_w = rect_w - SCROLLBAR_INSET * 2.0f32
+    let track_x = editor_text_viewport_x(ed) + SCROLLBAR_INSET
+    let mut track_w = viewport - SCROLLBAR_INSET * 2.0f32
     if track_w < 0.0f32 {
         track_w = 0.0f32
     }
-    let track_x = rect_x + SCROLLBAR_INSET
     let track_h = SCROLLBAR_W
     let mut track_y = rect_y + rect_h - SCROLLBAR_INSET - track_h
     if track_y < rect_y {

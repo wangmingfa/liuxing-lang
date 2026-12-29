@@ -14,7 +14,7 @@ use lxui::dsl::single
 use lxui::style::Style
 use lxui::widget::TextSpan
 use lxui::widget::Widget
-use @view::editor::fold::FOLD_ICON_LEFT
+use @view::editor::fold::fold_icon_left
 use @view::editor::fold::FOLD_ICON_SIZE
 use @view::editor::fold::FOLD_ICON_TOP_PAD
 use @view::editor::fold::fold_visible_first_line
@@ -28,13 +28,14 @@ use @view::editor::metrics::selection_line_span
 use @view::editor::metrics::text_advance_width
 use @view::layout::EDITOR_PAD
 use @view::layout::LINE_HEIGHT
-use @view::layout::LINE_TEXT_OFFSET
-use @view::scroll::editor_scroll_width
+use @view::layout::editor_gutter_digits
+use @view::layout::editor_gutter_width
+use @view::scroll::editor_text_viewport_width
 use @view::scroll::editor_scrollbar_geom
 use @view::scroll::editor_view_offset_px
 use @view::scroll::editor_visible_h_scroll
 use @view::widgets::inline_blame_color
-use @view::widgets::line_label
+use @view::widgets::line_label_width
 use @view::widgets::plain_mono_widget
 use @view::widgets::plain_span_widget
 use @view::widgets::token_color
@@ -77,6 +78,8 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
     let mut sel_bg_nodes: Vec<Widget> = Vec::new()
     let view_off = editor_view_offset_px(ed)
     let v_px = (view_off * scale + 0.5f32) as i32
+    // 行号栏动态宽度（默认三位数行号，随文档总行数位数增长），行号栏列宽与文本列起点共用。
+    let gutter_w = editor_gutter_width(ed)
     let view_extra = if view_off > 0.01f32 { 1usize } else { 0usize }
     let mut cursor_line: usize = 0usize
     let mut cursor_row: usize = 0usize
@@ -124,6 +127,7 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
         let mut st = syntax_state_new()
         let mut guide_indent = 0usize
         let guide_color = theme.foreground.alpha(0.14f32)
+        let gutter_digits = editor_gutter_digits(ed)
         while li < total && emitted < max_rows {
             let src = doc.buffer.line(li)
             let toks = tokenize_line_in(src, &mut st)
@@ -131,16 +135,15 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
                 li = li + 1usize
                 continue
             }
-            let prefix = line_label(li + 1)
+            let prefix = line_label_width(li + 1, gutter_digits)
             let sev = ed.diagnostic_severity_at(li)
             let diag_mark = if sev == 1i64 { "✕" } else if sev == 2i64 { "!" } else if sev > 0i64 { "·" } else { " " }
             let fold_end = doc.fold_end_for(li)
             let can_fold = fold_end > li as i64
             let mut spans: Vec<TextSpan> = Vec::new()
-            // 行号右对齐，末尾两列保留给折叠图标（文本用 2 个空格占位保持 8 列 gutter 等宽）；
-            // 三位以内行号前留 2 列，四位数前留 1 列，正文左缘不随折叠按钮显隐漂移。
-            let lead = if prefix.len() <= 3usize { "  " } else { " " }
-            let prefix_text = lead + diag_mark + prefix + "  "
+            // 行号栏定宽列：1 列左留白 + 1 列诊断标记 + gutter_digits 列右对齐行号 + 2 列折叠图标槽，
+            // 总列数与 editor_gutter_width(ed) 等宽，正文左缘不随折叠按钮显隐或行号位数漂移。
+            let prefix_text = " " + diag_mark + prefix + "  "
             // 行号两档配色（对齐 Winc `gutter_text` / `gutter_text_current`）：
             // 普通行暗灰、仅当前光标行提亮为白色；行号与正文同字号、同一行高，保证行距一致。
             let gutter_color = if li == cursor_line { gutter_text_current_color(ed.theme_name) } else { gutter_text_color(ed.theme_name) }
@@ -156,7 +159,7 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
             if can_fold && ed.gutter_hover {
                 let fold_icon = if doc.is_folded(li) { "chevron_right" } else { "chevron_down" }
                 let fold_top = (row_i as f32) * LINE_HEIGHT + FOLD_ICON_TOP_PAD
-                gutter_nodes.push(single(ui`<icon src="${fold_icon}" size="${FOLD_ICON_SIZE}" absolute="true" left="${FOLD_ICON_LEFT}" top="${fold_top}" text_color="${theme.muted_foreground}"/>`))
+                gutter_nodes.push(single(ui`<icon src="${fold_icon}" size="${FOLD_ICON_SIZE}" absolute="true" left="${fold_icon_left(gutter_w)}" top="${fold_top}" text_color="${theme.muted_foreground}"/>`))
             }
             if src.trim().len() > 0usize {
                 guide_indent = line_indent_cols(src)
@@ -381,38 +384,47 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
     let ed_geom = editor_scrollbar_geom(ed, width, height)
     let h_off = editor_visible_h_scroll(ed, width)
     let h_px = (h_off as f32 * scale + 0.5f32) as i32
-    let editor_view_w = editor_scroll_width(ed, width)
+    // 左右两列：左列行号栏（定宽，仅纵向随动、不参与横向滚动），右列编辑列（正文/对齐线/选区/插入符）。
+    let editor_view_w = editor_text_viewport_width(ed, width)
     let mut ed_stack: Vec<Widget> = Vec::new()
     if current_line_visible {
-        // 当前行淡色背景铺满编辑区（含 gutter），作为 stack 底层先于文字绘制；
+        // 当前行淡色背景铺满两列（含行号栏），作为外层 stack 底层先于两列绘制；
         // 存在选区时用透明节点占位（保持绘制列表稳定）而非移除节点，避免选区起止时整帧错位重绘。
         let selection_hide_line = selection_active
         let line_top = if selection_hide_line { 0.0f32 } else { (cursor_row as f32) * LINE_HEIGHT - view_off }
         let line_bg = if selection_hide_line { theme.accent.alpha(0.0f32) } else { theme.accent.alpha(CURRENT_LINE_ALPHA) }
         ed_stack.push(single(ui`<boxed absolute left="0" right="0" top="${line_top}" h="${LINE_HEIGHT}" bg="${line_bg}"/>`))
     }
+    // 右列编辑列内部再叠层：缩进对齐线/选区底层/文本行共享同一纵向与横向滚动偏移（scroll_y=v_px、scroll_x=h_px），
+    // 横向与纵向裁剪都以编辑列自身矩形为界，天然不会越过行号栏。
+    let mut right_stack: Vec<Widget> = Vec::new()
     // 缩进对齐线：参考 Winc，按可见行缩进每 4 列画一条细竖线（不含本行自身缩进列），放在正文与选区底层。
     if guide_nodes.len() > 0usize {
-        ed_stack.push(single(ui`<container absolute left="${LINE_TEXT_OFFSET}" top="0" right="0" h_fill overflow_hidden scroll_both="true" scroll_x="${h_px}" scroll_y="${v_px}">...${guide_nodes}</container>`))
+        right_stack.push(single(ui`<container absolute left="0" top="0" right="0" h_fill overflow_hidden scroll_both="true" scroll_x="${h_px}" scroll_y="${v_px}">...${guide_nodes}</container>`))
     }
     // 选区底层：与正文同一滚动容器几何，置于文本下方；每行圆角矩形按 Winc 规则处理外露角。
     // 选区底层容器始终占位（子节点数量按可见行固定），避免选区开始/结束时结构变化打乱 damage 列表。
-    ed_stack.push(single(ui`<container absolute left="${LINE_TEXT_OFFSET}" top="0" right="0" h_fill overflow_hidden scroll_both="true" scroll_x="${h_px}" scroll_y="${v_px}">...${sel_bg_nodes}</container>`))
-    // 文本行放在右侧横向滚动容器（裁剪并左移 h_px）；gutter 单独固定在左侧不随文本横移。
-    ed_stack.push(single(ui`<container absolute left="${LINE_TEXT_OFFSET}" top="0" right="0" h_fill overflow_hidden scroll_both="true" scroll_x="${h_px}" scroll_y="${v_px}">...${line_nodes}</container>`))
-    if gutter_nodes.len() > 0usize {
-        ed_stack.push(single(ui`<container absolute left="0" top="0" w="${LINE_TEXT_OFFSET}" h_fill overflow_hidden scroll_both="true" scroll_x="0" scroll_y="${v_px}">...${gutter_nodes}</container>`))
-    }
+    right_stack.push(single(ui`<container absolute left="0" top="0" right="0" h_fill overflow_hidden scroll_both="true" scroll_x="${h_px}" scroll_y="${v_px}">...${sel_bg_nodes}</container>`))
+    // 文本行放在编辑列的横向滚动容器（裁剪并左移 h_px）。
+    right_stack.push(single(ui`<container absolute left="0" top="0" right="0" h_fill overflow_hidden scroll_both="true" scroll_x="${h_px}" scroll_y="${v_px}">...${line_nodes}</container>`))
     if cursor_visible {
-        let caret_x = LINE_TEXT_OFFSET + caret_prefix_width - (h_off as f32)
+        let caret_x = caret_prefix_width - (h_off as f32)
         let caret_y = (cursor_row as f32) * LINE_HEIGHT - view_off + (LINE_HEIGHT - CARET_HEIGHT) * 0.5f32
-        if caret_x >= LINE_TEXT_OFFSET - CARET_WIDTH && caret_x <= editor_view_w {
+        if caret_x >= -CARET_WIDTH && caret_x <= editor_view_w {
             // 插入符：暗色主题为纯白（#ffffff），亮色主题用前景深色保证对比度。
             let caret_base = if theme.background.r < 0.5f32 { Color::white() } else { theme.foreground }
             let caret_color = if ed.cursor_blink_on { caret_base } else { caret_base.alpha(0.0f32) }
-            ed_stack.push(single(ui`<boxed absolute left="${caret_x}" top="${caret_y}" w="${CARET_WIDTH}" h="${CARET_HEIGHT}" bg="${caret_color}"/>`))
+            right_stack.push(single(ui`<boxed absolute left="${caret_x}" top="${caret_y}" w="${CARET_WIDTH}" h="${CARET_HEIGHT}" bg="${caret_color}"/>`))
         }
     }
+    let mut row_kids: Vec<Widget> = Vec::new()
+    // 行号栏列：带 scroll_y=v_px 的独立纵向滚动容器，与右列编辑列共享同一个纵向偏移，上下滚动行号一起动；
+    // scroll_x 固定 0，行号与折叠图标不随正文横移。
+    row_kids.push(single(ui`<container w="${gutter_w}" h_fill overflow_hidden scroll_both="true" scroll_x="0" scroll_y="${v_px}">...${gutter_nodes}</container>`))
+    let right_col = single(ui`<container direction="stack" w_fill h_fill>...${right_stack}</container>`)
+    row_kids.push(right_col)
+    let editor_row = single(ui`<container direction="row" gap="0" items_start="true" w_fill h_fill>...${row_kids}</container>`)
+    ed_stack.push(editor_row)
     editor_children.push(single(ui`<container direction="stack" w_fill h_fill>...${ed_stack}</container>`))
     let editor = single(ui`<container gap="0" p="${EDITOR_PAD}" w_fill="true" h_fill>...${editor_children}</container>`)
 

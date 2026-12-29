@@ -7,7 +7,7 @@ use @view::editor::metrics::CHAR_WIDTH
 use @view::editor::metrics::text_advance_width
 use @view::layout::EDITOR_PAD
 use @view::layout::LINE_HEIGHT
-use @view::layout::LINE_TEXT_OFFSET
+use @view::layout::editor_gutter_width
 use @view::layout::editor_origin_x
 use @view::layout::line_text_x
 use @view::layout::lines_top
@@ -20,8 +20,11 @@ use @view::scroll::editor_visible_h_scroll
 /// 视觉图形（24 视口 x/y 6..18）落在槽内居中的约 7px 宽范围，左右各留约 4.3px。
 pub const FOLD_ICON_SIZE: f32 = 14.0f32
 
-/// 折叠图标槽中心 = `LINE_TEXT_OFFSET(62.4) - CHAR_WIDTH(7.8)`，图标盒左缘再减 `14*0.5`。
-pub const FOLD_ICON_LEFT: f32 = 47.6f32
+/// 折叠图标盒左缘（相对行号栏左缘）：图标居中于行号栏最后两列折叠槽，
+/// 随行号栏动态宽度移动（槽中心 = `gutter_w - CHAR_WIDTH`，左缘再减 `14*0.5`）。
+pub fn fold_icon_left(gutter_w: f32): f32 {
+    return gutter_w - CHAR_WIDTH - FOLD_ICON_SIZE * 0.5f32
+}
 
 /// `(LINE_HEIGHT(20) - FOLD_ICON_SIZE(14)) * 0.5`，图标盒在行高内垂直居中。
 pub const FOLD_ICON_TOP_PAD: f32 = 3.0f32
@@ -121,10 +124,11 @@ pub fn fold_toggle_hit_at(ed: &Editor, x: f32, y: f32, window_width: f32): i64 {
         }
     }
     let gutter_left = editor_origin_x(ed) + EDITOR_PAD
-    // 命中区覆盖最后两列折叠图标槽（含图标左右留白），行号区仍归整行选择。
-    let x0 = gutter_left + LINE_TEXT_OFFSET - CHAR_WIDTH * 2.0f32
-    let x1 = gutter_left + LINE_TEXT_OFFSET
-    if x < x0 || x > x1 {
+    let gutter_w = editor_gutter_width(ed)
+    // 命中区覆盖最后两列折叠图标槽（含图标左右留白），行号区仍归整行选择；右边界半开，不侵入正文列。
+    let x0 = gutter_left + gutter_w - CHAR_WIDTH * 2.0f32
+    let x1 = gutter_left + gutter_w
+    if x < x0 || x >= x1 {
         return -1i64
     }
     let view_off = editor_view_offset_px(ed)

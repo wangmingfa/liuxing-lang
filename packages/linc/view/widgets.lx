@@ -27,14 +27,17 @@ use lxui::theme::Theme
 use lxui::widget::TextSpan
 use lxui::widget::Widget
 
+/// 行号左补空格到 `digits` 列（三位以内默认补到 3 列，保证同一文档里行号右对齐）。
+pub fn line_label_width(line_no: usize, digits: usize): str {
+    let mut s = to_string(line_no as i64)
+    while s.len() < digits {
+        s = " " + s
+    }
+    return s
+}
+
 pub fn line_label(line_no: usize): str {
-    if line_no < 10 {
-        return "  " + to_string(line_no as i64)
-    }
-    if line_no < 100 {
-        return " " + to_string(line_no as i64)
-    }
-    return to_string(line_no as i64)
+    return line_label_width(line_no, 3usize)
 }
 
 /// 暗色/高对比度主题的语法色板，对齐 Winc 深色主题「暮紫」：

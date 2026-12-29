@@ -50,7 +50,6 @@ use @view::editor::CARET_HEIGHT
 use @view::editor::CARET_WIDTH
 use @view::editor::CURRENT_LINE_ALPHA
 use @view::editor::SELECTION_RADIUS
-use @view::editor::fold::FOLD_ICON_LEFT
 use @view::editor::fold::FOLD_ICON_SIZE
 use @view::editor::fold::FOLD_ICON_TOP_PAD
 use @view::editor::fold::fold_visible_first_line

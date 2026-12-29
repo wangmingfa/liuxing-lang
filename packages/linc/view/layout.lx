@@ -4,6 +4,7 @@ use @editor::Editor
 use lxpf::window::CURSOR_DEFAULT
 use lxpf::window::CURSOR_RESIZE_HORIZONTAL
 use lxpf::window::CURSOR_RESIZE_VERTICAL
+use @view::editor::metrics::CHAR_WIDTH
 use lxui::font::text_width
 use lxui::hud::HUD_FONT_SIZE
 use lxui::hud::HUD_HEIGHT
@@ -212,9 +213,55 @@ pub const MAIN_EDITOR_MIN_H: f32 = 180.0f32
 
 pub const SEP_WIDTH: f32 = 1.0f32
 
-/// 行号栏总宽：前 6 列为行号/诊断区，最后 2 列（15.6px）为折叠图标槽，
-/// 使 14px 图标视觉左右各留约 4.3px 空白，不贴行号也不贴正文。
-pub const LINE_TEXT_OFFSET: f32 = 62.4f32
+/// 行号栏最少容纳的行号位数：默认按三位数行号定宽（1 列留白 + 1 列诊断标记 + 3 列行号 + 2 列折叠槽 = 7 列）。
+pub const GUTTER_MIN_DIGITS: usize = 3usize
+
+/// 行号栏里不随行号位数变化的部分：1 列左留白 + 1 列诊断标记 + 2 列折叠图标槽。
+pub const GUTTER_FIXED_COLS: f32 = 4.0f32
+
+/// 行号栏默认宽度（三位数行号，7 列 = 54.6px）：无打开文档时使用，也是动态宽度的下限。
+/// 最后 2 列（15.6px）为折叠图标槽，使 14px 图标视觉左右各留约 4.3px 空白，不贴行号也不贴正文。
+pub const LINE_TEXT_OFFSET: f32 = 54.6f32
+
+/// 按文档总行数取行号位数（至少三位）：1000 行 → 4 位，10000 行 → 5 位。
+pub fn gutter_digits_for_lines(line_count: usize): usize {
+    let mut d = 1usize
+    let mut n = line_count
+    while n >= 10usize {
+        n = n / 10usize
+        d = d + 1usize
+    }
+    if d < GUTTER_MIN_DIGITS {
+        return GUTTER_MIN_DIGITS
+    }
+    return d
+}
+
+/// 按行号位数算行号栏宽度（列宽 CHAR_WIDTH）：位数 + 4 列固定项。
+pub fn gutter_width_for_digits(digits: usize): f32 {
+    let mut d = digits
+    if d < GUTTER_MIN_DIGITS {
+        d = GUTTER_MIN_DIGITS
+    }
+    // 默认三位数直接返回常量，避免 7 * CHAR_WIDTH 与 54.6f32 字面量差 1 ulp 导致几何比较不相等。
+    if d == GUTTER_MIN_DIGITS {
+        return LINE_TEXT_OFFSET
+    }
+    return (d as f32 + GUTTER_FIXED_COLS) * CHAR_WIDTH
+}
+
+/// 当前活动文档的行号栏位数（无文档时取默认三位）。
+pub fn editor_gutter_digits(ed: &Editor): usize {
+    if !ed.has_active() {
+        return GUTTER_MIN_DIGITS
+    }
+    return gutter_digits_for_lines(ed.docs[ed.workspace.active].line_count())
+}
+
+/// 当前活动文档的行号栏宽度（窗口逻辑像素）：随总行数位数动态变化，默认三位数宽。
+pub fn editor_gutter_width(ed: &Editor): f32 {
+    return gutter_width_for_digits(editor_gutter_digits(ed))
+}
 
 /// 侧栏当前展开进度（0=完全收起，1=完全展开）：过渡动画进行中取缓动值，否则跟随 show_sidebar。
 pub fn sidebar_progress(ed: &Editor): f32 {
@@ -396,7 +443,7 @@ pub fn sidebar_items_top(): f32 {
 }
 
 pub fn line_text_x(ed: &Editor): f32 {
-    return editor_origin_x(ed) + EDITOR_PAD + LINE_TEXT_OFFSET
+    return editor_origin_x(ed) + EDITOR_PAD + editor_gutter_width(ed)
 }
 
 /// 按窗口高度计算编辑区可见行数（不含面板占位的旧调用；resize / 终端开关请用 `viewport_lines_for_ed`）。
