@@ -3,12 +3,15 @@
 // 悬停只高亮底色/前景不移动滑块，以及真实渲染不崩溃。
 // 运行方式（仓库根目录）：./target/debug/lx run packages/lxui/examples/segmented_slider_demo/main.lx
 
+use lxui::dsl::segmented_slider
+use lxui::dsl::segmented_slider_item
+use lxui::dsl::single
 use lxui::layout::layout_widget
 use lxui::motion::apply_transitions
 use lxui::paint::render_widget
 use lxui::segmented_slider::SegmentedSliderItem
 use lxui::segmented_slider::SEGMENTED_SLIDER_DURATION_MS
-use lxui::segmented_slider::segmented_slider
+use lxui::segmented_slider::segmented_slider as segmented_slider_widget
 use lxui::segmented_slider::segmented_slider_colors_theme
 use lxui::segmented_slider::segmented_slider_geom_new
 use lxui::segmented_slider::segmented_slider_height
@@ -46,7 +49,7 @@ fn two_items(): Vec<SegmentedSliderItem> {
 }
 
 fn slider_scene(selected: i64, hover: i32, items: &Vec<SegmentedSliderItem>, geom: &lxui::segmented_slider::SegmentedSliderGeom, colors: &lxui::segmented_slider::SegmentedSliderColors): Widget {
-    let w = segmented_slider(selected, hover, items, geom, colors, 906u64)
+    let w = segmented_slider_widget(selected, hover, items, geom, colors, 906u64)
     return Widget::container(Style::default().w(120.0f32).h(60.0f32), vec_push(w))
 }
 
@@ -54,6 +57,10 @@ fn vec_push(w: Widget): Vec<Widget> {
     let mut v: Vec<Widget> = Vec::new()
     v.push(w)
     return v
+}
+
+fn wrap_widget(w: Widget): Widget {
+    return Widget::container(Style::default().w(120.0f32).h(60.0f32), vec_push(w))
 }
 
 fn main() {
@@ -135,5 +142,55 @@ fn main() {
     let _ = layout_widget(&rtext, 120.0f32, 60.0f32)
     let bmp = render_widget(&rtext, 120.0f32, 60.0f32, theme.background, &theme, 1.0f32)
     check(bmp.width == 120i32 && bmp.height == 60i32, "render bitmap size")
+
+    // 6. ui DSL：<segmented-slider> + <segmented-slider-item> 子标签（图标项 / 图标+文字项 /
+    //    纯文本项兜底），选中/悬停/滑块位置与手写构造一致。
+    let dsl_children = single(ui`<segmented-slider selected="1" hover="0" key="906">
+        <segmented-slider-item icon="files"/>
+        <segmented-slider-item icon="git_branch" label="Git"/>
+        <segmented-slider-item>Git</segmented-slider-item>
+    </segmented-slider>`)
+    let tc = layout_widget(&wrap_widget(dsl_children), 120.0f32, 60.0f32)
+    // 场景根 0 / 控件 1 / hover 2 / thumb 3 / 项 4,5,6 ...
+    // 三项宽 = 2*pad(2) + 3*24 + 2*gap(2) = 80，高 28；hover 在左（x=2），滑块在右（x=28）。
+    check(near(tc.rect_of(1).width, 80.0f32) && near(tc.rect_of(1).height, 28.0f32), "dsl children size")
+    check(near(tc.rect_of(2).x, 2.0f32), "dsl hover layer left")
+    check(near(tc.rect_of(3).x, 28.0f32), "dsl thumb at selected item 1")
+    // 文本项节点存在且子图标/文本节点依次展开。
+    check(tc.nodes.len() >= 11usize, "dsl item children built")
+
+    // 7. ui DSL：items="${vec}" 动态项、几何/主题属性、绝对定位属性与 style 逃生舱；
+    //    geom/colors 传入时覆盖几何与配色，style 覆盖外层样式且定位属性叠加其上。
+    let dyn_items = two_items()
+    let dsl_dyn = single(ui`<segmented-slider selected="0" items="${dyn_items}" item_w="20" item_h="20" gap="4" pad="3" duration_ms="120" theme="${theme}" absolute left="10" top="8" key="907"/>`)
+    let mut stack_kids: Vec<Widget> = Vec::new()
+    stack_kids.push(Widget::boxed(Style::default().w_fill().h_fill()))
+    stack_kids.push(dsl_dyn)
+    let dsl_stack = Widget::stack(stack_kids)
+    let ts = layout_widget(&dsl_stack, 120.0f32, 60.0f32)
+    let sr = ts.rect_of(2)
+    check(near(sr.x, 10.0f32) && near(sr.y, 8.0f32), "dsl absolute left/top")
+    check(near(sr.width, 50.0f32) && near(sr.height, 26.0f32), "dsl geom attrs size")
+    // 滑块为 slider 的第一个子节点（stack 根0 / boxed1 / slider2 / thumb3），left=pad=3。
+    check(near(ts.rect_of(3).x, 13.0f32), "dsl thumb left from pad")
+
+    let custom_style = Style::default().w(40.0f32).h(20.0f32).absolute().left(5.0f32).top(6.0f32)
+    let dsl_override = single(ui`<segmented-slider selected="1" items="${two_items()}" geom="${segmented_slider_geom_new(18.0f32, 18.0f32)}" colors="${colors}" style="${custom_style}" key="908"/>`)
+    let mut ok2: Vec<Widget> = Vec::new()
+    ok2.push(Widget::boxed(Style::default().w_fill().h_fill()))
+    ok2.push(dsl_override)
+    let to = layout_widget(&Widget::stack(ok2), 120.0f32, 60.0f32)
+    let ovr = to.rect_of(2)
+    check(near(ovr.x, 5.0f32) && near(ovr.y, 6.0f32), "dsl style escape position")
+    check(near(ovr.width, 40.0f32) && near(ovr.height, 20.0f32), "dsl style escape size")
+    // geom 传入后忽略 item_w/item_h（默认 24，但此处 geom 18：thumb 宽 18、
+    // 选中项 1 左缘 = pad(2) + 18 + gap(2) = 22，全局 x = 5 + 22 = 27）。
+    check(near(to.rect_of(3).width, 18.0f32), "dsl geom overrides")
+    check(near(to.rect_of(3).x, 27.0f32), "dsl geom thumb left")
+
+    // 默认值：<segmented-slider/> 可构建、无项时不崩溃。
+    let dsl_empty = single(ui`<segmented-slider/>`)
+    let _ = layout_widget(&dsl_empty, 80.0f32, 40.0f32)
+
     println("segmented_slider_demo=ok")
 }

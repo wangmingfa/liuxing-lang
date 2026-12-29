@@ -14,12 +14,23 @@
 //   let page = ui`<column gap="12"><text>hi</text></column>`
 //
 // 边界：`rich-spans` 与 `span` 为富文本多样式扩展标签、`hud` 为 HUD 扩展标签、
-// `transition` 为属性过渡扩展标签（88 个标签齐备）。
+// `transition` 为属性过渡扩展标签、`segmented-slider`/`segmented-slider-item` 为
+// 分段滑块扩展标签（90 个标签齐备）。
 // 设计口径见 docs/design/流星语言lxui设计-v1.md §5.2、§7.19。
+//
+// 强制规则：lxui 对外暴露的任何 UI 控件都必须同时提供 `ui` DSL 标签绑定（本模块同名
+// snake_case 自由函数，含 `style` 逃生舱、示例与回归）；不允许只提供 Widget 构造 API。
+// 仅纯状态机/纯逻辑模块可例外，一旦构造或返回 `Widget` 就必须按同一笔提交补齐标签。
 
 use @color::Color
 use @hud::hud_embed
 use @hud::hud_overlay
+use @segmented_slider::SegmentedSliderColors
+use @segmented_slider::SegmentedSliderGeom
+use @segmented_slider::SegmentedSliderItem
+use @segmented_slider::segmented_slider as segmented_slider_widget
+use @segmented_slider::segmented_slider_colors_theme
+use @segmented_slider::segmented_slider_geom_new
 use @style::Style
 use @theme::Theme
 use @transition::transition_parse
@@ -1059,6 +1070,104 @@ pub fn painter(
     let st = style_attrs(base = Style::default().w(w).h(h), w_fill = w_fill, h_fill = h_fill, bg = bg, absolute = absolute, rounded = rounded, p = p, pl = pl, pr = pr, gap = gap, left = left, top = top, right = right, offset_x = offset_x, offset_y = offset_y, justify_center = justify_center, justify_self_center = justify_self_center, items_center = items_center, overflow_hidden = overflow_hidden, mono = mono, font_semibold = font_semibold, style = style)
     let wid = Widget { style: st, ..Widget::painter(w, h) }
     return widget_attrs(w = wid, text_color = text_color, scroll_both = scroll_both, scroll_x = scroll_x, scroll_y = scroll_y, on_paint = on_paint)
+}
+
+/// 分段滑块单项子标签（对应 `lxui::segmented_slider::SegmentedSliderItem`）：
+/// `icon` 为图标名（空串不显示图标），`label` 为文字（空串不显示文字），纯文本
+/// 子节点作为 `label` 兜底（如 `<segmented-slider-item icon="files"/>`、
+/// `<segmented-slider-item>Git</segmented-slider-item>`）。
+pub fn segmented_slider_item(icon~: str = "", label~: str = "", content~: str = ""): SegmentedSliderItem {
+    let text = if label.len() > 0usize {
+        label
+    } else {
+        content
+    }
+    return SegmentedSliderItem { icon: icon, label: text }
+}
+
+/// 分段滑块扩展标签（对应 `lxui::segmented_slider`）：一组等宽图标/文字项共用一个
+/// 胶囊轨道，选中项滑块通过声明式 `left` 过渡左右滑动（默认 200ms ease-out）。
+/// 项列表既可写 `items="${vec}"` 动态传入，也可写 `<segmented-slider-item .../>`
+/// 子标签（两者同时出现时按「`items` 在前、子标签在后」拼接）。`selected` 缺省 0、
+/// `hover` 缺省 -1；几何参数 `item_w`/`item_h`/`gap`/`pad`/`icon_size`/`font_size`/
+/// `radius`/`thumb_radius`/`duration_ms` 缺省取控件紧凑默认值，也可用 `geom` 直接传
+/// 预构造几何（传 `geom` 时忽略上述几何属性）；`colors` 覆盖配色，缺省按 `theme`
+/// （缺省暗色主题）生成；`key` 为滑块稳定过渡 key（多实例请给不同 key）。其余
+/// `w`/`h`/`w_fill`/`h_fill`/`absolute`/`left`/`top`/`right`/`offset_x`/`offset_y`
+/// 属性叠加在样式基底上；`style` 逃生舱未传时基底为控件默认外轨样式，传入时整体
+/// 覆盖默认外层样式（与其他构造器标签口径一致）。
+pub fn segmented_slider(
+    selected~: i64 = 0i64,
+    hover~: i32 = -1i32,
+    items~: Vec<SegmentedSliderItem> = Vec::new(),
+    children~: Vec<SegmentedSliderItem> = Vec::new(),
+    item_w~: f32 = 24.0f32,
+    item_h~: f32 = 24.0f32,
+    gap~: f32 = 2.0f32,
+    pad~: f32 = 2.0f32,
+    icon_size~: f32 = 15.0f32,
+    font_size~: f32 = 12.0f32,
+    radius~: f32 = 8.0f32,
+    thumb_radius~: f32 = 6.0f32,
+    duration_ms~: i64 = 200i64,
+    geom?: SegmentedSliderGeom,
+    colors?: SegmentedSliderColors,
+    theme?: Theme,
+    key~: u64 = 0u64,
+    w?: f32,
+    h?: f32,
+    w_fill?: bool,
+    h_fill?: bool,
+    absolute?: bool,
+    left?: f32,
+    top?: f32,
+    right?: f32,
+    offset_x?: f32,
+    offset_y?: f32,
+    style?: Style,
+): Widget {
+    let mut all_items: Vec<SegmentedSliderItem> = Vec::new()
+    let mut ii = 0usize
+    while ii < items.len() {
+        all_items.push(items[ii])
+        ii = ii + 1usize
+    }
+    let mut ci = 0usize
+    while ci < children.len() {
+        all_items.push(children[ci])
+        ci = ci + 1usize
+    }
+    let g = match geom {
+        Some(v) => v,
+        None => {
+            let mut gg = segmented_slider_geom_new(item_w, item_h)
+            gg.gap = gap
+            gg.pad = pad
+            gg.icon_size = icon_size
+            gg.font_size = font_size
+            gg.radius = radius
+            gg.thumb_radius = thumb_radius
+            gg.duration_ms = duration_ms
+            gg
+        }
+    }
+    let t = match theme {
+        Some(v) => v,
+        None => Theme::dark(),
+    }
+    let c = match colors {
+        Some(v) => v,
+        None => segmented_slider_colors_theme(&t),
+    }
+    let wid = segmented_slider_widget(selected, hover, &all_items, &g, &c, key)
+    let base = match style {
+        Some(custom) => custom,
+        None => wid.style.dup(),
+    }
+    let st = style_attrs(base = base, w = w, h = h, w_fill = w_fill, h_fill = h_fill, absolute = absolute, left = left, top = top, right = right, offset_x = offset_x, offset_y = offset_y)
+    let mut out = wid
+    out.style = st
+    return out
 }
 
 /// 自定义控件逃生舱。

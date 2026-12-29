@@ -2513,3 +2513,14 @@ PROGRESS 293 引入 `glyph_scaled_cache` 时键只有（码点, 目标字号桶�
 - **平台适配（`packages/lxpf`）**：`process.lx` 新增 `proc_exit_code(proc): i32`（`platform.c::lxpf_proc_exit_code`：POSIX 在已 `reaped` 时返回 `exit_code`，未回收/Windows 返回 -1）；`read` 用现有 `proc_read(..., timeout_ms=0)` 非阻塞读取，`proc_is_alive` 非阻塞回收。
 - **示例与回归**：`packages/lxui/examples/async_job_demo/`（假后端，含 `lx.toml`/`lx.lock`）覆盖中文分块 UTF-8、多帧存活、同槽覆盖取消、显式取消、非零退出码、`cancel_all`、无后端/spawn 失败，输出 `async_job_demo=ok`；`crates/lx/tests/lxui.rs::async_job_demo_covers_nonblocking_standard` 回归。
 - **Linc 接入（Winc 复刻设计稿 §59）**：Git 日志面板分支/提交列表与提交详情改为异步（`git.lx` 提供命令构造与输出解析，`editor.lx` 管理 loading/error/generation 与 `poll_async_jobs`，`view.lx` 显示「正在加载提交…/正在加载提交详情…」）；打开面板立即返回、不再阻塞 UI 线程。
+
+### 7.199 `<segmented-slider>` DSL 标签与 lxui 控件 DSL 强制规则
+
+用户要求为分段滑块补充 `<segmented-slider>` DSL 标签，并给 `lxui` 增加规则：**只要是 UI 控件，都必须支持 `ui` DSL 使用方式**。
+
+- **强制规则**：任何新增或对外暴露的 lxui UI 控件（凡构造/返回 `Widget` 或可直接放进界面树）必须与控件本体同一笔提交提供 `ui` DSL 用法——在 `dsl.lx` 提供同名 snake_case 自由函数（`kebab-case` 标签自动映射），覆盖常用配置并提供 `style` 逃生舱；带子项的控件提供对应 kebab-case 子标签与 `${vec}`/spread 动态列表支持；示例与回归覆盖 DSL 写法并同步文档。仅纯状态机/纯逻辑模块例外，一旦附带 `Widget` 构造必须补齐。规则已写入 `packages/lxui/README.md`「控件 DSL 规则（强制）」、`dsl.lx` 文件头与 `AGENTS.md`。
+- **`<segmented-slider-item>` 子标签（`dsl.lx::segmented_slider_item`）**：`icon~`/`label~`/`content~` 默认空串，返回 `SegmentedSliderItem`；`label` 非空用 `label`，否则用纯文本子节点注入的 `content` 兜底，支持 `<segmented-slider-item icon="files"/>`、`<segmented-slider-item icon="git_branch" label="Git"/>`、`<segmented-slider-item>Git</segmented-slider-item>`。
+- **`<segmented-slider>`（`dsl.lx::segmented_slider`，标签总数 88 → 90）**：`selected~` 缺省 0、`hover~` 缺省 -1、`items~`/`children~` 均为 `Vec<SegmentedSliderItem>` 且按「`items` 在前、子标签在后」拼接；几何属性 `item_w`/`item_h`/`gap`/`pad`/`icon_size`/`font_size`/`radius`/`thumb_radius`/`duration_ms` 传给 `segmented_slider_geom_new` 后逐项覆写（缺省 24/24/2/2/15/12/8/6/200），`geom?: SegmentedSliderGeom` 传入时忽略这些几何属性；`colors?: SegmentedSliderColors` 缺省由 `theme?: Theme`（缺省暗色）生成；`key~: u64` 缺省 0；`w`/`h`/`w_fill`/`h_fill`/`absolute`/`left`/`top`/`right`/`offset_x`/`offset_y` 经 `style_attrs` 叠加在基底上，`style` 未传时基底为控件默认外轨样式、传入时整体覆盖默认外层样式（与其他构造器标签口径一致）。
+- **Linc 接入**：`packages/linc/view.lx` 左上“文件 / Git”切换从手写模块调用改为 `<segmented-slider>` DSL 标签（`selected`/`hover`/`items`/`item_w`/`item_h`/`gap`/`pad`/`theme`/`absolute`/`left`/`top`/`key` 均经标签属性传入，不再手工改写 Widget.style），行为与几何与原实现一致。
+- **示例与回归**：`packages/lxui/examples/segmented_slider_demo/main.lx` 增补 DSL 断言（子标签图标/图标+文字/纯文本项、三项总宽 80/hover 层/滑块位置、`items="${vec}"`、几何属性、绝对定位、`geom`/`colors`/`style` 覆盖、默认空标签），输出 `segmented_slider_demo=ok`，仍由 `crates/lx/tests/lxui.rs` 回归。
+- **边界**：DSL 属性中的 `Vec`/结构体表达式按值传入（如 `items="${vec}"` 会移动非 copy 的 `Vec`，复用需重新构造或传入辅助函数返回值）；`theme` 传入 `&Theme` 时需写 `${*theme}` 解引用以匹配 `Theme?`。

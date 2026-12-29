@@ -224,6 +224,10 @@ CC=gcc-14 ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-o
 
 改动触及 C 前导 / 宏 / 平台分支时，这一条不是可选项。
 
+## lxui 控件必须支持 UI DSL
+
+`lxui` 的强制规则：任何新增或对外暴露的 UI 控件（凡构造/返回 `Widget` 或可作为组件放进界面树），都必须同时支持 `ui` DSL 用法，并与控件本体同一笔提交完成——在 `packages/lxui/dsl.lx` 提供同名 snake_case 标签函数（覆盖常用配置与 `style` 逃生舱）、带子项控件提供 kebab-case 子标签并支持 `${vec}`/spread、示例与回归覆盖 DSL 写法并同步更新 README/设计稿。仅纯状态机/纯逻辑模块可例外，一旦附带 `Widget` 构造就必须补齐。详见 `packages/lxui/README.md`「控件 DSL 规则（强制）」。
+
 ## 代码改动必须同步文档
 
 代码和文档要**同一笔**落进来——改完代码就补文档，别留到下次「回头补」。文档滞后是
