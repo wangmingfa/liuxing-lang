@@ -12262,7 +12262,8 @@ impl Checker {
                     self.locals.iter().map(LocalProbeState::capture).collect();
                 let saved_locals_len = self.locals.len();
                 let saved_ty_undo = self.local_ty_undo.len();
-                let saved_accesses = self.accesses.clone();
+                // `accesses` 只追加不改写，回滚只需截断到原长度，不必整份 clone。
+                let saved_accesses_len = self.accesses.len();
                 let saved_borrows = self.borrows.clone();
                 let saved_pending_borrows = self.pending_borrows.clone();
                 let saved_pending_captures = self.pending_captures.clone();
@@ -12403,7 +12404,7 @@ impl Checker {
                         }
                     }
                 }
-                self.accesses = saved_accesses;
+                self.accesses.truncate(saved_accesses_len);
                 self.borrows = saved_borrows;
                 self.pending_borrows = saved_pending_borrows;
                 self.pending_captures = saved_pending_captures;

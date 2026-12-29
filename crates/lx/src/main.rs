@@ -988,27 +988,25 @@ impl CodegenCache {
             return;
         }
         let store = cachecodec::UnitStore::new(&self.dir);
-        let put_text = |text: &str| -> bool {
+        let put_text = |text: &str| -> Option<String> {
             let h = cachecodec::content_hash(text);
-            store.put(text, &h)
+            store.put(text, &h).then_some(h)
         };
-        if !put_text(&files.rt_header)
-            || !put_text(&files.rt_source)
-            || !put_text(&files.prog_header)
-        {
+        let Some(rh) = put_text(&files.rt_header) else {
             return;
+        };
+        let Some(rs) = put_text(&files.rt_source) else {
+            return;
+        };
+        let Some(ph) = put_text(&files.prog_header) else {
+            return;
+        };
+        let mut unit_hashes = Vec::with_capacity(files.units.len());
+        for (name, src) in &files.units {
+            let Some(h) = put_text(src) else { return };
+            unit_hashes.push((name.clone(), h));
         }
-        for (_, src) in &files.units {
-            if !put_text(src) {
-                return;
-            }
-        }
-        let data = cachecodec::UnitStore::encode_index(
-            &files.rt_header,
-            &files.rt_source,
-            &files.prog_header,
-            &files.units,
-        );
+        let data = cachecodec::UnitStore::encode_index_hashes(&rh, &rs, &ph, &unit_hashes);
         let dst_name = format!("{key}.split");
         let dst = self.dir.join(&dst_name);
         let tmp = self
@@ -2597,7 +2595,7 @@ fn sweep_stale_temp_exes() {
 /// C14：模块独立编译单元。`lx_rt` + `lx_prog.h` + 每个模块一个 `.c`，
 /// 逐个 `-c` 出 `.o` 再链接。
 fn build_split_files(
-    files: codegen::SplitFiles,
+    files: &codegen::SplitFiles,
     path: &str,
     out: Option<String>,
     emit_c: bool,
@@ -2725,16 +2723,23 @@ fn build_split_files(
         },
     }
     let mut jobs: Vec<SplitJob> = Vec::new();
+    // 与 jobs 同下标：C 源文本字节数，作为编译耗时的近似权重。
+    let mut job_weights: Vec<usize> = Vec::new();
     for (name, _) in &writes {
         if !name.ends_with(".c") {
             continue;
         }
         if name == "lx_rt.c" {
+            let weight = std::fs::metadata(dir.join(name))
+                .map(|m| m.len() as usize)
+                .unwrap_or(0);
             jobs.push(SplitJob::Runtime(name));
+            job_weights.push(weight);
             continue;
         }
         let src = dir.join(name);
         let c_text = std::fs::read_to_string(&src).unwrap_or_default();
+        let weight = c_text.len();
         let key = build_object_key(
             &c_text,
             &[&prog_header_text, &rt_header_text],
@@ -2742,13 +2747,19 @@ fn build_split_files(
             &unit_extra,
         );
         jobs.push(SplitJob::Unit { src, key });
+        job_weights.push(weight);
     }
     let extra: &[&str] = &unit_extra;
     let total_units = jobs.len();
     compile_status::stage(format!("编译 C 单元 0/{total_units}"));
     let done_units = AtomicUsize::new(0);
-    let results: Vec<Result<(std::path::PathBuf, String), SplitJobErr>> =
-        parallel_map(jobs.len(), default_jobs(), |i| {
+    // LPT（最长任务优先）调度：先派发大单元，避免它们排在队尾拖长并行收尾；
+    // 结果仍按原 jobs 下标回收，链接参数与错误输出顺序保持确定。
+    let mut order: Vec<usize> = (0..jobs.len()).collect();
+    order.sort_by(|&a, &b| job_weights[b].cmp(&job_weights[a]).then_with(|| a.cmp(&b)));
+    let ordered: Vec<(usize, Result<(std::path::PathBuf, String), SplitJobErr>)> =
+        parallel_map(order.len(), default_jobs(), |slot| {
+            let i = order[slot];
             let result = match &jobs[i] {
                 SplitJob::Runtime(name) => {
                     let rt_src = dir.join(*name);
@@ -2770,8 +2781,17 @@ fn build_split_files(
             };
             let done = done_units.fetch_add(1, Ordering::Relaxed) + 1;
             compile_status::stage(format!("编译 C 单元 {done}/{total_units}"));
-            result
+            (i, result)
         });
+    let mut result_slots: Vec<Option<Result<(std::path::PathBuf, String), SplitJobErr>>> =
+        (0..jobs.len()).map(|_| None).collect();
+    for (i, r) in ordered {
+        result_slots[i] = Some(r);
+    }
+    let results: Vec<Result<(std::path::PathBuf, String), SplitJobErr>> = result_slots
+        .into_iter()
+        .map(|r| r.expect("并行结果缺失"))
+        .collect();
     let mut objs: Vec<std::path::PathBuf> = Vec::new();
     let mut obj_keys: Vec<String> = Vec::new();
     for r in results {
@@ -3104,7 +3124,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         if let Some(files) = cg_cache.get_split(&cg_key) {
             cg_cache.report();
             return build_split_files(
-                files,
+                &files,
                 path,
                 out.clone(),
                 emit_c,
@@ -3190,21 +3210,27 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
                 note!("{} 个代码生成错误，未生成代码", split_diags.len());
                 return 1;
             }
-            cg_cache.put_split(&cg_key, &files);
-            cg_cache.report();
-            return build_split_files(
-                files,
-                path,
-                out.clone(),
-                emit_c,
-                run,
-                dev_module,
-                prog_args,
-                c_out.clone(),
-                target.as_deref(),
-                cc_flag.as_deref(),
-                sysroot.as_deref(),
-            );
+            // 写 split 代码生成缓存（哈希 / 压缩 / 索引落盘）与后面的写 C 文件、
+            // 并行编译互不依赖，放到后台线程重叠执行；scope 在主流程返回前汇合。
+            return std::thread::scope(|s| {
+                s.spawn(|| {
+                    cg_cache.put_split(&cg_key, &files);
+                    cg_cache.report();
+                });
+                build_split_files(
+                    &files,
+                    path,
+                    out.clone(),
+                    emit_c,
+                    run,
+                    dev_module,
+                    prog_args,
+                    c_out.clone(),
+                    target.as_deref(),
+                    cc_flag.as_deref(),
+                    sysroot.as_deref(),
+                )
+            });
         }
 
         // §9.3：站点表需要把字节偏移还原成 文件:行

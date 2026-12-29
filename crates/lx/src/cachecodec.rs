@@ -5,7 +5,7 @@
 //! 读取时同时接受两种魔数，旧缓存无需迁移即可命中，新写入一律压缩。
 //!
 //! `--split` 的缓存进一步拆为「小索引 + 内容寻址单元池」：运行库三段与每个
-//! 编译单元的 C 文本按 sha256 只存一份，多个键（改一行、换 worktree）共享
+//! 编译单元的 C 文本按 128 位内容哈希只存一份，多个键（改一行、换 worktree）共享
 //! 未变化部分，避免每次编译重复落一份约 12 MB 的全量 C。
 //!
 //! 非 split 的整段 codegen 缓存（`*.bin`）自 `LXCGEN03`/`LXCGEZ03` 起改为
@@ -18,7 +18,6 @@
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
-use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Write};
@@ -101,12 +100,7 @@ pub fn content_hash_bytes(data: &[u8]) -> String {
 }
 
 pub fn content_hash(text: &str) -> String {
-    let digest = Sha256::digest(text.as_bytes());
-    let mut out = String::with_capacity(32);
-    for b in &digest[..16] {
-        out.push_str(&format!("{b:02x}"));
-    }
-    out
+    content_hash_bytes(text.as_bytes())
 }
 
 /// 是否是本模块生成的 32 位小写十六进制内容哈希（同时防止路径穿越）。
@@ -469,7 +463,7 @@ impl ChunkStore {
     }
 }
 
-/// 内容寻址单元池：按 sha256 存每份 C 文本（压缩），跨键共享公共运行时与未改单元。
+/// 内容寻址单元池：按 128 位内容哈希存每份 C 文本（压缩），跨键共享公共运行时与未改单元。
 pub struct UnitStore {
     dir: PathBuf,
     last_prune: std::sync::Mutex<Option<SystemTime>>,
@@ -522,24 +516,46 @@ impl UnitStore {
     }
 
     /// 序列化 split 索引：三段公共部分的 hash + 单元 (name, hash) 列表。
+    pub fn encode_index_hashes(
+        rt_header_hash: &str,
+        rt_source_hash: &str,
+        prog_header_hash: &str,
+        units: &[(String, String)],
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(SPLIT_INDEX_TAG);
+        out.extend_from_slice(rt_header_hash.as_bytes());
+        out.extend_from_slice(rt_source_hash.as_bytes());
+        out.extend_from_slice(prog_header_hash.as_bytes());
+        out.extend_from_slice(&(units.len() as u64).to_le_bytes());
+        for (name, hash) in units {
+            out.extend_from_slice(&(name.len() as u64).to_le_bytes());
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(hash.as_bytes());
+        }
+        out
+    }
+
+    /// 按文本内容现场计算哈希再序列化（测试/单次调用方便入口）。
+    #[cfg(test)]
     pub fn encode_index(
         rt_header: &str,
         rt_source: &str,
         prog_header: &str,
         units: &[(String, String)],
     ) -> Vec<u8> {
-        let mut out = Vec::new();
-        out.extend_from_slice(SPLIT_INDEX_TAG);
-        out.extend_from_slice(content_hash(rt_header).as_bytes());
-        out.extend_from_slice(content_hash(rt_source).as_bytes());
-        out.extend_from_slice(content_hash(prog_header).as_bytes());
-        out.extend_from_slice(&(units.len() as u64).to_le_bytes());
-        for (name, src) in units {
-            out.extend_from_slice(&(name.len() as u64).to_le_bytes());
-            out.extend_from_slice(name.as_bytes());
-            out.extend_from_slice(content_hash(src).as_bytes());
-        }
-        out
+        let relabel = |pairs: &[(String, String)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(name, src)| (name.clone(), content_hash(src)))
+                .collect()
+        };
+        Self::encode_index_hashes(
+            &content_hash(rt_header),
+            &content_hash(rt_source),
+            &content_hash(prog_header),
+            &relabel(units),
+        )
     }
 
     pub fn decode_index(data: &[u8]) -> Option<SplitIndex> {

@@ -54,3 +54,4 @@
 - [linc-selection-fps-damage-v1.md](linc-selection-fps-damage-v1.md)：Linc 拖选文本只有十几 FPS——选区背景/当前行节点随选区增删打乱 paint 下标，且 damage 把选区行与底部状态栏两处改动并成整窗包围盒；改每行固定透明占位 + 多脏矩形分别裁剪重绘，拖选帧 37–44ms→8ms 常规/14–23ms 跨行，HUD 17→48 FPS。
 - [linc-terminal-scroll-v1.md](linc-terminal-scroll-v1.md)：Linc 终端背景分裂 + 静态假滚动条 + 滚轮反号——统一终端岛 One Dark 底色、移除 `<scroll>` 改接自定义纵向滚动条、`terminal_wheel_lines` 向上为正。
 - [linc-terminal-prompt-bg-v1.md](linc-terminal-prompt-bg-v1.md)：Linc 终端底色与编辑区不一致 / 滚动条不显示 / 命令后提示符慢半秒——公共 `panel_background`、`set_scroll_hover` clamp 仍为 6、PTY pump 绑在 500ms 文件监视 tick 上。
+- [lx-build-linc-speed-v1.md](lx-build-linc-speed-v1.md)：`lx run packages/linc` 冷构建 38.5s→21.4s 的三轮排查——FFI cflags 泄漏、sema move 快照深拷贝、热编解码/图标分派巨型函数 noopt、split 缓存哈希换 SipHash 并后台写入、LPT 派发；附无效的 moved BTreeSet 与全局禁内联等失败尝试。

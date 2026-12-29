@@ -4992,10 +4992,16 @@ fn simple_index_pair(e: &Expr) -> Option<(String, String)> {
 
 /// 识别纯拷贝循环体（已去掉条件计数器自增）：`dst[d] = src[cv]`，
 /// 可选跟随一条 `d = d + 1`。用于降级为 memmove。
-/// 热重载状态编解码函数只在 reload 时执行，编译期却常是巨型生成函数；
-/// 用 optnone/O0 跳过优化可显著缩短 `lx run` 的 C 编译时间。
+/// 生成 C 里显式跳过优化的函数：
+/// - 热重载状态编解码（`*_lx_hot_decode` / `*_lx_hot_encode`）只在 reload 执行；
+/// - lxui 图标路径分派（`*__icons__icon_paths_cpui*`）是巨型字符串 if 链，只在
+///   首次光栅化图标蒙版时查询，结果会进蒙版缓存，不在逐帧绘制热路径上。
+/// 这类函数用 optnone/O0 可显著缩短 `lx run` 的 C 编译时间，不影响运行期热路径。
 fn hot_noopt(cname: &str) -> &'static str {
-    if cname.ends_with("_lx_hot_decode") || cname.ends_with("_lx_hot_encode") {
+    if cname.ends_with("_lx_hot_decode")
+        || cname.ends_with("_lx_hot_encode")
+        || cname.contains("__icons__icon_paths_cpui")
+    {
         "LX_HOT_NOOPT "
     } else {
         ""
