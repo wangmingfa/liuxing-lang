@@ -95,7 +95,8 @@ pub fn input_box(
         shown = text
         color = config.text_color
     }
-    kids.push(Widget::text(Style::default(), shown, config.font_size, color))
+    // 文本行盒取字号高度，让占位符/输入值的可见字形与前置图标在行内垂直居中。
+    kids.push(Widget::text(Style::default().h(config.font_size), shown, config.font_size, color))
     return Widget::container(style, kids)
 }
 

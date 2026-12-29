@@ -264,6 +264,8 @@ pub struct TabMenuState {
     pub menu_w: f32,
     /// 搜索框内的查询文本（每次打开/关闭重置为空）。
     pub search: str,
+    /// 搜索框光标当前亮显（每 CURSOR_BLINK_MS 翻转；输入/打开时重置为亮）。
+    pub search_caret_on: bool,
 }
 
 pub fn tab_menu_state_new(): TabMenuState {
@@ -276,6 +278,7 @@ pub fn tab_menu_state_new(): TabMenuState {
         scroll: 0.0f32,
         menu_w: TAB_MENU_W,
         search: "",
+        search_caret_on: true,
     }
 }
 
@@ -517,6 +520,7 @@ impl TabMenuState {
         self.hover = -1i32
         self.scroll = 0.0f32
         self.search = ""
+        self.search_caret_on = true
     }
 
     /// 关闭菜单；原本未打开返回 false。
@@ -529,6 +533,7 @@ impl TabMenuState {
         self.hover = -1i32
         self.scroll = 0.0f32
         self.search = ""
+        self.search_caret_on = true
         return true
     }
 
@@ -762,10 +767,15 @@ pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f3
     }
     let mut panel_kids: Vec<Widget> = Vec::new()
     if tab_menu_has_search(items) {
-        // 顶部搜索框：打开菜单即自动聚焦（强调色描边 + 常显光标），右侧按钮暂不提供。
+        // 顶部搜索框：打开菜单即自动聚焦（强调色描边 + 白色闪烁光标），右侧按钮暂不提供。
+        // 光标槽位固定占 1pt，闪烁隐藏时用透明底，避免文本左右抖动。
         let mut sk: Vec<Widget> = Vec::new()
         sk.push(single(ui`<icon src="search" size="13" text_color="${theme.muted_foreground}"/>`))
-        sk.push(single(ui`<boxed w="1" h="14" bg="${theme.accent}"/>`))
+        let mut caret_bg = theme.foreground
+        if !menu.search_caret_on {
+            caret_bg = theme.foreground.alpha(0.0f32)
+        }
+        sk.push(single(ui`<boxed w="1" h="14" bg="${caret_bg}"/>`))
         let mut spans: Vec<TextSpan> = Vec::new()
         if menu.search.len() == 0usize {
             let frag = ui`<span text="搜索分支" color="${theme.muted_foreground.alpha(0.75f32)}"/>`
@@ -779,7 +789,8 @@ pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f3
             }
         }
         let fs = ui_text_size(12.0f32)
-        sk.push(single(ui`<rich-spans size="${fs}" wrap="false">...${spans}</rich-spans>`))
+        // 行盒高度取字号（而不是 1.2 倍行高），让字形可见墨迹与图标/光标在行内垂直居中。
+        sk.push(single(ui`<rich-spans size="${fs}" h="${fs}" wrap="false">...${spans}</rich-spans>`))
         panel_kids.push(single(ui`<container direction="row" absolute left="${TAB_MENU_PAD}" top="${TAB_MENU_PAD}" w="${clip_w}" h="${TAB_MENU_SEARCH_BOX_H}" bg="${theme.accent.alpha(0.55f32)}" rounded="7" p="1">
             <container direction="row" w_fill h_fill pl="8" pr="8" gap="6" items_center rounded="6" bg="${theme.background}">...${sk}</container>
         </container>`))

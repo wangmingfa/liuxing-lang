@@ -2174,6 +2174,7 @@ impl Editor {
             return false
         }
         self.global_menu.search = self.global_menu.search + text
+        self.global_menu.search_caret_on = true
         self.global_menu.hover = -1i32
         self.global_menu.scroll = 0.0f32
         return true
@@ -2193,6 +2194,7 @@ impl Editor {
             start = start - 1usize
         }
         self.global_menu.search = q[..start]
+        self.global_menu.search_caret_on = true
         self.global_menu.hover = -1i32
         self.global_menu.scroll = 0.0f32
         return true

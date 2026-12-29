@@ -7316,6 +7316,47 @@ fn check_global_bar() {
     assert(bitems[3].action == GLOBAL_MENU_ACT_PUSH && bitems[3].label == "推送…" && bitems[3].enabled)
     assert(bitems[4].action == GLOBAL_MENU_ACT_NEW_BRANCH && bitems[4].label == "新建分支…" && bitems[4].enabled)
     assert(bitems[5].kind == TAB_MENU_KIND_SEP)
+    // 搜索框光标：白色、可闪烁，且熄灭时只隐藏光标列，不引起占位符/输入文本横向抖动。
+    assert(ged.global_menu.search_caret_on)
+    let brect = tab_menu_rect_w(gr.3, GLOBAL_BAR_H, w, h, &bitems, ged.global_menu.menu_w)
+    let caret_on_bmp = render_frame(&ged, w, h, 1.0f32)
+    ged.global_menu.search_caret_on = false
+    let caret_off_bmp = render_frame(&ged, w, h, 1.0f32)
+    let cx = (brect.x + 34.0f32) as i64
+    let cy = (brect.y + 21.0f32) as i64
+    let ci = ((cy * w as i64 + cx) * 4i64) as usize
+    assert(caret_on_bmp.pixels[ci] != caret_off_bmp.pixels[ci] || caret_on_bmp.pixels[ci + 1usize] != caret_off_bmp.pixels[ci + 1usize] || caret_on_bmp.pixels[ci + 2usize] != caret_off_bmp.pixels[ci + 2usize])
+    // 光标亮时像素是中性白/浅灰（允许小数字子像素混色），而不是强调色蓝。
+    let cr = caret_on_bmp.pixels[ci] as i32
+    let cg = caret_on_bmp.pixels[ci + 1usize] as i32
+    let cb = caret_on_bmp.pixels[ci + 2usize] as i32
+    assert(cr > 100 && cr - cg <= 8 && cr - cg >= -8 && cb - cr <= 16 && cb - cr >= -8)
+    // 搜索框区域内除光标列外无任何像素变化（文本槽位固定，无左右抖动）。
+    let sx0 = (brect.x + 1.0f32) as i64
+    let sx1 = (brect.x + brect.w - 1.0f32) as i64
+    let sy0 = (brect.y + 1.0f32) as i64
+    let sy1 = (brect.y + 40.0f32) as i64
+    let mut my = sy0
+    while my < sy1 {
+        let mut mx = sx0
+        while mx < sx1 {
+            if mx != cx && mx != cx + 1i64 {
+                let mi = ((my * w as i64 + mx) * 4i64) as usize
+                assert(caret_on_bmp.pixels[mi] == caret_off_bmp.pixels[mi] && caret_on_bmp.pixels[mi + 1usize] == caret_off_bmp.pixels[mi + 1usize] && caret_on_bmp.pixels[mi + 2usize] == caret_off_bmp.pixels[mi + 2usize])
+            }
+            mx = mx + 1i64
+        }
+        my = my + 1i64
+    }
+    ged.global_menu.search_caret_on = true
+    // 输入/退格会立即重置光标为亮显并重启闪烁周期。
+    assert(ged.global_menu_type_text("feat"))
+    ged.global_menu.search_caret_on = false
+    assert(ged.global_menu_backspace())
+    assert(ged.global_menu.search_caret_on && ged.global_menu.search == "fea")
+    // 还原空搜索，后续既有搜索断言从空串开始。
+    ged.global_menu.search = ""
+    ged.global_menu.search_caret_on = true
     let mut g_recent = -1i32
     let mut g_local = -1i32
     let mut g_remote = -1i32

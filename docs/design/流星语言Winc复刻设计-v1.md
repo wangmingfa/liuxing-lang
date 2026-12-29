@@ -1422,3 +1422,13 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **统一正文视口与横向滚动条**（`view/scroll.lx`）：新增 `editor_text_viewport_x(ed)=editor_scroll_x+editor_gutter_width(ed)`、`editor_text_viewport_width(ed,width)=editor_scroll_width-editor_gutter_width(ed)`；`editor_h_max_scroll` 与 `editor_hscrollbar_geom` 共用，轨道 `track_x=editor_text_viewport_x+SCROLLBAR_INSET`、`track_w=viewport-2*SCROLLBAR_INSET`，拇指比例与拖拽映射同源，滚动条不再进入行号栏。
 - **折叠图标与命中**（`view/editor/fold.lx`）：常量 `FOLD_ICON_LEFT` 改为函数 `fold_icon_left(gutter_w)=gutter_w - CHAR_WIDTH - FOLD_ICON_SIZE*0.5`，图标始终居中在动态行号栏最后两列槽内；`fold_toggle_hit_at` 沿用动态宽度，右边界改为半开 `[x0,x1)` 不侵占正文首列。`view/shell.lx` 移除未使用的 `FOLD_ICON_LEFT` 导入。
 - **回归**：`interaction_check::check_horizontal_scroll` 断言轨道起点在正文视口内/宽度不超过视口/拇指起点不低于轨道起点、行号栏内 x 不命中横向滚动条，且悬停显示滚动条前后行号栏像素不变；新增 `check_dynamic_gutter_and_hscrollbar` 覆盖位数边界（9/999/1000/9999/10000）、99 行默认宽、1000 行加宽到 8 列后正文左缘/横向视口/折叠槽跟随、折叠右边界半开、切回短文档宽度回缩；无头 1100×760（1002 行）与 800×500（32 行）快照确认动态宽度与对齐。踩坑见 `docs/pitfalls/linc-gutter-dynamic-width-hscrollbar-v1.md`。
+
+
+## 101. 2026-12-29 分支菜单搜索框光标白色闪烁与占位符垂直居中
+
+- **问题**：全局顶栏分支菜单顶部搜索框的占位符偏上、光标为强调蓝且静态常亮不闪烁。
+- **修复**：
+  - `tab_bar.lx::TabMenuState` 新增 `search_caret_on: bool`（默认/`open_at`/`close_menu` 重置 true）；`tab_menu_overlay` 光标 `<boxed>` 背景改用 `theme.foreground`（暗色主题 `#f4f4f5` 白色系），熄灭时用 `theme.foreground.alpha(0)` 但保留 1pt 槽位避免文本横移。
+  - `app.lx::linc_on_tick` 的 530ms 光标闪烁节拍在 `global_menu_search_active()` 时翻转 `global_menu.search_caret_on` 并请求重绘；`blink_activity`（按键/IME/菜单/鼠标按下）同步重置为亮显；`editor.lx::global_menu_type_text`/`global_menu_backspace` 重置为亮显。
+  - 搜索框占位符/输入文本 `<rich-spans>` 增加 `h="${fs}"`，把 1.2 倍行高盒改为字号高的紧凑盒，抵消基线在 1.2 行高下造成的可见墨迹上偏约 1.2pt，使文字与 `search` 图标、光标垂直居中；`lxui::form_control::input_box` 文本同样使用 `Style::default().h(config.font_size)`。
+- **回归**：`interaction_check::check_global_bar` 增加搜索光标像素颜色/显隐切换无文本抖动/输入退格重置光标断言；验证 `lx check packages/linc packages/lxui` 297 passed、`interaction_check=ok`、`lx fmt --check`、`cargo fmt --all --check` 与文档校验通过。

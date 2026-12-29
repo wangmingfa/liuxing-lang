@@ -805,6 +805,11 @@ fn linc_on_tick(st: &mut LincState, now_ms: i64): TickResult {
             st.ed.cursor_blink_on = !st.ed.cursor_blink_on
             render_needed = true
         }
+        if st.ed.global_menu_search_active() {
+            let next_caret = !st.ed.global_menu.search_caret_on
+            st.ed.global_menu.search_caret_on = next_caret
+            render_needed = true
+        }
     }
     let sidebar_anim_was_active = st.ed.sidebar_anim_active
     let sidebar_anim_step = st.ed.step_sidebar_anim(now_ms)
@@ -946,6 +951,10 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         st.last_blink_ms = now
         if !st.ed.cursor_blink_on {
             st.ed.cursor_blink_on = true
+            blink_redraw_needed = true
+        }
+        if st.ed.global_menu.open && !st.ed.global_menu.search_caret_on {
+            st.ed.global_menu.search_caret_on = true
             blink_redraw_needed = true
         }
     }
