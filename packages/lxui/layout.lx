@@ -1943,6 +1943,8 @@ copy struct WidthEntry {
 pub struct BuildCtx {
     pub width: f32,
     pub height: f32,
+    /// 当前帧渲染缩放（逻辑点→物理像素；Retina 通常 2.0，普通屏/离屏默认 1.0）。
+    pub scale: f32,
     pub frame: u64,
     pub passes: i32,
     pub relayout: bool,
@@ -1957,6 +1959,7 @@ impl BuildCtx {
         return BuildCtx {
             width: width,
             height: height,
+            scale: 1.0f32,
             frame: 0u64,
             passes: 0,
             relayout: false,

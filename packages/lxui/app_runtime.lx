@@ -514,6 +514,9 @@ fn render_slot_into(slot: &mut RuntimeSlot, now_ms: i64) {
         return
     }
     let mut ctx = BuildCtx::new(slot.width, slot.height)
+    if slot.scale > 0.0f32 {
+        ctx.scale = slot.scale
+    }
     let first = build_frame_themed(&mut ctx, &mut slot.app, &mut slot.theme, build_dyn_app)
     let mut root = first.0
     let tree = first.1

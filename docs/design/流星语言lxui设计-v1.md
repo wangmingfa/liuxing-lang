@@ -2554,3 +2554,10 @@ PROGRESS 293 引入 `glyph_scaled_cache` 时键只有（码点, 目标字号桶�
 - **字体接入**：示例内置与 Linc `textfont.lx` 同口径的轻量系统字体初始化（`lxpf::font` 加载 SF Mono / 系统界面字体 / Hiragino Sans GB 中文回退并注册 `set_glyph_provider`），离屏截图与真实窗口都能正常渲染中文；非 macOS 或加载失败时静默回退 lxui 内置点阵/占位块。
 - **回归与验证**：`./target/debug/lx run packages/lxui/examples/gallery_demo/main.lx -- --verify` 输出 `gallery_demo=ok|count=95|categories=7|rendered=95`（逐个构建并离屏渲染 95 个预览）；`--shot` 输出 `gallery_demo=ok|shot=<path>|selected=<id>` 并写出 PNG；`crates/lx/tests/lxui.rs::gallery_demo_lists_all_controls_and_renders_previews` 回归。
 
+
+### 7.202 gallery_demo 交通灯避让、滚动条与缩放滚动修复
+
+- **问题**：① macOS 全尺寸内容视图下默认交通灯（左上 x=7/y=6，14×16）与侧栏品牌区（y=18..50）重叠；② 鼠标 hover 到「文本」却高亮下方「切换按钮」；③ 侧栏与主内容区域没有滚动条。
+- **根因**：`scroll_to(x, y)` 的偏移口径是物理像素，gallery 直接把逻辑滚动量传入，Retina（scale=2）下视觉只滚了一半而 `nav_hit` 仍按完整逻辑量换算，导致 hover 命中行下移约一半滚动距离；同时 gallery 用 `container(...).scroll_to` 手写位移，其 `Content::Container` 不绘制滚动条（只有 `Widget::scroll` 的 `Content::Scroll` 才画）。
+- **修复**：`BuildCtx`（`layout.lx`）新增 `pub scale: f32`（默认 1.0），`app_runtime.lx::render_slot_into` 在构建前写入 `slot.scale`，应用构建回调可直接按 DPI 换算；gallery 新增 `scroll_px(logical, scale)` 并用于 `nav_scroll`/`main_scroll` 的 `scroll_to`，滚轮与 `nav_hit` 仍用逻辑坐标，视觉与命中恢复一致；侧栏导航改用 `Widget::scroll(v1(nav_inner)).w_fill().h_fill()`（主内容有溢出时同样包 `Widget::scroll`），由 lxui 原生绘制右侧滚动条；侧栏品牌区顶部新增 `SIDEBAR_TOP_SAFE=28` 并在 `SIDEBAR_HEAD_H=82` 内下移内容，交通灯下方留白不与 logo/标题重叠。
+- **回归与验证**：`--verify` 增加几何自检（`SIDEBAR_TOP_SAFE>=22`、`SIDEBAR_HEAD_H==SIDEBAR_TOP_SAFE+SIDEBAR_BRAND_H`、`scroll_px(100,2)==200`、滚动后 `nav_hit` 命中不为空）；`lx check packages/lxui` 222 passed、`--verify` 输出 `gallery_demo=ok|count=95|categories=7|rendered=95`、`--shot /tmp/gallery_alert.png alert` 截图确认侧栏滚动条可见且品牌区位于交通灯下方。

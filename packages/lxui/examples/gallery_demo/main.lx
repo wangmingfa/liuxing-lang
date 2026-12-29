@@ -61,7 +61,10 @@ use core::file::write_bytes
 const WIN_W: f32 = 1240.0f32
 const WIN_H: f32 = 860.0f32
 const SIDEBAR_W: f32 = 268.0f32
-const SIDEBAR_HEAD_H: f32 = 68.0f32
+/// macOS 沉浸式标题栏交通灯占用的左上安全区；侧栏品牌区下移避让，避免重叠。
+const SIDEBAR_TOP_SAFE: f32 = 28.0f32
+const SIDEBAR_BRAND_H: f32 = 54.0f32
+const SIDEBAR_HEAD_H: f32 = 82.0f32
 const TOPBAR_H: f32 = 56.0f32
 const NAV_PAD: f32 = 8.0f32
 const CAT_H: f32 = 34.0f32
@@ -346,6 +349,11 @@ fn nav_max_scroll(win_h: f32): f32 {
         return m
     }
     return 0.0f32
+}
+
+/// 逻辑滚动量换算为 `scroll_to` 需要的物理像素偏移（Retina 下 scale=2）。
+fn scroll_px(logical: f32, scale: f32): i32 {
+    return (logical * scale) as i32
 }
 
 fn clamp_f(v: f32, lo: f32, hi: f32): f32 {
@@ -1090,13 +1098,14 @@ fn preview_for(id: str, t: &Theme): Widget {
 
 // ---- 侧栏 / 主区构建 ----
 
-fn build_sidebar(s: &GalleryState, t: &Theme, height: f32): Widget {
+fn build_sidebar(s: &GalleryState, t: &Theme, height: f32, scale: f32): Widget {
     let logo_st = Style::row().w(32.0f32).h(32.0f32).rounded(8.0f32).bg(c_accent()).items_center().justify_center()
     let logo = Widget::container(logo_st, v1(Widget::text(Style::default(), "L", 17.0f32, c_white()).font_semibold()))
     let title = Widget::text(Style::default(), "lxui", 17.0f32, c_text()).font_semibold()
     let sub = Widget::text(Style::default(), "UI Gallery · 95 个控件", 10.5f32, c_muted())
     let title_col = Widget::column(1.0f32, 0.0f32, v2(title, sub))
-    let header = Widget::container(Style::row().w_fill().h(SIDEBAR_HEAD_H).px(20.0f32).gap(11.0f32).items_center(), v2(logo, title_col))
+    // 顶部留出 SIDEBAR_TOP_SAFE 避开 macOS 交通灯，品牌内容落在下方 SIDEBAR_BRAND_H 区域居中。
+    let header = Widget::container(Style::row().w_fill().h(SIDEBAR_HEAD_H).px(20.0f32).pt(SIDEBAR_TOP_SAFE).gap(11.0f32).items_center(), v2(logo, title_col))
 
     let cats = all_categories()
     let mut nav_kids: Vec<Widget> = Vec::new()
@@ -1128,8 +1137,15 @@ fn build_sidebar(s: &GalleryState, t: &Theme, height: f32): Widget {
         }
         ci = ci + 1
     }
-    let nav_inner = Widget::container(Style::column().w_fill().py(NAV_PAD).px(10.0f32), nav_kids).scroll_to(0, s.nav_scroll as i32)
-    let nav_view = Widget::container(Style::column().w_fill().h(height - SIDEBAR_HEAD_H).overflow_hidden(), v1(nav_inner))
+    let nav_inner = Widget::container(Style::column().w_fill().py(NAV_PAD).px(10.0f32), nav_kids)
+    // 滚动容器使用 Widget::scroll（Content::Scroll）才会绘制滚动条；scroll_to 偏移为物理像素，
+    // 逻辑滚动量必须按 scale 换算，否则 Retina 下视觉偏移只有一半，鼠标 hover 会命中到更下面的行。
+    let nav_body = if nav_max_scroll(height) > 0.0f32 {
+        Widget::scroll(v1(nav_inner)).w_fill().h_fill().scroll_to(0, scroll_px(s.nav_scroll, scale))
+    } else {
+        nav_inner
+    }
+    let nav_view = Widget::container(Style::column().w_fill().h(height - SIDEBAR_HEAD_H).overflow_hidden(), v1(nav_body))
     let sidebar = Widget::container(Style::column().w(SIDEBAR_W).h(height).bg(c_white()).items_start(), v2(header, nav_view))
     return sidebar
 }
@@ -1153,7 +1169,7 @@ fn build_code_block(item: &GalleryItem): Widget {
     return Widget::container(Style::column().w_fill().gap(8.0f32), v2(header_row, code_box))
 }
 
-fn build_main(s: &GalleryState, t: &Theme, width: f32, height: f32): Widget {
+fn build_main(s: &GalleryState, t: &Theme, width: f32, height: f32, scale: f32): Widget {
     let item = item_at(s.selected)
     let cat = category_of(item.id)
     let crumb_text = Widget::text(Style::default(), `组件 / ${cat} / ${item.name}`, 12.5f32, c_muted())
@@ -1172,21 +1188,27 @@ fn build_main(s: &GalleryState, t: &Theme, width: f32, height: f32): Widget {
 
     let code_card = Widget::container(Style::column().w_fill().p(18.0f32).bg(c_white()).rounded(12.0f32).border(1.0f32, c_line()), v1(build_code_block(&item)))
 
-    let content = Widget::container(Style::column().w_fill().px(32.0f32).py(26.0f32).gap(18.0f32), v3(head_col, preview_card, code_card)).scroll_to(0, s.main_scroll as i32)
-    let viewport = Widget::container(Style::column().w_fill().h(height - TOPBAR_H).overflow_hidden(), v1(content))
+    let content = Widget::container(Style::column().w_fill().px(32.0f32).py(26.0f32).gap(18.0f32), v3(head_col, preview_card, code_card))
+    let lines = item.code.split("\n").collect().len()
+    let viewport_kid = if main_max_scroll(height, lines) > 0.0f32 {
+        Widget::scroll(v1(content)).w_fill().h_fill().scroll_to(0, scroll_px(s.main_scroll, scale))
+    } else {
+        content
+    }
+    let viewport = Widget::container(Style::column().w_fill().h(height - TOPBAR_H).overflow_hidden(), v1(viewport_kid))
     return Widget::container(Style::column().w(width - SIDEBAR_W).h(height).bg(c_page()).items_start(), v2(topbar, viewport))
 }
 
-fn build_gallery(s: &GalleryState, t: &Theme, width: f32, height: f32): Widget {
-    let sidebar = build_sidebar(s, t, height)
-    let main = build_main(s, t, width, height)
+fn build_gallery(s: &GalleryState, t: &Theme, width: f32, height: f32, scale: f32): Widget {
+    let sidebar = build_sidebar(s, t, height, scale)
+    let main = build_main(s, t, width, height, scale)
     let root = Widget::container(Style::row().w(width).h(height).bg(c_page()).items_start(), v2(sidebar, main))
     return root.with_theme(*t)
 }
 
 fn gallery_view(ctx: &mut BuildCtx, s: &mut GalleryState, rt: &mut ThemeRuntime): Widget {
     let t = gallery_theme()
-    return build_gallery(s, &t, ctx.width, ctx.height)
+    return build_gallery(s, &t, ctx.width, ctx.height, ctx.scale)
 }
 
 fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
@@ -1378,6 +1400,16 @@ fn main() {
     let argv = args()
     let mut state = GalleryState { selected: item_index_of("button"), nav_scroll: 0.0f32, main_scroll: 0.0f32, hover: -1i64 }
     if argv.len() > 0usize && argv[0] == "--verify" {
+        // 几何自检：品牌区避让交通灯、滚动偏移按 scale 换算（Retina 下不丢一半），
+        // 滚动后导航命中仍落在逻辑坐标对应行。
+        assert(SIDEBAR_HEAD_H == SIDEBAR_TOP_SAFE + SIDEBAR_BRAND_H)
+        assert(SIDEBAR_TOP_SAFE >= 22.0f32)
+        assert(scroll_px(100.0f32, 1.0f32) == 100i32)
+        assert(scroll_px(100.0f32, 2.0f32) == 200i32)
+        let probe_scroll = nav_scroll_for_index(item_index_of("alert"), WIN_H)
+        assert(probe_scroll > 0.0f32)
+        let probe_y = SIDEBAR_HEAD_H + NAV_PAD + ITEM_H * 0.5f32
+        assert(nav_hit(probe_y, probe_scroll) >= 0i64)
         let cats = all_categories()
         let flat = flatten_items()
         let t = gallery_theme()
@@ -1399,7 +1431,7 @@ fn main() {
         }
         state.nav_scroll = nav_scroll_for_index(state.selected, WIN_H)
         let t = gallery_theme()
-        let root = build_gallery(&state, &t, WIN_W, WIN_H)
+        let root = build_gallery(&state, &t, WIN_W, WIN_H, 1.0f32)
         let bmp = render_widget(&root, WIN_W, WIN_H, c_page(), &t, 1.0f32)
         let png = png_encode(&bmp)
         let path = argv[1]
