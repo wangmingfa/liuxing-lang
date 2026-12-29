@@ -432,6 +432,11 @@ use linc::terminal_panel::terminal_panel_title
 use linc::view::layout::main_island_width
 use linc::terminal::terminal_new
 use linc::terminal::terminal_feed
+use linc::terminal::terminal_resize
+use linc::terminal::terminal_snapshot_lines
+use linc::terminal::terminal_screen_lines
+use linc::terminal::terminal_screen_cell
+use linc::terminal::TermColor
 use linc::terminal_panel::terminal_cols_for_width
 use linc::terminal_panel::terminal_rows_for_height
 use linc::view::layout::workspace_height
@@ -5301,6 +5306,125 @@ fn check_terminal_scroll() {
     assert(ed.terminals[ed.terminal_active].model.scroll_offset == 0usize)
 }
 
+/// 终端 resize 重排回归：主屏宽度变化时合并软换行重排、缩窄再拉宽不丢内容、
+/// 硬换行不误合并、宽字符边界、光标续打与回滚区上限。
+fn check_terminal_resize_reflow() {
+    // 1) 拉宽：旧断行合并为整行，着色样式随单元保留。
+    let mut t = terminal_new(10usize, 4usize, 100usize)
+    let bytes = "0123456789\u{1b}[31mABCDEFGHIJ\u{1b}[0m\r\n".to_bytes()
+    let _ = terminal_feed(&mut t, &bytes[..])
+    let before = terminal_snapshot_lines(&t)
+    assert(before[0] == "0123456789")
+    assert(before[1] == "ABCDEFGHIJ")
+    terminal_resize(&mut t, 30usize, 4usize)
+    let after = terminal_snapshot_lines(&t)
+    assert(after.len() == 4usize)
+    assert(after[0] == "0123456789ABCDEFGHIJ")
+    assert(after[1] == "")
+    let c0 = terminal_screen_cell(&t, 0usize, 0usize)
+    let c10 = terminal_screen_cell(&t, 0usize, 10usize)
+    match c0.fg {
+        TermColor::Default => {},
+        _ => assert(false),
+    }
+    match c10.fg {
+        TermColor::Indexed(idx) => { assert(idx == 1i32) },
+        _ => assert(false),
+    }
+
+    // 2) 缩窄再拉宽不丢内容，重排后继续打印落在原光标位置。
+    let mut t2 = terminal_new(20usize, 4usize, 100usize)
+    let b2 = "abcdefghijklmnopqrstuvwxy".to_bytes()
+    let _ = terminal_feed(&mut t2, &b2[..])
+    terminal_resize(&mut t2, 8usize, 10usize)
+    let s1 = terminal_screen_lines(&t2)
+    assert(s1[0] == "abcdefgh")
+    assert(s1[1] == "ijklmnop")
+    assert(s1[2] == "qrstuvwx")
+    assert(s1[3] == "y")
+    terminal_resize(&mut t2, 20usize, 10usize)
+    let s2 = terminal_screen_lines(&t2)
+    assert(s2[0] == "abcdefghijklmnopqrst")
+    assert(s2[1] == "uvwxy")
+    let z = "z".to_bytes()
+    let _ = terminal_feed(&mut t2, &z[..])
+    let s3 = terminal_screen_lines(&t2)
+    assert(s3[1] == "uvwxyz")
+
+    // 3) 硬换行（CRLF）后的独立行不能被误合并。
+    let mut t3 = terminal_new(10usize, 5usize, 50usize)
+    let b3 = "12345\r\n67890\r\n".to_bytes()
+    let _ = terminal_feed(&mut t3, &b3[..])
+    terminal_resize(&mut t3, 30usize, 5usize)
+    let s3b = terminal_snapshot_lines(&t3)
+    assert(s3b[0] == "12345")
+    assert(s3b[1] == "67890")
+
+    // 4) 宽字符（中文）跨软换行：拉宽合并、缩窄按整字符折行且尾部填充不挤掉首行。
+    let mut t4 = terminal_new(6usize, 5usize, 100usize)
+    let b4 = "abcde中x".to_bytes()
+    let _ = terminal_feed(&mut t4, &b4[..])
+    let w0 = terminal_screen_lines(&t4)
+    assert(w0[0] == "abcde")
+    assert(w0[1] == "中x")
+    terminal_resize(&mut t4, 10usize, 5usize)
+    let w1 = terminal_screen_lines(&t4)
+    assert(w1[0] == "abcde中x")
+    terminal_resize(&mut t4, 6usize, 5usize)
+    let w2 = terminal_screen_lines(&t4)
+    assert(w2[0] == "abcde")
+    assert(w2[1] == "中x")
+    assert(terminal_snapshot_lines(&t4).len() == 5usize)
+
+    // 5) 恰好写满一行（wrap_pending）时拉宽：光标保留在文末，续打不覆盖末字符。
+    let mut t5 = terminal_new(5usize, 3usize, 50usize)
+    let b5 = "12345".to_bytes()
+    let _ = terminal_feed(&mut t5, &b5[..])
+    terminal_resize(&mut t5, 10usize, 3usize)
+    let b6 = "6".to_bytes()
+    let _ = terminal_feed(&mut t5, &b6[..])
+    let f1 = terminal_screen_lines(&t5)
+    assert(f1[0] == "123456")
+    terminal_resize(&mut t5, 5usize, 3usize)
+    let b7 = "7".to_bytes()
+    let _ = terminal_feed(&mut t5, &b7[..])
+    let f2 = terminal_screen_lines(&t5)
+    assert(f2[0] == "12345")
+    assert(f2[1] == "67")
+
+    // 6) 缩窄使内容超过行数时进入回滚区并遵守 scrollback_limit；满行末尾续打仍连续。
+    let mut t6 = terminal_new(100usize, 2usize, 3usize)
+    let b8 = "abcdefghijklmnopqrstuvwxyz0123".to_bytes()
+    let _ = terminal_feed(&mut t6, &b8[..])
+    terminal_resize(&mut t6, 5usize, 2usize)
+    let s6 = terminal_snapshot_lines(&t6)
+    assert(s6.len() == 5usize)
+    assert(s6[0] == "fghij")
+    assert(s6[1] == "klmno")
+    assert(s6[2] == "pqrst")
+    assert(s6[3] == "uvwxy")
+    assert(s6[4] == "z0123")
+    let b9 = "4".to_bytes()
+    let _ = terminal_feed(&mut t6, &b9[..])
+    let s6b = terminal_snapshot_lines(&t6)
+    assert(s6b.len() == 5usize)
+    assert(s6b[3] == "z0123")
+    assert(s6b[4] == "4")
+
+    // 7) 仅高度变化：保留既有行，不触发横向重排。
+    let mut t7 = terminal_new(10usize, 4usize, 20usize)
+    let b10 = "l1\r\nl2\r\nl3\r\nl4\r\nl5".to_bytes()
+    let _ = terminal_feed(&mut t7, &b10[..])
+    terminal_resize(&mut t7, 10usize, 7usize)
+    let s7 = terminal_screen_lines(&t7)
+    assert(s7.len() == 7usize)
+    assert(s7[3] == "l5")
+    terminal_resize(&mut t7, 10usize, 3usize)
+    let s7b = terminal_snapshot_lines(&t7)
+    let s7last = s7b[s7b.len() - 1usize]
+    assert(s7last == "l5")
+}
+
 /// 终端独立岛 + 状态栏终端图标入口回归：状态栏图标命中与 hover、终端可见时编辑区收缩、
 /// 终端岛与主编辑岛之间露出 ISLAND_GAP 窗口底色、状态栏图标随可见性/悬停变色。
 fn check_terminal_island() {
@@ -7875,6 +7999,7 @@ fn main() {
     check_island_gap_resize()
     check_terminal_text_style()
     check_terminal_scroll()
+    check_terminal_resize_reflow()
     check_terminal_tabs()
     check_wheel_hover_regions()
     check_git_log_status_button()

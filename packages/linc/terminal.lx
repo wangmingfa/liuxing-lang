@@ -105,6 +105,10 @@ pub struct Terminal {
     pub lines: Vec<Vec<TermCell>>,
     /// 主屏回滚缓冲（最旧行在 0）。
     pub scrollback: Vec<Vec<TermCell>>,
+    /// 活动屏每行的软换行标记：1=该行由自动换行连接到下一物理行（resize 时重排用）。
+    pub line_wrap: Vec<u8>,
+    /// 回滚区每行的软换行标记（与 `scrollback` 等长）。
+    pub scrollback_wrap: Vec<u8>,
     pub cursor_row: usize,
     pub cursor_col: usize,
     pub cursor_visible: bool,
@@ -150,6 +154,7 @@ pub struct Terminal {
     saved_attr: TermAttr,
 
     saved_main_lines: Vec<Vec<TermCell>>,
+    saved_main_wrap: Vec<u8>,
     saved_main_cursor_row: usize,
     saved_main_cursor_col: usize,
     saved_main_scroll_top: usize,
@@ -306,6 +311,89 @@ fn remove_line(lines: &mut Vec<Vec<TermCell>>, idx: usize): Vec<TermCell> {
     }
 }
 
+fn pop_line(lines: &mut Vec<Vec<TermCell>>): Vec<TermCell> {
+    match lines.pop() {
+        Some(row) => {
+            return row
+        },
+        None => {
+            return Vec::new()
+        },
+    }
+}
+
+fn remove_flag(flags: &mut Vec<u8>, idx: usize): u8 {
+    match flags.remove(idx) {
+        Some(v) => {
+            return v
+        },
+        None => {
+            return 0u8
+        },
+    }
+}
+
+fn pop_flag(flags: &mut Vec<u8>): u8 {
+    match flags.pop() {
+        Some(v) => {
+            return v
+        },
+        None => {
+            return 0u8
+        },
+    }
+}
+
+fn is_default_cell(cell: TermCell): bool {
+    if cell.ch != ' ' || cell.width != 1u8 {
+        return false
+    }
+    match cell.fg {
+        TermColor::Default => {},
+        _ => { return false },
+    }
+    match cell.bg {
+        TermColor::Default => {},
+        _ => { return false },
+    }
+    if cell.attr.bold || cell.attr.dim || cell.attr.italic || cell.attr.underline || cell.attr.blink || cell.attr.reverse || cell.attr.hidden || cell.attr.strike {
+        return false
+    }
+    return true
+}
+
+fn is_blank_row(row: &Vec<TermCell>): bool {
+    let mut i = 0usize
+    while i < row.len() {
+        if !is_default_cell(row[i]) {
+            return false
+        }
+        i = i + 1usize
+    }
+    return true
+}
+
+fn set_grid_cell(rows: &mut Vec<Vec<TermCell>>, row_idx: usize, col: usize, cell: TermCell) {
+    if row_idx < rows.len() {
+        if col < rows[row_idx].len() {
+            rows[row_idx][col] = cell
+        }
+    }
+}
+
+/// 逻辑行尾部只裁掉默认空白填充格（保留普通空格/带背景/带属性的内容）。
+fn trim_row_end(row: &Vec<TermCell>): usize {
+    let mut n = row.len()
+    while n > 0usize {
+        if is_default_cell(row[n - 1usize]) {
+            n = n - 1usize
+        } else {
+            break
+        }
+    }
+    return n
+}
+
 impl Terminal {
     /// 新建终端（cols/rows 为 0 时取 80×24，回滚上限 0 时取 5000）。
     fn new(cols: usize, rows: usize, scrollback_limit: usize): Terminal {
@@ -325,6 +413,8 @@ impl Terminal {
             scrollback_limit: sb,
             lines: lines,
             scrollback: Vec::new(),
+            line_wrap: Vec::filled(r, 0u8),
+            scrollback_wrap: Vec::new(),
             cursor_row: 0usize,
             cursor_col: 0usize,
             cursor_visible: true,
@@ -355,6 +445,7 @@ impl Terminal {
             saved_bg: TermColor::Default,
             saved_attr: TermAttr::none(),
             saved_main_lines: Vec::new(),
+            saved_main_wrap: Vec::new(),
             saved_main_cursor_row: 0usize,
             saved_main_cursor_col: 0usize,
             saved_main_scroll_top: 0usize,
@@ -373,6 +464,15 @@ impl Terminal {
 
     fn new_cell(&self, ch: char, width: u8): TermCell {
         return TermCell { ch: ch, width: width, fg: self.fg, bg: self.bg, attr: self.attr }
+    }
+
+    fn set_line_wrap(&mut self, row: usize, v: u8) {
+        while self.line_wrap.len() < self.lines.len() {
+            self.line_wrap.push(0u8)
+        }
+        if row < self.line_wrap.len() {
+            self.line_wrap[row] = v
+        }
     }
 
     /// 当前活动屏幕行文本（行尾空格已裁掉）。
@@ -604,13 +704,15 @@ impl Terminal {
         }
     }
 
-    fn push_scrollback_line(&mut self, line: Vec<TermCell>) {
+    fn push_scrollback_line(&mut self, line: Vec<TermCell>, wrapped: u8) {
         if self.scrollback_limit == 0usize {
             return
         }
         self.scrollback.push(line)
+        self.scrollback_wrap.push(wrapped)
         while self.scrollback.len() > self.scrollback_limit {
             let _ = self.scrollback.remove(0)
+            let _ = self.scrollback_wrap.remove(0)
             self.trim_selection_line()
         }
         if self.scroll_offset > self.scrollback.len() {
@@ -695,6 +797,8 @@ impl Terminal {
         }
         if self.wrap_pending {
             if self.auto_wrap {
+                let wr = self.cursor_row
+                self.set_line_wrap(wr, 1u8)
                 self.cursor_col = 0usize
                 self.index_down()
             } else {
@@ -704,6 +808,8 @@ impl Terminal {
         }
         if width == 2u8 && self.cursor_col + 2usize > self.cols {
             if self.auto_wrap && self.cursor_col > 0usize {
+                let wr = self.cursor_row
+                self.set_line_wrap(wr, 1u8)
                 self.cursor_col = 0usize
                 self.index_down()
             } else {
@@ -769,10 +875,12 @@ impl Terminal {
         let mut k = 0usize
         while k < count {
             let removed = remove_line(&mut self.lines, top)
+            let wf = remove_flag(&mut self.line_wrap, top)
             let blank = self.blank_row()
             self.lines.insert(bottom, blank)
+            self.line_wrap.insert(bottom, 0u8)
             if !self.alt_active && full {
-                self.push_scrollback_line(removed)
+                self.push_scrollback_line(removed, wf)
             }
             k = k + 1usize
         }
@@ -788,8 +896,10 @@ impl Terminal {
         let mut k = 0usize
         while k < count {
             let _ = remove_line(&mut self.lines, bottom)
+            let _ = remove_flag(&mut self.line_wrap, bottom)
             let blank = self.blank_row()
             self.lines.insert(top, blank)
+            self.line_wrap.insert(top, 0u8)
             k = k + 1usize
         }
     }
@@ -826,10 +936,13 @@ impl Terminal {
             return
         }
         self.saved_main_lines = Vec::new()
+        self.saved_main_wrap = Vec::new()
         while self.lines.len() > 0usize {
             let row = remove_line(&mut self.lines, 0)
             self.saved_main_lines.push(row)
+            self.saved_main_wrap.push(remove_flag(&mut self.line_wrap, 0))
         }
+        self.line_wrap = Vec::new()
         self.saved_main_cursor_row = self.cursor_row
         self.saved_main_cursor_col = self.cursor_col
         self.saved_main_scroll_top = self.scroll_top
@@ -840,6 +953,7 @@ impl Terminal {
         while r < self.rows {
             let blank = self.blank_row()
             self.lines.push(blank)
+            self.line_wrap.push(0u8)
             r = r + 1usize
         }
         self.cursor_row = 0usize
@@ -856,9 +970,11 @@ impl Terminal {
         while self.lines.len() > 0usize {
             let _ = self.lines.remove(0)
         }
+        self.line_wrap = Vec::new()
         while self.saved_main_lines.len() > 0usize {
             let row = remove_line(&mut self.saved_main_lines, 0)
             self.lines.push(row)
+            self.line_wrap.push(remove_flag(&mut self.saved_main_wrap, 0))
         }
         self.cursor_row = clamp_usize(self.saved_main_cursor_row, self.rows - 1usize)
         self.cursor_col = clamp_usize(self.saved_main_cursor_col, self.cols - 1usize)
@@ -985,10 +1101,12 @@ impl Terminal {
             let mut r = 0usize
             while r < rows {
                 self.lines[r] = Vec::filled(cols, blank)
+                self.set_line_wrap(r, 0u8)
                 r = r + 1usize
             }
             if mode == 3i64 {
                 self.scrollback = Vec::new()
+                self.scrollback_wrap = Vec::new()
                 self.scroll_offset = 0usize
                 self.selection = TermSelection::none()
             }
@@ -996,14 +1114,18 @@ impl Terminal {
             let mut r = 0usize
             while r < cr {
                 self.clear_row_range(r, 0usize, cols)
+                self.set_line_wrap(r, 0u8)
                 r = r + 1usize
             }
             self.clear_row_range(cr, 0usize, cc + 1usize)
+            self.set_line_wrap(cr, 0u8)
         } else {
             self.clear_row_range(cr, cc, cols)
+            self.set_line_wrap(cr, 0u8)
             let mut r = cr + 1usize
             while r < rows {
                 self.clear_row_range(r, 0usize, cols)
+                self.set_line_wrap(r, 0u8)
                 r = r + 1usize
             }
         }
@@ -1015,10 +1137,18 @@ impl Terminal {
         let cols = self.cols
         if mode == 2i64 {
             self.clear_row_range(cr, 0usize, cols)
+            self.set_line_wrap(cr, 0u8)
+            if cr > 0usize {
+                self.set_line_wrap(cr - 1usize, 0u8)
+            }
         } else if mode == 1i64 {
             self.clear_row_range(cr, 0usize, cc + 1usize)
+            if cr > 0usize {
+                self.set_line_wrap(cr - 1usize, 0u8)
+            }
         } else {
             self.clear_row_range(cr, cc, cols)
+            self.set_line_wrap(cr, 0u8)
         }
     }
 
@@ -1071,11 +1201,17 @@ impl Terminal {
         }
         let bottom = clamp_usize(self.scroll_bottom, self.rows - 1usize)
         let count = if n > self.rows { self.rows } else { n }
+        if self.cursor_row > 0usize {
+            let crp = self.cursor_row - 1usize
+            self.set_line_wrap(crp, 0u8)
+        }
         let mut k = 0usize
         while k < count {
             let _ = remove_line(&mut self.lines, bottom)
+            let _ = remove_flag(&mut self.line_wrap, bottom)
             let blank = self.blank_row()
             self.lines.insert(self.cursor_row, blank)
+            self.line_wrap.insert(self.cursor_row, 0u8)
             k = k + 1usize
         }
     }
@@ -1086,11 +1222,17 @@ impl Terminal {
         }
         let bottom = clamp_usize(self.scroll_bottom, self.rows - 1usize)
         let count = if n > self.rows { self.rows } else { n }
+        if self.cursor_row > 0usize {
+            let crp = self.cursor_row - 1usize
+            self.set_line_wrap(crp, 0u8)
+        }
         let mut k = 0usize
         while k < count {
             let _ = remove_line(&mut self.lines, self.cursor_row)
+            let _ = remove_flag(&mut self.line_wrap, self.cursor_row)
             let blank = self.blank_row()
             self.lines.insert(bottom, blank)
+            self.line_wrap.insert(bottom, 0u8)
             k = k + 1usize
         }
     }
@@ -1501,35 +1643,258 @@ impl Terminal {
         // 忽略未完成的 UTF-8 尾巴；下次 feed 继续
     }
 
-    /// 调整终端尺寸（保留内容、补/裁列）；滚动区域重置为全屏。
+    /// 调整终端尺寸：主屏宽度变化时按逻辑行重排（合并旧软换行再按新列数折行）；
+    /// 备用屏与仅高度变化保持补/裁语义；滚动区域重置为全屏。
     fn resize(&mut self, cols: usize, rows: usize) {
         let new_c = if cols == 0usize { 1usize } else { cols }
         let new_r = if rows == 0usize { 1usize } else { rows }
         let old_c = self.cols
         let old_r = self.rows
-        self.cols = new_c
-        self.rows = new_r
-        self.resize_rows(old_c, old_r, new_c, new_r)
-        if self.alt_active {
-            let mut main_lines: Vec<Vec<TermCell>> = Vec::new()
-            while self.saved_main_lines.len() > 0usize {
-                let row = remove_line(&mut self.saved_main_lines, 0)
-                main_lines.push(self.resize_one_row_with(row, new_c))
+        if !self.alt_active && new_c != old_c {
+            self.resize_main_reflow(old_c, new_c, new_r)
+        } else {
+            self.cols = new_c
+            self.rows = new_r
+            self.resize_rows(old_c, old_r, new_c, new_r)
+            self.wrap_pending = false
+            if self.alt_active {
+                let mut main_lines: Vec<Vec<TermCell>> = Vec::new()
+                while self.saved_main_lines.len() > 0usize {
+                    let row = remove_line(&mut self.saved_main_lines, 0)
+                    main_lines.push(self.resize_one_row_with(row, new_c))
+                }
+                while main_lines.len() > new_r {
+                    let _ = main_lines.pop()
+                }
+                while main_lines.len() < new_r {
+                    main_lines.push(Vec::filled(new_c, default_cell()))
+                }
+                let ml = main_lines.len()
+                self.saved_main_lines = main_lines
+                self.saved_main_wrap = Vec::filled(ml, 0u8)
             }
-            while main_lines.len() > new_r {
-                let _ = main_lines.pop()
-            }
-            while main_lines.len() < new_r {
-                main_lines.push(Vec::filled(new_c, default_cell()))
-            }
-            self.saved_main_lines = main_lines
+        }
+        while self.line_wrap.len() < self.lines.len() {
+            self.line_wrap.push(0u8)
+        }
+        while self.line_wrap.len() > self.lines.len() {
+            let _ = self.line_wrap.pop()
+        }
+        while self.scrollback_wrap.len() < self.scrollback.len() {
+            self.scrollback_wrap.push(0u8)
+        }
+        while self.scrollback_wrap.len() > self.scrollback.len() {
+            let _ = self.scrollback_wrap.pop()
         }
         self.scroll_top = 0usize
         self.scroll_bottom = self.rows - 1usize
         self.cursor_row = clamp_usize(self.cursor_row, self.rows - 1usize)
         self.cursor_col = clamp_usize(self.cursor_col, self.cols - 1usize)
         self.scroll_offset = clamp_usize(self.scroll_offset, self.scrollback.len())
-        self.wrap_pending = false
+    }
+
+    /// 主屏宽度变化重排：把回滚区 + 活动屏按软换行标记合并成逻辑行，再按新列数重新折行；
+    /// 重新切分底部 `new_r` 行为活动屏，其余进回滚区（受 scrollback_limit 限制），并映射光标。
+    fn resize_main_reflow(&mut self, old_c: usize, new_c: usize, new_r: usize) {
+        let old_sb = self.scrollback.len()
+        let old_r = self.rows
+        let old_cursor_row = clamp_usize(self.cursor_row, if old_r > 0usize { old_r - 1usize } else { 0usize })
+        let mut old_cursor_col = clamp_usize(self.cursor_col, if old_c > 0usize { old_c - 1usize } else { 0usize })
+        if self.wrap_pending {
+            // 正在等待自动换行：光标位于行末最后一格之后。
+            old_cursor_col = old_c
+        }
+        let cursor_abs_old = old_sb + old_cursor_row
+
+        // 线性搬出旧缓冲（回滚 + 活动屏）及对应软换行标记，保持最旧→最新顺序。
+        let mut old_rows: Vec<Vec<TermCell>> = Vec::new()
+        while self.scrollback.len() > 0usize {
+            old_rows.push(pop_line(&mut self.scrollback))
+        }
+        old_rows.reverse()
+        let mut old_flags: Vec<u8> = Vec::new()
+        while self.scrollback_wrap.len() > 0usize {
+            old_flags.push(pop_flag(&mut self.scrollback_wrap))
+        }
+        old_flags.reverse()
+
+        let mut tail_rows_rev: Vec<Vec<TermCell>> = Vec::new()
+        while self.lines.len() > 0usize {
+            tail_rows_rev.push(pop_line(&mut self.lines))
+        }
+        while tail_rows_rev.len() > 0usize {
+            old_rows.push(pop_line(&mut tail_rows_rev))
+        }
+        let mut tail_flags_rev: Vec<u8> = Vec::new()
+        while self.line_wrap.len() > 0usize {
+            tail_flags_rev.push(pop_flag(&mut self.line_wrap))
+        }
+        while tail_flags_rev.len() > 0usize {
+            old_flags.push(pop_flag(&mut tail_flags_rev))
+        }
+
+        // 光标行之后的整行空白属于活动屏尾部填充，不作为固定逻辑行保留，重排后由底部补白。
+        while old_rows.len() > old_sb && old_rows.len() > cursor_abs_old + 1usize {
+            let last_idx = old_rows.len() - 1usize
+            if !is_blank_row(&old_rows[last_idx]) {
+                break
+            }
+            let _ = pop_line(&mut old_rows)
+            let _ = pop_flag(&mut old_flags)
+        }
+
+        let total_old = old_rows.len()
+        let mut all_rows: Vec<Vec<TermCell>> = Vec::new()
+        let mut all_flags: Vec<u8> = Vec::new()
+        let mut cursor_abs_new = 0usize
+        let mut cursor_new_col = 0usize
+        let mut cursor_new_wrap = false
+        let mut cursor_done = false
+        let mut r = 0usize
+        while r < total_old {
+            let mut logical: Vec<TermCell> = Vec::new()
+            let mut seg_offset = 0usize
+            let mut cursor_in = false
+            let mut cursor_off = 0usize
+            let mut cur_r = r
+            let mut seg_done = false
+            while !seg_done && cur_r < total_old {
+                let row_len = old_rows[cur_r].len()
+                if cur_r == cursor_abs_old && !cursor_done {
+                    cursor_in = true
+                    cursor_off = seg_offset + old_cursor_col
+                }
+                let wf = if cur_r < old_flags.len() { old_flags[cur_r] } else { 0u8 }
+                let mut is_last = true
+                if wf == 1u8 && cur_r + 1usize < total_old {
+                    is_last = false
+                }
+                let lim = trim_row_end(&old_rows[cur_r])
+                let mut k = 0usize
+                while k < lim {
+                    logical.push(old_rows[cur_r][k])
+                    k = k + 1usize
+                }
+                seg_offset = seg_offset + row_len
+                cur_r = cur_r + 1usize
+                if is_last {
+                    seg_done = true
+                }
+            }
+            r = cur_r
+
+            let logical_len = logical.len()
+            let line_start = all_rows.len()
+            all_rows.push(Vec::filled(new_c, default_cell()))
+            all_flags.push(0u8)
+            let mut cur_out = line_start
+            let mut col = 0usize
+            let mut j = 0usize
+            while j < logical.len() {
+                let cell = logical[j]
+                let w = if cell.width == 2u8 { 2usize } else if cell.width == 0u8 { 0usize } else { 1usize }
+                if w == 0usize {
+                    j = j + 1usize
+                } else {
+                    if col + w > new_c {
+                        all_flags[cur_out] = 1u8
+                        all_rows.push(Vec::filled(new_c, default_cell()))
+                        all_flags.push(0u8)
+                        cur_out = cur_out + 1usize
+                        col = 0usize
+                    }
+                    set_grid_cell(&mut all_rows, cur_out, col, cell)
+                    if w == 2u8 && j + 1usize < logical.len() && logical[j + 1usize].width == 0u8 {
+                        let zero_cell = logical[j + 1usize]
+                        set_grid_cell(&mut all_rows, cur_out, col + 1usize, zero_cell)
+                    }
+                    col = col + w
+                    j = j + 1usize
+                    if w == 2u8 && j < logical.len() && logical[j].width == 0u8 {
+                        j = j + 1usize
+                    }
+                }
+            }
+            if cursor_in && !cursor_done {
+                let gen_rows = all_rows.len() - line_start
+                let mut coff = cursor_off
+                if coff > logical_len {
+                    coff = logical_len
+                }
+                let mut rel = 0usize
+                let mut tcol = 0usize
+                let mut cwrap = false
+                if coff > 0usize && coff == logical_len && coff % new_c == 0usize {
+                    // 光标恰在满行末尾：落在当前最后一行最后一列并等待下一次自动换行。
+                    rel = gen_rows - 1usize
+                    tcol = new_c - 1usize
+                    cwrap = true
+                } else {
+                    rel = coff / new_c
+                    tcol = coff % new_c
+                    if rel >= gen_rows {
+                        rel = gen_rows - 1usize
+                        tcol = new_c - 1usize
+                        cwrap = true
+                    }
+                }
+                cursor_abs_new = line_start + rel
+                cursor_new_col = tcol
+                cursor_new_wrap = cwrap
+                cursor_done = true
+            }
+        }
+
+        // 从尾部切出 new_r 行作为活动屏，剩余为回滚区。
+        let mut new_lines_rows: Vec<Vec<TermCell>> = Vec::new()
+        let mut new_lines_flags: Vec<u8> = Vec::new()
+        while new_lines_rows.len() < new_r && all_rows.len() > 0usize {
+            new_lines_rows.push(pop_line(&mut all_rows))
+            new_lines_flags.push(pop_flag(&mut all_flags))
+        }
+        new_lines_rows.reverse()
+        new_lines_flags.reverse()
+        let split_extra = all_rows.len()
+        while new_lines_rows.len() < new_r {
+            new_lines_rows.push(Vec::filled(new_c, default_cell()))
+            new_lines_flags.push(0u8)
+        }
+
+        // 回滚区超上限时保留最新的 limit 行。
+        if all_rows.len() > self.scrollback_limit {
+            let keep = self.scrollback_limit
+            let mut trim_rows_rev: Vec<Vec<TermCell>> = Vec::new()
+            let mut trim_flags_rev: Vec<u8> = Vec::new()
+            while trim_rows_rev.len() < keep && all_rows.len() > 0usize {
+                trim_rows_rev.push(pop_line(&mut all_rows))
+                trim_flags_rev.push(pop_flag(&mut all_flags))
+            }
+            trim_rows_rev.reverse()
+            trim_flags_rev.reverse()
+            all_rows = trim_rows_rev
+            all_flags = trim_flags_rev
+        }
+
+        let mut cr = 0usize
+        if cursor_done && cursor_abs_new > split_extra {
+            cr = cursor_abs_new - split_extra
+        }
+        if cr >= new_r {
+            cr = new_r - 1usize
+        }
+        self.scrollback = all_rows
+        self.scrollback_wrap = all_flags
+        self.lines = new_lines_rows
+        self.line_wrap = new_lines_flags
+        self.cursor_row = cr
+        self.cursor_col = clamp_usize(cursor_new_col, new_c - 1usize)
+        self.cols = new_c
+        self.rows = new_r
+        self.scroll_top = 0usize
+        self.scroll_bottom = new_r - 1usize
+        self.scroll_offset = clamp_usize(self.scroll_offset, self.scrollback.len())
+        self.selection = TermSelection::none()
+        self.wrap_pending = cursor_new_wrap
     }
 
     fn resize_one_row_with(&self, line: Vec<TermCell>, new_c: usize): Vec<TermCell> {
@@ -1554,19 +1919,28 @@ impl Terminal {
             self.lines.insert(i, nr)
             i = i + 1usize
         }
+        while self.line_wrap.len() < self.lines.len() {
+            self.line_wrap.push(0u8)
+        }
+        while self.line_wrap.len() > self.lines.len() {
+            let _ = self.line_wrap.pop()
+        }
         while self.lines.len() > new_r {
             if !self.alt_active && self.cursor_row >= new_r {
                 let removed = remove_line(&mut self.lines, 0)
-                self.push_scrollback_line(removed)
+                let wf = remove_flag(&mut self.line_wrap, 0)
+                self.push_scrollback_line(removed, wf)
                 if self.cursor_row > 0usize {
                     self.cursor_row = self.cursor_row - 1usize
                 }
             } else {
                 let _ = self.lines.pop()
+                let _ = self.line_wrap.pop()
             }
         }
         while self.lines.len() < new_r {
             self.lines.push(Vec::filled(new_c, default_cell()))
+            self.line_wrap.push(0u8)
         }
         // 归一化每行宽字符占位
         let mut r = 0usize
@@ -1584,6 +1958,8 @@ impl Terminal {
         let fresh = Terminal::new(cols, rows, sb)
         self.lines = fresh.lines
         self.scrollback = fresh.scrollback
+        self.line_wrap = fresh.line_wrap
+        self.scrollback_wrap = fresh.scrollback_wrap
         self.cursor_row = 0usize
         self.cursor_col = 0usize
         self.cursor_visible = true
@@ -1608,6 +1984,7 @@ impl Terminal {
         self.wrap_pending = false
         self.saved_cursor_valid = false
         self.saved_main_lines = Vec::new()
+        self.saved_main_wrap = Vec::new()
         self.state = TERM_STATE_GROUND
         self.csi_buf = Vec::new()
         self.osc_buf = Vec::new()

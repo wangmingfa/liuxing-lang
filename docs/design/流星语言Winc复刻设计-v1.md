@@ -1488,3 +1488,12 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - 命中区域 `chrome_toggle_hit` 与渲染 `build_chrome_at` 共用 `chrome_toggle_x(ed)`。
 - **回归**：`interaction_check::check_immersive_chrome` 断言展开时 `chrome_toggle_x==178`（拖宽 260 后为 238）、文件/Git 切 12/38 且不与按钮重叠；收起后 `chrome_toggle_x==12`、`CHROME_TABS_LEFT_HIDDEN==48`、旧展开位置不再命中、新左侧位置命中，两态图标像素均可见。
 - **验证**：`lx check packages/linc` 75 passed；`interaction_check=ok`；`lx fmt --check` 干净。
+
+## 109. 2026-12-29 终端宽度变化时按逻辑行重排历史内容（resize reflow）
+
+- **问题**：`packages/linc/terminal.lx` 在打印超宽时由 `print_cp` 自动换行，把内容拆成多个固定列数的物理行；原 `resize` 仅对每行补空格或截断（`resize_rows`），导致终端面板拉宽后历史日志仍保持旧宽度断行并留大片空白，缩窄时物理行尾内容被直接丢弃。
+- **实现**：
+  - `Terminal` 新增 `line_wrap: Vec<u8>`（活动屏每行软换行标记，1 表示该物理行由自动换行连接到下一行）、`scrollback_wrap: Vec<u8>`（与 `scrollback` 等长）和私有 `saved_main_wrap`（进出备用屏时随主屏保存/恢复）；`print_cp` 在真正触发自动换行（`wrap_pending` 与宽字符提前折行）前置位当前行标记，`scroll_up_region`/`scroll_down_region`/`enter_alt`/`leave_alt`/`erase_display`/`erase_line`/`insert_lines`/`delete_lines`/`push_scrollback_line`/`reset` 同步维护标记。
+  - `resize` 分支：主屏且列数变化时调用 `resize_main_reflow(old_c, new_c, new_r)`；备用屏（全屏程序自行重绘）或仅高度变化保留原补/裁路径（`resize_rows` 同步裁剪/补白 `line_wrap` 与推入回滚区的标记，不触发横向重排）。
+  - `resize_main_reflow`：线性搬出 `scrollback + lines` 及标记，按 `line_wrap == 1` 合并连续物理段为逻辑行（每段裁掉尾部默认空白格，保留普通空白/样式/背景格；组合可跨回滚区与活动屏边界），再按新列数重新折行（宽字符 `width==2` 连同后续 `width==0` 占位分配合适列，放不下时先换行并给当前行置 `wrap=1`，每个逻辑行至少产出一行且末行 `wrap=0`）。光标位于光标行之后的尾部整行空白视为活动屏填充，不固化为逻辑行，重排后由底部补白；重排后从尾部切出 `new_r` 行为活动屏，其余进回滚区并遵守 `scrollback_limit`（保留最新 limit 行）；映射光标到新行列（处理恰在 `wrap_pending`/满行末尾的情况，保留续打状态），清除选区并钳制滚动偏移。
+- **回归**：`packages/linc/examples/interaction_check/main.lx::check_terminal_resize_reflow` 覆盖：① 窄宽度长行拉宽后合并为整行且 SGR 颜色随单元保留；② 缩窄再拉宽文本不丢失且续打落在原光标位置；③ CRLF 硬换行不被误合并；④ 中文宽字符跨软换行拉宽/缩窄边界正确且尾部填充不挤掉首行；⑤ 满行 `wrap_pending` 拉宽后继续打印不覆盖末字符；⑥ 缩窄溢出进入回滚区并遵守 `scrollback_limit`、满行末尾续打连续；⑦ 仅高度变化保留既有行不触发横向重排。验证：`lx check packages/linc` 75 passed、`interaction_check=ok`、`lx fmt --check` 干净。
