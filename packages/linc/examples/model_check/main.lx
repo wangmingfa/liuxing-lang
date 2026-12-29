@@ -309,14 +309,38 @@ fn check_terminal_scroll_and_region() {
     assert(hist[0usize] == "1" && hist[1usize] == "2" && hist[2usize] == "3")
     sc.scroll_view(10i32)
     assert(sc.scroll_offset == 1usize)
+    // 停在历史视口时新输出继续到达：偏移随回滚增长 +1，当前查看的历史行保持不动。
+    term_feed_str(&mut sc, "\r\n5")
+    assert(sc.scrollback.len() == 2usize)
+    assert(sc.scroll_offset == 2usize)
+    let hist2 = sc.visible_lines()
+    assert(hist2[0usize] == "1" && hist2[1usize] == "2" && hist2[2usize] == "3")
     sc.scroll_view(-10i32)
     assert(sc.scroll_offset == 0usize)
+    // 在底部时新输出保持自动跟随（offset 始终为 0）。
+    term_feed_str(&mut sc, "\r\n6")
+    assert(sc.scroll_offset == 0usize)
+    let tail = sc.visible_lines()
+    assert(tail[0usize] == "4" && tail[1usize] == "5" && tail[2usize] == "6")
 
     let mut lim = Terminal::new(10usize, 2usize, 2usize)
     term_feed_str(&mut lim, "1\r\n2\r\n3\r\n4\r\n5")
     assert(lim.scrollback.len() == 2usize)
     assert(lim.line_text(0usize) == "2" && lim.line_text(1usize) == "3")
     assert(lim.screen_line(0) == "4" && lim.screen_line(1) == "5")
+    // 回滚已满：向上翻到历史后新输出仍保持视口锚定；最旧行被淘汰后偏移钳制到上限。
+    lim.scroll_view(1i32)
+    assert(lim.scroll_offset == 1usize)
+    let lim_h1 = lim.visible_lines()
+    assert(lim_h1[0usize] == "3" && lim_h1[1usize] == "4")
+    term_feed_str(&mut lim, "\r\n6")
+    assert(lim.scroll_offset == 2usize)
+    let lim_h2 = lim.visible_lines()
+    assert(lim_h2[0usize] == "3" && lim_h2[1usize] == "4")
+    term_feed_str(&mut lim, "\r\n7")
+    assert(lim.scroll_offset == 2usize)
+    let lim_h3 = lim.visible_lines()
+    assert(lim_h3[0usize] == "4" && lim_h3[1usize] == "5")
 
     let mut reg = Terminal::new(6usize, 5usize, 10usize)
     term_feed_str(&mut reg, "1\r\n2\r\n3\r\n4\r\n5")
@@ -396,11 +420,16 @@ fn check_terminal_selection_resize_reset() {
 
     let mut rs = Terminal::new(10usize, 3usize, 10usize)
     term_feed_str(&mut rs, "hello\r\nworld")
+    // 宽度变化按逻辑行重排：hello/world 各折两行，底部 2 行留在活动屏、前面落入回滚区。
     rs.resize(3usize, 2usize)
     assert(rs.cols == 3usize && rs.rows == 2usize)
-    assert(rs.screen_line(0) == "hel" && rs.screen_line(1) == "wor")
+    assert(rs.scrollback.len() == 2usize)
+    assert(rs.scrollback[0][0].ch == 'h' && rs.scrollback[0][1].ch == 'e' && rs.scrollback[0][2].ch == 'l')
+    assert(rs.screen_line(0) == "wor" && rs.screen_line(1) == "ld")
     assert(rs.cursor().line == 1usize && rs.cursor().col == 2usize)
+    // 拉宽后合并回完整逻辑行：hello / world 恢复，尾部补空白行。
     rs.resize(8usize, 4usize)
+    assert(rs.screen_line(0) == "hello" && rs.screen_line(1) == "world")
     assert(rs.screen_line(2) == "" && rs.screen_line(3) == "")
 
     term_feed_str(&mut rs, "\u{1b}[31mX\u{1b}[?25l")

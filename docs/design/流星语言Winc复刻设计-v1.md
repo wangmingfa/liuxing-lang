@@ -1497,3 +1497,9 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - `resize` 分支：主屏且列数变化时调用 `resize_main_reflow(old_c, new_c, new_r)`；备用屏（全屏程序自行重绘）或仅高度变化保留原补/裁路径（`resize_rows` 同步裁剪/补白 `line_wrap` 与推入回滚区的标记，不触发横向重排）。
   - `resize_main_reflow`：线性搬出 `scrollback + lines` 及标记，按 `line_wrap == 1` 合并连续物理段为逻辑行（每段裁掉尾部默认空白格，保留普通空白/样式/背景格；组合可跨回滚区与活动屏边界），再按新列数重新折行（宽字符 `width==2` 连同后续 `width==0` 占位分配合适列，放不下时先换行并给当前行置 `wrap=1`，每个逻辑行至少产出一行且末行 `wrap=0`）。光标位于光标行之后的尾部整行空白视为活动屏填充，不固化为逻辑行，重排后由底部补白；重排后从尾部切出 `new_r` 行为活动屏，其余进回滚区并遵守 `scrollback_limit`（保留最新 limit 行）；映射光标到新行列（处理恰在 `wrap_pending`/满行末尾的情况，保留续打状态），清除选区并钳制滚动偏移。
 - **回归**：`packages/linc/examples/interaction_check/main.lx::check_terminal_resize_reflow` 覆盖：① 窄宽度长行拉宽后合并为整行且 SGR 颜色随单元保留；② 缩窄再拉宽文本不丢失且续打落在原光标位置；③ CRLF 硬换行不被误合并；④ 中文宽字符跨软换行拉宽/缩窄边界正确且尾部填充不挤掉首行；⑤ 满行 `wrap_pending` 拉宽后继续打印不覆盖末字符；⑥ 缩窄溢出进入回滚区并遵守 `scrollback_limit`、满行末尾续打连续；⑦ 仅高度变化保留既有行不触发横向重排。验证：`lx check packages/linc` 75 passed、`interaction_check=ok`、`lx fmt --check` 干净。
+
+## 110. 2026-12-29 终端历史视口在新输出到达时保持锚定
+
+- **问题**：终端 `scroll_offset` 是相对活动屏底部的距离。用户向上滚动查看历史（`scroll_offset > 0`）后，如果进程持续输出、`scroll_up_region` 不断把新行推入 `scrollback`，回滚区变长而偏移不变，视口就会随新行不断下移，看起来像是被自动输出拉回底部。
+- **修复**：`packages/linc/terminal.lx::push_scrollback_line` 在压入新回滚行后，若 `scroll_offset > 0` 则同步 `scroll_offset += 1`，保持当前查看的历史顶部行位置不变（回滚区达到 `scrollback_limit` 时仍按上限钳制，仅当所看旧行被淘汰时才移到新的最旧行）；位于底部（`scroll_offset == 0`）时保持自动跟随最新输出。
+- **回归**：`packages/linc/examples/model_check/main.lx::check_terminal_scroll_and_region` 覆盖向上滚动后继续输出视口锚定、回到底部后新输出保持 `scroll_offset == 0` 自动跟随、回滚区已满时锚定与偏移钳制；并同步 §109 改动后的 `check_terminal_selection_resize_reset` 宽度重排断言（缩窄后 `hello`/`world` 折行并进入回滚区，拉宽后恢复完整逻辑行）。验证：`model_check=ok`、`interaction_check=ok`、`lx check packages/linc` 75 passed、`lx fmt --check` 干净。

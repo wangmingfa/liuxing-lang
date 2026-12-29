@@ -710,6 +710,11 @@ impl Terminal {
         }
         self.scrollback.push(line)
         self.scrollback_wrap.push(wrapped)
+        // 用户停在历史视口时，新输出行增加回滚长度会让“距底部的偏移”自然下移；
+        // 同步把偏移加 1，保持当前查看的顶部历史行不动；位于底部（offset=0）时维持自动跟随。
+        if self.scroll_offset > 0usize {
+            self.scroll_offset = self.scroll_offset + 1usize
+        }
         while self.scrollback.len() > self.scrollback_limit {
             let _ = self.scrollback.remove(0)
             let _ = self.scrollback_wrap.remove(0)
