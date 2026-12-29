@@ -682,6 +682,8 @@ fn main() {
     // ThemeContrast/CycleTheme/NewFile 与 Char:<文本>。用于无窗口回归。
     if script.len() > 0 {
         ed.settings_view_h = height
+        ed.window_w = width
+        ed.window_h = height
         let parts: Vec<str> = script.split(",").collect()
         let mut si = 0usize
         while si < parts.len() {
@@ -715,6 +717,8 @@ fn main() {
         let _ = log_stderr(
             "linc: 开始渲染 " + to_string(width as i64) + "x" + to_string(height as i64) + " 快照…",
         )
+        ed.window_w = width
+        ed.window_h = height
         let _ = ed.set_viewport_lines(viewport_lines_for_ed(&ed, height as f32))
         ed.ensure_git_blame()
         let bmp = @view::render_frame(&ed, width, height, 1.0)

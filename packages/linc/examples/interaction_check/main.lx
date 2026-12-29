@@ -250,6 +250,7 @@ use linc::editor::TAB_MENU_ACT_SAVE
 use linc::tab_bar::TabMenuItem
 use linc::tab_bar::tab_menu_contains
 use linc::tab_bar::tab_menu_height
+use linc::tab_bar::tab_menu_max_scroll
 use linc::tab_bar::tab_menu_rect
 use linc::tab_bar::tab_menu_row_at
 use linc::tab_bar::tab_menu_state_new
@@ -6573,6 +6574,53 @@ fn check_tab_context_menu() {
     assert(near.x == 960.0f32 - 212.0f32 - 4.0f32 && near.y == 600.0f32 - 254.0f32)
     let tiny = tab_menu_rect(2.0f32, 2.0f32, 200.0f32, 800.0f32, &items)
     assert(tiny.x == 4.0f32 && tiny.y == 4.0f32)
+
+    // 菜单项过多时限制高度在窗口内，剩余内容可滚动查看。
+    let mut tall_items: Vec<TabMenuItem> = Vec::new()
+    let mut tall_i = 0usize
+    while tall_i < 40usize {
+        tall_items.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: 300i32 + tall_i as i32, label: "Item " + to_string(tall_i as i64), hint: "", enabled: true })
+        tall_i = tall_i + 1usize
+    }
+    let tall_full_h = tab_menu_height(&tall_items)
+    assert(tall_full_h == 12.0f32 + 40.0f32 * TAB_MENU_ROW_H)
+    let tall_rect = tab_menu_rect(20.0f32, 36.0f32, 900.0f32, 300.0f32, &tall_items)
+    assert(tall_rect.y == 36.0f32 && tall_rect.h == 300.0f32 - 36.0f32 - 4.0f32)
+    assert(tall_rect.y + tall_rect.h <= 300.0f32 - 4.0f32 + 0.001f32)
+    assert(tab_menu_max_scroll(&tall_items, tall_rect.h) == tall_full_h - tall_rect.h)
+    let mut tall_state = tab_menu_state_new()
+    tall_state.open_at(0i32, 20.0f32, 36.0f32)
+    assert(tall_state.scroll == 0.0f32)
+    assert(tall_state.scroll_by(&tall_items, 100.0f32, 900.0f32, 300.0f32))
+    assert(tall_state.scroll == 100.0f32)
+    // 滚动后顶部内容已移出，命中按滚动偏移换算。
+    let tall_top_y = tall_rect.y + TAB_MENU_PAD + 14.0f32
+    assert(tall_state.action_at(&tall_items, tall_rect.x + 20.0f32, tall_top_y, 900.0f32, 300.0f32) != 300i32)
+    let tall_row4_y = tall_rect.y + TAB_MENU_PAD + (TAB_MENU_ROW_H * 4.0f32 + TAB_MENU_ROW_H * 0.5f32 - 100.0f32)
+    assert(tall_state.action_at(&tall_items, tall_rect.x + 20.0f32, tall_row4_y, 900.0f32, 300.0f32) == 304i32)
+    assert(tall_state.update_hover(&tall_items, tall_rect.x + 20.0f32, tall_row4_y, 900.0f32, 300.0f32))
+    assert(tall_state.hover == 4i32)
+    // 滚到底后钳制在最大滚动距离。
+    assert(tall_state.scroll_by(&tall_items, 99999.0f32, 900.0f32, 300.0f32))
+    assert(tall_state.scroll == tab_menu_max_scroll(&tall_items, tall_rect.h))
+    // 键盘上下移动时自动滚动，保证选中行落在可视区。
+    tall_state.scroll = 0.0f32
+    tall_state.hover = -1i32
+    let mut tall_move = 0usize
+    while tall_move < 20usize {
+        let _ = tall_state.move_hover(&tall_items, 1i32, 900.0f32, 300.0f32)
+        tall_move = tall_move + 1usize
+    }
+    assert(tall_state.hover == 19i32)
+    assert(tall_state.scroll > 0.0f32)
+    let tall_item_top = TAB_MENU_ROW_H * 19.0f32
+    let tall_item_bottom = tall_item_top + TAB_MENU_ROW_H
+    let tall_inner_h = tall_rect.h - TAB_MENU_PAD * 2.0f32
+    assert(tall_item_top >= tall_state.scroll && tall_item_bottom <= tall_state.scroll + tall_inner_h)
+    let tall_item19_y = tall_rect.y + TAB_MENU_PAD + (tall_item_top + TAB_MENU_ROW_H * 0.5f32 - tall_state.scroll)
+    assert(tall_state.action_at(&tall_items, tall_rect.x + 20.0f32, tall_item19_y, 900.0f32, 300.0f32) == 319i32)
+    assert(tall_state.close_menu())
+    assert(tall_state.scroll == 0.0f32)
     // 行命中：分隔线/动作项/面板外。
     let sep_y = rect.y + TAB_MENU_PAD + TAB_MENU_ROW_H * 4.0f32 + 4.0f32
     let close_y = rect.y + TAB_MENU_PAD + TAB_MENU_ROW_H * 0.5f32
@@ -6767,9 +6815,9 @@ fn check_tab_context_menu() {
     assert(cm.is_open() && cm.tab_index == 7i32 && cm.hover == -1i32)
     let crect = tab_menu_rect(50.0f32, 60.0f32, 800.0f32, 600.0f32, &custom)
     assert(cm.action_at(&custom, crect.x + 10.0f32, crect.y + TAB_MENU_PAD + 14.0f32, 800.0f32, 600.0f32) == 101i32)
-    let moved1 = cm.move_hover(&custom, 1i32)
+    let moved1 = cm.move_hover(&custom, 1i32, 800.0f32, 600.0f32)
     assert(moved1 && cm.hover_action(&custom) == 101i32)
-    assert(cm.move_hover(&custom, 1i32))
+    assert(cm.move_hover(&custom, 1i32, 800.0f32, 600.0f32))
     let sep_y2 = crect.y + TAB_MENU_PAD + TAB_MENU_ROW_H + 4.0f32
     assert(cm.action_at(&custom, crect.x + 10.0f32, sep_y2, 800.0f32, 600.0f32) == TAB_MENU_ACTION_NONE)
     // 第二次向下跳过禁用/分隔行落到 Custom C（索引 3），动作码 103 原样透出。
@@ -6923,6 +6971,53 @@ fn check_global_bar() {
     }
     assert(!ged.has_pending_async_jobs())
     assert(ged.global_menu_branches.len() >= 3usize)
+
+    // 分支很多且窗口较矮：菜单限制高度到窗口内，滚轮/键盘滚动后可命中后面的项。
+    let mut extra_b = 0usize
+    while extra_b < 30usize {
+        ged.global_menu_branches.push(GitBranchInfo { name: "bulk/" + to_string(extra_b as i64), current: false, tip: "" })
+        extra_b = extra_b + 1usize
+    }
+    ged.window_w = 900.0f32
+    ged.window_h = 320.0f32
+    let tall_branch_items = ged.global_menu_items(1usize)
+    let tall_branch_full_h = tab_menu_height(&tall_branch_items)
+    let tall_branch_rect = tab_menu_rect(gr.3, GLOBAL_BAR_H, 900.0f32, 320.0f32, &tall_branch_items)
+    assert(tall_branch_full_h > tall_branch_rect.h)
+    assert(tall_branch_rect.y == GLOBAL_BAR_H && tall_branch_rect.h == 320.0f32 - GLOBAL_BAR_H - 4.0f32)
+    assert(tall_branch_rect.y + tall_branch_rect.h <= 320.0f32 - 4.0f32 + 0.001f32)
+    let tall_branch_max = tab_menu_max_scroll(&tall_branch_items, tall_branch_rect.h)
+    assert(tall_branch_max > 0.0f32)
+    // 滚轮向下滚到底。
+    let mut bwheel = 0usize
+    while bwheel < 400usize {
+        if !ged.global_menu_scroll_by(80.0f32, 900.0f32, 320.0f32) {
+            break
+        }
+        bwheel = bwheel + 1usize
+    }
+    assert(bwheel > 0usize && ged.global_menu.scroll == tall_branch_max)
+    // 滚到底后「刷新分支」项可见且可命中。
+    let refresh_act = tall_branch_items[tall_branch_items.len() - 1usize].action
+    let refresh_row_top = tall_branch_full_h - TAB_MENU_PAD * 2.0f32 - TAB_MENU_ROW_H
+    let refresh_y = tall_branch_rect.y + TAB_MENU_PAD + (refresh_row_top + TAB_MENU_ROW_H * 0.5f32 - ged.global_menu.scroll)
+    assert(ged.global_menu_action_at(gr.3 + 20.0f32, refresh_y, 900.0f32, 320.0f32) == refresh_act)
+    // 键盘从顶部逐项向下移动时自动滚动到选中项，滚动位移大于 0 且底部项可见。
+    ged.global_menu.scroll = 0.0f32
+    ged.global_menu.hover = -1i32
+    let mut bkey = 0usize
+    while bkey < 80usize {
+        let moved = ged.global_menu_move(1i32)
+        if moved && ged.global_menu.hover == (tall_branch_items.len() as i32 - 1i32) {
+            break
+        }
+        bkey = bkey + 1usize
+    }
+    assert(ged.global_menu.hover == (tall_branch_items.len() as i32 - 1i32))
+    assert(ged.global_menu.scroll > 0.0f32)
+    let refresh_y2 = tall_branch_rect.y + TAB_MENU_PAD + (refresh_row_top + TAB_MENU_ROW_H * 0.5f32 - ged.global_menu.scroll)
+    assert(ged.global_menu_action_at(gr.3 + 20.0f32, refresh_y2, 900.0f32, 320.0f32) == refresh_act)
+
     let bitems = ged.global_menu_items(1usize)
     assert(bitems[bitems.len() - 1usize].action == GLOBAL_MENU_ACT_REFRESH_BRANCHES)
     assert(bitems[bitems.len() - 2usize].action == GLOBAL_MENU_ACT_GIT_LOG)

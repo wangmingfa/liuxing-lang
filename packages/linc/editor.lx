@@ -576,6 +576,9 @@ pub struct Editor {
     pub global_menu: TabMenuState,
     /// 全局顶栏分支菜单的本地分支列表（后台异步刷新，不阻塞送帧）。
     pub global_menu_branches: Vec<GitBranchInfo>,
+    /// 最近一次窗口逻辑尺寸（供菜单键盘自动滚动等无窗口参数的路径计算限高）。
+    pub window_w: f32,
+    pub window_h: f32,
     /// 最近打开的工作区根路径（持久化在 `<data_dir>/recent_workspaces.json`）。
     pub recent_workspaces: Vec<str>,
     pub query: str,
@@ -1001,6 +1004,8 @@ impl Editor {
             tab_menu: tab_menu_state_new(),
             global_menu: tab_menu_state_new(),
             global_menu_branches: Vec::new(),
+            window_w: 1200.0f32,
+            window_h: 800.0f32,
             recent_workspaces: recent_workspaces_load(),
             query: "",
             ime_preedit: "",
@@ -1663,13 +1668,22 @@ impl Editor {
         return self.tab_menu.action_at(&items, x, y, window_w, window_h)
     }
 
-    /// 键盘上下移动菜单选择（公共状态机跳过分隔线/禁用项，循环）。
+    /// 键盘上下移动菜单选择（公共状态机跳过分隔线/禁用项，循环，并自动滚动到可见区域）。
     fn tab_menu_move(&mut self, delta: i32): bool {
         if !self.tab_menu.open || self.tab_menu.tab_index < 0i32 {
             return false
         }
         let items = self.tab_menu_items(self.tab_menu.tab_index as usize)
-        return self.tab_menu.move_hover(&items, delta)
+        return self.tab_menu.move_hover(&items, delta, self.window_w, self.window_h)
+    }
+
+    /// 滚轮滚动标签菜单内容（菜单限高后使用）；变化返回 true。
+    fn tab_menu_scroll_by(&mut self, dy: f32, window_w: f32, window_h: f32): bool {
+        if !self.tab_menu.open || self.tab_menu.tab_index < 0i32 {
+            return false
+        }
+        let items = self.tab_menu_items(self.tab_menu.tab_index as usize)
+        return self.tab_menu.scroll_by(&items, dy, window_w, window_h)
     }
 
     /// 回车/点击执行当前悬停项；执行前由 `tab_menu_execute` 关闭菜单。
@@ -1884,7 +1898,16 @@ impl Editor {
             return false
         }
         let items = self.global_menu_items(self.global_menu.tab_index as usize)
-        return self.global_menu.move_hover(&items, delta)
+        return self.global_menu.move_hover(&items, delta, self.window_w, self.window_h)
+    }
+
+    /// 滚轮滚动全局顶栏菜单内容（菜单限高后使用）；变化返回 true。
+    fn global_menu_scroll_by(&mut self, dy: f32, window_w: f32, window_h: f32): bool {
+        if !self.global_menu.open || self.global_menu.tab_index < 0i32 {
+            return false
+        }
+        let items = self.global_menu_items(self.global_menu.tab_index as usize)
+        return self.global_menu.scroll_by(&items, dy, window_w, window_h)
     }
 
     fn global_menu_activate_hover(&mut self): bool {

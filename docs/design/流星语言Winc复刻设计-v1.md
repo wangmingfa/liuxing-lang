@@ -1354,3 +1354,12 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **拖动**：`MOUSE_DRAG` 命中待点击态时，若 `!inline_blame_gesture_is_click` 或 `extend_selection_to` 返回选区变化，则清除待点击态并继续按普通拖拽选区绘制，不打开日志。
 - **抬起**：`MOUSE_UP` 仅在待点击态仍存在、抬起位移仍在阈值内且按下时记录到非空提交 hash 时，调用 `open_git_log_for_hash(hash)`（清空待点击态并设 `editor_focused=false`），由既有异步列表加载流程把 `git_log_pending_open_hash` / `git_log_selected` 定位到对应提交；未提交行的内联 blame 点击不打开面板，拖动仍可正常选代码。
 - **回归**：`interaction_check::check_git_panels` 追加阈值边界断言（3.0 内为点击、3.5 外为拖动）、`editor_pos_at_in` 行尾锚点列位置、从内联 blame 向左扩展选区得到预期文本、`open_git_log_for_hash` 后的待打开/选中 hash 与列表加载，以及恢复光标后原有悬停提示回归；同步 README 对应描述。验证：`interaction_check=ok`、`lx check --no-cache packages/linc` 75 passed、`lx fmt --check` 干净。
+
+## 93. 2026-12-29 下拉菜单限高与滚动
+
+- **问题**：全局顶栏分支菜单等长列表直接按内容总高展开，窗口较矮时面板超出窗口底边、后面的项不可见（截图中 53 个分支被截断）。
+- **几何限高**：`tab_bar.lx::tab_menu_rect` 保留“下方够用则向下、下方不足且上方够用则上翻”的旧行为；当上下空间都小于菜单总高时，选空间较大一侧并将 `h` 限制为可用高度（`window_h - anchor_y - 4` 或 `anchor_y - 4`），并保证贴边不超出窗口。
+- **滚动状态与命中**：`TabMenuState` 新增 `scroll: f32`（打开/关闭重置为 0）；`tab_menu_max_scroll(items, panel_h)` 给出最大滚动距离；`tab_menu_clamped_scroll`/`tab_menu_effective_scroll` 按窗口与锚点限制偏移；`TabMenuState.scroll_by` 处理滚轮像素增量并钳制；`move_hover` 增加窗口宽高参数，选中新行后 `ensure_hover_visible` 自动滚动到可视区；`tab_menu_row_at_scrolled` 将面板内 y 坐标加上滚动偏移再按行高反查（`action_at`/`update_hover` 共用），原 `tab_menu_row_at` 保持 scroll=0 兼容测试。
+- **渲染**：`tab_menu_overlay` 将面板改为固定尺寸圆角裁剪容器，内部 `left/top=PAD` 的裁剪区承载 `top=-scroll` 的滚动内容列，保持原左右 6pt 内边距；超出时在右侧内边距区域绘制 3px 细滚动条（thumb 高度按可视/内容比例，位置按 scroll/max_scroll）。原行布局、圆角、悬停底色、禁用降透明与键帽保持不变。
+- **输入接线**：`app.lx` 的 `EVENT_SCROLL` 菜单模态分支中，指针在菜单面板内时用 `wheel_scroll_px(raw_dy, precise, TAB_MENU_ROW_H, alt)` 滚动对应菜单并刷新 hover（`tab_menu_scroll_by`/`global_menu_scroll_by` 包装）；指针在面板外仍吞掉滚轮不穿透下方编辑区。`keymap.lx` 的 ↑↓ 复用 `tab_menu_move`/`global_menu_move`，自动滚动由菜单状态机负责。`Editor` 新增 `window_w`/`window_h`（默认 1200×800），在 `app.lx` 每次渲染、resize 事件与 `main.lx` 无头脚本/快照初始化时同步，供键盘自动滚动计算限高。
+- **回归**：`check_tab_context_menu` 新增 40 项菜单在 900×300 下的 `tab_menu_rect` 限高、`tab_menu_max_scroll`、`scroll_by` 钳制、滚动后 `action_at`/`update_hover` 按偏移命中、键盘 20 次下移自动滚动到第 19 项且命中动作正确、关闭重置滚动；`check_global_bar` 在真实 Git 仓库临时追加 30 个分支、窗口设为 900×320，验证分支菜单限高在 `GLOBAL_BAR_H` 起的面板内、滚轮到底后「刷新分支」可命中、键盘从顶部到「刷新分支」自动滚动且可命中。

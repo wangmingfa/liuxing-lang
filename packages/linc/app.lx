@@ -42,6 +42,7 @@ use @scroll::GLIDE_TARGET_SIDEBAR
 use @scroll::GLIDE_TARGET_EDITOR
 use @scroll::GLIDE_TARGET_EDITOR_H
 use @scroll::ScrollAccumulator
+use @tab_bar::TAB_MENU_ROW_H
 use @settings::SETTINGS_ROW_H
 use @settings::settings_font_menu_item_at
 use @settings::settings_font_menu_rect
@@ -656,9 +657,11 @@ fn linc_render_custom_into(st: &mut LincState, width: f32, height: f32, scale: f
     let _ = theme
     if width > 0.0f32 {
         st.cur_w = width as i32
+        st.ed.window_w = width
     }
     if height > 0.0f32 {
         st.cur_h = height as i32
+        st.ed.window_h = height
     }
     if scale > 0.0f32 {
         st.cur_scale = scale
@@ -928,6 +931,8 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             st.cur_w = fw
             st.cur_h = fh
             st.cur_scale = fs
+            st.ed.window_w = fw as f32
+            st.ed.window_h = fh as f32
             st.ed.settings_view_h = st.cur_h as f32
             let keep_scroll = st.ed.settings_scroll
             let _ = st.ed.settings_set_scroll(keep_scroll)
@@ -2063,7 +2068,28 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             render_needed = true
         }
     } else if kind == EVENT_SCROLL && (st.ed.tab_menu.open || st.ed.global_menu.open) {
-        // 右键菜单/全局顶栏菜单打开时吞掉滚轮，不滚动下方区域。
+        // 菜单打开时模态吞掉滚轮：指针在菜单面板内则滚动菜单内容（限高溢出时），不穿透下方区域。
+        let precise = ev.scroll_precise
+        let raw_dy = ev.scroll_dy
+        let alt_wheel = (ev.modifiers & MOD_ALT) != 0
+        let ww = st.cur_w as f32
+        let wh = st.cur_h as f32
+        let mx = ev.mouse_x
+        let my = ev.mouse_y
+        let px = wheel_scroll_px(raw_dy, precise, TAB_MENU_ROW_H, alt_wheel)
+        if st.ed.global_menu.open && st.ed.global_menu_contains_pt(mx, my, ww, wh) {
+            let scrolled = st.ed.global_menu_scroll_by(px, ww, wh)
+            if scrolled {
+                let _ = st.ed.global_menu_update_hover(mx, my, ww, wh)
+                render_needed = true
+            }
+        } else if st.ed.tab_menu.open && st.ed.tab_menu_contains_pt(mx, my, ww, wh) {
+            let scrolled = st.ed.tab_menu_scroll_by(px, ww, wh)
+            if scrolled {
+                let _ = st.ed.tab_menu_update_hover(mx, my, ww, wh)
+                render_needed = true
+            }
+        }
     } else if kind == EVENT_SCROLL && st.ed.settings_open {
         let precise = ev.scroll_precise
         let raw_dy = ev.scroll_dy
