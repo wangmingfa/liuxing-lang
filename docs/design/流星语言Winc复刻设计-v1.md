@@ -1433,7 +1433,6 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - 搜索框占位符/输入文本 `<rich-spans>` 增加 `h="${fs}"`，把 1.2 倍行高盒改为字号高的紧凑盒，抵消基线在 1.2 行高下造成的可见墨迹上偏约 1.2pt，使文字与 `search` 图标、光标垂直居中；`lxui::form_control::input_box` 文本同样使用 `Style::default().h(config.font_size)`。
 - **回归**：`interaction_check::check_global_bar` 增加搜索光标像素颜色/显隐切换无文本抖动/输入退格重置光标断言；验证 `lx check packages/linc packages/lxui` 297 passed、`interaction_check=ok`、`lx fmt --check`、`cargo fmt --all --check` 与文档校验通过。
 
-<<<<<<< HEAD
 ## 102. 2026-12-29 分支菜单搜索框光标定位与方向键/鼠标点击编辑
 
 - **问题**：全局顶栏分支菜单搜索框此前光标固定画在搜索图标右侧，输入文字后光标不跟随，也无法用左右方向键或鼠标点击调整光标位置。
@@ -1443,11 +1442,10 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - `keymap.lx`：`handle_global_menu_key` 在分支菜单搜索激活时把左右方向键（code 123/124）路由到 `global_menu_caret_left/right` 并消费事件。
   - `app.lx`：全局菜单左键按下先执行菜单项动作，未命中时调用 `global_menu_search_click`；命中搜索框则保持菜单打开，否则维持原「菜单内吞掉/外部关闭」逻辑。
 - **回归**：`interaction_check::check_global_bar` 覆盖方向键跨多字节字符移动、按光标处插入/退格、中文/ASCII 混合点击定位、搜索框外点击不吞，以及输入「发」后光标像素落在文本末尾；验证 `lx check packages/linc packages/lxui`、`interaction_check=ok`、`lx fmt --check`、文档校验通过。
-=======
-## 102. 2026-12-29 Git 日志面板/底部面板开合时保持代码滚动位置不动
+
+## 103. 2026-12-29 Git 日志面板/底部面板开合时保持代码滚动位置不动
 
 - **问题**：展开 Git 日志面板会压缩上方编辑区、减少可见行数；`Editor.set_viewport_lines` 在更新行数后调用 `ensure_cursor_visible()`，光标在视口下方时会把 `viewport_top` 上移（截图中顶部行 81 跳到 88，代码整体位移 7 行），收起/展开反复切换体验很差。
 - **保持滚动的视口更新**（`editor.lx`）：新增 `set_viewport_lines_keep_scroll(lines)`——只改 `viewport_lines`，保留 `viewport_top` 与 `viewport_frac_px`（亚行像素偏移），不跟随光标；仅当 `viewport_top > 新 max_top`（收起面板视口变高导致可滚动上限变小）时钳制到新 `max_top` 并清零亚行偏移，避免底部露出空白；无活动文档时归零。原 `set_viewport_lines` 保留原语义（窗口 resize 时仍把光标拉回视口），既有行为与测试不变。
 - **调用路径**（`app.lx`）：① `linc_render_custom_into` 在 Git 日志展开动画期间（`git_log_opening`）用 `viewport_lines_for_ed_expanded`、动画结束回填与收起后（`git_log_visible || last_git_log_visible`）用 `viewport_lines_for_ed`，均走 `set_viewport_lines_keep_scroll`；动画结束触发 `force_render_next` 的逻辑同步改为检查返回 bool。② `linc_on_tick` 终端岛显隐导致 `viewport_lines_for_ed` 变化时改走 `set_viewport_lines_keep_scroll`。③ `linc_on_event` 拖动岛间隙（`island_resize_mode`）改面板高度同步可见行数时改走 `set_viewport_lines_keep_scroll`。为规避 `st.ed` 可变借用在实参/条件中与不可变读取重叠，先缓存 `git_visible_now`/`git_visible_prev` 并把 `viewport_lines_for_ed*` 结果存局部变量。
 - **回归**：`interaction_check::check_viewport_resize_keeps_code_position` 构造 120+ 行文档、`viewport_lines=30`、`viewport_top=81`、光标在 99 行：缩到 13 行后 `viewport_top=81`/`viewport_frac_px=0` 不变；前后渲染顶部 6 行正文区域逐像素一致（代码 y 坐标未动）；展开回 30 行仍保持 81；带 `viewport_frac_px=7.5` 时同样原样保留；滚动位置超出新 `max_top` 时钳制到底部并清零亚行偏移；普通 `set_viewport_lines` 仍把光标拉回视口（`viewport_top == doc_lines - 10`）。注：验证时主分支上 `check_top_actions_and_hud_hover` 在合并前 HEAD 已失败（与本次改动无关的并行分支菜单光标改动），因此用独立 `viewport_probe` 程序运行同一组断言输出 `viewport_probe=ok`，并跑 `lx check packages/linc` 75 passed、`lx fmt --check` 干净。踩坑见 `docs/pitfalls/linc-viewport-anchor-on-panel-resize-v1.md`。
->>>>>>> fix/linc-viewport-anchor-keeps-code-position
