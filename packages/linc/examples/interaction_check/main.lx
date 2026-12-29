@@ -96,6 +96,7 @@ use core::file::list_dir
 use linc::theme::next_theme_name
 use linc::theme::normalize_theme_name
 use linc::theme::theme_for
+use linc::theme::panel_background
 use linc::theme::theme_label
 use linc::theme::theme_names
 use linc::theme::THEME_CONTRAST
@@ -4872,14 +4873,21 @@ fn check_terminal_text_style() {
     let fr = render_frame(&ed, w, h, 1.0f32)
     let ox = (editor_origin_x(&ed) + 8.0f32) as i64
     let oy = (terminal_top(h) + 40.0f32) as i64
-    // One Dark #1e2127 背景：第三行空白格内取像素。
-    assert(style_pixel_matches(&fr.pixels, 900i64, ox + 2i64, oy + 48i64 + 2i64, 30i64, 33i64, 39i64, 2i64))
-    // 整个终端岛一个底色：标签栏右侧留白与岛底部内边距也都是 #1e2127（与正文画布一致）。
+    // 公共面板底色（等于编辑区/侧栏岛底色）：终端正文、标签栏、内边距与编辑区取色一致。
+    let pbg = panel_background(&theme_for(ed.theme_name))
+    let pbg_r = (pbg.r * 255.0f32 + 0.5f32) as i64
+    let pbg_g = (pbg.g * 255.0f32 + 0.5f32) as i64
+    let pbg_b = (pbg.b * 255.0f32 + 0.5f32) as i64
+    assert(style_pixel_matches(&fr.pixels, 900i64, ox + 2i64, oy + 48i64 + 2i64, pbg_r, pbg_g, pbg_b, 2i64))
     let tc_tx = editor_origin_x(&ed) as i64
     let tc_tt = terminal_top(h) as i64
     let tc_tw = terminal_island_width(&ed, w) as i64
-    assert(style_pixel_matches(&fr.pixels, 900i64, tc_tx + tc_tw - 12i64, tc_tt + 12i64, 30i64, 33i64, 39i64, 2i64))
-    assert(style_pixel_matches(&fr.pixels, 900i64, tc_tx + 16i64, tc_tt + 180i64, 30i64, 33i64, 39i64, 2i64))
+    assert(style_pixel_matches(&fr.pixels, 900i64, tc_tx + tc_tw - 12i64, tc_tt + 12i64, pbg_r, pbg_g, pbg_b, 2i64))
+    assert(style_pixel_matches(&fr.pixels, 900i64, tc_tx + 16i64, tc_tt + 180i64, pbg_r, pbg_g, pbg_b, 2i64))
+    // 编辑区空白处（文本行下方的空行）背景色与终端整岛底色相同（终端背景对齐编辑区）。
+    let ed_bx = editor_origin_x(&ed) + main_island_width(&ed, w) * 0.5f32
+    let ed_by = lines_top() + 160.0f32
+    assert(style_pixel_matches(&fr.pixels, 900i64, ed_bx as i64, ed_by as i64, pbg_r, pbg_g, pbg_b, 2i64))
     // 等宽粗体 cyan / 粗体 magenta / 粗体 green 三段提示符颜色落在各自 cell 区间。
     let cyan = style_count_hue(&fr.pixels, 900i64, ox, oy, ox + 23i64, oy + 16i64, 1i32)
     assert(cyan > 10i32)
@@ -4965,6 +4973,15 @@ fn check_terminal_scroll() {
     assert(scroll_hover_region_at(&ed, body_x + 20.0f32, body_y + 20.0f32, w, h) == SCROLL_HOVER_TERMINAL)
     assert(terminal_scrollbar_hit(&ed, g.track_x + 2.0f32, g.thumb_y + 2.0f32, w, h))
     assert(scrollbar_thumb_hover_at(&ed, g.track_x + 2.0f32, g.thumb_y + 2.0f32, w, h) == SCROLL_HOVER_TERMINAL)
+    // set_scroll_hover 不能被 clamp 成 6（旧 bug 导致滚轮/悬停都不显示终端滚动条）；悬停渲染必须出现滑块像素。
+    let fr_no_hover = render_frame(&ed, w, h, 1.0f32)
+    let thumb_px = (((g.thumb_y + 2.0f32) as i64 * 900i64 + (g.track_x + 2.0f32) as i64) * 4i64) as usize
+    assert(ed.set_scroll_hover(SCROLL_HOVER_TERMINAL))
+    assert(ed.scroll_hover == SCROLL_HOVER_TERMINAL)
+    let fr_hover = render_frame(&ed, w, h, 1.0f32)
+    assert(fr_hover.pixels[thumb_px] != fr_no_hover.pixels[thumb_px] || fr_hover.pixels[thumb_px + 1] != fr_no_hover.pixels[thumb_px + 1] || fr_hover.pixels[thumb_px + 2] != fr_no_hover.pixels[thumb_px + 2])
+    assert(ed.set_scrollbar_hover(SCROLL_HOVER_TERMINAL))
+    assert(ed.scrollbar_hover == SCROLL_HOVER_TERMINAL)
     // 滚轮符号：平台 dy 正数向上 → 终端回滚行数为正（向上滚入历史）；负数向下。
     let up_lines = terminal_wheel_lines(1.0f32, false) as i32
     let down_lines = terminal_wheel_lines(-1.0f32, false) as i32
@@ -5098,12 +5115,16 @@ fn check_terminal_island() {
     let gap_i = ((gap_y * 900i64 + mid_x) * 4i64) as usize
     assert(shown.pixels[gap_i] == shown.pixels[bg_i] && shown.pixels[gap_i + 1] == shown.pixels[bg_i + 1] && shown.pixels[gap_i + 2] == shown.pixels[bg_i + 2])
     assert(hidden.pixels[gap_i] != hidden.pixels[bg_i] || hidden.pixels[gap_i + 1] != hidden.pixels[bg_i + 1] || hidden.pixels[gap_i + 2] != hidden.pixels[bg_i + 2])
-    // 整个终端岛（标签栏/留白）统一使用终端 One Dark 底色 #1e2127，不再沿用主编辑岛底色。
+    // 整个终端岛（标签栏/留白）与编辑区统一使用公共面板底色。
+    let pbg = panel_background(&theme_for(ed.theme_name))
+    let pbg_r = (pbg.r * 255.0f32 + 0.5f32) as u8
+    let pbg_g = (pbg.g * 255.0f32 + 0.5f32) as u8
+    let pbg_b = (pbg.b * 255.0f32 + 0.5f32) as u8
     let tx = editor_origin_x(&ed) as i64
     let ty = (tt + 2.0f32) as i64
     let ti = ((ty * 900i64 + tx + 20i64) * 4i64) as usize
-    assert(shown.pixels[ti] == 30u8 && shown.pixels[ti + 1] == 33u8 && shown.pixels[ti + 2] == 39u8)
-    assert(hidden.pixels[ti] != shown.pixels[ti] || hidden.pixels[ti + 1] != shown.pixels[ti + 1] || hidden.pixels[ti + 2] != shown.pixels[ti + 2])
+    assert(shown.pixels[ti] == pbg_r && shown.pixels[ti + 1] == pbg_g && shown.pixels[ti + 2] == pbg_b)
+    assert(hidden.pixels[ti] == shown.pixels[ti] && hidden.pixels[ti + 1] == shown.pixels[ti + 1] && hidden.pixels[ti + 2] == shown.pixels[ti + 2])
 
     // 状态栏图标：终端可见时由弱色转为前景色，图标矩形内像素发生变化。
     let mut icon_diff = 0i32

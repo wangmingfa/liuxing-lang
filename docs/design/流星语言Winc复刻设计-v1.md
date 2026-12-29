@@ -1297,3 +1297,10 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **回归**：`interaction_check::check_terminal_scroll`（无历史无滑块、正文悬停返回 7、轨道/滑块命中、滚轮符号与 offset 变化、渲染像素差异、拖顶/底映射与 offset），以及 `check_terminal_island`/`check_terminal_text_style` 断言标签栏与底部留白均为 `#1e2127`；踩坑记录 `docs/pitfalls/linc-terminal-scroll-v1.md`。
 - **验证**：`lx check packages/linc` 46 passed；`interaction_check=ok`；`model_check=ok`；无头 900×600 真实 zsh+starship 截图确认整岛统一底色且无假滚动条。
 
+## 86. 2026-12-28 终端公共底色、滚动条显示与提示符延迟修复
+
+- **背景统一**：`theme.lx::panel_background(theme)`（`theme.surface.mix(&theme.foreground, 0.03)`）作为所有面板统一底色；`view.lx` 删除私有 `island_background`，编辑器岛/侧栏/Git 日志岛/终端岛/Quick Open/LSP/设置卡片共用；`terminal_paint.lx::terminal_paint_sync(term, bg)` 接收该色并用于默认格背景、反显前景与画布填充，终端与编辑区空白处以同一底色渲染。
+- **滚动条不显示根因**：`editor.lx::set_scroll_hover` clamp 仍为 6，而 `SCROLL_HOVER_TERMINAL=7`；终端 hover/滚轮设置区域被夹成 6，`build_shell` 的滚动条条件不成立。修复 clamp 到 7，悬停/滚轮即可显示滑块，点击轨道/拖动仍走 `scroll_drag_mode=7`。
+- **提示符延迟根因**：终端 `terminal_panel_pump` 放在 `tick_services`，只在 `WATCH_INTERVAL_MS=500` 文件监视分支调用；命令输出结束后到达的 starship 提示符要等下一次 500ms tick。拆出 `tick_terminal_pumps` 在 `linc_on_tick` 每帧（15ms 节拍）非阻塞排空所有终端，后台标签同样持续排空；文件/插件服务仍保持 500ms。
+- **回归**：`interaction_check::check_terminal_scroll` 断言 `set_scroll_hover(7)` 生效且悬停前后滑块像素变化；`check_terminal_text_style`/`check_terminal_island` 断言终端正文/标签栏/底部留白与编辑区空白均为 `panel_background(theme)`；踩坑记录 `docs/pitfalls/linc-terminal-prompt-bg-v1.md`。无头 900x600 截图采样编辑区与终端标签栏/正文均为 `(37,37,41)`。
+

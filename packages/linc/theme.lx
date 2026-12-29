@@ -109,6 +109,12 @@ pub fn link_color(name: str, theme: &Theme): Color {
     return Color::hex(0x7aa2f7)
 }
 
+/// 所有面板统一背景色：编辑器/侧栏/Git 日志/终端画布/浮层卡片共用同一底色。
+/// 在主题 `surface` 上轻抬 3% 前景，比窗口底色 `background` 略亮，形成浮起面板。
+pub fn panel_background(theme: &Theme): Color {
+    return theme.surface.mix(&theme.foreground, 0.03f32)
+}
+
 /// 按名称取主题；未知名回落到暗色主题。
 pub fn theme_for(name: str): Theme {
     let n = normalize_theme_name(name)

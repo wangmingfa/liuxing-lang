@@ -95,13 +95,13 @@ use @settings::SETTINGS_TITLE_H
 use @settings::SETTINGS_TOP_PAD
 use @theme::editor_selection_color
 use @theme::link_color
+use @theme::panel_background
 use @theme::theme_for
 use @workspace::breadcrumb
 use @workspace::short_name
 use @tab_bar::TabItem
 use @terminal_panel::terminal_panel_title
 use @terminal::terminal_visible_lines
-use @terminal_paint::terminal_paint_bg_color
 use @terminal_paint::terminal_paint_callback
 use @terminal_paint::terminal_paint_revision
 use @terminal_paint::terminal_paint_size
@@ -386,11 +386,6 @@ pub fn main_content_height(ed: &Editor, height: f32): f32 {
 /// 侧栏岛内 x 范围（含岛左/右边距）。
 pub fn in_sidebar_x(x: f32): bool {
     return x >= ISLAND_MARGIN && x < ISLAND_MARGIN + SIDEBAR_WIDTH
-}
-
-/// 岛背景色：在主题 surface 上轻抬 3% 前景，形成比窗口背景略亮的浮起面板。
-fn island_background(theme: &Theme): Color {
-    return theme.surface.mix(&theme.foreground, 0.03f32)
 }
 
 /// 标签栏顶部 y（在右岛内距岛顶 4pt）。
@@ -2391,7 +2386,7 @@ fn build_settings_modal(ed: &Editor, width: f32, height: f32, theme: &Theme, sca
     if body_h < 0.0f32 {
         body_h = 0.0f32
     }
-    let card_bg = theme.surface
+    let card_bg = panel_background(theme)
     let nav_bg = theme.foreground.alpha(0.035f32)
     let dim = theme.muted_foreground.alpha(0.80f32)
     let selected_bg = theme.foreground.alpha(if settings_is_dark(theme) { 0.12f32 } else { 0.07f32 })
@@ -2973,7 +2968,7 @@ fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
             i = i + 1usize
         }
     }
-    return single(ui`<container absolute w="${pw}" h="${ph}" p="12" gap="6" bg="${theme.surface}" rounded="8" justify_self_center offset_y="64">...${kids}</container>`)
+    return single(ui`<container absolute w="${pw}" h="${ph}" p="12" gap="6" bg="${panel_background(theme)}" rounded="8" justify_self_center offset_y="64">...${kids}</container>`)
 }
 
 fn build_lsp_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Widget {
@@ -3035,7 +3030,7 @@ fn build_lsp_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Widget 
     if ph < 80.0f32 {
         ph = 80.0f32
     }
-    return single(ui`<container absolute w="${pw}" h="${ph}" p="12" gap="6" bg="${theme.surface}" rounded="8" justify_self_center offset_y="96">...${kids}</container>`)
+    return single(ui`<container absolute w="${pw}" h="${ph}" p="12" gap="6" bg="${panel_background(theme)}" rounded="8" justify_self_center offset_y="96">...${kids}</container>`)
 }
 
 fn preview_line_widget(line: PreviewLine, theme: &Theme): Widget {
@@ -3119,7 +3114,7 @@ fn build_preview_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
         body.push(plain_span_widget("No preview content", theme.muted_foreground, 12.0f32))
     }
     kids.push(single(ui`<scroll w_fill h_fill overflow_hidden>...${body}</scroll>`))
-    return single(ui`<container w="${pw}" h_fill p="8" gap="4" bg="${island_background(theme)}">...${kids}</container>`)
+    return single(ui`<container w="${pw}" h_fill p="8" gap="4" bg="${panel_background(theme)}">...${kids}</container>`)
 }
 
 fn build_terminal_panel(ed: &Editor, width: f32, theme: &Theme): Widget {
@@ -3130,7 +3125,7 @@ fn build_terminal_panel(ed: &Editor, width: f32, theme: &Theme): Widget {
     kids.push(single(ui`<container direction="stack" w_fill h="${TAB_BAR_HEIGHT}" overflow_hidden>...${bar_kids}</container>`))
     let ti = ed.terminal_active
     if ti < ed.terminals.len() {
-        terminal_paint_sync(&ed.terminals[ti].model)
+        terminal_paint_sync(&ed.terminals[ti].model, panel_background(theme))
         let sz = terminal_paint_size()
         let mut body: Vec<Widget> = Vec::new()
         let cw = sz.0
@@ -3746,7 +3741,7 @@ fn build_git_log_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
     let mut panel_kids: Vec<Widget> = Vec::new()
     // 圆角背景改成绝对定位子节点：根容器保持无圆角 + overflow_hidden，绘制走 clip_direct 快路径
     //（避免整块圆角裁剪离屏图层拖慢每帧）；动画期间根容器高度变化时背景随 h_fill 同步裁剪。
-    panel_kids.push(single(ui`<boxed absolute left="0" top="0" w_fill="true" h_fill="true" bg="${island_background(theme)}" rounded="${ISLAND_RADIUS}"/>`))
+    panel_kids.push(single(ui`<boxed absolute left="0" top="0" w_fill="true" h_fill="true" bg="${panel_background(theme)}" rounded="${ISLAND_RADIUS}"/>`))
     panel_kids.push(header)
     panel_kids.push(body)
     // 打开动画交给 lxui 声明式 `<transition>`：底边锚定在最终底部（pb = pt + ph），
@@ -4083,7 +4078,7 @@ fn build_anim_sidebar_root(ed: &Editor, backing_w: f32, height: f32, scale: f32,
         island_h = 0.0f32
     }
     let content_h = ws_h - CHROME_H
-    let island_color = island_background(theme)
+    let island_color = panel_background(theme)
     let mut kids: Vec<Widget> = Vec::new()
     if sp > 0.0f32 {
         let side_island_w = SIDEBAR_WIDTH * sp
@@ -4217,7 +4212,7 @@ pub fn render_sidebar_anim_frame(ed: &mut Editor, width: f32, height: f32, scale
             island_h = 0.0f32
         }
         let island_rect = Rect::new(main_x, ISLAND_TOP * scale, main_right - main_x, island_h * scale)
-        fill_rounded_rect(&mut cache.backing, &island_rect, ISLAND_RADIUS * scale, island_background(&theme))
+        fill_rounded_rect(&mut cache.backing, &island_rect, ISLAND_RADIUS * scale, panel_background(&theme))
     }
     cache.backing.reset_clip()
     cache.prev_mask_valid = true
@@ -4627,7 +4622,7 @@ fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32, inc
     if main_island_h < 0.0f32 {
         main_island_h = 0.0f32
     }
-    let island_color = island_background(&theme)
+    let island_color = panel_background(&theme)
     // 侧栏占位/岛背景宽度随折叠进度收缩（展开时=196pt 岛宽，含间隙占位 206pt）。
     let sp = sidebar_progress(ed)
     let side_island_w = SIDEBAR_WIDTH * sp
@@ -4664,8 +4659,8 @@ fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32, inc
         let tt = terminal_top(height)
         let tx = editor_origin_x(ed)
         let tw = main_island_width(ed, width)
-        let term_bg = terminal_paint_bg_color()
-        // 整个终端岛（标签栏 + 内边距 + 正文画布）统一使用终端 One Dark 背景，避免 header/body 双底色。
+        let term_bg = panel_background(&theme)
+        // 整个终端岛（标签栏 + 内边距 + 正文画布）统一使用公共面板底色，与编辑区/侧栏一致。
         ws_kids.push(single(ui`<boxed absolute left="${tx}" top="${tt}" w="${tw}" h="${TERMINAL_PANEL_H}" bg="${term_bg}" rounded="${ISLAND_RADIUS}"/>`))
         let mut term_kids: Vec<Widget> = Vec::new()
         term_kids.push(build_terminal_panel(ed, width, &theme))

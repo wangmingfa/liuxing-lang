@@ -2827,8 +2827,8 @@ impl Editor {
         if next < 0i32 {
             next = 0i32
         }
-        if next > 6i32 {
-            next = 6i32
+        if next > 7i32 {
+            next = 7i32
         }
         if next == self.scroll_hover {
             return false

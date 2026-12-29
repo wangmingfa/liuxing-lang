@@ -31,6 +31,8 @@ let mut snap_cursor_col: i32 = -1i32
 // 快照修订号：内容签名变化时递增，供 `<canvas revision=...>` 触发 damage 重绘。
 let mut snap_revision: u64 = 0u64
 let mut snap_sig: u64 = 0u64
+// 终端默认底色由视图层传入统一面板底色（panel_background），与编辑区/侧栏保持一致。
+let mut snap_bg: Color = Color::from_u8(37u8, 37u8, 41u8, 255u8)
 
 fn blank_cell(): TermCell {
     return TermCell {
@@ -131,17 +133,29 @@ fn term_color(c: TermColor, def_r: i32, def_g: i32, def_b: i32): Color {
     }
 }
 
+fn snap_bg_r(): i32 {
+    return (snap_bg.r * 255.0f32 + 0.5f32) as i32
+}
+
+fn snap_bg_g(): i32 {
+    return (snap_bg.g * 255.0f32 + 0.5f32) as i32
+}
+
+fn snap_bg_b(): i32 {
+    return (snap_bg.b * 255.0f32 + 0.5f32) as i32
+}
+
 fn cell_bg_color(cell: &TermCell): Color {
     if cell.attr.reverse {
         return term_color(cell.fg, TERM_PAINT_FG_R, TERM_PAINT_FG_G, TERM_PAINT_FG_B)
     }
-    return term_color(cell.bg, TERM_PAINT_BG_R, TERM_PAINT_BG_G, TERM_PAINT_BG_B)
+    return term_color(cell.bg, snap_bg_r(), snap_bg_g(), snap_bg_b())
 }
 
 fn cell_fg_color(cell: &TermCell): Color {
     let mut fg = term_color(cell.fg, TERM_PAINT_FG_R, TERM_PAINT_FG_G, TERM_PAINT_FG_B)
     if cell.attr.reverse {
-        fg = term_color(cell.bg, TERM_PAINT_BG_R, TERM_PAINT_BG_G, TERM_PAINT_BG_B)
+        fg = term_color(cell.bg, snap_bg_r(), snap_bg_g(), snap_bg_b())
     }
     if cell.attr.dim {
         fg = Color::from_u8((fg.r * 160.0f32) as u8, (fg.g * 160.0f32) as u8, (fg.b * 160.0f32) as u8, 255u8)
@@ -165,14 +179,16 @@ fn paint_term_run(col: usize, row: usize, run: &Vec<char>, count: usize, color: 
         chars_to_str_n(run, end), TERM_PAINT_FONT_SIZE, color, weight, italic, true, TERM_PAINT_MONO_SPACING)
 }
 
-/// 终端整块背景色（One Dark #1e2127）；终端岛容器与画布共用，保证标签栏/内边距/正文同一底色。
+/// 终端当前背景色（与统一面板底色 `panel_background` 相同，供绘制回调与测试读取）。
 pub fn terminal_paint_bg_color(): Color {
-    return Color::from_u8(TERM_PAINT_BG_R as u8, TERM_PAINT_BG_G as u8, TERM_PAINT_BG_B as u8, 255u8)
+    return snap_bg
 }
 
 /// 同步终端可见网格快照（由 `build_terminal_panel` 在构造绘制回调前调用）。
+/// `bg` 为统一面板底色（与编辑区/侧栏一致），同步写入供默认格背景与画布填充使用。
 /// 若历史区有内容或 `scroll_offset > 0`，按 `scroll_offset` 取对应视口行。
-pub fn terminal_paint_sync(term: &Terminal) {
+pub fn terminal_paint_sync(term: &Terminal, bg: Color) {
+    snap_bg = bg
     snap_cols = term.cols
     snap_rows = term.rows
     snap_cells = Vec::new()

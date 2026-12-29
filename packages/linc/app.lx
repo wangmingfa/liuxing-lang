@@ -403,6 +403,13 @@ fn tick_services(ed: &mut Editor): bool {
     if plugin_tick(&mut * ed, 0) {
         changed = true
     }
+    return changed
+}
+
+/// 终端 PTY 输出非阻塞排空：每帧 tick 调用，避免绑在 500ms 文件监视节奏上导致
+/// 命令输出后新提示符要等半秒才出现。后台标签也一起 pump，保持输出不丢。
+fn tick_terminal_pumps(ed: &mut Editor): bool {
+    let mut changed = false
     let mut ti = 0usize
     while ti < ed.terminals.len() {
         if terminal_panel_pump(&mut ed.terminals[ti], 0) {
@@ -712,6 +719,9 @@ fn linc_on_tick(st: &mut LincState, now_ms: i64): TickResult {
             st.last_blink_ms = now_ms
             st.ed.cursor_blink_on = true
         }
+    }
+    if tick_terminal_pumps(&mut st.ed) {
+        render_needed = true
     }
     if now_ms - st.last_watch_ms >= WATCH_INTERVAL_MS {
         st.last_watch_ms = now_ms

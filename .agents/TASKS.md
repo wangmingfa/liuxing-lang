@@ -100,6 +100,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| Linc 终端公共底色 + 滚动条显示 + 命令后提示符延迟修复：`theme.lx::panel_background` 统一编辑区/侧栏/Git/终端/浮层底色并由 `terminal_paint_sync(term, bg)` 传入；`set_scroll_hover` clamp 7 修滚动条不显示；`app.lx::tick_terminal_pumps` 每帧排空 PTY 修 500ms 提示符延迟；回归 + 文档/踩坑同步 | trae-agent | `fix/linc-terminal-panel-bg` | 12-28 | 本提交 |
 | Linc 终端统一背景与滚动修复：终端岛统一 One Dark `#1e2127` 底色；移除 `<scroll>` 假滚动条，新增终端自定义纵向滚动条（hover 显示、轨道点击/拖动、`SCROLL_HOVER_TERMINAL=7`、`terminal_panel_set_scroll`）；修复滚轮方向（`terminal_wheel_lines` 向上为正）；`interaction_check::check_terminal_scroll` 回归；踩坑记录 + 文档同步 | trae-agent | `feat/linc-terminal-bg-scroll` | 12-28 | 本提交 |
 | Linc 终端文本样式对齐 Winc：`lxui::paint` 新增 `PaintCmd` 样式字段与 `painter_draw_text_styled`/`draw_text_styled_at`；`terminal_paint.lx` 改等宽粗体（0.4pt 补差对齐 7.6pt cell）+ SGR 粗/斜/下划线/删除线 + Winc/One Dark 调色板与 `#1e2127/#abb2bf` 背景前景；`interaction_check::check_terminal_text_style` 像素回归；同步文档 | trae-agent | `feat/linc-terminal-style` | 12-28 | 本提交 |
 | Linc 关闭标签卡顿修复：内联 blame 改为后台窗口加载：`app.lx` 送帧前改调 `Editor.schedule_git_blame`，以光标为中心 240 行 `git blame -L` 经 `async_jobs` slot 4/generation 后台加载并在 `poll_async_jobs` 应用；`git.lx` 新增范围命令/解析与 `GitBlame.base_line`、`check_async_blame_on_tab_close` 回归；同步 README、设计稿 §80、PROGRESS 391 | wangmingfa | `fix/linc-tab-close-lag` | 2026-12-28 | 本提交 |
