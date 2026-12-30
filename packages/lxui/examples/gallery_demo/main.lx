@@ -165,8 +165,10 @@ fn gallery_theme(): Theme {
 }
 
 fn choice_label(content: str): Widget {
-    // 13pt 中文墨迹在行框内视觉中心约高 1px，和 16px 图标交叉轴居中时下移对齐。
-    return Widget::text(Style::default().translate(0.0f32, 1.0f32), content, 13.0f32, c_text())
+    // 13pt 中文墨迹在行框内视觉中心约高 1px；paint_node 的 translate 作用于子节点，
+    // 因此包一层带 translate 的 container 让标签整体下移对齐 16px 图标。
+    let t = Widget::text(Style::default(), content, 13.0f32, c_text())
+    return Widget::container(Style::default().translate(0.0f32, 1.0f32), v1(t))
 }
 
 fn all_categories(): Vec<GalleryCategory> {
