@@ -1091,6 +1091,52 @@ pub fn dispatch(state: &mut InputState, root: &mut Widget, tree: &LayoutTree, ev
     return out
 }
 
+/// 把当前 `InputState.selection` 的选区范围同步到新建的值树节点（只写 `sel_start/sel_end`，
+/// 不消费事件、不推进 InputState）。统一运行时在最终渲染树重建后同步，避免选区高亮只写进首版树。
+fn sync_selection_walk(w: &mut Widget, tree: &LayoutTree, cursor: &mut usize, sel: &TextSelection) {
+    let idx = *cursor
+    *cursor = idx + 1usize
+    if idx < tree.nodes.len() && w.selectable && tree.nodes[idx].id.raw == sel.id {
+        let mut tlen = 0usize
+        match &w.content {
+            Content::Text { text: t, .. } => { tlen = t.len() }
+            Content::RichText { spans, .. } => {
+                let plain = spans_text(&spans)
+                tlen = plain.len()
+            }
+            _ => {}
+        }
+        let mut s = sel.anchor
+        let mut e = sel.caret
+        if s > tlen { s = tlen }
+        if e > tlen { e = tlen }
+        if s > e {
+            let tmp = s
+            s = e
+            e = tmp
+        }
+        w.sel_start = s
+        w.sel_end = e
+    }
+    let n = w.children.len()
+    let mut k = 0usize
+    while k < n {
+        sync_selection_walk(&mut w.children[k], tree, cursor, sel)
+        k = k + 1usize
+    }
+}
+
+/// 同步文本选区到新构建的渲染树（仅写可选中文本节点的 `sel_start/sel_end`）。
+pub fn sync_selection_state(state: &InputState, root: &mut Widget, tree: &LayoutTree) {
+    match &state.selection {
+        Some(sel) => {
+            let mut cursor: usize = 0usize
+            sync_selection_walk(root, tree, &mut cursor, &sel)
+        },
+        None => {}
+    }
+}
+
 /// 计算聚焦控件的输入法启用状态与候选窗锚点（考虑自绘 caret 矩形与裁剪祖先）。
 fn update_ime_info(state: &mut InputState, w: &Widget, tree: &LayoutTree) {
     let mut cursor: u32 = 0u32

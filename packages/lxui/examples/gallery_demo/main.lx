@@ -23,6 +23,7 @@ use lxui::app_runtime::run_app_window
 use lxui::app_runtime::set_hud_enabled
 use lxui::color::Color
 use lxui::dispatch::dispatch
+use lxui::dispatch::sync_selection_state
 use lxui::event::Event
 use lxui::event::InputState
 use lxui::event::MouseButton
@@ -542,6 +543,21 @@ fn find_selectable_rect(w: &Widget, tree: &LayoutTree, cursor: &mut usize, targe
         find_selectable_rect(&w.children[i], tree, &mut * cursor, target, &mut * found, &mut * out)
         i = i + 1usize
     }
+}
+
+fn has_text_selection(w: &Widget): bool {
+    if w.sel_start < w.sel_end {
+        return true
+    }
+    let n = w.children.len()
+    let mut i: usize = 0usize
+    while i < n {
+        if has_text_selection(&w.children[i]) {
+            return true
+        }
+        i = i + 1usize
+    }
+    return false
 }
 
 /// 用当前帧布局结果刷新全部按钮命中矩形（含复制按钮的缓存矩形）。
@@ -1928,6 +1944,11 @@ fn main() {
             },
             None => { assert(false) }
         }
+        // 运行时最终树重建后应把 InputState 选区同步到新树节点，否则高亮丢失。
+        let mut sel_root2 = build_code_block(&sel_item, &state)
+        let sel_tree2 = layout_widget_themed(&sel_root2, 760.0f32, 400.0f32, 1.0f32, &t)
+        sync_selection_state(&sel_st, &mut sel_root2, &sel_tree2)
+        assert(has_text_selection(&sel_root2))
         // Spinner 自动轮转自检：frame=0 的 spinner 随绘制时钟切换高亮点。
         let mut sp_kids: Vec<Widget> = Vec::new()
         sp_kids.push(Widget::spinner(24.0f32))

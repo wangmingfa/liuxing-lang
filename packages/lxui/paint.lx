@@ -2749,13 +2749,13 @@ fn paint_check(bmp: &mut Bitmap, rect: &Rect, checked: bool, mixed: bool, hover:
         if mixed {
             let a = Point::new(box_r.x + side * 0.25f32, cy)
             let b = Point::new(box_r.right() - side * 0.25f32, cy)
-            stroke_line(&mut * bmp, &a, &b, bw, theme.accent_foreground)
+            stroke_line(&mut * bmp, &a, &b, bw, Color::white())
         } else {
             let p1 = Point::new(box_r.x + side * 0.24f32, box_r.y + side * 0.52f32)
             let p2 = Point::new(box_r.x + side * 0.43f32, box_r.y + side * 0.70f32)
             let p3 = Point::new(box_r.x + side * 0.76f32, box_r.y + side * 0.30f32)
-            stroke_line(&mut * bmp, &p1, &p2, bw, theme.accent_foreground)
-            stroke_line(&mut * bmp, &p2, &p3, bw, theme.accent_foreground)
+            stroke_line(&mut * bmp, &p1, &p2, bw, Color::white())
+            stroke_line(&mut * bmp, &p2, &p3, bw, Color::white())
         }
         return
     }
@@ -2776,8 +2776,10 @@ fn paint_radio(bmp: &mut Bitmap, rect: &Rect, on: bool, hover: f32, theme: &Them
     let rad = side / 2.0f32
     let bw = 1.5f32 * scale
     if on {
+        // 对齐 Naive UI：选中态为强调色圆环 + 表面底留白 + 强调色中心圆点。
         fill_circle(&mut * bmp, &Point::new(cx, cy), rad, theme.accent)
-        fill_circle(&mut * bmp, &Point::new(cx, cy), rad * 0.42f32, theme.accent_foreground)
+        fill_circle(&mut * bmp, &Point::new(cx, cy), (rad - bw).max(0.0f32), theme.surface)
+        fill_circle(&mut * bmp, &Point::new(cx, cy), rad * 0.42f32, theme.accent)
         return
     }
     let bc = theme.border.mix(&theme.accent, clamp01(hover))
@@ -2807,7 +2809,7 @@ fn paint_switch(bmp: &mut Bitmap, rect: &Rect, on: bool, thumb: f32, theme: &The
         0.0f32
     }
     let tx = r.x + rad + (r.width - 2.0f32 * rad) * progress
-    let tc = if on { theme.accent_foreground } else { theme.switch_thumb_off }
+    let tc = if on { Color::white() } else { theme.switch_thumb_off }
     fill_circle(&mut * bmp, &Point::new(tx, r.y + h / 2.0f32), tr, tc)
 }
 
@@ -2829,7 +2831,7 @@ fn paint_slider(bmp: &mut Bitmap, rect: &Rect, value: f32, max: f32, theme: &The
     let inner = (tr - 1.5f32 * scale).max(0.0f32)
     fill_circle(&mut * bmp, &Point::new(cx, cy), tr, theme.accent)
     if inner > 0.0f32 {
-        fill_circle(&mut * bmp, &Point::new(cx, cy), inner, theme.accent_foreground)
+        fill_circle(&mut * bmp, &Point::new(cx, cy), inner, Color::white())
     }
 }
 
@@ -2858,8 +2860,8 @@ fn paint_range_slider(bmp: &mut Bitmap, rect: &Rect, lo: f32, hi: f32, theme: &T
     fill_circle(&mut * bmp, &Point::new(x0, cy), tr, theme.accent)
     fill_circle(&mut * bmp, &Point::new(x1, cy), tr, theme.accent)
     if inner > 0.0f32 {
-        fill_circle(&mut * bmp, &Point::new(x0, cy), inner, theme.accent_foreground)
-        fill_circle(&mut * bmp, &Point::new(x1, cy), inner, theme.accent_foreground)
+        fill_circle(&mut * bmp, &Point::new(x0, cy), inner, Color::white())
+        fill_circle(&mut * bmp, &Point::new(x1, cy), inner, Color::white())
     }
 }
 

@@ -20,6 +20,7 @@ use @damage::FrameState
 use @damage::frame_state as new_frame_state
 use @damage::render_frame
 use @dispatch::dispatch
+use @dispatch::sync_selection_state
 use @event::Event
 use @event::copy_ids
 use @event::copy_opt
@@ -755,6 +756,8 @@ fn render_slot_full(slot: &mut RuntimeSlot, now_ms: i64): bool {
     let final_pair = build_frame_themed(&mut ctx, &mut slot.app, &mut slot.theme, build_dyn_app)
     let mut final_root = final_pair.0
     let final_tree = final_pair.1
+    // 事件在首版树上派发，选区写入首版节点；最终树是重新构建的，需把选区范围同步回来才能绘制高亮。
+    sync_selection_state(&slot.input, &mut final_root, &final_tree)
     let animating = widget_has_spinner_animation(&final_root)
     set_paint_time_ms(now_ms)
     let theme = slot.theme.theme()

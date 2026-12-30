@@ -137,7 +137,7 @@ fn main() {
     }
     println(`text_scale_replace=${all_ok}`)
 
-    // ---- 7. switch 拇指颜色：关闭取 switch_thumb_off，打开取 accent_foreground ----
+    // ---- 7. switch 拇指颜色：关闭取 switch_thumb_off，打开固定白色（对齐 Naive UI） ----
     let mut themed = Theme::dark()
     let pale = Color::hex(0xd8dfeb)
     themed.switch_thumb_off = pale
@@ -146,5 +146,5 @@ fn main() {
     println(`switch_off=${px(&bmp, 10, 10) == 0xd8dfebu32}`)
     let on = Widget::new(Style::default().w(36.0f32).h(20.0f32), Content::Switch { on: true, hover: 0.0f32, press: 0.0f32, thumb: 0.0f32 }, Vec::new())
     let bmp2 = render_widget(&on, 36.0f32, 20.0f32, Color::white(), &themed, 1.0f32)
-    println(`switch_on=${px(&bmp2, 26, 10) == 0x000000u32}`)
+    println(`switch_on=${px(&bmp2, 26, 10) == 0xffffffu32}`)
 }

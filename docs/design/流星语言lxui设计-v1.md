@@ -2650,3 +2650,11 @@ gallery 中单选框与复选框的文字与图标未对齐，原因有两层：
 - **中文字形墨迹视觉中心偏移**：13pt 中文墨迹在 15.6px 行框内的视觉中心比几何中心偏高。gallery 预览新增 `choice_label`：用固定 `h(16)` 的 `container` 包裹文本并加 `pt(1.5)` 顶部内边距做光学下移，使标签随 `scale` 等比例偏移（`paint_node.translate_y` 目前按物理像素作用于子节点、不随 scale 缩放，2x 下仅移 1 物理像素会仍偏上，因此不用 translate）。真实 2x 窗口实测图标 y=481..513、文字主要墨迹 y=486..508，边界中心均为 y=497（重心相差约 0.4 物理像素）；1x 实测图标中心 y=210、文字中心 y=210.5，复选框、单选框、单选框组页面一致。
 - **验证**：截帧像素扫描确认复选框图标与文字垂直中心一致、单选框/单选框组标签与图标居中对齐；`lx check packages/lxui` 227 passed、`gallery_demo -- --verify`、`cargo test -p lx --test lxui` 132 passed。
 
+### 7.213 选择控件选中态对齐 Naive UI 与运行时选区高亮同步
+
+用户反馈 gallery 单选框/复选框选中态内部为黑色不搭（要求参考 Naive UI），且示例代码块文字仍无法用鼠标选中。
+
+- **选中态绘制（`paint.lx`）**：`paint_check` 的勾/半选横线由 `accent_foreground` 改为固定白色（对齐 Naive UI 绿色填充 + 白色对勾）；`paint_radio` 选中态由「accent 实心圆 + accent_foreground 内点」改为「accent 外环 + `theme.surface` 留白 + accent 中心圆点」；`paint_switch` 打开态滑块与 `paint_slider`/`paint_range_slider` 手柄内圆同步改为固定白色，不再跟随亮色主题的黑色 `accent_foreground`。
+- **根因与修复（`dispatch.lx` / `app_runtime.lx`）**：`render_slot_full` 先在首版值树/布局树上 `dispatch`（把选区范围写入首版节点的 `sel_start/sel_end` 并更新 `InputState.selection`），随后清空事件并重建最终值树/布局树用于渲染；新树节点的 `sel_start/sel_end` 默认归零，选区高亮在最终树上丢失。新增 `dispatch.lx::sync_selection_state(state, root, tree)`：按布局树节点 id 匹配 `InputState.selection.id`，只把 `anchor/caret` 夹紧并写回对应 `Text/RichText` 节点的 `sel_start/sel_end`，不消费事件、不推进 `InputState`；`app_runtime.lx` 在 `final_pair` 构建后、动画检测前调用它。
+- **回归**：`paint_demo` 与 `crates/lx/tests/lxui.rs` 更新 controls 像素断言（选中单选框中心为 accent 圆点）；`stage8_theme` 的 `switch_on` 采样更新为白色拇指；`gallery_demo -- --verify` 增加「选区经重建后的新树同步仍存在」自检。真实 2x gallery 窗口用 CGEvent 跨行拖选，代码块呈现选区高亮，`--shot` 确认单选/复选选中态配色；`lx check packages/lxui` 227 passed、`gallery_demo -- --verify`、`cargo test -p lx --test lxui`（132 passed）通过。
+
