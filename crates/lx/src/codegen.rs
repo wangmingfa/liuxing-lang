@@ -735,7 +735,10 @@ pub struct Codegen {
     /// async 方法（key 为 poll 键 `{sym}_{name}`），统一按状态机形态编译
     suspending_methods: std::collections::HashSet<String>,
     /// 异步方法声明表：poll 键 -> (impl 键, 方法 AST)，按需生成 poll 用
-    async_method_decls: HashMap<String, (String, FnDecl)>,
+    async_method_decls: HashMap<String, (String, FnDecl, Option<String>)>,
+    /// 当前正在生成的方法所属 trait 实例键；trait 默认方法体里的自调用
+    /// 必须绑定到当前实例，不能被目标类型上其它实例的同名方法抢走。
+    cur_method_trait_ns: Option<String>,
     /// 第二批：全部会真挂起的 async 顶层函数声明（按名称索引），供按需
     /// 递归预生成 poll——调用点所在的函数可能比被调函数更早生成。
     suspending_fn_decls: HashMap<String, FnDecl>,
@@ -797,6 +800,7 @@ pub struct Codegen {
         FnDecl,
         HashMap<String, CTy>,
         HashMap<String, CTy>,
+        Option<String>,
     )>,
     inst_base: HashMap<String, String>,
     inst_args: HashMap<String, Vec<CTy>>,
@@ -2651,6 +2655,7 @@ fn generate_inner_full(
         suspending_fns: std::collections::HashSet::new(),
         suspending_methods: std::collections::HashSet::new(),
         async_method_decls: HashMap::new(),
+        cur_method_trait_ns: None,
         suspending_fn_decls: HashMap::new(),
         async_method_subst: HashMap::new(),
         async_method_assoc: HashMap::new(),
@@ -5791,6 +5796,167 @@ impl Codegen {
         key
     }
 
+    /// AST trait 引用的语义实例命名空间键（`Convert<i64>` / `Convert<U>`），
+    /// 与 sema 方法表/AST 标注中的 trait 键一致。
+    fn trait_ns_of_ast(path: &[String], args: &[Type]) -> Option<String> {
+        let base = path.last()?.clone();
+        if args.is_empty() {
+            Some(base)
+        } else {
+            let rendered: Vec<String> = args.iter().map(|a| a.render()).collect();
+            Some(format!("{base}<{}>", rendered.join(", ")))
+        }
+    }
+
+    /// CTy 的语义渲染名，主要用于从泛型实例重建 trait 实例键。
+    fn cty_sem_name(&self, t: &CTy) -> String {
+        match t {
+            CTy::Unit => "()".to_string(),
+            CTy::Bool => "bool".to_string(),
+            CTy::Char => "char".to_string(),
+            CTy::I8 => "i8".to_string(),
+            CTy::I16 => "i16".to_string(),
+            CTy::I32 => "i32".to_string(),
+            CTy::I64 => "i64".to_string(),
+            CTy::Isize => "isize".to_string(),
+            CTy::U8 => "u8".to_string(),
+            CTy::U16 => "u16".to_string(),
+            CTy::U32 => "u32".to_string(),
+            CTy::U64 => "u64".to_string(),
+            CTy::Usize => "usize".to_string(),
+            CTy::F64 => "f64".to_string(),
+            CTy::F32 => "f32".to_string(),
+            CTy::Str => "str".to_string(),
+            CTy::Vec(e) => format!("Vec<{}>", self.cty_sem_name(e)),
+            CTy::Map(k, v) => format!("Map<{}, {}>", self.cty_sem_name(k), self.cty_sem_name(v)),
+            CTy::Named(n) => {
+                let base = self.inst_base.get(n).cloned();
+                let args = self.inst_args.get(n).cloned().unwrap_or_default();
+                if let Some(b) = base {
+                    if !args.is_empty() {
+                        let parts: Vec<String> =
+                            args.iter().map(|a| self.cty_sem_name(a)).collect();
+                        return format!("{b}<{}>", parts.join(", "));
+                    }
+                    b
+                } else {
+                    n.clone()
+                }
+            }
+            CTy::Ref(inner, m) => {
+                format!(
+                    "&{}{}",
+                    if *m { "mut " } else { "" },
+                    self.cty_sem_name(inner)
+                )
+            }
+            other => other.c(),
+        }
+    }
+
+    /// dyn trait 代码生成键（`Convert__i64`）还原成语义实例键（`Convert<i64>`）。
+    fn trait_ns_for_key(&self, key: &str) -> String {
+        let base = self
+            .trait_base_of
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| key.to_string());
+        if let Some(subst) = self.trait_args_subst.get(key) {
+            if !subst.is_empty() {
+                let params = self.trait_generics.get(&base).cloned().unwrap_or_default();
+                let mut args: Vec<String> = Vec::new();
+                for p in params {
+                    match subst.get(&p) {
+                        Some(c) => args.push(self.cty_sem_name(c)),
+                        None => return base,
+                    }
+                }
+                if !args.is_empty() {
+                    return format!("{base}<{}>", args.join(", "));
+                }
+            }
+        }
+        base
+    }
+
+    fn method_storage(name: &str, trait_ns: Option<&str>) -> String {
+        match trait_ns {
+            Some(ns) => crate::lower::encode_method_name(name, ns),
+            None => name.to_string(),
+        }
+    }
+
+    fn subst_ns_tokens(ns: &str, map: &HashMap<String, String>) -> String {
+        let mut out = String::new();
+        let mut tok = String::new();
+        let flush = |tok: &mut String, out: &mut String| {
+            if !tok.is_empty() {
+                out.push_str(
+                    map.get(tok.as_str())
+                        .map(|s| s.as_str())
+                        .unwrap_or(tok.as_str()),
+                );
+                tok.clear();
+            }
+        };
+        for c in ns.chars() {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                tok.push(c);
+            } else {
+                flush(&mut tok, &mut out);
+                out.push(c);
+            }
+        }
+        flush(&mut tok, &mut out);
+        out
+    }
+
+    fn method_sym_prefix(sym: &str, trait_ns: Option<&str>) -> String {
+        match trait_ns {
+            // 非泛型 trait 每个目标至多一个实例，保留既有 C 符号（`P_to_string` 等
+            // 运行时/测试直接引用的名字）；只有泛型 trait 的多个实参实例才加实例段。
+            Some(ns) if ns.contains('<') => format!("{sym}__tr_{}", sanitize(ns)),
+            _ => sym.to_string(),
+        }
+    }
+
+    fn impl_trait_ns(b: &ImplBlock) -> Option<String> {
+        let tr = b.trait_path.as_ref()?;
+        Self::trait_ns_of_ast(&tr.path, &tr.args)
+    }
+
+    fn lookup_method_sig(
+        &self,
+        target: &str,
+        name: &str,
+        trait_ns: Option<&str>,
+    ) -> Option<MethodSig> {
+        if let Some(ns) = trait_ns {
+            if let Some(sig) = self
+                .methods
+                .get(&(target.to_string(), Self::method_storage(name, Some(ns))))
+            {
+                return Some(sig.clone());
+            }
+            return self
+                .methods
+                .get(&(target.to_string(), name.to_string()))
+                .cloned();
+        }
+        if let Some(sig) = self.methods.get(&(target.to_string(), name.to_string())) {
+            return Some(sig.clone());
+        }
+        for ((t, m), sig) in &self.methods {
+            if t == target {
+                let (n, _) = crate::lower::split_method_name(m);
+                if n == name {
+                    return Some(sig.clone());
+                }
+            }
+        }
+        None
+    }
+
     /// AST trait 引用（路径 + 泛型实参）解析成代码生成 trait 键（基名或实例键）。
     fn trait_key_of_ref(&mut self, path: &[String], args: &[Type]) -> Option<String> {
         let base = path.last().cloned()?;
@@ -6874,6 +7040,7 @@ impl Codegen {
                     }
                 }
             }
+            let tr_ns = Self::impl_trait_ns(b);
             if let Type::Path { path, args } = &b.target {
                 if !args.is_empty() {
                     let base = path.last().cloned().unwrap_or_default();
@@ -6913,8 +7080,10 @@ impl Codegen {
                         }
                     }
                     for m in &b.methods {
-                        self.generic_methods
-                            .insert((key.clone(), m.name.clone()), (gens.clone(), m.clone()));
+                        self.generic_methods.insert(
+                            (key.clone(), Self::method_storage(&m.name, tr_ns.as_deref())),
+                            (gens.clone(), m.clone()),
+                        );
                     }
                     // trait 默认方法回落：泛型/带实参目标上未被提供的默认体，同样登记进
                     // generic_methods，走与提供方法一致的单态化发射路径；否则调用点查不到
@@ -6926,9 +7095,10 @@ impl Codegen {
                                 b.methods.iter().map(|m| m.name.as_str()).collect();
                             for (dname, ddecl) in defaults {
                                 if provided.contains(dname.as_str())
-                                    || self
-                                        .generic_methods
-                                        .contains_key(&(key.clone(), dname.clone()))
+                                    || self.generic_methods.contains_key(&(
+                                        key.clone(),
+                                        Self::method_storage(dname, tr_ns.as_deref()),
+                                    ))
                                 {
                                     continue;
                                 }
@@ -6946,7 +7116,7 @@ impl Codegen {
                                         .insert((key.clone(), dname.clone()), pairs);
                                 }
                                 self.generic_methods.insert(
-                                    (key.clone(), dname.clone()),
+                                    (key.clone(), Self::method_storage(dname, tr_ns.as_deref())),
                                     (gens.clone(), ddecl.clone()),
                                 );
                             }
@@ -6970,8 +7140,10 @@ impl Codegen {
                     // 方法自带泛型参数（`impl Holder { fn wrap<U>(x: U): Option<U> }`）：
                     // 参数/返回类型里有 `U`，只有调用点推断出具体类型后才能落 C 类型，
                     // 这里只登记，签名与函数体都交给单态化生成。
-                    self.generic_methods_plain
-                        .insert((key.clone(), m.name.clone()), (self_cty.clone(), m.clone()));
+                    self.generic_methods_plain.insert(
+                        (key.clone(), Self::method_storage(&m.name, tr_ns.as_deref())),
+                        (self_cty.clone(), m.clone()),
+                    );
                     continue;
                 }
                 if m.name == "drop" && !is_builtin {
@@ -7023,11 +7195,12 @@ impl Codegen {
                     None => CTy::Unit,
                 };
                 if ok {
+                    let msym = Self::method_sym_prefix(&sym, tr_ns.as_deref());
                     self.methods.insert(
-                        (key.clone(), m.name.clone()),
+                        (key.clone(), Self::method_storage(&m.name, tr_ns.as_deref())),
                         MethodSig {
                             self_ty: self_cty.c(),
-                            sym: sym.clone(),
+                            sym: msym,
                             decl: m.span.start,
                             self_kind,
                             params,
@@ -7050,23 +7223,22 @@ impl Codegen {
                         b.methods.iter().map(|m| m.name.as_str()).collect();
                     for (dname, ddecl) in &defaults {
                         if provided.contains(dname.as_str())
-                            || self.methods.contains_key(&(key.clone(), dname.clone()))
+                            || self.methods.contains_key(&(
+                                key.clone(),
+                                Self::method_storage(dname, tr_ns.as_deref()),
+                            ))
                         {
                             continue;
                         }
                         if !ddecl.generics.is_empty() {
                             // 带方法泛型参数的默认体：与具体类型提供的泛型方法同走
                             // generic_methods_plain，调用点推断出方法实参后单态化。
-                            if self
-                                .generic_methods_plain
-                                .contains_key(&(key.clone(), dname.clone()))
-                            {
+                            let dkey = (key.clone(), Self::method_storage(dname, tr_ns.as_deref()));
+                            if self.generic_methods_plain.contains_key(&dkey) {
                                 continue;
                             }
-                            self.generic_methods_plain.insert(
-                                (key.clone(), dname.clone()),
-                                (self_cty.clone(), ddecl.clone()),
-                            );
+                            self.generic_methods_plain
+                                .insert(dkey, (self_cty.clone(), ddecl.clone()));
                             if let Some(tr_path) = &b.trait_path {
                                 let tr_name = tr_path.path.last().cloned().unwrap_or_default();
                                 let tparams = self
@@ -7119,11 +7291,12 @@ impl Codegen {
                             None => CTy::Unit,
                         };
                         if ok {
+                            let msym = Self::method_sym_prefix(&sym, tr_ns.as_deref());
                             self.methods.insert(
-                                (key.clone(), dname.clone()),
+                                (key.clone(), Self::method_storage(dname, tr_ns.as_deref())),
                                 MethodSig {
                                     self_ty: self_cty.c(),
-                                    sym: sym.clone(),
+                                    sym: msym.clone(),
                                     decl: ddecl.span.start,
                                     self_kind,
                                     params,
@@ -7132,10 +7305,12 @@ impl Codegen {
                                 },
                             );
                             if ddecl.is_async {
-                                let stem = format!("{sym}_{dname}");
-                                self.async_method_decls
-                                    .entry(stem.clone())
-                                    .or_insert((key.clone(), ddecl.clone()));
+                                let stem = format!("{msym}_{dname}");
+                                self.async_method_decls.entry(stem.clone()).or_insert((
+                                    key.clone(),
+                                    ddecl.clone(),
+                                    tr_ns.clone(),
+                                ));
                                 if !impl_trait_subst.is_empty() {
                                     self.async_method_subst
                                         .insert(stem.clone(), impl_trait_subst.clone());
@@ -7146,11 +7321,12 @@ impl Codegen {
                             } else {
                                 self.fallback_methods.push((
                                     key.clone(),
-                                    sym.clone(),
+                                    msym,
                                     self_cty.clone(),
                                     ddecl.clone(),
                                     assoc_map.clone(),
                                     impl_trait_subst.clone(),
+                                    tr_ns.clone(),
                                 ));
                             }
                         }
@@ -7173,7 +7349,7 @@ impl Codegen {
                 .cloned()
                 .collect();
             for n in names {
-                if self.methods.contains_key(&(n.clone(), "cmp".to_string())) {
+                if self.lookup_method_sig(&n, "cmp", Some("Ord")).is_some() {
                     continue;
                 }
                 self.methods.insert(
@@ -8171,7 +8347,7 @@ impl Codegen {
             CTy::F32 => format!("lx_mix64(({seed}) ^ lx_f64_bits((double)({val})))"),
             CTy::Str => format!("lx_str_hash_seeded({val}, {seed})"),
             CTy::Named(n) => {
-                if let Some(sig) = self.methods.get(&(n.clone(), "hash".to_string())) {
+                if let Some(sig) = self.lookup_method_sig(n, "hash", Some("Hash")) {
                     let arg = if matches!(sig.self_kind, SelfKind::Value) {
                         val.to_string()
                     } else {
@@ -8216,7 +8392,7 @@ impl Codegen {
             CTy::Named(n) => {
                 if self.ord_types.contains(n) {
                     format!("lx_ord_{n}((const {n} *)({p}), (const {n} *)({o}))")
-                } else if let Some(sig) = self.methods.get(&(n.clone(), "cmp".to_string())) {
+                } else if let Some(sig) = self.lookup_method_sig(n, "cmp", Some("Ord")) {
                     let a = if matches!(sig.self_kind, SelfKind::Value) {
                         format!("(*((const {n} *)({p})))")
                     } else {
@@ -8291,7 +8467,7 @@ impl Codegen {
                 format!("lx_str_eq((*((const lx_str *)({p}))), (*((const lx_str *)({o}))))")
             }
             CTy::Named(n) => {
-                if let Some(sig) = self.methods.get(&(n.clone(), "eq".to_string())) {
+                if let Some(sig) = self.lookup_method_sig(n, "eq", Some("Eq")) {
                     let a = if matches!(sig.self_kind, SelfKind::Value) {
                         format!("(*((const {n} *)({p})))")
                     } else {
@@ -8629,7 +8805,10 @@ impl Codegen {
                         .cloned()
                         .unwrap_or_default();
                     for sig in &trait_sigs {
-                        let Some(msig) = self.ensure_cty_trait_method(&cty, &sig.name) else {
+                        let tr_ns = self.trait_ns_for_key(&tr);
+                        let Some(msig) =
+                            self.ensure_cty_trait_method(&cty, &sig.name, Some(&tr_ns))
+                        else {
                             continue;
                         };
                         let shim = format!("lx_vt_shim_{key}_{m}_{}", sanitize(&sig.name));
@@ -23126,12 +23305,13 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 if matches!(&b.target, Type::Path { args, .. } if !args.is_empty()) {
                     continue;
                 }
-                let Some((key, sym, self_cty)) = self.impl_target_parts(&b.target) else {
+                let Some((key, _sym, self_cty)) = self.impl_target_parts(&b.target) else {
                     continue;
                 };
+                let tr_ns = Self::impl_trait_ns(b);
                 for m in &b.methods {
                     // core 的预置方法被用户 impl 覆盖时，只生成用户那份（§6.19）
-                    let Some(sig) = self.methods.get(&(key.clone(), m.name.clone())) else {
+                    let Some(sig) = self.lookup_method_sig(&key, &m.name, tr_ns.as_deref()) else {
                         continue;
                     };
                     if sig.decl != m.span.start {
@@ -23141,12 +23321,20 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                         let _ = writeln!(bodies, "/*@u {}*/", unit_key(&key));
                     }
                     self.cur_unit = unit_key(&key).to_string();
-                    bodies.push_str(&self.gen_method(&key, &sym, &self_cty, m));
+                    bodies.push_str(&self.gen_method(
+                        &key,
+                        &sig.sym,
+                        &self_cty,
+                        m,
+                        tr_ns.as_deref(),
+                    ));
                 }
             }
         }
         // trait 默认方法回落体：按合成声明逐个生成本类型的方法体。
-        for (key, sym, self_cty, m, assoc, tsubst) in std::mem::take(&mut self.fallback_methods) {
+        for (key, sym, self_cty, m, assoc, tsubst, tr_ns) in
+            std::mem::take(&mut self.fallback_methods)
+        {
             if self.split {
                 let _ = writeln!(bodies, "/*@u {}*/", unit_key(&key));
             }
@@ -23162,7 +23350,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 }
                 Some(std::mem::replace(&mut self.subst, m2))
             };
-            bodies.push_str(&self.gen_method(&key, &sym, &self_cty, &m));
+            bodies.push_str(&self.gen_method(&key, &sym, &self_cty, &m, tr_ns.as_deref()));
             if let Some(s) = saved_subst {
                 self.subst = s;
             }
@@ -23737,7 +23925,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
             if self.methods.contains_key(&(ty.clone(), "drop".to_string())) {
                 continue;
             }
-            self.instantiate_generic_method(&ty, "drop", &[], Span::default());
+            self.instantiate_generic_method(&ty, "drop", None, &[], Span::default());
             for (unit, b) in self.mono_bodies.drain(..) {
                 if self.split {
                     let _ = writeln!(bodies, "/*@u {unit}*/");
@@ -23879,11 +24067,13 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         }
         let mut method_keys: Vec<(String, String)> = self.methods.keys().cloned().collect();
         method_keys.sort();
-        for (ty, m) in method_keys {
-            let sig = self.methods[&(ty.clone(), m.clone())].clone();
+        for (ty, mstorage) in method_keys {
+            let sig = self.methods[&(ty.clone(), mstorage.clone())].clone();
             if sig.is_async {
                 continue;
             }
+            let (m, _) = crate::lower::split_method_name(&mstorage);
+            let m = m.to_string();
             let retc = self.c_val(&sig.ret);
             let sig = &sig;
             if self.split {
@@ -25544,17 +25734,18 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         // 先登记全部异步方法声明：poll 按需生成（互相调用时也能按依赖顺序落地）
         for item in &prog.items {
             let Item::Impl(b) = item else { continue };
-            let Some((key, sym, _)) = self.impl_target_parts(&b.target) else {
+            let Some((key, _sym, _)) = self.impl_target_parts(&b.target) else {
                 continue;
             };
+            let tr_ns = Self::impl_trait_ns(b);
             for m in &b.methods {
-                let Some(sig) = self.methods.get(&(key.clone(), m.name.clone())) else {
+                let Some(sig) = self.lookup_method_sig(&key, &m.name, tr_ns.as_deref()) else {
                     continue;
                 };
                 if sig.is_async && sig.decl == m.span.start {
-                    let stem = format!("{}_{}", sym, m.name);
+                    let stem = format!("{}_{}", sig.sym, m.name);
                     self.async_method_decls
-                        .insert(stem, (key.clone(), m.clone()));
+                        .insert(stem, (key.clone(), m.clone(), tr_ns.clone()));
                 }
             }
         }
@@ -25610,7 +25801,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         if self.poll_cache.contains_key(stem) {
             return;
         }
-        let Some((key, m)) = self.async_method_decls.get(stem).cloned() else {
+        let Some((key, m, tr_ns)) = self.async_method_decls.get(stem).cloned() else {
             return;
         };
         if !self.poll_gen_stack.insert(stem.to_string()) {
@@ -25633,7 +25824,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         if let Some(assoc) = self.async_method_assoc.get(stem).cloned() {
             self.assoc_cty = assoc;
         }
-        let src = self.gen_async_poll_method(&m, stem, &key);
+        let src = self.gen_async_poll_method(&m, stem, &key, tr_ns.as_deref());
         self.subst = saved_subst;
         self.assoc_cty = saved_assoc;
         self.poll_gen_stack.remove(stem);
@@ -25696,8 +25887,16 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         out
     }
 
-    fn gen_async_poll_method(&mut self, m: &FnDecl, stem: &str, key: &str) -> String {
-        let sig = self.methods[&(key.to_string(), m.name.clone())].clone();
+    fn gen_async_poll_method(
+        &mut self,
+        m: &FnDecl,
+        stem: &str,
+        key: &str,
+        trait_ns: Option<&str>,
+    ) -> String {
+        let sig = self
+            .lookup_method_sig(key, &m.name, trait_ns)
+            .expect("async method signature registered");
         let recv = match sig.self_kind {
             SelfKind::Static => None,
             sk => Some((sk, CTy::Named(sig.self_ty.clone()))),
@@ -27765,22 +27964,34 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                 );
                 return ("0".into(), None);
             };
-            let prefix = if self.methods.contains_key(&(ty.clone(), name.clone())) {
+            let (plain_name, tk) = crate::lower::split_method_name(name);
+            let plain_name = plain_name.to_string();
+            let tk = tk.map(|s| s.to_string());
+            let storage = Self::method_storage(&plain_name, tk.as_deref());
+            let prefix = if self.methods.contains_key(&(ty.clone(), storage)) {
                 ty.clone()
             } else {
-                self.instantiate_generic_method(&ty, name, args, base.span)
+                self.instantiate_generic_method(&ty, &plain_name, tk.as_deref(), args, base.span)
                     .unwrap_or_else(|| ty.clone())
             };
-            let Some(sig) = self.methods.get(&(prefix, name.clone())).cloned() else {
+            let Some(sig) = self.lookup_method_sig(&prefix, &plain_name, tk.as_deref()) else {
                 self.err(
                     "LX0251",
-                    format!("找不到异步方法 `{ty}::{name}` 的签名"),
+                    format!("找不到异步方法 `{ty}::{plain_name}` 的签名"),
                     base.span,
                 );
                 return ("0".into(), None);
             };
             return self.emit_async_method_future(
-                &sig, &recv, name, rbase, &b, by_ref, base_box, args, base.span,
+                &sig,
+                &recv,
+                &plain_name,
+                rbase,
+                &b,
+                by_ref,
+                base_box,
+                args,
+                base.span,
             );
         }
         let ExprKind::Path(p) = &callee.kind else {
@@ -28402,13 +28613,22 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         None
     }
 
-    fn gen_method(&mut self, key: &str, sym: &str, self_cty: &CTy, m: &FnDecl) -> String {
+    fn gen_method(
+        &mut self,
+        key: &str,
+        sym: &str,
+        self_cty: &CTy,
+        m: &FnDecl,
+        trait_ns: Option<&str>,
+    ) -> String {
         // `extern fn` 没有函数体（FFI 稿 v1.2）：这里只生成定义，声明另有通路，
         // 无体直接产出空串，避免把 None 当块去生成。
         let Some(body) = &m.body else {
             return String::new();
         };
-        let sig = self.methods[&(key.to_string(), m.name.clone())].clone();
+        let sig = self
+            .lookup_method_sig(key, &m.name, trait_ns)
+            .expect("method signature registered");
         if sig.is_async {
             return String::new();
         }
@@ -28428,6 +28648,10 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         let saved_unwind = self.unwind_depth;
         let saved_fr = std::mem::take(&mut self.fr_stack);
         let saved_site = self.site_span.replace(m.span.start);
+        let saved_method_trait_ns = std::mem::replace(
+            &mut self.cur_method_trait_ns,
+            trait_ns.map(|s| s.to_string()),
+        );
         self.env.clear();
         self.ret = sig.ret.clone();
         self.fn_ret = sig.ret.clone();
@@ -28566,6 +28790,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         self.unwind_depth = saved_unwind;
         self.fr_stack = saved_fr;
         self.site_span.set(saved_site);
+        self.cur_method_trait_ns = saved_method_trait_ns;
         self.leave_local_counters(saved_local_ids);
         s
     }
@@ -29547,13 +29772,14 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         // C99 不允许隐式声明。
         if let CTy::Named(n) = k {
             let n = n.clone();
-            if !self.methods.contains_key(&(n.clone(), "hash".to_string())) {
-                let _ = self.instantiate_generic_method(&n, "hash", &[], Span::default());
+            if self.lookup_method_sig(&n, "hash", Some("Hash")).is_none() {
+                let _ =
+                    self.instantiate_generic_method(&n, "hash", Some("Hash"), &[], Span::default());
             }
-            if !self.methods.contains_key(&(n.clone(), "eq".to_string()))
+            if self.lookup_method_sig(&n, "eq", Some("Eq")).is_none()
                 && !self.ord_types.contains(&n)
             {
-                let _ = self.instantiate_generic_method(&n, "eq", &[], Span::default());
+                let _ = self.instantiate_generic_method(&n, "eq", Some("Eq"), &[], Span::default());
             }
             return self.emit_named_key_helpers(&n, &mk, &kc);
         }
@@ -29956,15 +30182,21 @@ static void __N___clear(__N__ *m) {
         &mut self,
         ty: &str,
         name: &str,
+        trait_ns: Option<&str>,
         args: &[Expr],
         span: Span,
     ) -> Option<String> {
+        let storage = Self::method_storage(name, trait_ns);
         let Some(base) = self.inst_base.get(ty).cloned() else {
             // 普通 impl 目标（`impl Holder`）：目标没有类型参数，
             // 方法自己的泛型参数只能从实参推断
             let (self_cty, f) = self
                 .generic_methods_plain
-                .get(&(ty.to_string(), name.to_string()))?
+                .get(&(ty.to_string(), storage.clone()))
+                .or_else(|| {
+                    self.generic_methods_plain
+                        .get(&(ty.to_string(), name.to_string()))
+                })?
                 .clone();
             let self_ty = self_cty.c();
             // 内建目标（`impl str { fn tag<U>(..) }`）的 C 符号是 `lx_impl_str_*`，
@@ -29976,21 +30208,69 @@ static void __N___clear(__N__ *m) {
             };
             let mut map = HashMap::new();
             self.apply_trait_arg_pairs(ty, name, &mut map);
-            return self
-                .instantiate_with_own(ty, &sym_base, &self_ty, &self_cty, &f, map, args, span);
+            return self.instantiate_with_own(
+                ty, &sym_base, &self_ty, &self_cty, &f, map, args, span, trait_ns,
+            );
         };
         // Impl 键设计 v1 §5.2：先查具体实例指纹键（`impl Pair<i32>` 的专属方法体），
         // 未命中回落裸名键（`impl<T> Pair<T>` 的泛型方法体）。具体实例的 gens 已置空，
         // `iargs` 不再替换签名——签名在注册期已按实参保存在 `methods` 表里。
-        let (tgens, f) = self
+        let found = self
             .generic_methods
-            .get(&(ty.to_string(), name.to_string()))
-            .or_else(|| self.generic_methods.get(&(base.clone(), name.to_string())))?
-            .clone();
+            .get(&(ty.to_string(), storage.clone()))
+            .or_else(|| self.generic_methods.get(&(base.clone(), storage.clone())))
+            .cloned();
+        let (template_storage, gen_val) = if let Some(v) = found {
+            (storage.clone(), v)
+        } else if let Some(req_ns) = trait_ns {
+            // 泛型 impl 模板（`impl<U> Convert<U> for Wrap<U>`）按目标实参把模板
+            // trait 实参替换成具体键后与请求键比对。
+            let iargs_now = self.inst_args.get(ty).cloned().unwrap_or_default();
+            let mut chosen: Option<(String, (Vec<String>, FnDecl))> = None;
+            for ((tk, mk), v) in &self.generic_methods {
+                if tk != ty && tk != &base {
+                    continue;
+                }
+                let (mname, Some(tns)) = crate::lower::split_method_name(mk) else {
+                    continue;
+                };
+                if mname != name {
+                    continue;
+                }
+                let (tgens, _) = v;
+                if tgens.len() != iargs_now.len() {
+                    continue;
+                }
+                let mut subst: HashMap<String, String> = HashMap::new();
+                for (g, a) in tgens.iter().zip(iargs_now.iter()) {
+                    subst.insert(g.clone(), self.cty_sem_name(a));
+                }
+                let concrete_ns = Self::subst_ns_tokens(tns, &subst);
+                if concrete_ns == req_ns {
+                    chosen = Some((mk.clone(), v.clone()));
+                    break;
+                }
+            }
+            chosen?
+        } else {
+            return None;
+        };
+        let (tgens, f) = gen_val;
         let iargs = self.inst_args.get(ty).cloned().unwrap_or_default();
         let mut map: HashMap<String, CTy> = tgens.iter().cloned().zip(iargs).collect();
         self.apply_trait_arg_pairs(&base, name, &mut map);
-        self.instantiate_with_own(ty, ty, ty, &CTy::Named(ty.to_string()), &f, map, args, span)
+        let _ = template_storage;
+        self.instantiate_with_own(
+            ty,
+            ty,
+            ty,
+            &CTy::Named(ty.to_string()),
+            &f,
+            map,
+            args,
+            span,
+            trait_ns,
+        )
     }
 
     /// 把 trait 泛型实参（`generic_method_trait_args[(key, name)]` 里的 AST）
@@ -30030,17 +30310,20 @@ static void __N___clear(__N__ *m) {
         map: HashMap<String, CTy>,
         args: &[Expr],
         span: Span,
+        trait_ns: Option<&str>,
     ) -> Option<String> {
         let mut map = map;
+        let base_sym = Self::method_sym_prefix(sym_base, trait_ns);
         let own: Vec<String> = f.generics.iter().map(|g| g.name.clone()).collect();
         if own.is_empty() {
             self.instantiate_method_cty(
                 prefix_base,
-                sym_base,
+                &base_sym,
                 self_ty.to_string(),
                 self_cty.clone(),
                 f,
                 map,
+                trait_ns,
             );
             return Some(prefix_base.to_string());
         }
@@ -30101,7 +30384,7 @@ static void __N___clear(__N__ *m) {
             }
         }
         let mut prefix = prefix_base.to_string();
-        let mut sym = sym_base.to_string();
+        let mut sym = base_sym;
         for g in &own {
             match map.get(g) {
                 Some(t) => {
@@ -30121,7 +30404,15 @@ static void __N___clear(__N__ *m) {
                 }
             }
         }
-        self.instantiate_method_cty(&prefix, &sym, self_ty.to_string(), self_cty.clone(), f, map);
+        self.instantiate_method_cty(
+            &prefix,
+            &sym,
+            self_ty.to_string(),
+            self_cty.clone(),
+            f,
+            map,
+            trait_ns,
+        );
         Some(prefix)
     }
 
@@ -30135,10 +30426,12 @@ static void __N___clear(__N__ *m) {
         self_cty: CTy,
         f: &FnDecl,
         map: HashMap<String, CTy>,
+        trait_ns: Option<&str>,
     ) {
+        let mstorage = Self::method_storage(&f.name, trait_ns);
         if self
             .methods
-            .contains_key(&(prefix.to_string(), f.name.clone()))
+            .contains_key(&(prefix.to_string(), mstorage.clone()))
         {
             return;
         }
@@ -30228,7 +30521,7 @@ static void __N___clear(__N__ *m) {
         };
         if ok {
             self.methods.insert(
-                (prefix.to_string(), f.name.clone()),
+                (prefix.to_string(), mstorage),
                 MethodSig {
                     self_ty: self_ty.clone(),
                     sym: sym.to_string(),
@@ -30241,7 +30534,7 @@ static void __N___clear(__N__ *m) {
             );
             let unit = format!("*inst:ty:{prefix}");
             let saved_unit = std::mem::replace(&mut self.cur_unit, unit.clone());
-            let body = self.gen_method(prefix, sym, &self_cty, f);
+            let body = self.gen_method(prefix, sym, &self_cty, f, trait_ns);
             self.cur_unit = saved_unit;
             self.mono_bodies.push((unit, body));
         }
@@ -30312,8 +30605,17 @@ static void __N___clear(__N__ *m) {
         let map: HashMap<String, CTy> = tgens.iter().cloned().zip(iargs.iter().cloned()).collect();
         // 方法自带泛型参数（`impl<T: Ord> Vec<T> { fn sort_by_key<K: Ord>(..) }`）：
         // 元素类型先定 `Vec__i32`，方法自己的泛型再从实参推断、拼在后面
-        let prefix =
-            self.instantiate_with_own(&prefix, &prefix, &recv.c(), recv, &f, map, args, span)?;
+        let prefix = self.instantiate_with_own(
+            &prefix,
+            &prefix,
+            &recv.c(),
+            recv,
+            &f,
+            map,
+            args,
+            span,
+            None,
+        )?;
         self.methods
             .get(&(prefix.clone(), name.to_string()))
             .cloned()
@@ -30502,7 +30804,8 @@ static void __N___clear(__N__ *m) {
             // C 不能对右值取地址；用复合字面量数组造一个左值再取址
             format!("&(({tyname}[]){{ {b} }})[0]")
         };
-        let mut out = format!("{prefix}_{name}({recv}");
+        let _ = prefix;
+        let mut out = format!("{}_{name}({recv}", sig.sym);
         for (i, a) in args.iter().enumerate() {
             let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
             let (x, at) = self.expr_expect(a, Some(want.clone()));
@@ -33111,8 +33414,10 @@ static void __N___clear(__N__ *m) {
                 })
                 .collect();
             for (key, cty) in items {
+                let (tr, _) = self.dyn_meta_of(&key);
+                let ns = self.trait_ns_for_key(&tr);
                 for m in self.dyn_method_names_for(&key) {
-                    self.ensure_cty_trait_method(&cty, &m);
+                    self.ensure_cty_trait_method(&cty, &m, Some(&ns));
                 }
             }
             let now = (
@@ -33136,8 +33441,10 @@ static void __N___clear(__N__ *m) {
             })
             .collect();
         for (key, cty) in items {
+            let (tr, _) = self.dyn_meta_of(&key);
+            let ns = self.trait_ns_for_key(&tr);
             for m in self.dyn_method_names_for(&key) {
-                self.ensure_cty_trait_method(&cty, &m);
+                self.ensure_cty_trait_method(&cty, &m, Some(&ns));
             }
         }
         self.ensure_dyn_trait_sig_ctys();
@@ -33158,30 +33465,38 @@ static void __N___clear(__N__ *m) {
     }
 
     /// 确保具体类型 `cty` 上的 trait 方法 `m` 已经注册/单态化到 `self.methods`。
-    fn ensure_cty_trait_method(&mut self, cty: &CTy, m: &str) -> Option<MethodSig> {
+    fn ensure_cty_trait_method(
+        &mut self,
+        cty: &CTy,
+        m: &str,
+        trait_ns: Option<&str>,
+    ) -> Option<MethodSig> {
         if let CTy::Named(n) = cty {
-            if let Some(sig) = self.methods.get(&(n.clone(), m.to_string())) {
-                return Some(sig.clone());
+            if let Some(sig) = self.lookup_method_sig(n, m, trait_ns) {
+                return Some(sig);
             }
+            let ms = Self::method_storage(m, trait_ns);
             // 泛型 impl 单态化：`impl<T> Trait for Wrap<T>` 的 `Wrap__Circle`
-            if self
-                .generic_methods
-                .contains_key(&(n.clone(), m.to_string()))
+            let has_template = self.generic_methods.contains_key(&(n.clone(), ms.clone()))
                 || self.inst_base.get(n).is_some_and(|b| {
-                    self.generic_methods
-                        .contains_key(&(b.clone(), m.to_string()))
-                })
-            {
-                let _ = self.instantiate_generic_method(n, m, &[], Span::default());
-                if let Some(sig) = self.methods.get(&(n.clone(), m.to_string())) {
-                    return Some(sig.clone());
+                    self.generic_methods.contains_key(&(b.clone(), ms.clone()))
+                        || self.generic_methods.keys().any(|(tk, mk)| {
+                            tk == b
+                                && crate::lower::split_method_name(mk).0 == m
+                                && crate::lower::split_method_name(mk).1.is_some()
+                        })
+                });
+            if has_template {
+                let _ = self.instantiate_generic_method(n, m, trait_ns, &[], Span::default());
+                if let Some(sig) = self.lookup_method_sig(n, m, trait_ns) {
+                    return Some(sig);
                 }
             }
             return None;
         }
         if let Some(k) = builtin_impl_key_cty(cty) {
-            if let Some(sig) = self.methods.get(&(k.to_string(), m.to_string())) {
-                return Some(sig.clone());
+            if let Some(sig) = self.lookup_method_sig(&k, m, trait_ns) {
+                return Some(sig);
             }
         }
         None
@@ -39107,12 +39422,27 @@ static void __N___clear(__N__ *m) {
                     }
                     // 内建目标（`impl str`）的方法签名按内建键名登记，不是 `Named`；
                     // 容器（Vec/Map/Set）的实例方法不在 `methods` 里，按需单态化后取返回类型
+                    let (mname, tk) = crate::lower::split_method_name(&name);
+                    let tk = tk.map(|s| s.to_string());
                     let key = match b.named() {
                         Some(n) => Some(n.to_string()),
                         None => builtin_impl_key_cty(&b).map(|k| k.to_string()),
                     };
                     if let Some(key) = key {
-                        if let Some(m) = self.methods.get(&(key, name.clone())) {
+                        let mut found = self.lookup_method_sig(&key, &mname, tk.as_deref());
+                        if found.is_none() {
+                            let prefix = self
+                                .instantiate_generic_method(
+                                    &key,
+                                    &mname,
+                                    tk.as_deref(),
+                                    args,
+                                    e.span,
+                                )
+                                .unwrap_or_else(|| key.clone());
+                            found = self.lookup_method_sig(&prefix, &mname, tk.as_deref());
+                        }
+                        if let Some(m) = found {
                             return Some(if m.is_async {
                                 CTy::Future(Box::new(m.ret.clone()))
                             } else {
@@ -42494,7 +42824,7 @@ static void __N___clear(__N__ *m) {
                 && !self.ord_types.contains(n)
                 && matches!(op, BinOp::Eq | BinOp::Ne)
             {
-                if let Some(sig) = self.methods.get(&(n.clone(), "eq".to_string())).cloned() {
+                if let Some(sig) = self.lookup_method_sig(n, "eq", Some("Eq")) {
                     let id = self.block_id;
                     self.block_id += 1;
                     let ta = format!("_ea{id}");
@@ -44048,6 +44378,7 @@ static void __N___clear(__N__ *m) {
                 HashMap::new(),
                 args,
                 span,
+                None,
             );
         };
         if f.params.iter().any(|p| p.self_kind.is_some()) {
@@ -44193,8 +44524,9 @@ static void __N___clear(__N__ *m) {
                 _ => return None,
             };
             let self_ty = self_cty.c();
-            return self
-                .instantiate_with_own(&prefix, &prefix, &self_ty, &self_cty, &f, map, args, span);
+            return self.instantiate_with_own(
+                &prefix, &prefix, &self_ty, &self_cty, &f, map, args, span, None,
+            );
         }
         let concrete = if self.generic_structs.contains_key(&base) {
             self.instantiate_struct(&base, &iargs)?
@@ -44213,6 +44545,7 @@ static void __N___clear(__N__ *m) {
             map,
             args,
             span,
+            None,
         )
     }
 
@@ -45592,9 +45925,7 @@ static void __N___clear(__N__ *m) {
                         let lb = format!("(({c}[]){{ {b} }})[0]");
                         if self.ord_types.contains(n) {
                             format!("(lx_ord_{n}(&{la}, &{lb}) == 0)")
-                        } else if let Some(sig) =
-                            self.methods.get(&(n.clone(), "eq".to_string())).cloned()
-                        {
+                        } else if let Some(sig) = self.lookup_method_sig(n, "eq", Some("Eq")) {
                             let a_arg = if matches!(sig.self_kind, SelfKind::Value) {
                                 la.clone()
                             } else {
@@ -48223,10 +48554,20 @@ static void __N___clear(__N__ *m) {
     fn call_field(
         &mut self,
         base: &Expr,
-        name: String,
+        raw_name: String,
         args: &[Expr],
         span: Span,
     ) -> Option<(String, Option<CTy>)> {
+        let (name_ref, trait_key) = crate::lower::split_method_name(&raw_name);
+        let name = name_ref.to_string();
+        let mut trait_key = trait_key.map(|s| s.to_string());
+        if let (Some(cur), Some(tk)) = (self.cur_method_trait_ns.clone(), trait_key.as_mut()) {
+            let cur_base = cur.split('<').next().unwrap_or(cur.as_str());
+            let tk_base = tk.split('<').next().unwrap_or(tk.as_str());
+            if cur_base == tk_base {
+                *tk = cur;
+            }
+        }
         if let Some(r) = self.try_gen_str_split_collect(base, &name, args, span) {
             return Some(r);
         }
@@ -48440,22 +48781,72 @@ static void __N___clear(__N__ *m) {
             return Some((out, Some(sig.ret)));
         }
         if let Some(ty) = recv.named().map(|s| s.to_string()) {
-            let prefix = if self.methods.contains_key(&(ty.clone(), name.clone())) {
+            let mut tk_eff = trait_key.clone();
+            if tk_eff.is_none() {
+                if let Some(cur) = self.cur_method_trait_ns.clone() {
+                    // 默认方法体里的未标注自调用（`self.other()`）要绑定到当前 trait
+                    // 实例；子 trait 默认体还允许直接调用父 trait 方法。
+                    let cur_base = cur.split('<').next().unwrap_or(cur.as_str()).to_string();
+                    let mut chain = vec![cur.clone()];
+                    let mut keys: Vec<String> = vec![cur_base.clone()];
+                    for (k, b) in &self.trait_base_of {
+                        if b == &cur_base && self.trait_ns_for_key(k) == cur {
+                            keys.push(k.clone());
+                        }
+                    }
+                    for k in keys {
+                        if let Some(ancs) = self.trait_ancestors.get(&k).cloned() {
+                            for a in ancs {
+                                let ns = self.trait_ns_for_key(&a);
+                                if !chain.contains(&ns) {
+                                    chain.push(ns);
+                                }
+                            }
+                        }
+                    }
+                    for cand in chain {
+                        let encoded = self
+                            .methods
+                            .contains_key(&(ty.clone(), Self::method_storage(&name, Some(&cand))));
+                        let plain = self
+                            .generic_methods_plain
+                            .contains_key(&(ty.clone(), Self::method_storage(&name, Some(&cand))));
+                        let template = self.generic_methods.keys().any(|(tk, mk)| {
+                            let base_ok =
+                                tk == &ty || self.inst_base.get(&ty).is_some_and(|b| b == tk);
+                            let (mn, tns) = crate::lower::split_method_name(mk);
+                            base_ok
+                                && mn == name
+                                && tns
+                                    .is_some_and(|t| t.split('<').next() == cand.split('<').next())
+                        });
+                        if encoded || plain || template {
+                            tk_eff = Some(cand);
+                            break;
+                        }
+                    }
+                }
+            }
+            let storage = Self::method_storage(&name, tk_eff.as_deref());
+            let prefix = if self.methods.contains_key(&(ty.clone(), storage)) {
                 ty.clone()
             } else {
-                self.instantiate_generic_method(&ty, &name, args, span)
+                self.instantiate_generic_method(&ty, &name, tk_eff.as_deref(), args, span)
                     .unwrap_or_else(|| ty.clone())
             };
-            if let Some(sig) = self.methods.get(&(prefix.clone(), name.clone())).cloned() {
-                if sig.is_async {
-                    return Some(self.emit_async_method_future(
-                        &sig, &recv, &name, base, &b, by_ref, base_box, args, span,
-                    ));
+            match self.lookup_method_sig(&prefix, &name, tk_eff.as_deref()) {
+                Some(sig) => {
+                    if sig.is_async {
+                        return Some(self.emit_async_method_future(
+                            &sig, &recv, &name, base, &b, by_ref, base_box, args, span,
+                        ));
+                    }
+                    let out = self.emit_method_call(
+                        &prefix, &name, &sig, &recv, base, &b, by_ref, base_box, args,
+                    );
+                    return Some((out, Some(sig.ret)));
                 }
-                let out = self.emit_method_call(
-                    &prefix, &name, &sig, &recv, base, &b, by_ref, base_box, args,
-                );
-                return Some((out, Some(sig.ret)));
+                None => {}
             }
         }
         None
@@ -48478,11 +48869,11 @@ static void __N___clear(__N__ *m) {
             let prefix = if self.methods.contains_key(&(k.to_string(), name.clone())) {
                 k.to_string()
             } else {
-                self.instantiate_generic_method(k, &name, args, span)
+                self.instantiate_generic_method(k, &name, None, args, span)
                     .unwrap_or_else(|| k.to_string())
             };
             // 找不到就落到下面的内建方法表（`str.len()` 这些）
-            if let Some(sig) = self.methods.get(&(prefix, name.clone())).cloned() {
+            if let Some(sig) = self.lookup_method_sig(&prefix, &name, None) {
                 let arg = if by_ref { format!("*{b}") } else { b.clone() };
                 let mut out = format!("{}_{}({}", sig.sym, name, arg);
                 for (i, a) in args.iter().enumerate() {
@@ -53242,8 +53633,8 @@ static void __N___clear(__N__ *m) {
             | CTy::Char => true,
             CTy::Tuple(items) => items.iter().all(|i| self.displayable(i)),
             CTy::Named(n) => self
-                .methods
-                .contains_key(&(n.clone(), "to_string".to_string())),
+                .lookup_method_sig(n, "to_string", Some("Display"))
+                .is_some(),
             CTy::DynRef(tr, _, _) | CTy::DynOwned(tr, _) => self.dyn_trait_is(tr, "Display"),
             _ => false,
         }
@@ -53272,7 +53663,7 @@ static void __N___clear(__N__ *m) {
             CTy::F32 => format!("lx_str_from_f64((double)({x}))"),
             CTy::Char => format!("lx_str_from_cp({x})"),
             CTy::Named(n) => {
-                let sig = self.methods.get(&(n.clone(), "to_string".to_string()))?;
+                let sig = self.lookup_method_sig(&n, "to_string", Some("Display"))?;
                 if matches!(sig.self_kind, SelfKind::Value) {
                     format!("{n}_to_string({x})")
                 } else {
@@ -53374,11 +53765,7 @@ static void __N___clear(__N__ *m) {
                 }
             }
             CTy::Named(n) => {
-                if let Some(sig) = self
-                    .methods
-                    .get(&(n.clone(), "to_string".to_string()))
-                    .cloned()
-                {
+                if let Some(sig) = self.lookup_method_sig(&n, "to_string", Some("Display")) {
                     let arg = if matches!(sig.self_kind, SelfKind::Value) {
                         x
                     } else if is_place_expr(a) {
@@ -53435,11 +53822,7 @@ static void __N___clear(__N__ *m) {
             }
             // 自定义类型走 Display：调用它的 to_string
             if let CTy::Named(n) = &value.1 {
-                if let Some(sig) = self
-                    .methods
-                    .get(&(n.clone(), "to_string".to_string()))
-                    .cloned()
-                {
+                if let Some(sig) = self.lookup_method_sig(&n, "to_string", Some("Display")) {
                     let arg = if matches!(sig.self_kind, SelfKind::Value) {
                         value.0.clone()
                     } else if is_place_expr(a) {

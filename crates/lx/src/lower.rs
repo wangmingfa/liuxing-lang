@@ -46,17 +46,80 @@ pub enum Lowered {
         err_ty: Type,
         inner: Option<Box<Lowered>>,
     },
+    /// 方法调用选定了 trait 实例：把 trait 实例键附到被调 `Field` 名字上，
+    /// codegen 据此按完整 trait 实参查方法表与生成符号。
+    MethodTrait {
+        trait_key: String,
+        inner: Option<Box<Lowered>>,
+    },
 }
 
-/// 从表里取出一个节点的归一动作，并剥掉可能叠在上面的 `Lift` 包装。
-fn take_lowered(table: &mut HashMap<LowerKey, Lowered>, key: LowerKey) -> (bool, Option<Lowered>) {
-    let mut lift = false;
-    let mut cur = table.remove(&key);
-    while let Some(Lowered::Lift(inner)) = cur {
-        lift = true;
-        cur = inner.map(|b| *b);
+/// 方法调用 AST 名字里的 trait 实例分隔符（源码标识符不可能含控制字符）。
+pub const METHOD_TRAIT_SEP: char = '\u{1f}';
+
+pub fn encode_method_name(name: &str, trait_key: &str) -> String {
+    format!("{name}{METHOD_TRAIT_SEP}{trait_key}")
+}
+
+pub fn split_method_name(raw: &str) -> (&str, Option<&str>) {
+    match raw.split_once(METHOD_TRAIT_SEP) {
+        Some((n, t)) => (n, Some(t)),
+        None => (raw, None),
     }
-    (lift, cur)
+}
+
+/// 递归定位指定 span 的方法调用并把 trait 实例键写进被调字段名。
+pub fn encode_method_callee_in_expr(e: &mut Expr, span: Span, trait_key: &str) {
+    match &mut e.kind {
+        ExprKind::Call { callee, .. } if e.span.start == span.start && e.span.end == span.end => {
+            if let ExprKind::Field { name, .. } = &mut callee.kind {
+                if !name.contains(METHOD_TRAIT_SEP) {
+                    *name = encode_method_name(name, trait_key);
+                }
+            }
+        }
+        ExprKind::Block(b) => {
+            for st in &mut b.stmts {
+                match &mut st.kind {
+                    StmtKind::Expr { expr, .. } => {
+                        encode_method_callee_in_expr(expr, span, trait_key)
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 从表里取出一个节点的归一动作，并剥掉可能叠在上面的 `Lift` / `MethodTrait` 包装。
+fn take_lowered(
+    table: &mut HashMap<LowerKey, Lowered>,
+    key: LowerKey,
+) -> (bool, Option<String>, Option<Lowered>) {
+    let mut lift = false;
+    let mut trait_key = None;
+    let mut cur = table.remove(&key);
+    loop {
+        match cur {
+            Some(Lowered::Lift(inner)) => {
+                lift = true;
+                cur = inner.map(|b| *b);
+            }
+            Some(Lowered::MethodTrait {
+                trait_key: tk,
+                inner,
+            }) => {
+                trait_key = Some(tk);
+                cur = inner.map(|b| *b);
+            }
+            other => {
+                cur = other;
+                break;
+            }
+        }
+    }
+    (lift, trait_key, cur)
 }
 
 fn is_lifted(table: &HashMap<LowerKey, Lowered>, key: LowerKey) -> bool {
@@ -2138,7 +2201,7 @@ fn lower_expr_node(
     raise_sites: &HashMap<LowerKey, Ty>,
 ) {
     let key = (e.span.start, e.span.end);
-    let (lift_flag, action) = take_lowered(table, key);
+    let (lift_flag, trait_key, action) = take_lowered(table, key);
     // 纯函数 → `fn(...): R raise E` 的适配闭包：先把同节点已有动作（Args 等）落下去，
     // 再把原表达式包成 `{ let __cb = <原表达式>; (参数...) : R raise E => __cb(参数...) }`。
     if let Some(Lowered::RaiseAdapter {
@@ -2429,7 +2492,8 @@ fn lower_expr_node(
                 | Some(Lowered::Lift(_))
                 | Some(Lowered::OrBase(_))
                 | Some(Lowered::RaiseOr { .. })
-                | Some(Lowered::RaiseAdapter { .. }) => {
+                | Some(Lowered::RaiseAdapter { .. })
+                | Some(Lowered::MethodTrait { .. }) => {
                     // 不应出现在 struct 字面量上；按原字段遍历兜底。
                     for f in fields.iter_mut() {
                         if let Some(v) = &mut f.value {
@@ -2490,7 +2554,8 @@ fn lower_expr_node(
                 | Some(Lowered::Lift(_))
                 | Some(Lowered::OrBase(_))
                 | Some(Lowered::RaiseOr { .. })
-                | Some(Lowered::RaiseAdapter { .. }) => {
+                | Some(Lowered::RaiseAdapter { .. })
+                | Some(Lowered::MethodTrait { .. }) => {
                     // 不应出现在调用点上；按原实参遍历兜底。
                     for a in args.iter_mut() {
                         lower_expr(a, table, let_types, raise_sites);
@@ -2503,6 +2568,10 @@ fn lower_expr_node(
                 }
             }
         }
+    }
+    if let Some(tk) = trait_key {
+        let span = e.span;
+        encode_method_callee_in_expr(e, span, &tk);
     }
     if lift_flag {
         let span = e.span;

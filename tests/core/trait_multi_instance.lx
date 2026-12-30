@@ -1,0 +1,122 @@
+// 同一类型实现同一泛型 trait 的多个实参实例：
+// - 具体调用按实参类型选择 `Convert<i64>` / `Convert<str>`
+// - 无参方法按期望返回类型消歧
+// - 泛型约束多实例静态分派
+// - 默认方法体绑定当前实例（self.convert 不是固定到先注册的实例）
+// - dyn trait object 按完整实参区分
+// - 泛型 impl 模板（impl<U> Go<U> for Wrap<U>）
+// - 泛型 trait 的泛型方法在多个实例间共存
+
+trait Convert<T> {
+    fn convert(&self, x: T): T
+    fn twice(&self, x: T): T {
+        self.convert(self.convert(x))
+    }
+}
+
+struct X { n: i64, tag: str }
+
+impl Convert<i64> for X {
+    fn convert(&self, x: i64): i64 { x + self.n }
+}
+
+impl Convert<str> for X {
+    fn convert(&self, x: str): str { `${self.tag}:${x}` }
+}
+
+trait Zero<T> {
+    fn zero(&self): T
+}
+
+struct Y {}
+
+impl Zero<i64> for Y { fn zero(&self): i64 { 9 } }
+impl Zero<str> for Y { fn zero(&self): str { "yo" } }
+
+trait Go<T> {
+    fn go(&self, v: T): T
+}
+
+struct Wrap<U> { v: U }
+
+impl<U> Go<U> for Wrap<U> {
+    fn go(&self, v: U): U { v }
+}
+
+trait PickOut<T> {
+    type Out
+    fn out(&self): Self::Out
+    fn echo(&self): Self::Out { self.out() }
+}
+
+struct O {}
+
+impl PickOut<i64> for O {
+    type Out = i64
+    fn out(&self): i64 { 13 }
+}
+
+impl PickOut<str> for O {
+    type Out = str
+    fn out(&self): str { "os" }
+}
+
+trait Tagged<T> {
+    fn show<U: Display>(&self, t: T, x: U): str
+}
+
+struct K { p: str }
+
+impl Tagged<i64> for K {
+    fn show<U: Display>(&self, t: i64, x: U): str { `i${t}:${self.p}:${x}` }
+}
+
+impl Tagged<str> for K {
+    fn show<U: Display>(&self, t: str, x: U): str { `s${t}:${self.p}:${x}` }
+}
+
+fn use_both<C: Convert<i64> + Convert<str>>(c: &C): str {
+    let a = c.convert(3)
+    let b = c.convert("ok")
+    `${a}/${b}`
+}
+
+fn main() {
+    let x = X { n: 5, tag: "x" }
+    println(x.convert(3))
+    println(x.convert("ok"))
+    println(x.twice(2))
+    println(x.twice("a"))
+
+    let y = Y {}
+    let a: i64 = y.zero()
+    let s: str = y.zero()
+    println(a)
+    println(s)
+
+    println(use_both(&x))
+
+    let d1: &dyn Convert<i64> = &x
+    let d2: &dyn Convert<str> = &x
+    println(d1.convert(4))
+    println(d2.convert("dyn"))
+    println(d1.twice(1))
+    println(d2.twice("b"))
+
+    let w: Wrap<i64> = Wrap { v: 1 }
+    let ws: Wrap<str> = Wrap { v: "q" }
+    println(w.go(4))
+    println(ws.go("z"))
+
+    let o = O {}
+    let oa: i64 = o.out()
+    let ob: str = o.out()
+    let oe: i64 = o.echo()
+    println(oa)
+    println(ob)
+    println(oe)
+
+    let k = K { p: "k" }
+    println(k.show(7 as i64, "v"))
+    println(k.show("t", "w"))
+}

@@ -114,7 +114,7 @@ fn run(c: &dyn Convert<i64>) {
 
 ## 6. 边界
 
-- 同一类型对同一泛型 trait 目前只支持一个实参实例：`impl Convert<i64> for X` 与 `impl Convert<str> for X` 会因现有「同类型方法名唯一」规则报重复方法（`LX0231`）；需要多个实参实例时用不同目标类型或 newtype 包装（测试覆盖 `Inc`/`Prefix` 两个不同目标）。
+- 同一类型对同一泛型 trait 支持多个实参实例（v1.53 落地）：`impl Convert<i64> for X` 与 `impl Convert<str> for X` 可共存；方法身份按 `(目标类型, 完整 trait 实例键, 方法名)` 区分，具体调用按实参类型（无参方法按期望返回类型）选择，多个候选都匹配报 `LX0262`，同一实例重复实现按 `LX0231` 报错。默认方法体、泛型约束分派、`&dyn Trait<...>` vtable 与泛型 impl 模板都按完整实参键解析；映射到 codegen 的泛型实例方法符号追加 `__tr_<mangle(实例键)>`，非泛型 trait 保持旧符号。
 - trait 方法自己的类型参数见《流星语言 trait 方法泛型参数设计 v1》（v1.03 落地）；trait 方法声明/实现的既有规则不变。
 - trait 泛型参数目前不支持默认值、const 泛型、嵌套 `Self` 作为实参的复杂推断；`Box<dyn Trait<...>>` 与拥有式 `dyn Trait<...>` 同样归一化。
 - 泛型 trait 的 trait object 要求方法本身对象安全；关联类型绑定语法与现有一致（`dyn Convert<i64, Item = str>`）。
@@ -122,6 +122,7 @@ fn run(c: &dyn Convert<i64>) {
 
 ## 7. 验收锚点
 
+- 正向：`tests/core/trait_multi_instance.lx` + `crates/lx/tests/trait_multi_instance.rs` 覆盖同一类型多实参实例、无参按期望返回类型消歧、泛型约束多实例、默认方法、dyn vtable、泛型 impl 模板与泛型 trait 泛型方法共存；负向覆盖 `LX0262` 歧义与 `LX0231` 重复实例。
 - 正向：`tests/core/trait_generics.lx` + `crates/lx/tests/trait_generics.rs`：
   - `trait Convert<T>` + `impl Convert<i64> for Inc`、`impl Convert<str> for Prefix` 两个实例各自工作；
   - 泛型约束 `fn apply_twice<C: Convert<i64>>(c: &C, x: i64): i64` 与约束内方法调用，以及 `Wrap<i64>` 泛型模板满足性；

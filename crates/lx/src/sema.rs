@@ -872,6 +872,9 @@ pub struct Checker {
     pkg_prefixes: Vec<String>,
     fns: HashMap<String, FnInfo>,
     methods: HashMap<(String, String), MethodInfo>,
+    /// trait impl 方法：`(目标键, 方法名) -> [(trait 实例键, 方法信息)]`。
+    /// 同一目标类型上不同 trait 实例的同名方法可以共存。
+    trait_methods: HashMap<(String, String), Vec<(String, MethodInfo)>>,
     structs: HashMap<String, StructInfo>,
     enums: HashMap<String, EnumInfo>,
     /// `extern type Name;` 外部不透明类型键（只能用于 `Ptr<Name>` 作类型标记）
@@ -1839,6 +1842,7 @@ impl Checker {
             pkg_prefixes: Vec::new(),
             fns: HashMap::new(),
             methods: HashMap::new(),
+            trait_methods: HashMap::new(),
             structs: HashMap::new(),
             enums: HashMap::new(),
             extern_types: HashSet::new(),
@@ -2899,6 +2903,52 @@ impl Checker {
             keys.push(path[0].clone());
         }
         keys.into_iter().find(|k| self.traits.contains_key(k))
+    }
+
+    /// 方法表/AST 标注使用的 trait 实例命名空间键：基名去掉模块前缀（与 codegen
+    /// 按 AST 最后一段拼写的键一致），实参保持 `Ty::render` 的可读形式。
+    fn trait_ns_key(key: &str) -> String {
+        if let Some(pos) = key.find('<') {
+            let base = &key[..pos];
+            let rest = &key[pos..];
+            format!("{}{rest}", base.replace("::", "__"))
+        } else {
+            key.replace("::", "__")
+        }
+    }
+
+    /// 把泛型 impl 模板 trait 键里的目标类型参数替换成实参渲染。
+    fn subst_trait_ns_key(&self, key: &str, gens: &[String], args: &[Ty]) -> String {
+        if gens.is_empty() || args.len() != gens.len() {
+            return key.to_string();
+        }
+        let mut map: HashMap<&str, String> = HashMap::new();
+        for (g, a) in gens.iter().zip(args.iter()) {
+            map.insert(g.as_str(), a.render());
+        }
+        let mut out = String::new();
+        let mut tok = String::new();
+        let flush = |tok: &mut String, out: &mut String| {
+            if tok.is_empty() {
+                return;
+            }
+            if let Some(r) = map.get(tok.as_str()) {
+                out.push_str(r);
+            } else {
+                out.push_str(tok);
+            }
+            tok.clear();
+        };
+        for c in key.chars() {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                tok.push(c);
+            } else {
+                flush(&mut tok, &mut out);
+                out.push(c);
+            }
+        }
+        flush(&mut tok, &mut out);
+        out
     }
 
     /// 规范化实例化 trait 键：非泛型 trait 保持基键（既有键/诊断不变），
@@ -3985,51 +4035,77 @@ impl Checker {
                         if let Some(name) = &key {
                             let from_core =
                                 self.mod_path.first().map(|s| s == "core").unwrap_or(false);
-                            // 用户 impl 可以覆盖 core 预置方法（标准库迁移通道，§6.19）；
-                            // 两个用户 impl 重名、或 core 内部重名仍然报错。
-                            let overrides_core = self
-                                .methods
-                                .get(&(name.clone(), m.name.clone()))
-                                .map(|old| old.from_core && !from_core)
-                                .unwrap_or(false);
-                            if self.methods.contains_key(&(name.clone(), m.name.clone()))
-                                && m.name != "drop"
-                                && !overrides_core
-                            {
-                                // 重复的 drop 由 drop_analysis 统一报 E0202（§2.1），避免同一处两码
-                                self.err_at(
-                                    "LX0231",
-                                    format!(
-                                        "类型 `{}` 上方法 `{}` 重复定义",
-                                        target.render(),
-                                        m.name
-                                    ),
-                                    m.span,
-                                );
-                            }
                             let (param_names, param_labels, param_defaults) = param_meta(&m.params);
                             let mbounds = self.resolve_bounds_with(&m.generics, &tgens, m.span);
                             let tbmounds = self.resolve_bounds(&b.generics, b.target_span());
-                            self.methods.insert(
-                                (name.clone(), m.name.clone()),
-                                MethodInfo {
-                                    own_generics: own_generics.clone(),
-                                    target_generics: tgens.clone(),
-                                    bounds: mbounds,
-                                    target_bounds: tbmounds,
-                                    self_kind,
-                                    params,
-                                    param_names,
-                                    param_labels,
-                                    param_defaults,
-                                    ret,
-                                    err,
-                                    span: m.span,
-                                    is_blocking: m.is_blocking,
-                                    is_async: m.is_async,
-                                    from_core,
-                                },
-                            );
+                            let info = MethodInfo {
+                                own_generics: own_generics.clone(),
+                                target_generics: tgens.clone(),
+                                bounds: mbounds,
+                                target_bounds: tbmounds,
+                                self_kind,
+                                params,
+                                param_names,
+                                param_labels,
+                                param_defaults,
+                                ret,
+                                err,
+                                span: m.span,
+                                is_blocking: m.is_blocking,
+                                is_async: m.is_async,
+                                from_core,
+                            };
+                            if let Some(tctx) = tr_key.as_ref().map(|k| Self::trait_ns_key(k)) {
+                                let dup = self
+                                    .trait_methods
+                                    .get(&(name.clone(), m.name.clone()))
+                                    .is_some_and(|v| v.iter().any(|(tk, _)| tk == &tctx));
+                                if dup && m.name != "drop" {
+                                    self.err_at(
+                                        "LX0231",
+                                        format!(
+                                            "类型 `{}` 对 trait `{}` 的方法 `{}` 重复定义",
+                                            target.render(),
+                                            tctx,
+                                            m.name
+                                        ),
+                                        m.span,
+                                    );
+                                }
+                                let list = self
+                                    .trait_methods
+                                    .entry((name.clone(), m.name.clone()))
+                                    .or_default();
+                                if let Some(slot) = list.iter_mut().find(|(tk, _)| tk == &tctx) {
+                                    *slot = (tctx, info);
+                                } else {
+                                    list.push((tctx, info));
+                                }
+                            } else {
+                                // 用户 impl 可以覆盖 core 预置方法（标准库迁移通道，§6.19）；
+                                // 两个用户 impl 重名、或 core 内部重名仍然报错。
+                                let overrides_core = self
+                                    .methods
+                                    .get(&(name.clone(), m.name.clone()))
+                                    .map(|old| old.from_core && !from_core)
+                                    .unwrap_or(false);
+                                if self.methods.contains_key(&(name.clone(), m.name.clone()))
+                                    && m.name != "drop"
+                                    && !overrides_core
+                                {
+                                    // 重复的 drop 由 drop_analysis 统一报 E0202（§2.1），避免同一处两码
+                                    self.err_at(
+                                        "LX0231",
+                                        format!(
+                                            "类型 `{}` 上方法 `{}` 重复定义",
+                                            target.render(),
+                                            m.name
+                                        ),
+                                        m.span,
+                                    );
+                                }
+                                self.methods.insert((name.clone(), m.name.clone()), info);
+                            }
                         }
                     }
                     // trait 默认方法回落：impl 没写的带体默认方法，按默认体登记到本类型上。
@@ -4043,10 +4119,20 @@ impl Checker {
                         {
                             let provided: HashSet<&str> =
                                 b.methods.iter().map(|m| m.name.as_str()).collect();
+                            let trait_ctx = tr_key.as_ref().map(|x| Self::trait_ns_key(x));
                             for (dname, dsig) in &defaults {
-                                if provided.contains(dname.as_str())
-                                    || self.methods.contains_key(&(k.clone(), dname.clone()))
-                                {
+                                if provided.contains(dname.as_str()) {
+                                    continue;
+                                }
+                                if let Some(tctx) = &trait_ctx {
+                                    if self
+                                        .trait_methods
+                                        .get(&(k.clone(), dname.clone()))
+                                        .is_some_and(|v| v.iter().any(|(tk, _)| tk == tctx))
+                                    {
+                                        continue;
+                                    }
+                                } else if self.methods.contains_key(&(k.clone(), dname.clone())) {
                                     continue;
                                 }
                                 let d_own = generic_names(&dsig.generics);
@@ -4084,26 +4170,31 @@ impl Checker {
                                     &tgens,
                                     b.target_span(),
                                 );
-                                self.methods.insert(
-                                    (k.clone(), dname.clone()),
-                                    MethodInfo {
-                                        own_generics: d_own,
-                                        target_generics: tgens.clone(),
-                                        bounds: dbounds,
-                                        target_bounds: dtbmounds,
-                                        self_kind: dself,
-                                        params: fparams,
-                                        param_names,
-                                        param_labels,
-                                        param_defaults,
-                                        ret: dret,
-                                        err: derr,
-                                        span: b.target_span(),
-                                        is_blocking: dsig.is_blocking,
-                                        is_async: dsig.is_async,
-                                        from_core: false,
-                                    },
-                                );
+                                let dinfo = MethodInfo {
+                                    own_generics: d_own,
+                                    target_generics: tgens.clone(),
+                                    bounds: dbounds,
+                                    target_bounds: dtbmounds,
+                                    self_kind: dself,
+                                    params: fparams,
+                                    param_names,
+                                    param_labels,
+                                    param_defaults,
+                                    ret: dret,
+                                    err: derr,
+                                    span: b.target_span(),
+                                    is_blocking: dsig.is_blocking,
+                                    is_async: dsig.is_async,
+                                    from_core: false,
+                                };
+                                if let Some(tctx) = &trait_ctx {
+                                    self.trait_methods
+                                        .entry((k.clone(), dname.clone()))
+                                        .or_default()
+                                        .push((tctx.clone(), dinfo));
+                                } else {
+                                    self.methods.insert((k.clone(), dname.clone()), dinfo);
+                                }
                             }
                         }
                     }
@@ -16958,7 +17049,7 @@ impl Checker {
         }
         // 方法调用：base.name(args)
         if let ExprKind::Field { base, name } = &callee.kind {
-            return self.method_call(base, name, args, labels);
+            return self.method_call(base, name, args, labels, expected);
         }
         let callee_name = match &callee.kind {
             ExprKind::Path(p) if p.len() == 1 => Some(p[0].clone()),
@@ -17994,9 +18085,10 @@ impl Checker {
         name: &str,
         args: &[Expr],
         labels: &[Option<String>],
+        expected: Option<&Ty>,
     ) -> Ty {
         self.pending_captures.clear();
-        let ty = self.method_call_impl(base, name, args, labels);
+        let ty = self.method_call_impl(base, name, args, labels, expected);
         let caps = std::mem::take(&mut self.pending_captures);
         if let Some(root) = self.recv_root_local(base) {
             if caps.iter().any(|(c, mutated)| *c == root && *mutated) {
@@ -18017,6 +18109,7 @@ impl Checker {
         name: &str,
         args: &[Expr],
         labels: &[Option<String>],
+        expected: Option<&Ty>,
     ) -> Ty {
         let call_span = self.cur_span;
         // §3.3：禁止手动析构。编译器在作用域退出时自动释放，手动调 `drop()`
@@ -18214,10 +18307,13 @@ impl Checker {
         }
         // 内建类型上的用户 impl 优先于内建方法：`impl str { fn chars(&self) ... }`
         // 覆盖内置实现，这是标准库从「编译器内建」迁到「lx 实现」的开关。
-        if let Some(key) = builtin_impl_key(&deref)
-            && self.methods.contains_key(&(key.clone(), name.to_string()))
-        {
-            return self.user_method(&key, name, args, labels, call_span, base, &deref);
+        if let Some(key) = builtin_impl_key(&deref) {
+            let cands = self.concrete_method_candidates(&key, None, name, &deref, &key);
+            if !cands.is_empty() {
+                return self.dispatch_concrete_method(
+                    &key, name, cands, args, labels, call_span, base, &deref, expected,
+                );
+            }
         }
         // Map/Set 键设计 v1 §4.2：标量与 `str` 的内建 `hash` 方法。
         // 形状 `fn hash(&self, seed: u64): u64`：用户写 `impl Hash` 时把 seed
@@ -18849,7 +18945,8 @@ impl Checker {
             }
         }
         if let Ty::Param(p) = &deref {
-            return self.bound_param_method_call(p, name, args, labels, base, call_span, &deref);
+            return self
+                .bound_param_method_call(p, name, args, labels, base, call_span, &deref, expected);
         }
         let Some(key) = type_key(&deref) else {
             self.err("LX0246", format!("{} 上不能调用方法", deref.render()));
@@ -20023,18 +20120,8 @@ impl Checker {
         // Impl 键设计 v1 §5.1：先查具体实例指纹键（可能有专属 impl），
         // 未命中再回落裸名键（泛型声明 / open-args 的目标）。
         let fp = impl_key(&deref);
-        let lookup = fp
-            .as_ref()
-            .filter(|fp| {
-                self.methods
-                    .contains_key(&((*fp).clone(), name.to_string()))
-            })
-            .cloned()
-            .unwrap_or_else(|| key.clone());
-        if !self
-            .methods
-            .contains_key(&(lookup.clone(), name.to_string()))
-        {
+        let cands = self.concrete_method_candidates(&key, fp.as_deref(), name, &deref, &key);
+        if cands.is_empty() {
             // 结构体字段存了函数值：`h.cb(3)` 是间接调用字段里的 `fn(...)`，
             // 不是方法调用。字段类型在 `deref` 上查，命中就按函数值调用口径检查。
             let field_fn = self
@@ -20106,7 +20193,9 @@ impl Checker {
             }
             return Ty::Error;
         }
-        self.user_method(&lookup, name, args, labels, call_span, base, &deref)
+        self.dispatch_concrete_method(
+            &key, name, cands, args, labels, call_span, base, &deref, expected,
+        )
     }
 
     /// 用户 `impl` 里声明的方法（含给内建类型写的 impl）。
@@ -20386,7 +20475,167 @@ impl Checker {
         base: &Expr,
         deref: &Ty,
     ) -> Ty {
-        let mut m = self.methods[&(key.to_string(), name.to_string())].clone();
+        let m = self.methods[&(key.to_string(), name.to_string())].clone();
+        self.user_method_with_info(key, name, m, args, labels, call_span, base, deref, None)
+    }
+
+    /// 记录方法调用选中的 trait 实例，lower 阶段写进 AST 被调字段名。
+    fn mark_method_trait(&mut self, call_span: Span, trait_key: Option<&str>) {
+        let Some(tk) = trait_key else { return };
+        let key = (call_span.start, call_span.end);
+        let prev = self.lowered.remove(&key).map(Box::new);
+        self.lowered.insert(
+            key,
+            crate::lower::Lowered::MethodTrait {
+                trait_key: tk.to_string(),
+                inner: prev,
+            },
+        );
+    }
+
+    /// 收集具体接收者上的同名候选：固有方法优先；trait 方法按完整实例区分。
+    fn concrete_method_candidates(
+        &self,
+        key: &str,
+        fp: Option<&str>,
+        name: &str,
+        deref: &Ty,
+        target_key: &str,
+    ) -> Vec<(Option<String>, MethodInfo)> {
+        let mut out: Vec<(Option<String>, MethodInfo)> = Vec::new();
+        let lookup = fp
+            .filter(|fp| {
+                self.methods
+                    .contains_key(&(fp.to_string(), name.to_string()))
+            })
+            .unwrap_or(key);
+        if let Some(m) = self.methods.get(&(lookup.to_string(), name.to_string())) {
+            out.push((None, m.clone()));
+        }
+        let margs = ty_args(deref, target_key);
+        for k in [fp.map(|x| x.to_string()), Some(key.to_string())]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(list) = self.trait_methods.get(&(k.clone(), name.to_string())) {
+                for (tk, m) in list {
+                    let ctx = if m.target_generics.is_empty() {
+                        tk.clone()
+                    } else {
+                        self.subst_trait_ns_key(tk, &m.target_generics, &margs)
+                    };
+                    if out.iter().any(|(t, _)| t.as_deref() == Some(ctx.as_str())) {
+                        continue;
+                    }
+                    out.push((Some(ctx), m.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_concrete_method(
+        &mut self,
+        key: &str,
+        name: &str,
+        cands: Vec<(Option<String>, MethodInfo)>,
+        args: &[Expr],
+        labels: &[Option<String>],
+        call_span: Span,
+        base: &Expr,
+        deref: &Ty,
+        expected: Option<&Ty>,
+    ) -> Ty {
+        // 固有方法优先于 trait 方法
+        if let Some((_, m)) = cands.iter().find(|(t, _)| t.is_none()).cloned() {
+            return self
+                .user_method_with_info(key, name, m, args, labels, call_span, base, deref, None);
+        }
+        if cands.len() == 1 {
+            let (tk, m) = cands.into_iter().next().unwrap();
+            let out = self.user_method_with_info(
+                key,
+                name,
+                m,
+                args,
+                labels,
+                call_span,
+                base,
+                deref,
+                tk.as_deref(),
+            );
+            self.mark_method_trait(call_span, tk.as_deref());
+            return out;
+        }
+        let mut ok_idx: Vec<usize> = Vec::new();
+        for (i, (tk, m)) in cands.iter().enumerate() {
+            let mut probe = self.clone();
+            let dlen = probe.diags.len();
+            let out = probe.user_method_with_info(
+                key,
+                name,
+                m.clone(),
+                args,
+                labels,
+                call_span,
+                base,
+                deref,
+                tk.as_deref(),
+            );
+            let ret_ok = expected.is_none_or(|w| probe.compatible(&out, w));
+            if !out.is_error() && ret_ok && probe.diags[dlen..].iter().all(|d| d.is_warning()) {
+                ok_idx.push(i);
+            }
+        }
+        let chosen = if ok_idx.len() == 1 {
+            ok_idx[0]
+        } else if ok_idx.len() > 1 {
+            let names: Vec<String> = ok_idx.iter().filter_map(|i| cands[*i].0.clone()).collect();
+            self.err(
+                "LX0262",
+                format!(
+                    "类型 `{}` 上方法 `{name}` 有多个 trait 实例候选（{}），无法按实参确定调用哪一个；请用 `&dyn Trait<...>` 或显式类型标注消歧",
+                    deref.render(),
+                    names.join("、")
+                ),
+            );
+            for a in args {
+                let _ = self.expr(a, None);
+            }
+            return Ty::Error;
+        } else {
+            0
+        };
+        let (tk, m) = cands.into_iter().nth(chosen).unwrap();
+        let out = self.user_method_with_info(
+            key,
+            name,
+            m,
+            args,
+            labels,
+            call_span,
+            base,
+            deref,
+            tk.as_deref(),
+        );
+        self.mark_method_trait(call_span, tk.as_deref());
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn user_method_with_info(
+        &mut self,
+        key: &str,
+        name: &str,
+        mut m: MethodInfo,
+        args: &[Expr],
+        labels: &[Option<String>],
+        call_span: Span,
+        base: &Expr,
+        deref: &Ty,
+        _trait_key: Option<&str>,
+    ) -> Ty {
         let out_ret = if m.is_async {
             Ty::Future(Box::new(m.ret.clone()))
         } else {
@@ -21961,6 +22210,7 @@ impl Checker {
         base: &Expr,
         call_span: Span,
         deref: &Ty,
+        expected: Option<&Ty>,
     ) -> Ty {
         let bounds: Vec<String> = self
             .cur_bounds
@@ -22032,12 +22282,68 @@ impl Checker {
             }
             return Ty::Error;
         }
-        if found.len() > 1 {
-            let names: Vec<String> = found.iter().map(|(t, _)| t.clone()).collect();
+        if found.is_empty() {
+            unreachable!();
+        }
+        let mut cands: Vec<(String, MethodInfo)> = Vec::new();
+        for (decl_tr, sig) in &found {
+            let m = self.bound_method_info(param, decl_tr, sig, call_span);
+            cands.push((Self::trait_ns_key(decl_tr), m));
+        }
+        if cands.len() == 1 {
+            let (tk, m) = cands.into_iter().next().unwrap();
+            if m.self_kind.is_none() {
+                self.err(
+                    "LX0246",
+                    format!("`{tk}::{name}` 是没有 `self` 的关联函数，不能通过 `x.{name}()` 调用"),
+                );
+                for a in args {
+                    let _ = self.expr(a, None);
+                }
+                return Ty::Error;
+            }
+            let out = self.user_method_with_info(
+                &tk,
+                name,
+                m,
+                args,
+                labels,
+                call_span,
+                base,
+                deref,
+                Some(&tk),
+            );
+            self.mark_method_trait(call_span, Some(&tk));
+            return out;
+        }
+        let mut ok_idx: Vec<usize> = Vec::new();
+        for (i, (tk, m)) in cands.iter().enumerate() {
+            let mut probe = self.clone();
+            let dlen = probe.diags.len();
+            let out = probe.user_method_with_info(
+                tk,
+                name,
+                m.clone(),
+                args,
+                labels,
+                call_span,
+                base,
+                deref,
+                Some(tk),
+            );
+            let ret_ok = expected.is_none_or(|w| probe.compatible(&out, w));
+            if !out.is_error() && ret_ok && probe.diags[dlen..].iter().all(|d| d.is_warning()) {
+                ok_idx.push(i);
+            }
+        }
+        let chosen = if ok_idx.len() == 1 {
+            ok_idx[0]
+        } else if ok_idx.len() > 1 {
+            let names: Vec<String> = ok_idx.iter().map(|i| cands[*i].0.clone()).collect();
             self.err(
                 "LX0262",
                 format!(
-                    "泛型参数 `{param}` 的多个约束都声明了方法 `{name}`（{}），无法确定调用哪一个",
+                    "泛型参数 `{param}` 的多个约束都声明了方法 `{name}`（{}），无法确定调用哪一个；请用实参类型 / 返回类型标注、`&dyn Trait<...>` 或单约束辅助函数消歧",
                     names.join("、")
                 ),
             );
@@ -22045,26 +22351,56 @@ impl Checker {
                 let _ = self.expr(a, None);
             }
             return Ty::Error;
-        }
-        let (decl_tr, sig) = found.remove(0);
-        if !sig.params.iter().any(|p| p.self_kind.is_some()) {
+        } else {
+            0
+        };
+        let (tk, m) = cands.into_iter().nth(chosen).unwrap();
+        if m.self_kind.is_none() {
             self.err(
                 "LX0246",
-                format!("`{decl_tr}::{name}` 是没有 `self` 的关联函数，不能通过 `x.{name}()` 调用"),
+                format!("`{tk}::{name}` 是没有 `self` 的关联函数，不能通过 `x.{name}()` 调用"),
             );
             for a in args {
                 let _ = self.expr(a, None);
             }
-            let (r, _) = self.split_ret_ann(
-                sig.ret.as_ref(),
-                &self.cur_generics.clone(),
-                call_span,
-                "trait 方法返回类型",
-            );
-            return r;
+            let sig = self
+                .trait_method_sigs
+                .get(&found[chosen].0)
+                .and_then(|m| m.get(name))
+                .cloned();
+            if let Some(sig) = sig {
+                let (r, _) = self.split_ret_ann(
+                    sig.ret.as_ref(),
+                    &self.cur_generics.clone(),
+                    call_span,
+                    "trait 方法返回类型",
+                );
+                return r;
+            }
+            return Ty::Error;
         }
-        // 把 trait 方法签名按当前泛型参数降级成 MethodInfo：`Self` 记成 `param`，
-        // `Self::Item` 变成 `Projection(param, 声明 trait, Item)`。
+        let out = self.user_method_with_info(
+            &tk,
+            name,
+            m,
+            args,
+            labels,
+            call_span,
+            base,
+            deref,
+            Some(&tk),
+        );
+        self.mark_method_trait(call_span, Some(&tk));
+        out
+    }
+
+    fn bound_method_info(
+        &mut self,
+        param: &str,
+        decl_tr: &str,
+        sig: &FnSig,
+        _call_span: Span,
+    ) -> MethodInfo {
         let own_generics = generic_names(&sig.generics);
         let mut generics = self.cur_generics.clone();
         for g in &own_generics {
@@ -22075,8 +22411,8 @@ impl Checker {
         let saved_assoc = self.cur_assoc.clone();
         let saved_self = self.cur_self_param.replace(param.to_string());
         let mut amap: HashMap<String, Ty> = HashMap::new();
-        let mut chain = vec![decl_tr.clone()];
-        if let Some(anc) = self.trait_ancestors.get(&decl_tr) {
+        let mut chain = vec![decl_tr.to_string()];
+        if let Some(anc) = self.trait_ancestors.get(decl_tr) {
             for a in anc {
                 if !chain.contains(a) {
                     chain.push(a.clone());
@@ -22112,7 +22448,7 @@ impl Checker {
         let self_kind = sig.params.iter().find_map(|p| p.self_kind);
         let (param_names, param_labels, param_defaults) = param_meta(&sig.params);
         let bounds = self.resolve_bounds(&sig.generics, sig.span);
-        let m = MethodInfo {
+        MethodInfo {
             own_generics,
             target_generics: Vec::new(),
             bounds,
@@ -22128,12 +22464,7 @@ impl Checker {
             is_blocking: sig.is_blocking,
             is_async: sig.is_async,
             from_core: false,
-        };
-        let key = format!("__bound__{param}__{decl_tr}__{name}");
-        self.methods.insert((key.clone(), name.to_string()), m);
-        let out = self.user_method(&key, name, args, labels, call_span, base, deref);
-        self.methods.remove(&(key, name.to_string()));
-        out
+        }
     }
 
     /// 把仍带具体类型参数的 `Projection`（调用点已经替换掉泛型参数后）按该类型的

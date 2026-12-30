@@ -149,6 +149,11 @@ impl<'a> Enc<'a> {
                 self.ty(err_ty);
                 self.opt(inner, |e, x| e.lowered(x));
             }
+            Lowered::MethodTrait { trait_key, inner } => {
+                self.u8(8);
+                self.str(trait_key);
+                self.opt(inner, |e, x| e.lowered(x));
+            }
         }
     }
 
@@ -1203,6 +1208,10 @@ impl<'a> Dec<'a> {
                 params: self.vec(|d| Some(d.ty()?))?,
                 ret: self.ty()?,
                 err_ty: self.ty()?,
+                inner: self.opt(|d| Some(Box::new(d.lowered()?)))?,
+            },
+            8 => Lowered::MethodTrait {
+                trait_key: self.str()?,
                 inner: self.opt(|d| Some(Box::new(d.lowered()?)))?,
             },
             _ => return None,
