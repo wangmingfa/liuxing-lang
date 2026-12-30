@@ -553,6 +553,14 @@ impl LayoutTree {
                 ch = cur_theme.control_height_lg
             }
             st.height = Sizing::Fixed(ch)
+            match &w.content {
+                Content::Button { .. } => {
+                    if w.icon_only || w.button_circle {
+                        st.width = Sizing::Fixed(ch)
+                    }
+                }
+                _ => {}
+            }
         }
         self.nodes.push(LayoutNode {
             style: st,

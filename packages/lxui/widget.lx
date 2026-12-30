@@ -649,6 +649,20 @@ pub struct Widget {
     pub pressed: bool,
     /// 本帧是否持有键盘焦点（dispatch 写入；富文本焦点环读取）。
     pub focused: bool,
+    /// 按钮加载态（显示 loader 图标、禁止交互；Naive UI `loading`）。
+    pub loading: bool,
+    /// 按钮语义强调级别/外观修饰（参考 Naive UI）：次级/三级/四级浅色填充。
+    pub button_secondary: bool,
+    pub button_tertiary: bool,
+    pub button_quaternary: bool,
+    /// 按钮幽灵样式（透明底 + 着色描边）、纯文本样式（无底无边框）、虚线描边、加粗文字。
+    pub button_ghost: bool,
+    pub button_text: bool,
+    pub button_dashed: bool,
+    pub button_strong: bool,
+    /// 按钮胶囊圆角 / 圆形（Naive UI `round` / `circle`）。
+    pub button_round: bool,
+    pub button_circle: bool,
     /// 富文本本帧悬停的链接/标签片段下标（dispatch 写入；None 回退到控件级 hovered）。
     pub span_hover: usize?,
     /// 富文本逐片段 hover 渐入值（0..1，长度与 spans 一致；`apply_states` 按帧推进写入）。
@@ -815,6 +829,16 @@ impl Widget {
             hovered: false,
             pressed: false,
             focused: false,
+            loading: false,
+            button_secondary: false,
+            button_tertiary: false,
+            button_quaternary: false,
+            button_ghost: false,
+            button_text: false,
+            button_dashed: false,
+            button_strong: false,
+            button_round: false,
+            button_circle: false,
             span_hover: None,
             span_hover_vals: Vec::new(),
             span_pressed: None,
@@ -1396,6 +1420,76 @@ impl Widget {
         return w
     }
 
+    /// 按钮加载态：显示 loader 图标并禁止交互（Naive UI `loading`）。
+    fn loading(self, on: bool): Widget {
+        let mut w = self
+        w.loading = on
+        return w
+    }
+
+    /// 按钮次级浅色填充（Naive UI `secondary`）。
+    fn button_secondary(self): Widget {
+        let mut w = self
+        w.button_secondary = true
+        return w
+    }
+
+    /// 按钮三级浅色填充（Naive UI `tertiary`）。
+    fn button_tertiary(self): Widget {
+        let mut w = self
+        w.button_tertiary = true
+        return w
+    }
+
+    /// 按钮四级极浅填充（Naive UI `quaternary`）。
+    fn button_quaternary(self): Widget {
+        let mut w = self
+        w.button_quaternary = true
+        return w
+    }
+
+    /// 按钮幽灵样式：透明底 + 着色描边（Naive UI `ghost`）。
+    fn button_ghost(self): Widget {
+        let mut w = self
+        w.button_ghost = true
+        return w
+    }
+
+    /// 按钮纯文本样式：无背景无边框（Naive UI `text`）。
+    fn button_text(self): Widget {
+        let mut w = self
+        w.button_text = true
+        return w
+    }
+
+    /// 按钮虚线描边（Naive UI `dashed`）。
+    fn button_dashed(self): Widget {
+        let mut w = self
+        w.button_dashed = true
+        return w
+    }
+
+    /// 按钮加粗文字（Naive UI `strong`）。
+    fn button_strong(self): Widget {
+        let mut w = self
+        w.button_strong = true
+        return w
+    }
+
+    /// 按钮胶囊圆角（Naive UI `round`）。
+    fn button_round(self): Widget {
+        let mut w = self
+        w.button_round = true
+        return w
+    }
+
+    /// 按钮圆形（Naive UI `circle`，配合 icon_only 使用）。
+    fn button_circle(self): Widget {
+        let mut w = self
+        w.button_circle = true
+        return w
+    }
+
     /// 提示文案（无障碍描述 / tooltip，对齐 cpui `Element::tooltip`）。
     fn with_tooltip(self, text: str): Widget {
         let mut w = self
@@ -1943,6 +2037,7 @@ impl Widget {
         let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
         let mut w = Widget::new(style, Content::Button { label: label, variant: variant }, Vec::new())
         w.control_size = 2u8
+        w.focusable = true
         return w
     }
 

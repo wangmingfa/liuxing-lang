@@ -582,7 +582,7 @@ fn extract_modal_rec(w: &Widget, id: Id, modal_id: u64, child_base: usize, focus
     if w.ghost {
         return Vec::new()
     }
-    let disabled = inh_disabled || w.disabled
+    let disabled = inh_disabled || w.disabled || w.loading
     if id.raw == modal_id {
         return extract_rec(w, child_base, id, focus, false, 0usize, None, 0usize, false, disabled)
     }
@@ -645,7 +645,7 @@ fn extract_rec(w: &Widget, child_base: usize, id: Id, focus: u64?, sort_bound: b
     if w.ghost {
         return Vec::new()
     }
-    let disabled = inh_disabled || w.disabled
+    let disabled = inh_disabled || w.disabled || w.loading
     let field_req = match &w.content {
         Content::Field { .. } => w.field_required,
         _ => false,

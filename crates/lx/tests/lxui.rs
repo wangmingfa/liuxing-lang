@@ -2886,6 +2886,11 @@ fn form_control_demo_covers_configurable_input_and_select() {
 }
 
 #[test]
+fn button_states_demo_covers_naive_ui_variants_and_states() {
+    run_lxui_demo("button_states_demo", &["button_states_demo=ok"]);
+}
+
+#[test]
 fn gallery_demo_lists_all_controls_and_renders_previews() {
     let root = repo_root();
     let dir = std::env::temp_dir().join(format!("lx-lxui-gallery-demo-{}", std::process::id()));

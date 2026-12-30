@@ -750,9 +750,74 @@ pub fn empty(content~: str = "", style?: Style): Widget {
 
 // ---- 输入与控件组（25 标签）----
 
-/// 按钮。
-pub fn button(label~: str = "", variant~: str = "primary", style?: Style): Widget {
-    return with_style(w = Widget::button(label, variant), style = style)
+/// 按钮（参考 Naive UI）：语义类型 variant = default/secondary/primary/success/warning/danger/info，
+/// 强调级别 secondary/tertiary/quaternary，外观 ghost/text/dashed，以及 strong/round/circle/
+/// loading/disabled/icon/icon_only/size（small/medium/large）。
+pub fn button(
+    label~: str = "",
+    variant~: str = "default",
+    icon~: str = "",
+    icon_only~: bool = false,
+    loading~: bool = false,
+    disabled~: bool = false,
+    secondary~: bool = false,
+    tertiary~: bool = false,
+    quaternary~: bool = false,
+    ghost~: bool = false,
+    text~: bool = false,
+    dashed~: bool = false,
+    strong~: bool = false,
+    round~: bool = false,
+    circle~: bool = false,
+    size~: str = "",
+    style?: Style
+): Widget {
+    let mut w = Widget::button(label, variant)
+    if icon != "" {
+        w = w.with_icon(icon)
+    }
+    if icon_only {
+        w = w.icon_only()
+    }
+    if loading {
+        w = w.loading(true)
+    }
+    if disabled {
+        w = w.disabled(true)
+    }
+    if secondary {
+        w = w.button_secondary()
+    }
+    if tertiary {
+        w = w.button_tertiary()
+    }
+    if quaternary {
+        w = w.button_quaternary()
+    }
+    if ghost {
+        w = w.button_ghost()
+    }
+    if text {
+        w = w.button_text()
+    }
+    if dashed {
+        w = w.button_dashed()
+    }
+    if strong {
+        w = w.button_strong()
+    }
+    if round {
+        w = w.button_round()
+    }
+    if circle {
+        w = w.button_circle()
+    }
+    if size == "small" {
+        w = w.small()
+    } else if size == "large" {
+        w = w.large()
+    }
+    return with_style(w = w, style = style)
 }
 
 /// 切换按钮。

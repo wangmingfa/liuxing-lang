@@ -3878,66 +3878,306 @@ fn paint_time_input(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str, 
     stroke_line(&mut * bmp, &Point::new(cx, cy), &Point::new(cx + r * 0.5f32, cy), 1.5f32 * scale, theme.muted_foreground)
 }
 
+struct ButtonLook {
+    bg: Color
+    hover_bg: Color
+    active_bg: Color
+    fg: Color
+    border: Color
+    hover_border: Color
+    border_w: f32
+    dashed: bool
+}
+
+fn button_kind(variant: str): str {
+    if variant == "primary" {
+        return "primary"
+    }
+    if variant == "danger" || variant == "error" {
+        return "danger"
+    }
+    if variant == "success" {
+        return "success"
+    }
+    if variant == "warning" {
+        return "warning"
+    }
+    if variant == "info" {
+        return "info"
+    }
+    return "default"
+}
+
+fn button_base_color(kind: str, theme: &Theme): Color {
+    match kind {
+        "primary" => {
+            return theme.accent
+        },
+        "danger" => {
+            return theme.danger
+        },
+        "success" => {
+            return theme.success
+        },
+        "warning" => {
+            return theme.warning
+        },
+        "info" => {
+            return Color::hex(0x2080f0)
+        },
+        _ => {
+            return theme.foreground
+        }
+    }
+}
+
+fn button_hover_of(base: Color, theme: &Theme): Color {
+    if theme.is_dark() {
+        return base.mix(&Color::white(), 0.16f32)
+    }
+    return base.mix(&Color::black(), 0.14f32)
+}
+
+fn button_active_of(base: Color, theme: &Theme): Color {
+    if theme.is_dark() {
+        return base.mix(&Color::black(), 0.16f32)
+    }
+    return base.mix(&Color::black(), 0.28f32)
+}
+
+fn button_neutral_hover(base: Color, theme: &Theme): Color {
+    if theme.is_dark() {
+        return base.mix(&Color::white(), 0.10f32)
+    }
+    return base.mix(&Color::black(), 0.06f32)
+}
+
+fn button_neutral_active(base: Color, theme: &Theme): Color {
+    if theme.is_dark() {
+        return base.mix(&Color::black(), 0.10f32)
+    }
+    return base.mix(&Color::black(), 0.12f32)
+}
+
+/// 解析按钮的 Naive UI 风格配色：语义类型（primary/danger/success/warning/info/default）、
+/// 强调级别（secondary/tertiary/quaternary 浅色填充）、外观修饰（ghost 描边 / text 纯文本 /
+/// dashed 虚线）以及 hover/active 配色。修饰优先级：text > ghost > 浅色填充 > dashed > 实心。
+fn button_look(w: &Widget, variant: str, theme: &Theme): ButtonLook {
+    let kind = button_kind(variant)
+    let text_mode = w.button_text || variant == "text"
+    let ghost_mode = w.button_ghost || variant == "ghost"
+    let dashed_mode = w.button_dashed || variant == "dashed"
+    let sec_mode = w.button_secondary
+    let ter_mode = w.button_tertiary || variant == "tertiary"
+    let qua_mode = w.button_quaternary || variant == "quaternary"
+    let tint = button_base_color(kind, theme)
+    if text_mode {
+        let fg = if kind == "default" {
+            theme.foreground
+        } else {
+            tint
+        }
+        return ButtonLook { bg: Color::transparent(), hover_bg: fg.alpha(0.08f32), active_bg: fg.alpha(0.14f32), fg: fg, border: Color::transparent(), hover_border: Color::transparent(), border_w: 0.0f32, dashed: false }
+    }
+    if ghost_mode {
+        let fg = if kind == "default" {
+            theme.foreground
+        } else {
+            tint
+        }
+        let b = if kind == "default" {
+            theme.border
+        } else {
+            fg.alpha(0.55f32)
+        }
+        let hb = if kind == "default" {
+            theme.border_strong
+        } else {
+            fg
+        }
+        return ButtonLook { bg: Color::transparent(), hover_bg: fg.alpha(0.08f32), active_bg: fg.alpha(0.15f32), fg: fg, border: b, hover_border: hb, border_w: 1.0f32, dashed: dashed_mode }
+    }
+    if sec_mode || ter_mode || qua_mode {
+        let a0 = if sec_mode { 0.18f32 } else if ter_mode { 0.12f32 } else { 0.06f32 }
+        let a1 = a0 + 0.06f32
+        let a2 = a0 + 0.12f32
+        let fg = if kind == "default" {
+            theme.foreground
+        } else {
+            tint
+        }
+        let b = if dashed_mode {
+            if kind == "default" {
+                theme.border_strong
+            } else {
+                fg.alpha(0.55f32)
+            }
+        } else {
+            Color::transparent()
+        }
+        let hb = if dashed_mode {
+            if kind == "default" {
+                theme.foreground.alpha(0.45f32)
+            } else {
+                fg
+            }
+        } else {
+            Color::transparent()
+        }
+        return ButtonLook { bg: tint.alpha(a0), hover_bg: tint.alpha(a1), active_bg: tint.alpha(a2), fg: fg, border: b, hover_border: hb, border_w: if dashed_mode { 1.0f32 } else { 0.0f32 }, dashed: dashed_mode }
+    }
+    if dashed_mode {
+        let fg = if kind == "default" {
+            theme.foreground
+        } else {
+            tint
+        }
+        let b = if kind == "default" {
+            theme.border_strong
+        } else {
+            fg.alpha(0.55f32)
+        }
+        let hb = if kind == "default" {
+            theme.foreground.alpha(0.45f32)
+        } else {
+            fg
+        }
+        return ButtonLook { bg: Color::transparent(), hover_bg: fg.alpha(0.06f32), active_bg: fg.alpha(0.12f32), fg: fg, border: b, hover_border: hb, border_w: 1.0f32, dashed: true }
+    }
+    if kind == "default" {
+        return ButtonLook {
+            bg: theme.muted,
+            hover_bg: button_neutral_hover(theme.muted, theme),
+            active_bg: button_neutral_active(theme.muted, theme),
+            fg: theme.foreground,
+            border: theme.border,
+            hover_border: theme.border_strong,
+            border_w: 1.0f32,
+            dashed: false,
+        }
+    }
+    let mut base = tint
+    let mut hover = button_hover_of(base, theme)
+    let mut active = button_active_of(base, theme)
+    let mut fg = Color::white()
+    if kind == "primary" {
+        hover = theme.accent_hover
+        active = theme.accent_active
+        fg = theme.accent_foreground
+    } else if kind == "danger" {
+        hover = theme.danger_hover
+        active = theme.danger_active
+        fg = theme.danger_foreground
+    } else if kind == "success" {
+        fg = theme.success_foreground
+    } else if kind == "warning" {
+        fg = theme.warning_foreground
+    }
+    let _ = base
+    return ButtonLook { bg: tint, hover_bg: hover, active_bg: active, fg: fg, border: Color::transparent(), hover_border: Color::transparent(), border_w: 0.0f32, dashed: false }
+}
+
 fn paint_button(bmp: &mut Bitmap, rect: &Rect, label: str, variant: str, icon: str, icon_only: bool, w: &Widget, theme: &Theme, scale: f32) {
     if rect.is_empty() {
         return
     }
-    let rad = (6.0f32 * scale).min(rect.height / 2.0f32)
-    let mut bg = match variant {
-        "primary" => theme.accent,
-        "danger" => theme.danger,
-        _ => theme.muted,
+    let kind = button_kind(variant)
+    let look = button_look(w, variant, theme)
+    let interactive = !w.disabled && !w.loading
+    let mut bg = look.bg
+    if interactive && w.hovered {
+        bg = look.hover_bg
     }
-    let fg = match variant {
-        "primary" => theme.accent_foreground,
-        "danger" => Color::white(),
-        _ => theme.foreground,
+    if interactive && w.pressed {
+        bg = look.active_bg
     }
-    // 按钮控件状态内建视觉：按下压暗、悬停提亮、聚焦描边（宿主/ dispatch 写入状态字段）。
-    if w.pressed && !w.disabled {
-        bg = bg.mix(&Color::black(), 0.14f32)
-    } else if w.hovered && !w.disabled {
-        bg = bg.mix(&Color::white(), 0.14f32)
+    let mut rad = 6.0f32 * scale
+    if w.control_size == 1u8 {
+        rad = 4.0f32 * scale
+    } else if w.control_size == 3u8 {
+        rad = 8.0f32 * scale
     }
-    fill_rounded_rect(&mut * bmp, rect, rad, bg)
-    if variant != "primary" && variant != "danger" {
-        stroke_box(&mut * bmp, rect, &Corners::all(rad), 1.0f32 * scale, theme.border)
+    if w.button_round || w.button_circle {
+        rad = rect.height / 2.0f32
     }
-    if w.focused && !w.disabled {
-        let fc = if variant == "primary" || variant == "danger" { Color::white().alpha(0.6f32) } else { theme.accent }
-        stroke_box(&mut * bmp, rect, &Corners::all(rad), 1.5f32 * scale, fc)
+    rad = rad.min(rect.height / 2.0f32)
+    if bg.a > 0.0f32 {
+        fill_rounded_rect(&mut * bmp, rect, rad, bg)
+    }
+    if look.border_w > 0.0f32 {
+        let mut bc = look.border
+        if interactive && (w.hovered || w.pressed) {
+            bc = look.hover_border
+        }
+        let corners = Corners::all(rad)
+        if look.dashed {
+            stroke_box_dashed(&mut * bmp, rect, &corners, look.border_w * scale, bc, false)
+        } else {
+            stroke_box(&mut * bmp, rect, &corners, look.border_w * scale, bc)
+        }
+    }
+    // 键盘/点击聚焦环：在按钮外沿画 2px 语义色半透明环（Naive UI focus outline）。
+    if interactive && w.focused {
+        let fc = if kind == "default" {
+            theme.accent.alpha(0.55f32)
+        } else {
+            button_base_color(kind, theme).alpha(0.55f32)
+        }
+        let wr = 2.0f32 * scale
+        let grown = Rect::new(rect.x - wr, rect.y - wr, rect.width + wr * 2.0f32, rect.height + wr * 2.0f32)
+        stroke_box(&mut * bmp, &grown, &Corners::all(rad + wr), wr, fc)
+    }
+    let mut glyph = icon
+    if w.loading {
+        glyph = "loader"
     }
     let mut has_glyph = false
-    if icon.len() > 0 {
-        has_glyph = has_icon(icon)
+    if glyph.len() > 0 {
+        has_glyph = has_icon(glyph)
     }
-    let side = 16.0f32 * scale
+    let fsize = if w.control_size == 1u8 {
+        12.0f32
+    } else if w.control_size == 3u8 {
+        16.0f32
+    } else {
+        14.0f32
+    }
+    let side = (fsize + 2.0f32) * scale
+    let text_h = fsize * scale
+    let weight = if w.button_strong { 600u16 } else { 400u16 }
     if icon_only && has_glyph {
         let ix = rect.x + (rect.width - side) / 2.0f32
         let iy = rect.y + (rect.height - side) / 2.0f32
         let ir = Rect::new(ix, iy, side, side)
-        let _ = paint_icon(&mut * bmp, &ir, icon, fg)
+        let _ = paint_icon(&mut * bmp, &ir, glyph, look.fg)
         return
     }
-    let ty = rect.y + (rect.height - 14.0f32 * scale) / 2.0f32
+    let ty = rect.y + (rect.height - text_h) / 2.0f32
     if has_glyph {
         let gap = 6.0f32 * scale
-        let tw = text_width(label, 14.0f32, scale)
+        let tw = text_width(label, fsize, scale)
         let total = side + gap + tw
         let mut start = rect.x + (rect.width - total) / 2.0f32
-        let min_start = rect.x + 14.0f32 * scale
+        let min_pad = if w.control_size == 1u8 {
+            10.0f32
+        } else if w.control_size == 3u8 {
+            18.0f32
+        } else {
+            14.0f32
+        }
+        let min_start = rect.x + min_pad * scale
         if start < min_start {
             start = min_start
         }
         let iy = rect.y + (rect.height - side) / 2.0f32
         let ir = Rect::new(start, iy, side, side)
-        let _ = paint_icon(&mut * bmp, &ir, icon, fg)
-        let tr = Rect::new(start + side + gap, ty, tw, 14.0f32 * scale)
-        paint_text(&mut * bmp, &tr, label, 14.0f32, fg, false, 0u32, &Align::Start, scale, 0.0f32, 0.0f32)
+        let _ = paint_icon(&mut * bmp, &ir, glyph, look.fg)
+        let tr = Rect::new(start + side + gap, ty, tw, text_h)
+        paint_text_styled(&mut * bmp, &tr, label, fsize, look.fg, false, 0u32, &Align::Start, scale, 0.0f32, 0.0f32, weight, false, false)
         return
     }
-    let tr = Rect::new(rect.x, ty, rect.width, 14.0f32 * scale)
-    paint_text(&mut * bmp, &tr, label, 14.0f32, fg, false, 0u32, &Align::Center, scale, 0.0f32, 0.0f32)
+    let tr = Rect::new(rect.x, ty, rect.width, text_h)
+    paint_text_styled(&mut * bmp, &tr, label, fsize, look.fg, false, 0u32, &Align::Center, scale, 0.0f32, 0.0f32, weight, false, false)
 }
 
 fn paint_toggle(bmp: &mut Bitmap, rect: &Rect, on: bool, label: str, theme: &Theme, scale: f32) {

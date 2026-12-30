@@ -1,0 +1,223 @@
+// lxui Button 控件回归：参考 Naive UI 的语义类型/强调级别/外观修饰、hover/pressed/focus/
+// disabled/loading 状态、尺寸与 icon-only 方形、DSL 属性绑定、默认可聚焦与键盘激活。
+
+use lxui::bitmap::Bitmap
+use lxui::color::Color
+use lxui::dispatch::dispatch
+use lxui::dsl::button
+use lxui::dsl::single as dsl_single
+use lxui::event::Event
+use lxui::event::InputState
+use lxui::event::Key
+use lxui::event::MouseButton
+use lxui::event::push_key
+use lxui::layout::layout_widget_themed
+use lxui::paint::render_widget
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+
+let mut clicks: i64 = 0
+
+fn on_click() {
+    clicks = clicks + 1
+}
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        println(`button_states_demo FAIL: ${what}`)
+        panic("button_states_demo failed")
+    }
+}
+
+fn diff_count(a: &Bitmap, b: &Bitmap): i32 {
+    let mut n = 0i32
+    let mut y = 0i32
+    while y < a.height {
+        let mut x = 0i32
+        while x < a.width {
+            let pa = a.get_raw(x, y)
+            let pb = b.get_raw(x, y)
+            if pa.0 != pb.0 || pa.1 != pb.1 || pa.2 != pb.2 || pa.3 != pb.3 {
+                n = n + 1
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return n
+}
+
+fn styled_btn(label: str, variant: str): Widget {
+    let mut w = Widget::button(label, variant)
+    w.style = Style::row().w(120.0f32).h(32.0f32).rounded(6.0f32)
+    return w
+}
+
+fn state_btn(label: str, variant: str, hovered: bool, pressed: bool, focused: bool): Widget {
+    let mut w = styled_btn(label, variant)
+    w.hovered = hovered
+    w.pressed = pressed
+    w.focused = focused
+    return w
+}
+
+fn render_btn(w0: Widget, theme: &Theme): Bitmap {
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(w0)
+    let root = Widget::container(Style::default().w(140.0f32).h(44.0f32).p(6.0f32).bg(Color::white()), kids)
+    return render_widget(&root, 140.0f32, 44.0f32, Color::white(), theme, 1.0f32)
+}
+
+fn click_events(x: f32, y: f32, t: f64): Vec<Event> {
+    let mut evs: Vec<Event> = Vec::new()
+    evs.push(Event::Move { x: x, y: y, time: t })
+    evs.push(Event::Press { button: MouseButton::Left, x: x, y: y, time: t })
+    evs.push(Event::Release { button: MouseButton::Left, x: x, y: y, time: t })
+    return evs
+}
+
+fn main() {
+    let theme = Theme::light().with_motion(0.0f32)
+
+    // 1. 六种语义类型：base / hover / pressed / focused 都要有可分辨反馈。
+    let mut di = 0usize
+    let variants: Vec<str> = Vec::new()
+    let mut vs: Vec<str> = Vec::new()
+    vs.push("default")
+    vs.push("primary")
+    vs.push("success")
+    vs.push("warning")
+    vs.push("danger")
+    vs.push("info")
+    while di < vs.len() {
+        let v = vs[di]
+        let b0 = render_btn(state_btn("按钮", v, false, false, false), &theme)
+        let bh = render_btn(state_btn("按钮", v, true, false, false), &theme)
+        let bp = render_btn(state_btn("按钮", v, false, true, false), &theme)
+        let bf = render_btn(state_btn("按钮", v, false, false, true), &theme)
+        check(diff_count(&b0, &bh) > 0, `hover ${v}`)
+        check(diff_count(&b0, &bp) > 0, `pressed ${v}`)
+        check(diff_count(&bh, &bp) > 0, `pressed != hover ${v}`)
+        check(diff_count(&b0, &bf) > 0, `focus ${v}`)
+        di = di + 1usize
+    }
+    let _ = variants
+    let primary_solid = render_btn(state_btn("按钮", "primary", false, false, false), &theme)
+
+    // 2. 强调级别与外观：secondary / tertiary / quaternary / ghost / text / dashed 互不相同。
+    let mut modes: Vec<Bitmap> = Vec::new()
+    modes.push(render_btn(state_button(Widget::button("按钮", "primary").button_secondary(), false), &theme))
+    modes.push(render_btn(state_button(Widget::button("按钮", "primary").button_tertiary(), false), &theme))
+    modes.push(render_btn(state_button(Widget::button("按钮", "primary").button_quaternary(), false), &theme))
+    modes.push(render_btn(state_button(Widget::button("按钮", "primary").button_ghost(), false), &theme))
+    modes.push(render_btn(state_button(Widget::button("按钮", "primary").button_text(), false), &theme))
+    modes.push(render_btn(state_button(Widget::button("按钮", "default").button_dashed(), false), &theme))
+    let mut mi: usize = 0usize
+    while mi < modes.len() {
+        check(diff_count(&primary_solid, &modes[mi]) > 0, `mode ${mi} != solid`)
+        let mut mj: usize = mi + 1usize
+        while mj < modes.len() {
+            check(diff_count(&modes[mi], &modes[mj]) > 0, `mode ${mi} != ${mj}`)
+            mj = mj + 1usize
+        }
+        mi = mi + 1usize
+    }
+
+    // 3. 禁用/加载态：抑制 hover/pressed/focus 视觉；loading 绘制 loader 且禁用交互。
+    let dis0 = render_btn(state_button(Widget::button("按钮", "primary").disabled(true), false), &theme)
+    let dis_h = render_btn(state_button(Widget::button("按钮", "primary").disabled(true), true), &theme)
+    let mut dis_fw = Widget::button("按钮", "primary").disabled(true)
+    dis_fw.focused = true
+    let dis_f = render_btn(dis_fw, &theme)
+    check(diff_count(&dis0, &dis_h) == 0, "disabled ignores hover")
+    check(diff_count(&dis0, &dis_f) == 0, "disabled ignores focus")
+    let load0 = render_btn(state_button(Widget::button("按钮", "primary").loading(true), false), &theme)
+    let load_h = render_btn(state_button(Widget::button("按钮", "primary").loading(true), true), &theme)
+    let mut load_fw = Widget::button("按钮", "primary").loading(true)
+    load_fw.focused = true
+    let load_f = render_btn(load_fw, &theme)
+    check(diff_count(&load0, &primary_solid) > 0, "loading draws loader")
+    check(diff_count(&load0, &load_h) == 0, "loading ignores hover")
+    check(diff_count(&load0, &load_f) == 0, "loading ignores focus")
+
+    // 4. 尺寸档位与 icon-only/circle 方形跟随控件高度。
+    let ts = Theme::light()
+    let mut small = Widget::button("小", "primary").small()
+    small.style = Style::row().w(80.0f32)
+    let mut large = Widget::button("大", "primary").large()
+    large.style = Style::row().w(80.0f32)
+    let mut med = Widget::button("中", "primary")
+    med.style = Style::row().w(80.0f32)
+    let mut icon_s = Widget::button("刷新", "default").with_icon("refresh").icon_only().small()
+    let mut icon_l = Widget::button("刷新", "default").with_icon("refresh").icon_only().large()
+    let mut circ = Widget::button("刷新", "default").with_icon("refresh").icon_only().button_circle()
+    let mut size_kids: Vec<Widget> = Vec::new()
+    size_kids.push(small)
+    size_kids.push(med)
+    size_kids.push(large)
+    size_kids.push(icon_s)
+    size_kids.push(icon_l)
+    size_kids.push(circ)
+    let size_root = Widget::container(Style::column().w(200.0f32).h(320.0f32), size_kids)
+    let tr = layout_widget_themed(&size_root, 200.0f32, 320.0f32, 1.0f32, &ts)
+    check(tr.nodes[1].rect.height == 24.0f32, "small height")
+    check(tr.nodes[2].rect.height == 32.0f32, "medium height")
+    check(tr.nodes[3].rect.height == 40.0f32, "large height")
+    check(tr.nodes[4].rect.width == tr.nodes[4].rect.height, "icon-only small square")
+    check(tr.nodes[5].rect.width == tr.nodes[5].rect.height, "icon-only large square")
+    check(tr.nodes[6].rect.width == tr.nodes[6].rect.height, "circle square")
+
+    // 5. DSL button 属性绑定（含 ghost/strong/size/icon 与默认 default）。
+    let dw = dsl_single(ui`<button label="保存" variant="primary" ghost="true" strong="true" size="large" icon="plus"/>`)
+    check(dw.button_ghost && dw.button_strong && dw.control_size == 3u8 && dw.icon == "plus", "dsl attrs")
+
+    // 6. 默认可聚焦：点击聚焦、Enter/Space 激活回调；loading 按钮不可点击不可聚焦。
+    clicks = 0
+    let mut st = InputState::new()
+    let mut root = focus_page()
+    let mut tree = layout_widget_themed(&root, 200.0f32, 80.0f32, 1.0f32, &theme)
+    let r = tree.nodes[1].rect
+    let _ = dispatch(&mut st, &mut root, &tree, &click_events(r.x + r.width * 0.5f32, r.y + r.height * 0.5f32, 0.0))
+    check(clicks == 1, "click activates")
+    root = focus_page()
+    tree = layout_widget_themed(&root, 200.0f32, 80.0f32, 1.0f32, &theme)
+    let _ = dispatch(&mut st, &mut root, &tree, &click_events(r.x + r.width * 0.5f32, r.y + r.height * 0.5f32, 2.0))
+    check(clicks == 2, "second click activates")
+    let empty: Vec<Event> = Vec::new()
+    root = focus_page()
+    tree = layout_widget_themed(&root, 200.0f32, 80.0f32, 1.0f32, &theme)
+    push_key(&mut st, Key::Enter)
+    let _ = dispatch(&mut st, &mut root, &tree, &empty)
+    check(clicks == 3, "Enter activates focused button")
+    root = focus_page()
+    tree = layout_widget_themed(&root, 200.0f32, 80.0f32, 1.0f32, &theme)
+    push_key(&mut st, Key::Space)
+    let _ = dispatch(&mut st, &mut root, &tree, &empty)
+    check(clicks == 4, "Space activates focused button")
+
+    // 禁用/加载按钮：点击不触发、不进焦点序列。
+    clicks = 0
+    let mut row2: Vec<Widget> = Vec::new()
+    row2.push(Widget::button("加载", "primary").loading(true).on_click(on_click))
+    let mut root2 = Widget::container(Style::column().w(200.0f32).h(80.0f32).p(10.0f32), row2)
+    let tree2 = layout_widget_themed(&root2, 200.0f32, 80.0f32, 1.0f32, &theme)
+    let r2 = tree2.nodes[1].rect
+    let mut st2 = InputState::new()
+    let _ = dispatch(&mut st2, &mut root2, &tree2, &click_events(r2.x + r2.width * 0.5f32, r2.y + r2.height * 0.5f32, 0.0))
+    check(clicks == 0 && root2.children[0].hovered == false && root2.children[0].focused == false, "loading blocks interaction")
+
+    println("button_states_demo=ok")
+}
+
+fn focus_page(): Widget {
+    let mut row: Vec<Widget> = Vec::new()
+    row.push(Widget::button("确定", "primary").on_click(on_click))
+    return Widget::container(Style::column().w(200.0f32).h(80.0f32).p(10.0f32), row)
+}
+
+fn state_button(w0: Widget, hovered: bool): Widget {
+    let mut w = w0
+    w.hovered = hovered
+    return w
+}

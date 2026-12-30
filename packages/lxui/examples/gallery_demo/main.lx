@@ -29,7 +29,8 @@ use lxui::form_control::select_field
 use lxui::form_control::select_menu
 use lxui::hud::hud_embed
 use lxui::layout::BuildCtx
-use lxui::layout::layout_rect_by_key
+use lxui::layout::LayoutTree
+use lxui::layout::layout_widget_themed
 use lxui::paint::painter_draw_line
 use lxui::paint::painter_draw_text
 use lxui::paint::painter_fill_rect
@@ -49,6 +50,7 @@ use lxui::style::Style
 use lxui::submenu::MenuNode
 use lxui::theme::Theme
 use lxui::theme::ThemeRuntime
+use lxui::widget::Content
 use lxui::widget::SpanKind
 use lxui::widget::TextSpan
 use lxui::widget::Widget
@@ -118,10 +120,24 @@ struct GalleryState {
     copy_y: f32
     copy_w: f32
     copy_h: f32
-    copy_hover: bool
+    /// 主区自绘预览/代码区中所有带显式 key 的 lxui 按钮交互态（0 表示无）。
+    btn_hover_key: u64
+    btn_pressed_key: u64
+    btn_focus_key: u64
     copy_copied: bool
     copy_copied_until_ms: i64
 }
+
+/// 布局树中一个带显式 key 的按钮命中矩形（逻辑窗口坐标，含滚动偏移）。
+struct GalleryBtnHit {
+    key: u64
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+}
+
+let mut gallery_btn_hits: Vec<GalleryBtnHit> = Vec::new()
 
 fn c_text(): Color { return Color::hex(0x1f2225) }
 fn c_muted(): Color { return Color::hex(0x767c82) }
@@ -195,7 +211,7 @@ fn cat_items_1(): Vec<GalleryItem> {
 
 fn cat_items_2(): Vec<GalleryItem> {
     let mut items: Vec<GalleryItem> = Vec::new()
-    items.push(GalleryItem { id: "button", name: "按钮", desc: "主要、默认与危险等变体，可配合图标使用。", code: "<row gap=\"8\">\n  <button variant=\"primary\">保存</button>\n  <button>取消</button>\n  <button variant=\"danger\">删除</button>\n</row>" })
+    items.push(GalleryItem { id: "button", name: "按钮", desc: "主要/成功/警告/危险/信息语义色，次级/三级/四级浅色填充，幽灵/文本/虚线外观，支持尺寸、图标、禁用、加载态与悬停/聚焦/按下反馈。", code: "<row gap=\"8\">\n  <button variant=\"primary\">主要</button>\n  <button variant=\"default\">默认</button>\n  <button variant=\"success\">成功</button>\n  <button variant=\"warning\">警告</button>\n  <button variant=\"danger\">危险</button>\n</row>" })
     items.push(GalleryItem { id: "toggle", name: "切换按钮", desc: "带选中态的按钮，适合筛选与开关场景。", code: "<row gap=\"8\">\n  <toggle on=\"true\">已开启</toggle>\n  <toggle on=\"false\">已关闭</toggle>\n</row>" })
     items.push(GalleryItem { id: "toggle_group", name: "按钮组", desc: "多个切换按钮共用一个外框与分隔线。", code: "<toggle-group>\n  <toggle on=\"true\">左</toggle>\n  <toggle on=\"false\">中</toggle>\n  <toggle on=\"false\">右</toggle>\n</toggle-group>" })
     items.push(GalleryItem { id: "checkbox", name: "复选框", desc: "用于多项选择，支持选中与未选中状态。", code: "<row gap=\"10\">\n  <checkbox checked=\"true\"/>\n  <checkbox checked=\"false\"/>\n</row>" })
@@ -442,36 +458,77 @@ fn scrollbar_hot_at(nav_scroll: f32, main_scroll: f32, selected: i64, x: f32, y:
     return 0i32
 }
 
-/// 指针是否落在当前可见的示例代码复制按钮上。
-fn copy_hit(s: &GalleryState, x: f32, y: f32, width: f32, height: f32): bool {
-    if s.copy_w <= 0.0f32 || s.copy_h <= 0.0f32 {
-        return false
+/// 收集主区里所有带显式 key 的 lxui 按钮（先序，与布局树节点一一对应），
+/// 供自定义事件层按真实布局矩形同步 hover/pressed/focus 状态。
+fn collect_btn_hits(w: &Widget, tree: &LayoutTree, cursor: &mut usize, out: &mut Vec<GalleryBtnHit>) {
+    let idx = *cursor
+    *cursor = idx + 1usize
+    match &w.content {
+        Content::Button { .. } => {
+            match &w.key {
+                Some(key) => {
+                    if key > 0u64 && idx < tree.nodes.len() {
+                        let r = tree.nodes[idx].rect
+                        out.push(GalleryBtnHit { key: key, x: r.x, y: r.y, w: r.width, h: r.height })
+                    }
+                },
+                None => {}
+            }
+        },
+        _ => {}
     }
-    if x < s.copy_x || x > s.copy_x + s.copy_w || y < s.copy_y || y > s.copy_y + s.copy_h {
-        return false
+    let n = w.children.len()
+    let mut i: usize = 0usize
+    while i < n {
+        collect_btn_hits(&w.children[i], tree, &mut * cursor, &mut * out)
+        i = i + 1usize
     }
-    if x < SIDEBAR_W || y < TOPBAR_H || x > width || y > height {
-        return false
-    }
-    return true
 }
 
-/// 用当前帧布局结果刷新复制按钮命中矩形（布局求解已计入主内容滚动偏移）。
-fn refresh_copy_rect(s: &mut GalleryState, root: &Widget, t: &Theme, width: f32, height: f32, scale: f32) {
-    match layout_rect_by_key(root, width, height, scale, t, COPY_BTN_KEY) {
-        Some(r) => {
-            s.copy_x = r.x
-            s.copy_y = r.y
-            s.copy_w = r.width
-            s.copy_h = r.height
-        },
-        None => {
-            s.copy_x = 0.0f32
-            s.copy_y = 0.0f32
-            s.copy_w = 0.0f32
-            s.copy_h = 0.0f32
+/// 用当前帧布局结果刷新全部按钮命中矩形（含复制按钮的缓存矩形）。
+fn refresh_button_rects(s: &mut GalleryState, root: &Widget, t: &Theme, width: f32, height: f32, scale: f32) {
+    let tree = layout_widget_themed(root, width, height, scale, t)
+    gallery_btn_hits = Vec::new()
+    let mut cursor: usize = 0usize
+    collect_btn_hits(root, &tree, &mut cursor, &mut gallery_btn_hits)
+    s.copy_x = 0.0f32
+    s.copy_y = 0.0f32
+    s.copy_w = 0.0f32
+    s.copy_h = 0.0f32
+    let mut i: usize = 0usize
+    while i < gallery_btn_hits.len() {
+        if gallery_btn_hits[i].key == COPY_BTN_KEY {
+            s.copy_x = gallery_btn_hits[i].x
+            s.copy_y = gallery_btn_hits[i].y
+            s.copy_w = gallery_btn_hits[i].w
+            s.copy_h = gallery_btn_hits[i].h
         }
+        i = i + 1usize
     }
+}
+
+/// 当前指针命中的按钮 key（无则返回 0）；只认主内容可见区域内的按钮，避免侧栏/顶栏/视口外穿透。
+fn gallery_button_key_at(x: f32, y: f32, width: f32, height: f32): u64 {
+    if x < SIDEBAR_W || y < TOPBAR_H || x > width || y > height {
+        return 0u64
+    }
+    let mut i: usize = 0usize
+    while i < gallery_btn_hits.len() {
+        if x >= gallery_btn_hits[i].x && x <= gallery_btn_hits[i].x + gallery_btn_hits[i].w && y >= gallery_btn_hits[i].y && y <= gallery_btn_hits[i].y + gallery_btn_hits[i].h {
+            return gallery_btn_hits[i].key
+        }
+        i = i + 1usize
+    }
+    return 0u64
+}
+
+/// 给预览/代码区中的 lxui 按钮挂上显式 key 与当前交互态（hover/pressed/focused）。
+fn state_button(w0: Widget, key: u64, s: &GalleryState): Widget {
+    let mut w = w0.key(key)
+    w.hovered = s.btn_hover_key == key
+    w.pressed = s.btn_pressed_key == key
+    w.focused = s.btn_focus_key == key
+    return w
 }
 
 fn nav_scroll_for_index(index: i64, win_h: f32): f32 {
@@ -655,9 +712,9 @@ fn page_chip(label: str, active: bool, width: f32): Widget {
     return Widget::container(st, v1(Widget::text(Style::default(), label, 12.5f32, fg)))
 }
 
-fn row_buttons(cancel: str, ok: str): Widget {
-    let a = fixed_w(Widget::button(cancel, "default"), 88.0f32)
-    let b = fixed_w(Widget::button(ok, "primary"), 88.0f32)
+fn row_buttons(cancel: str, ok: str, s: &GalleryState): Widget {
+    let a = fixed_w(state_button(Widget::button(cancel, "default"), 60401u64, s), 88.0f32)
+    let b = fixed_w(state_button(Widget::button(ok, "primary"), 60402u64, s), 88.0f32)
     return Widget::row(8.0f32, 0.0f32, v2(a, b))
 }
 
@@ -684,7 +741,7 @@ fn paint_painter_demo() {
     painter_draw_text(20.0f32, 104.0f32, "Painter 命令队列", 12.0f32, c_text())
 }
 
-fn preview_for(id: str, t: &Theme): Widget {
+fn preview_for(id: str, t: &Theme, s: &GalleryState): Widget {
     if id == "row" {
         let a = chip("一", c_accent_soft(), c_accent())
         let b = chip("二", c_blue_soft(), c_blue())
@@ -852,10 +909,36 @@ fn preview_for(id: str, t: &Theme): Widget {
         return Widget::container(Style::column().w(320.0f32).h(84.0f32).bg(c_white()).rounded(8.0f32).border(1.0f32, c_line()).items_center().justify_center(), v1(e))
     }
     if id == "button" {
-        let a = fixed_w(Widget::button("保存", "primary"), 96.0f32)
-        let b = fixed_w(Widget::button("取消", "default"), 88.0f32)
-        let c = fixed_w(Widget::button("删除", "danger"), 88.0f32)
-        return Widget::row(10.0f32, 0.0f32, v3(a, b, c))
+        // 语义类型：default/primary/success/warning/danger/info
+        let r1 = Widget::container(Style::row().w_fill().gap(8.0f32).items_center(), v6(
+                fixed_w(state_button(Widget::button("主要", "primary"), 61501u64, s), 76.0f32),
+                fixed_w(state_button(Widget::button("默认", "default"), 61502u64, s), 76.0f32),
+                fixed_w(state_button(Widget::button("成功", "success"), 61503u64, s), 76.0f32),
+                fixed_w(state_button(Widget::button("警告", "warning"), 61504u64, s), 76.0f32),
+                fixed_w(state_button(Widget::button("危险", "danger"), 61505u64, s), 76.0f32),
+                fixed_w(state_button(Widget::button("信息", "info"), 61506u64, s), 76.0f32)
+            ))
+        // 强调级别与外观：secondary/tertiary/quaternary/ghost/text/dashed
+        let r2 = Widget::container(Style::row().w_fill().gap(8.0f32).items_center(), v6(
+                fixed_w(state_button(Widget::button("次级", "primary").small().button_secondary(), 61511u64, s), 76.0f32),
+                fixed_w(state_button(Widget::button("三级", "primary").small().button_tertiary(), 61512u64, s), 76.0f32),
+                fixed_w(state_button(Widget::button("四级", "primary").small().button_quaternary(), 61513u64, s), 76.0f32),
+                fixed_w(state_button(Widget::button("幽灵", "primary").button_ghost(), 61514u64, s), 76.0f32),
+                fixed_w(state_button(Widget::button("文本", "primary").button_text(), 61515u64, s), 76.0f32),
+                fixed_w(state_button(Widget::button("虚线", "default").button_dashed(), 61516u64, s), 76.0f32)
+            ))
+        // 状态与尺寸：strong/round/loading/disabled/small/large/icon/icon-only circle
+        let mut r3_kids: Vec<Widget> = Vec::new()
+        r3_kids.push(fixed_w(state_button(Widget::button("加粗", "primary").button_strong(), 61521u64, s), 76.0f32))
+        r3_kids.push(fixed_w(state_button(Widget::button("胶囊", "primary").button_round(), 61522u64, s), 76.0f32))
+        r3_kids.push(fixed_w(state_button(Widget::button("加载中", "primary").loading(true), 61523u64, s), 88.0f32))
+        r3_kids.push(fixed_w(state_button(Widget::button("禁用", "default").disabled(true), 61524u64, s), 76.0f32))
+        r3_kids.push(fixed_w(state_button(Widget::button("小", "primary").small(), 61525u64, s), 56.0f32))
+        r3_kids.push(fixed_w(state_button(Widget::button("大", "primary").large(), 61526u64, s), 72.0f32))
+        r3_kids.push(fixed_w(state_button(Widget::button("新建", "default").with_icon("plus"), 61527u64, s), 88.0f32))
+        r3_kids.push(fixed_w(state_button(Widget::button("刷新", "default").with_icon("refresh").icon_only().button_circle(), 61528u64, s), 40.0f32))
+        let r3 = Widget::container(Style::row().w_fill().gap(8.0f32).items_center(), r3_kids)
+        return Widget::column(10.0f32, 0.0f32, v3(r1, r2, r3))
     }
     if id == "toggle" {
         let a = fixed_w(Widget::toggle(true, "已开启"), 110.0f32)
@@ -1080,12 +1163,12 @@ fn preview_for(id: str, t: &Theme): Widget {
         return with_size(p, 280.0f32, 72.0f32)
     }
     if id == "dialog" {
-        let body = Widget::container(Style::column().gap(12.0f32), v2(Widget::text(Style::default(), "确定要应用这些更改吗？", 13.0f32, c_muted()), row_buttons("取消", "确定")))
+        let body = Widget::container(Style::column().gap(12.0f32), v2(Widget::text(Style::default(), "确定要应用这些更改吗？", 13.0f32, c_muted()), row_buttons("取消", "确定", s)))
         let d = Widget::dialog("确认操作", v1(body))
         return with_size(d, 400.0f32, 170.0f32)
     }
     if id == "alert_dialog" {
-        let body = Widget::container(Style::column().gap(12.0f32), v2(Widget::text(Style::default(), "此操作无法撤销，请谨慎确认。", 13.0f32, c_muted()), row_buttons("取消", "删除")))
+        let body = Widget::container(Style::column().gap(12.0f32), v2(Widget::text(Style::default(), "此操作无法撤销，请谨慎确认。", 13.0f32, c_muted()), row_buttons("取消", "删除", s)))
         let d = Widget::alert_dialog("删除文件？", v1(body))
         return with_size(d, 400.0f32, 170.0f32)
     }
@@ -1179,7 +1262,7 @@ fn preview_for(id: str, t: &Theme): Widget {
     }
     if id == "single" {
         let a = Widget::text(Style::default(), "single 从 ui 模板解包单根 Widget", 13.0f32, c_text())
-        let b = fixed_w(Widget::button("保存", "primary"), 80.0f32)
+        let b = fixed_w(state_button(Widget::button("保存", "primary"), 63001u64, s), 80.0f32)
         let packed = dsl_single(v2(a, b))
         return Widget::container(Style::column().w(340.0f32).p(14.0f32).bg(c_white()).rounded(8.0f32).border(1.0f32, c_line()), v1(packed))
     }
@@ -1248,11 +1331,11 @@ fn build_sidebar(s: &GalleryState, t: &Theme, height: f32, scale: f32): Widget {
     return sidebar
 }
 
-fn build_code_block(item: &GalleryItem, copy_hover: bool, copy_copied: bool): Widget {
+fn build_code_block(item: &GalleryItem, s: &GalleryState): Widget {
     let lines = item.code.split("\n").collect()
-    let copy_label = if copy_copied { "已复制" } else { "复制" }
-    let copy_variant = if copy_copied || copy_hover { "primary" } else { "default" }
-    let copy_btn = with_size(Widget::button(copy_label, copy_variant).key(COPY_BTN_KEY), 72.0f32, 26.0f32)
+    let copy_label = if s.copy_copied { "已复制" } else { "复制" }
+    let copy_variant = if s.copy_copied { "success" } else { "default" }
+    let copy_btn = with_size(state_button(Widget::button(copy_label, copy_variant), COPY_BTN_KEY, s), 72.0f32, 26.0f32)
     let header_right = Widget::row(10.0f32, 0.0f32, v2(
             Widget::text(Style::default(), item.id, 11.0f32, c_muted()).mono(),
             copy_btn
@@ -1288,10 +1371,10 @@ fn build_main(s: &GalleryState, t: &Theme, width: f32, height: f32, scale: f32):
     let head_col = Widget::column(6.0f32, 0.0f32, v2(title_row, desc))
 
     let preview_label = Widget::text(Style::default(), "基础用法", 12.0f32, c_muted()).font_semibold()
-    let preview_widget = preview_for(item.id, t)
+    let preview_widget = preview_for(item.id, t, s)
     let preview_card = Widget::container(Style::column().w_fill().gap(14.0f32).p(22.0f32).bg(c_white()).rounded(12.0f32).border(1.0f32, c_line()), v2(preview_label, preview_widget))
 
-    let code_card = Widget::container(Style::column().w_fill().p(18.0f32).bg(c_white()).rounded(12.0f32).border(1.0f32, c_line()), v1(build_code_block(&item, s.copy_hover, s.copy_copied)))
+    let code_card = Widget::container(Style::column().w_fill().p(18.0f32).bg(c_white()).rounded(12.0f32).border(1.0f32, c_line()), v1(build_code_block(&item, s)))
 
     let content = Widget::container(Style::column().w_fill().px(32.0f32).py(26.0f32).gap(18.0f32), v3(head_col, preview_card, code_card))
     let lines = item.code.split("\n").collect().len()
@@ -1315,9 +1398,9 @@ fn gallery_view(ctx: &mut BuildCtx, s: &mut GalleryState, rt: &mut ThemeRuntime)
     let t = gallery_theme()
     let snap: &GalleryState = &(*s)
     let root = build_gallery(snap, &t, ctx.width, ctx.height, ctx.scale)
-    // 复制按钮是自绘面板中的 lxui 按钮：在构建后按显式 key 取真实布局矩形供点击命中，
-    // 避免主内容滚动或预览卡高度变化后手算坐标失配。
-    refresh_copy_rect(s, &root, &t, ctx.width, ctx.height, ctx.scale)
+    // 主区中所有带显式 key 的 lxui 按钮（预览按钮与复制按钮）在构建后统一从真实布局
+    // 刷新命中矩形，避免主内容滚动、预览卡高度变化或尺寸档位变化后手算坐标失配。
+    refresh_button_rects(s, &root, &t, ctx.width, ctx.height, ctx.scale)
     return root
 }
 
@@ -1372,10 +1455,9 @@ fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
                 s.hover = hv
                 changed = true
             }
-            let hv_snap: &GalleryState = &(*s)
-            let over_copy = copy_hit(hv_snap, ev.mouse_x, ev.mouse_y, ev.width, ev.height)
-            if s.copy_hover != over_copy {
-                s.copy_hover = over_copy
+            let over_key = gallery_button_key_at(ev.mouse_x, ev.mouse_y, ev.width, ev.height)
+            if s.btn_hover_key != over_key {
+                s.btn_hover_key = over_key
                 changed = true
             }
             if changed {
@@ -1394,12 +1476,28 @@ fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
                     }
                 }
                 s.hover = hv
+                let over_key = gallery_button_key_at(ev.mouse_x, ev.mouse_y, ev.width, ev.height)
+                s.btn_hover_key = over_key
                 return EventOutcome { redraw: true, quit: false }
             }
-            let hv_snap: &GalleryState = &(*s)
-            let over_copy = copy_hit(hv_snap, ev.mouse_x, ev.mouse_y, ev.width, ev.height)
-            if s.copy_hover != over_copy {
-                s.copy_hover = over_copy
+            let over_key = gallery_button_key_at(ev.mouse_x, ev.mouse_y, ev.width, ev.height)
+            if s.btn_pressed_key != 0u64 {
+                let pressed = s.btn_pressed_key
+                s.btn_pressed_key = 0u64
+                s.btn_hover_key = over_key
+                if pressed == COPY_BTN_KEY && over_key == COPY_BTN_KEY {
+                    let code = item_at(s.selected).code
+                    let rc = clipboard_write(code)
+                    if rc == 0i32 {
+                        let now = monotonic_ms() as i64
+                        s.copy_copied = true
+                        s.copy_copied_until_ms = now + COPY_TOAST_MS
+                    }
+                }
+                return EventOutcome { redraw: true, quit: false }
+            }
+            if s.btn_hover_key != over_key {
+                s.btn_hover_key = over_key
                 return EventOutcome { redraw: true, quit: false }
             }
         } else if ev.mouse_kind == MOUSE_DOWN && ev.mouse_button == MOUSE_BUTTON_LEFT {
@@ -1435,15 +1533,11 @@ fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
                     return EventOutcome { redraw: true, quit: false }
                 }
             }
-            let click_snap: &GalleryState = &(*s)
-            if copy_hit(click_snap, ev.mouse_x, ev.mouse_y, ev.width, ev.height) {
-                let code = item_at(s.selected).code
-                let rc = clipboard_write(code)
-                if rc == 0i32 {
-                    let now = monotonic_ms() as i64
-                    s.copy_copied = true
-                    s.copy_copied_until_ms = now + COPY_TOAST_MS
-                }
+            let down_key = gallery_button_key_at(ev.mouse_x, ev.mouse_y, ev.width, ev.height)
+            if down_key != 0u64 {
+                s.btn_hover_key = down_key
+                s.btn_pressed_key = down_key
+                s.btn_focus_key = down_key
                 return EventOutcome { redraw: true, quit: false }
             }
             if ev.mouse_x >= 0.0f32 && ev.mouse_x < SIDEBAR_W && ev.mouse_y >= SIDEBAR_HEAD_H {
@@ -1454,7 +1548,9 @@ fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
                     s.nav_scroll = clamp_f(s.nav_scroll, 0.0f32, nav_max_scroll(ev.height))
                     s.scroll_hot = 0i32
                     s.copy_copied = false
-                    s.copy_hover = false
+                    s.btn_hover_key = 0u64
+                    s.btn_pressed_key = 0u64
+                    s.btn_focus_key = 0u64
                     return EventOutcome { redraw: true, quit: false }
                 }
                 if hit >= 0i64 {
@@ -1478,6 +1574,7 @@ fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
                 }
                 s.hover = hv
                 s.scroll_hot = nh
+                s.btn_hover_key = 0u64
                 return EventOutcome { redraw: true, quit: false }
             }
         } else {
@@ -1488,6 +1585,7 @@ fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
                 s.main_scroll = nv
                 let nh = scrollbar_hot_at(s.nav_scroll, s.main_scroll, s.selected, ev.mouse_x, ev.mouse_y, ev.width, ev.height)
                 s.scroll_hot = nh
+                s.btn_hover_key = 0u64
                 return EventOutcome { redraw: true, quit: false }
             }
         }
@@ -1637,7 +1735,7 @@ fn setup_demo_fonts() {
 fn main() {
     setup_demo_fonts()
     let argv = args()
-    let mut state = GalleryState { selected: item_index_of("button"), nav_scroll: 0.0f32, main_scroll: 0.0f32, hover: -1i64, scroll_hot: 0i32, drag_bar: 0i32, drag_grab: 0.0f32, copy_x: 0.0f32, copy_y: 0.0f32, copy_w: 0.0f32, copy_h: 0.0f32, copy_hover: false, copy_copied: false, copy_copied_until_ms: 0i64 }
+    let mut state = GalleryState { selected: item_index_of("button"), nav_scroll: 0.0f32, main_scroll: 0.0f32, hover: -1i64, scroll_hot: 0i32, drag_bar: 0i32, drag_grab: 0.0f32, copy_x: 0.0f32, copy_y: 0.0f32, copy_w: 0.0f32, copy_h: 0.0f32, btn_hover_key: 0u64, btn_pressed_key: 0u64, btn_focus_key: 0u64, copy_copied: false, copy_copied_until_ms: 0i64 }
     if argv.len() > 0usize && argv[0] == "--verify" {
         // 几何自检：品牌区避让交通灯、滚动偏移按 scale 换算（Retina 下不丢一半），
         // 滚动后导航命中仍落在逻辑坐标对应行。
@@ -1667,7 +1765,7 @@ fn main() {
         let mid = scrollbar_offset_vertical(&ng0, ng0.track_y + ng0.track_h * 0.5f32, ng0.thumb_h * 0.5f32)
         assert(mid > nmax * 0.49f32)
         assert(mid < nmax * 0.51f32)
-        let mut st_drag = GalleryState { selected: state.selected, nav_scroll: 0.0f32, main_scroll: 0.0f32, hover: -1i64, scroll_hot: 0i32, drag_bar: 0i32, drag_grab: 0.0f32, copy_x: 0.0f32, copy_y: 0.0f32, copy_w: 0.0f32, copy_h: 0.0f32, copy_hover: false, copy_copied: false, copy_copied_until_ms: 0i64 }
+        let mut st_drag = GalleryState { selected: state.selected, nav_scroll: 0.0f32, main_scroll: 0.0f32, hover: -1i64, scroll_hot: 0i32, drag_bar: 0i32, drag_grab: 0.0f32, copy_x: 0.0f32, copy_y: 0.0f32, copy_w: 0.0f32, copy_h: 0.0f32, btn_hover_key: 0u64, btn_pressed_key: 0u64, btn_focus_key: 0u64, copy_copied: false, copy_copied_until_ms: 0i64 }
         let ev_down = HostEvent { kind: EVENT_MOUSE, key: 0, text: "", modifiers: 0, mouse_kind: MOUSE_DOWN, mouse_button: MOUSE_BUTTON_LEFT, mouse_x: tx, mouse_y: ty, scroll_dx: 0.0f32, scroll_dy: 0.0f32, scroll_precise: false, preedit: "", commit: "", ime_cursor: 0, menu_action: 0, width: WIN_W, height: WIN_H, scale: 1.0f32, focus: true }
         let _ = gallery_on_event(&mut st_drag, &ev_down)
         assert(st_drag.drag_bar == 1i32)
@@ -1686,12 +1784,36 @@ fn main() {
         // 命中矩形来自真实布局（含滚动），且按钮位于主内容区内。
         let probe_snap: &GalleryState = &state
         let probe_root = build_gallery(probe_snap, &t, WIN_W, WIN_H, 1.0f32)
-        refresh_copy_rect(&mut state, &probe_root, &t, WIN_W, WIN_H, 1.0f32)
+        refresh_button_rects(&mut state, &probe_root, &t, WIN_W, WIN_H, 1.0f32)
         assert(state.copy_w > 0.0f32 && state.copy_h > 0.0f32)
         assert(state.copy_x >= SIDEBAR_W && state.copy_x + state.copy_w <= WIN_W)
-        let hit_snap: &GalleryState = &state
-        assert(copy_hit(hit_snap, state.copy_x + state.copy_w * 0.5f32, state.copy_y + state.copy_h * 0.5f32, WIN_W, WIN_H))
-        assert(!copy_hit(hit_snap, state.copy_x + state.copy_w * 0.5f32, TOPBAR_H * 0.5f32, WIN_W, WIN_H))
+        assert(gallery_button_key_at(state.copy_x + state.copy_w * 0.5f32, state.copy_y + state.copy_h * 0.5f32, WIN_W, WIN_H) == COPY_BTN_KEY)
+        assert(gallery_button_key_at(state.copy_x + state.copy_w * 0.5f32, TOPBAR_H * 0.5f32, WIN_W, WIN_H) == 0u64)
+        // button 示例预览区包含全部语义/外观/尺寸按钮（均带显式 key 可交互）。
+        assert(gallery_btn_hits.len() >= 20usize)
+        let mut probe_keys: Vec<u64> = Vec::new()
+        probe_keys.push(61501u64)
+        probe_keys.push(61506u64)
+        probe_keys.push(61511u64)
+        probe_keys.push(61516u64)
+        probe_keys.push(61521u64)
+        probe_keys.push(61523u64)
+        probe_keys.push(61524u64)
+        probe_keys.push(61528u64)
+        let mut pk: usize = 0usize
+        while pk < probe_keys.len() {
+            let want = probe_keys[pk]
+            let mut found = false
+            let mut hi: usize = 0usize
+            while hi < gallery_btn_hits.len() {
+                if gallery_btn_hits[hi].key == want {
+                    found = true
+                }
+                hi = hi + 1usize
+            }
+            assert(found)
+            pk = pk + 1usize
+        }
         let mut ci_code: usize = 0usize
         while ci_code < flat.len() {
             assert(flat[ci_code].code.len() > 0usize)
@@ -1700,7 +1822,7 @@ fn main() {
         let mut rendered: i64 = 0i64
         let mut i: usize = 0usize
         while i < flat.len() {
-            let pv = preview_for(flat[i].id, &t)
+            let pv = preview_for(flat[i].id, &t, &state)
             let root_pv = Widget::container(Style::column().w(460.0f32).h(280.0f32).p(16.0f32).bg(c_white()), v1(pv))
             let _ = render_widget(&root_pv, 460.0f32, 280.0f32, c_white(), &t, 1.0f32)
             rendered = rendered + 1i64
