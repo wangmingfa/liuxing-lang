@@ -6,6 +6,7 @@
 //   ./target/debug/lx run packages/lxui/examples/gallery_demo/main.lx --shot /tmp/gallery.png button
 
 use lx::hot::HotState
+use lxpf::input::EVENT_KEY
 use lxpf::input::EVENT_MOUSE
 use lxpf::input::EVENT_QUIT
 use lxpf::input::EVENT_SCROLL
@@ -62,6 +63,7 @@ use lxui::theme::Theme
 use lxui::theme::ThemeRuntime
 use lxui::widget::Content
 use lxui::widget::SpanKind
+use lxui::text::graphemes
 use lxui::widget::TextSpan
 use lxui::widget::Widget
 use lxpf::font::font_destroy
@@ -143,6 +145,31 @@ struct GalleryState {
     radio_b: bool
     switch_a: bool
     switch_b: bool
+    /// 通用交互状态：同一时间只展示一个示例页，不同示例复用这组字段。
+    ui_i0: i64
+    ui_i1: i64
+    ui_i2: i64
+    ui_a: bool
+    ui_b: bool
+    ui_c: bool
+    ui_d: bool
+    ui_open: bool
+    ui_text0: str
+    ui_text1: str
+    ui_text2: str
+    ui_text3: str
+    ui_focus_key: u64
+    ui_drag_key: u64
+    ui_drag_x0: f32
+    ui_drag_y0: f32
+    ui_drag_v0: f32
+    ui_drag_v1: f32
+    ui_w: f32
+    ui_h: f32
+    ui_w0: f32
+    ui_h0: f32
+    ui_feedback: str
+    ui_count: i64
 }
 
 /// 布局树中一个带显式 key 的按钮命中矩形（逻辑窗口坐标，含滚动偏移）。
@@ -339,10 +366,83 @@ fn flatten_items(): Vec<GalleryItem> {
 
 fn item_at(index: i64): GalleryItem {
     let flat = flatten_items()
-    if index >= 0i64 && (index as usize) < flat.len() {
-        return flat[index as usize]
+    let n = flat.len()
+    let mut idx: usize = 0usize
+    if index >= 0i64 && (index as usize) < n {
+        idx = index as usize
     }
-    return flat[0]
+    let mut it = flat[idx]
+    let extra = interactive_lx_code(it.id)
+    if extra.len() > 0usize {
+        it.code = it.code + "\n\n// ---- 交互状态与事件 ----\n" + extra
+    }
+    return it
+}
+
+fn interactive_lx_code(id: str): str {
+    if id == "resizable" { return "// 交互状态\nlet mut w = 280.0f32\nlet mut h = 120.0f32\n\n// 鼠标拖拽（key = 64001）\nlet nw = clamp_f(w0 + ev.mouse_x - x0, 120.0f32, 460.0f32)\nlet nh = clamp_f(h0 + ev.mouse_y - y0, 80.0f32, 260.0f32)\nw = nw\nh = nh" }
+    if id == "progress" { return "// 交互状态\nlet mut progress = 62i64\n\n// 点击进度条（key = 64201）\nprogress = progress + 10i64\nif progress > 100i64 { progress = 0i64 }\nfeedback = `进度：${progress}%`" }
+    if id == "button" { return "// 交互状态\nlet mut count = 0i64\nlet mut feedback = \"\"\n\n// 命中按钮（key = 61501）后更新反馈\ncount = count + 1i64\nfeedback = `已点击 主要按钮 #${count}`" }
+    if id == "toggle" { return "// 交互状态\nlet mut on = true\nlet mut off = false\n\n// key = 62101 切换开；key = 62102 切换关\non = !on\noff = !off" }
+    if id == "toggle_group" { return "// 交互状态\nlet mut selected = 0i64\n\n// key = 62111 / 62112 / 62113 分别选中 左 / 中 / 右\nselected = 1i64" }
+    if id == "checkbox" { return "// 交互状态\nlet mut remember = true\nlet mut autosave = false\n\n// key = 61601 / 61602 点击切换\nremember = !remember\nautosave = !autosave" }
+    if id == "radio" { return "// 交互状态\nlet mut checked = true\n\n// key = 61603 点击选中\nchecked = true" }
+    if id == "radio_group" { return "// 交互状态\nlet mut selected = 0i64\n\n// key = 61607 选 A；key = 61608 选 B\nselected = 1i64" }
+    if id == "switch" { return "// 交互状态\nlet mut switch_a = true\nlet mut switch_b = false\n\n// key = 61605 / 61606 点击切换\nswitch_a = !switch_a\nswitch_b = !switch_b" }
+    if id == "slider" { return "// 交互状态\nlet mut volume = 60i64\n\n// 按下/拖动 key = 62201，按滑块轨道横坐标映射 0..100\nvolume = clamp_i(((ev.mouse_x - track_x) / track_w * 100.0f32) as i64, 0i64, 100i64)\nfeedback = `音量 ${volume}%`" }
+    if id == "range_slider" { return "// 交互状态\nlet mut low = 20i64\nlet mut high = 80i64\n\n// key = 62202：按下时先选最近端点，再随鼠标横向更新\nlow = clamp_i(low, 0i64, high)\nhigh = clamp_i(high, low, 100i64)\nfeedback = `价格区间 ${low} - ${high}`" }
+    if id == "color_picker" { return "// 交互状态\nlet mut color_index = 0i64\n\n// key = 62203..62206 点击切换颜色\ncolor_index = 2i64" }
+    if id == "number_input" { return "// 交互状态\nlet mut value = \"42\"\nlet mut focus_key = 0u64\n\n// 点击 key = 62301 获取焦点；按键追加字符，Backspace 删除末尾字素\nfocus_key = 62301u64\nvalue = value + ev.text\nvalue = drop_last_grapheme(value)" }
+    if id == "text_input" { return "// 交互状态\nlet mut value = \"lxui\"\nlet mut focus_key = 0u64\n\n// 点击 key = 62302 进入编辑；Enter/Esc 退出\nfocus_key = 62302u64\nvalue = value + ev.text\nif ev.key == 36i32 { focus_key = 0u64 }" }
+    if id == "textarea" { return "// 交互状态\nlet mut value = \"第一行内容\n第二行内容\"\n\n// 点击 key = 62303 进入编辑；Enter 追加换行\nvalue = value + ev.text\nif ev.key == 36i32 { value = value + \"\n\" }" }
+    if id == "select" { return "// 交互状态\nlet mut index = 0i64\nlet options = [\"DeepSeek\", \"GPT-4o\", \"Claude\"]\n\n// 点击 key = 62401 循环切换选项\nindex = (index + 1i64) % 3i64\ntext = options[index]" }
+    if id == "combobox" { return "// 交互状态\nlet mut value = \"lxui\"\n\n// 点击 key = 62307 获取焦点，输入过程实时修改 value\nvalue = value + ev.text" }
+    if id == "input_box" { return "// 交互状态\nlet mut value = \"lxui\"\n\n// 点击 key = 62306 进入编辑，输入内容实时写回\nvalue = value + ev.text" }
+    if id == "select_field" { return "// 交互状态\nlet mut index = 0i64\nlet options = [\"跟随系统\", \"浅色\", \"深色\"]\n\n// 点击 key = 62402 循环切换选项\nindex = (index + 1i64) % 3i64\ntext = options[index]" }
+    if id == "select_menu" { return "// 交互状态\nlet mut index = 0i64\n\n// 点击 key = 62403 循环切换选中菜单项\nindex = (index + 1i64) % 3i64" }
+    if id == "date_picker" { return "// 交互状态\nlet mut day = 15i64\n\n// key = 62501 点击日期 +1 天；key = 62504 重置为 1 日\nday = day + 1i64\nif day > 28i64 { day = 1i64 }" }
+    if id == "date_range_picker" { return "// 交互状态\nlet mut start_day = 3i64\nlet mut end_day = 12i64\n\n// 点击 key = 62502 轮换区间预设\nstart_day = 5i64\nend_day = 18i64" }
+    if id == "calendar" { return "// 交互状态\nlet mut selected = 12i64\n\n// 点击 key = 62503：按网格内坐标计算行/列，\n// day = row * 7 + col，范围 1..28\nselected = day" }
+    if id == "time_input" { return "// 交互状态\nlet mut value = \"09:30\"\n\n// 点击 key = 62308 获取焦点，键入修改时间文本\nvalue = value + ev.text" }
+    if id == "segmented" { return "// 交互状态\nlet mut selected = 0i64\n\n// key = 62701 / 62702 / 62703 分别选中 总览 / 组件 / 主题\nselected = 1i64" }
+    if id == "steps" { return "// 交互状态\nlet mut current = 0i64\n\n// key = 62731 / 62732 / 62733 切换当前步骤\ncurrent = 2i64" }
+    if id == "breadcrumb" { return "// 交互状态\nlet mut current = 0i64\n\n// key = 62741 / 62742 / 62743 切换面包屑层级\ncurrent = 2i64" }
+    if id == "tabs" { return "// 交互状态\nlet mut active = 0i64\n\n// key = 62711 / 62712 / 62713 切换标签页\nactive = 1i64" }
+    if id == "sidebar_item" { return "// 交互状态\nlet mut active = 0i64\n\n// key = 62721 / 62722 / 62723 切换侧栏选中项\nactive = 1i64" }
+    if id == "collapsible" { return "// 交互状态\nlet mut open = true\n\n// 点击标题 key = 62801 折叠/展开\nopen = !open" }
+    if id == "accordion" { return "// 交互状态\nlet mut expanded = 0i64\n\n// key = 62811 / 62812 / 62813 点击展开对应面板，再点收起\nif expanded == 1i64 { expanded = -1i64 } else { expanded = 1i64 }" }
+    if id == "form" { return "// 交互状态\nlet mut name = \"lxui\"\nlet mut email = \"hi@lx.dev\"\n\n// key = 62304 编辑用户名；key = 62305 编辑邮箱\nname = name + ev.text\nemail = email + ev.text" }
+    if id == "field" { return "// 交互状态\nlet mut value = \"lxui\"\n\n// 点击输入框 key = 62302 后键入\nvalue = value + ev.text" }
+    if id == "list" { return "// 交互状态\nlet mut selected = 0i64\n\n// key = 62901 / 62902 / 62903 选中列表行\nselected = 1i64" }
+    if id == "keyed_list" { return "// 交互状态\nlet mut selected = 0i64\n\n// key = 62911 / 62912 选中行\nselected = 1i64" }
+    if id == "table" { return "// 交互状态\nlet mut selected = 0i64\n\n// key = 62921 / 62922 / 62923 选中表格行\nselected = 1i64" }
+    if id == "table_column" { return "// 交互状态\nlet mut selected = 0i64\n\n// key = 62931 / 62932 选中列单元格\nselected = 1i64" }
+    if id == "tree" { return "// 交互状态\nlet mut packages_open = true\nlet mut lxui_open = false\n\n// key = 62821 / 62822 分别切换 packages / lxui 节点展开状态\npackages_open = !packages_open\nlxui_open = !lxui_open" }
+    if id == "tree_item" { return "// 交互状态\nlet mut selected = 0i64\n\n// 点击叶子节点 key = 62832 选中\nselected = 0i64" }
+    if id == "pagination" { return "// 交互状态\nlet mut page = 2i64\n\n// key = 63011 上一页；key = 63015 下一页；key = 63021..63023 跳页码\npage = clamp_i(page + 1i64, 1i64, 8i64)" }
+    if id == "popover" { return "// 交互状态\nlet mut open = false\n\n// 点击触发按钮 key = 63401 切换显示\nopen = !open" }
+    if id == "dialog" { return "// 交互状态\nlet mut open = true\nlet mut feedback = \"\"\n\n// 点击确定/取消 key = 60402 / 60401 关闭并记录反馈\nopen = false\nfeedback = \"已确认操作\"" }
+    if id == "alert_dialog" { return "// 交互状态\nlet mut open = true\nlet mut feedback = \"\"\n\n// 点击删除/取消 key = 60402 / 60401 关闭并记录反馈\nopen = false\nfeedback = \"已确认删除\"" }
+    if id == "sheet" { return "// 交互状态\nlet mut open = true\n\n// 点击关闭按钮 key = 60403 关闭底部抽屉\nopen = false" }
+    if id == "drawer" { return "// 交互状态\nlet mut open = true\n\n// 点击关闭按钮 key = 60403 关闭抽屉\nopen = false" }
+    if id == "dropdown_menu" { return "// 交互状态\nlet mut feedback = \"\"\n\n// key = 63301 / 63302 / 63303 点击编辑 / 复制 / 删除\nfeedback = `已点击菜单项 删除`" }
+    if id == "context_menu" { return "// 交互状态\nlet mut feedback = \"\"\n\n// key = 63302 / 63304 / 63303 点击复制 / 粘贴 / 删除\nfeedback = `已点击菜单项 粘贴`" }
+    if id == "menu_bar" { return "// 交互状态\nlet mut feedback = \"\"\n\n// key = 63320 / 63321 / 63322 点击文件 / 编辑 / 帮助\nfeedback = `已点击菜单 编辑`" }
+    if id == "menu" { return "// 交互状态\nlet mut feedback = \"\"\n\n// key = 63305 / 63306 点击打开 / 关闭\nfeedback = `已点击菜单项 打开`" }
+    if id == "menu_item" { return "// 交互状态\nlet mut feedback = \"\"\n\n// 点击菜单项 key = 63307\nfeedback = `已点击菜单项 打开文件`" }
+    if id == "submenu" { return "// 交互状态\nlet mut feedback = \"\"\n\n// 点击子菜单 key = 63308\nfeedback = `已点击菜单项 最近打开`" }
+    if id == "toast" { return "// 交互状态\nlet mut visible = true\n\n// 点击 key = 64101 显示/隐藏轻提示\nvisible = !visible" }
+    if id == "tooltip" { return "// 交互状态\nlet mut visible = false\n\n// 悬停或点击 key = 63402 显示提示\nvisible = !visible" }
+    if id == "hover_card" { return "// 交互状态\nlet mut visible = false\n\n// 悬停或点击 key = 63403 显示卡片\nvisible = !visible" }
+    if id == "floating_panel" { return "// 交互状态\nlet mut open = true\n\n// 点击 key = 63501 折叠/展开浮动面板\nopen = !open" }
+    if id == "canvas" { return "// 交互状态\nlet mut style_index = 0i64\n\n// 点击画布 key = 63601 切换绘制样式\nstyle_index = (style_index + 1i64) % 2i64" }
+    if id == "painter" { return "// 交互状态\nlet mut style_index = 0i64\n\n// 点击自绘区 key = 63602 切换绘制样式\nstyle_index = (style_index + 1i64) % 2i64" }
+    if id == "segmented_slider_item" { return "// 交互状态\nlet mut checked = false\n\n// 点击 key = 63802 切换选中\nchecked = !checked" }
+    if id == "segmented_slider" { return "// 交互状态\nlet mut selected = 0i64\n\n// 点击 key = 63801：按点击横坐标是否越过中点选择 0 或 1\nif ev.mouse_x > mid_x { selected = 1i64 } else { selected = 0i64 }" }
+    if id == "custom" { return "// 交互状态\nlet mut accent = false\n\n// 点击自绘节点 key = 63701 切换强调态\naccent = !accent" }
+    if id == "single" { return "// 交互状态\nlet mut count = 0i64\n\n// 点击保存按钮 key = 63001\ncount = count + 1i64\nfeedback = `已点击保存 #${count}`" }
+    if id == "transition" { return "// 交互状态\nlet mut replay = 0i64\n\n// 点击过渡区域 key = 63901 重播并计数\nreplay = replay + 1i64\nfeedback = `过渡已重播 #${replay}`" }
+    return ""
 }
 
 fn item_index_of(id: str): i64 {
@@ -612,6 +712,302 @@ fn state_button(w0: Widget, key: u64, s: &GalleryState): Widget {
     return control_visual(w0.key(key), key, s)
 }
 
+fn reset_ui_for_item(s: &mut GalleryState, id: str) {
+    s.btn_hover_key = 0u64
+    s.btn_pressed_key = 0u64
+    s.btn_focus_key = 0u64
+    s.ui_focus_key = 0u64
+    s.ui_drag_key = 0u64
+    s.ui_feedback = ""
+    s.ui_count = 0i64
+    s.ui_i0 = 0i64
+    s.ui_i1 = 0i64
+    s.ui_i2 = 0i64
+    s.ui_a = true
+    s.ui_b = false
+    s.ui_c = false
+    s.ui_d = false
+    s.ui_open = true
+    s.ui_text0 = "lxui"
+    s.ui_text1 = ""
+    s.ui_text2 = ""
+    s.ui_text3 = ""
+    s.ui_w = 280.0f32
+    s.ui_h = 120.0f32
+    s.check_remember = true
+    s.check_autosave = false
+    s.radio_a = true
+    s.radio_b = false
+    s.switch_a = true
+    s.switch_b = false
+    if id == "slider" { s.ui_i0 = 60i64 }
+    if id == "range_slider" { s.ui_i0 = 20i64; s.ui_i1 = 80i64 }
+    if id == "color_picker" { s.ui_i0 = 0i64 }
+    if id == "number_input" { s.ui_text0 = "42" }
+    if id == "text_input" { s.ui_text0 = "lxui" }
+    if id == "textarea" { s.ui_text0 = "第一行内容\n第二行内容" }
+    if id == "combobox" { s.ui_text0 = "lxui" }
+    if id == "input_box" { s.ui_text0 = "lxui" }
+    if id == "form" { s.ui_text0 = "lxui"; s.ui_text1 = "hi@lx.dev" }
+    if id == "field" { s.ui_text0 = "lxui" }
+    if id == "time_input" { s.ui_text0 = "09:30" }
+    if id == "date_picker" { s.ui_i0 = 15i64 }
+    if id == "date_range_picker" { s.ui_i0 = 0i64; s.ui_i1 = 3i64; s.ui_i2 = 12i64 }
+    if id == "calendar" { s.ui_i0 = 12i64 }
+    if id == "pagination" { s.ui_i0 = 2i64 }
+    if id == "tree" { s.ui_a = true; s.ui_b = true }
+    if id == "tree_item" { s.ui_a = true }
+    if id == "collapsible" { s.ui_open = true }
+    if id == "accordion" { s.ui_i0 = 0i64 }
+    if id == "slider" || id == "range_slider" || id == "resizable" { s.ui_i2 = 0i64 }
+}
+
+fn hit_rect_for_key(key: u64): Rect {
+    let n = gallery_btn_hits.len()
+    let mut i: usize = 0usize
+    while i < n {
+        if gallery_btn_hits[i].key == key {
+            return Rect::new(gallery_btn_hits[i].x, gallery_btn_hits[i].y, gallery_btn_hits[i].w, gallery_btn_hits[i].h)
+        }
+        i = i + 1usize
+    }
+    return Rect::zero()
+}
+
+fn drop_last_grapheme(t: str): str {
+    let gs = graphemes(t)
+    if gs.len() == 0usize {
+        return t
+    }
+    let cut = t.len() - gs[gs.len() - 1usize].len()
+    return t[0..cut]
+}
+
+fn ui_input_is_focus_key(key: u64): bool {
+    if key >= 62301u64 && key <= 62308u64 {
+        return true
+    }
+    return false
+}
+
+fn ui_focused_text(s: &GalleryState): str {
+    if s.ui_focus_key == 62305u64 {
+        return s.ui_text1
+    }
+    return s.ui_text0
+}
+
+fn set_ui_focused_text(s: &mut GalleryState, val: str) {
+    if s.ui_focus_key == 62305u64 {
+        s.ui_text1 = val
+    } else {
+        s.ui_text0 = val
+    }
+}
+
+fn update_slider_from_x(s: &mut GalleryState, key: u64, mx: f32) {
+    let r = hit_rect_for_key(key)
+    if r.width <= 0.0f32 {
+        return
+    }
+    let mut p = (mx - r.x) / r.width
+    if p < 0.0f32 { p = 0.0f32 }
+    if p > 1.0f32 { p = 1.0f32 }
+    let mut v = (p * 100.0f32 + 0.5f32) as i64
+    if v < 0i64 { v = 0i64 }
+    if v > 100i64 { v = 100i64 }
+    if key == 62201u64 {
+        s.ui_i0 = v
+    } else if key == 62202u64 {
+        if s.ui_i2 == 0i64 {
+            s.ui_i0 = v
+            if s.ui_i0 >= s.ui_i1 { s.ui_i1 = s.ui_i0 + 1i64 }
+            if s.ui_i1 > 100i64 { s.ui_i1 = 100i64; s.ui_i0 = 99i64 }
+        } else {
+            s.ui_i1 = v
+            if s.ui_i1 <= s.ui_i0 { s.ui_i0 = s.ui_i1 - 1i64 }
+            if s.ui_i0 < 0i64 { s.ui_i0 = 0i64; s.ui_i1 = 1i64 }
+        }
+    }
+}
+
+fn action_label_for_key(key: u64): str {
+    if key == 61501u64 { return "主要" }
+    if key == 61502u64 { return "默认" }
+    if key == 61503u64 { return "成功" }
+    if key == 61504u64 { return "警告" }
+    if key == 61505u64 { return "危险" }
+    if key == 61506u64 { return "信息" }
+    if key == 61511u64 { return "次级" }
+    if key == 61512u64 { return "三级" }
+    if key == 61513u64 { return "四级" }
+    if key == 61514u64 { return "幽灵" }
+    if key == 61515u64 { return "文本" }
+    if key == 61516u64 { return "虚线" }
+    if key == 61521u64 { return "加粗" }
+    if key == 61522u64 { return "胶囊" }
+    if key == 61523u64 { return "加载中" }
+    if key == 61525u64 { return "小" }
+    if key == 61526u64 { return "大" }
+    if key == 61527u64 { return "新建" }
+    if key == 61528u64 { return "刷新" }
+    if key == 63001u64 { return "保存" }
+    if key == 60401u64 { return "取消" }
+    if key == 60402u64 { return "确定" }
+    if key == 60403u64 { return "关闭" }
+    return "操作"
+}
+
+fn menu_label_for_key(key: u64): str {
+    if key == 63301u64 { return "编辑" }
+    if key == 63302u64 { return "复制" }
+    if key == 63303u64 { return "删除" }
+    if key == 63304u64 { return "粘贴" }
+    if key == 63305u64 { return "打开" }
+    if key == 63306u64 { return "关闭" }
+    if key == 63307u64 { return "打开文件" }
+    if key == 63308u64 { return "最近打开" }
+    if key == 63320u64 { return "文件" }
+    if key == 63321u64 { return "编辑" }
+    if key == 63322u64 { return "帮助" }
+    return "菜单项"
+}
+
+/// 处理一次命中控件 key 的激活行为（鼠标抬起且按下/抬起落在同一 key）。
+fn activate_ui_key(s: &mut GalleryState, key: u64, mx: f32, my: f32) {
+    // 文本输入类：点击进入编辑态，由 EVENT_KEY 驱动内容更新。
+    if ui_input_is_focus_key(key) {
+        s.ui_focus_key = key
+        s.btn_focus_key = key
+        s.ui_feedback = ""
+        return
+    }
+    // 复选框 / 单选框 / 开关（沿用原有状态字段）。
+    if key == 61601u64 { s.check_remember = !s.check_remember; s.ui_feedback = `记住我：${if s.check_remember { "已勾选" } else { "未勾选" }}`; return }
+    if key == 61602u64 { s.check_autosave = !s.check_autosave; s.ui_feedback = `自动保存：${if s.check_autosave { "已勾选" } else { "未勾选" }}`; return }
+    if key == 61603u64 { s.radio_a = true; s.radio_b = false; s.ui_i0 = 0i64; s.ui_feedback = "选项 A"; return }
+    if key == 61604u64 { s.radio_a = false; s.radio_b = true; s.ui_i0 = 1i64; s.ui_feedback = "选项 B"; return }
+    if key == 61605u64 { s.switch_a = !s.switch_a; s.ui_feedback = `开关 A：${if s.switch_a { "开" } else { "关" }}`; return }
+    if key == 61606u64 { s.switch_b = !s.switch_b; s.ui_feedback = `开关 B：${if s.switch_b { "开" } else { "关" }}`; return }
+    if key == 61607u64 { s.ui_i0 = 0i64; s.radio_a = true; s.radio_b = false; s.ui_feedback = "单选框组：选项 A"; return }
+    if key == 61608u64 { s.ui_i0 = 1i64; s.radio_a = false; s.radio_b = true; s.ui_feedback = "单选框组：选项 B"; return }
+    // 切换按钮 / 按钮组。
+    if key == 62101u64 { s.ui_a = !s.ui_a; s.ui_feedback = `切换按钮：${if s.ui_a { "已开启" } else { "已关闭" }}`; return }
+    if key == 62102u64 { s.ui_b = !s.ui_b; s.ui_feedback = `切换按钮：${if s.ui_b { "已开启" } else { "已关闭" }}`; return }
+    if key == 62111u64 { s.ui_i0 = 0i64; s.ui_feedback = "按钮组：左"; return }
+    if key == 62112u64 { s.ui_i0 = 1i64; s.ui_feedback = "按钮组：中"; return }
+    if key == 62113u64 { s.ui_i0 = 2i64; s.ui_feedback = "按钮组：右"; return }
+    // 滑块 / 范围滑块 / 颜色选择。
+    if key == 62201u64 { update_slider_from_x(&mut * s, key, mx); s.ui_feedback = `音量 ${s.ui_i0}%`; return }
+    if key == 62202u64 {
+        let r = hit_rect_for_key(key)
+        let p = if r.width > 0.0f32 { (mx - r.x) / r.width * 100.0f32 } else { 0.0f32 }
+        let d0 = if p > (s.ui_i0 as f32) { p - (s.ui_i0 as f32) } else { (s.ui_i0 as f32) - p }
+        let d1 = if p > (s.ui_i1 as f32) { p - (s.ui_i1 as f32) } else { (s.ui_i1 as f32) - p }
+        s.ui_i2 = if d0 <= d1 { 0i64 } else { 1i64 }
+        update_slider_from_x(&mut * s, key, mx)
+        s.ui_feedback = `价格区间 ${s.ui_i0} - ${s.ui_i1}`
+        return
+    }
+    if key == 62203u64 { s.ui_i0 = 0i64; s.ui_feedback = "颜色 #18a058"; return }
+    if key == 62204u64 { s.ui_i0 = 1i64; s.ui_feedback = "颜色 #2080f0"; return }
+    if key == 62205u64 { s.ui_i0 = 2i64; s.ui_feedback = "颜色 #7c3aed"; return }
+    if key == 62206u64 { s.ui_i0 = 3i64; s.ui_feedback = "颜色 #f59e0b"; return }
+    // 下拉选择 / 组合框 / 选择字段 / 下拉菜单。
+    if key == 62401u64 { s.ui_i0 = (s.ui_i0 + 1i64) % 3i64; s.ui_feedback = `已选择 ${s.ui_i0}`; return }
+    if key == 62402u64 { s.ui_i0 = (s.ui_i0 + 1i64) % 3i64; s.ui_feedback = "选择字段已切换"; return }
+    if key == 62403u64 { s.ui_i0 = (s.ui_i0 + 1i64) % 3i64; s.ui_feedback = `下拉菜单：${s.ui_i0}`; return }
+    if key == 62307u64 { s.ui_focus_key = key; s.btn_focus_key = key; return }
+    // 日期 / 日历。
+    if key == 62501u64 { s.ui_i0 = s.ui_i0 + 1i64; if s.ui_i0 > 28i64 { s.ui_i0 = 1i64 }; s.ui_feedback = `日期：${s.ui_i0} 日`; return }
+    if key == 62504u64 { s.ui_i0 = 1i64; s.ui_feedback = "日期：1 日"; return }
+    if key == 62502u64 { s.ui_i0 = (s.ui_i0 + 1i64) % 3i64; if s.ui_i0 == 0i64 { s.ui_i1 = 3i64; s.ui_i2 = 12i64 } else if s.ui_i0 == 1i64 { s.ui_i1 = 5i64; s.ui_i2 = 18i64 } else { s.ui_i1 = 1i64; s.ui_i2 = 7i64 }; s.ui_feedback = `日期区间：${s.ui_i1} - ${s.ui_i2}`; return }
+    if key == 62503u64 {
+        let r = hit_rect_for_key(key)
+        if r.width > 0.0f32 && r.height > 0.0f32 {
+            let cw = (r.width - 12.0f32) / 7.0f32
+            let ch = (r.height - 12.0f32) / 6.0f32
+            let mut col = ((mx - r.x - 6.0f32) / cw) as i64
+            let mut row = ((my - r.y - 6.0f32) / ch) as i64
+            if col < 0i64 { col = 0i64 }
+            if col > 6i64 { col = 6i64 }
+            if row < 0i64 { row = 0i64 }
+            if row > 5i64 { row = 5i64 }
+            let day = row * 7i64 + col + 1i64
+            if day <= 31i64 { s.ui_i0 = day }
+        }
+        s.ui_feedback = `日历选中：${s.ui_i0} 日`
+        return
+    }
+    // 分段 / 标签页 / 侧栏项 / 步骤 / 面包屑。
+    if key >= 62701u64 && key <= 62703u64 { s.ui_i0 = (key - 62701u64) as i64; s.ui_feedback = `分段：${s.ui_i0}`; return }
+    if key >= 62711u64 && key <= 62713u64 { s.ui_i0 = (key - 62711u64) as i64; s.ui_feedback = `标签页：${s.ui_i0}`; return }
+    if key >= 62721u64 && key <= 62723u64 { s.ui_i0 = (key - 62721u64) as i64; s.ui_feedback = `侧栏项：${s.ui_i0}`; return }
+    if key >= 62731u64 && key <= 62733u64 { s.ui_i0 = (key - 62731u64) as i64; s.ui_feedback = `步骤：${s.ui_i0 + 1i64}`; return }
+    if key >= 62741u64 && key <= 62743u64 { s.ui_i0 = (key - 62741u64) as i64; s.ui_feedback = `面包屑：${s.ui_i0}`; return }
+    // 折叠 / 手风琴 / 树。
+    if key == 62801u64 { s.ui_open = !s.ui_open; s.ui_feedback = if s.ui_open { "已展开" } else { "已折叠" }; return }
+    if key >= 62811u64 && key <= 62813u64 {
+        let idx = (key - 62811u64) as i64
+        if s.ui_i0 == idx { s.ui_i0 = -1i64 } else { s.ui_i0 = idx }
+        s.ui_feedback = `手风琴：${s.ui_i0 + 1i64}`
+        return
+    }
+    if key == 62821u64 { s.ui_a = !s.ui_a; s.ui_feedback = if s.ui_a { "packages 已展开" } else { "packages 已折叠" }; return }
+    if key == 62822u64 { s.ui_b = !s.ui_b; s.ui_feedback = if s.ui_b { "lxui 已展开" } else { "lxui 已折叠" }; return }
+    if key == 62831u64 { s.ui_i1 = 0i64; s.ui_feedback = "树节点：lxui"; return }
+    if key == 62832u64 { s.ui_i1 = 1i64; s.ui_feedback = "树节点：linc"; return }
+    // 列表 / 表格行选中。
+    if key >= 62901u64 && key <= 62903u64 { s.ui_i0 = (key - 62901u64) as i64; s.ui_feedback = `列表选中第 ${s.ui_i0 + 1i64} 项`; return }
+    if key >= 62911u64 && key <= 62912u64 { s.ui_i0 = (key - 62911u64) as i64; s.ui_feedback = `键控列表选中第 ${s.ui_i0 + 1i64} 项`; return }
+    if key >= 62921u64 && key <= 62923u64 { s.ui_i0 = (key - 62921u64) as i64; s.ui_feedback = `表格选中第 ${s.ui_i0 + 1i64} 行`; return }
+    if key >= 62931u64 && key <= 62932u64 { s.ui_i0 = (key - 62931u64) as i64; s.ui_feedback = `表格列选中第 ${s.ui_i0 + 1i64} 行`; return }
+    // 分页。
+    if key == 63011u64 { if s.ui_i0 > 1i64 { s.ui_i0 = s.ui_i0 - 1i64 }; s.ui_feedback = `当前第 ${s.ui_i0} 页`; return }
+    if key == 63015u64 { if s.ui_i0 < 8i64 { s.ui_i0 = s.ui_i0 + 1i64 }; s.ui_feedback = `当前第 ${s.ui_i0} 页`; return }
+    if key >= 63021u64 && key <= 63023u64 { s.ui_i0 = (key - 63020u64) as i64; s.ui_feedback = `当前第 ${s.ui_i0} 页`; return }
+    // 对话框 / 抽屉关闭与重开。
+    if key == 63100u64 { s.ui_open = true; s.ui_feedback = "已重新打开"; return }
+    if key == 60401u64 || key == 60402u64 || key == 60403u64 {
+        s.ui_feedback = `${action_label_for_key(key)}：已点击`
+        let id = item_at(s.selected).id
+        if id == "dialog" || id == "alert_dialog" || id == "sheet" || id == "drawer" { s.ui_open = false }
+        return
+    }
+    // 菜单项与菜单栏。
+    if key >= 63301u64 && key <= 63322u64 {
+        let lab = menu_label_for_key(key)
+        s.ui_feedback = `${lab}：已点击`
+        s.ui_i0 = key as i64
+        return
+    }
+    // 弹层触发/悬停卡片/轻提示。
+    if key == 63401u64 || key == 63402u64 || key == 63403u64 { s.ui_open = !s.ui_open; s.ui_feedback = if s.ui_open { "已打开" } else { "已关闭" }; return }
+    if key == 63501u64 { s.ui_open = !s.ui_open; s.ui_feedback = if s.ui_open { "浮动面板已展开" } else { "浮动面板已折叠" }; return }
+    if key == 64101u64 { s.ui_open = !s.ui_open; s.ui_feedback = if s.ui_open { "轻提示已显示" } else { "轻提示已关闭" }; return }
+    // 自绘 / 自定义 / 分段滑块 / 过渡 / 进度条。
+    if key == 63601u64 { s.ui_i0 = (s.ui_i0 + 1i64) % 2i64; s.ui_feedback = if s.ui_i0 == 0i64 { "Canvas 样式 A" } else { "Canvas 样式 B" }; return }
+    if key == 63602u64 { s.ui_i0 = (s.ui_i0 + 1i64) % 2i64; s.ui_feedback = if s.ui_i0 == 0i64 { "Painter 样式 A" } else { "Painter 样式 B" }; return }
+    if key == 63701u64 { s.ui_a = !s.ui_a; s.ui_feedback = if s.ui_a { "Custom：强调态" } else { "Custom：普通态" }; return }
+    if key == 63801u64 {
+        let r = hit_rect_for_key(key)
+        let idx = if r.width > 0.0f32 && mx >= r.x + r.width * 0.5f32 { 1i64 } else { 0i64 }
+        s.ui_i0 = idx
+        s.ui_feedback = if idx == 0i64 { "分段滑块：文件" } else { "分段滑块：Git" }
+        return
+    }
+    if key == 63802u64 { s.ui_a = !s.ui_a; s.ui_feedback = if s.ui_a { "滑块选项：已选中" } else { "滑块选项：未选中" }; return }
+    if key == 63901u64 { s.ui_i0 = s.ui_i0 + 1i64; s.ui_feedback = `过渡已重播 #${s.ui_i0}`; return }
+    if key == 64201u64 { s.ui_i0 = s.ui_i0 + 10i64; if s.ui_i0 > 100i64 { s.ui_i0 = 0i64 }; s.ui_feedback = `进度：${s.ui_i0}%`; return }
+    // 普通按钮（含禁用按钮 61524 不响应）。
+    if key >= 61501u64 && key <= 61528u64 && key != 61524u64 {
+        s.ui_count = s.ui_count + 1i64
+        s.ui_feedback = `${action_label_for_key(key)}：已点击（${s.ui_count} 次）`
+        return
+    }
+    if key == 63001u64 { s.ui_count = s.ui_count + 1i64; s.ui_feedback = `保存：已点击（${s.ui_count} 次）`; return }
+}
+
 fn nav_scroll_for_index(index: i64, win_h: f32): f32 {
     let rows = nav_rows()
     let avail = win_h - SIDEBAR_HEAD_H
@@ -729,23 +1125,23 @@ fn avatar_dot(label: str, bg: Color): Widget {
     return Widget::container(st, v1(Widget::text(Style::default(), label, 13.0f32, c_white()).font_semibold()))
 }
 
-fn file_row(name: str, meta: str): Widget {
-    let st = Style::row().w_fill().h(36.0f32).px(12.0f32).items_center().justify_between()
-    return Widget::container(st, v2(Widget::text(Style::default(), name, 13.0f32, c_text()), Widget::text(Style::default(), meta, 12.0f32, c_muted())))
+fn file_row(name: str, meta: str, active: bool): Widget {
+    let st = Style::row().w_fill().h(36.0f32).px(12.0f32).items_center().justify_between().bg(if active { c_accent_soft() } else { Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32) })
+    return Widget::container(st, v2(Widget::text(Style::default(), name, 13.0f32, if active { c_accent() } else { c_text() }), Widget::text(Style::default(), meta, 12.0f32, c_muted())))
 }
 
 fn table_cell(txt: str, width: f32): Widget {
     return Widget::text(Style::default().w(width), txt, 12.5f32, c_text())
 }
 
-fn table_row(a: str, b: str, c: str): Widget {
-    let st = Style::row().w_fill().h(32.0f32).px(12.0f32).gap(8.0f32).items_center()
+fn table_row(a: str, b: str, c: str, active: bool): Widget {
+    let st = Style::row().w_fill().h(32.0f32).px(12.0f32).gap(8.0f32).items_center().bg(if active { c_accent_soft() } else { Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32) })
     return Widget::container(st, v3(table_cell(a, 180.0f32), table_cell(b, 90.0f32), table_cell(c, 90.0f32)))
 }
 
-fn tc_row(txt: str): Widget {
-    let st = Style::row().w_fill().h(30.0f32).px(12.0f32).items_center()
-    return Widget::container(st, v1(Widget::text(Style::default(), txt, 12.5f32, c_text())))
+fn tc_row(txt: str, active: bool): Widget {
+    let st = Style::row().w_fill().h(30.0f32).px(12.0f32).items_center().bg(if active { c_accent_soft() } else { Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32) })
+    return Widget::container(st, v1(Widget::text(Style::default(), txt, 12.5f32, if active { c_accent() } else { c_text() })))
 }
 
 fn desc_row(k: str, val: str): Widget {
@@ -761,14 +1157,14 @@ fn seg_item(label: str, active: bool): Widget {
     return Widget::container(st, v1(Widget::text(Style::default(), label, 13.0f32, fg)))
 }
 
-fn step_row(label: str): Widget {
-    let st = Style::row().h(36.0f32).px(8.0f32).items_center()
-    return Widget::container(st, v1(Widget::text(Style::default(), label, 13.0f32, c_text())))
+fn step_row(label: str, active: bool): Widget {
+    let st = Style::row().h(36.0f32).px(8.0f32).items_center().rounded(6.0f32).bg(if active { c_accent_soft() } else { Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32) })
+    return Widget::container(st, v1(Widget::text(Style::default(), label, 13.0f32, if active { c_accent() } else { c_text() })))
 }
 
-fn crumb(label: str): Widget {
-    let st = Style::row().px(6.0f32).py(4.0f32)
-    return Widget::container(st, v1(Widget::text(Style::default(), label, 13.0f32, c_muted())))
+fn crumb(label: str, active: bool): Widget {
+    let st = Style::row().px(6.0f32).py(4.0f32).rounded(4.0f32).bg(if active { c_accent_soft() } else { Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32) })
+    return Widget::container(st, v1(Widget::text(Style::default(), label, 13.0f32, if active { c_accent() } else { c_muted() })))
 }
 
 fn tab_item(label: str, active: bool): Widget {
@@ -781,9 +1177,10 @@ fn tab_item(label: str, active: bool): Widget {
     return Widget::container(st, v1(t))
 }
 
-fn acc_row(label: str): Widget {
-    let st = Style::row().w_fill().h(38.0f32).px(12.0f32).items_center()
-    return Widget::container(st, v1(Widget::text(Style::default(), label, 13.0f32, c_text())))
+fn acc_row(label: str, open: bool): Widget {
+    let st = Style::row().w_fill().h(38.0f32).px(12.0f32).items_center().bg(if open { c_accent_soft() } else { Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32) })
+    let prefix = if open { "▾ " } else { "▸ " }
+    return Widget::container(st, v1(Widget::text(Style::default(), prefix + label, 13.0f32, if open { c_accent() } else { c_text() })))
 }
 
 fn page_chip(label: str, active: bool, width: f32): Widget {
@@ -875,9 +1272,10 @@ fn preview_for(id: str, t: &Theme, s: &GalleryState): Widget {
         return Widget::container(Style::column().w(280.0f32), v1(c))
     }
     if id == "resizable" {
-        let inner = Widget::container(Style::column().p(14.0f32), v1(Widget::text(Style::default(), "拖拽右下角调整大小", 13.0f32, c_muted())))
+        let inner = Widget::container(Style::column().p(14.0f32), v2(Widget::text(Style::default(), "拖拽右下角调整大小", 13.0f32, c_muted()), Widget::text(Style::default(), `${s.ui_w as i64} × ${s.ui_h as i64}`, 12.0f32, c_accent())))
         let r = Widget::resizable(v1(inner)).w_fill().h_fill()
-        return Widget::container(Style::column().w(280.0f32).h(120.0f32).bg(c_white()).rounded(8.0f32).border(1.0f32, c_line()), v1(r))
+        let border_col = if s.ui_drag_key == 64001u64 || s.btn_focus_key == 64001u64 { c_accent() } else { c_line() }
+        return Widget::container(Style::column().w(s.ui_w).h(s.ui_h).bg(c_white()).rounded(8.0f32).border(1.0f32, border_col), v1(r)).key(64001u64)
     }
     if id == "scroll" {
         let mut rows: Vec<Widget> = Vec::new()
@@ -983,7 +1381,9 @@ fn preview_for(id: str, t: &Theme, s: &GalleryState): Widget {
         return Widget::row(16.0f32, 0.0f32, v4(Widget::spinner(16.0f32), Widget::spinner(24.0f32), Widget::spinner(32.0f32), note))
     }
     if id == "progress" {
-        return Widget::column(8.0f32, 0.0f32, v2(Widget::progress(62.0f32, 100.0f32, 300.0f32), Widget::text(Style::default(), "62 / 100", 12.0f32, c_muted())))
+        let pv = s.ui_i0 as f32
+        let w = Widget::progress(pv, 100.0f32, 300.0f32).key(64201u64)
+        return Widget::column(8.0f32, 0.0f32, v2(w, Widget::text(Style::default(), `${s.ui_i0} / 100（点击 +10）`, 12.0f32, c_muted())))
     }
     if id == "empty" {
         let e = Widget::empty("暂无数据")
@@ -1022,14 +1422,14 @@ fn preview_for(id: str, t: &Theme, s: &GalleryState): Widget {
         return Widget::column(10.0f32, 0.0f32, v3(r1, r2, r3))
     }
     if id == "toggle" {
-        let a = fixed_w(Widget::toggle(true, "已开启"), 110.0f32)
-        let b = fixed_w(Widget::toggle(false, "已关闭"), 110.0f32)
+        let a = fixed_w(state_button(Widget::toggle(s.ui_a, "已开启"), 62101u64, s), 110.0f32)
+        let b = fixed_w(state_button(Widget::toggle(s.ui_b, "已关闭"), 62102u64, s), 110.0f32)
         return Widget::row(10.0f32, 0.0f32, v2(a, b))
     }
     if id == "toggle_group" {
-        let a = Widget::toggle(true, "左")
-        let b = Widget::toggle(false, "中")
-        let c = Widget::toggle(false, "右")
+        let a = state_button(Widget::toggle(s.ui_i0 == 0i64, "左"), 62111u64, s)
+        let b = state_button(Widget::toggle(s.ui_i0 == 1i64, "中"), 62112u64, s)
+        let c = state_button(Widget::toggle(s.ui_i0 == 2i64, "右"), 62113u64, s)
         let g = Widget::toggle_group(v3(a, b, c))
         return Widget::container(Style::column().w(280.0f32), v1(g.w_fill()))
     }
@@ -1048,8 +1448,10 @@ fn preview_for(id: str, t: &Theme, s: &GalleryState): Widget {
         return Widget::row(20.0f32, 0.0f32, v2(r1, r2))
     }
     if id == "radio_group" {
-        let r1 = Widget::row(6.0f32, 0.0f32, v2(Widget::radio(Style::default().w(16.0f32).h(16.0f32), true), choice_label("选项 A")))
-        let r2 = Widget::row(6.0f32, 0.0f32, v2(Widget::radio(Style::default().w(16.0f32).h(16.0f32), false), choice_label("选项 B")))
+        let a = control_visual(Widget::radio(Style::default().w(16.0f32).h(16.0f32), s.ui_i0 == 0i64), 61607u64, s)
+        let b = control_visual(Widget::radio(Style::default().w(16.0f32).h(16.0f32), s.ui_i0 == 1i64), 61608u64, s)
+        let r1 = Widget::row(6.0f32, 0.0f32, v2(a, choice_label("选项 A"))).key(61607u64)
+        let r2 = Widget::row(6.0f32, 0.0f32, v2(b, choice_label("选项 B"))).key(61608u64)
         let g = Widget::radio_group(v2(r1, r2))
         return Widget::container(Style::column().w(200.0f32), v1(g))
     }
@@ -1060,32 +1462,59 @@ fn preview_for(id: str, t: &Theme, s: &GalleryState): Widget {
         return Widget::row(16.0f32, 0.0f32, v3(a, b, note))
     }
     if id == "slider" {
-        return Widget::column(8.0f32, 0.0f32, v2(Widget::text(Style::default(), "音量 60%", 13.0f32, c_text()), Widget::slider(60.0f32, 100.0f32, 300.0f32)))
+        let sl = Widget::slider(s.ui_i0 as f32, 100.0f32, 300.0f32).key(62201u64)
+        return Widget::column(8.0f32, 0.0f32, v2(Widget::text(Style::default(), `音量 ${s.ui_i0}%`, 13.0f32, c_text()), sl))
     }
     if id == "range_slider" {
-        return Widget::column(8.0f32, 0.0f32, v2(Widget::text(Style::default(), "价格区间 20 - 80", 13.0f32, c_text()), Widget::range_slider(20.0f32, 80.0f32, 300.0f32)))
+        let sl = Widget::range_slider(s.ui_i0 as f32, s.ui_i1 as f32, 300.0f32).key(62202u64)
+        return Widget::column(8.0f32, 0.0f32, v2(Widget::text(Style::default(), `价格区间 ${s.ui_i0} - ${s.ui_i1}`, 13.0f32, c_text()), sl))
     }
     if id == "color_picker" {
-        let a = Widget::color_picker_color(36.0f32, 36.0f32, c_accent())
-        let b = Widget::color_picker_color(36.0f32, 36.0f32, c_blue())
-        let c = Widget::color_picker_color(36.0f32, 36.0f32, Color::hex(0x7c3aed))
-        let d = Widget::color_picker_color(36.0f32, 36.0f32, Color::hex(0xf59e0b))
-        return Widget::row(10.0f32, 0.0f32, v4(a, b, c, d))
+        let mut cols: Vec<Color> = Vec::new()
+        cols.push(c_accent())
+        cols.push(c_blue())
+        cols.push(Color::hex(0x7c3aed))
+        cols.push(Color::hex(0xf59e0b))
+        let mut keys: Vec<u64> = Vec::new()
+        keys.push(62203u64)
+        keys.push(62204u64)
+        keys.push(62205u64)
+        keys.push(62206u64)
+        let mut sw: Vec<Widget> = Vec::new()
+        let mut i: usize = 0usize
+        while i < 4usize {
+            let cp = Widget::color_picker_color(36.0f32, 36.0f32, cols[i])
+            let bcol = if s.ui_i0 == (i as i64) { c_accent() } else { Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32) }
+            let wrap = Widget::container(Style::default().p(3.0f32).rounded(9.0f32).border(2.0f32, bcol), v1(cp)).key(keys[i])
+            sw.push(wrap)
+            i = i + 1usize
+        }
+        let note = Widget::text(Style::default(), `已选颜色索引 ${s.ui_i0}`, 12.0f32, c_muted())
+        return Widget::column(8.0f32, 0.0f32, v2(Widget::row(10.0f32, 0.0f32, sw), note))
     }
     if id == "number_input" {
-        return Widget::container(Style::column().w(240.0f32), v1(Widget::number_input_value("42", "输入数字").w_fill()))
+        let w = control_visual(Widget::number_input_value(s.ui_text0, "输入数字").w_fill(), 62301u64, s).key(62301u64)
+        return Widget::container(Style::column().w(240.0f32).gap(6.0f32), v2(w, Widget::text(Style::default(), "点击后直接键入修改数字文本", 12.0f32, c_muted())))
     }
     if id == "text_input" {
-        return Widget::container(Style::column().w(300.0f32), v1(Widget::text_input_value("lxui", "请输入名称").w_fill()))
+        let w = control_visual(Widget::text_input_value(s.ui_text0, "请输入名称").w_fill(), 62302u64, s).key(62302u64)
+        return Widget::container(Style::column().w(300.0f32).gap(6.0f32), v2(w, Widget::text(Style::default(), "点击后键入文本，Enter/Esc 结束编辑", 12.0f32, c_muted())))
     }
     if id == "textarea" {
-        return Widget::container(Style::column().w(320.0f32), v1(Widget::textarea_value("第一行内容\n第二行内容", "请输入描述", 88.0f32).w_fill()))
+        let w = control_visual(Widget::textarea_value(s.ui_text0, "请输入描述", 88.0f32).w_fill(), 62303u64, s).key(62303u64)
+        return Widget::container(Style::column().w(320.0f32).gap(6.0f32), v2(w, Widget::text(Style::default(), "点击输入，Enter 换行", 12.0f32, c_muted())))
     }
     if id == "select" {
-        return Widget::container(Style::column().w(260.0f32), v1(Widget::select_value("DeepSeek", "请选择模型").w_fill()))
+        let mut opts: Vec<str> = Vec::new()
+        opts.push("DeepSeek")
+        opts.push("GPT-4o")
+        opts.push("Claude")
+        let w = control_visual(Widget::select_value(opts[s.ui_i0 as usize], "请选择模型").w_fill(), 62401u64, s).key(62401u64)
+        return Widget::container(Style::column().w(260.0f32).gap(6.0f32), v2(w, Widget::text(Style::default(), "点击循环切换选项", 12.0f32, c_muted())))
     }
     if id == "combobox" {
-        return Widget::container(Style::column().w(280.0f32), v1(Widget::combobox_value("lxui", "输入或选择").w_fill()))
+        let w = control_visual(Widget::combobox_value(s.ui_text0, "输入或选择").w_fill(), 62307u64, s).key(62307u64)
+        return Widget::container(Style::column().w(280.0f32).gap(6.0f32), v2(w, Widget::text(Style::default(), "点击后键入或修改内容", 12.0f32, c_muted())))
     }
     if id == "input_box" {
         let mut cfg = input_config_theme(t)
@@ -1099,7 +1528,8 @@ fn preview_for(id: str, t: &Theme, s: &GalleryState): Widget {
         cfg.placeholder_color = c_muted()
         cfg.text_color = c_text()
         cfg.icon_color = c_muted()
-        return input_box(&cfg, "lxui", "搜索组件", "search", false, true)
+        let w = control_visual(input_box(&cfg, s.ui_text0, "搜索组件", "search", false, true), 62306u64, s).key(62306u64)
+        return Widget::container(Style::column().w(320.0f32).gap(6.0f32), v2(w, Widget::text(Style::default(), "点击后键入搜索内容", 12.0f32, c_muted())))
     }
     if id == "select_field" {
         let mut cfg = select_config_theme(t)
@@ -1112,7 +1542,12 @@ fn preview_for(id: str, t: &Theme, s: &GalleryState): Widget {
         cfg.hover_border = c_line()
         cfg.focus_border = c_accent()
         cfg.disabled_text_color = c_muted()
-        return select_field(&cfg, "跟随系统", "请选择", true, true, false, false)
+        let mut opts: Vec<str> = Vec::new()
+        opts.push("跟随系统")
+        opts.push("浅色")
+        opts.push("深色")
+        let w = control_visual(select_field(&cfg, opts[s.ui_i0 as usize], "请选择", false, s.btn_hover_key == 62402u64, false, false), 62402u64, s).key(62402u64)
+        return Widget::container(Style::column().w(280.0f32).gap(6.0f32), v2(w, Widget::text(Style::default(), "点击循环切换选项", 12.0f32, c_muted())))
     }
     if id == "select_menu" {
         let mut labels: Vec<str> = Vec::new()
@@ -1126,113 +1561,139 @@ fn preview_for(id: str, t: &Theme, s: &GalleryState): Widget {
         cfg.option_hover_bg = Color::hex(0xf3f4f6)
         cfg.option_selected_bg = c_accent_soft()
         cfg.option_selected_text = c_accent()
-        return select_menu(&cfg, &labels, 0i64, 1i32, "当前")
+        let w = select_menu(&cfg, &labels, s.ui_i0, -1i32, "当前").key(62403u64)
+        return Widget::container(Style::column().w(280.0f32).gap(6.0f32), v2(w, Widget::text(Style::default(), "点击循环切换选中项", 12.0f32, c_muted())))
     }
     if id == "date_picker" {
-        let a = Widget::date_picker_day(150.0f32, 32.0f32, 15i32)
-        let b = Widget::date_picker(150.0f32, 32.0f32)
-        return Widget::row(10.0f32, 0.0f32, v2(a, b))
+        let a = Widget::date_picker_day(150.0f32, 32.0f32, s.ui_i0 as i32).key(62501u64)
+        let b = Widget::date_picker(150.0f32, 32.0f32).key(62504u64)
+        return Widget::column(8.0f32, 0.0f32, v2(Widget::row(10.0f32, 0.0f32, v2(a, b)), Widget::text(Style::default(), `已选 ${s.ui_i0} 日（点击日期 +1 天 / 点击右侧输入框重置）`, 12.0f32, c_muted())))
     }
     if id == "date_range_picker" {
-        return Widget::date_range_picker_range(240.0f32, 32.0f32, 3i32, 12i32)
+        let w = Widget::date_range_picker_range(240.0f32, 32.0f32, s.ui_i1 as i32, s.ui_i2 as i32).key(62502u64)
+        return Widget::column(8.0f32, 0.0f32, v2(w, Widget::text(Style::default(), `区间 ${s.ui_i1} - ${s.ui_i2}（点击切换预设）`, 12.0f32, c_muted())))
     }
     if id == "calendar" {
-        return Widget::calendar_selected(280.0f32, 210.0f32, 12i32)
+        let w = Widget::calendar_selected(280.0f32, 210.0f32, s.ui_i0 as i32).key(62503u64)
+        return Widget::column(8.0f32, 0.0f32, v2(w, Widget::text(Style::default(), `已选 ${s.ui_i0} 日（点击日期格切换）`, 12.0f32, c_muted())))
     }
     if id == "time_input" {
-        return Widget::container(Style::column().w(200.0f32), v1(Widget::time_input_value("09:30", "选择时间").w_fill()))
+        let w = control_visual(Widget::time_input_value(s.ui_text0, "选择时间").w_fill(), 62308u64, s).key(62308u64)
+        return Widget::container(Style::column().w(220.0f32).gap(6.0f32), v2(w, Widget::text(Style::default(), "点击后键入时间文本", 12.0f32, c_muted())))
     }
     if id == "segmented" {
-        let a = seg_item("总览", true)
-        let b = seg_item("组件", false)
-        let c = seg_item("主题", false)
+        let a = seg_item("总览", s.ui_i0 == 0i64).key(62701u64)
+        let b = seg_item("组件", s.ui_i0 == 1i64).key(62702u64)
+        let c = seg_item("主题", s.ui_i0 == 2i64).key(62703u64)
         let g = Widget::segmented(v3(a, b, c))
         return Widget::container(Style::column().w(300.0f32), v1(g.w_fill()))
     }
     if id == "steps" {
-        let s1 = step_row("选择组件")
-        let s2 = step_row("查看示例")
-        let s3 = step_row("复制代码")
+        let s1 = step_row("选择组件", s.ui_i0 == 0i64).key(62731u64)
+        let s2 = step_row("查看示例", s.ui_i0 == 1i64).key(62732u64)
+        let s3 = step_row("复制代码", s.ui_i0 == 2i64).key(62733u64)
         let g = Widget::steps(v3(s1, s2, s3))
         return Widget::container(Style::column().w(260.0f32), v1(g))
     }
     if id == "breadcrumb" {
-        let a = crumb("首页")
-        let b = crumb("组件")
-        let c = crumb("Button")
+        let a = crumb("首页", s.ui_i0 == 0i64).key(62741u64)
+        let b = crumb("组件", s.ui_i0 == 1i64).key(62742u64)
+        let c = crumb("Button", s.ui_i0 == 2i64).key(62743u64)
         let g = Widget::breadcrumb(v3(a, b, c))
         return Widget::container(Style::column().w(320.0f32), v1(g))
     }
     if id == "tabs" {
-        let a = tab_item("总览", true)
-        let b = tab_item("API", false)
-        let c = tab_item("示例", false)
+        let a = tab_item("总览", s.ui_i0 == 0i64).key(62711u64)
+        let b = tab_item("API", s.ui_i0 == 1i64).key(62712u64)
+        let c = tab_item("示例", s.ui_i0 == 2i64).key(62713u64)
         let g = Widget::tabs(v3(a, b, c))
         return Widget::container(Style::column().w(320.0f32), v1(g.w_fill()))
     }
     if id == "sidebar_item" {
-        let a = Widget::sidebar_item_active("组件")
-        let b = Widget::sidebar_item("主题")
-        let c = Widget::sidebar_item("图标")
-        return Widget::container(Style::column().w(200.0f32).gap(4.0f32), v3(a, b, c))
+        let a = if s.ui_i0 == 0i64 { Widget::sidebar_item_active("组件") } else { Widget::sidebar_item("组件") }
+        let b = if s.ui_i0 == 1i64 { Widget::sidebar_item_active("主题") } else { Widget::sidebar_item("主题") }
+        let c = if s.ui_i0 == 2i64 { Widget::sidebar_item_active("图标") } else { Widget::sidebar_item("图标") }
+        let w1 = control_visual(a, 62721u64, s).key(62721u64)
+        let w2 = control_visual(b, 62722u64, s).key(62722u64)
+        let w3 = control_visual(c, 62723u64, s).key(62723u64)
+        return Widget::container(Style::column().w(200.0f32).gap(4.0f32), v3(w1, w2, w3))
     }
     if id == "collapsible" {
         let body = Widget::container(Style::column().w_fill().p(12.0f32).bg(c_white()), v1(Widget::text(Style::default(), "折叠区域内部的说明文字。", 13.0f32, c_muted())))
         let c = Widget::collapsible(v1(body))
-        return Widget::container(Style::column().w(340.0f32).rounded(8.0f32).border(1.0f32, c_line()).bg(c_white()), v1(c.w_fill()))
+        let hdr = Widget::container(Style::row().w_fill().h(36.0f32).px(12.0f32).items_center().justify_between().rounded(8.0f32).border(1.0f32, c_line()).bg(if s.ui_open { c_accent_soft() } else { c_white() }), v2(Widget::text(Style::default(), "高级设置", 13.0f32, c_text()), Widget::text(Style::default(), if s.ui_open { "▾" } else { "▸" }, 13.0f32, c_muted()))).key(62801u64)
+        let mut kids: Vec<Widget> = Vec::new()
+        kids.push(hdr)
+        if s.ui_open {
+            let cw = Widget::container(Style::column().w_fill().rounded(8.0f32).border(1.0f32, c_line()).bg(c_white()), v1(c.w_fill()))
+            kids.push(cw)
+        }
+        return Widget::container(Style::column().w(340.0f32).gap(8.0f32), kids)
     }
     if id == "accordion" {
-        let a = acc_row("账户设置")
-        let b = acc_row("通知偏好")
-        let c = acc_row("隐私与安全")
+        let a = acc_row("账户设置", s.ui_i0 == 0i64).key(62811u64)
+        let b = acc_row("通知偏好", s.ui_i0 == 1i64).key(62812u64)
+        let c = acc_row("隐私与安全", s.ui_i0 == 2i64).key(62813u64)
         let g = Widget::accordion(v3(a, b, c))
         return Widget::container(Style::column().w(340.0f32), v1(g.w_fill()))
     }
     if id == "form" {
-        let f1 = Widget::field("用户名", v1(Widget::text_input_value("lxui", "请输入").w_fill()))
-        let f2 = Widget::field("邮箱", v1(Widget::text_input_value("hi@lx.dev", "name@example.com").w_fill()))
+        let u1 = control_visual(Widget::text_input_value(s.ui_text0, "请输入").w_fill(), 62304u64, s).key(62304u64)
+        let u2 = control_visual(Widget::text_input_value(s.ui_text1, "name@example.com").w_fill(), 62305u64, s).key(62305u64)
+        let f1 = Widget::field("用户名", v1(u1))
+        let f2 = Widget::field("邮箱", v1(u2))
         let f = Widget::form(v2(f1, f2))
-        return Widget::container(Style::column().w(340.0f32), v1(f.w_fill()))
+        return Widget::container(Style::column().w(340.0f32).gap(6.0f32), v2(f.w_fill(), Widget::text(Style::default(), "点击输入框后可直接键入", 12.0f32, c_muted())))
     }
     if id == "field" {
-        let f = Widget::field("用户名", v1(Widget::text_input_value("lxui", "请输入").w_fill()))
-        return Widget::container(Style::column().w(300.0f32), v1(f))
+        let u1 = control_visual(Widget::text_input_value(s.ui_text0, "请输入").w_fill(), 62302u64, s).key(62302u64)
+        let f = Widget::field("用户名", v1(u1))
+        return Widget::container(Style::column().w(300.0f32).gap(6.0f32), v2(f, Widget::text(Style::default(), "点击输入框后可直接键入", 12.0f32, c_muted())))
     }
     if id == "list" {
-        let l = Widget::list(v3(file_row("main.lx", "1.2 KB"), file_row("README.md", "3.4 KB"), file_row("lx.toml", "256 B")))
+        let r0 = control_visual(file_row("main.lx", "1.2 KB", s.ui_i0 == 0i64), 62901u64, s).key(62901u64)
+        let r1 = control_visual(file_row("README.md", "3.4 KB", s.ui_i0 == 1i64), 62902u64, s).key(62902u64)
+        let r2 = control_visual(file_row("lx.toml", "256 B", s.ui_i0 == 2i64), 62903u64, s).key(62903u64)
+        let l = Widget::list(v3(r0, r1, r2))
         return Widget::container(Style::column().w(360.0f32).bg(c_white()).rounded(8.0f32).border(1.0f32, c_line()), v1(l))
     }
     if id == "keyed_list" {
-        let l = Widget::keyed_list(v2(file_row("main.lx", "1.2 KB"), file_row("README.md", "3.4 KB")))
+        let r0 = control_visual(file_row("main.lx", "1.2 KB", s.ui_i0 == 0i64), 62911u64, s).key(62911u64)
+        let r1 = control_visual(file_row("README.md", "3.4 KB", s.ui_i0 == 1i64), 62912u64, s).key(62912u64)
+        let l = Widget::keyed_list(v2(r0, r1))
         return Widget::container(Style::column().w(360.0f32).bg(c_white()).rounded(8.0f32).border(1.0f32, c_line()), v1(l))
     }
     if id == "table" {
-        let h0 = table_row("文件名", "类型", "大小")
-        let r0 = table_row("main.lx", "LX", "1.2 KB")
-        let r1 = table_row("README.md", "MD", "3.4 KB")
-        let t = Widget::table(v3(h0, r0, r1))
-        return Widget::container(Style::column().w(420.0f32).bg(c_white()), v1(t))
+        let h0 = table_row("文件名", "类型", "大小", false)
+        let r0 = control_visual(table_row("main.lx", "LX", "1.2 KB", s.ui_i0 == 0i64), 62921u64, s).key(62921u64)
+        let r1 = control_visual(table_row("README.md", "MD", "3.4 KB", s.ui_i0 == 1i64), 62922u64, s).key(62922u64)
+        let r2 = control_visual(table_row("lx.toml", "TOML", "256 B", s.ui_i0 == 2i64), 62923u64, s).key(62923u64)
+        let t = Widget::table(v4(h0, r0, r1, r2))
+        return Widget::container(Style::column().w(420.0f32).gap(4.0f32).bg(c_white()), v2(t, Widget::text(Style::default(), "点击表行切换选中", 12.0f32, c_muted())))
     }
     if id == "table_column" {
-        let c = Widget::table_column_titled("文件名", v2(tc_row("main.lx"), tc_row("README.md")))
+        let c0 = control_visual(tc_row("main.lx", s.ui_i0 == 0i64), 62931u64, s).key(62931u64)
+        let c1 = control_visual(tc_row("README.md", s.ui_i0 == 1i64), 62932u64, s).key(62932u64)
+        let c = Widget::table_column_titled("文件名", v2(c0, c1))
         return Widget::container(Style::column().w(280.0f32).bg(c_white()).border(1.0f32, c_line()), v1(c))
     }
     if id == "tree" {
-        let leaf = Widget::tree_item_label("linc", false, 2u32, Vec::new())
-        let sub = Widget::tree_item_label("packages", true, 1u32, v1(leaf))
-        let other = Widget::tree_item_label("lxui", false, 1u32, Vec::new())
+        let leaf = Widget::tree_item_label("linc", false, 2u32, Vec::new()).key(62832u64)
+        let sub = Widget::tree_item_label("packages", s.ui_a == true, 1u32, if s.ui_a { v1(leaf) } else { Vec::new() }).key(62821u64)
+        let other = Widget::tree_item_label("lxui", s.ui_b, 1u32, Vec::new()).key(62822u64)
         let root = Widget::tree_item_label("lxui", true, 0u32, v2(sub, other))
         let tr = Widget::tree(v1(root))
-        return Widget::container(Style::column().w(280.0f32), v1(tr))
+        return Widget::container(Style::column().w(280.0f32).gap(4.0f32), v2(tr, Widget::text(Style::default(), "点击 packages / lxui 切换展开", 12.0f32, c_muted())))
     }
     if id == "tree_item" {
-        let leaf = Widget::tree_item_label("settings.lx", false, 1u32, Vec::new())
+        let leaf = Widget::tree_item_label("settings.lx", s.ui_i1 == 1i64, 1u32, Vec::new()).key(62832u64)
         let root = Widget::tree_item_label("panels", true, 0u32, v1(leaf))
         return Widget::container(Style::column().w(280.0f32), v1(root))
     }
     if id == "pagination" {
-        let p = Widget::pagination_pages(2u32, 8u32, v5(page_chip("上一页", false, 70.0f32), page_chip("1", false, 36.0f32), page_chip("2", true, 36.0f32), page_chip("3", false, 36.0f32), page_chip("下一页", false, 70.0f32)))
-        return Widget::container(Style::column().w(360.0f32), v1(p))
+        let pg = s.ui_i0
+        let p = Widget::pagination_pages(pg as u32, 8u32, v5(page_chip("上一页", false, 70.0f32).key(63011u64), page_chip("1", pg == 1i64, 36.0f32).key(63021u64), page_chip("2", pg == 2i64, 36.0f32).key(63022u64), page_chip("3", pg == 3i64, 36.0f32).key(63023u64), page_chip("下一页", false, 70.0f32).key(63015u64)))
+        return Widget::column(6.0f32, 0.0f32, v2(Widget::container(Style::column().w(360.0f32), v1(p)), Widget::text(Style::default(), `当前第 ${pg} 页 / 8（点上一页、下一页或页码）`, 12.0f32, c_muted())))
     }
     if id == "description_list" {
         let d = Widget::description_list(v3(desc_row("组件", "Button"), desc_row("版本", "0.1.0"), desc_row("主题", "Light / Dark")))
@@ -1241,53 +1702,77 @@ fn preview_for(id: str, t: &Theme, s: &GalleryState): Widget {
     if id == "popover" {
         let body = Widget::container(Style::column().p(12.0f32), v1(Widget::text(Style::default(), "Popover 气泡内容", 13.0f32, c_text())))
         let p = Widget::popover(v1(body))
-        return with_size(p, 280.0f32, 72.0f32)
+        let trig = fixed_w(state_button(Widget::button(if s.ui_open { "隐藏 Popover" } else { "显示 Popover" }, "default"), 63401u64, s), 150.0f32)
+        let mut kids: Vec<Widget> = Vec::new()
+        kids.push(trig)
+        if s.ui_open { kids.push(with_size(p, 280.0f32, 72.0f32)) }
+        return Widget::column(10.0f32, 0.0f32, kids)
     }
     if id == "dialog" {
-        let body = Widget::container(Style::column().gap(12.0f32), v2(Widget::text(Style::default(), "确定要应用这些更改吗？", 13.0f32, c_muted()), row_buttons("取消", "确定", s)))
-        let d = Widget::dialog("确认操作", v1(body))
-        return with_size(d, 400.0f32, 170.0f32)
+        let mut kids: Vec<Widget> = Vec::new()
+        if s.ui_open {
+            let body = Widget::container(Style::column().gap(12.0f32), v2(Widget::text(Style::default(), "确定要应用这些更改吗？", 13.0f32, c_muted()), row_buttons("取消", "确定", s)))
+            kids.push(with_size(Widget::dialog("确认操作", v1(body)), 400.0f32, 170.0f32))
+        } else {
+            kids.push(fixed_w(state_button(Widget::button("打开对话框", "primary"), 63100u64, s), 140.0f32))
+        }
+        return Widget::column(10.0f32, 0.0f32, kids)
     }
     if id == "alert_dialog" {
-        let body = Widget::container(Style::column().gap(12.0f32), v2(Widget::text(Style::default(), "此操作无法撤销，请谨慎确认。", 13.0f32, c_muted()), row_buttons("取消", "删除", s)))
-        let d = Widget::alert_dialog("删除文件？", v1(body))
-        return with_size(d, 400.0f32, 170.0f32)
+        let mut kids: Vec<Widget> = Vec::new()
+        if s.ui_open {
+            let body = Widget::container(Style::column().gap(12.0f32), v2(Widget::text(Style::default(), "此操作无法撤销，请谨慎确认。", 13.0f32, c_muted()), row_buttons("取消", "删除", s)))
+            kids.push(with_size(Widget::alert_dialog("删除文件？", v1(body)), 400.0f32, 170.0f32))
+        } else {
+            kids.push(fixed_w(state_button(Widget::button("重新打开确认框", "primary"), 63100u64, s), 140.0f32))
+        }
+        return Widget::column(10.0f32, 0.0f32, kids)
     }
     if id == "sheet" {
-        let body = Widget::container(Style::column().p(18.0f32).gap(6.0f32), v2(Widget::text(Style::default(), "底部抽屉", 15.0f32, c_text()).font_semibold(), Widget::text(Style::default(), "从底部滑出的操作面板", 13.0f32, c_muted())))
-        let s = Widget::sheet(v1(body))
-        return with_size(s, 380.0f32, 120.0f32)
+        let mut kids: Vec<Widget> = Vec::new()
+        if s.ui_open {
+            let body = Widget::container(Style::column().p(18.0f32).gap(6.0f32), v3(Widget::text(Style::default(), "底部抽屉", 15.0f32, c_text()).font_semibold(), Widget::text(Style::default(), "从底部滑出的操作面板", 13.0f32, c_muted()), fixed_w(state_button(Widget::button("关闭", "default"), 60403u64, s), 80.0f32)))
+            kids.push(with_size(Widget::sheet(v1(body)), 380.0f32, 150.0f32))
+        } else {
+            kids.push(fixed_w(state_button(Widget::button("打开底部抽屉", "primary"), 63100u64, s), 140.0f32))
+        }
+        return Widget::column(10.0f32, 0.0f32, kids)
     }
     if id == "drawer" {
-        let body = Widget::container(Style::column().p(18.0f32).gap(6.0f32), v2(Widget::text(Style::default(), "抽屉面板", 15.0f32, c_text()).font_semibold(), Widget::text(Style::default(), "从右侧滑出的抽屉", 13.0f32, c_muted())))
-        let d = Widget::drawer_side("right", v1(body))
-        return with_size(d, 260.0f32, 150.0f32)
+        let mut kids: Vec<Widget> = Vec::new()
+        if s.ui_open {
+            let body = Widget::container(Style::column().p(18.0f32).gap(6.0f32), v3(Widget::text(Style::default(), "抽屉面板", 15.0f32, c_text()).font_semibold(), Widget::text(Style::default(), "从右侧滑出的抽屉", 13.0f32, c_muted()), fixed_w(state_button(Widget::button("关闭", "default"), 60403u64, s), 80.0f32)))
+            kids.push(with_size(Widget::drawer_side("right", v1(body)), 260.0f32, 180.0f32))
+        } else {
+            kids.push(fixed_w(state_button(Widget::button("打开右侧抽屉", "primary"), 63100u64, s), 140.0f32))
+        }
+        return Widget::column(10.0f32, 0.0f32, kids)
     }
     if id == "dropdown_menu" {
-        let m = Widget::dropdown_menu(v4(Widget::menu_label("操作"), Widget::menu_item("编辑"), Widget::menu_item("复制"), Widget::menu_item("删除")))
+        let m = Widget::dropdown_menu(v4(Widget::menu_label("操作"), Widget::menu_item("编辑").key(63301u64), Widget::menu_item("复制").key(63302u64), Widget::menu_item("删除").key(63303u64)))
         return with_size(m, 220.0f32, 136.0f32)
     }
     if id == "context_menu" {
-        let m = Widget::context_menu(v3(Widget::menu_item("复制"), Widget::menu_item("粘贴"), Widget::menu_item("删除")))
+        let m = Widget::context_menu(v3(Widget::menu_item("复制").key(63302u64), Widget::menu_item("粘贴").key(63304u64), Widget::menu_item("删除").key(63303u64)))
         return with_size(m, 200.0f32, 108.0f32)
     }
     if id == "menu_bar" {
-        let a = Widget::menu_title("文件", demo_menu_nodes())
-        let b = Widget::menu_title("编辑", demo_menu_nodes())
-        let c = Widget::menu_title("帮助", demo_menu_nodes())
+        let a = Widget::menu_title("文件", demo_menu_nodes()).key(63320u64)
+        let b = Widget::menu_title("编辑", demo_menu_nodes()).key(63321u64)
+        let c = Widget::menu_title("帮助", demo_menu_nodes()).key(63322u64)
         let bar = Widget::menu_bar(v3(a, b, c))
-        return Widget::container(Style::column().w(360.0f32), v1(bar))
+        return Widget::container(Style::column().w(360.0f32).gap(6.0f32), v2(bar, Widget::text(Style::default(), "点击菜单标题查看反馈", 12.0f32, c_muted())))
     }
     if id == "menu" {
-        let m = Widget::menu(v4(Widget::menu_label("操作"), Widget::menu_item("打开"), Widget::menu_separator(), Widget::menu_item("关闭")))
+        let m = Widget::menu(v4(Widget::menu_label("操作"), Widget::menu_item("打开").key(63305u64), Widget::menu_separator(), Widget::menu_item("关闭").key(63306u64)))
         return with_size(m, 220.0f32, 140.0f32)
     }
     if id == "menu_item" {
-        let m = Widget::menu(v1(Widget::menu_item("打开文件")))
+        let m = Widget::menu(v1(Widget::menu_item("打开文件").key(63307u64)))
         return with_size(m, 200.0f32, 44.0f32)
     }
     if id == "submenu" {
-        let m = Widget::menu(v1(Widget::submenu("最近打开")))
+        let m = Widget::menu(v1(Widget::submenu("最近打开").key(63308u64)))
         return with_size(m, 220.0f32, 44.0f32)
     }
     if id == "menu_label" {
@@ -1299,35 +1784,53 @@ fn preview_for(id: str, t: &Theme, s: &GalleryState): Widget {
         return with_size(m, 200.0f32, 16.0f32)
     }
     if id == "toast" {
-        return with_size(Widget::toast("文件已保存"), 300.0f32, 36.0f32)
+        let mut kids: Vec<Widget> = Vec::new()
+        kids.push(fixed_w(state_button(Widget::button(if s.ui_open { "隐藏轻提示" } else { "显示轻提示" }, "default"), 64101u64, s), 130.0f32))
+        if s.ui_open { kids.push(with_size(Widget::toast("文件已保存"), 300.0f32, 36.0f32)) }
+        return Widget::column(10.0f32, 0.0f32, kids)
     }
     if id == "tooltip" {
-        return with_size(Widget::tooltip("这是提示文字"), 190.0f32, 24.0f32)
+        let trig = fixed_w(state_button(Widget::button("显示提示", "default"), 63402u64, s), 110.0f32)
+        let mut kids: Vec<Widget> = Vec::new()
+        kids.push(trig)
+        if s.ui_open || s.btn_hover_key == 63402u64 { kids.push(with_size(Widget::tooltip("这是提示文字"), 190.0f32, 24.0f32)) }
+        return Widget::column(10.0f32, 0.0f32, kids)
     }
     if id == "hover_card" {
+        let trig = fixed_w(state_button(Widget::button("悬停或点击卡片", "default"), 63403u64, s), 150.0f32)
         let body = Widget::text(Style::default(), "悬停卡片内容", 13.0f32, c_text())
         let h = Widget::hover_card(v1(body))
-        return with_size(h, 260.0f32, 72.0f32)
+        let mut kids: Vec<Widget> = Vec::new()
+        kids.push(trig)
+        if s.ui_open || s.btn_hover_key == 63403u64 { kids.push(with_size(h, 260.0f32, 72.0f32)) }
+        return Widget::column(10.0f32, 0.0f32, kids)
     }
     if id == "floating_panel" {
-        let body = Widget::container(Style::column().p(12.0f32), v1(Widget::text(Style::default(), "浮动面板内容", 13.0f32, c_muted())))
-        let f = Widget::floating_panel_title("Inspector", v1(body))
-        return with_size(f, 280.0f32, 130.0f32)
+        let mut kids: Vec<Widget> = Vec::new()
+        kids.push(fixed_w(state_button(Widget::button(if s.ui_open { "折叠面板" } else { "展开面板" }, "default"), 63501u64, s), 110.0f32))
+        if s.ui_open {
+            let body = Widget::container(Style::column().p(12.0f32), v1(Widget::text(Style::default(), "浮动面板内容", 13.0f32, c_muted())))
+            kids.push(with_size(Widget::floating_panel_title("Inspector", v1(body)), 280.0f32, 130.0f32))
+        }
+        return Widget::column(10.0f32, 0.0f32, kids)
     }
     if id == "canvas" {
         let c = Widget::canvas(220.0f32, 130.0f32).on_paint(paint_canvas_demo)
-        return Widget::container(Style::column().w(222.0f32).h(132.0f32).rounded(8.0f32).border(1.0f32, c_line()).overflow_hidden(), v1(c))
+        let w = Widget::container(Style::column().w(222.0f32).h(132.0f32).rounded(8.0f32).border(1.0f32, if s.ui_i0 == 1i64 { c_accent() } else { c_line() }).overflow_hidden(), v1(c)).key(63601u64)
+        return Widget::column(6.0f32, 0.0f32, v2(w, Widget::text(Style::default(), `样式 ${s.ui_i0}（点击画布切换）`, 12.0f32, c_muted())))
     }
     if id == "painter" {
         let p = Widget::painter(220.0f32, 130.0f32).on_paint(paint_painter_demo)
-        return Widget::container(Style::column().w(222.0f32).h(132.0f32).rounded(8.0f32).border(1.0f32, c_line()).overflow_hidden(), v1(p))
+        let w = Widget::container(Style::column().w(222.0f32).h(132.0f32).rounded(8.0f32).border(1.0f32, if s.ui_i0 == 1i64 { c_accent() } else { c_line() }).overflow_hidden(), v1(p)).key(63602u64)
+        return Widget::column(6.0f32, 0.0f32, v2(w, Widget::text(Style::default(), `样式 ${s.ui_i0}（点击切换）`, 12.0f32, c_muted())))
     }
     if id == "segmented_slider_item" {
         let mut items: Vec<SegmentedSliderItem> = Vec::new()
         items.push(SegmentedSliderItem { icon: "files", label: "文件" })
         let geom = segmented_slider_geom_new(78.0f32, 28.0f32)
         let colors = segmented_slider_colors_theme(t)
-        return segmented_slider(0i64, -1i32, &items, &geom, &colors, 910u64)
+        let w = segmented_slider(if s.ui_a { 0i64 } else { -1i64 }, -1i32, &items, &geom, &colors, 63802u64)
+        return Widget::column(6.0f32, 0.0f32, v2(w, Widget::text(Style::default(), if s.ui_a { "已选中" } else { "未选中，点击切换" }, 12.0f32, c_muted())))
     }
     if id == "segmented_slider" {
         let mut items: Vec<SegmentedSliderItem> = Vec::new()
@@ -1335,11 +1838,14 @@ fn preview_for(id: str, t: &Theme, s: &GalleryState): Widget {
         items.push(SegmentedSliderItem { icon: "git_branch", label: "Git" })
         let geom = segmented_slider_geom_new(78.0f32, 28.0f32)
         let colors = segmented_slider_colors_theme(t)
-        return segmented_slider(0i64, -1i32, &items, &geom, &colors, 911u64)
+        let w = segmented_slider(s.ui_i0, -1i32, &items, &geom, &colors, 63801u64)
+        return Widget::column(6.0f32, 0.0f32, v2(w, Widget::text(Style::default(), `当前选中项 ${s.ui_i0}（点击左右区域切换）`, 12.0f32, c_muted())))
     }
     if id == "custom" {
-        let c = dsl_custom(key = 42u64, revision = 1u64, w = 180.0f32, h = 72.0f32, style = Style::default().rounded(10.0f32).bg(c_accent_soft()).border(1.0f32, c_accent()))
-        return Widget::row(12.0f32, 0.0f32, v2(c, Widget::text(Style::default(), "Custom 自绘逃生舱", 13.0f32, c_muted())))
+        let bgc = if s.ui_a { c_accent_soft() } else { c_white() }
+        let bdc = if s.ui_a { c_accent() } else { c_line() }
+        let c = dsl_custom(key = 63701u64, revision = if s.ui_a { 2u64 } else { 1u64 }, w = 180.0f32, h = 72.0f32, style = Style::default().rounded(10.0f32).bg(bgc).border(1.0f32, bdc))
+        return Widget::row(12.0f32, 0.0f32, v3(c, Widget::text(Style::default(), "Custom 自绘逃生舱（点击切换状态）", 13.0f32, c_muted()), fixed_w(state_button(Widget::button("切换", "default"), 63701u64, s), 72.0f32)))
     }
     if id == "single" {
         let a = Widget::text(Style::default(), "single 从 ui 模板解包单根 Widget", 13.0f32, c_text())
@@ -1352,7 +1858,7 @@ fn preview_for(id: str, t: &Theme, s: &GalleryState): Widget {
         let b = chip("ease-out", c_blue_soft(), c_blue())
         let c = Widget::text(Style::default(), "属性过渡 / 入场 / 退场", 13.0f32, c_muted())
         let chips = Widget::row(10.0f32, 0.0f32, v3(a, b, c))
-        let box = Widget::container(Style::column().w(340.0f32).p(14.0f32).bg(c_white()).rounded(8.0f32).border(1.0f32, c_line()), v1(dsl_transition(children = v1(chips), prop = "fade", duration = "200ms", easing = "ease-out", enter = "", exit = "", enter_duration = "", exit_duration = "", appear = false, key = 912u64)))
+        let box = Widget::container(Style::column().w(340.0f32).p(14.0f32).gap(8.0f32).bg(c_white()).rounded(8.0f32).border(1.0f32, c_line()), v2(dsl_transition(children = v1(chips), prop = "fade", duration = "200ms", easing = "ease-out", enter = "", exit = "", enter_duration = "", exit_duration = "", appear = false, key = 63901u64), Widget::text(Style::default(), `点击重播过渡 · 已重播 ${s.ui_i0} 次`, 12.0f32, c_muted()))).key(63901u64)
         return box
     }
     return Widget::text(Style::default(), "预览占位", 13.0f32, c_muted())
@@ -1457,7 +1963,13 @@ fn build_main(s: &GalleryState, t: &Theme, width: f32, height: f32, scale: f32):
 
     let preview_label = Widget::text(Style::default(), "基础用法", 12.0f32, c_muted()).font_semibold()
     let preview_widget = preview_for(item.id, t, s)
-    let preview_card = Widget::container(Style::column().w_fill().gap(14.0f32).p(22.0f32).bg(c_white()).rounded(12.0f32).border(1.0f32, c_line()), v2(preview_label, preview_widget))
+    let mut preview_kids: Vec<Widget> = Vec::new()
+    preview_kids.push(preview_label)
+    preview_kids.push(preview_widget)
+    if s.ui_feedback.len() > 0usize {
+        preview_kids.push(Widget::text(Style::default(), "交互反馈：" + s.ui_feedback, 12.0f32, c_accent()))
+    }
+    let preview_card = Widget::container(Style::column().w_fill().gap(14.0f32).p(22.0f32).bg(c_white()).rounded(12.0f32).border(1.0f32, c_line()), preview_kids)
 
     let code_card = Widget::container(Style::column().w_fill().p(18.0f32).bg(c_white()).rounded(12.0f32).border(1.0f32, c_line()), v1(build_code_block(&item, s)))
 
@@ -1527,6 +2039,28 @@ fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
                 }
                 return EventOutcome { redraw: false, quit: false }
             }
+            if s.ui_drag_key != 0u64 {
+                let dk = s.ui_drag_key
+                if dk == 62201u64 || dk == 62202u64 {
+                    update_slider_from_x(&mut * s, dk, ev.mouse_x)
+                    if dk == 62201u64 {
+                        s.ui_feedback = `音量 ${s.ui_i0}%`
+                    } else {
+                        s.ui_feedback = `价格区间 ${s.ui_i0} - ${s.ui_i1}`
+                    }
+                } else if dk == 64001u64 {
+                    let mut nw = s.ui_w0 + (ev.mouse_x - s.ui_drag_x0)
+                    let mut nh = s.ui_h0 + (ev.mouse_y - s.ui_drag_y0)
+                    if nw < 120.0f32 { nw = 120.0f32 }
+                    if nw > 460.0f32 { nw = 460.0f32 }
+                    if nh < 80.0f32 { nh = 80.0f32 }
+                    if nh > 260.0f32 { nh = 260.0f32 }
+                    s.ui_w = nw
+                    s.ui_h = nh
+                    s.ui_feedback = `尺寸 ${nw as i64} × ${nh as i64}`
+                }
+                return EventOutcome { redraw: true, quit: false }
+            }
             let mut changed = false
             let new_hot = scrollbar_hot_at(s.nav_scroll, s.main_scroll, s.selected, ev.mouse_x, ev.mouse_y, ev.width, ev.height)
             if s.scroll_hot != new_hot {
@@ -1569,6 +2103,11 @@ fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
                 s.btn_hover_key = over_key
                 return EventOutcome { redraw: true, quit: false }
             }
+            if s.ui_drag_key != 0u64 {
+                s.ui_drag_key = 0u64
+                s.btn_hover_key = gallery_button_key_at(ev.mouse_x, ev.mouse_y, ev.width, ev.height)
+                return EventOutcome { redraw: true, quit: false }
+            }
             let over_key = gallery_button_key_at(ev.mouse_x, ev.mouse_y, ev.width, ev.height)
             if s.btn_pressed_key != 0u64 {
                 let pressed = s.btn_pressed_key
@@ -1583,20 +2122,8 @@ fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
                             s.copy_copied = true
                             s.copy_copied_until_ms = now + COPY_TOAST_MS
                         }
-                    } else if pressed == 61601u64 {
-                        s.check_remember = !s.check_remember
-                    } else if pressed == 61602u64 {
-                        s.check_autosave = !s.check_autosave
-                    } else if pressed == 61603u64 {
-                        s.radio_a = true
-                        s.radio_b = false
-                    } else if pressed == 61604u64 {
-                        s.radio_a = false
-                        s.radio_b = true
-                    } else if pressed == 61605u64 {
-                        s.switch_a = !s.switch_a
-                    } else if pressed == 61606u64 {
-                        s.switch_b = !s.switch_b
+                    } else {
+                        activate_ui_key(&mut * s, pressed, ev.mouse_x, ev.mouse_y)
                     }
                 }
                 return EventOutcome { redraw: true, quit: false }
@@ -1639,6 +2166,24 @@ fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
                 }
             }
             let down_key = gallery_button_key_at(ev.mouse_x, ev.mouse_y, ev.width, ev.height)
+            if down_key == 62201u64 || down_key == 62202u64 {
+                s.ui_drag_key = down_key
+                s.ui_drag_x0 = ev.mouse_x
+                s.btn_hover_key = down_key
+                s.btn_focus_key = down_key
+                activate_ui_key(&mut * s, down_key, ev.mouse_x, ev.mouse_y)
+                return EventOutcome { redraw: true, quit: false }
+            }
+            if down_key == 64001u64 {
+                s.ui_drag_key = down_key
+                s.ui_drag_x0 = ev.mouse_x
+                s.ui_drag_y0 = ev.mouse_y
+                s.ui_w0 = s.ui_w
+                s.ui_h0 = s.ui_h
+                s.btn_hover_key = down_key
+                s.btn_focus_key = down_key
+                return EventOutcome { redraw: true, quit: false }
+            }
             if down_key != 0u64 {
                 s.btn_hover_key = down_key
                 s.btn_pressed_key = down_key
@@ -1653,9 +2198,8 @@ fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
                     s.nav_scroll = clamp_f(s.nav_scroll, 0.0f32, nav_max_scroll(ev.height))
                     s.scroll_hot = 0i32
                     s.copy_copied = false
-                    s.btn_hover_key = 0u64
-                    s.btn_pressed_key = 0u64
-                    s.btn_focus_key = 0u64
+                    let next_id = item_at(hit).id
+                    reset_ui_for_item(&mut * s, next_id)
                     return EventOutcome { redraw: true, quit: false }
                 }
                 if hit >= 0i64 {
@@ -1691,6 +2235,34 @@ fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
                 let nh = scrollbar_hot_at(s.nav_scroll, s.main_scroll, s.selected, ev.mouse_x, ev.mouse_y, ev.width, ev.height)
                 s.scroll_hot = nh
                 s.btn_hover_key = 0u64
+                return EventOutcome { redraw: true, quit: false }
+            }
+        }
+    } else if ev.kind == EVENT_KEY {
+        if s.ui_focus_key != 0u64 {
+            let fk = s.ui_focus_key
+            if ev.key == 51i32 {
+                let old = ui_focused_text(& * s)
+                let nt = drop_last_grapheme(old)
+                set_ui_focused_text(&mut * s, nt)
+                return EventOutcome { redraw: true, quit: false }
+            }
+            if ev.key == 36i32 {
+                if fk == 62303u64 {
+                    let old = ui_focused_text(& * s)
+                    set_ui_focused_text(&mut * s, old + "\n")
+                    return EventOutcome { redraw: true, quit: false }
+                }
+                s.ui_focus_key = 0u64
+                return EventOutcome { redraw: true, quit: false }
+            }
+            if ev.key == 53i32 || ev.key == 48i32 {
+                s.ui_focus_key = 0u64
+                return EventOutcome { redraw: true, quit: false }
+            }
+            if ev.text.len() > 0usize {
+                let old = ui_focused_text(& * s)
+                set_ui_focused_text(&mut * s, old + ev.text)
                 return EventOutcome { redraw: true, quit: false }
             }
         }
@@ -1841,10 +2413,18 @@ fn setup_demo_fonts() {
     }
 }
 
+fn verify_mouse_ev(mouse_kind: i32, x: f32, y: f32): HostEvent {
+    return HostEvent { kind: EVENT_MOUSE, key: 0i32, text: "", modifiers: 0i32, mouse_kind: mouse_kind, mouse_button: MOUSE_BUTTON_LEFT, mouse_x: x, mouse_y: y, scroll_dx: 0.0f32, scroll_dy: 0.0f32, scroll_precise: false, preedit: "", commit: "", ime_cursor: 0i32, menu_action: 0i32, width: WIN_W, height: WIN_H, scale: 1.0f32, focus: true }
+}
+
+fn verify_key_ev(key: i32, text: str): HostEvent {
+    return HostEvent { kind: EVENT_KEY, key: key, text: text, modifiers: 0i32, mouse_kind: 0i32, mouse_button: 0i32, mouse_x: 0.0f32, mouse_y: 0.0f32, scroll_dx: 0.0f32, scroll_dy: 0.0f32, scroll_precise: false, preedit: "", commit: "", ime_cursor: 0i32, menu_action: 0i32, width: WIN_W, height: WIN_H, scale: 1.0f32, focus: true }
+}
+
 fn main() {
     setup_demo_fonts()
     let argv = args()
-    let mut state = GalleryState { selected: item_index_of("button"), nav_scroll: 0.0f32, main_scroll: 0.0f32, hover: -1i64, scroll_hot: 0i32, drag_bar: 0i32, drag_grab: 0.0f32, copy_x: 0.0f32, copy_y: 0.0f32, copy_w: 0.0f32, copy_h: 0.0f32, btn_hover_key: 0u64, btn_pressed_key: 0u64, btn_focus_key: 0u64, copy_copied: false, copy_copied_until_ms: 0i64, check_remember: true, check_autosave: false, radio_a: true, radio_b: false, switch_a: true, switch_b: false }
+    let mut state = GalleryState { selected: item_index_of("button"), nav_scroll: 0.0f32, main_scroll: 0.0f32, hover: -1i64, scroll_hot: 0i32, drag_bar: 0i32, drag_grab: 0.0f32, copy_x: 0.0f32, copy_y: 0.0f32, copy_w: 0.0f32, copy_h: 0.0f32, btn_hover_key: 0u64, btn_pressed_key: 0u64, btn_focus_key: 0u64, copy_copied: false, copy_copied_until_ms: 0i64, check_remember: true, check_autosave: false, radio_a: true, radio_b: false, switch_a: true, switch_b: false, ui_i0: 0i64, ui_i1: 0i64, ui_i2: 0i64, ui_a: true, ui_b: false, ui_c: false, ui_d: false, ui_open: true, ui_text0: "lxui", ui_text1: "", ui_text2: "", ui_text3: "", ui_focus_key: 0u64, ui_drag_key: 0u64, ui_drag_x0: 0.0f32, ui_drag_y0: 0.0f32, ui_drag_v0: 0.0f32, ui_drag_v1: 0.0f32, ui_w: 280.0f32, ui_h: 120.0f32, ui_w0: 280.0f32, ui_h0: 120.0f32, ui_feedback: "", ui_count: 0i64 }
     if argv.len() > 0usize && argv[0] == "--verify" {
         // 几何自检：品牌区避让交通灯、滚动偏移按 scale 换算（Retina 下不丢一半），
         // 滚动后导航命中仍落在逻辑坐标对应行。
@@ -1874,7 +2454,7 @@ fn main() {
         let mid = scrollbar_offset_vertical(&ng0, ng0.track_y + ng0.track_h * 0.5f32, ng0.thumb_h * 0.5f32)
         assert(mid > nmax * 0.49f32)
         assert(mid < nmax * 0.51f32)
-        let mut st_drag = GalleryState { selected: state.selected, nav_scroll: 0.0f32, main_scroll: 0.0f32, hover: -1i64, scroll_hot: 0i32, drag_bar: 0i32, drag_grab: 0.0f32, copy_x: 0.0f32, copy_y: 0.0f32, copy_w: 0.0f32, copy_h: 0.0f32, btn_hover_key: 0u64, btn_pressed_key: 0u64, btn_focus_key: 0u64, copy_copied: false, copy_copied_until_ms: 0i64, check_remember: true, check_autosave: false, radio_a: true, radio_b: false, switch_a: true, switch_b: false }
+        let mut st_drag = GalleryState { selected: state.selected, nav_scroll: 0.0f32, main_scroll: 0.0f32, hover: -1i64, scroll_hot: 0i32, drag_bar: 0i32, drag_grab: 0.0f32, copy_x: 0.0f32, copy_y: 0.0f32, copy_w: 0.0f32, copy_h: 0.0f32, btn_hover_key: 0u64, btn_pressed_key: 0u64, btn_focus_key: 0u64, copy_copied: false, copy_copied_until_ms: 0i64, check_remember: true, check_autosave: false, radio_a: true, radio_b: false, switch_a: true, switch_b: false, ui_i0: 0i64, ui_i1: 0i64, ui_i2: 0i64, ui_a: true, ui_b: false, ui_c: false, ui_d: false, ui_open: true, ui_text0: "lxui", ui_text1: "", ui_text2: "", ui_text3: "", ui_focus_key: 0u64, ui_drag_key: 0u64, ui_drag_x0: 0.0f32, ui_drag_y0: 0.0f32, ui_drag_v0: 0.0f32, ui_drag_v1: 0.0f32, ui_w: 280.0f32, ui_h: 120.0f32, ui_w0: 280.0f32, ui_h0: 120.0f32, ui_feedback: "", ui_count: 0i64 }
         let ev_down = HostEvent { kind: EVENT_MOUSE, key: 0, text: "", modifiers: 0, mouse_kind: MOUSE_DOWN, mouse_button: MOUSE_BUTTON_LEFT, mouse_x: tx, mouse_y: ty, scroll_dx: 0.0f32, scroll_dy: 0.0f32, scroll_precise: false, preedit: "", commit: "", ime_cursor: 0, menu_action: 0, width: WIN_W, height: WIN_H, scale: 1.0f32, focus: true }
         let _ = gallery_on_event(&mut st_drag, &ev_down)
         assert(st_drag.drag_bar == 1i32)
@@ -1886,6 +2466,69 @@ fn main() {
         let ev_up = HostEvent { kind: EVENT_MOUSE, key: 0, text: "", modifiers: 0, mouse_kind: MOUSE_UP, mouse_button: MOUSE_BUTTON_LEFT, mouse_x: tx, mouse_y: ng0.track_y + ng0.track_h * 0.5f32, scroll_dx: 0.0f32, scroll_dy: 0.0f32, scroll_precise: false, preedit: "", commit: "", ime_cursor: 0, menu_action: 0, width: WIN_W, height: WIN_H, scale: 1.0f32, focus: true }
         let _ = gallery_on_event(&mut st_drag, &ev_up)
         assert(st_drag.drag_bar == 0i32)
+        // 交互回环：真实布局命中后点击应更新 GalleryState。
+        let mut ist = st_drag
+        ist.drag_bar = 0i32
+        ist.scroll_hot = 0i32
+        ist.selected = item_index_of("toggle")
+        reset_ui_for_item(&mut ist, "toggle")
+        let root_tog = build_gallery(&ist, &gallery_theme(), WIN_W, WIN_H, 1.0f32)
+        refresh_button_rects(&mut ist, &root_tog, &gallery_theme(), WIN_W, WIN_H, 1.0f32)
+        let hr_tog = hit_rect_for_key(62101u64)
+        assert(hr_tog.width > 0.0f32)
+        let cx_tog = hr_tog.x + hr_tog.width * 0.5f32
+        let cy_tog = hr_tog.y + hr_tog.height * 0.5f32
+        let _ = gallery_on_event(&mut ist, &verify_mouse_ev(MOUSE_DOWN, cx_tog, cy_tog))
+        let _ = gallery_on_event(&mut ist, &verify_mouse_ev(MOUSE_UP, cx_tog, cy_tog))
+        assert(ist.ui_a == false)
+        // 滑块：按下即映射，拖动连续更新。
+        ist.selected = item_index_of("slider")
+        reset_ui_for_item(&mut ist, "slider")
+        let root_sl = build_gallery(&ist, &gallery_theme(), WIN_W, WIN_H, 1.0f32)
+        refresh_button_rects(&mut ist, &root_sl, &gallery_theme(), WIN_W, WIN_H, 1.0f32)
+        let hr_sl = hit_rect_for_key(62201u64)
+        assert(hr_sl.width > 0.0f32)
+        let _ = gallery_on_event(&mut ist, &verify_mouse_ev(MOUSE_DOWN, hr_sl.x + hr_sl.width * 0.2f32, hr_sl.y + hr_sl.height * 0.5f32))
+        assert(ist.ui_i0 > 10i64 && ist.ui_i0 < 30i64)
+        let _ = gallery_on_event(&mut ist, &verify_mouse_ev(MOUSE_DRAG, hr_sl.x + hr_sl.width * 0.8f32, hr_sl.y + hr_sl.height * 0.5f32))
+        assert(ist.ui_i0 > 70i64 && ist.ui_i0 < 90i64)
+        let _ = gallery_on_event(&mut ist, &verify_mouse_ev(MOUSE_UP, hr_sl.x + hr_sl.width * 0.8f32, hr_sl.y + hr_sl.height * 0.5f32))
+        assert(ist.ui_drag_key == 0u64)
+        // 文本输入：点击聚焦 -> 键入追加 -> Backspace 删除末尾。
+        ist.selected = item_index_of("text_input")
+        reset_ui_for_item(&mut ist, "text_input")
+        let root_tx = build_gallery(&ist, &gallery_theme(), WIN_W, WIN_H, 1.0f32)
+        refresh_button_rects(&mut ist, &root_tx, &gallery_theme(), WIN_W, WIN_H, 1.0f32)
+        let hr_tx = hit_rect_for_key(62302u64)
+        assert(hr_tx.width > 0.0f32)
+        let _ = gallery_on_event(&mut ist, &verify_mouse_ev(MOUSE_DOWN, hr_tx.x + hr_tx.width * 0.5f32, hr_tx.y + hr_tx.height * 0.5f32))
+        let _ = gallery_on_event(&mut ist, &verify_mouse_ev(MOUSE_UP, hr_tx.x + hr_tx.width * 0.5f32, hr_tx.y + hr_tx.height * 0.5f32))
+        assert(ist.ui_focus_key == 62302u64)
+        let _ = gallery_on_event(&mut ist, &verify_key_ev(90i32, "Z"))
+        assert(ist.ui_text0 == "lxuiZ")
+        let _ = gallery_on_event(&mut ist, &verify_key_ev(51i32, ""))
+        assert(ist.ui_text0 == "lxui")
+        // 对话框：点击确定关闭，点击重新打开按钮恢复。
+        ist.selected = item_index_of("dialog")
+        reset_ui_for_item(&mut ist, "dialog")
+        let root_dl = build_gallery(&ist, &gallery_theme(), WIN_W, WIN_H, 1.0f32)
+        refresh_button_rects(&mut ist, &root_dl, &gallery_theme(), WIN_W, WIN_H, 1.0f32)
+        let hr_ok = hit_rect_for_key(60402u64)
+        assert(hr_ok.width > 0.0f32)
+        let _ = gallery_on_event(&mut ist, &verify_mouse_ev(MOUSE_DOWN, hr_ok.x + hr_ok.width * 0.5f32, hr_ok.y + hr_ok.height * 0.5f32))
+        let _ = gallery_on_event(&mut ist, &verify_mouse_ev(MOUSE_UP, hr_ok.x + hr_ok.width * 0.5f32, hr_ok.y + hr_ok.height * 0.5f32))
+        assert(ist.ui_open == false)
+        assert(ist.ui_feedback.len() > 0usize)
+        let root_dl2 = build_gallery(&ist, &gallery_theme(), WIN_W, WIN_H, 1.0f32)
+        refresh_button_rects(&mut ist, &root_dl2, &gallery_theme(), WIN_W, WIN_H, 1.0f32)
+        let hr_reopen = hit_rect_for_key(63100u64)
+        assert(hr_reopen.width > 0.0f32)
+        let _ = gallery_on_event(&mut ist, &verify_mouse_ev(MOUSE_DOWN, hr_reopen.x + hr_reopen.width * 0.5f32, hr_reopen.y + hr_reopen.height * 0.5f32))
+        let _ = gallery_on_event(&mut ist, &verify_mouse_ev(MOUSE_UP, hr_reopen.x + hr_reopen.width * 0.5f32, hr_reopen.y + hr_reopen.height * 0.5f32))
+        assert(ist.ui_open == true)
+        // 交互示例代码：item_at 会追加交互状态/事件片段，复制路径也读取它。
+        assert(item_at(item_index_of("slider")).code.len() > flatten_items()[item_index_of("slider") as usize].code.len())
+
         let cats = all_categories()
         let flat = flatten_items()
         let t = gallery_theme()
