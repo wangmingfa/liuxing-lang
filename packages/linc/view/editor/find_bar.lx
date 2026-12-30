@@ -1,6 +1,6 @@
 // Linc 视图模块 @view::editor::find_bar：编辑区顶部查找/替换浮层的绘制与几何。
 // 渲染与鼠标命中共用 `find_bar_geom` 计算的面板/控件矩形，避免两套坐标漂移；
-// 面板绝对定位在编辑区顶部（不挤压正文行高），折叠态只画查找行，展开态追加替换行。
+// 面板绝对定位在编辑区顶部并由编辑区预留等高空位，折叠态只画查找行，展开态追加替换行。
 
 use @editor::Editor
 use @find_bar::FIND_FOCUS_NONE
@@ -454,11 +454,9 @@ pub fn build_find_bar(ed: &Editor, width: f32, height: f32, theme: &Theme): Widg
     let dark = theme.is_dark()
     let mut panel_bg = theme.surface
     let mut border_color = theme.foreground.alpha(0.10f32)
-    let mut shadow_color = Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.20f32)
     if dark {
         panel_bg = theme.surface.mix(&theme.foreground, 0.075f32)
         border_color = theme.foreground.alpha(0.14f32)
-        shadow_color = Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.45f32)
     }
     let mut kids: Vec<Widget> = Vec::new()
     let hover = ed.find.hover
@@ -531,6 +529,7 @@ pub fn build_find_bar(ed: &Editor, width: f32, height: f32, theme: &Theme): Widg
         kids.push(find_action_btn("全部替换", g.replace_all_x, g.btn_y, FIND_REPLACE_ALL_W, hover == FIND_HIT_REPLACE_ALL, has_matches, theme))
     }
 
-    let panel_style = Style::column().bg(panel_bg).rounded(FIND_PANEL_RADIUS).border(1.0f32, border_color).shadow(20.0f32, 6.0f32, shadow_color).overflow_hidden()
+    // 面板不使用 .shadow()：lxui 的模糊阴影叠加圆角裁剪会让每次滚动的编辑区重绘都额外走离屏图层合成，实测约 +5ms/帧；用边框区分层次即可。
+    let panel_style = Style::column().bg(panel_bg).rounded(FIND_PANEL_RADIUS).border(1.0f32, border_color).overflow_hidden()
     return single(ui`<container direction="stack" absolute left="${g.x}" top="${g.y}" w="${g.w}" h="${g.h}" p="0" gap="0" style="${panel_style}">...${kids}</container>`)
 }
