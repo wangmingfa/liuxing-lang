@@ -1935,7 +1935,8 @@ fn build_main(s: &GalleryState, t: &Theme, width: f32, height: f32, scale: f32):
     let item = item_at(s.selected)
     let cat = category_of(item.id)
     let crumb_text = Widget::text(Style::default(), `组件 / ${cat} / ${item.name}`, 12.5f32, c_muted())
-    let top_right = Widget::text(Style::default(), "lxui UI 组件库", 12.0f32, c_muted())
+    let font_note = Widget::text(Style::default(), `字体：${gallery_cjk_font_label}`, 12.0f32, c_muted())
+    let top_right = Widget::row(16.0f32, 0.0f32, v2(font_note, Widget::text(Style::default(), "lxui UI 组件库", 12.0f32, c_muted())))
     let topbar = Widget::container(Style::row().w_fill().h(TOPBAR_H).px(28.0f32).bg(c_white()).items_center().justify_between(), v2(crumb_text, top_right))
 
     let title = Widget::text(Style::default(), item.name, 25.0f32, c_text()).font_semibold()
@@ -2300,6 +2301,7 @@ const FAMILY_UI: i8 = 1i8
 const FAMILY_MONO: i8 = 2i8
 
 let mut gallery_cjk_font: Ptr<lxpf::font::Font> = null
+let mut gallery_cjk_font_label: str = "未加载"
 let mut gallery_cjk_gh: i32 = 0i32
 let mut gallery_cjk_baseline: f32 = 0.0f32
 let mut gallery_ui_font: Ptr<lxpf::font::Font> = null
@@ -2489,14 +2491,18 @@ fn setup_demo_fonts() {
         }
     }
     let mut cjk = font_load_system_family("PingFang SC")
+    let mut cjk_name = "PingFang SC"
     if cjk == null {
         cjk = font_load("/System/Library/Fonts/Hiragino Sans GB.ttc")
+        cjk_name = "Hiragino Sans GB"
     }
     if cjk == null {
         cjk = font_load("/System/Library/Fonts/STHeiti Light.ttc")
+        cjk_name = "STHeiti Light"
     }
     if cjk == null {
         cjk = font_load("/System/Library/Fonts/Supplemental/Arial Unicode.ttf")
+        cjk_name = "Arial Unicode"
     }
     if cjk != null {
         let ch26 = font_text_height(cjk, "Hg")
@@ -2505,6 +2511,7 @@ fn setup_demo_fonts() {
             gallery_cjk_gh = (((ch26 as f32) / FONT_BASE_PT + 0.999f32) as i32) + 1i32
             gallery_cjk_baseline = (casc26 as f32) / FONT_BASE_PT
             gallery_cjk_font = cjk
+            gallery_cjk_font_label = cjk_name
             set_glyph_provider(gallery_register_missing)
             set_sized_glyph_provider(gallery_register_sized)
         }
