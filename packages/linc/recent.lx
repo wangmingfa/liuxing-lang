@@ -128,6 +128,20 @@ pub fn recent_workspaces_save(list: &Vec<str>): bool {
     return ok
 }
 
+/// 返回移除指定工作区后的最近列表（不写盘，供编辑器内存更新与测试复用）。
+pub fn recent_workspaces_without(list: &Vec<str>, root: str): Vec<str> {
+    let target = recent_workspace_abs_root(root)
+    let mut out: Vec<str> = Vec::new()
+    let mut i = 0usize
+    while i < list.len() {
+        if list[i] != target {
+            out.push(list[i])
+        }
+        i = i + 1usize
+    }
+    return out
+}
+
 /// 把工作区提到最近列表首位并去重、限长；返回更新后的列表。
 pub fn recent_workspaces_touch(root: str): Vec<str> {
     let abs = recent_workspace_abs_root(root)

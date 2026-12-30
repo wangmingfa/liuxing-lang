@@ -263,6 +263,8 @@ pub struct TabMenuItem {
     /// 分支相对 upstream 的待推送/待拉取提交数（>0 时在标签右侧绘制箭头+数字，WebStorm 风格）。
     pub ahead: i64,
     pub behind: i64,
+    /// 行尾删除按钮动作码（0=无删除按钮）；非 0 时悬停该行在右侧显示 × 按钮，点击触发该动作而不触发整行 action。
+    pub delete_action: i32,
 }
 
 /// 菜单面板矩形（窗口逻辑坐标）。
@@ -298,6 +300,8 @@ pub struct TabMenuState {
     pub search_caret_on: bool,
     /// 指针是否悬停在搜索框右侧清空按钮上（渲染悬停底色并提亮图标）。
     pub search_clear_hover: bool,
+    /// 指针是否悬停在某行的删除按钮上（仅当前 hover 行带 delete_action 时生效，渲染危险色反馈）。
+    pub remove_hover: bool,
     /// 菜单滚动条交互状态（悬停高亮 / 拖拽抓取，由 lxui 滚动条状态机维护，paint 按 active 加宽提亮）。
     pub scrollbar: ScrollbarInteraction,
 }
@@ -317,6 +321,7 @@ pub fn tab_menu_state_new(): TabMenuState {
         search_selecting: false,
         search_caret_on: true,
         search_clear_hover: false,
+        remove_hover: false,
         scrollbar: scrollbar_interaction_new(),
     }
 }
@@ -539,6 +544,34 @@ pub fn tab_menu_contains(rect: &TabMenuRect, x: f32, y: f32): bool {
     return x >= rect.x && x < rect.x + rect.w && y >= rect.y && y < rect.y + rect.h
 }
 
+/// 菜单行尾删除按钮尺寸与相对行右缘的命中区域。
+pub const TAB_MENU_DELETE_W: f32 = 20.0f32
+
+/// 判断指针是否落在某行的行尾删除按钮热区（仅 delete_action 非 0 的行生效）。
+fn tab_menu_delete_zone(items: &Vec<TabMenuItem>, rect: &TabMenuRect, scroll: f32, row: i32, x: f32, y: f32): bool {
+    if row < 0i32 {
+        return false
+    }
+    let ri = row as usize
+    if ri >= items.len() || items[ri].delete_action == 0i32 {
+        return false
+    }
+    let mut cy = 0.0f32
+    let mut i = tab_menu_first_row(items)
+    while i < ri {
+        cy = cy + tab_menu_row_height(items[i].kind)
+        i = i + 1usize
+    }
+    let row_top = rect.y + tab_menu_rows_top(items) + cy - scroll
+    if y < row_top || y >= row_top + TAB_MENU_ROW_H {
+        return false
+    }
+    let inner_right = rect.x + rect.w - TAB_MENU_PAD
+    let left = inner_right - 10.0f32 - TAB_MENU_DELETE_W
+    let right = inner_right - 4.0f32
+    return x >= left && x <= right
+}
+
 /// 命中菜单行（未滚动坐标）：返回 `items` 下标（含分隔线/禁用项/搜索行），面板外或内边距返回 -1。
 pub fn tab_menu_row_at(items: &Vec<TabMenuItem>, rect: &TabMenuRect, x: f32, y: f32): i32 {
     if !tab_menu_contains(rect, x, y) {
@@ -713,6 +746,7 @@ impl TabMenuState {
         self.search_selecting = false
         self.search_caret_on = true
         self.search_clear_hover = false
+        self.remove_hover = false
         self.scrollbar = scrollbar_interaction_new()
     }
 
@@ -731,6 +765,7 @@ impl TabMenuState {
         self.search_selecting = false
         self.search_caret_on = true
         self.search_clear_hover = false
+        self.remove_hover = false
         self.scrollbar = scrollbar_interaction_new()
         return true
     }
@@ -751,6 +786,7 @@ impl TabMenuState {
             changed = true
         }
         let mut hover = -1i32
+        let mut remove_hover = false
         if !over_track && !self.scrollbar.dragging {
             let rect = tab_menu_rect_w(self.anchor_x, self.anchor_y, window_w, window_h, items, self.menu_w)
             let scroll = tab_menu_clamped_scroll(self.open, self.scroll, self.anchor_x, self.anchor_y, items, window_w, window_h, self.menu_w)
@@ -759,11 +795,16 @@ impl TabMenuState {
                 let ri = row as usize
                 if tab_menu_kind_clickable(items[ri].kind) && items[ri].enabled {
                     hover = row
+                    remove_hover = tab_menu_delete_zone(items, &rect, scroll, row, x, y)
                 }
             }
         }
         if hover != self.hover {
             self.hover = hover
+            changed = true
+        }
+        if remove_hover != self.remove_hover {
+            self.remove_hover = remove_hover
             changed = true
         }
         return changed
@@ -882,6 +923,9 @@ impl TabMenuState {
         if row >= 0i32 {
             let ri = row as usize
             if tab_menu_kind_clickable(items[ri].kind) && items[ri].enabled {
+                if tab_menu_delete_zone(items, &rect, scroll, row, x, y) {
+                    return items[ri].delete_action
+                }
                 return items[ri].action
             }
         }
@@ -1030,6 +1074,17 @@ fn tab_menu_margin_badge(icon_name: str, count: i64, color: Color): Widget {
     return single(ui`<container direction="row" gap="2" items_center>...${bk}</container>`)
 }
 
+/// 行尾删除按钮：悬停行显示 ×，指针落在按钮热区时用危险色反馈。
+fn tab_menu_delete_button(active: bool, theme: &Theme): Widget {
+    let mut bg = theme.foreground.alpha(0.0f32)
+    let mut color = theme.muted_foreground
+    if active {
+        bg = theme.danger.alpha(0.16f32)
+        color = theme.danger
+    }
+    return single(ui`<container direction="row" w="${TAB_MENU_DELETE_W}" h="${TAB_MENU_DELETE_W}" justify_center items_center rounded="10" bg="${bg}"><icon src="close" size="12" text_color="${color}"/></container>`)
+}
+
 /// 通用菜单浮层渲染：1px 描边 + 圆角面板 + 可选顶部搜索框 + 分组横线/折叠分组标题 +
 /// 悬停高亮 + 禁用降透明 + 右侧键帽；行列表超出面板高度时复用 lxui `<scroll>` 控件
 /// （由控件按 `scroll_y` 裁剪内容并绘制滚动条），不再手写偏移/滚动条。
@@ -1125,11 +1180,15 @@ pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f3
                 }
             } else {
                 rk.push(tab_menu_label_widget(it.label, color, match_color, &highlight_tokens, 12.5f32))
-                if it.hint.len() > 0usize {
-                    rk.push(tab_menu_span_widget(it.hint, theme.muted_foreground, 11.0f32))
-                }
-                if it.checked {
-                    rk.push(single(ui`<icon src="check" size="12" text_color="${color}"/>`))
+                if hovered && it.delete_action != 0i32 {
+                    rk.push(tab_menu_delete_button(menu.remove_hover, theme))
+                } else {
+                    if it.hint.len() > 0usize {
+                        rk.push(tab_menu_span_widget(it.hint, theme.muted_foreground, 11.0f32))
+                    }
+                    if it.checked {
+                        rk.push(single(ui`<icon src="check" size="12" text_color="${color}"/>`))
+                    }
                 }
             }
             let row_left = if in_group { 10.0f32 + TAB_MENU_GROUP_INDENT } else { 10.0f32 }

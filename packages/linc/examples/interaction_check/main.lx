@@ -340,6 +340,7 @@ use linc::tab_bar::tab_menu_search_clear_hit
 use linc::tab_bar::TAB_MENU_ROW_H
 use linc::tab_bar::TAB_MENU_SEP_H
 use linc::recent::recent_workspace_abs_root
+use linc::recent::recent_workspaces_without
 use linc::editor::GLOBAL_MENU_ACT_BRANCH_BASE
 use linc::editor::GLOBAL_MENU_ACT_COMMIT
 use linc::editor::GLOBAL_MENU_ACT_GIT_LOG
@@ -349,6 +350,7 @@ use linc::editor::GLOBAL_MENU_ACT_NONE
 use linc::editor::GLOBAL_MENU_ACT_OPEN_FOLDER
 use linc::editor::GLOBAL_MENU_ACT_PUSH
 use linc::editor::GLOBAL_MENU_ACT_RECENT_BASE
+use linc::editor::GLOBAL_MENU_ACT_RECENT_DELETE_BASE
 use linc::editor::GLOBAL_MENU_ACT_RECENT_BRANCH_BASE
 use linc::editor::GLOBAL_MENU_ACT_REFRESH_BRANCHES
 use linc::editor::GLOBAL_MENU_ACT_REMOTE_BASE
@@ -8491,7 +8493,7 @@ fn check_tab_context_menu() {
     let mut tall_items: Vec<TabMenuItem> = Vec::new()
     let mut tall_i = 0usize
     while tall_i < 40usize {
-        tall_items.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: 300i32 + tall_i as i32, label: "Item " + to_string(tall_i as i64), hint: "", enabled: true, checked: false, ahead: 0i64, behind: 0i64 })
+        tall_items.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: 300i32 + tall_i as i32, label: "Item " + to_string(tall_i as i64), hint: "", enabled: true, checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
         tall_i = tall_i + 1usize
     }
     let tall_full_h = tab_menu_height(&tall_items)
@@ -8719,10 +8721,10 @@ fn check_tab_context_menu() {
     let mut cm = tab_menu_state_new()
     assert(!cm.is_open())
     let mut custom: Vec<TabMenuItem> = Vec::new()
-    custom.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: 101i32, label: "Custom A", hint: "Alt+A", enabled: true, checked: false, ahead: 0i64, behind: 0i64 })
-    custom.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: TAB_MENU_ACTION_NONE, label: "", hint: "", enabled: false, checked: false, ahead: 0i64, behind: 0i64 })
-    custom.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: 102i32, label: "Custom B", hint: "", enabled: false, checked: false, ahead: 0i64, behind: 0i64 })
-    custom.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: 103i32, label: "Custom C", hint: "", enabled: true, checked: false, ahead: 0i64, behind: 0i64 })
+    custom.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: 101i32, label: "Custom A", hint: "Alt+A", enabled: true, checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
+    custom.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: TAB_MENU_ACTION_NONE, label: "", hint: "", enabled: false, checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
+    custom.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: 102i32, label: "Custom B", hint: "", enabled: false, checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
+    custom.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: 103i32, label: "Custom C", hint: "", enabled: true, checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
     cm.open_at(7i32, 50.0f32, 60.0f32)
     assert(cm.is_open() && cm.tab_index == 7i32 && cm.hover == -1i32)
     let crect = tab_menu_rect(50.0f32, 60.0f32, 800.0f32, 600.0f32, &custom)
@@ -9092,6 +9094,14 @@ fn check_global_bar() {
     assert(pitems.len() >= 3usize)
     // 当前项目：名称不再带「✓ 」前缀，选中勾选标记由菜单项右侧 checked 状态渲染。
     assert(pitems[0].checked && pitems[0].label == global_bar_project_text(&ed))
+    assert(pitems[0].delete_action == GLOBAL_MENU_ACT_RECENT_DELETE_BASE)
+    // 最近项目移除纯函数：只移除对应绝对路径，保留其余顺序、不写盘。
+    let mut rw_src: Vec<str> = Vec::new()
+    rw_src.push("/tmp/linc-recent-a")
+    rw_src.push("/tmp/linc-recent-b")
+    rw_src.push("/tmp/linc-recent-c")
+    let rw_after = recent_workspaces_without(&rw_src, "/tmp/linc-recent-b")
+    assert(rw_after.len() == 2usize && rw_after[0] == "/tmp/linc-recent-a" && rw_after[1] == "/tmp/linc-recent-c")
     assert(pitems[pitems.len() - 1usize].action == GLOBAL_MENU_ACT_OPEN_FOLDER)
     assert(pitems[pitems.len() - 2usize].kind == TAB_MENU_KIND_SEP)
     let prect = tab_menu_rect(r.0, GLOBAL_BAR_H, w, h, &pitems)
@@ -9100,6 +9110,34 @@ fn check_global_bar() {
     assert(ed.global_menu_update_hover(r.0 + 20.0f32, first_y, w, h))
     assert(ed.global_menu.hover == 0i32)
     assert(ed.global_menu_action_at(r.0 + 20.0f32, first_y, w, h) == GLOBAL_MENU_ACT_RECENT_BASE)
+    // 行尾删除按钮：悬停行右侧出现 ×；指针落在按钮热区时 remove_hover 置真并返回删除动作，
+    // 点击左侧行主体仍返回打开项目动作；危险色图标有实际渲染像素。
+    let del_x = prect.x + prect.w - TAB_MENU_PAD - 17.0f32
+    assert(!ed.global_menu.remove_hover)
+    assert(ed.global_menu_update_hover(del_x, first_y, w, h))
+    assert(ed.global_menu.remove_hover)
+    assert(ed.global_menu_action_at(del_x, first_y, w, h) == GLOBAL_MENU_ACT_RECENT_DELETE_BASE)
+    assert(ed.global_menu_action_at(r.0 + 20.0f32, first_y, w, h) == GLOBAL_MENU_ACT_RECENT_BASE)
+    let del_bmp = render_frame(&ed, w, h, 1.0f32)
+    let mut del_red = 0i64
+    let mut dy = (prect.y + TAB_MENU_PAD) as i64
+    while dy < (prect.y + TAB_MENU_PAD + TAB_MENU_ROW_H) as i64 {
+        let mut dx = (del_x - 12.0f32) as i64
+        while dx < (del_x + 12.0f32) as i64 {
+            let pi = ((dy * w as i64 + dx) * 4i64) as usize
+            let rr = del_bmp.pixels[pi] as i64
+            let gg = del_bmp.pixels[pi + 1usize] as i64
+            let bb = del_bmp.pixels[pi + 2usize] as i64
+            if rr > 150i64 && rr > gg + 35i64 && rr > bb + 35i64 {
+                del_red = del_red + 1i64
+            }
+            dx = dx + 1i64
+        }
+        dy = dy + 1i64
+    }
+    assert(del_red > 3i64)
+    assert(ed.global_menu_update_hover(r.0 + 20.0f32, first_y, w, h))
+    assert(!ed.global_menu.remove_hover)
     assert(!ed.global_menu_contains_pt(10.0f32, 10.0f32, w, h))
     // 菜单浮层可正常渲染（不破坏整帧尺寸）。
     let menu_bmp = render_frame(&ed, w, h, 1.0f32)

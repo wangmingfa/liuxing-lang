@@ -1780,3 +1780,10 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **根因**：等宽普通文本绘制（`paint_text_styled`）额外加 1px 字素间距，但固有宽度测量未计入，导致 HUD 胶囊宽度少算 `(字符数-1)px`，右侧内边距被文字挤掉。
 - **修复**：`packages/lxui/widget.lx::text_intrinsic` 对 `mono` 采用 `spacing + 1` 同口径；`hud.lx::hud_pill_size` 与 `packages/linc/view/layout.lx::hud_pill_w` 用 `text_width_spaced(..., 1.0)` 计算宽度。`hud_demo` 增加左右内边距对称回归断言。
 
+
+## 148. 2026-12-30 最近项目菜单支持删除历史记录
+
+- **交互**：顶栏项目菜单的最近工作区行悬停时，行尾右侧显示 20pt × 删除按钮；指针移到 × 上时按钮呈危险色底色与图标反馈。点击 × 只从最近项目历史中移除对应项并写回 `<data_dir>/recent_workspaces.json`，不打开该项目，菜单保持打开便于连续删除；点击行主体仍按原逻辑打开项目/仅关闭当前项目。
+- **通用菜单能力**：`packages/linc/tab_bar.lx::TabMenuItem` 新增 `delete_action: i32`（默认 0），`TabMenuState` 新增 `remove_hover` 状态；`tab_menu_delete_zone` 统一绘制热区（行右缘 pr10 内的 20pt 区域）与命中逻辑，`update_hover` 更新 `remove_hover` 反馈，`action_at` 命中删除热区时返回 `delete_action` 而非整行 `action`。
+- **数据与动作**：`packages/linc/recent.lx` 新增纯函数 `recent_workspaces_without(list, root)`；`packages/linc/editor.lx` 新增 `GLOBAL_MENU_ACT_RECENT_DELETE_BASE = 20000`，项目菜单最近项携带该动作码，`global_menu_execute` 移除内存项并调用 `recent_workspaces_save` 持久化，同时更新状态栏提示并保持菜单打开。
+- **回归**：`interaction_check::check_global_bar` 增加 `recent_workspaces_without` 纯函数断言、最近项 `delete_action` 断言、行尾 × 热区 hover/动作码断言（左侧仍返回打开动作）及危险色像素断言；`lx check packages/linc --verify-output` 86 passed、`interaction_check=ok`、`lx fmt --check` 通过。

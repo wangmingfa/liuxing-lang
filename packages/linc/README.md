@@ -453,3 +453,5 @@ EAD
 
 - **FPS HUD 左右内边距修复（2026-12-30）**：`lxui/widget.lx::text_intrinsic` 对 mono 文本计入绘制期 +1px 字素间距，修复 HUD 胶囊宽度少算 5px 导致文字偏右；`view/layout.lx::hud_pill_w` 改用 `text_width_spaced(..., 1.0)` 与胶囊宽度一致，设计稿见 §147。
 
+
+- **最近项目支持删除（2026-12-30）**：顶栏项目菜单的最近工作区行悬停时右侧显示 × 删除按钮（指针悬停按钮呈危险色反馈），点击后仅移除该历史记录并持久化到 `recent_workspaces.json`、不打开项目且保持菜单打开。`TabMenuItem` 新增 `delete_action`、`TabMenuState` 新增 `remove_hover` 与行尾删除热区命中，`recent.lx` 新增 `recent_workspaces_without` 纯函数；`interaction_check::check_global_bar` 增加删除纯函数、热区/动作码与危险色像素断言，设计稿见 §148。
