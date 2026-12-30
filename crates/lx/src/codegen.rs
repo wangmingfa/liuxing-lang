@@ -221,8 +221,14 @@ impl CTy {
             CTy::Unit => "void".into(),
             CTy::Named(n) => n.clone(),
             CTy::Ref(inner, mutable) => {
-                let q = if *mutable { "" } else { "const " };
-                format!("{q}{} *", inner.c())
+                if !mutable && matches!(&**inner, CTy::Box(_)) {
+                    // Box 本身在 C 里就是指针：`&Box<T>` 要约束外层 Box 指针
+                    // （`T * const *`），不能写成 `const T **` 把内层也错误加 const。
+                    format!("{} const *", inner.c())
+                } else {
+                    let q = if *mutable { "" } else { "const " };
+                    format!("{q}{} *", inner.c())
+                }
             }
             CTy::Ptr(_) => "void *".into(),
             CTy::Array(elem, _) => elem.c(),
@@ -239,7 +245,13 @@ impl CTy {
             CTy::Future(_) => "lx_future *".into(),
             CTy::DynRef(tr, bs, _) => format!("lx_dyn_{}", dyn_key_of(tr, bs)),
             CTy::DynOwned(tr, bs) => format!("lx_dyn_{}", dyn_key_of(tr, bs)),
-            CTy::Box(inner) => format!("{} *", inner.c()),
+            CTy::Box(inner) => match &**inner {
+                // 递归 `Box<T>` 需要在 T 自身 typedef 完成前就能写成指针类型；
+                // 用 `struct Tag *` 只依赖前向声明 `struct Tag;`，避免循环依赖。
+                CTy::Named(n) => format!("struct {n} *"),
+                CTy::Tuple(items) => format!("struct {} *", tuple_name(items)),
+                _ => format!("{} *", inner.c()),
+            },
         }
     }
 
@@ -22986,11 +22998,12 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                     format!("lx_iter_e_{}_{}", mangle_ty(elem), mangle_ty(err))
                 }
             };
-            let mut chunk = String::new();
+            let mut chunk;
             match item {
                 TdItem::Enum(name) => chunk = self.enum_tag_text(&name),
                 TdItem::Tuple(items) => {
                     let name = tuple_name(&items);
+                    chunk = self.box_forward_decls_for(&items);
                     let _ = write!(chunk, "typedef struct {name} {{");
                     for (i, t) in items.iter().enumerate() {
                         let f = format!("f{i}");
@@ -23001,6 +23014,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 // 泛型实例化可能在生成函数体时新增 struct，typedef 放到这里统一吐
                 TdItem::Struct(name) => {
                     let fields = self.structs[&name].clone();
+                    let tys: Vec<CTy> = fields.iter().map(|(_, t)| t.clone()).collect();
+                    chunk = self.box_forward_decls_for(&tys);
                     let _ = writeln!(chunk, "typedef struct {name} {{");
                     for (fname, fty) in fields {
                         let _ = writeln!(chunk, "    {};", payload_field_decl(&fty, &fname));
@@ -23012,6 +23027,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                         continue;
                     };
                     let name = retarr_name(&t).unwrap_or_default();
+                    chunk = self.box_forward_decls_for(std::slice::from_ref(elem));
                     let _ = writeln!(
                         chunk,
                         "typedef struct {name} {{ {} a[{n}]; }} {name};\n",
@@ -23023,6 +23039,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                     let mk = mangle_ty(&k);
                     let mv = mangle_ty(&v);
                     let name = format!("lx_map_{mk}_{mv}");
+                    chunk = self.box_forward_decls_for(&[k.clone(), v.clone()]);
                     let _ = writeln!(
                         chunk,
                         "typedef struct {name} {{ {} *keys; {} *vals; unsigned char *st; {} *ord; int64_t ordlen; int64_t ordcap; int64_t len; int64_t filled; int64_t cap; }} {name};",
@@ -23036,6 +23053,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                     let mv = mangle_ty(&v);
                     let name = format!("lx_entry_{mk}_{mv}");
                     let mname = format!("lx_map_{mk}_{mv}");
+                    chunk = self.box_forward_decls_for(&[k.clone(), v.clone()]);
                     let _ = writeln!(
                         chunk,
                         "typedef struct {name} {{ {mname} *m; {} key; }} {name};",
@@ -23047,11 +23065,16 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                         None => format!("lx_iter_{}", self.mangle(elem)),
                         Some(er) => format!("lx_iter_e_{}_{}", self.mangle(elem), self.mangle(er)),
                     };
-                    chunk = format!(
+                    let mut tys = vec![elem.clone()];
+                    if let Some(er) = err {
+                        tys.push(er.clone());
+                    }
+                    chunk = self.box_forward_decls_for(&tys);
+                    chunk.push_str(&format!(
                         "typedef struct {{ void *st; bool (*nx)(void *, {} *out); int pk_has; {} pk_buf; int *errf; void *errv; }} {name};\n\n",
                         elem.c(),
                         elem.c()
-                    );
+                    ));
                 }
             }
             if self.split {
@@ -24607,12 +24630,50 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
     }
 
     /// struct / 元组 typedef 的依赖顺序：被引用的类型先定义
+    /// `Box<T>` 在 C 里只是 `struct Tag *`，只需前向声明而不必等 T 的完整 typedef
+    /// 先出现；递归 `Node { next: Box<Node>? }`、互递归结构都靠这里打破顺序环。
+    fn box_forward_decls_for(&self, tys: &[CTy]) -> String {
+        fn collect(t: &CTy, out: &mut Vec<String>) {
+            match t {
+                CTy::Box(inner) => match &**inner {
+                    CTy::Named(n) => out.push(n.clone()),
+                    CTy::Tuple(items) => out.push(tuple_name(items)),
+                    _ => {}
+                },
+                CTy::Array(e, _) => collect(e, out),
+                CTy::Tuple(ts) => {
+                    for x in ts {
+                        collect(x, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut names = Vec::new();
+        for t in tys {
+            collect(t, &mut names);
+        }
+        names.sort();
+        names.dedup();
+        let mut out = String::new();
+        for n in names {
+            let _ = writeln!(out, "struct {n};");
+        }
+        out
+    }
+
     /// 枚举的 C typedef：无载荷变体只带 tag；带载荷的按 union 布局
     fn enum_tag_text(&self, name: &str) -> String {
         let Some(def) = self.enums.get(name) else {
             return String::new();
         };
         let mut out = String::new();
+        let mut payload_tys = Vec::new();
+        for v in &def.variants {
+            payload_tys.extend(v.tuple.iter().cloned());
+            payload_tys.extend(v.named.iter().map(|(_, t)| t.clone()));
+        }
+        out.push_str(&self.box_forward_decls_for(&payload_tys));
         if def
             .variants
             .iter()
@@ -27389,7 +27450,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
             return ("0".into(), None);
         };
         if let ExprKind::Field { base: rbase, name } = &callee.kind {
-            let (b, bt) = self.expr(rbase);
+            let (mut b, bt) = self.expr(rbase);
             if let Some(t) = bt.as_ref() {
                 if matches!(t, CTy::DynRef(..) | CTy::DynOwned(..)) {
                     if let Some(r) = self.call_field_dyn(b, t, name.clone(), args, base.span) {
@@ -27403,8 +27464,22 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                     return ("0".into(), None);
                 }
             }
-            let by_ref = matches!(&bt, Some(CTy::Ref(..)));
-            let recv = bt.unwrap_or(CTy::I32).deref();
+            let mut by_ref = false;
+            let mut base_box = false;
+            let mut recv = bt.clone().unwrap_or(CTy::I32);
+            if let CTy::Ref(inner, _) = &recv {
+                by_ref = true;
+                recv = (**inner).clone();
+                if let CTy::Box(boxed) = recv {
+                    b = format!("(*{b})");
+                    recv = (*boxed).clone();
+                    base_box = true;
+                }
+            } else if let CTy::Box(boxed) = recv {
+                by_ref = true;
+                base_box = true;
+                recv = (*boxed).clone();
+            }
             let Some(ty) = recv.named().map(|s| s.to_string()) else {
                 self.err(
                     "LX0251",
@@ -27427,8 +27502,9 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                 );
                 return ("0".into(), None);
             };
-            return self
-                .emit_async_method_future(&sig, &recv, name, rbase, &b, by_ref, args, base.span);
+            return self.emit_async_method_future(
+                &sig, &recv, name, rbase, &b, by_ref, base_box, args, base.span,
+            );
         }
         let ExprKind::Path(p) = &callee.kind else {
             self.err(
@@ -29961,6 +30037,7 @@ static void __N___clear(__N__ *m) {
         base: &Expr,
         b: &str,
         by_ref: bool,
+        base_box: bool,
         args: &[Expr],
         span: Span,
     ) -> (String, Option<CTy>) {
@@ -29981,7 +30058,11 @@ static void __N___clear(__N__ *m) {
                 if let Some((root, path)) = place_root(base) {
                     self.mark_field_moved(&root, path);
                 }
-                Some(b.to_string())
+                Some(if base_box {
+                    format!("(*{b})")
+                } else {
+                    b.to_string()
+                })
             }
             _ => {
                 let v = if by_ref {
@@ -30102,6 +30183,7 @@ static void __N___clear(__N__ *m) {
         base: &Expr,
         b: &str,
         base_ref: bool,
+        base_box: bool,
         args: &[Expr],
     ) -> String {
         let tyname = ty.c();
@@ -30111,7 +30193,11 @@ static void __N___clear(__N__ *m) {
             if let Some((root, path)) = place_root(base) {
                 self.mark_field_moved(&root, path);
             }
-            b.to_string()
+            if base_box {
+                format!("(*{b})")
+            } else {
+                b.to_string()
+            }
         } else if base_ref {
             // 接收者本身就是引用（`&mut self` 里再调 `&self` 方法），`b` 已经是指针
             b.to_string()
@@ -31475,9 +31561,24 @@ static void __N___clear(__N__ *m) {
                 self.push_drop(out, ty, path, "release", text);
             }
             CTy::Box(inner) => {
-                if self.needs_release(inner) {
+                // `*b` 整体移出（路径为空，或旧式 `*` 段）后 Box 不再释放内容；
+                // 字段部分移出则把子路径透传给内层类型，跳过对应字段。
+                let whole_moved = moved
+                    .iter()
+                    .any(|p| p.is_empty() || (p.len() == 1 && p[0] == "*"));
+                if !whole_moved && self.needs_release(inner) {
                     let inner = (**inner).clone();
-                    self.emit_drop_of(out, &format!("(*{base})"), path, &inner, &[], rep);
+                    let sub: Vec<Vec<String>> = moved
+                        .iter()
+                        .map(|p| {
+                            if p.first().map(String::as_str) == Some("*") {
+                                p[1..].to_vec()
+                            } else {
+                                p.clone()
+                            }
+                        })
+                        .collect();
+                    self.emit_drop_of(out, &format!("(*{base})"), path, &inner, &sub, rep);
                 }
             }
             _ => {}
@@ -38056,7 +38157,10 @@ static void __N___clear(__N__ *m) {
             ExprKind::Unary { op, expr } => match op {
                 UnOp::Not => Some(CTy::Bool),
                 UnOp::Neg => self.peek_ty(expr),
-                UnOp::Deref => self.peek_ty(expr).map(|t| t.deref()),
+                UnOp::Deref => self.peek_ty(expr).map(|t| match t {
+                    CTy::Box(inner) => *inner,
+                    other => other.deref(),
+                }),
                 UnOp::Ref | UnOp::RefMut => {
                     let inner = self.peek_ty(expr)?;
                     if matches!(inner, CTy::Slice(_)) {
@@ -41088,7 +41192,10 @@ static void __N___clear(__N__ *m) {
     }
 
     fn field_of(&self, base: &CTy, name: &str) -> Option<CTy> {
-        let ty = base.deref();
+        let mut ty = base.deref();
+        if let CTy::Box(inner) = ty {
+            ty = (*inner).clone();
+        }
         // 元组字段按位置命名：`.0` → `f0`
         if let CTy::Tuple(items) = &ty {
             if let Ok(i) = name.parse::<usize>() {
@@ -41604,7 +41711,11 @@ static void __N___clear(__N__ *m) {
                 (text, Some(CTy::Ref(Box::new(inner), *op == UnOp::RefMut)))
             }
             UnOp::Deref => {
-                let inner = t.map(|t| t.deref()).unwrap_or(CTy::I32);
+                let inner = match &t {
+                    Some(CTy::Box(inner)) => (**inner).clone(),
+                    Some(t) => t.deref(),
+                    None => CTy::I32,
+                };
                 (format!("(*{x})"), Some(inner))
             }
         }
@@ -42130,12 +42241,29 @@ static void __N___clear(__N__ *m) {
         if ft.is_none() {
             self.err("LX0251", format!("代码生成找不到字段 `{name}`"), e.span);
         }
-        let arrow = matches!(bt, CTy::Ref(..));
-        let fname = match bt.deref() {
+        // 引用和具体 Box 都按指针访问字段；`&Box<T>` 先用其底层指针 `(*b)` 解到 Box。
+        let mut ptr = b;
+        let mut arrow = false;
+        let mut target = bt.clone();
+        if matches!(target, CTy::Ref(..)) {
+            arrow = true;
+            target = target.deref();
+        }
+        if let CTy::Box(inner) = target {
+            arrow = true;
+            if matches!(bt, CTy::Ref(..)) {
+                ptr = format!("(*{ptr})");
+            }
+            target = (*inner).clone();
+        }
+        let fname = match target {
             CTy::Tuple(_) => format!("f{name}"),
             _ => name.clone(),
         };
-        (format!("{b}{}{fname}", if arrow { "->" } else { "." }), ft)
+        (
+            format!("{ptr}{}{fname}", if arrow { "->" } else { "." }),
+            ft,
+        )
     }
 
     fn gen_slice_expr(&mut self, e: &Expr) -> (String, Option<CTy>) {
@@ -47427,14 +47555,29 @@ static void __N___clear(__N__ *m) {
         if let Some(r) = self.try_gen_str_split_collect(base, &name, args, span) {
             return Some(r);
         }
-        let (b, bt) = self.expr(base);
+        let (mut b, bt) = self.expr(base);
         if let Some(t) = bt.as_ref() {
             if matches!(t, CTy::DynRef(..) | CTy::DynOwned(..)) {
                 return self.call_field_dyn(b, t, name, args, span);
             }
         }
-        let by_ref = matches!(&bt, Some(CTy::Ref(..)));
-        let recv = bt.unwrap_or(CTy::I32).deref();
+        let mut by_ref = false;
+        let mut base_box = false;
+        let mut recv = bt.clone().unwrap_or(CTy::I32);
+        if let CTy::Ref(inner, _) = &recv {
+            by_ref = true;
+            recv = (**inner).clone();
+            if let CTy::Box(boxed) = recv {
+                // `&Box<T>`：先解引用拿到 Box 指针，再把 T 作为方法接收者。
+                b = format!("(*{b})");
+                recv = (*boxed).clone();
+                base_box = true;
+            }
+        } else if let CTy::Box(boxed) = recv {
+            by_ref = true;
+            base_box = true;
+            recv = (*boxed).clone();
+        }
         if let Some(r) =
             self.call_field_builtins(recv.clone(), name.clone(), args, span, b.clone(), by_ref)
         {
@@ -47616,7 +47759,9 @@ static void __N___clear(__N__ *m) {
         if matches!(recv, CTy::Vec(_) | CTy::Map(..))
             && let Some((prefix, sig)) = self.instantiate_container_method(&recv, &name, args, span)
         {
-            let out = self.emit_method_call(&prefix, &name, &sig, &recv, base, &b, by_ref, args);
+            let out = self.emit_method_call(
+                &prefix, &name, &sig, &recv, base, &b, by_ref, base_box, args,
+            );
             return Some((out, Some(sig.ret)));
         }
         if let Some(ty) = recv.named().map(|s| s.to_string()) {
@@ -47629,11 +47774,12 @@ static void __N___clear(__N__ *m) {
             if let Some(sig) = self.methods.get(&(prefix.clone(), name.clone())).cloned() {
                 if sig.is_async {
                     return Some(self.emit_async_method_future(
-                        &sig, &recv, &name, base, &b, by_ref, args, span,
+                        &sig, &recv, &name, base, &b, by_ref, base_box, args, span,
                     ));
                 }
-                let out =
-                    self.emit_method_call(&prefix, &name, &sig, &recv, base, &b, by_ref, args);
+                let out = self.emit_method_call(
+                    &prefix, &name, &sig, &recv, base, &b, by_ref, base_box, args,
+                );
                 return Some((out, Some(sig.ret)));
             }
         }
@@ -52760,6 +52906,12 @@ fn place_root(e: &Expr) -> Option<(String, Vec<String>)> {
             path.push(seg);
             Some((root, path))
         }
+        // 具体 Box 的 `*b` / `(*b).f` 与 `b.f` 归到同一套移动记账路径；
+        // 引用解引用也在这里保持原先“记到引用局部量整体”的行为。
+        ExprKind::Unary {
+            op: UnOp::Deref,
+            expr,
+        } => place_root(expr),
         ExprKind::Group(x) => place_root(x),
         _ => None,
     }

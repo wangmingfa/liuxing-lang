@@ -1,0 +1,150 @@
+// 具体 `Box<T>` 的拥有式访问回归：
+// - `*b` 复制读（Copy 标量）与移出（非 Copy），移动后 Box 不重复析构
+// - `b.field` 自动解引用读/写、嵌套字段写、部分字段移动
+// - `b.method()` 自动解引用（`&self`/`&mut self`/按值 `self`）
+// - `&*b` / `&mut *b` 借用、`&Box<T>` / `&mut Box<T>` 形参
+// - 递归结构 `Node { next: Box<Node>? }` 的构造、按值/按引用遍历与析构恰一次
+// - `Box<str>` / `Box<Vec<i64>>` / `Box<i64>` 与 `*b = ...` 整体赋值
+// - `Box<dyn Trait>` 仍只走 trait object 方法分派（负向在 Rust 测试覆盖）
+
+struct Leaf {
+    tag: str,
+}
+
+impl Leaf {
+    fn drop() {
+        println(`drop leaf ${self.tag}`)
+    }
+}
+
+struct BoxedLeaf {
+    tag: str,
+}
+
+impl BoxedLeaf {
+    fn drop() {
+        println(`drop boxed ${self.tag}`)
+    }
+}
+
+struct Counter {
+    n: i64,
+}
+
+impl Counter {
+    fn get(&self): i64 { self.n }
+    fn add(&mut self, x: i64) { self.n = self.n + x }
+}
+
+struct Inner { v: i64 }
+struct Outer { inner: Inner, tail: i64 }
+
+struct Pair {
+    left: Leaf,
+    right: Leaf,
+}
+
+struct Plain { v: i64 }
+
+struct Eater { v: i64 }
+
+impl Eater {
+    fn take(self): i64 { return self.v }
+    fn drop() { println("drop eater") }
+}
+
+struct Node {
+    v: i64,
+    next: Box<Node>?,
+}
+
+impl Node {
+    fn drop() {
+        println("drop node")
+    }
+}
+
+fn sum_node(n: Node): i64 {
+    let v = n.v
+    match n.next {
+        Some(b) => { return v + sum_node(*b) },
+        None => { return v },
+    }
+}
+
+fn total_ref(n: &Node): i64 {
+    match &n.next {
+        Some(b) => { return n.v + total_ref(& * b) },
+        None => { return n.v },
+    }
+}
+
+fn read_box(b: &Box<BoxedLeaf>): str {
+    return b.tag
+}
+
+fn bump_box(b: &mut Box<Counter>) {
+    b.n = b.n + 1
+    b.add(2)
+}
+
+fn main() {
+    let mut c = Box::new(Counter { n: 1 })
+    println(c.get())
+    c.add(4)
+    println(c.n)
+    c.n = 9
+    println(c.n)
+    let r = & * c
+    println(r.get())
+    let m = &mut * c
+    m.add(1)
+    println(c.n)
+
+    let mut v: Box<Vec<i64>> = Box::new(Vec::new())
+    v.push(2)
+    v.push(3)
+    println(v.len())
+    let s: Box<str> = Box::new("hello")
+    println(s.len())
+    let n: Box<i64> = Box::new(5)
+    println(*n + 1)
+
+    let mut o = Box::new(Outer { inner: Inner { v: 1 }, tail: 0 })
+    o.inner.v = 7
+    o.tail = 2
+    println(o.inner.v)
+    println(o.tail)
+
+    let bl = Box::new(BoxedLeaf { tag: "boxed" })
+    println(read_box(&bl))
+    bump_box(&mut c)
+    println(c.n)
+
+    let e = Box::new(Eater { v: 7 })
+    println(e.take())
+
+    let p = Box::new(Pair {
+        left: Leaf { tag: "left" },
+        right: Leaf { tag: "right" },
+    })
+    let l = p.left
+    println(l.tag)
+    println(p.right.tag)
+
+    let moved = Box::new(BoxedLeaf { tag: "moved" })
+    let x = *moved
+    println(x.tag)
+
+    let mut rp = Box::new(Plain { v: 0 })
+    *rp = Plain { v: 9 }
+    println(rp.v)
+
+    let leaf = Node { v: 2, next: None }
+    let mid = Node { v: 3, next: Some(Box::new(leaf)) }
+    let root = Node { v: 1, next: Some(Box::new(mid)) }
+    println(total_ref(&root))
+    let leaf2 = Node { v: 5, next: None }
+    let root2 = Node { v: 4, next: Some(Box::new(leaf2)) }
+    println(sum_node(root2))
+}

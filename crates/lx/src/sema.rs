@@ -6712,12 +6712,19 @@ impl Checker {
                 path.push("[]".to_string());
                 (i, path)
             }),
-            // `*r.a` 与 `(*r).a` 都归到 r 名下的 `*` 路径
+            // `*r.a` 与 `(*r).a` 都归到 r 名下的 `*` 路径；
+            // 具体 `Box<T>` 的解引用按所有权移动记账，直接 `*b` 视作整体，
+            // `(*b).f` 归一成和 `b.f` 相同的字段路径，避免与普通字段移动脱节。
             ExprKind::Unary {
                 op: UnOp::Deref,
                 expr,
             } => self.place_path(expr).map(|(i, mut path)| {
-                path.push("*".to_string());
+                let direct_box = path.is_empty()
+                    && matches!(&self.locals[i].ty, Ty::Named { name, args }
+                        if name == "Box" && args.len() == 1);
+                if !direct_box {
+                    path.push("*".to_string());
+                }
                 (i, path)
             }),
             ExprKind::Group(inner) => self.place_path(inner),
@@ -9709,11 +9716,12 @@ impl Checker {
                 }
                 match inner {
                     Ty::Ref { inner, .. } => (*inner).clone(),
+                    Ty::Named { name, args } if name == "Box" && args.len() == 1 => args[0].clone(),
                     Ty::Error => Ty::Error,
                     other => {
                         self.err(
                             "LX0228",
-                            format!("`*` 只能作用于引用，实际是 {}", other.render()),
+                            format!("`*` 只能作用于引用或具体 Box，实际是 {}", other.render()),
                         );
                         Ty::Error
                     }
@@ -9807,7 +9815,8 @@ impl Checker {
                 Ty::Ref { mutable: false, .. } => {
                     self.err("LX0204", "不能通过共享引用 `&` 修改数据（需要 `&mut`）")
                 }
-                _ => self.err("LX0228", "`*` 只能作用于引用"),
+                Ty::Named { name, .. } if name == "Box" => {}
+                _ => self.err("LX0228", "`*` 只能作用于引用或具体 Box"),
             },
             ExprKind::Group(inner) => self.place_write(inner),
             _ => self.err("LX0203", "这里不是可赋值的目标"),
@@ -15356,6 +15365,7 @@ impl Checker {
                 let t = self.expr_nc(e, None);
                 match t {
                     Ty::Ref { inner, .. } => (*inner).clone(),
+                    Ty::Named { name, args } if name == "Box" && args.len() == 1 => args[0].clone(),
                     Ty::Ptr(_) => {
                         self.err(
                             "LX0326",
@@ -15370,7 +15380,7 @@ impl Checker {
                     other => {
                         self.err(
                             "LX0228",
-                            format!("`*` 只能作用于引用，实际是 {}", other.render()),
+                            format!("`*` 只能作用于引用或具体 Box，实际是 {}", other.render()),
                         );
                         Ty::Error
                     }
@@ -17344,7 +17354,7 @@ impl Checker {
         self.guard_receiver_read = true;
         let recv = self.expr_nc(base, None);
         self.guard_receiver_read = saved_receiver_read;
-        let deref = strip_ref(&recv);
+        let deref = auto_deref_box(&strip_ref(&recv));
         if let Ty::Dyn {
             trait_name,
             bindings,
@@ -21588,7 +21598,7 @@ impl Checker {
 
     /// 不报诊断地查结构体字段类型（供 `h.cb(3)` 回落判断字段是否为函数值）。
     fn struct_field_ty_of(&mut self, base: &Ty, name: &str) -> Option<Ty> {
-        let inner = strip_ref(base);
+        let inner = auto_deref_box(&strip_ref(base));
         if let Ty::Named { name: tn, args } = &inner
             && let Some(info) = self.structs.get(tn).cloned()
             && let Some((_, t)) = info.fields.iter().find(|(n, _)| n == name)
@@ -21607,7 +21617,7 @@ impl Checker {
     }
 
     fn field_ty(&mut self, base: &Ty, name: &str) -> Ty {
-        let inner = strip_ref(base);
+        let inner = auto_deref_box(&strip_ref(base));
         // 元组按位置取字段：`t.0`、`t.1`
         if let Ty::Tuple(items) = &inner {
             if let Ok(i) = name.parse::<usize>() {
@@ -23920,6 +23930,15 @@ fn ty_mentions(t: &Ty, gens: &[String]) -> bool {
 fn strip_ref(t: &Ty) -> Ty {
     match t {
         Ty::Ref { inner, .. } => (**inner).clone(),
+        other => other.clone(),
+    }
+}
+
+/// 具体 `Box<T>` 的成员访问自动解引用到 `T`；`Box<dyn Trait>` 在 lower_ty
+/// 阶段已归到 `Ty::Dyn`，不会进入这里。
+fn auto_deref_box(t: &Ty) -> Ty {
+    match t {
+        Ty::Named { name, args } if name == "Box" && args.len() == 1 => args[0].clone(),
         other => other.clone(),
     }
 }
