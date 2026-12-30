@@ -807,3 +807,99 @@ impl ThemeRuntime {
         return self.animating
     }
 }
+
+/// 主题令牌指纹：供动画底图缓存、damage 等判断“有效主题是否变化”。
+/// 包含配色、字号、圆角、控件高度、间距、动效与禁用透明度。
+pub fn theme_hash(t: &Theme): u64 {
+    let mut h: u64 = 1469598103934665603u64
+    let cs = [
+        t.background,
+        t.foreground,
+        t.surface,
+        t.muted,
+        t.muted_foreground,
+        t.border,
+        t.border_strong,
+        t.accent,
+        t.accent_hover,
+        t.accent_active,
+        t.accent_foreground,
+        t.switch_thumb_off,
+        t.secondary,
+        t.secondary_foreground,
+        t.danger,
+        t.danger_hover,
+        t.danger_active,
+        t.danger_foreground,
+        t.success,
+        t.success_foreground,
+        t.warning,
+        t.warning_foreground,
+        t.ring,
+        t.shadow,
+        t.scrim,
+        t.tooltip,
+        t.tooltip_foreground,
+        t.selection,
+    ]
+    let mut i: usize = 0
+    while i < cs.len() {
+        let c = cs[i]
+        h = theme_hash_f32(theme_hash_f32(theme_hash_f32(theme_hash_f32(h, c.r), c.g), c.b), c.a)
+        i = i + 1
+    }
+    let fs = [
+        t.font_size,
+        t.font_size_sm,
+        t.font_size_heading,
+        t.font_size_title,
+        t.text_scale,
+        t.radius_sm,
+        t.radius,
+        t.radius_lg,
+        t.control_height_sm,
+        t.control_height,
+        t.control_height_lg,
+        t.row_height,
+        t.spacing,
+        t.motion,
+        t.disabled_opacity,
+    ]
+    let mut j: usize = 0
+    while j < fs.len() {
+        h = theme_hash_f32(h, fs[j])
+        j = j + 1
+    }
+    h = theme_hash_bool(h, t.motion_scroll)
+    h = theme_hash_bool(h, t.motion_reorder)
+    h = theme_hash_bool(h, t.motion_popup)
+    h = theme_hash_bool(h, t.motion_feedback)
+    return h
+}
+
+fn theme_hash_mix(h: u64, v: u64): u64 {
+    let rotated = (h << 5) | (h >> 59)
+    return (rotated ^ v) * 5871781006564002453u64
+}
+
+fn theme_hash_bool(h: u64, v: bool): u64 {
+    if v {
+        return theme_hash_mix(h, 1u64)
+    }
+    return theme_hash_mix(h, 0u64)
+}
+
+fn theme_hash_f32(h: u64, v: f32): u64 {
+    let mut x = v
+    if x != x {
+        return theme_hash_mix(h, 0x7ff8000000000000u64)
+    }
+    if x > 1.0e9f32 {
+        x = 1.0e9f32
+    }
+    if x < - 1.0e9f32 {
+        x = -1.0e9f32
+    }
+    let scaled = (x * 1024.0f32) as i64
+    return theme_hash_mix(h, scaled as u64)
+}

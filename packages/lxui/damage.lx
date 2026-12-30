@@ -27,6 +27,7 @@ use @style::Shadow
 use @style::Style
 use @submenu::MenuNode
 use @theme::Theme
+use @theme::theme_hash
 use @widget::Content
 use @widget::ImageFit
 use @widget::ImageScale
@@ -591,73 +592,6 @@ fn hash_content(h0: u64, c: &Content): u64 {
         }
         _ => h
     }
-}
-
-fn theme_hash(t: &Theme): u64 {
-    let mut h: u64 = 1469598103934665603u64
-    let cs = [
-        t.background,
-        t.foreground,
-        t.surface,
-        t.muted,
-        t.muted_foreground,
-        t.border,
-        t.border_strong,
-        t.accent,
-        t.accent_hover,
-        t.accent_active,
-        t.accent_foreground,
-        t.switch_thumb_off,
-        t.secondary,
-        t.secondary_foreground,
-        t.danger,
-        t.danger_hover,
-        t.danger_active,
-        t.danger_foreground,
-        t.success,
-        t.success_foreground,
-        t.warning,
-        t.warning_foreground,
-        t.ring,
-        t.shadow,
-        t.scrim,
-        t.tooltip,
-        t.tooltip_foreground,
-        t.selection,
-    ]
-    let mut i: usize = 0
-    while i < cs.len() {
-        let c = cs[i]
-        h = hash_color(h, &c)
-        i = i + 1
-    }
-    let fs = [
-        t.font_size,
-        t.font_size_sm,
-        t.font_size_heading,
-        t.font_size_title,
-        t.text_scale,
-        t.radius_sm,
-        t.radius,
-        t.radius_lg,
-        t.control_height_sm,
-        t.control_height,
-        t.control_height_lg,
-        t.row_height,
-        t.spacing,
-        t.motion,
-        t.disabled_opacity,
-    ]
-    let mut j: usize = 0
-    while j < fs.len() {
-        h = hash_f32(h, fs[j])
-        j = j + 1
-    }
-    h = hash_bool(h, t.motion_scroll)
-    h = hash_bool(h, t.motion_reorder)
-    h = hash_bool(h, t.motion_popup)
-    h = hash_bool(h, t.motion_feedback)
-    return h
 }
 
 /// 覆盖层可能落墨的逻辑包围盒（组合框候选/子菜单面板/菜单栏下拉/悬停提示）。

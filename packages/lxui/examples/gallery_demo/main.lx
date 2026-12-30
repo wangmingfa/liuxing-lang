@@ -46,6 +46,8 @@ use lxui::hud::hud_embed
 use lxui::layout::BuildCtx
 use lxui::layout::LayoutTree
 use lxui::layout::layout_widget_themed
+use lxui::paint::AnimGlyph
+use lxui::paint::collect_anim_glyphs
 use lxui::paint::painter_draw_line
 use lxui::paint::painter_draw_text
 use lxui::paint::painter_fill_rect
@@ -2755,6 +2757,24 @@ fn main() {
         let _ = gallery_on_event(&mut state, &ev_cb_down)
         let _ = gallery_on_event(&mut state, &ev_cb_up)
         assert(!state.check_autosave)
+        // 动画字形缓存：根使用 with_theme 局部主题覆盖时，收集动画字形必须按覆盖后的有效主题配色，
+        // 且主题指纹变化要让运行时淘汰旧底图（避免深色 loading 按钮内残留浅色底图方块）。
+        state.dark_mode = false
+        state.selected = item_index_of("spinner")
+        state.main_scroll = 0.0f32
+        let lg_root = build_gallery(&state, &gallery_theme(false), WIN_W, WIN_H, 2.0f32)
+        let lg_tree = layout_widget_themed(&lg_root, WIN_W, WIN_H, 2.0f32, &Theme::light())
+        let mut lg: Vec<AnimGlyph> = Vec::new()
+        collect_anim_glyphs(&lg_root, &lg_tree, &Theme::light(), 2.0f32, &mut lg)
+        state.dark_mode = true
+        let dg_root = build_gallery(&state, &gallery_theme(true), WIN_W, WIN_H, 2.0f32)
+        let dg_tree = layout_widget_themed(&dg_root, WIN_W, WIN_H, 2.0f32, &Theme::light())
+        let mut dg: Vec<AnimGlyph> = Vec::new()
+        collect_anim_glyphs(&dg_root, &dg_tree, &Theme::light(), 2.0f32, &mut dg)
+        assert(lg.len() > 0usize && dg.len() == lg.len())
+        assert(lg[0].theme_key != dg[0].theme_key)
+        assert(dg[0].color.r == gallery_theme(true).accent.r && dg[0].color.g == gallery_theme(true).accent.g && dg[0].color.b == gallery_theme(true).accent.b)
+        state.dark_mode = false
         println(`gallery_demo=ok|count=${flat.len()}|categories=${cats.len()}|rendered=${rendered}`)
         return
     }

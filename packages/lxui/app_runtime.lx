@@ -689,6 +689,12 @@ fn same_anim_glyphs(a: &Vec<AnimGlyph>, b: &Vec<AnimGlyph>): bool {
         if x.color.r != y.color.r || x.color.g != y.color.g || x.color.b != y.color.b || x.color.a != y.color.a {
             return false
         }
+        if x.color_dim.r != y.color_dim.r || x.color_dim.g != y.color_dim.g || x.color_dim.b != y.color_dim.b || x.color_dim.a != y.color_dim.a {
+            return false
+        }
+        if x.theme_key != y.theme_key {
+            return false
+        }
         i = i + 1usize
     }
     return true
@@ -848,7 +854,7 @@ fn render_slot_full(slot: &mut RuntimeSlot, now_ms: i64): bool {
     let mut gi = 0usize
     while gi < gn {
         let g = glyphs[gi]
-        paint_anim_glyph(&mut slot.frame_bmp, &g, &theme, sc)
+        paint_anim_glyph(&mut slot.frame_bmp, &g, sc)
         gi = gi + 1usize
     }
     slot.anim_glyphs = glyphs
@@ -916,7 +922,7 @@ fn render_slot_animation(slot: &mut RuntimeSlot, now_ms: i64): bool {
     i = 0usize
     while i < gn {
         let g = slot.anim_glyphs[i]
-        paint_anim_glyph(&mut slot.frame_bmp, &g, &theme, sc)
+        paint_anim_glyph(&mut slot.frame_bmp, &g, sc)
         i = i + 1usize
     }
     slot.anim_partial = true

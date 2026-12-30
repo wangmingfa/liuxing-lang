@@ -77,6 +77,7 @@ use @textlayout::line_visual_order
 use @textlayout::line_x
 use @textlayout::paragraph_rtl
 use @theme::Theme
+use @theme::theme_hash
 use @widget::Content
 use @widget::ImageFit
 use @widget::ImageScale
@@ -3889,6 +3890,10 @@ fn ring_dir(i: u32): (f32, f32) {
 }
 
 fn paint_spinner(bmp: &mut Bitmap, rect: &Rect, frame: u32, theme: &Theme, scale: f32) {
+    paint_spinner_colors(bmp, rect, frame, theme.accent, theme.muted, scale)
+}
+
+fn paint_spinner_colors(bmp: &mut Bitmap, rect: &Rect, frame: u32, active_color: Color, dim_color: Color, scale: f32) {
     if rect.is_empty() {
         return
     }
@@ -3913,7 +3918,7 @@ fn paint_spinner(bmp: &mut Bitmap, rect: &Rect, frame: u32, theme: &Theme, scale
     let mut i: u32 = 0u32
     while i < 8u32 {
         let d = ring_dir(i)
-        let c = if i == active { theme.accent } else { theme.muted }
+        let c = if i == active { active_color } else { dim_color }
         fill_circle(&mut * bmp, &Point::new(cx + d.0 * rr, cy + d.1 * rr), dr, c)
         i = i + 1u32
     }
@@ -4600,11 +4605,24 @@ pub copy struct AnimGlyph {
     pub kind: u8,
     pub rect: Rect,
     pub color: Color,
+    pub color_dim: Color,
+    /// 该字形所在节点生效主题的指纹（含祖先 theme_override），有效主题变化时底图缓存必须失效。
+    pub theme_key: u64,
 }
 
 fn collect_anim_glyphs_walk(w: &Widget, tree: &LayoutTree, cursor: &mut usize, theme: &Theme, scale: f32, out: &mut Vec<AnimGlyph>) {
     let idx = *cursor
     *cursor = idx + 1usize
+    // 与 paint_node 一致：局部主题覆盖作用于本节点及整棵子树，动画字形配色和底图像素都以它为准。
+    let mut local_theme = *theme
+    match &w.theme_override {
+        Some(t) => {
+            local_theme = t
+        }
+        None => {}
+    }
+    let theme = &local_theme
+    let theme_key = theme_hash(theme)
     if idx < tree.nodes.len() {
         // 布局树矩形是逻辑坐标，动画字形几何与 paint_node 一样需要换算到物理像素。
         let rect = srect(&tree.nodes[idx].rect, scale, 0.0f32, 0.0f32)
@@ -4624,7 +4642,7 @@ fn collect_anim_glyphs_walk(w: &Widget, tree: &LayoutTree, cursor: &mut usize, t
                     if w.icon_only {
                         let ix = rect.x + (rect.width - side) / 2.0f32
                         let iy = rect.y + (rect.height - side) / 2.0f32
-                        out.push(AnimGlyph { kind: 0u8, rect: Rect::new(ix, iy, side, side), color: look.fg })
+                        out.push(AnimGlyph { kind: 0u8, rect: Rect::new(ix, iy, side, side), color: look.fg, color_dim: look.fg, theme_key: theme_key })
                     } else {
                         let gap = 6.0f32 * scale
                         let tw = text_width(label, fsize, scale)
@@ -4642,13 +4660,13 @@ fn collect_anim_glyphs_walk(w: &Widget, tree: &LayoutTree, cursor: &mut usize, t
                             start = min_start
                         }
                         let iy = rect.y + (rect.height - side) / 2.0f32
-                        out.push(AnimGlyph { kind: 0u8, rect: Rect::new(start, iy, side, side), color: look.fg })
+                        out.push(AnimGlyph { kind: 0u8, rect: Rect::new(start, iy, side, side), color: look.fg, color_dim: look.fg, theme_key: theme_key })
                     }
                 }
             }
             Content::Spinner { frame, .. } => {
                 if frame == 0u32 && !rect.is_empty() {
-                    out.push(AnimGlyph { kind: 1u8, rect: rect, color: theme.accent })
+                    out.push(AnimGlyph { kind: 1u8, rect: rect, color: theme.accent, color_dim: theme.muted, theme_key: theme_key })
                 }
             }
             _ => {}
@@ -4669,11 +4687,11 @@ pub fn collect_anim_glyphs(root: &Widget, tree: &LayoutTree, theme: &Theme, scal
 }
 
 /// 仅叠加动画字形本身，不重绘背景/边框/文本（配合底图像素缓存实现低开销动画帧）。
-pub fn paint_anim_glyph(bmp: &mut Bitmap, glyph: &AnimGlyph, theme: &Theme, scale: f32) {
+pub fn paint_anim_glyph(bmp: &mut Bitmap, glyph: &AnimGlyph, scale: f32) {
     if glyph.kind == 0u8 {
         paint_button_spinner(bmp, &glyph.rect, glyph.color, scale)
     } else if glyph.kind == 1u8 {
-        paint_spinner(bmp, &glyph.rect, 0u32, theme, scale)
+        paint_spinner_colors(bmp, &glyph.rect, 0u32, glyph.color, glyph.color_dim, scale)
     }
 }
 
