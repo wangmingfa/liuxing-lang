@@ -1024,6 +1024,15 @@ pub struct Editor {
     pub git_blame_window_end: usize,
     /// Git 面板状态（参照 Winc）：左侧 Source Control 视图、底部 Git 日志面板与提交详情。
     pub sidebar_git: bool,
+    /// Source Control 侧栏底部提交区状态（参照 WebStorm：提交信息输入框 + 提交/提交并推送按钮）。
+    pub scm_commit_msg: str,
+    pub scm_commit_focus: bool,
+    pub scm_commit_caret: usize,
+    pub scm_commit_anchor: usize,
+    pub scm_commit_preedit: str,
+    pub scm_commit_caret_on: bool,
+    /// 提交区悬停区域：0 无、1 输入框、2 提交、3 提交并推送。
+    pub scm_commit_hover: i32,
     pub git_log_visible: bool,
     pub git_log_filter_focus: bool,
     /// Git 日志筛选框光标闪烁亮显相位（输入/点击时重置为亮）。
@@ -1529,6 +1538,13 @@ impl Editor {
             git_blame_window_start: 0usize,
             git_blame_window_end: 0usize,
             sidebar_git: false,
+            scm_commit_msg: "",
+            scm_commit_focus: false,
+            scm_commit_caret: 0usize,
+            scm_commit_anchor: 0usize,
+            scm_commit_preedit: "",
+            scm_commit_caret_on: true,
+            scm_commit_hover: 0i32,
             git_log_visible: false,
             git_log_filter_focus: false,
             git_log_caret_on: true,
@@ -7118,9 +7134,342 @@ impl Editor {
         return true
     }
 
+    fn scm_commit_sel_range(&self): (usize, usize) {
+        let q = self.scm_commit_msg
+        let mut a = palette_clamp_byte(q, self.scm_commit_anchor)
+        let mut b = palette_clamp_byte(q, self.scm_commit_caret)
+        if a > b {
+            let t = a
+            a = b
+            b = t
+        }
+        return (a, b)
+    }
+
+    fn scm_commit_insert_raw(&mut self, text: str): bool {
+        if text.len() == 0usize {
+            return false
+        }
+        let q = self.scm_commit_msg
+        let mut a = palette_clamp_byte(q, self.scm_commit_anchor)
+        let mut b = palette_clamp_byte(q, self.scm_commit_caret)
+        if a > b {
+            let t = a
+            a = b
+            b = t
+        }
+        self.scm_commit_msg = q[..a] + text + q[b..]
+        self.scm_commit_caret = a + text.len()
+        self.scm_commit_anchor = self.scm_commit_caret
+        self.scm_commit_preedit = ""
+        self.scm_commit_caret_on = true
+        return true
+    }
+
+    fn scm_commit_type_text(&mut self, text: str): bool {
+        if !self.scm_commit_focus || text.len() == 0usize {
+            return false
+        }
+        let changed = self.scm_commit_insert_raw(text)
+        self.scm_commit_caret_on = true
+        return changed
+    }
+
+    fn scm_commit_backspace(&mut self): bool {
+        if !self.scm_commit_focus {
+            return false
+        }
+        self.scm_commit_preedit = ""
+        self.scm_commit_caret_on = true
+        let q = self.scm_commit_msg
+        let (s, e) = self.scm_commit_sel_range()
+        let mut from = s
+        let mut to = e
+        if from == to {
+            if to == 0usize {
+                return false
+            }
+            from = palette_utf8_prev(q, to)
+        }
+        if from == to {
+            return false
+        }
+        self.scm_commit_msg = q[..from] + q[to..]
+        self.scm_commit_caret = from
+        self.scm_commit_anchor = from
+        return true
+    }
+
+    fn scm_commit_delete_forward(&mut self): bool {
+        if !self.scm_commit_focus {
+            return false
+        }
+        self.scm_commit_preedit = ""
+        self.scm_commit_caret_on = true
+        let q = self.scm_commit_msg
+        let (s, e) = self.scm_commit_sel_range()
+        let mut from = s
+        let mut to = e
+        if from == to {
+            if to >= q.len() {
+                return false
+            }
+            to = palette_utf8_next(q, from)
+        }
+        if from == to {
+            return false
+        }
+        self.scm_commit_msg = q[..from] + q[to..]
+        self.scm_commit_caret = from
+        self.scm_commit_anchor = from
+        return true
+    }
+
+    fn scm_commit_select_all(&mut self): bool {
+        if !self.scm_commit_focus {
+            return false
+        }
+        self.scm_commit_preedit = ""
+        self.scm_commit_anchor = 0usize
+        self.scm_commit_caret = self.scm_commit_msg.len()
+        self.scm_commit_caret_on = true
+        return true
+    }
+
+    fn scm_commit_delete_all(&mut self): bool {
+        if !self.scm_commit_focus {
+            return false
+        }
+        let had = self.scm_commit_msg.len() > 0usize || self.scm_commit_preedit.len() > 0usize
+        self.scm_commit_msg = ""
+        self.scm_commit_caret = 0usize
+        self.scm_commit_anchor = 0usize
+        self.scm_commit_preedit = ""
+        self.scm_commit_caret_on = true
+        return had
+    }
+
+    fn scm_commit_caret_to(&mut self, target: usize, extend: bool): bool {
+        if !self.scm_commit_focus {
+            return false
+        }
+        let q = self.scm_commit_msg
+        let old_caret = palette_clamp_byte(q, self.scm_commit_caret)
+        let old_anchor = palette_clamp_byte(q, self.scm_commit_anchor)
+        let next = palette_clamp_byte(q, target)
+        if extend {
+            if old_anchor == old_caret {
+                self.scm_commit_anchor = old_caret
+            }
+        } else {
+            self.scm_commit_anchor = next
+        }
+        self.scm_commit_caret = next
+        self.scm_commit_preedit = ""
+        self.scm_commit_caret_on = true
+        return old_caret != next || old_anchor != self.scm_commit_anchor
+    }
+
+    fn scm_commit_move_caret(&mut self, delta: i64, extend: bool): bool {
+        if !self.scm_commit_focus {
+            return false
+        }
+        let q = self.scm_commit_msg
+        let (s, e) = self.scm_commit_sel_range()
+        let mut next = palette_clamp_byte(q, self.scm_commit_caret)
+        if !extend && e > s {
+            if delta < 0i64 {
+                next = s
+            } else {
+                next = e
+            }
+        } else if delta < 0i64 {
+            next = palette_utf8_prev(q, next)
+        } else if delta > 0i64 {
+            next = palette_utf8_next(q, next)
+        }
+        return self.scm_commit_caret_to(next, extend)
+    }
+
+    fn scm_commit_line_start(&self): usize {
+        let q = self.scm_commit_msg
+        let mut i = palette_clamp_byte(q, self.scm_commit_caret)
+        while i > 0usize && q[i - 1usize] != 10u8 {
+            i = palette_utf8_prev(q, i)
+        }
+        return i
+    }
+
+    fn scm_commit_line_end(&self): usize {
+        let q = self.scm_commit_msg
+        let mut i = palette_clamp_byte(q, self.scm_commit_caret)
+        while i < q.len() && q[i] != 10u8 {
+            i = palette_utf8_next(q, i)
+        }
+        return i
+    }
+
+    fn scm_commit_home(&mut self, extend: bool): bool {
+        let t = self.scm_commit_line_start()
+        return self.scm_commit_caret_to(t, extend)
+    }
+
+    fn scm_commit_end(&mut self, extend: bool): bool {
+        let t = self.scm_commit_line_end()
+        return self.scm_commit_caret_to(t, extend)
+    }
+
+    fn scm_commit_move_line(&mut self, delta: i64, extend: bool): bool {
+        if !self.scm_commit_focus {
+            return false
+        }
+        let q = self.scm_commit_msg
+        let caret = palette_clamp_byte(q, self.scm_commit_caret)
+        let ls = self.scm_commit_line_start()
+        let le = self.scm_commit_line_end()
+        let col = caret - ls
+        if delta < 0i64 {
+            if ls == 0usize {
+                return self.scm_commit_caret_to(0usize, extend)
+            }
+            let pe = ls - 1usize
+            let mut ps = pe
+            while ps > 0usize && q[ps - 1usize] != 10u8 {
+                ps = palette_utf8_prev(q, ps)
+            }
+            let mut target = ps
+            let mut i = 0usize
+            while target < pe && i < col {
+                target = palette_utf8_next(q, target)
+                i = i + 1usize
+            }
+            return self.scm_commit_caret_to(target, extend)
+        }
+        if le >= q.len() {
+            return self.scm_commit_caret_to(q.len(), extend)
+        }
+        let ns = le + 1usize
+        let mut ne = ns
+        while ne < q.len() && q[ne] != 10u8 {
+            ne = palette_utf8_next(q, ne)
+        }
+        let mut target = ns
+        let mut i = 0usize
+        while target < ne && i < col {
+            target = palette_utf8_next(q, target)
+            i = i + 1usize
+        }
+        return self.scm_commit_caret_to(target, extend)
+    }
+
+    fn scm_commit_mouse_down(&mut self, pos: usize, shift: bool, click_count: i32): bool {
+        let q = self.scm_commit_msg
+        let p = palette_clamp_byte(q, pos)
+        self.scm_commit_focus = true
+        if click_count >= 3i32 {
+            self.scm_commit_anchor = 0usize
+            self.scm_commit_caret = q.len()
+        } else if click_count == 2i32 {
+            let (ws, we) = palette_word_bounds(q, p)
+            self.scm_commit_anchor = ws
+            self.scm_commit_caret = we
+        } else if shift {
+            self.scm_commit_caret = p
+        } else {
+            self.scm_commit_caret = p
+            self.scm_commit_anchor = p
+        }
+        self.scm_commit_preedit = ""
+        self.scm_commit_caret_on = true
+        return true
+    }
+
+    fn scm_commit_drag_to(&mut self, pos: usize): bool {
+        if !self.scm_commit_focus {
+            return false
+        }
+        let q = self.scm_commit_msg
+        let p = palette_clamp_byte(q, pos)
+        if p == self.scm_commit_caret {
+            return false
+        }
+        self.scm_commit_caret = p
+        self.scm_commit_caret_on = true
+        return true
+    }
+
+    fn scm_commit_ime(&mut self, preedit: str, commit: str): bool {
+        if !self.scm_commit_focus {
+            return false
+        }
+        let mut changed = false
+        if commit.len() > 0usize {
+            self.scm_commit_preedit = ""
+            let inserted = self.scm_commit_insert_raw(commit)
+            if inserted {
+                changed = true
+            }
+        } else if self.scm_commit_preedit != preedit {
+            self.scm_commit_preedit = preedit
+            changed = true
+        }
+        self.scm_commit_caret_on = true
+        return changed
+    }
+
+    fn scm_commit_blur(&mut self): bool {
+        let changed = self.scm_commit_focus || self.scm_commit_preedit.len() > 0usize
+        self.scm_commit_focus = false
+        self.scm_commit_preedit = ""
+        return changed
+    }
+
+    fn scm_commit_submit(&mut self, push: bool): bool {
+        let msg = self.scm_commit_msg.trim()
+        if msg.len() == 0usize {
+            self.status = "Commit message is empty"
+            return true
+        }
+        if !self.git.available {
+            self.refresh_git()
+        }
+        if !self.git.available {
+            self.status = "Not a git repository"
+            return true
+        }
+        if @git::git_staged_count(&self.git) == 0i64 {
+            self.refresh_git()
+            if @git::git_staged_count(&self.git) == 0i64 {
+                self.status = "Nothing staged to commit"
+                return true
+            }
+        }
+        let root = self.workspace.root
+        git_commit(root, msg) or { {
+                self.status = "Commit failed: " + e
+                return true
+            } }
+        {
+            self.scm_commit_msg = ""
+            self.scm_commit_caret = 0usize
+            self.scm_commit_anchor = 0usize
+            self.scm_commit_preedit = ""
+            self.scm_commit_caret_on = true
+            self.refresh_git()
+            self.status = "Committed: " + msg
+            if push {
+                let _ = self.schedule_global_project_push()
+            }
+            return true
+        }
+    }
+
     fn git_source_control_action(&mut self): bool {
         if self.sidebar_git {
             self.sidebar_git = false
+            self.scm_commit_focus = false
+            self.scm_commit_preedit = ""
+            self.scm_commit_hover = 0i32
             self.status = "Explorer"
             return true
         }

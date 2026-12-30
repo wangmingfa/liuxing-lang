@@ -1,6 +1,7 @@
 // Linc 视图模块 @view::scroll：滚动区域判定、各区域滚动度量与滚动条几何/命中/拖拽。
 
 use @editor::Editor
+use @view::layout::sidebar_list_height
 use @view::layout::CHROME_H
 use @view::layout::EDITOR_PAD
 use @view::layout::ISLAND_MARGIN
@@ -78,12 +79,7 @@ pub fn sidebar_scroll_height(height: f32): f32 {
 
 /// 带编辑器状态的侧栏滚动视口高度：Git 日志独立岛可见时，侧栏岛与内容一起收缩让位并留 ISLAND_GAP。
 pub fn sidebar_scroll_height_ed(ed: &Editor, height: f32): f32 {
-    let main_h = workspace_height(height) - CHROME_H - git_log_reserve(ed, height)
-    let inner = main_h - SIDEBAR_PAD * 2.0f32
-    if inner < 0.0f32 {
-        return 0.0f32
-    }
-    return inner
+    return sidebar_list_height(ed, height)
 }
 
 /// 侧栏文件树内容高度（每项固定 `SIDEBAR_ITEM_H`，列间距 0）。

@@ -1692,3 +1692,10 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **布局**：左侧 Source Control 侧栏不再显示顶部分支行（应用顶栏已显示当前分支），`scm_rows` 首行直接是 `SCM_SECTION_CHANGES`；更改分组标题改为 WebStorm 风格「更改 N 个文件」，其后依次为文件行、工作树、储藏与最近提交入口。`HitTarget::ScmBranch` 与 `app.lx` 分支行点击分发同步移除；移除后行索引整体上移，`hit_test` 文件行命中与回归断言同步更新。
 - **行内排布**：SCM 行文本从默认 `w_fill` 的 `plain_span_widget` 改为自适应宽度 `status_span_widget`，修复文件状态字母与路径等相邻文本被均分拉伸的问题，状态字母与路径紧凑相邻，更接近 WebStorm 的提交列表观感。
 - **回归**：`interaction_check::check_git_panels` 断言 `scm_rows` 首行为 `SCM_SECTION_CHANGES`、第二行为 `SCM_FILE`，第 0 行命中 `ScmStatic`（不再命中分支行），第 1 行命中 `ScmFile(0)`；验证 `lx check packages/linc --verify-output`、`interaction_check=ok`、`lx fmt --check` 干净。
+
+## 135. 2026-12-30 Source Control 侧栏底部提交区（WebStorm 风格）
+
+- **布局**：`view/layout.lx` 新增 `SCM_COMMIT_PANEL_H=110` 等提交区几何常量与 `scm_commit_panel_top`/`scm_commit_input_rect`/`scm_commit_button_rects`；`view/scroll.lx::sidebar_scroll_height_ed` 改取 `sidebar_list_height`，使 SCM 列表滚动视口和滚动条扣除底部提交区高度、不覆盖输入框与按钮。`view/sidebar/children.lx` 在 `sidebar_git` 时以纵向 column 固定上方滚动列表 + 下方提交面板（顶部分隔线 + 8px 内边距）。
+- **输入框**：提交信息框多行输入，视觉复用 lxui `Widget::textarea_value`（主题输入框底色/边框、自动换行、选区、IME 预编辑），叠加聚焦/悬停强调色描边与 1px 闪烁光标（因 Linc 尚未接入 lxui dispatch，选区/光标几何由宿主按同一文本宽度口径 overlay）；`Editor` 新增 `scm_commit_msg/scm_commit_caret/anchor/preedit/hover` 等状态与输入、IME、选区、鼠标定位、双击选词、三击全选、拖拽选区和光标逐行移动方法。`keymap.lx::handle_scm_commit_key` 在聚焦提交框时优先处理 Cmd/Ctrl+A 全选、Cmd/Ctrl+Backspace 清空、Cmd/Ctrl+Enter 提交、Esc 失焦、Enter 换行及编辑按键；`app.lx` 同步接入 IME、鼠标悬停、点击/拖拽选区与光标闪烁 tick，并阻止编辑区/终端/Vim 抢占。
+- **按钮与提交**：输入框下方同宽平铺「提交」「提交并推送」按钮（复用 lxui `Widget::button` 加悬停蒙层），`HitTarget` 新增 `ScmCommitInput/ScmCommitButton/ScmCommitPushButton`，`view/hit_test.lx` 优先命中提交区。`Editor.scm_commit_submit(push)` 校验空消息/非仓库/无暂存区后调用 `git_commit`，成功后清空输入、刷新 SCM 并写状态 `Committed: <消息>`，`push=true` 时继续调度异步全局推送（状态 `正在推送…` → `已推送到远程`）。
+- **回归**：`interaction_check::check_scm_commit_panel` 在临时仓库 + bare remote 上验证 SCM 列表高度扣除提交区、输入框/两按钮 hover 与命中、普通输入、IME、Cmd+A/选区替换/Cmd+Backspace 清空、双击选词与 Esc 失焦，并实际执行一次提交与一次提交并推送（核对本地提交主题、远端提交及状态栏）。验证：`lx check packages/linc --verify-output` 81 passed、`interaction_check=ok`、`lx fmt --check` 干净。

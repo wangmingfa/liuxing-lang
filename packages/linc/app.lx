@@ -145,6 +145,8 @@ use @view::scroll::scrollbar_offset_for_y
 use @view::scroll::terminal_scrollbar_geom
 use @view::scroll::terminal_scrollbar_hit
 use @view::sidebar::rows::sidebar_index_at_height
+use @view::sidebar::scm::scm_commit_hover_at
+use @view::sidebar::scm::scm_commit_byte_at
 use @view::layout::sidebar_items_top
 use @view::scroll::sidebar_max_scroll
 use @view::scroll::sidebar_scroll_height_ed
@@ -888,6 +890,10 @@ fn linc_on_tick(st: &mut LincState, now_ms: i64): TickResult {
             st.ed.git_log_caret_on = next_git_log_caret
             render_needed = true
         }
+        if st.ed.sidebar_git && st.ed.scm_commit_focus {
+            st.ed.scm_commit_caret_on = !st.ed.scm_commit_caret_on
+            render_needed = true
+        }
     }
     let sidebar_anim_was_active = st.ed.sidebar_anim_active
     let sidebar_anim_step = st.ed.step_sidebar_anim(now_ms)
@@ -1142,7 +1148,8 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             ime_term_focused = true
         }
         let find_input_focused = st.ed.find.open && st.ed.find.focus != FIND_FOCUS_NONE && !st.ed.is_palette_open()
-        if !ime_term_focused && !st.ed.is_palette_open() && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !st.ed.git_log_filter_focus && !find_input_focused {
+        let scm_commit_focused = st.ed.sidebar_git && st.ed.scm_commit_focus
+        if !ime_term_focused && !st.ed.is_palette_open() && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !st.ed.git_log_filter_focus && !st.ed.scm_commit_focus && !find_input_focused {
             st.ed.editor_focused = true
         }
         let ime_changed = if st.ed.settings_open || st.ed.tab_menu.open || st.ed.editor_menu.open {
@@ -1160,6 +1167,9 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 }
             }
             did
+        } else if scm_commit_focused {
+            let commit_changed = st.ed.scm_commit_ime(preedit, commit)
+            commit_changed
         } else if st.ed.git_log_visible && st.ed.git_log_filter_focus {
             st.ed.git_log_filter_ime(preedit, commit)
         } else if ime_term_focused {
@@ -1189,7 +1199,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         let cmd = (mods & MOD_CMD) != 0
         let text = ev.text
         let find_input_focused = st.ed.find.open && st.ed.find.focus != FIND_FOCUS_NONE && !st.ed.is_palette_open()
-        if !cmd && !st.ed.is_palette_open() && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !st.ed.git_log_filter_focus && !(st.ed.git_log_visible && !st.ed.editor_focused) && !find_input_focused {
+        if !cmd && !st.ed.is_palette_open() && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !st.ed.git_log_filter_focus && !st.ed.scm_commit_focus && !(st.ed.git_log_visible && !st.ed.editor_focused) && !find_input_focused {
             st.ed.editor_focused = true
         }
         let tab_menu_was_open = st.ed.tab_menu.open
@@ -1203,7 +1213,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         let mut key_changed = st.ed.clear_mouse_hover()
         let kti = st.ed.terminal_active
         let mut term_active = false
-        if !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !st.ed.git_log_filter_focus && kti < st.ed.terminals.len() && st.ed.terminals[kti].visible && st.ed.terminals[kti].focused {
+        if !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !st.ed.git_log_filter_focus && !st.ed.scm_commit_focus && kti < st.ed.terminals.len() && st.ed.terminals[kti].visible && st.ed.terminals[kti].focused {
             term_active = true
         }
         if term_active {
@@ -1235,7 +1245,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             }
         } else {
             let mut vim_owned = false
-            if st.ed.vim_enabled && !cmd && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !st.ed.git_log_filter_focus && !find_input_focused {
+            if st.ed.vim_enabled && !cmd && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !st.ed.git_log_filter_focus && !st.ed.scm_commit_focus && !find_input_focused {
                 let token = vim_key_token(code, text)
                 if st.ed.vim.mode == VIM_INSERT {
                     if code == 53 {
@@ -2045,6 +2055,16 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                         changed = true
                     }
                     let target = hit_test_in_height(&st.ed, mx, my, cur_w as f32, cur_h as f32)
+                    let mut keep_scm_commit = false
+                    match target {
+                        HitTarget::ScmCommitInput | HitTarget::ScmCommitButton | HitTarget::ScmCommitPushButton => { keep_scm_commit = true },
+                        _ => {}
+                    }
+                    if !keep_scm_commit && st.ed.scm_commit_focus {
+                        if st.ed.scm_commit_blur() {
+                            changed = true
+                        }
+                    }
                     match target {
                         HitTarget::GlobalProject => {
                             st.dragging = false
@@ -2123,6 +2143,41 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                         HitTarget::ScmWorktree(_) | HitTarget::ScmStatic => {
                             st.dragging = false
                             changed = false
+                        }
+                        HitTarget::ScmCommitInput => {
+                            st.ed.editor_focused = false
+                            st.ed.terminal_blur()
+                            st.ed.git_log_filter_focus = false
+                            let pos = scm_commit_byte_at(&st.ed, mx, my, cur_h as f32)
+                            let click_now = monotonic_ms()
+                            let click_count = next_click_count(st.click_prev_ms, st.click_prev_x, st.click_prev_y, st.click_prev_count, click_now, mx, my)
+                            st.click_prev_ms = click_now
+                            st.click_prev_x = mx
+                            st.click_prev_y = my
+                            st.click_prev_count = click_count
+                            let shift_down = (ev.modifiers & MOD_SHIFT) != 0
+                            if st.ed.scm_commit_mouse_down(pos, shift_down, click_count) {
+                                changed = true
+                            }
+                            st.ed.scm_commit_hover = 1i32
+                            st.dragging = true
+                            st.drag_select_mode = 9i32
+                        }
+                        HitTarget::ScmCommitButton => {
+                            st.dragging = false
+                            st.drag_select_mode = 0i32
+                            st.ed.scm_commit_hover = 2i32
+                            if st.ed.scm_commit_submit(false) {
+                                changed = true
+                            }
+                        }
+                        HitTarget::ScmCommitPushButton => {
+                            st.dragging = false
+                            st.drag_select_mode = 0i32
+                            st.ed.scm_commit_hover = 3i32
+                            if st.ed.scm_commit_submit(true) {
+                                changed = true
+                            }
                         }
                         HitTarget::InlineBlame => {
                             // 内联 blame 区域与行尾虚拟空白重叠：按下时不立即打开 Git 日志，
@@ -2441,6 +2496,11 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 if st.ed.set_sidebar_hover(hover_idx) {
                     changed = true
                 }
+                let commit_hover = scm_commit_hover_at(&st.ed, mx, my, cur_h as f32)
+                if st.ed.scm_commit_hover != commit_hover {
+                    st.ed.scm_commit_hover = commit_hover
+                    changed = true
+                }
                 let ib_hover = inline_blame_hit_at(&st.ed, mx, my, cur_w as f32)
                 if st.ed.set_inline_blame_hover(ib_hover, mx, my) {
                     changed = true
@@ -2573,6 +2633,11 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                     changed = true
                 }
             }
+        } else if mkind == MOUSE_DRAG && st.dragging && st.drag_select_mode == 9i32 {
+            let pos = scm_commit_byte_at(&st.ed, mx, my, cur_h as f32)
+            if st.ed.scm_commit_drag_to(pos) {
+                changed = true
+            }
         } else if mkind == MOUSE_DRAG && st.dragging && st.drag_select_mode == 4i32 {
             let qpos = palette_query_caret_at_x(&st.ed, cur_w as f32, mx)
             if st.ed.palette_drag_to(qpos) {
@@ -2615,6 +2680,14 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         } else if mkind == MOUSE_UP {
             st.dragging = false
             st.scroll_drag_mode = 0i32
+            if st.drag_select_mode == 9i32 {
+                st.drag_select_mode = 0i32
+            }
+            let up_commit_hover = scm_commit_hover_at(&st.ed, mx, my, cur_h as f32)
+            if st.ed.scm_commit_hover != up_commit_hover {
+                st.ed.scm_commit_hover = up_commit_hover
+                changed = true
+            }
             if st.island_resize_mode != 0i32 {
                 st.island_resize_mode = 0i32
                 st.ed.island_resize_active = false

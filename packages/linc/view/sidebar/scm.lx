@@ -21,8 +21,18 @@ use lxui::dsl::tabs
 use lxui::dsl::text
 use lxui::dsl::transition
 use lxui::theme::Theme
+use lxui::font::text_width
+use lxui::style::Style
 use lxui::widget::Widget
 use @view::layout::SIDEBAR_ITEM_H
+use @view::layout::SCM_COMMIT_PANEL_H
+use @view::layout::SCM_COMMIT_INPUT_H
+use @view::layout::SCM_COMMIT_BUTTON_H
+use @view::layout::SCM_COMMIT_BTN_GAP
+use @view::layout::scm_commit_panel_top
+use @view::layout::scm_commit_input_rect
+use @view::layout::scm_commit_button_rects
+use @view::layout::in_sidebar_x
 use @view::layout::SIDEBAR_ROW_PAD_R
 use @view::widgets::ellipsize_chars
 use @view::widgets::status_span_widget
@@ -174,4 +184,242 @@ pub fn build_scm_nodes(ed: &Editor, theme: &Theme): Vec<Widget> {
         ri = ri + 1usize
     }
     return nodes
+}
+
+const SCM_COMMIT_FONT_SIZE: f32 = 14.0f32
+const SCM_COMMIT_LINE_H: f32 = 16.8f32
+const SCM_COMMIT_TEXT_PAD_X: f32 = 8.0f32
+const SCM_COMMIT_TEXT_PAD_Y: f32 = 6.0f32
+
+/// 提交区悬停区域：0 无、1 输入框、2 提交、3 提交并推送。
+pub fn scm_commit_hover_at(ed: &Editor, x: f32, y: f32, height: f32): i32 {
+    if !ed.sidebar_git || !ed.show_sidebar || !in_sidebar_x(ed, x) {
+        return 0i32
+    }
+    if y < scm_commit_panel_top(ed, height) {
+        return 0i32
+    }
+    let (ix, iy, iw, ih) = scm_commit_input_rect(ed, height)
+    if x >= ix && x <= ix + iw && y >= iy && y <= iy + ih {
+        return 1i32
+    }
+    let (b1, b2) = scm_commit_button_rects(ed, height)
+    if x >= b1.0 && x <= b1.0 + b1.2 && y >= b1.1 && y <= b1.1 + b1.3 {
+        return 2i32
+    }
+    if x >= b2.0 && x <= b2.0 + b2.2 && y >= b2.1 && y <= b2.1 + b2.3 {
+        return 3i32
+    }
+    return 0i32
+}
+
+/// 提交信息文本在输入框内的光标坐标（相对输入框左上角，逻辑像素），按字符宽度自动换行。
+pub fn scm_commit_caret_xy(text: str, byte_pos: usize, input_w: f32): (f32, f32) {
+    let mut wrap_w = input_w - SCM_COMMIT_TEXT_PAD_X * 2.0f32
+    if wrap_w < 1.0f32 {
+        wrap_w = 1.0f32
+    }
+    let mut pos = byte_pos
+    if pos > text.len() {
+        pos = text.len()
+    }
+    let cs: Vec<char> = text.chars().collect()
+    let mut bi = 0usize
+    let mut x = 0.0f32
+    let mut line = 0i32
+    let mut idx = 0usize
+    if pos == 0usize {
+        return (SCM_COMMIT_TEXT_PAD_X, SCM_COMMIT_TEXT_PAD_Y)
+    }
+    while idx < cs.len() {
+        if bi >= pos {
+            break
+        }
+        let c = cs[idx]
+        let mut one: Vec<char> = Vec::new()
+        one.push(c)
+        let piece = str::from_chars(one)
+        if c == '\n' {
+            line = line + 1i32
+            x = 0.0f32
+            bi = bi + piece.len()
+            idx = idx + 1usize
+            continue
+        }
+        let cw = text_width(piece, SCM_COMMIT_FONT_SIZE, 1.0f32)
+        if x > 0.0f32 && x + cw > wrap_w {
+            line = line + 1i32
+            x = 0.0f32
+        }
+        x = x + cw
+        bi = bi + piece.len()
+        idx = idx + 1usize
+    }
+    return (SCM_COMMIT_TEXT_PAD_X + x, SCM_COMMIT_TEXT_PAD_Y + (line as f32) * SCM_COMMIT_LINE_H)
+}
+
+/// 点击坐标换算为提交信息的字节偏移（自动按换行与折行映射）。
+pub fn scm_commit_byte_at(ed: &Editor, mx: f32, my: f32, height: f32): usize {
+    let txt = ed.scm_commit_msg
+    if txt.len() == 0usize {
+        return 0usize
+    }
+    let (ix, iy, iw, ih) = scm_commit_input_rect(ed, height)
+    let mut wrap_w = iw - SCM_COMMIT_TEXT_PAD_X * 2.0f32
+    if wrap_w < 1.0f32 {
+        wrap_w = 1.0f32
+    }
+    let tx = mx - ix - SCM_COMMIT_TEXT_PAD_X
+    let mut target_line = ((my - iy - SCM_COMMIT_TEXT_PAD_Y) / SCM_COMMIT_LINE_H) as i32
+    if target_line < 0i32 {
+        target_line = 0i32
+    }
+    let cs: Vec<char> = txt.chars().collect()
+    let mut best = 0usize
+    let mut best_d = 99999999.0f32
+    let mut bi = 0usize
+    let mut x = 0.0f32
+    let mut line = 0i32
+    // 初始边界：偏移 0。
+    let dx0 = if x > tx { x - tx } else { tx - x }
+    let dl0 = if line > target_line { line - target_line } else { target_line - line }
+    best_d = (dl0 as f32) * 10000.0f32 + dx0
+    let mut idx = 0usize
+    while idx < cs.len() {
+        let c = cs[idx]
+        let mut one: Vec<char> = Vec::new()
+        one.push(c)
+        let piece = str::from_chars(one)
+        if c == '\n' {
+            line = line + 1i32
+            x = 0.0f32
+            bi = bi + piece.len()
+            let dx = if x > tx { x - tx } else { tx - x }
+            let dl = if line > target_line { line - target_line } else { target_line - line }
+            let d = (dl as f32) * 10000.0f32 + dx
+            if d < best_d {
+                best_d = d
+                best = bi
+            }
+            idx = idx + 1usize
+            continue
+        }
+        let cw = text_width(piece, SCM_COMMIT_FONT_SIZE, 1.0f32)
+        if x > 0.0f32 && x + cw > wrap_w {
+            line = line + 1i32
+            x = 0.0f32
+            let dxw = if x > tx { x - tx } else { tx - x }
+            let dlw = if line > target_line { line - target_line } else { target_line - line }
+            let dw = (dlw as f32) * 10000.0f32 + dxw
+            if dw < best_d {
+                best_d = dw
+                best = bi
+            }
+        }
+        x = x + cw
+        bi = bi + piece.len()
+        let dx = if x > tx { x - tx } else { tx - x }
+        let dl = if line > target_line { line - target_line } else { target_line - line }
+        let d = (dl as f32) * 10000.0f32 + dx
+        if d < best_d {
+            best_d = d
+            best = bi
+        }
+        idx = idx + 1usize
+    }
+    return best
+}
+
+fn scm_commit_button_widget(label: str, w: f32, hovered: bool, theme: &Theme): Widget {
+    let mut btn = Widget::button(label, "primary")
+    btn.style = Style::row().w(w).h(SCM_COMMIT_BUTTON_H).rounded(6.0f32).justify_center().items_center()
+    if !hovered {
+        return btn
+    }
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(btn)
+    let overlay_style = Style::row().absolute().left(0.0f32).top(0.0f32).w(w).h(SCM_COMMIT_BUTTON_H).rounded(6.0f32).bg(Color::white().alpha(0.14f32))
+    kids.push(Widget::container(overlay_style, Vec::new()))
+    return Widget::container(Style::stack().w(w).h(SCM_COMMIT_BUTTON_H), kids)
+}
+
+fn scm_commit_input_widget(ed: &Editor, theme: &Theme, w: f32): Widget {
+    let input_w = if w < 0.0f32 { 0.0f32 } else { w }
+    let mut ta = Widget::textarea_value(ed.scm_commit_msg, "提交信息", SCM_COMMIT_INPUT_H)
+    ta.style = Style::default().w(input_w).h(SCM_COMMIT_INPUT_H).rounded(6.0f32)
+    ta.preedit = ed.scm_commit_preedit
+    ta.preedit_at = ed.scm_commit_caret
+    let (s, e) = ed.scm_commit_sel_range()
+    if ed.scm_commit_focus && e > s && ed.scm_commit_preedit.len() == 0usize {
+        ta.sel_start = s
+        ta.sel_end = e
+    } else {
+        ta.sel_start = 0usize
+        ta.sel_end = 0usize
+    }
+    ta.scroll_y = 0i32
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(ta)
+    let mut border_color = Color::transparent()
+    let mut has_border = false
+    if ed.scm_commit_focus {
+        border_color = theme.accent
+        has_border = true
+    } else if ed.scm_commit_hover == 1i32 {
+        border_color = theme.foreground.alpha(0.28f32)
+        has_border = true
+    }
+    if has_border {
+        let border_style = Style::default().absolute().left(0.0f32).top(0.0f32).w(input_w).h(SCM_COMMIT_INPUT_H).rounded(6.0f32).border(1.0f32, border_color)
+        kids.push(Widget::container(border_style, Vec::new()))
+    }
+    if ed.scm_commit_focus && ed.scm_commit_caret_on {
+        let q = ed.scm_commit_msg
+        let caret = ed.scm_commit_caret
+        if caret > q.len() {
+            // 插入符索引在同步路径外保持合法，越界时退回末尾。
+        }
+        let mut c = caret
+        if c > q.len() {
+            c = q.len()
+        }
+        let mut composed = q[..c] + ed.scm_commit_preedit + q[c..]
+        let mut cpos = c + ed.scm_commit_preedit.len()
+        if cpos > composed.len() {
+            cpos = composed.len()
+        }
+        let (cx, cy) = scm_commit_caret_xy(composed, cpos, input_w)
+        let max_cy = SCM_COMMIT_INPUT_H - SCM_COMMIT_TEXT_PAD_Y * 2.0f32 - SCM_COMMIT_LINE_H
+        let mut draw_y = cy
+        if draw_y > max_cy {
+            draw_y = max_cy
+        }
+        if draw_y < SCM_COMMIT_TEXT_PAD_Y {
+            draw_y = SCM_COMMIT_TEXT_PAD_Y
+        }
+        let caret_color = theme.foreground
+        kids.push(single(ui`<boxed absolute left="${cx}" top="${draw_y}" w="1" h="14" bg="${caret_color}"/>`))
+    }
+    return Widget::container(Style::stack().w(input_w).h(SCM_COMMIT_INPUT_H), kids)
+}
+
+/// Source Control 侧栏底部提交区（参照 WebStorm）：顶部细分隔线 + 提交信息输入框 + 提交/提交并推送按钮。
+pub fn build_scm_commit_panel(ed: &Editor, height: f32, theme: &Theme): Widget {
+    let mut panel_kids: Vec<Widget> = Vec::new()
+    let sep_style = Style::row().w_fill().h(1.0f32).bg(theme.foreground.alpha(0.08f32))
+    panel_kids.push(Widget::container(sep_style, Vec::new()))
+    let (ix, iy, iw, ih) = scm_commit_input_rect(ed, height)
+    let input = scm_commit_input_widget(ed, theme, iw)
+    let (b1, b2) = scm_commit_button_rects(ed, height)
+    let mut btns: Vec<Widget> = Vec::new()
+    btns.push(scm_commit_button_widget("提交", b1.2, ed.scm_commit_hover == 2i32, theme))
+    btns.push(scm_commit_button_widget("提交并推送", b2.2, ed.scm_commit_hover == 3i32, theme))
+    let btn_row = single(ui`<container direction="row" w="${iw}" h="${SCM_COMMIT_BUTTON_H}" gap="${SCM_COMMIT_BTN_GAP}">...${btns}</container>`)
+    let mut body_kids: Vec<Widget> = Vec::new()
+    body_kids.push(input)
+    body_kids.push(btn_row)
+    let body_style = Style::column().w_fill().pt(8.0f32).pb(9.0f32).pl(8.0f32).pr(8.0f32).gap(6.0f32)
+    panel_kids.push(Widget::container(body_style, body_kids))
+    let panel_style = Style::column().w_fill().h(SCM_COMMIT_PANEL_H).gap(0.0f32)
+    return Widget::container(panel_style, panel_kids)
 }

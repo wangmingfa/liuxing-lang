@@ -31,7 +31,9 @@ use @view::layout::SIDEBAR_ITEM_H
 use @view::layout::SIDEBAR_ROW_PAD_L
 use @view::layout::SIDEBAR_ROW_PAD_R
 use @view::scroll::sidebar_scrollbar_geom
+use @view::scroll::sidebar_scroll_height_ed
 use @view::sidebar::scm::build_scm_nodes
+use @view::sidebar::scm::build_scm_commit_panel
 use @view::widgets::file_monogram_widget
 use @view::widgets::plain_span_widget
 
@@ -87,10 +89,21 @@ pub fn build_sidebar_children(ed: &Editor, height: f32, scale: f32, theme: &Them
     // “EXPLORER”标题移到沉浸式顶栏（与交通灯/折叠按钮同一行），文件树从顶栏下方直接开始。
     let sb_geom = sidebar_scrollbar_geom(ed, height)
     let sb_offset_px = (sb_geom.offset as f32 * scale + 0.5f32) as i32
-    let side_content = single(ui`<container w_fill h_fill overflow_hidden scroll_both="true" scroll_x="0" scroll_y="${sb_offset_px}">...${file_nodes}</container>`)
-    let mut side_stack: Vec<Widget> = Vec::new()
-    side_stack.push(side_content)
-    side_children.push(single(ui`<container direction="stack" w_fill h_fill>...${side_stack}</container>`))
+    if ed.sidebar_git {
+        // Source Control：列表独立滚动，底部固定 WebStorm 风格提交区（输入框 + 提交/提交并推送）。
+        let list_h = sidebar_scroll_height_ed(ed, height)
+        let side_content = single(ui`<container w_fill h="${list_h}" overflow_hidden scroll_both="true" scroll_x="0" scroll_y="${sb_offset_px}">...${file_nodes}</container>`)
+        let panel = build_scm_commit_panel(ed, height, theme)
+        let mut col_kids: Vec<Widget> = Vec::new()
+        col_kids.push(side_content)
+        col_kids.push(panel)
+        side_children.push(single(ui`<container direction="column" w_fill h_fill gap="0">...${col_kids}</container>`))
+    } else {
+        let side_content = single(ui`<container w_fill h_fill overflow_hidden scroll_both="true" scroll_x="0" scroll_y="${sb_offset_px}">...${file_nodes}</container>`)
+        let mut side_stack: Vec<Widget> = Vec::new()
+        side_stack.push(side_content)
+        side_children.push(single(ui`<container direction="stack" w_fill h_fill>...${side_stack}</container>`))
+    }
 
     return side_children
 }

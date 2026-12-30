@@ -388,6 +388,12 @@ use linc::view::scroll::editor_visible_h_scroll
 use linc::view::layout::MENU_HEIGHT
 use linc::view::layout::SEP_WIDTH
 use linc::view::layout::SIDEBAR_ITEM_H
+use linc::view::layout::SCM_COMMIT_PANEL_H
+use linc::view::layout::scm_commit_input_rect
+use linc::view::layout::scm_commit_button_rects
+use linc::view::scroll::sidebar_scroll_height
+use linc::view::scroll::sidebar_scroll_height_ed
+use linc::view::sidebar::scm::scm_commit_hover_at
 use linc::view::layout::SIDEBAR_PAD
 use linc::view::layout::SIDEBAR_WIDTH
 use linc::view::layout::STATUS_HEIGHT
@@ -4340,6 +4346,98 @@ fn check_wheel_hover_regions() {
     assert(wheel_region_at(&ed, ISLAND_MARGIN + 20.0f32, gy, w, h) == WHEEL_REGION_GIT_LOG)
     assert(wheel_region_at(&ed, w * 0.5f32, gy, w, h) == WHEEL_REGION_GIT_LOG)
     assert(wheel_region_at(&ed, 400.0f32, lines_top() + 20.0f32, w, h) == WHEEL_REGION_EDITOR)
+}
+
+fn check_scm_commit_panel() {
+    let stamp = to_string(monotonic_ms() as i64)
+    let tmp = "/tmp/linc_scm_commit_check_" + stamp
+    let bare = tmp + "_remote.git"
+    let r = run_shell("mkdir -p '" + tmp + "' && cd '" + tmp + "' && git init -q && git config user.name 'Alice Tester' && git config user.email alice@example.com && printf 'one\ntwo\n' > a.lx && git add a.lx && git commit -q -m 'init: add a' && git init --bare -q '" + bare + "' && git remote add origin '" + bare + "' && git push -q -u origin HEAD; echo __LINC_EXIT__$?") or { let _ = e; panic("unexpected error") }
+    assert(r.code == 0i64)
+
+    let w = 1100.0f32
+    let h = 660.0f32
+    let mut ed = Editor::new(tmp)
+    assert(ed.dispatch_action("git_source_control"))
+    pump_editor_async(&mut ed)
+    assert(ed.sidebar_git && ed.git.available)
+    // SCM 列表为底部提交区让位：可视高度减少 SCM_COMMIT_PANEL_H，提交区不随列表滚动。
+    assert(sidebar_scroll_height_ed(&ed, h) == sidebar_scroll_height(h) - SCM_COMMIT_PANEL_H)
+    let (ix, iy, iw, ih) = scm_commit_input_rect(&ed, h)
+    assert(iw > 80.0f32 && ih > 40.0f32)
+    assert(scm_commit_hover_at(&ed, ix + 12.0f32, iy + 12.0f32, h) == 1i32)
+    match hit_test_in_height(&ed, ix + 12.0f32, iy + 12.0f32, w, h) {
+        HitTarget::ScmCommitInput => {},
+        _ => { assert(false) },
+    }
+    let (b1, b2) = scm_commit_button_rects(&ed, h)
+    assert(b1.1 > iy + ih && b2.1 == b1.1 && b1.2 > 30.0f32 && b2.2 > 30.0f32)
+    match hit_test_in_height(&ed, b1.0 + b1.2 * 0.5f32, b1.1 + b1.3 * 0.5f32, w, h) {
+        HitTarget::ScmCommitButton => {},
+        _ => { assert(false) },
+    }
+    match hit_test_in_height(&ed, b2.0 + b2.2 * 0.5f32, b2.1 + b2.3 * 0.5f32, w, h) {
+        HitTarget::ScmCommitPushButton => {},
+        _ => { assert(false) },
+    }
+    assert(scm_commit_hover_at(&ed, b1.0 + b1.2 * 0.5f32, b1.1 + b1.3 * 0.5f32, h) == 2i32)
+    assert(scm_commit_hover_at(&ed, b2.0 + b2.2 * 0.5f32, b2.1 + b2.3 * 0.5f32, h) == 3i32)
+
+    // 输入框复用 lxui textarea 视觉并支持普通输入、IME、选区快捷键与双击选词。
+    assert(ed.scm_commit_mouse_down(0usize, false, 1i32))
+    assert(ed.scm_commit_focus)
+    assert(handle_key_event(&mut ed, 0, false, false, false, false, "fix last"))
+    assert(ed.scm_commit_msg == "fix last")
+    assert(ed.scm_commit_ime("zhong", ""))
+    assert(ed.scm_commit_preedit == "zhong")
+    let framed = render_frame(&ed, w, h, 1.0f32)
+    assert(framed.width == w as i32 && framed.height == h as i32)
+    assert(ed.scm_commit_ime("", "中"))
+    assert(ed.scm_commit_msg == "fix last中" && ed.scm_commit_preedit.len() == 0usize)
+    assert(handle_key_event(&mut ed, 0, false, false, false, true, "a"))
+    assert(ed.scm_commit_anchor == 0usize && ed.scm_commit_caret == ed.scm_commit_msg.len())
+    assert(handle_key_event(&mut ed, 51, false, false, false, true, ""))
+    assert(ed.scm_commit_msg.len() == 0usize)
+    assert(handle_key_event(&mut ed, 0, false, false, false, false, "fix last time"))
+    assert(ed.scm_commit_mouse_down(0usize, false, 2i32))
+    assert(ed.scm_commit_anchor == 0usize && ed.scm_commit_caret == 3usize)
+    assert(handle_key_event(&mut ed, 0, false, false, false, false, "docs"))
+    assert(ed.scm_commit_msg == "docs last time")
+    let end_pos = ed.scm_commit_msg.len()
+    assert(ed.scm_commit_mouse_down(end_pos, false, 1i32))
+    assert(handle_key_event(&mut ed, 53, false, false, false, false, ""))
+    assert(!ed.scm_commit_focus)
+
+    // 提交：写入信息后点击「提交」逻辑提交暂存区，成功后清空输入并刷新 SCM。
+    write_text(tmp + "/a.lx", "one\ntwo\nthree\n") or { let _ = e; panic("unexpected error") }
+    {}
+    let r = run_shell("cd '" + tmp + "' && git add a.lx; echo __LINC_EXIT__$?") or { let _ = e; panic("unexpected error") }
+    assert(r.code == 0i64)
+    ed.refresh_git()
+    assert(ed.scm_commit_mouse_down(0usize, false, 1i32))
+    assert(handle_key_event(&mut ed, 0, false, false, false, true, "a"))
+    assert(handle_key_event(&mut ed, 0, false, false, false, false, "feat: scm commit"))
+    assert(ed.scm_commit_submit(false))
+    let commits1 = git_log_full(tmp, 2i64)
+    assert(ed.scm_commit_msg.len() == 0usize && ed.status == "Committed: feat: scm commit")
+    assert(commits1.len() == 2usize && commits1[0].subject == "feat: scm commit")
+
+    // 提交并推送：先本地提交，再异步推送到上游；完成后刷新状态。
+    write_text(tmp + "/a.lx", "one\ntwo\nthree\nfour\n") or { let _ = e; panic("unexpected error") }
+    {}
+    let r = run_shell("cd '" + tmp + "' && git add a.lx; echo __LINC_EXIT__$?") or { let _ = e; panic("unexpected error") }
+    assert(r.code == 0i64)
+    ed.refresh_git()
+    assert(ed.scm_commit_mouse_down(0usize, false, 1i32))
+    assert(handle_key_event(&mut ed, 0, false, false, false, true, "a"))
+    assert(handle_key_event(&mut ed, 0, false, false, false, false, "feat: scm push"))
+    assert(ed.scm_commit_submit(true))
+    pump_editor_async(&mut ed)
+    assert(ed.status == "已推送到远程")
+    let r = run_shell("cd '" + bare + "' && git log -1 --pretty=%s; echo __LINC_EXIT__$?") or { let _ = e; panic("unexpected error") }
+    assert(r.code == 0i64 && r.output.contains("feat: scm push"))
+    run_shell("rm -rf '" + tmp + "' '" + bare + "'") or { let _ = e; panic("unexpected error") }
+    {}
 }
 
 fn check_git_panels() {
@@ -9525,6 +9623,7 @@ fn main() {
     check_lsp_editor_integration()
     check_git_integration()
     check_git_panels()
+    check_scm_commit_panel()
     check_async_blame_on_tab_close()
     check_git_log_open_animation()
     check_terminal_open_animation()

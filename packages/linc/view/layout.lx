@@ -482,6 +482,62 @@ pub fn sidebar_items_top(): f32 {
     return CHROME_H + SIDEBAR_PAD
 }
 
+/// Source Control 侧栏底部提交区高度（分隔线 + 提交信息输入框 + 提交/提交并推送按钮）。
+pub const SCM_COMMIT_PANEL_H: f32 = 110.0f32
+pub const SCM_COMMIT_INPUT_H: f32 = 60.0f32
+pub const SCM_COMMIT_BUTTON_H: f32 = 26.0f32
+pub const SCM_COMMIT_PAD_X: f32 = 8.0f32
+pub const SCM_COMMIT_GAP: f32 = 6.0f32
+pub const SCM_COMMIT_BTN_GAP: f32 = 4.0f32
+
+/// 侧栏岛内可用高度（不含上下内边距与独立岛占位）。
+pub fn sidebar_inner_height(ed: &Editor, height: f32): f32 {
+    let main_h = workspace_height(height) - CHROME_H - git_log_reserve(ed, height)
+    let mut inner = main_h - SIDEBAR_PAD * 2.0f32
+    if inner < 0.0f32 {
+        inner = 0.0f32
+    }
+    return inner
+}
+
+/// 侧栏列表可视高度：Source Control 模式扣除底部提交区，提交输入框不随列表滚动。
+pub fn sidebar_list_height(ed: &Editor, height: f32): f32 {
+    let mut h = sidebar_inner_height(ed, height)
+    if ed.sidebar_git {
+        h = h - SCM_COMMIT_PANEL_H
+    }
+    if h < 0.0f32 {
+        h = 0.0f32
+    }
+    return h
+}
+
+pub fn scm_commit_panel_top(ed: &Editor, height: f32): f32 {
+    return sidebar_items_top() + sidebar_list_height(ed, height)
+}
+
+/// 提交信息输入框矩形 (x, y, w, h)。
+pub fn scm_commit_input_rect(ed: &Editor, height: f32): (f32, f32, f32, f32) {
+    let x = ISLAND_MARGIN + SIDEBAR_PAD + SCM_COMMIT_PAD_X
+    let mut w = sidebar_width(ed) - SIDEBAR_PAD * 2.0f32 - SCM_COMMIT_PAD_X * 2.0f32
+    if w < 0.0f32 {
+        w = 0.0f32
+    }
+    let y = scm_commit_panel_top(ed, height) + 1.0f32 + 8.0f32
+    return (x, y, w, SCM_COMMIT_INPUT_H)
+}
+
+/// 提交 / 提交并推送按钮矩形 (x, y, w, h)，按输入框同宽平分。
+pub fn scm_commit_button_rects(ed: &Editor, height: f32): ((f32, f32, f32, f32), (f32, f32, f32, f32)) {
+    let (ix, iy, iw, ih) = scm_commit_input_rect(ed, height)
+    let mut bw = (iw - SCM_COMMIT_BTN_GAP) * 0.5f32
+    if bw < 0.0f32 {
+        bw = 0.0f32
+    }
+    let by = iy + ih + SCM_COMMIT_GAP
+    return ((ix, by, bw, SCM_COMMIT_BUTTON_H), (ix + bw + SCM_COMMIT_BTN_GAP, by, bw, SCM_COMMIT_BUTTON_H))
+}
+
 pub fn line_text_x(ed: &Editor): f32 {
     return editor_origin_x(ed) + EDITOR_PAD + editor_gutter_width(ed)
 }

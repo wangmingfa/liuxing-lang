@@ -415,3 +415,5 @@ EAD
 - **Git 日志筛选框复用 lxui 输入控件（2026-12-30）**：`view/git_log.lx` 筛选框从手写行容器改为 `input_box_selected`（搜索图标、占位符、聚焦强调色 1px 描边、统一字号/内边距/圆角），聚焦时光标改为栈内 1pt 闪烁条（新增 `Editor.git_log_caret_on`，`app.lx` tick 翻转，点击/输入/退格/IME 重置），文本继续合并 `git_log_query + git_log_filter_preedit`；回归补充聚焦/光标相位像素差异断言。
 
 - **Source Control 侧栏参照 WebStorm（2026-12-30）**：移除顶部分支行（应用顶栏已显示当前分支），列表首行直接是「更改 N 个文件」分组，随后为文件行、工作树、储藏与最近提交；行内文本改用自适应宽度富文本，修复状态字母与路径之间的异常大间距，文件行更接近 WebStorm 的紧凑排布，设计稿见 §134。
+
+- **Source Control 侧栏底部提交区（2026-12-30）**：左侧 Source Control 侧栏底部新增 WebStorm 风格提交区：多行提交信息输入框（复用 lxui `textarea_value` 视觉，支持聚焦/悬停描边、闪烁光标、普通输入/IME、Cmd/Ctrl+A 全选、Cmd/Ctrl+Backspace 清空、双击选词、三击全选与拖拽选区，Esc 失焦，Cmd/Ctrl+Enter 提交）及下方「提交」「提交并推送」按钮（lxui button + hover 反馈）；列表滚动视口与滚动条为提交区预留 `SCM_COMMIT_PANEL_H` 高度避免遮挡。提交校验空消息/非仓库/无暂存区后执行 `git_commit` 并刷新 SCM，提交并推送继续走异步推送；回归见 `interaction_check::check_scm_commit_panel`，设计稿见 §135。
