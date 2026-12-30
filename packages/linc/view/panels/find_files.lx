@@ -42,6 +42,7 @@ use lxui::dsl::rich_spans
 use @view::widgets::icon_label_widget
 use @view::widgets::plain_mono_widget
 use @view::widgets::plain_span_widget
+use @view::widgets::status_span_widget
 use @textfont::ui_text_size
 use lxui::color::Color
 use lxui::dsl::boxed
@@ -372,24 +373,6 @@ fn ff_result_row_widget(
         meta_kids.push(icon_label_widget(meta_shown, meta_color, meta_fs))
         let meta_style = Style::row().w(meta_w).h(row_h).justify_end().items_center()
         row_kids.push(single(ui`<container direction="row" style="${meta_style}">...${meta_kids}</container>`))
-    } else {
-        let empty = if slot == 0usize {
-            if st.query.len() == 0usize {
-                "输入关键词搜索工作区"
-            } else if st.searching || st.pending {
-                "正在搜索..."
-            } else if st.status.len() > 0usize {
-                st.status
-            } else {
-                "没有找到匹配项"
-            }
-        } else {
-            ""
-        }
-        let shown = ellipsize_px(empty, row_w - 20.0f32, ui_text_size(12.0f32))
-        let mut ek: Vec<Widget> = Vec::new()
-        ek.push(plain_span_widget(shown, theme.muted_foreground, 12.0f32))
-        row_kids.push(single(ui`<container direction="row" w_fill h="${row_h}" pl="10" pr="10" items_center>...${ek}</container>`))
     }
     let lx = 0.0f32
     let ly = (slot as f32) * row_h
@@ -442,9 +425,11 @@ fn ff_preview_widget(ed: &Editor, layout: &FindFilesLayout, panel: &FindFilesRec
         } else {
             "选择结果查看代码预览"
         }
+        // 空态文本改为直接挂在预览容器内、覆盖整个预览 body 区域并双向居中。
         let mut mk: Vec<Widget> = Vec::new()
-        mk.push(plain_span_widget(msg, theme.muted_foreground, 12.0f32))
-        body_kids.push(single(ui`<container direction="row" absolute left="0" top="0" w="${body_w}" h="${body_h}" justify_center items_center>...${mk}</container>`))
+        mk.push(status_span_widget(msg, theme.muted_foreground, 12.0f32))
+        let msg_style = Style::row().absolute().left(0.0f32).top(head_h).w(pw).h(ph - head_h).justify_center().items_center()
+        kids.push(single(ui`<container direction="row" style="${msg_style}">...${mk}</container>`))
     } else {
         let total = st.preview_lines.len()
         let hit_i = st.preview_hit_index
@@ -525,11 +510,7 @@ pub fn build_find_files_panel(ed: &Editor, width: f32, height: f32, theme: &Them
     let mut stats = ""
     if st.searching || st.pending {
         stats = "搜索中..."
-    } else if st.query.len() == 0usize {
-        stats = "输入关键词搜索工作区"
-    } else if st.hit_count == 0usize {
-        stats = "没有找到匹配项"
-    } else {
+    } else if st.query.len() > 0usize && st.hit_count > 0usize {
         let plus = if st.truncated { "+" } else { "" }
         stats = "在 " + to_string(st.file_count as i64) + " 个文件中有 " + to_string(st.hit_count as i64) + plus + " 处匹配"
     }
@@ -615,6 +596,21 @@ pub fn build_find_files_panel(ed: &Editor, width: f32, height: f32, theme: &Them
         slot = slot + 1usize
     }
     kids.push(single(ui`<container direction="stack" absolute left="${res_lx}" top="${res_ly}" w="${layout.results.w}" h="${layout.results.h}" gap="0" overflow_hidden>...${rows_kids}</container>`))
+    // 无命中时的空态在结果区域水平 + 垂直居中，不再占用列表第一行；搜索中不显示，避免与顶部“搜索中...”重复。
+    if st.hits.len() == 0usize && !(st.searching || st.pending) {
+        let empty = if st.query.len() == 0usize {
+            "输入关键词搜索工作区"
+        } else if st.status.len() > 0usize {
+            st.status + ""
+        } else {
+            "没有找到匹配项"
+        }
+        let empty_shown = ellipsize_px(empty, layout.results.w - 24.0f32, ui_text_size(12.0f32))
+        let mut ek: Vec<Widget> = Vec::new()
+        ek.push(status_span_widget(empty_shown, theme.muted_foreground, 12.0f32))
+        let empty_style = Style::row().absolute().left(res_lx).top(res_ly).w(layout.results.w).h(layout.results.h).justify_center().items_center()
+        kids.push(single(ui`<container direction="row" style="${empty_style}">...${ek}</container>`))
+    }
 
     // 底部代码预览
     kids.push(ff_preview_widget(ed, &layout, &panel, theme, scale))
