@@ -19,8 +19,9 @@ pub const CHROME_TOGGLE_X: f32 = 12.0f32
 
 pub const CHROME_TOGGLE_SIZE: f32 = 24.0f32
 
-/// 折叠按钮图标边长：与侧栏左侧「文件 / Git」分段滑块图标保持同一 15pt 视觉尺寸。
-pub const CHROME_TOGGLE_ICON_SIZE: f32 = 15.0f32
+/// 折叠按钮图标边长：左侧「文件 / Git」分段滑块图标为 15pt，但折叠按钮的
+/// `sidebar` 图标内部留白更多、视觉上偏小，因此放大到 18pt 取得近似视觉大小。
+pub const CHROME_TOGGLE_ICON_SIZE: f32 = 18.0f32
 
 /// 顶栏 hover 区域：0=无，1=侧栏折叠按钮，2=新建/打开标签按钮（+）。
 pub const CHROME_HOVER_NONE: i32 = 0i32

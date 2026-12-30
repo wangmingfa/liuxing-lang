@@ -444,3 +444,5 @@ EAD
 - **侧栏最小宽度提高避免提交按钮文字裁切（2026-12-30）**：`view/layout.lx::SIDEBAR_MIN_W` 从 140 提高到 200（与默认宽度一致），容纳 Source Control 提交区两个 84pt 按钮及间距/内边距；侧栏拖到最窄时「提交」「提交并推送」按钮不再被压缩裁字，`interaction_check` 增加最小宽度下按钮尺寸断言，设计稿见 §142。
 
 - **侧栏折叠按钮图标与左侧图标统一尺寸（2026-12-30）**：`view/chrome/controls.lx` 新增 `CHROME_TOGGLE_ICON_SIZE = 15`，`view/chrome.lx` 折叠按钮 `<icon>` 从 16 改为常量 15，与左侧「文件 / Git」分段滑块图标（15pt）视觉大小一致；`interaction_check::check_immersive_chrome` 增加常量断言，设计稿见 §143。
+
+- **侧栏折叠按钮图标按视觉配平放大（2026-12-30）**：`view/chrome/controls.lx::CHROME_TOGGLE_ICON_SIZE` 从 15 调到 18，补偿 `sidebar` 图标内部留白导致的视觉偏小，按钮容器仍为 24pt；`interaction_check::check_immersive_chrome` 同步断言，设计稿见 §144。

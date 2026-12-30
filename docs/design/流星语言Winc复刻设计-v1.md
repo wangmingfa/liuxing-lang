@@ -1754,3 +1754,8 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 - **调整**：`packages/linc/view/chrome/controls.lx` 新增 `CHROME_TOGGLE_ICON_SIZE = 15.0f32`，`packages/linc/view/chrome.lx` 折叠按钮图标 `size` 从 16 改为 `CHROME_TOGGLE_ICON_SIZE`，与左侧「文件 / Git」分段滑块图标（`SEGMENTED_SLIDER_ICON_SIZE = 15`）保持同一视觉尺寸；按钮容器仍为 `CHROME_TOGGLE_SIZE = 24`，命中与定位不变。
 - **回归**：`interaction_check::check_immersive_chrome` 断言 `CHROME_TOGGLE_ICON_SIZE == 15`。
+
+## 144. 2026-12-30 侧栏折叠按钮图标按视觉配平放大到 18pt
+
+- **调整**：`packages/linc/view/chrome/controls.lx::CHROME_TOGGLE_ICON_SIZE` 从 15.0f32 调整为 18.0f32。虽然与左侧「文件 / Git」分段滑块图标物理尺寸同为 15pt，但 `sidebar` 折线图标内部留白更多，视觉上仍偏小；放大到 18pt 后与左侧图标视觉体量接近。按钮容器仍为 `CHROME_TOGGLE_SIZE = 24`，命中与定位不变。
+- **回归**：`interaction_check::check_immersive_chrome` 断言 `CHROME_TOGGLE_ICON_SIZE == 18`。
