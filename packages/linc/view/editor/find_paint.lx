@@ -15,6 +15,8 @@ pub struct FindPaintRect {
     pub w: f32,
     pub h: f32,
     pub color: Color,
+    /// 非全透明时在命中矩形四边画 1.5px 实线描边（当前命中用）。
+    pub border: Color,
 }
 
 let mut FIND_PAINT_RECTS: Vec<FindPaintRect> = Vec::new()
@@ -23,8 +25,8 @@ pub fn find_paint_reset() {
     FIND_PAINT_RECTS.clear()
 }
 
-pub fn find_paint_add(x: f32, y: f32, w: f32, h: f32, color: Color) {
-    FIND_PAINT_RECTS.push(FindPaintRect { x: x, y: y, w: w, h: h, color: color })
+pub fn find_paint_add(x: f32, y: f32, w: f32, h: f32, color: Color, border: Color) {
+    FIND_PAINT_RECTS.push(FindPaintRect { x: x, y: y, w: w, h: h, color: color, border: border })
 }
 
 pub fn find_paint_count(): usize {
@@ -40,7 +42,15 @@ pub fn find_paint_callback() {
         let w = FIND_PAINT_RECTS[i].w
         let h = FIND_PAINT_RECTS[i].h
         let color = FIND_PAINT_RECTS[i].color
+        let border = FIND_PAINT_RECTS[i].border
         painter_fill_rect(x, y, w, h, color)
+        if border.a > 0.0f32 && w > 3.0f32 && h > 3.0f32 {
+            let bw = 1.5f32
+            painter_fill_rect(x, y, w, bw, border)
+            painter_fill_rect(x, y + h - bw, w, bw, border)
+            painter_fill_rect(x, y + bw, bw, h - bw * 2.0f32, border)
+            painter_fill_rect(x + w - bw, y + bw, bw, h - bw * 2.0f32, border)
+        }
         i = i + 1usize
     }
 }
