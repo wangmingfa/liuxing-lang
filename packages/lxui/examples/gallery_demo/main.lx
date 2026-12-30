@@ -165,10 +165,10 @@ fn gallery_theme(): Theme {
 }
 
 fn choice_label(content: str): Widget {
-    // 13pt 中文墨迹在行框内视觉中心约高 1px；paint_node 的 translate 作用于子节点，
-    // 因此包一层带 translate 的 container 让标签整体下移对齐 16px 图标。
+    // 13pt 中文墨迹在 15.6px 行框内的视觉中心比几何中心高约 1px；用固定 16px 高容器
+    // 加 1.5px 顶部内边距做光学下移，与 16px 复选框/单选框图标居中对齐（随 scale 缩放）。
     let t = Widget::text(Style::default(), content, 13.0f32, c_text())
-    return Widget::container(Style::default().translate(0.0f32, 1.0f32), v1(t))
+    return Widget::container(Style::default().h(16.0f32).pt(1.5f32), v1(t))
 }
 
 fn all_categories(): Vec<GalleryCategory> {
