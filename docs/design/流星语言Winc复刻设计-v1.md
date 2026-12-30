@@ -1733,3 +1733,8 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **几何同步**：`view/layout.lx` 将 `SCM_COMMIT_BUTTON_H` 26→24、`SCM_COMMIT_PANEL_H` 110→108，使按钮绘制高度、行容器高度、命中矩形与提交区占位一致。
 - **回归**：`interaction_check::check_scm_commit_panel` 增加 `SCM_COMMIT_BUTTON_H == 24` 及两按钮命中高度断言；`lx check packages/linc` 86 passed、`interaction_check=ok`、`lx fmt --check` 干净。
 
+
+## 140. 2026-12-30 暗色主题主色改为晴空蓝
+
+- **调整**：`packages/linc/theme.lx` 新增 `dark_theme()`，在 `Theme::dark()` 基础上把暗色主色从 `#3b82f6`（深灰面板上偏暗发闷）改为晴空蓝 `#6ea8fe`，同步 `accent_hover=#8bb9ff`、`accent_active=#5b93ef`、`ring=#6ea8fe@40%`、`selection=#6ea8fe@32%`；亮色主题与高对比度主题保持不变。
+- **回归**：`interaction_check::check_theme_config` 增加暗色主色/hover/active/ring/selection 颜色断言；验证 `lx check packages/linc --verify-output` 86 passed、`interaction_check=ok`。

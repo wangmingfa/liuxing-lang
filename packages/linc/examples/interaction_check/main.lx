@@ -3175,6 +3175,12 @@ fn check_theme_config() {
     assert(t_dark.background.r < 0.5f32 && t_light.background.r > 0.5f32)
     assert(t_light.foreground.r < 0.5f32)
     assert(t_hc.background.r == 0.0f32 && t_hc.foreground.r == 1.0f32)
+    // 暗色主题主色：晴空蓝 #6ea8fe（替代偏暗发闷的 #3b82f6），hover/active/ring/selection 同步。
+    assert(syntax_color_is(t_dark.accent.r, t_dark.accent.g, t_dark.accent.b, 0x6ea8fe))
+    assert(syntax_color_is(t_dark.accent_hover.r, t_dark.accent_hover.g, t_dark.accent_hover.b, 0x8bb9ff))
+    assert(syntax_color_is(t_dark.accent_active.r, t_dark.accent_active.g, t_dark.accent_active.b, 0x5b93ef))
+    assert(syntax_color_is(t_dark.ring.r, t_dark.ring.g, t_dark.ring.b, 0x6ea8fe))
+    assert(syntax_color_is(t_dark.selection.r, t_dark.selection.g, t_dark.selection.b, 0x6ea8fe))
     assert(theme_for("bogus").background.r == t_dark.background.r)
     // 行号两档配色：普通行暗灰、当前行白色（亮色主题当前行改为深色前景），三套主题均保持明显两档差异。
     let gd = gutter_text_color(THEME_DARK)

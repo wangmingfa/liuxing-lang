@@ -138,6 +138,19 @@ pub fn panel_background(theme: &Theme): Color {
     return theme.surface.mix(&theme.foreground, 0.03f32)
 }
 
+/// 暗色主题：在 lxui 暗色基底上调整主色。
+/// `Theme::dark()` 的 `#3b82f6` 在深灰面板上偏暗发闷，主色改用更明亮清爽的晴空蓝 `#6ea8fe`，
+/// 同步 hover/active/ring/selection，保证选中标签、聚焦描边与按钮观感统一。
+fn dark_theme(): Theme {
+    let mut t = Theme::dark()
+    t.accent = Color::hex(0x6ea8fe)
+    t.accent_hover = Color::hex(0x8bb9ff)
+    t.accent_active = Color::hex(0x5b93ef)
+    t.ring = Color::hex(0x6ea8fe).alpha(0.4f32)
+    t.selection = Color::hex(0x6ea8fe).alpha(0.32f32)
+    return t
+}
+
 /// 按名称取主题；未知名回落到暗色主题。
 pub fn theme_for(name: str): Theme {
     let n = normalize_theme_name(name)
@@ -147,5 +160,5 @@ pub fn theme_for(name: str): Theme {
     if n == THEME_CONTRAST {
         return contrast_theme()
     }
-    return Theme::dark()
+    return dark_theme()
 }
