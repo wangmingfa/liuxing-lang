@@ -8013,6 +8013,16 @@ fn check_token_search() {
     assert(sp_adj.len() == 1usize && sp_adj[0].start == 0usize && sp_adj[0].end == 7usize)
     let sp_all = token_match_spans(&split_tokens("a"), "banana")
     assert(sp_all.len() == 3usize && sp_all[0].start == 1usize && sp_all[1].start == 3usize && sp_all[2].start == 5usize)
+    // 缩写下匹配：flt 命中 fix-last-time，并精确高亮三个词首 f/l/t；一般子序列 fx/fi 也可命中。
+    assert(query_matches("flt", "fix-last-time") && query_matches("FLT", "fix-last-time"))
+    let sp_flt = query_match_spans("flt", "fix-last-time")
+    assert(sp_flt.len() == 3usize && sp_flt[0].start == 0usize && sp_flt[0].end == 1usize && sp_flt[1].start == 4usize && sp_flt[1].end == 5usize && sp_flt[2].start == 9usize && sp_flt[2].end == 10usize)
+    let sp_fx = query_match_spans("fx", "fix-last-time")
+    assert(sp_fx.len() == 2usize && sp_fx[0].start == 0usize && sp_fx[0].end == 1usize && sp_fx[1].start == 2usize && sp_fx[1].end == 3usize)
+    let sp_camel = query_match_spans("fb", "fixBug")
+    assert(sp_camel.len() == 2usize && sp_camel[0].start == 0usize && sp_camel[0].end == 1usize && sp_camel[1].start == 3usize && sp_camel[1].end == 4usize)
+    assert(!query_matches("fltx", "fix-last-time") && !query_matches("flt", "side"))
+    assert(query_matches("time flt", "fix-last-time"))
 }
 
 fn check_global_bar() {
@@ -8366,6 +8376,42 @@ fn check_global_bar() {
         hy = hy + 1i64
     }
     assert(warm_px > 10i64)
+    // 缩写搜索：flt 命中 fix-last-time，且菜单内有 warning 高亮像素。
+    // 临时注入分支项避免改变 git 仓库分支总数，影响后续滚动高度断言。
+    ged.global_menu_branches.push(GitBranchInfo { name: "fix-last-time", current: false, tip: "" })
+    ged.global_menu.search = "flt"
+    let flt_items = ged.global_menu_items(1usize)
+    let mut found_flt = false
+    let mut fi = 1usize
+    while fi < flt_items.len() {
+        let it = &flt_items[fi]
+        if it.kind == TAB_MENU_KIND_ITEM && it.label == "fix-last-time" && it.action >= GLOBAL_MENU_ACT_BRANCH_BASE && it.action < GLOBAL_MENU_ACT_GROUP_BASE {
+            found_flt = true
+        }
+        fi = fi + 1usize
+    }
+    assert(found_flt)
+    let flt_rect = tab_menu_rect_w(gr.3, GLOBAL_BAR_H, w, h, &flt_items, ged.global_menu.menu_w)
+    let flt_bmp = render_frame(&ged, w, h, 1.0f32)
+    let mut flt_warm = 0i64
+    let mut fy = (flt_rect.y + tab_menu_rows_top(&flt_items) + 1.0f32) as i64
+    while fy < (flt_rect.y + flt_rect.h - 1.0f32) as i64 {
+        let mut fx = (flt_rect.x + 1.0f32) as i64
+        while fx < (flt_rect.x + flt_rect.w - 1.0f32) as i64 {
+            let pi = ((fy * w as i64 + fx) * 4i64) as usize
+            let r = flt_bmp.pixels[pi] as i64
+            let g = flt_bmp.pixels[pi + 1usize] as i64
+            let b = flt_bmp.pixels[pi + 2usize] as i64
+            if r > 170i64 && g > 70i64 && g < 210i64 && b < 90i64 && r > g + 20i64 {
+                flt_warm = flt_warm + 1i64
+            }
+            fx = fx + 1i64
+        }
+        fy = fy + 1i64
+    }
+    assert(flt_warm > 5i64)
+    let _ = ged.global_menu_branches.pop()
+    ged.global_menu.search = "feat"
     // 输入过滤后键盘可继续上下选择匹配项。
     assert(handle_key_event(&mut ged, 125, false, false, false, false, ""))
     assert(ged.global_menu.hover > 0i32 && ged.global_menu.hover_action(&sitems) != GLOBAL_MENU_ACT_NONE)

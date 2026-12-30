@@ -51,7 +51,7 @@ Editor（editor.lx）───────────────┐
 | `selection.lx` | 锚点/光标 `Selection` 与 `Position` |
 | `editing.lx` | `Change`/`Transaction`/`History`，连续同位置输入合并为一条撤销 |
 | `search.lx` | 非重叠子串查找、计数与区间；项目搜索 `ProjectHit`/`search_text`/`search_files`/`search_workspace`（行/码点列/预览）；项目替换 `replace_all_text`/`replace_in_file`；带选项版本 `*_opts`（大小写、整词、正则子集） |
-| `token_search.lx` | 公共分词搜索（供菜单/面板/设置等复用）：`split_tokens` 按空白（含全角空格）切词并保留词内标点，`tokens_all_match`/`query_matches` 做大小写无关、顺序无关的 AND 匹配，`token_match_spans`/`query_match_spans` 返回排序合并后的 UTF-8 字节命中区间 `MatchSpan` 供富文本高亮 |
+| `token_search.lx` | 公共分词搜索（供菜单/面板/设置等复用）：`split_tokens` 按空白（含全角空格）切词并保留词内标点；`tokens_all_match`/`query_matches` 做大小写无关、顺序无关的 AND 匹配，单个词按「连续子串 → 词段首字母缩写（`flt` 命中 `fix-last-time`、camelCase 边界支持）→ 一般子序列」优先级匹配；`token_match_spans`/`query_match_spans` 返回排序合并后的 UTF-8 字节命中区间 `MatchSpan` 供富文本高亮（缩写/子序列只高亮实际命中的字符） |
 | `syntax.lx` | LX 完整语法高亮：跨行状态机（嵌套块注释 `/* */`、`"""` 三引号串、反引号模板串含 `${}` 插值、`#[...]`/`#![...]` 属性）、`///`/`//!` 文档注释、全量关键字、内建值（true/false/Some/None/Ok/Err/self/Self）、类型名（i8..usize/f32/f64/bool/char/str/Vec/Map/Set/Option/Result）、函数定义名/调用名（`Function`，`fn` 后的名字或后跟 `(` 的标识符）、花括号（`Brace`）、数字（含 0x/0b/0o 与后缀）；`tokenize_line_in` 按行推进 `SyntaxState` |
 | `session.lx` | 会话恢复与热退出备份（参照 Winc Hot Exit）：`session_data_dir`（`LINC_DATA_DIR` 覆盖，默认 macOS `~/Library/Application Support/linc`、其它 `~/.config/linc`）、`workspace_abs_root`、`session_flush`（为每个脏文档写 `LINC_BACKUP_V1` 魔数 + JSON 头 + 原文备份，写 `sessions/<workspace_hash>.json` 标签/活动/选区，清理已保存/已关闭文档的旧备份）、`session_restore`（按工作区恢复标签顺序/活动标签/选区：干净文件磁盘打开、备份文档恢复为脏缓冲、未命名文档连内容恢复）、`session_signature`（脏内容/选区/标签签名供 GUI 每秒增量刷新）、`session_quit_request`/`session_quit_allows_exit`（退出不再拦截，先写会话备份再放行）；数据目录不可用/远端连接时安全返回 |
 | `workspace.lx` | 工作区根、目录文件树 `tree`（扁平行含 `depth` 层级；`expanded` 记录展开目录，`flatten_dir` 递归展开已展开目录，目录在前按名排序）、`is_expanded`/`toggle_expanded`、活动文件列表 |
@@ -388,3 +388,4 @@ EAD
 - **分支菜单分词搜索与命中文字高亮（2026-12-30）**：新增公共模块 `token_search.lx`（`split_tokens`/`tokens_all_match`/`token_match_spans`/`query_matches`/`query_match_spans`），支持空白分词、多词顺序无关且大小写无关的 AND 连续子串匹配以及 UTF-8 字节命中区间返回；全局分支菜单过滤改用 `tokens_all_match`，`tab_bar.lx::tab_menu_overlay` 通过 `tab_menu_label_widget` 把命中片段用 `theme.warning` 加粗高亮，其余文字与右侧 hash 不变；`interaction_check::check_token_search` 与 `check_global_bar` 增加分词/高亮像素回归，设计稿见 §123。
 
 - **分支菜单分组标题箭头尺寸与间距（2026-12-30）**：最近/本地/远程/标签分组标题的折叠/展开箭头从 10pt 调到 12pt，与右侧标题字号一致，同时图标与文字间距由 6pt 增至 8pt，避免箭头紧贴标题。
+- **分词搜索支持缩写与子序列（2026-12-30）**：`token_search.lx` 单 token 匹配升级为连续子串优先，其次词段首字母缩写（`-`/`_`/`/`/`.`/空格/`:`/`@`/`+` 分隔与 camelCase 边界，`flt` 命中 `fix-last-time`，高亮 `f`/`l`/`t`），最后一般子序列模糊匹配（`fx` 命中 `fix-last-time`）；分支菜单过滤与高亮自动复用；`interaction_check::check_token_search`/`check_global_bar` 增加缩写过滤与高亮回归，设计稿见 §124。

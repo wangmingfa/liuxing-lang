@@ -1617,3 +1617,10 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **公共分词搜索模块**：新增 `packages/linc/token_search.lx`（纯字符串、无界面依赖）：`split_tokens(query)` 按空格/Tab/换行/CR/全角空格切词并保留词内 `.`、`-`、`/` 等标点；`tokens_all_match(tokens, text)` / `query_matches(query, text)` 实现大小写无关（ASCII 折叠）、顺序无关的多词 AND 连续子串匹配；`token_match_spans(tokens, text)` / `query_match_spans(query, text)` 返回按起点排序、合并重叠/相邻区间的 `MatchSpan { start, end }`（UTF-8 字节偏移）供高亮渲染复用。
 - **分支菜单接入（`editor.lx`/`tab_bar.lx`）**：`global_menu_push_branch_group` 改为接收 `tokens: &Vec<str>` 并用 `tokens_all_match` 过滤分支/远程/标签，支持如 `sec feat` 命中 `feat/second`；`tab_menu_overlay` 按 `menu.search` 切词后，对普通/分组子项标签调用 `tab_menu_label_widget`，把 `token_match_spans` 命中片段以 `theme.warning` 加粗绘制（禁用项降低透明度），其余文字保持原色，分组标题与右侧 hash 不参与高亮。
 - **回归**：`interaction_check::check_token_search` 覆盖切词（连续空白/全角空格/保留 `5.3`）、多词 AND 顺序无关、大小写无关、字节区间排序合并（含中文/重叠词）、多命中；`check_global_bar` 增加 `SEC feat` 过滤断言与搜索态菜单内容区 warning 暖色像素计数 >10 的高亮断言。验证：`lx check packages/linc` 78 passed、`interaction_check=ok`、`lx fmt --check` 干净。
+
+## 124. 2026-12-30 公共分词搜索支持词首缩写与子序列模糊匹配
+
+- **问题**：`token_search.lx` 初版只做连续子串匹配，`flt` 无法命中 `fix-last-time`。
+- **匹配优先级**：`tokens_all_match` 对每个非空搜索词依次尝试：① 大小写无关连续子串；② 词段首字母缩写——按文本开头、分隔符（`-`/`_`/`/`/`.`/空格/`:`/`@`/`+`）之后、camelCase 小写转大写边界取词首，例 `flt` 命中 `fix-last-time`、`fb` 命中 `fixBug`；③ 一般子序列逐字符匹配，例 `fx` 命中 `fix-last-time`。多词之间仍是顺序无关的 AND。
+- **高亮区间**：连续子串命中整段；缩写命中返回实际匹配到的词首字符区间（`fix-last-time` 的 `f`/`l`/`t` 三处）；一般子序列返回匹配到的逐字符区间；所有区间仍按起点排序并合并重叠/相邻区间。`token_match_spans` 优先检测子串，避免同时出现缩写高亮。
+- **回归**：`interaction_check::check_token_search` 增加 `flt`/`FLT`/`fx`/`fb`/`fltx`/`time flt` 及精确字节区间断言；`check_global_bar` 临时注入 `fix-last-time` 分支，断言 `flt` 搜索能列出该分支且菜单内容区出现 warning 暖色高亮像素。验证：`lx check packages/linc` 78 passed、`interaction_check=ok`、`lx fmt --check` 干净。
