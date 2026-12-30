@@ -15,6 +15,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| 实心语义按钮白字修复：`paint.lx::button_look` 的 primary/success/warning/danger/info 实心按钮统一白字，不取亮绿/橙底上会变黑的语义前景令牌；`button_states_demo` 增加黑底白字像素断言；同步设计稿 §7.209、PROGRESS 413 | wangmingfa | main | 12-30 | 本提交 |
 | Button 控件对齐 Naive UI：`Widget` 新增 loading/语义强调/外观/strong/round/circle 字段与链式方法、默认可聚焦；`paint_button` 按语义类型/强调级别/外观/尺寸绘制并内建 hover/pressed/focus；`dsl.button` 暴露新参数；`gallery_demo` 布局树收集全部按钮矩形并统一驱动状态交互、重做 20 按钮预览与复制按钮按下抬起命中；新增 `button_states_demo` 与 lxui 回归；同步 README、设计稿 §7.209、PROGRESS 412 | wangmingfa | main | 12-30 | 本提交 |
 | gallery_demo 示例代码块增加一键复制按钮：`layout.lx::layout_rect_by_key` 按 key 反查布局矩形；`Widget::button` 复制按钮（悬停/已复制反馈）调用 `lxpf::clipboard::clipboard_write`；同步 lxui README、lxui 设计稿 §7.207、PROGRESS 410 | wangmingfa | main | 12-30 | `packages/lxui/layout.lx`、`packages/lxui/examples/gallery_demo/main.lx` |
 | 修复悬停内联 blame 提示导致终端抖动：`view/shell.lx::build_shell_with_chrome` 稳定根 stack 形状（基础壳固定第 0 子节点，覆盖层按优先级追加），避免 transition 节点路径重建导致 `<transition key="906">` 重播入场；`interaction_check::check_terminal_open_animation` 增提示出现/移动/消失回归；同步 README、Winc 复刻设计稿 §127、PROGRESS 408 | wangmingfa | main | 12-30 | 本提交 |

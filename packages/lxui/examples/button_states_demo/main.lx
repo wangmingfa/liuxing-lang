@@ -48,6 +48,30 @@ fn diff_count(a: &Bitmap, b: &Bitmap): i32 {
     return n
 }
 
+fn white_pixels(b: &Bitmap): i32 {
+    let mut n = 0i32
+    let mut y = 0i32
+    while y < b.height {
+        let mut x = 0i32
+        while x < b.width {
+            let p = b.get_raw(x, y)
+            if p.0 > 240u8 && p.1 > 240u8 && p.2 > 240u8 {
+                n = n + 1
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return n
+}
+
+fn render_btn_black(w0: Widget, theme: &Theme): Bitmap {
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(w0)
+    let root = Widget::container(Style::default().w(140.0f32).h(44.0f32).p(6.0f32).bg(Color::black()), kids)
+    return render_widget(&root, 140.0f32, 44.0f32, Color::black(), theme, 1.0f32)
+}
+
 fn styled_btn(label: str, variant: str): Widget {
     let mut w = Widget::button(label, variant)
     w.style = Style::row().w(120.0f32).h(32.0f32).rounded(6.0f32)
@@ -103,6 +127,20 @@ fn main() {
         di = di + 1usize
     }
     let _ = variants
+    // 实心语义按钮文字统一白色（主色绿/橙底上不出现黑字）。
+    let mut sol: Vec<str> = Vec::new()
+    sol.push("primary")
+    sol.push("success")
+    sol.push("warning")
+    sol.push("danger")
+    sol.push("info")
+    let mut si2: usize = 0usize
+    while si2 < sol.len() {
+        let sv = sol[si2]
+        let sb = render_btn_black(state_btn("按钮", sv, false, false, false), &theme)
+        check(white_pixels(&sb) > 20i32, `solid white text ${sv}`)
+        si2 = si2 + 1usize
+    }
     let primary_solid = render_btn(state_btn("按钮", "primary", false, false, false), &theme)
 
     // 2. 强调级别与外观：secondary / tertiary / quaternary / ghost / text / dashed 互不相同。

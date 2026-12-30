@@ -4056,24 +4056,19 @@ fn button_look(w: &Widget, variant: str, theme: &Theme): ButtonLook {
             dashed: false,
         }
     }
-    let mut base = tint
+    let base = tint
     let mut hover = button_hover_of(base, theme)
     let mut active = button_active_of(base, theme)
-    let mut fg = Color::white()
     if kind == "primary" {
         hover = theme.accent_hover
         active = theme.accent_active
-        fg = theme.accent_foreground
     } else if kind == "danger" {
         hover = theme.danger_hover
         active = theme.danger_active
-        fg = theme.danger_foreground
-    } else if kind == "success" {
-        fg = theme.success_foreground
-    } else if kind == "warning" {
-        fg = theme.warning_foreground
     }
-    let _ = base
+    // 实心语义按钮统一用白色文字（对齐 Naive UI：primary/success/warning/danger/info），
+    // 不跟随 accent_foreground / success_foreground 的对比度派生（在亮绿/橙底上会变黑）。
+    let fg = Color::white()
     return ButtonLook { bg: tint, hover_bg: hover, active_bg: active, fg: fg, border: Color::transparent(), hover_border: Color::transparent(), border_w: 0.0f32, dashed: false }
 }
 
