@@ -386,3 +386,5 @@ EAD
 - **下拉菜单滚动条贴右缘且不压内容（2026-12-30）**：`tab_bar.lx::tab_menu_overlay` 的 `<scroll>` 视口从左侧内边距延伸到菜单右缘（`w=rect.w-TAB_MENU_PAD`），并以 `pr=TAB_MENU_PAD` 留出滑块槽位，使行内容宽度不变、滚动条贴菜单右缘 2px 且不压住分支名/hash；`tab_menu_scrollbar_geom_for` 同步同一视口矩形保证命中一致；`interaction_check::check_global_bar` 增加贴右 2px 断言，设计稿见 §122。
 
 - **分支菜单分词搜索与命中文字高亮（2026-12-30）**：新增公共模块 `token_search.lx`（`split_tokens`/`tokens_all_match`/`token_match_spans`/`query_matches`/`query_match_spans`），支持空白分词、多词顺序无关且大小写无关的 AND 连续子串匹配以及 UTF-8 字节命中区间返回；全局分支菜单过滤改用 `tokens_all_match`，`tab_bar.lx::tab_menu_overlay` 通过 `tab_menu_label_widget` 把命中片段用 `theme.warning` 加粗高亮，其余文字与右侧 hash 不变；`interaction_check::check_token_search` 与 `check_global_bar` 增加分词/高亮像素回归，设计稿见 §123。
+
+- **分支菜单分组标题箭头尺寸与间距（2026-12-30）**：最近/本地/远程/标签分组标题的折叠/展开箭头从 10pt 调到 12pt，与右侧标题字号一致，同时图标与文字间距由 6pt 增至 8pt，避免箭头紧贴标题。

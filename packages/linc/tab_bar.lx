@@ -1044,9 +1044,10 @@ pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f3
             }
             let chev = if it.kind == TAB_MENU_KIND_GROUP_OPEN { "chevron_down" } else { "chevron_right" }
             let mut rk: Vec<Widget> = Vec::new()
-            rk.push(single(ui`<icon src="${chev}" size="10" text_color="${color}"/>`))
+            // 分组标题箭头与右侧标题字号一致（12pt），并留 8pt 间距避免贴字。
+            rk.push(single(ui`<icon src="${chev}" size="12" text_color="${color}"/>`))
             rk.push(tab_menu_span_widget(it.label, color, 11.5f32))
-            let row_style = Style::row().items_center().pl(10.0f32).pr(10.0f32).gap(6.0f32)
+            let row_style = Style::row().items_center().pl(10.0f32).pr(10.0f32).gap(8.0f32)
             rows.push(single(ui`<container w_fill h="${TAB_MENU_ROW_H}" style="${row_style}" rounded="6" bg="${bg}">...${rk}</container>`))
         } else {
             let hovered = menu.hover >= 0i32 && i == (menu.hover as usize)
