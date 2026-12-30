@@ -309,106 +309,80 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
     shell_children.push(workspace)
     shell_children.push(status_bar)
 
-    let mut root: Widget = single(ui`<container w="${width}" h="${height}" p="0" gap="0" bg="${theme.background}">...${shell_children}</container>`)
-    if include_chrome && ed.settings_open {
-        let mut stack_kids: Vec<Widget> = Vec::new()
-        stack_kids.push(root)
-        stack_kids.push(build_settings_modal(ed, width, height, &theme, scale))
-        return single(ui`<container direction="stack" w="${width}" h="${height}">...${stack_kids}</container>`)
+    // 根节点形状必须始终稳定：基础壳固定为 stack 的第 0 个子节点，设置/菜单/
+    // 悬停提示/palette/LSP 等覆盖层按需追加。若覆盖层出现时再包一层新 root，
+    // lxui `<transition>` 按节点路径派生轨道身份，整棵子树的过渡状态会被当成
+    // 新节点重建——表现为悬停内联 blame 提示时终端岛不断重新播放入场展开而抖动。
+    let mut root_kids: Vec<Widget> = Vec::new()
+    root_kids.push(single(ui`<container w="${width}" h="${height}" p="0" gap="0" bg="${theme.background}">...${shell_children}</container>`))
+    if include_chrome {
+        if ed.settings_open {
+            root_kids.push(build_settings_modal(ed, width, height, &theme, scale))
+        } else if ed.global_menu.open {
+            root_kids.push(build_global_menu(ed, width, height, &theme, scale))
+        } else if ed.tab_menu.open {
+            root_kids.push(build_tab_menu(ed, width, height, &theme, scale))
+        } else if ed.editor_menu.open {
+            root_kids.push(build_editor_menu(ed, width, height, &theme, scale))
+        } else if ed.inline_blame_hover_hash.len() > 0usize && ed.inline_blame_hover_text.len() > 0usize && ed.palette_kind == PALETTE_NONE && !ed.lsp_completion_open && !ed.git_log_visible {
+            let lines: Vec<str> = ed.inline_blame_hover_text.split("\n").collect()
+            let mut tk: Vec<Widget> = Vec::new()
+            if lines.len() > 0usize {
+                tk.push(plain_span_widget(ellipsize_chars(lines[0], 46usize), theme.foreground, 12.0f32))
+            }
+            if lines.len() > 1usize {
+                tk.push(plain_span_widget(ellipsize_chars(lines[1], 58usize), theme.muted_foreground, 10.5f32))
+            }
+            let mut tx = ed.inline_blame_hover_x + 10.0f32
+            let mut ty = ed.inline_blame_hover_y + 18.0f32
+            if tx + 340.0f32 > width {
+                tx = width - 348.0f32
+            }
+            if tx < 8.0f32 {
+                tx = 8.0f32
+            }
+            if ty + 54.0f32 > height - 30.0f32 {
+                ty = ed.inline_blame_hover_y - 60.0f32
+            }
+            if ty < 8.0f32 {
+                ty = 8.0f32
+            }
+            root_kids.push(single(ui`<container direction="column" absolute left="${tx}" top="${ty}" w="340" h="52" p="7" gap="3" bg="${theme.surface.mix(&theme.foreground, 0.10f32)}" rounded="6" overflow_hidden>...${tk}</container>`))
+        } else if ed.plugin_action_hover_tooltip.len() > 0usize && ed.has_active() && ed.plugin_action_hover_path == ed.docs[ed.workspace.active].path && ed.palette_kind == PALETTE_NONE && !ed.lsp_completion_open && !ed.git_log_visible {
+            let tip_text = ellipsize_chars(ed.plugin_action_hover_tooltip, 72usize)
+            let mut tw = text_width(tip_text, 11.5f32, 1.0f32) + 18.0f32
+            if tw < 80.0f32 {
+                tw = 80.0f32
+            }
+            if tw > 420.0f32 {
+                tw = 420.0f32
+            }
+            let mut tx = ed.plugin_action_hover_x + 12.0f32
+            let mut ty = ed.plugin_action_hover_y + 20.0f32
+            if tx + tw > width - 8.0f32 {
+                tx = width - tw - 8.0f32
+            }
+            if tx < 8.0f32 {
+                tx = 8.0f32
+            }
+            if ty + 30.0f32 > height - 30.0f32 {
+                ty = ed.plugin_action_hover_y - 34.0f32
+            }
+            if ty < 8.0f32 {
+                ty = 8.0f32
+            }
+            let mut tk: Vec<Widget> = Vec::new()
+            tk.push(plain_span_widget(tip_text, theme.foreground, 11.5f32))
+            root_kids.push(single(ui`<container direction="row" absolute left="${tx}" top="${ty}" w="${tw}" h="28" p="6" gap="0" bg="${theme.surface.mix(&theme.foreground, 0.10f32)}" rounded="6" overflow_hidden>...${tk}</container>`))
+        } else if ed.palette_kind != PALETTE_NONE {
+            root_kids.push(build_palette_panel(ed, width, height, &theme))
+        } else if ed.lsp_completion_open || ed.lsp_hover.len() > 0 || ed.lsp_signature.len() > 0 {
+            if ed.lsp_hover.len() > 0 && ed.lsp_hover_from_mouse && !ed.lsp_completion_open && ed.lsp_signature.len() == 0usize {
+                root_kids.push(build_mouse_hover_tip(ed, width, height, &theme))
+            } else {
+                root_kids.push(build_lsp_panel(ed, width, height, &theme))
+            }
+        }
     }
-    if include_chrome && ed.global_menu.open {
-        let mut stack_kids: Vec<Widget> = Vec::new()
-        stack_kids.push(root)
-        stack_kids.push(build_global_menu(ed, width, height, &theme, scale))
-        return single(ui`<container direction="stack" w="${width}" h="${height}">...${stack_kids}</container>`)
-    }
-    if include_chrome && ed.tab_menu.open {
-        let mut stack_kids: Vec<Widget> = Vec::new()
-        stack_kids.push(root)
-        stack_kids.push(build_tab_menu(ed, width, height, &theme, scale))
-        return single(ui`<container direction="stack" w="${width}" h="${height}">...${stack_kids}</container>`)
-    }
-    if include_chrome && ed.editor_menu.open {
-        let mut stack_kids: Vec<Widget> = Vec::new()
-        stack_kids.push(root)
-        stack_kids.push(build_editor_menu(ed, width, height, &theme, scale))
-        return single(ui`<container direction="stack" w="${width}" h="${height}">...${stack_kids}</container>`)
-    }
-    if include_chrome && ed.inline_blame_hover_hash.len() > 0usize && ed.inline_blame_hover_text.len() > 0usize && ed.palette_kind == PALETTE_NONE && !ed.lsp_completion_open && !ed.git_log_visible {
-        let lines: Vec<str> = ed.inline_blame_hover_text.split("\n").collect()
-        let mut tk: Vec<Widget> = Vec::new()
-        if lines.len() > 0usize {
-            tk.push(plain_span_widget(ellipsize_chars(lines[0], 46usize), theme.foreground, 12.0f32))
-        }
-        if lines.len() > 1usize {
-            tk.push(plain_span_widget(ellipsize_chars(lines[1], 58usize), theme.muted_foreground, 10.5f32))
-        }
-        let mut tx = ed.inline_blame_hover_x + 10.0f32
-        let mut ty = ed.inline_blame_hover_y + 18.0f32
-        if tx + 340.0f32 > width {
-            tx = width - 348.0f32
-        }
-        if tx < 8.0f32 {
-            tx = 8.0f32
-        }
-        if ty + 54.0f32 > height - 30.0f32 {
-            ty = ed.inline_blame_hover_y - 60.0f32
-        }
-        if ty < 8.0f32 {
-            ty = 8.0f32
-        }
-        let tip = single(ui`<container direction="column" absolute left="${tx}" top="${ty}" w="340" h="52" p="7" gap="3" bg="${theme.surface.mix(&theme.foreground, 0.10f32)}" rounded="6" overflow_hidden>...${tk}</container>`)
-        let mut stack_kids: Vec<Widget> = Vec::new()
-        stack_kids.push(root)
-        stack_kids.push(tip)
-        return single(ui`<container direction="stack" w="${width}" h="${height}">...${stack_kids}</container>`)
-    }
-    if include_chrome && ed.plugin_action_hover_tooltip.len() > 0usize && ed.has_active() && ed.plugin_action_hover_path == ed.docs[ed.workspace.active].path && ed.palette_kind == PALETTE_NONE && !ed.lsp_completion_open && !ed.git_log_visible {
-        let tip_text = ellipsize_chars(ed.plugin_action_hover_tooltip, 72usize)
-        let mut tw = text_width(tip_text, 11.5f32, 1.0f32) + 18.0f32
-        if tw < 80.0f32 {
-            tw = 80.0f32
-        }
-        if tw > 420.0f32 {
-            tw = 420.0f32
-        }
-        let mut tx = ed.plugin_action_hover_x + 12.0f32
-        let mut ty = ed.plugin_action_hover_y + 20.0f32
-        if tx + tw > width - 8.0f32 {
-            tx = width - tw - 8.0f32
-        }
-        if tx < 8.0f32 {
-            tx = 8.0f32
-        }
-        if ty + 30.0f32 > height - 30.0f32 {
-            ty = ed.plugin_action_hover_y - 34.0f32
-        }
-        if ty < 8.0f32 {
-            ty = 8.0f32
-        }
-        let mut tk: Vec<Widget> = Vec::new()
-        tk.push(plain_span_widget(tip_text, theme.foreground, 11.5f32))
-        let tip = single(ui`<container direction="row" absolute left="${tx}" top="${ty}" w="${tw}" h="28" p="6" gap="0" bg="${theme.surface.mix(&theme.foreground, 0.10f32)}" rounded="6" overflow_hidden>...${tk}</container>`)
-        let mut stack_kids: Vec<Widget> = Vec::new()
-        stack_kids.push(root)
-        stack_kids.push(tip)
-        return single(ui`<container direction="stack" w="${width}" h="${height}">...${stack_kids}</container>`)
-    }
-    if include_chrome && ed.palette_kind != PALETTE_NONE {
-        let mut stack_kids: Vec<Widget> = Vec::new()
-        stack_kids.push(root)
-        stack_kids.push(build_palette_panel(ed, width, height, &theme))
-        return single(ui`<container direction="stack" w="${width}" h="${height}">...${stack_kids}</container>`)
-    }
-    if include_chrome && (ed.lsp_completion_open || ed.lsp_hover.len() > 0 || ed.lsp_signature.len() > 0) {
-        let mut stack_kids: Vec<Widget> = Vec::new()
-        stack_kids.push(root)
-        if ed.lsp_hover.len() > 0 && ed.lsp_hover_from_mouse && !ed.lsp_completion_open && ed.lsp_signature.len() == 0usize {
-            stack_kids.push(build_mouse_hover_tip(ed, width, height, &theme))
-        } else {
-            stack_kids.push(build_lsp_panel(ed, width, height, &theme))
-        }
-        return single(ui`<container direction="stack" w="${width}" h="${height}">...${stack_kids}</container>`)
-    }
-    return root
+    return single(ui`<container direction="stack" w="${width}" h="${height}">...${root_kids}</container>`)
 }

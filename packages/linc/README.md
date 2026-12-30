@@ -401,3 +401,5 @@ EAD
 - **分支菜单无远端时隐藏远程分组（2026-12-30）**：`git_branch_menu_refs_command`/`parse_git_branch_menu_refs_shell` 在同一次引用刷新中追加 `git remote` 结果并写入 `GitBranchMenuRefs.has_remote`，`Editor.global_menu_has_remote` 跟踪当前仓库是否配置远端；未配置任何远端时分支菜单（含搜索态）不渲染「远程」分组，避免默认折叠下出现空分组；配置了远端但尚无远程跟踪分支（未 fetch）时保留「远程」分组，展开提示「尚未拉取远程分支」。回归见 `interaction_check::check_global_bar` 的无远端仓库与仅配置远端未拉取场景。
 
 - **操作项省略号改为 WebStorm 风格（2026-12-30）**：Linc 菜单/命令面板/设置动作项中带弹窗或后续操作的三点统一由单字符居中省略号「…」改为 ASCII `...`（基线三点，与 WebStorm 一致）：全局顶栏项目「打开文件夹...」、分支菜单「提交... / 推送... / 新建分支...」、命令面板动作标题（`Settings...` 等）及设置页动作标题；状态栏/加载提示里的进度省略号仍保留「…」。
+
+- **修复悬停内联 blame 提示导致终端抖动（2026-12-30）**：`view/shell.lx::build_shell_with_chrome` 改为始终返回固定形状根 stack（第 0 子节点为基础壳，设置/菜单/inline blame 提示/插件提示/palette/LSP 等覆盖层按原优先级追加为兄弟、互斥最多一个），不再在覆盖层激活时临时包新 root；避免 lxui `<transition>` 按节点路径派生的轨道身份因根路径变化而重建、使终端岛 `<transition key="906">` 在 git blame 悬停提示出现/消失时反复播放入场展开。`interaction_check::check_terminal_open_animation` 新增提示出现/移动/消失期间 `view_motion_active` 为假与终端顶边像素不变的回归。

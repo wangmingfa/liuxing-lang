@@ -15,6 +15,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| 修复悬停内联 blame 提示导致终端抖动：`view/shell.lx::build_shell_with_chrome` 稳定根 stack 形状（基础壳固定第 0 子节点，覆盖层按优先级追加），避免 transition 节点路径重建导致 `<transition key="906">` 重播入场；`interaction_check::check_terminal_open_animation` 增提示出现/移动/消失回归；同步 README、Winc 复刻设计稿 §127、PROGRESS 408 | wangmingfa | main | 12-30 | 本提交 |
 | Linc 终端提示符与块光标对齐：`terminal_paint.lx` 增 `TERM_PAINT_TEXT_OFFSET_Y=1.25` 修正 12pt 字形在 16pt cell 中偏高约 1pt；`interaction_check::check_terminal_cursor_style` 增 2x 墨迹/光标中心偏差断言；同步 README、Winc 复刻设计稿 §126、PROGRESS 407 | wangmingfa | main | 12-30 | 本提交 |
 | Linc 终端独立岛首次打开过渡动画：`view/shell.lx` 终端岛改 `<transition prop="height, top" key="906">` 底边锚定 height 0→th、top pb→tt（170ms ease-out，圆角背景绝对定位 h_fill 随高度裁剪，拖拽岛间隙 duration=0ms 跟手）；`view/layout.lx` 新增 `viewport_lines_for_ed_terminal_expanded`，`app.lx` 展开期保持未占位行数、落稳后回填；`interaction_check::check_terminal_open_animation` 回归首次打开/落稳/关闭各阶段；同步 README、Winc 复刻设计稿 §125、PROGRESS 406 | wangmingfa | main | 12-30 | 本提交 |
 | `.lxpkg` 预编译包 MVP：`lx pack` 打包纯 Lx 单文件库为接口 stub（`#[lxpkg]` 无体声明，支持 `T raise E` 返回）+ host 预编译对象归档（`LXPACK1` + FNV 校验、ABI 指纹/目标平台校验），`lx.toml` 支持 `alias = { lxpkg = "path" }` 抽取缓存（别名须等于包名），split/非 split 链接路径接入预编译对象与内容哈希链接键，`--locked` 锁文件记录 `lxpkg`/`hash`；新增 `crates/lx/tests/lxpkg.rs` 4 例与设计稿 `docs/design/流星语言lxpkg预编译包设计-v1.md`；限制：单文件纯库、无 deps/ffi/泛型/trait/全局/跨平台/远程下载 | wangmingfa | main | 12-29 | 本提交 |

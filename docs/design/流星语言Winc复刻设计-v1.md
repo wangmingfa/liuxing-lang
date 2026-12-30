@@ -1639,3 +1639,11 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **修复**：`packages/linc/terminal_paint.lx` 新增 `TERM_PAINT_TEXT_OFFSET_Y = 1.25f32`（注释说明 12pt 行盒在 16pt cell 的基线补偿），`paint_term_run` 绘制 y 坐标统一加该偏移；光标块几何保持 `TERM_CURSOR_INSET_Y=1` / `TERM_CURSOR_H=14` 不变（中心 8pt），文本墨迹中心由约 7.0pt 移到约 8.25pt，与光标中心误差 <0.5pt。SGR 下划线（cell 底 -3）与删除线（cell 中线 8）仍按 cell 几何绘制，删除线正好穿过居中后的字形中部。
 - **回归**：`interaction_check::check_terminal_cursor_style` 末尾新增对齐断言：2x 渲染空白终端输入 `"> "`（`>` 在 cell 0、块光标在 cell 2），扫描 cell 0 前景墨迹 y 边界求中心与 `oy + (TERM_CURSOR_INSET_Y + TERM_CURSOR_H/2)*2` 比较，断言偏差 ≤4px（无头回退位图字形比平台字体略高，补偿后 3px、未补偿 5.5px；平台字体下 <0.5pt）且 `TERM_PAINT_TEXT_OFFSET_Y > 0`；随后恢复空白模型保持原失焦/反显/隐藏断言不变。
 - **验证**：`lx check packages/linc` 78 passed、`interaction_check=ok`、`lx fmt --check` 干净；真实 960×600 无头截图终端岛正常。
+
+## 127. 2026-12-30 悬停内联 blame 提示导致终端岛抖动修复（稳定根节点形状）
+
+- **问题**：鼠标悬停代码行行尾 git 内联 blame 时，终端岛会周期性上下抖动。视频逐帧分析显示终端岛顶边在 677px（正常高 180pt）与 790px+ 之间反复移动，即终端 `height/top` 入场动画被不断重播。
+- **根因**：`view/shell.lx::build_shell_with_chrome` 在每种覆盖层激活时（设置/全局菜单/标签菜单/编辑右键/内联 blame 提示/插件提示/palette/LSP）都会新建 `<container direction="stack">` 包住 `root` 再返回，无覆盖层时直接返回 `root`。lxui `motion.lx` 的 `<transition>` 轨道身份按节点路径（父 Id + 子 key/序号）派生，覆盖层出现/消失使整棵树的根路径多/少一层，终端岛 `<transition key="906">` 被当成新节点，重新播放入场 `height 0→th`。鼠标扫过多个 blame 区域时覆盖层频繁出现/消失，于是终端反复展开抖动。
+- **修复**：`build_shell_with_chrome` 改为**始终返回固定形状的根 stack 容器**：第 0 个子节点固定是基础壳（workspace + 状态栏的带背景 container），覆盖层按原优先级 `if / else if` 追加为后续兄弟节点（仍互斥最多一个）；移除所有提前 `return single(ui\`<container direction="stack">...\`)` 包装。这样基础壳及内部所有 `<transition>` 的节点路径在覆盖层开关和鼠标移动时保持不变，过渡轨道不被重建。
+- **回归**：`interaction_check::check_terminal_open_animation` 在终端落稳后依次设置 `inline_blame_hover_hash/text/x/y`（提示出现）、移动 x/y、清空（提示消失），每步调用 `render_frame_motion_cached` 断言 `!view_motion_active(&ms)` 且终端顶部探针 `(tt+8)` 保持面板底色；随后恢复静止帧 `damaged == 0` 并照常执行关闭退场断言。
+- **验证**：`lx check packages/linc` 78 passed、`interaction_check=ok`、`lx fmt --check` 干净。
