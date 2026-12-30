@@ -483,9 +483,9 @@ pub fn sidebar_items_top(): f32 {
 }
 
 /// Source Control 侧栏底部提交区高度（分隔线 + 提交信息输入框 + 提交/提交并推送按钮）。
-pub const SCM_COMMIT_PANEL_H: f32 = 110.0f32
+pub const SCM_COMMIT_PANEL_H: f32 = 108.0f32
 pub const SCM_COMMIT_INPUT_H: f32 = 60.0f32
-pub const SCM_COMMIT_BUTTON_H: f32 = 26.0f32
+pub const SCM_COMMIT_BUTTON_H: f32 = 24.0f32
 pub const SCM_COMMIT_PAD_X: f32 = 8.0f32
 pub const SCM_COMMIT_GAP: f32 = 6.0f32
 pub const SCM_COMMIT_BTN_GAP: f32 = 4.0f32

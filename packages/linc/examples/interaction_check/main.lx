@@ -421,6 +421,7 @@ use linc::view::scroll::editor_visible_h_scroll
 use linc::view::layout::MENU_HEIGHT
 use linc::view::layout::SEP_WIDTH
 use linc::view::layout::SIDEBAR_ITEM_H
+use linc::view::layout::SCM_COMMIT_BUTTON_H
 use linc::view::layout::SCM_COMMIT_PANEL_H
 use linc::view::layout::scm_commit_input_rect
 use linc::view::layout::scm_commit_button_rects
@@ -4674,6 +4675,8 @@ fn check_scm_commit_panel() {
     }
     let (b1, b2) = scm_commit_button_rects(&ed, h)
     assert(b1.1 > iy + ih && b2.1 == b1.1 && b1.2 > 30.0f32 && b2.2 > 30.0f32)
+    // 提交/提交并推送按钮采用 lxui small 档位（24pt），命中矩形与按钮高度一致。
+    assert(SCM_COMMIT_BUTTON_H == 24.0f32 && b1.3 == SCM_COMMIT_BUTTON_H && b2.3 == SCM_COMMIT_BUTTON_H)
     match hit_test_in_height(&ed, b1.0 + b1.2 * 0.5f32, b1.1 + b1.3 * 0.5f32, w, h) {
         HitTarget::ScmCommitButton => {},
         _ => { assert(false) },

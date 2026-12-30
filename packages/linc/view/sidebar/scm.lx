@@ -216,8 +216,9 @@ pub fn scm_commit_byte_at(ed: &Editor, mx: f32, my: f32, height: f32): usize {
 }
 
 fn scm_commit_button_widget(label: str, w: f32, hovered: bool): Widget {
-    let mut btn = Widget::button(label, "primary")
-    btn.style = Style::row().w(w).h(SCM_COMMIT_BUTTON_H).rounded(6.0f32).justify_center().items_center()
+    // 使用 lxui 小号按钮档位（24pt / 12pt 字号），比默认 medium 缩一档，避免侧栏底部按钮过大。
+    let mut btn = Widget::button(label, "primary").small()
+    btn.style = Style::row().w(w).h(SCM_COMMIT_BUTTON_H).justify_center().items_center()
     // 悬停反馈由 lxui 按钮控件按 `hovered` 状态内置绘制，不再手写蒙层容器。
     btn.hovered = hovered
     return btn
