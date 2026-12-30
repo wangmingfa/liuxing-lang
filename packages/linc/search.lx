@@ -667,7 +667,10 @@ pub copy struct FindHit {
     pub preview_len: usize,
 }
 
-fn find_preview_for_hit(line_chars: &Vec<char>, col: usize, length: usize): (str, usize, usize) {
+fn find_preview_window(line_chars: &Vec<char>, col: usize, length: usize, max_chars: usize): (str, usize, usize) {
+    if max_chars == 0usize {
+        return ("", 0usize, 0usize)
+    }
     let mut left = 0usize
     while left < line_chars.len() {
         let c = line_chars[left]
@@ -686,25 +689,25 @@ fn find_preview_for_hit(line_chars: &Vec<char>, col: usize, length: usize): (str
             break
         }
     }
-    let mut trimmed: Vec<char> = Vec::new()
-    let mut ti = left
-    while ti < right {
-        trimmed.push(line_chars[ti])
-        ti = ti + 1usize
-    }
-    let n = trimmed.len()
+    let n = if right > left { right - left } else { 0usize }
     if n == 0usize {
         return ("", 0usize, length)
     }
-    let lc: usize = if col >= left { col - left } else { 0usize }
-    let lc: usize = if lc > n { n } else { lc }
-    let max_chars = 120usize
+    let lc0: usize = if col >= left { col - left } else { 0usize }
+    let lc: usize = if lc0 > n { n } else { lc0 }
     if n <= max_chars {
-        return (str::from_chars(trimmed), lc, length)
+        let mut out: Vec<char> = Vec::new()
+        let mut ti = left
+        while ti < right {
+            out.push(line_chars[ti])
+            ti = ti + 1usize
+        }
+        return (str::from_chars(out), lc, length)
     }
+    let lead: usize = if max_chars > 32usize { 24usize } else { max_chars / 4usize }
     let mut start = 0usize
-    if lc > 24usize {
-        start = lc - 24usize
+    if lc > lead {
+        start = lc - lead
     }
     let mut end = start + max_chars
     if end > n {
@@ -714,7 +717,7 @@ fn find_preview_for_hit(line_chars: &Vec<char>, col: usize, length: usize): (str
         }
     }
     let hit_end = lc + length
-    if hit_end > end {
+    if length > 0usize && hit_end > end {
         end = if hit_end + 8usize < n { hit_end + 8usize } else { n }
         if end - start > max_chars {
             end = start + max_chars
@@ -724,6 +727,8 @@ fn find_preview_for_hit(line_chars: &Vec<char>, col: usize, length: usize): (str
             end = if lc + max_chars < n { lc + max_chars } else { n }
         }
     }
+    // 只构造裁剪窗口内的少量字符；不要复制整行，超长单行（压缩 JS/生成文件）
+    // 每个命中复制整行会瞬间分配数 GB 内存导致搜索时 OOM。
     let mut out: Vec<char> = Vec::new()
     let mut prefix = 0usize
     if start > 0usize {
@@ -734,7 +739,7 @@ fn find_preview_for_hit(line_chars: &Vec<char>, col: usize, length: usize): (str
     }
     let mut ci = start
     while ci < end {
-        out.push(trimmed[ci])
+        out.push(line_chars[left + ci])
         ci = ci + 1usize
     }
     if end < n {
@@ -745,6 +750,113 @@ fn find_preview_for_hit(line_chars: &Vec<char>, col: usize, length: usize): (str
     let pcol: usize = if lc >= start { lc - start + prefix } else { prefix }
     let plen: usize = if length <= end - start { length } else { end - start }
     return (str::from_chars(out), pcol, plen)
+}
+
+fn find_preview_for_hit(line_chars: &Vec<char>, col: usize, length: usize): (str, usize, usize) {
+    return find_preview_window(line_chars, col, length, 120usize)
+}
+
+fn preview_byte_of_char(s: str, idx: usize): usize {
+    let mut b = 0usize
+    let mut c = 0usize
+    while b < s.len() && c < idx {
+        b = b + 1usize
+        while b < s.len() && (s[b] & 192u8) == 128u8 {
+            b = b + 1usize
+        }
+        c = c + 1usize
+    }
+    return b
+}
+
+/// 把任意日志/预览行裁剪成围绕命中（或行首）的一小段文本，避免预览面板或命中列表
+/// 在每帧渲染/每个命中里反复复制超长单行。返回 (裁剪文本, 命中起始码点列, 命中长度)。
+/// 直接用字节偏移切片（ASCII 快路径零分配，非 ASCII 才按 UTF-8 步进定位），
+/// 不把整行转成 Vec<char>，超长单行在预览刷新时也只构造最多 max_chars+6 个字符。
+pub fn clip_preview_line(line: str, col: usize, length: usize, max_chars: usize): (str, usize, usize) {
+    if max_chars == 0usize {
+        return ("", 0usize, 0usize)
+    }
+    let blen = line.len()
+    let mut lb = 0usize
+    while lb < blen {
+        let c = line[lb]
+        if c == 32u8 || c == 9u8 || c == 13u8 {
+            lb = lb + 1usize
+        } else {
+            break
+        }
+    }
+    let mut rb = blen
+    while rb > lb {
+        let c = line[rb - 1usize]
+        if c == 32u8 || c == 9u8 || c == 13u8 {
+            rb = rb - 1usize
+        } else {
+            break
+        }
+    }
+    if rb <= lb {
+        return ("", 0usize, length)
+    }
+    let total = line.len_chars()
+    let left_chars = lb
+    let trailing_chars = blen - rb
+    if total < trailing_chars + left_chars {
+        return ("", 0usize, length)
+    }
+    let n = total - trailing_chars - left_chars
+    if n == 0usize {
+        return ("", 0usize, length)
+    }
+    let lc0: usize = if col >= left_chars { col - left_chars } else { 0usize }
+    let lc: usize = if lc0 > n { n } else { lc0 }
+    if n <= max_chars {
+        return (line[lb..rb], lc, length)
+    }
+    let lead: usize = if max_chars > 32usize { 24usize } else { max_chars / 4usize }
+    let mut start = 0usize
+    if lc > lead {
+        start = lc - lead
+    }
+    let mut end = start + max_chars
+    if end > n {
+        end = n
+        if end > max_chars {
+            start = end - max_chars
+        }
+    }
+    let hit_end = lc + length
+    if length > 0usize && hit_end > end {
+        end = if hit_end + 8usize < n { hit_end + 8usize } else { n }
+        if end - start > max_chars {
+            end = start + max_chars
+        }
+        if hit_end > end {
+            start = lc
+            end = if lc + max_chars < n { lc + max_chars } else { n }
+        }
+    }
+    let prefix = if start > 0usize { 3usize } else { 0usize }
+    let cs_idx = left_chars + start
+    let ce_idx = left_chars + end
+    let mut b0 = cs_idx
+    let mut b1 = ce_idx
+    if blen != total {
+        b0 = preview_byte_of_char(line, cs_idx)
+        b1 = preview_byte_of_char(line, ce_idx)
+    }
+    let mut out = ""
+    if start > 0usize {
+        out = "..." + out
+    }
+    out = out + line[b0..b1]
+    if end < n {
+        out = out + "..."
+    }
+    let pcol: usize = if lc >= start { lc - start + prefix } else { prefix }
+    let plen: usize = if length <= end - start { length } else { end - start }
+    return (out, pcol, plen)
 }
 
 /// 带选项的单段文本搜索（Find in Files 版本）：保留围绕命中裁剪的预览，

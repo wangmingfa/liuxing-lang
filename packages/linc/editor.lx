@@ -111,6 +111,7 @@ use @search::replace_all_text_opts
 use @search::replace_in_file_opts
 use @search::search_files_opts
 use @search::SearchOptions
+use @search::clip_preview_line
 use @find_bar::FindBarState
 use @find_bar::find_bar_new
 use @find_bar::FIND_FOCUS_SEARCH
@@ -6787,13 +6788,18 @@ impl Editor {
         while i < end {
             let mut hc = -1i32
             let mut hl = 0usize
-            if i == hit.line {
-                hc = hit.col as i32
-                hl = hit.length
+            let shown: str = if i == hit.line {
+                let (clipped, pc, pl) = clip_preview_line(lines[i], hit.col, hit.length, 120usize)
+                hc = pc as i32
+                hl = pl
+                clipped
+            } else {
+                let (clipped, _, _) = clip_preview_line(lines[i], 0usize, 0usize, 160usize)
+                clipped
             }
             self.find_files.preview_lines.push(FindFilesPreviewLine {
                 line_no: i + 1usize,
-                text: lines[i],
+                text: shown,
                 hit_col: hc,
                 hit_len: hl,
             })

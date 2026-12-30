@@ -119,6 +119,7 @@ use linc::search::search_text
 use linc::search::search_text_opts
 use linc::search::SearchOptions
 use linc::search::search_text_find
+use linc::search::clip_preview_line
 use linc::find_files::find_files_layout
 use linc::find_files::FF_FIELD_QUERY
 use linc::find_files::FF_FIELD_REPLACE
@@ -2237,6 +2238,21 @@ fn check_palette() {
     let preview_text = "012345678901234567890123456789 alpha 012345678901234567890123456789"
     let phits = search_text_find(preview_text, "alpha", "p.lx", 10usize, SearchOptions { case_sensitive: false, whole_word: false, regex: false })
     assert(phits.len() == 1usize && phits[0].preview_col == 31usize && phits[0].preview_len == 5usize)
+    // 超长单行（压缩 JS/生成文件）：预览裁剪只构造窗口文本，不复制整行。
+    let mut long_line = "  "
+    let mut lj = 0usize
+    while lj < 200 {
+        long_line = long_line + "abcd"
+        lj = lj + 1usize
+    }
+    long_line = long_line + "你好needle世界  "
+    let lhits = search_text_find(long_line, "needle", "long.min.js", 10usize, SearchOptions { case_sensitive: false, whole_word: false, regex: false })
+    assert(lhits.len() == 1usize && lhits[0].preview_len == 6usize && lhits[0].preview.len_chars() <= 126usize)
+    let (lclip, lpc, lpl) = clip_preview_line(long_line, 804usize, 6usize, 120usize)
+    assert(lpl == 6usize && lpc > 0usize && lclip.len_chars() <= 126usize)
+    assert(lclip.contains("needle"))
+    let (lctx, _, _) = clip_preview_line(long_line, 0usize, 0usize, 160usize)
+    assert(lctx.len_chars() <= 166usize && lctx.len_chars() < long_line.len_chars())
     assert(handle_key_event(&mut ped, 36, false, false, false, false, ""))
     assert(!ped.find_files.open && ped.has_active())
     assert(ped.docs[0].path == "packages/linc/search.lx")
