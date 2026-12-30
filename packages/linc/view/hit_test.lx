@@ -300,6 +300,17 @@ pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window
     return target
 }
 
+/// 全局下拉菜单打开时点击外部区域是否关闭并继续转发给下层命中：
+/// 点击当前菜单对应的顶栏胶囊只关闭（toggle），点击另一胶囊或其它区域则关闭后正常执行该点击。
+pub fn global_menu_click_forwards(ed: &Editor, menu_kind: i32, x: f32, y: f32, window_width: f32, window_height: f32): bool {
+    let target = hit_test_in_height(ed, x, y, window_width, window_height)
+    return match target {
+        HitTarget::GlobalProject => menu_kind != 0i32,
+        HitTarget::GlobalBranch => menu_kind != 1i32,
+        _ => true,
+    }
+}
+
 /// 兼容旧调用（无窗口宽，不裁剪预览分栏）。
 pub fn hit_test(ed: &Editor, x: f32, y: f32): HitTarget {
     return hit_test_in(ed, x, y, 0.0f32)

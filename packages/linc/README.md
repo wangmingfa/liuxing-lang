@@ -378,3 +378,5 @@ M7（终端、Vim、插件、SSH remote）设计稿见 [`docs/design/流星语�
 - **Palette 输入框选区/快捷操作与选中行圆角内边距（2026-12-29）**：过滤输入框新增 `palette_caret`/`palette_sel_anchor` 选区模型，支持 Cmd+A 全选、Cmd+Backspace 全部删除、方向键/Home/End/Delete（Shift 扩选）、鼠标单击定位、双击选词、三击全选与拖拽选区，输入按选区替换/删除；`view/panels/palette.lx` 使用 `input_box_selected` 绘制选区底色并按同一文本宽度口径放置/反算光标，鼠标命中几何与渲染共用；`view/widgets.lx` 选中行由文字 span 背景改为整行圆角胶囊（`rounded=5`、左右内边距 8）并同步调整省略宽度；设计稿见 §121。
 
 - **分支菜单展开缩进与搜索框 Cmd+A 全选（2026-12-29）**：全局分支菜单展开分组后的子项整行再右移 `TAB_MENU_GROUP_INDENT=16`，勾选槽位仍落在左侧留白中并保持所有分支文本左对齐；搜索框补充选区状态与 Cmd/Ctrl+A 全选、Cmd/Ctrl+Backspace 清空，选区底色使用 `theme.selection`，全选后输入按选区替换、退格删除选区、方向键折叠选区，修复按 Cmd+A 误关闭菜单的问题；`interaction_check::check_global_bar` 覆盖选区高亮像素与全选/替换/清空/方向键回归。
+
+- **全局下拉菜单外部点击透传（2026-12-30）**：分支/项目下拉面板打开时点击面板外部不再只吞掉关闭，而是关闭后把该次按下继续转发给正常命中层：分支面板打开时点项目胶囊直接切换打开项目菜单（反之亦然），点编辑区/侧栏/标签等外部区域立即生效；点击当前菜单对应的顶栏胶囊仍只关闭菜单（toggle）；`view::hit_test::global_menu_click_forwards` 封装转发判定，`interaction_check::check_global_bar` 覆盖跨胶囊切换、当前胶囊只关闭与外部区域转发。

@@ -192,6 +192,7 @@ use linc::syntax::TokenKind
 use linc::view::hit_test::hit_test
 use linc::view::hit_test::hit_test_in
 use linc::view::hit_test::hit_test_in_height
+use linc::view::hit_test::global_menu_click_forwards
 use linc::view::layout::preview_pane_width
 use linc::view::layout::viewport_lines_for
 use linc::view::layout::viewport_lines_for_ed
@@ -8054,6 +8055,16 @@ fn check_global_bar() {
     assert(ged.git.available && ged.git.branch == "side")
     assert(global_bar_branch_text(&ged) == "side")
     let gr = global_bar_chip_rects(&ged)
+    // 外部点击转发：分支菜单打开时点项目胶囊应关闭并转发（切到项目菜单），点分支胶囊只关闭；
+    // 项目菜单打开时点分支胶囊同样转发，点编辑区等外部区域转发，点当前胶囊不重复触发。
+    let proj_pt_x = gr.0 + gr.2 * 0.5f32
+    let branch_pt_x = gr.3 + gr.5 * 0.5f32
+    let chip_pt_y = GLOBAL_BAR_H * 0.5f32
+    assert(global_menu_click_forwards(&ged, 1i32, proj_pt_x, chip_pt_y, w, h))
+    assert(!global_menu_click_forwards(&ged, 1i32, branch_pt_x, chip_pt_y, w, h))
+    assert(global_menu_click_forwards(&ged, 0i32, branch_pt_x, chip_pt_y, w, h))
+    assert(!global_menu_click_forwards(&ged, 0i32, proj_pt_x, chip_pt_y, w, h))
+    assert(global_menu_click_forwards(&ged, 1i32, 420.0f32, 300.0f32, w, h))
     assert(ged.open_global_menu(1i32, gr.3, GLOBAL_BAR_H))
     assert(ged.global_menu.menu_w == GLOBAL_MENU_W)
     assert(ged.has_pending_async_jobs())

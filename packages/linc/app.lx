@@ -159,6 +159,7 @@ use @view::frame_bitmap_new
 use @view::frame_state_new
 use @view::hit_test::hit_test_in
 use @view::hit_test::hit_test_in_height
+use @view::hit_test::global_menu_click_forwards
 use @view::render_frame_cached_hud
 use @view::render_frame_motion_cached_hud
 use @view::view_motion_active
@@ -1260,8 +1261,21 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                     } else if st.ed.global_menu_contains_pt(mx, my, ww, wh) {
                         // 点在菜单内边距/分隔线/禁用项上：吞掉点击并保持菜单打开。
                     } else {
+                        // 点击菜单外部：先关闭当前菜单；点另一顶栏胶囊（如分支菜单打开时点项目）或编辑区等
+                        // 区域继续把本次 MOUSE_DOWN 转发给正常命中处理，点当前胶囊则只关闭（toggle）。
+                        let menu_kind = st.ed.global_menu.tab_index
+                        let forwards = global_menu_click_forwards(&st.ed, menu_kind, mx, my, ww, wh)
                         let _ = st.ed.close_global_menu()
                         menu_changed = true
+                        if forwards {
+                            let inner = linc_on_event(&mut * st, ev)
+                            if inner.redraw {
+                                render_needed = true
+                            }
+                            if inner.quit {
+                                quit_now = true
+                            }
+                        }
                     }
                 }
             }
