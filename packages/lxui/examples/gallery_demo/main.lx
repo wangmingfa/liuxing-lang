@@ -1849,7 +1849,9 @@ fn build_sidebar(s: &GalleryState, t: &Theme, height: f32, scale: f32): Widget {
     let mode_switch = state_button(Widget::switch(Style::default(), s.dark_mode), THEME_SWITCH_KEY, s)
     let mode_control = Widget::row(6.0f32, 0.0f32, v2(mode_label, mode_switch))
     // 开关靠右排布，避开默认停在左上交通灯右侧（x=96）的 FPS HUD。
-    let top_strip = Widget::container(Style::row().w_fill().h(SIDEBAR_TOP_SAFE).pl(184.0f32).pr(14.0f32).items_center(), v1(mode_control))
+    // 交通灯圆心在 y=14；文字（11px）与 20 高开关居中时视觉中心略偏上，顶部补 2px 内边距
+    // 让整组下移 1px（中心到 y=15），与交通灯处于同一水平线。
+    let top_strip = Widget::container(Style::row().w_fill().h(SIDEBAR_TOP_SAFE).pl(184.0f32).pr(14.0f32).pt(2.0f32).items_center(), v1(mode_control))
     let brand_row = Widget::container(Style::row().w_fill().h(SIDEBAR_BRAND_H).px(20.0f32).gap(11.0f32).items_center(), v2(logo, title_col))
     let header = Widget::container(Style::column().w_fill().h(SIDEBAR_HEAD_H).items_start(), v2(top_strip, brand_row))
 
@@ -2467,6 +2469,8 @@ fn main() {
         assert(tsr.width > 0.0f32 && tsr.height > 0.0f32)
         assert(tsr.y < SIDEBAR_TOP_SAFE)
         assert(tsr.x > 170.0f32)
+        let ts_cy = tsr.y + tsr.height * 0.5f32
+        assert(ts_cy > 14.8f32 && ts_cy < 15.2f32)
         // 默认停在交通灯右侧的 HUD（如 55 FPS）命中矩形必须止于开关左侧，不能覆盖开关。
         let hud_size = hud_pill_size("55 FPS")
         assert(HUD_DEFAULT_LEFT + hud_size.0 < tsr.x)
