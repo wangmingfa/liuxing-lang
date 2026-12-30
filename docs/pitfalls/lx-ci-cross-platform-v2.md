@@ -43,6 +43,28 @@
    - 修复：`astcodec` 编码 `Dsl.content_start` 改为 `content_start - expr.span.start`，解码时 `span.start + delta`；`pcache` 键版本升为 `lx-frontend-parse-v2`；`SourceMap::cache_span` 为 chunk 末尾零长 span 增加归属回退。回归测试 `frontend_cache.rs::frontend_parse_cache_dsl_spans_restore_across_roots`（两入口共享带 `ui` 模板的模块，断言第二入口诊断行号仍指向原文件原位置）。
    - 验证：上述 main → interaction 双入口共享缓存顺序通过（`interaction_check=ok`，`model_check=ok`）；`cargo test -p lx --test frontend_cache` 9 passed；干净缓存 `cargo test -p lx --test linc -- --test-threads=4` 19 passed。
 
+9. **C helper 返回缓冲未登记 GC 根：GCC 参数求值顺序触发回收**
+   - 现象：Linux/GCC CI 上 time 相关断言失败（`utc_iso` / `env` 返回的字符串在后续实参分配触发 GC 后被回收，内容损坏或变空）。独立看这类代码往往单步正常、换个优化级别或编译器就失败。
+   - 根因：`lx_env_get`（`codegen.rs` 内嵌 C，约 15524/15534 行）与 `lx_utc_iso`（约 15676/15703 行）在 helper 内用 `lx_gc_alloc` 分配新字符串并直接返回；C 局部变量不在 LX 的根栈/keepbuf 中。调用方若写成多实参调用，GCC 常从右向左求值：先求值的 helper 返回指针尚未落入任何已登记临时量，后求值的实参分配触发 GC，就把这个新字符串当成不可达对象回收了。clang 左到右求值和简单单实参场景容易掩盖问题。
+   - 修复：两处 helper 返回缓冲改用 `lx_gc_new_raw(...)`（`lx_gc_alloc_raw` 后立刻 `lx_gc_keep(p)`，分配即兜根），不依赖调用方求值顺序或 C 临时量何时写入。
+   - 复现/核查：在 GCC 平台运行 `lx run tests/core/time_core.lx` 或 `lx test tests/core/time_core.lx`；本地可先生成 C 再确认 helper 引用的是 `lx_gc_new_raw`：
+     ```sh
+     LX_NO_CACHE=1 ./target/debug/lx build tests/core/time_core.lx --emit-c --c /tmp/time_core.c
+     grep -n -A6 'static lx_str lx_utc_iso' /tmp/time_core.c
+     grep -n -A6 'static bool lx_env_get' /tmp/time_core.c
+     ```
+     结论：返回新分配 GC 对象的 C helper 必须走 `lx_gc_new`/`lx_gc_new_raw` 或显式 `lx_gc_keep`，不能只调用 `lx_gc_alloc` 就返回。
+
+10. **core bench 回归硬编码 `/tmp`**
+    - 现象：Windows 没有 `/tmp`，`tests/core/bench.lx` 的 `bench_report_jsonl_rows_and_fields` 与 `bench_allocs_counts_iteration_allocations` 写 `/tmp/lx_core_bench_*.jsonl` 失败；同类问题也出现在 `tests/core/file_fd.lx`。
+    - 修复：两处 bench 用例改为 `let tmp = env("TMPDIR") or { env("TEMP") or "/tmp" }` 再拼 `lx_core_bench_report.jsonl` / `lx_core_bench_allocs.jsonl`；`file_fd` 回归同样走 `TMPDIR`/`TEMP` 回退。`lx.sh` 与 README 里的 `/tmp` 只是给人看的命令示例，不参与 CI 断言。
+    - 复现/核查：`cargo test -p lx --test bench_cli`（Windows CI 与本地均应通过）；确认 `tests/core/bench.lx` 中不再有硬编码 `/tmp/lx_core_bench_*` 路径。
+
+11. **Linc 路径分隔符兼容 Windows 反斜杠**
+    - 现象：Windows 路径 `C:\a\b.lx` 经只按 `/` 的 `rsplit_once("/")` 处理后，`short_name` 返回整条路径、`parent_dir` 返回 `.`，侧栏文件树、状态栏与 Git 面板路径显示错误。
+    - 修复：`packages/linc/workspace.lx` 的 `short_name` / `parent_dir` 改为逆序扫描字符，同时识别 `/`（`47u8`）与 `\`（`92u8`）；`parent_dir` 在分隔符位于下标 0 时保留根前缀（盘符/根目录路径不丢首字符）。状态栏/面包屑展示路径（如 `workspace_path_label` 的 `rel` 与 `abs_path`）统一先 `.replace("\\", "/")` 再按 `/` 切分。
+    - 复现/核查：`lx run packages/linc/examples/model_check/main.lx`（现有 `check_workspace` 覆盖 POSIX 路径不回归）；Windows 实机/CI 上用反斜杠路径验证 `short_name("C:\a\b.lx") == "b.lx"` 与 `parent_dir` 结果。
+
 ## 验证
 
 - `cargo test -p lx --test frontend_cache`：8 passed（恢复 parse 缓存增量命中语义）。
@@ -54,6 +76,8 @@
 - `cargo test -p lx --test try_move` 与 `net_udp_unix unix_scm_rights_async_roundtrip_and_errors`：通过；删除 `pair.f1` 已移出后的重复 drop。
 - 隔离缓存下先 `lx run packages/linc/examples/interaction_check/main.lx` 再 `lx build --emit-c packages/linc/main.lx`：成功，生成 C 中 `lx_view__workspace_height` 为普通 `float` 运算，无 `Option__f32` 错位。
 - `cargo fmt --all --check` 通过。
+- `cargo test -p lx --test time` 与 `cargo test -p lx --test bench_cli`：跨平台临时代码路径与 helper 返回缓冲保活回归通过。
+- `lx run packages/linc/examples/model_check/main.lx`：路径处理与现有模型断言通过。
 
 ## 后续可复用清单
 
@@ -63,3 +87,6 @@
 - 不要把 `lx_fdw_register` 挪进业务锁（如 `lx_h2_mtx`）里：fdw 锁与业务锁交叉会死锁，所有用例挂死。
 - 给缓存键加偏移前先确认缓存值里的 span 是否已有 path+local 重映射；不要用让所有缓存失效的键字段去掩盖真正的 span 生成问题。
 - 排查跨平台 C 编译失败时，按 `_APPLE__` / `_WIN32` / `__linux__` 扫描全文件，而不只看首次报错附近的函数段。
+- C helper 内部新分配的 `lx_str`/结构体若直接返回，必须走分配即兜根的 `lx_gc_new` / `lx_gc_new_raw` 或显式 `lx_gc_keep`；C 实参求值顺序未指定，不能指望调用方在另一实参分配前先把结果放进根槽。
+- 跨平台测试生成临时文件统一用 `TMPDIR`/`TEMP` 回退，不要把 `/tmp` 写进断言路径。
+- 路径拆分类逻辑同时识别 `/` 与 `\`，Windows 盘符/根路径的 `parent_dir` 要保留根部前缀；展示用路径先统一分隔符再切分。
