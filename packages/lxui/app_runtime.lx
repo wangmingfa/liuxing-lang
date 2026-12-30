@@ -32,6 +32,7 @@ use @hud::HudState
 use @hud::HUD_DEFAULT_LEFT
 use @hud::HUD_DEFAULT_TOP
 use @hud::hud_overlay_left_state
+use @hud::hud_overlay_left_state_size
 use @hud::hud_state_new
 use @hud::hud_tick
 use @layout::BuildCtx
@@ -777,13 +778,11 @@ fn render_slot_full(slot: &mut RuntimeSlot, now_ms: i64): bool {
     slot.animating = animating
     let mut render_root = final_root
     if slot.hud_enabled {
-        // 先单独测出胶囊当前尺寸（FPS 文本变化会改变宽度），再夹紧位置并叠加到窗口。
-        let hud_pre = hud_overlay_left_state(&slot.hud, &theme, 0.0f32, 0.0f32)
-        let hud_tree = layout_widget_themed(&hud_pre, 400.0f32, 60.0f32, sc, &theme)
-        if hud_tree.nodes.len() > 0usize {
-            slot.hud_w = hud_tree.nodes[0].rect.width
-            slot.hud_h = hud_tree.nodes[0].rect.height
-        }
+        // 按胶囊固有尺寸（FPS 文本 + 内边距 + 描边）更新命中矩形，再夹紧位置并叠加到窗口；
+        // 根布局节点在 400px 可用宽度下会撑满整行，不能拿它的 rect 当胶囊宽度，否则点击会大面积误命中 HUD。
+        let hs = hud_overlay_left_state_size(&slot.hud)
+        slot.hud_w = hs.0
+        slot.hud_h = hs.1
         clamp_hud_slot_pos(&mut * slot)
         let mut kids: Vec<Widget> = Vec::new()
         kids.push(render_root)

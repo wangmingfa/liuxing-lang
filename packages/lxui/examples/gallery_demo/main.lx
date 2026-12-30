@@ -22,6 +22,8 @@ use lxui::app_runtime::WindowConfig
 use lxui::bitmap::Bitmap
 use lxui::app_runtime::run_app_window
 use lxui::app_runtime::set_hud_enabled
+use lxui::hud::hud_pill_size
+use lxui::hud::HUD_DEFAULT_LEFT
 use lxui::resource::request_window_drag
 use lxui::resource::take_window_drag_request
 use lxpf::window::window_set_movable_current
@@ -2463,6 +2465,9 @@ fn main() {
         assert(tsr.width > 0.0f32 && tsr.height > 0.0f32)
         assert(tsr.y < SIDEBAR_TOP_SAFE)
         assert(tsr.x > 170.0f32)
+        // 默认停在交通灯右侧的 HUD（如 55 FPS）命中矩形必须止于开关左侧，不能覆盖开关。
+        let hud_size = hud_pill_size("55 FPS")
+        assert(HUD_DEFAULT_LEFT + hud_size.0 < tsr.x)
         assert(color_differs(c_page(), gallery_theme(true).background))
         // 空白顶栏请求原生拖窗；主题开关不会触发窗口拖动。
         let _ = take_window_drag_request()
