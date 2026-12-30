@@ -2068,6 +2068,18 @@ fn find_key_index(w: &Widget, key: u64, cursor: &mut usize): i32 {
     return -1
 }
 
+/// 按显式 key 查找布局求解后的节点矩形（逻辑坐标，已包含滚动偏移）；
+/// 未找到返回 None。供自绘交互区域（如复制按钮）复用真实布局几何。
+pub fn layout_rect_by_key(root: &Widget, width: f32, height: f32, scale: f32, theme: &Theme, key: u64): Rect? {
+    let tree = layout_widget_themed(root, width, height, scale, theme)
+    let mut cursor: usize = 0usize
+    let idx = find_key_index(root, key, &mut cursor)
+    if idx >= 0 {
+        return Some(tree.nodes[idx as usize].rect)
+    }
+    return None
+}
+
 /// 构建并布局一帧（对齐 cpui 帧内重建）：反复 build → layout → 量容器内宽，
 /// 直到宽度稳定或达到 `MAX_BUILD_PASSES`；返回最终值树与布局树，轮数写在 `ctx.passes`。
 pub fn build_frame<T>(ctx: &mut BuildCtx, state: &mut T, mut build: fn mut(&mut BuildCtx, &mut T): Widget): (Widget, LayoutTree) {

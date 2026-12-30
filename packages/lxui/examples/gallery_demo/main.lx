@@ -29,6 +29,7 @@ use lxui::form_control::select_field
 use lxui::form_control::select_menu
 use lxui::hud::hud_embed
 use lxui::layout::BuildCtx
+use lxui::layout::layout_rect_by_key
 use lxui::paint::painter_draw_line
 use lxui::paint::painter_draw_text
 use lxui::paint::painter_fill_rect
@@ -65,6 +66,7 @@ use lxui::paint::register_em_glyph
 use lxui::paint::register_glyph_em_family
 use lxui::paint::set_glyph_provider
 use core::file::write_bytes
+use lxpf::clipboard::clipboard_write
 
 const WIN_W: f32 = 1240.0f32
 const WIN_H: f32 = 860.0f32
@@ -77,6 +79,9 @@ const TOPBAR_H: f32 = 56.0f32
 const NAV_PAD: f32 = 8.0f32
 const CAT_H: f32 = 34.0f32
 const ITEM_H: f32 = 32.0f32
+/// 示例代码复制按钮的显式布局 key（用于从布局树反查真实命中矩形）。
+const COPY_BTN_KEY: u64 = 60201u64
+const COPY_TOAST_MS: i64 = 1500i64
 
 struct GalleryItem {
     id: str
@@ -108,6 +113,14 @@ struct GalleryState {
     drag_bar: i32
     /// 按下时指针距滑块顶部的抓取偏移（逻辑像素）。
     drag_grab: f32
+    /// 示例代码复制按钮的当前命中矩形（逻辑窗口坐标，由真实布局结果刷新）。
+    copy_x: f32
+    copy_y: f32
+    copy_w: f32
+    copy_h: f32
+    copy_hover: bool
+    copy_copied: bool
+    copy_copied_until_ms: i64
 }
 
 fn c_text(): Color { return Color::hex(0x1f2225) }
@@ -427,6 +440,38 @@ fn scrollbar_hot_at(nav_scroll: f32, main_scroll: f32, selected: i64, x: f32, y:
         }
     }
     return 0i32
+}
+
+/// 指针是否落在当前可见的示例代码复制按钮上。
+fn copy_hit(s: &GalleryState, x: f32, y: f32, width: f32, height: f32): bool {
+    if s.copy_w <= 0.0f32 || s.copy_h <= 0.0f32 {
+        return false
+    }
+    if x < s.copy_x || x > s.copy_x + s.copy_w || y < s.copy_y || y > s.copy_y + s.copy_h {
+        return false
+    }
+    if x < SIDEBAR_W || y < TOPBAR_H || x > width || y > height {
+        return false
+    }
+    return true
+}
+
+/// 用当前帧布局结果刷新复制按钮命中矩形（布局求解已计入主内容滚动偏移）。
+fn refresh_copy_rect(s: &mut GalleryState, root: &Widget, t: &Theme, width: f32, height: f32, scale: f32) {
+    match layout_rect_by_key(root, width, height, scale, t, COPY_BTN_KEY) {
+        Some(r) => {
+            s.copy_x = r.x
+            s.copy_y = r.y
+            s.copy_w = r.width
+            s.copy_h = r.height
+        },
+        None => {
+            s.copy_x = 0.0f32
+            s.copy_y = 0.0f32
+            s.copy_w = 0.0f32
+            s.copy_h = 0.0f32
+        }
+    }
 }
 
 fn nav_scroll_for_index(index: i64, win_h: f32): f32 {
@@ -1203,11 +1248,18 @@ fn build_sidebar(s: &GalleryState, t: &Theme, height: f32, scale: f32): Widget {
     return sidebar
 }
 
-fn build_code_block(item: &GalleryItem): Widget {
+fn build_code_block(item: &GalleryItem, copy_hover: bool, copy_copied: bool): Widget {
     let lines = item.code.split("\n").collect()
+    let copy_label = if copy_copied { "已复制" } else { "复制" }
+    let copy_variant = if copy_copied || copy_hover { "primary" } else { "default" }
+    let copy_btn = with_size(Widget::button(copy_label, copy_variant).key(COPY_BTN_KEY), 72.0f32, 26.0f32)
+    let header_right = Widget::row(10.0f32, 0.0f32, v2(
+            Widget::text(Style::default(), item.id, 11.0f32, c_muted()).mono(),
+            copy_btn
+        ))
     let header_row = Widget::container(Style::row().w_fill().justify_between().items_center(), v2(
             Widget::text(Style::default(), "示例代码", 12.0f32, c_muted()).font_semibold(),
-            Widget::text(Style::default(), item.id, 11.0f32, c_muted()).mono()
+            header_right
         ))
     let mut code_kids: Vec<Widget> = Vec::new()
     let mut i: usize = 0usize
@@ -1239,7 +1291,7 @@ fn build_main(s: &GalleryState, t: &Theme, width: f32, height: f32, scale: f32):
     let preview_widget = preview_for(item.id, t)
     let preview_card = Widget::container(Style::column().w_fill().gap(14.0f32).p(22.0f32).bg(c_white()).rounded(12.0f32).border(1.0f32, c_line()), v2(preview_label, preview_widget))
 
-    let code_card = Widget::container(Style::column().w_fill().p(18.0f32).bg(c_white()).rounded(12.0f32).border(1.0f32, c_line()), v1(build_code_block(&item)))
+    let code_card = Widget::container(Style::column().w_fill().p(18.0f32).bg(c_white()).rounded(12.0f32).border(1.0f32, c_line()), v1(build_code_block(&item, s.copy_hover, s.copy_copied)))
 
     let content = Widget::container(Style::column().w_fill().px(32.0f32).py(26.0f32).gap(18.0f32), v3(head_col, preview_card, code_card))
     let lines = item.code.split("\n").collect().len()
@@ -1261,7 +1313,12 @@ fn build_gallery(s: &GalleryState, t: &Theme, width: f32, height: f32, scale: f3
 
 fn gallery_view(ctx: &mut BuildCtx, s: &mut GalleryState, rt: &mut ThemeRuntime): Widget {
     let t = gallery_theme()
-    return build_gallery(s, &t, ctx.width, ctx.height, ctx.scale)
+    let snap: &GalleryState = &(*s)
+    let root = build_gallery(snap, &t, ctx.width, ctx.height, ctx.scale)
+    // 复制按钮是自绘面板中的 lxui 按钮：在构建后按显式 key 取真实布局矩形供点击命中，
+    // 避免主内容滚动或预览卡高度变化后手算坐标失配。
+    refresh_copy_rect(s, &root, &t, ctx.width, ctx.height, ctx.scale)
+    return root
 }
 
 fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
@@ -1315,6 +1372,12 @@ fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
                 s.hover = hv
                 changed = true
             }
+            let hv_snap: &GalleryState = &(*s)
+            let over_copy = copy_hit(hv_snap, ev.mouse_x, ev.mouse_y, ev.width, ev.height)
+            if s.copy_hover != over_copy {
+                s.copy_hover = over_copy
+                changed = true
+            }
             if changed {
                 return EventOutcome { redraw: true, quit: false }
             }
@@ -1331,6 +1394,12 @@ fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
                     }
                 }
                 s.hover = hv
+                return EventOutcome { redraw: true, quit: false }
+            }
+            let hv_snap: &GalleryState = &(*s)
+            let over_copy = copy_hit(hv_snap, ev.mouse_x, ev.mouse_y, ev.width, ev.height)
+            if s.copy_hover != over_copy {
+                s.copy_hover = over_copy
                 return EventOutcome { redraw: true, quit: false }
             }
         } else if ev.mouse_kind == MOUSE_DOWN && ev.mouse_button == MOUSE_BUTTON_LEFT {
@@ -1366,6 +1435,17 @@ fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
                     return EventOutcome { redraw: true, quit: false }
                 }
             }
+            let click_snap: &GalleryState = &(*s)
+            if copy_hit(click_snap, ev.mouse_x, ev.mouse_y, ev.width, ev.height) {
+                let code = item_at(s.selected).code
+                let rc = clipboard_write(code)
+                if rc == 0i32 {
+                    let now = monotonic_ms() as i64
+                    s.copy_copied = true
+                    s.copy_copied_until_ms = now + COPY_TOAST_MS
+                }
+                return EventOutcome { redraw: true, quit: false }
+            }
             if ev.mouse_x >= 0.0f32 && ev.mouse_x < SIDEBAR_W && ev.mouse_y >= SIDEBAR_HEAD_H {
                 let hit = nav_hit(ev.mouse_y, s.nav_scroll)
                 if hit >= 0i64 && hit != s.selected {
@@ -1373,6 +1453,8 @@ fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
                     s.main_scroll = 0.0f32
                     s.nav_scroll = clamp_f(s.nav_scroll, 0.0f32, nav_max_scroll(ev.height))
                     s.scroll_hot = 0i32
+                    s.copy_copied = false
+                    s.copy_hover = false
                     return EventOutcome { redraw: true, quit: false }
                 }
                 if hit >= 0i64 {
@@ -1414,7 +1496,19 @@ fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
 }
 
 fn gallery_on_tick(s: &mut GalleryState, now_ms: i64): TickResult {
-    return TickResult { redraw: false, quit: false, wait_ms: 80 }
+    let mut redraw = false
+    if s.copy_copied && now_ms >= s.copy_copied_until_ms {
+        s.copy_copied = false
+        redraw = true
+    }
+    let mut wait = 80i32
+    if s.copy_copied {
+        let rem = s.copy_copied_until_ms - now_ms
+        if rem > 0i64 && rem < (wait as i64) {
+            wait = rem as i32
+        }
+    }
+    return TickResult { redraw: redraw, quit: false, wait_ms: wait }
 }
 
 // ---- 系统字体接入（离屏与窗口运行共用；非 macOS 或加载失败时回退内置点阵） ----
@@ -1543,7 +1637,7 @@ fn setup_demo_fonts() {
 fn main() {
     setup_demo_fonts()
     let argv = args()
-    let mut state = GalleryState { selected: item_index_of("button"), nav_scroll: 0.0f32, main_scroll: 0.0f32, hover: -1i64, scroll_hot: 0i32, drag_bar: 0i32, drag_grab: 0.0f32 }
+    let mut state = GalleryState { selected: item_index_of("button"), nav_scroll: 0.0f32, main_scroll: 0.0f32, hover: -1i64, scroll_hot: 0i32, drag_bar: 0i32, drag_grab: 0.0f32, copy_x: 0.0f32, copy_y: 0.0f32, copy_w: 0.0f32, copy_h: 0.0f32, copy_hover: false, copy_copied: false, copy_copied_until_ms: 0i64 }
     if argv.len() > 0usize && argv[0] == "--verify" {
         // 几何自检：品牌区避让交通灯、滚动偏移按 scale 换算（Retina 下不丢一半），
         // 滚动后导航命中仍落在逻辑坐标对应行。
@@ -1573,7 +1667,7 @@ fn main() {
         let mid = scrollbar_offset_vertical(&ng0, ng0.track_y + ng0.track_h * 0.5f32, ng0.thumb_h * 0.5f32)
         assert(mid > nmax * 0.49f32)
         assert(mid < nmax * 0.51f32)
-        let mut st_drag = GalleryState { selected: state.selected, nav_scroll: 0.0f32, main_scroll: 0.0f32, hover: -1i64, scroll_hot: 0i32, drag_bar: 0i32, drag_grab: 0.0f32 }
+        let mut st_drag = GalleryState { selected: state.selected, nav_scroll: 0.0f32, main_scroll: 0.0f32, hover: -1i64, scroll_hot: 0i32, drag_bar: 0i32, drag_grab: 0.0f32, copy_x: 0.0f32, copy_y: 0.0f32, copy_w: 0.0f32, copy_h: 0.0f32, copy_hover: false, copy_copied: false, copy_copied_until_ms: 0i64 }
         let ev_down = HostEvent { kind: EVENT_MOUSE, key: 0, text: "", modifiers: 0, mouse_kind: MOUSE_DOWN, mouse_button: MOUSE_BUTTON_LEFT, mouse_x: tx, mouse_y: ty, scroll_dx: 0.0f32, scroll_dy: 0.0f32, scroll_precise: false, preedit: "", commit: "", ime_cursor: 0, menu_action: 0, width: WIN_W, height: WIN_H, scale: 1.0f32, focus: true }
         let _ = gallery_on_event(&mut st_drag, &ev_down)
         assert(st_drag.drag_bar == 1i32)
@@ -1588,6 +1682,21 @@ fn main() {
         let cats = all_categories()
         let flat = flatten_items()
         let t = gallery_theme()
+        // 示例代码复制按钮：每个 item 的 code 块都带显式 key 的 lxui 按钮，
+        // 命中矩形来自真实布局（含滚动），且按钮位于主内容区内。
+        let probe_snap: &GalleryState = &state
+        let probe_root = build_gallery(probe_snap, &t, WIN_W, WIN_H, 1.0f32)
+        refresh_copy_rect(&mut state, &probe_root, &t, WIN_W, WIN_H, 1.0f32)
+        assert(state.copy_w > 0.0f32 && state.copy_h > 0.0f32)
+        assert(state.copy_x >= SIDEBAR_W && state.copy_x + state.copy_w <= WIN_W)
+        let hit_snap: &GalleryState = &state
+        assert(copy_hit(hit_snap, state.copy_x + state.copy_w * 0.5f32, state.copy_y + state.copy_h * 0.5f32, WIN_W, WIN_H))
+        assert(!copy_hit(hit_snap, state.copy_x + state.copy_w * 0.5f32, TOPBAR_H * 0.5f32, WIN_W, WIN_H))
+        let mut ci_code: usize = 0usize
+        while ci_code < flat.len() {
+            assert(flat[ci_code].code.len() > 0usize)
+            ci_code = ci_code + 1usize
+        }
         let mut rendered: i64 = 0i64
         let mut i: usize = 0usize
         while i < flat.len() {

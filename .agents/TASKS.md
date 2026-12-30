@@ -15,6 +15,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| gallery_demo 示例代码块增加一键复制按钮：`layout.lx::layout_rect_by_key` 按 key 反查布局矩形；`Widget::button` 复制按钮（悬停/已复制反馈）调用 `lxpf::clipboard::clipboard_write`；同步 lxui README、lxui 设计稿 §7.207、PROGRESS 410 | wangmingfa | main | 12-30 | `packages/lxui/layout.lx`、`packages/lxui/examples/gallery_demo/main.lx` |
 | Linc 其余同步 Git 操作迁到 `lxui::task`：`Editor::new`/`refresh_git` 的 `git status`、保存/外部重载触发的同步 blame、提交/暂存/取消暂存、diff、文件历史与打开 Git 面板前的同步调用全部改后台任务；`git.lx` 补异步 command/parse 辅助，`editor.lx` 增任务键/回调和 pending 状态，测试用 headless 任务泵验证 | wangmingfa | `feat/linc-git-async-all` | 12-30 | `packages/linc/editor.lx`、`packages/linc/git.lx`、`packages/linc/app.lx`、`packages/linc/view.lx`、`packages/linc/examples/interaction_check/main.lx` |
 | 修复悬停内联 blame 提示导致终端抖动：`view/shell.lx::build_shell_with_chrome` 稳定根 stack 形状（基础壳固定第 0 子节点，覆盖层按优先级追加），避免 transition 节点路径重建导致 `<transition key="906">` 重播入场；`interaction_check::check_terminal_open_animation` 增提示出现/移动/消失回归；同步 README、Winc 复刻设计稿 §127、PROGRESS 408 | wangmingfa | main | 12-30 | 本提交 |
 | Linc 终端提示符与块光标对齐：`terminal_paint.lx` 增 `TERM_PAINT_TEXT_OFFSET_Y=1.25` 修正 12pt 字形在 16pt cell 中偏高约 1pt；`interaction_check::check_terminal_cursor_style` 增 2x 墨迹/光标中心偏差断言；同步 README、Winc 复刻设计稿 §126、PROGRESS 407 | wangmingfa | main | 12-30 | 本提交 |
