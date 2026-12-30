@@ -1151,6 +1151,19 @@ struct UnwindReads {
 ///
 /// 必须穷举 `ExprKind`：漏一个变体就等于给这类表达式开了天窗。这里故意不写
 /// `_` 兜底，新增变体时编译期就会报错，逼着在这里表态。
+/// 同步 guard 的绑定初值：`m.lock()` / `m.read()` / `m.write()` 这类内建方法调用。
+/// 只有 core 同步类型能返回 `&mut T`，因此这里按方法名 + 引用结果识别足够精确。
+fn is_sync_lock_expr(e: &Expr) -> bool {
+    let ExprKind::Call { callee, .. } = &e.kind else {
+        return false;
+    };
+    match &callee.kind {
+        ExprKind::Field { name, .. } => matches!(name.as_str(), "lock" | "read" | "write"),
+        ExprKind::Path(p) if p.len() == 2 => matches!(p[1].as_str(), "lock" | "read" | "write"),
+        _ => false,
+    }
+}
+
 fn unwind_reads(e: &Expr, in_defer: bool, out: &mut UnwindReads) {
     // 深 Binary 链用显式栈前序遍历，避免 1MB 工作线程递归溢出。
     let mut stack: Vec<&Expr> = vec![e];
@@ -1297,7 +1310,14 @@ fn unwind_reads_node(e: &Expr, in_defer: bool, out: &mut UnwindReads) {
 fn unwind_block(b: &Block, in_defer: bool, out: &mut UnwindReads) {
     for st in &b.stmts {
         match &st.kind {
-            StmtKind::Let { init, .. } => unwind_reads(init, in_defer, out),
+            StmtKind::Let { pat, init, .. } => {
+                unwind_reads(init, in_defer, out);
+                if is_sync_lock_expr(init) {
+                    if let Pat::Binding(name, _) = pat {
+                        out.byval.insert(name.clone());
+                    }
+                }
+            }
             StmtKind::Defer(e) | StmtKind::ErrDefer(e) => unwind_reads(e, true, out),
             StmtKind::Assign { place, value, .. } => {
                 unwind_reads(place, in_defer, out);
@@ -13482,6 +13502,10 @@ static void lx_gc_scan_keeps(lx_gc_tls *t) {
     }
 }
 
+typedef struct lx_sync_keep_node { void *ptr; struct lx_sync_keep_node *next; } lx_sync_keep_node;
+static lx_sync_keep_node *lx_sync_keep_head;
+static pthread_mutex_t lx_sync_keep_mtx = PTHREAD_MUTEX_INITIALIZER;
+
 static void lx_gc_mark_all(void) {
     /* 回收在 lx_gc_alloc_mtx 内进行：注册表此刻不会增删，各线程缓冲静止。
        每个线程各自的 keepbuf 与根栈都要扫——对象由哪个线程分配、根登记在
@@ -13494,6 +13518,12 @@ static void lx_gc_mark_all(void) {
         if (t->ret_base && t->ret_bytes >= sizeof(void *))
             lx_gc_scan(t->ret_base, t->ret_bytes / sizeof(void *));
     }
+    /* 同步原语控制块常驻根表：v1 不提供同步对象析构，控制块及其 T 负载
+       在进程生命周期内保持存活，避免句柄被保守扫描漏掉时悬垂。 */
+    pthread_mutex_lock(&lx_sync_keep_mtx);
+    for (lx_sync_keep_node *n = lx_sync_keep_head; n; n = n->next)
+        lx_gc_mark_word(n->ptr);
+    pthread_mutex_unlock(&lx_sync_keep_mtx);
     /* M7：挂起任务的持久根（定义与 API 在任务运行时区，这里只扫） */
     pthread_mutex_lock(&lx_gc_proots_mtx);
     if (lx_gc_proots_n) lx_gc_scan(lx_gc_proots, lx_gc_proots_n);
@@ -14093,6 +14123,356 @@ static void *lx_gc_new_raw(size_t n) {
     void *p = lx_gc_alloc_raw(n);
     lx_gc_keep(p);
     return p;
+}
+
+
+/* —— 同步原语运行时：Mutex / RwLock / Condvar / Once / 原子 ——
+   控制块与 T 负载走 GC 堆；每次新建都把控制块挂进常驻根表（见 lx_gc_mark_all）。
+   Guard 是编译器内建的局部作用域句柄：它指向负载区，负载前 16 字节存回指
+   控制块的 guard header。解锁沿 header 找回锁并释放。 */
+typedef struct lx_sync_obj {
+    pthread_mutex_t mtx;
+    pthread_t owner;
+    int locked;
+    int kind; /* 0=Mutex, 1=RwLock */
+    int write_locked;
+    int readers;
+    int once_set;
+    pthread_t writer_owner;
+    void *payload;
+} lx_sync_obj;
+
+typedef struct lx_sync_guard_hdr {
+    lx_sync_obj *obj;
+    int64_t write;
+} lx_sync_guard_hdr;
+
+static void lx_sync_panic(const char *m) {
+    lx_panic_raise((lx_str){ m, (int64_t)strlen(m) });
+}
+
+static void lx_sync_keep_root(void *p) {
+    lx_sync_keep_node *n = (lx_sync_keep_node *)malloc(sizeof(lx_sync_keep_node));
+    if (!n) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    n->ptr = p;
+    pthread_mutex_lock(&lx_sync_keep_mtx);
+    n->next = lx_sync_keep_head;
+    lx_sync_keep_head = n;
+    pthread_mutex_unlock(&lx_sync_keep_mtx);
+}
+
+static lx_sync_obj *lx_sync_obj_new(size_t sz, int kind) {
+    size_t off = (sizeof(lx_sync_obj) + 15u) & ~(size_t)15u;
+    size_t total = off + 16u + sz;
+    lx_sync_obj *o = (lx_sync_obj *)lx_gc_new(total);
+    memset(o, 0, total);
+    pthread_mutex_init(&o->mtx, (const pthread_mutexattr_t *)0);
+    o->kind = kind;
+    o->payload = (char *)o + off + 16u;
+    lx_sync_keep_root(o);
+    return o;
+}
+
+static void *lx_sync_payload(lx_sync_obj *o) {
+    return o->payload;
+}
+
+static void *lx_sync_lock(void *h) {
+    lx_sync_obj *o = (lx_sync_obj *)(intptr_t)h;
+    if (!o) lx_sync_panic("lock: 无效的同步对象");
+    if (o->kind == 1) {
+        /* RwLock：写锁。先检查递归（同线程已持有读/写都拒绝） */
+        if ((o->locked && pthread_equal(o->writer_owner, pthread_self()))
+            || (o->readers > 0 && o->write_locked && pthread_equal(o->writer_owner, pthread_self())))
+            lx_sync_panic("RwLock 不支持递归/升级加锁");
+        if (pthread_mutex_trylock(&o->mtx) != 0) {
+            lx_gc_blocking_enter();
+            pthread_mutex_lock(&o->mtx);
+            lx_gc_blocking_exit();
+        }
+        while (o->readers > 0 || o->write_locked) {
+            lx_gc_blocking_enter();
+            pthread_mutex_unlock(&o->mtx);
+            /* 无独立条件变量时用短等待轮询；正确性由互斥量保护 */
+            struct timespec ts; ts.tv_sec = 0; ts.tv_nsec = 1000000;
+            nanosleep(&ts, (struct timespec *)0);
+            lx_gc_blocking_exit();
+            lx_gc_blocking_enter();
+            pthread_mutex_lock(&o->mtx);
+            lx_gc_blocking_exit();
+        }
+        o->write_locked = 1;
+        o->locked = 1;
+        o->writer_owner = pthread_self();
+        lx_sync_guard_hdr *gh = (lx_sync_guard_hdr *)((char *)o->payload - 16);
+        gh->obj = o; gh->write = 1;
+        pthread_mutex_unlock(&o->mtx);
+        return o->payload;
+    }
+    if (o->locked && pthread_equal(o->owner, pthread_self()))
+        lx_sync_panic("Mutex 不支持同一线程重复加锁");
+    if (pthread_mutex_trylock(&o->mtx) != 0) {
+        lx_gc_blocking_enter();
+        pthread_mutex_lock(&o->mtx);
+        lx_gc_blocking_exit();
+    }
+    o->locked = 1;
+    o->owner = pthread_self();
+    lx_sync_guard_hdr *gh = (lx_sync_guard_hdr *)((char *)o->payload - 16);
+    gh->obj = o; gh->write = 1;
+    pthread_mutex_unlock(&o->mtx);
+    return o->payload;
+}
+
+static void *lx_sync_read(void *h) {
+    lx_sync_obj *o = (lx_sync_obj *)(intptr_t)h;
+    if (!o) lx_sync_panic("read: 无效的同步对象");
+    if (o->write_locked && pthread_equal(o->writer_owner, pthread_self()))
+        lx_sync_panic("RwLock 不支持同一线程在写锁内再加读锁");
+    lx_gc_blocking_enter();
+    pthread_mutex_lock(&o->mtx);
+    while (o->write_locked) {
+        pthread_mutex_unlock(&o->mtx);
+        struct timespec ts; ts.tv_sec = 0; ts.tv_nsec = 1000000;
+        nanosleep(&ts, (struct timespec *)0);
+        pthread_mutex_lock(&o->mtx);
+    }
+    o->readers += 1;
+    lx_sync_guard_hdr *gh = (lx_sync_guard_hdr *)((char *)o->payload - 16);
+    gh->obj = o; gh->write = 0;
+    pthread_mutex_unlock(&o->mtx);
+    lx_gc_blocking_exit();
+    return o->payload;
+}
+
+static void *lx_sync_try_lock(void *h, int write) {
+    lx_sync_obj *o = (lx_sync_obj *)(intptr_t)h;
+    if (!o) return (void *)0;
+    if (o->kind == 1) {
+        if (!write) {
+            if (pthread_mutex_trylock(&o->mtx) != 0) return (void *)0;
+            void *r = (void *)0;
+            if (!o->write_locked) {
+                if (o->write_locked && pthread_equal(o->writer_owner, pthread_self())) r = (void *)0;
+                else {
+                    o->readers += 1;
+                    lx_sync_guard_hdr *gh = (lx_sync_guard_hdr *)((char *)o->payload - 16);
+                    gh->obj = o; gh->write = 0;
+                    r = o->payload;
+                }
+            }
+            pthread_mutex_unlock(&o->mtx);
+            return r;
+        }
+        if (pthread_mutex_trylock(&o->mtx) != 0) return (void *)0;
+        void *r = (void *)0;
+        if (!o->write_locked && o->readers == 0) {
+            o->write_locked = 1; o->locked = 1; o->writer_owner = pthread_self();
+            lx_sync_guard_hdr *gh = (lx_sync_guard_hdr *)((char *)o->payload - 16);
+            gh->obj = o; gh->write = 1;
+            r = o->payload;
+        }
+        pthread_mutex_unlock(&o->mtx);
+        return r;
+    }
+    if (o->locked && pthread_equal(o->owner, pthread_self())) return (void *)0;
+    if (pthread_mutex_trylock(&o->mtx) != 0) return (void *)0;
+    void *r = (void *)0;
+    if (!o->locked) {
+        o->locked = 1; o->owner = pthread_self();
+        lx_sync_guard_hdr *gh = (lx_sync_guard_hdr *)((char *)o->payload - 16);
+        gh->obj = o; gh->write = 1;
+        r = o->payload;
+    }
+    pthread_mutex_unlock(&o->mtx);
+    return r;
+}
+
+static void lx_sync_unlock(void *p) {
+    if (!p) return;
+    lx_sync_guard_hdr *gh = (lx_sync_guard_hdr *)((char *)p - 16);
+    lx_sync_obj *o = gh->obj;
+    if (!o) return;
+    gh->obj = (lx_sync_obj *)0;
+    pthread_mutex_lock(&o->mtx);
+    if (o->kind == 1) {
+        if (gh->write) {
+            o->write_locked = 0; o->locked = 0;
+        } else if (o->readers > 0) {
+            o->readers -= 1;
+        }
+    } else {
+        o->locked = 0;
+    }
+    pthread_mutex_unlock(&o->mtx);
+}
+
+static int lx_sync_is_locked(void *h) {
+    lx_sync_obj *o = (lx_sync_obj *)(intptr_t)h;
+    if (!o) return 0;
+    pthread_mutex_lock(&o->mtx);
+    int r = o->kind == 1 ? (o->write_locked || o->readers > 0) : o->locked;
+    pthread_mutex_unlock(&o->mtx);
+    return r;
+}
+
+typedef struct lx_sync_cond {
+    pthread_mutex_t m;
+    pthread_cond_t cv;
+} lx_sync_cond;
+
+static void *lx_sync_cond_new(void) {
+    lx_sync_cond *c = (lx_sync_cond *)lx_gc_new(sizeof(lx_sync_cond));
+    memset(c, 0, sizeof(*c));
+    pthread_mutex_init(&c->m, (const pthread_mutexattr_t *)0);
+    pthread_cond_init(&c->cv, (const pthread_condattr_t *)0);
+    lx_sync_keep_root(c);
+    return c;
+}
+
+static void *lx_sync_cond_wait(void *ch, void *p) {
+    lx_sync_cond *c = (lx_sync_cond *)(intptr_t)ch;
+    if (!c || !p) lx_sync_panic("Condvar::wait: 无效参数");
+    lx_sync_guard_hdr *gh = (lx_sync_guard_hdr *)((char *)p - 16);
+    lx_sync_obj *o = gh->obj;
+    if (!o) lx_sync_panic("Condvar::wait: guard 已失效");
+    pthread_mutex_lock(&c->m);
+    pthread_mutex_lock(&o->mtx);
+    if (o->kind == 1) {
+        if (gh->write) { o->write_locked = 0; o->locked = 0; }
+        else if (o->readers > 0) o->readers -= 1;
+    } else {
+        if (!o->locked) { pthread_mutex_unlock(&o->mtx); pthread_mutex_unlock(&c->m); lx_sync_panic("Condvar::wait: 未持有锁"); }
+        o->locked = 0;
+    }
+    pthread_mutex_unlock(&o->mtx);
+    pthread_cond_wait(&c->cv, &c->m);
+    pthread_mutex_unlock(&c->m);
+    /* 重新取得用户锁 */
+    lx_gc_blocking_enter();
+    pthread_mutex_lock(&o->mtx);
+    if (o->kind == 1) {
+        while (o->write_locked || o->readers > 0) {
+            pthread_mutex_unlock(&o->mtx);
+            struct timespec ts; ts.tv_sec = 0; ts.tv_nsec = 1000000;
+            nanosleep(&ts, (struct timespec *)0);
+            pthread_mutex_lock(&o->mtx);
+        }
+        if (gh->write) { o->write_locked = 1; o->locked = 1; o->writer_owner = pthread_self(); }
+        else o->readers += 1;
+    } else {
+        while (o->locked) {
+            pthread_mutex_unlock(&o->mtx);
+            struct timespec ts; ts.tv_sec = 0; ts.tv_nsec = 1000000;
+            nanosleep(&ts, (struct timespec *)0);
+            pthread_mutex_lock(&o->mtx);
+        }
+        o->locked = 1; o->owner = pthread_self();
+    }
+    gh->obj = o;
+    pthread_mutex_unlock(&o->mtx);
+    lx_gc_blocking_exit();
+    return p;
+}
+
+static void lx_sync_cond_notify_one(void *ch) {
+    lx_sync_cond *c = (lx_sync_cond *)(intptr_t)ch;
+    if (!c) return;
+    pthread_mutex_lock(&c->m);
+    pthread_cond_signal(&c->cv);
+    pthread_mutex_unlock(&c->m);
+}
+static void lx_sync_cond_notify_all(void *ch) {
+    lx_sync_cond *c = (lx_sync_cond *)(intptr_t)ch;
+    if (!c) return;
+    pthread_mutex_lock(&c->m);
+    pthread_cond_broadcast(&c->cv);
+    pthread_mutex_unlock(&c->m);
+}
+
+static void *lx_sync_oncelock_new(size_t sz) {
+    lx_sync_obj *o = lx_sync_obj_new(sz, 2);
+    return o;
+}
+static int lx_sync_oncelock_set(void *h, const void *src, size_t sz) {
+    lx_sync_obj *o = (lx_sync_obj *)(intptr_t)h;
+    if (!o) return 0;
+    pthread_mutex_lock(&o->mtx);
+    if (o->once_set) { pthread_mutex_unlock(&o->mtx); return 0; }
+    memcpy(o->payload, src, sz);
+    o->once_set = 1;
+    pthread_mutex_unlock(&o->mtx);
+    return 1;
+}
+static int lx_sync_oncelock_is_set(void *h) {
+    lx_sync_obj *o = (lx_sync_obj *)(intptr_t)h;
+    if (!o) return 0;
+    pthread_mutex_lock(&o->mtx);
+    int r = o->once_set;
+    pthread_mutex_unlock(&o->mtx);
+    return r;
+}
+static void *lx_sync_oncelock_get(void *h) {
+    lx_sync_obj *o = (lx_sync_obj *)(intptr_t)h;
+    if (!o || !o->once_set) lx_sync_panic("OnceLock::get: 尚未初始化");
+    return o->payload;
+}
+
+/* —— 原子类型运行时 —— */
+static int lx_sync_memorder(int o) {
+    switch (o) {
+        case 0: return __ATOMIC_RELAXED;
+        case 1: return __ATOMIC_ACQUIRE;
+        case 2: return __ATOMIC_RELEASE;
+        case 3: return __ATOMIC_ACQ_REL;
+        case 4: return __ATOMIC_SEQ_CST;
+        default: lx_sync_panic("非法内存序 MemOrder"); return __ATOMIC_SEQ_CST;
+    }
+}
+static void *lx_sync_atomic_new(const void *src, size_t sz) {
+    void *p = lx_gc_new(sz);
+    memcpy(p, src, sz);
+    lx_sync_keep_root(p);
+    return p;
+}
+static uint64_t lx_sync_atomic_load(void *p, size_t sz, int ord) {
+    int mo = lx_sync_memorder(ord);
+    if (sz == 1) return (uint64_t)__atomic_load_n((uint8_t *)p, mo);
+    if (sz == 2) return (uint64_t)__atomic_load_n((uint16_t *)p, mo);
+    if (sz == 4) return (uint64_t)__atomic_load_n((uint32_t *)p, mo);
+    return (uint64_t)__atomic_load_n((uint64_t *)p, mo);
+}
+static void lx_sync_atomic_store(void *p, uint64_t v, size_t sz, int ord) {
+    int mo = lx_sync_memorder(ord);
+    if (sz == 1) __atomic_store_n((uint8_t *)p, (uint8_t)v, mo);
+    else if (sz == 2) __atomic_store_n((uint16_t *)p, (uint16_t)v, mo);
+    else if (sz == 4) __atomic_store_n((uint32_t *)p, (uint32_t)v, mo);
+    else __atomic_store_n((uint64_t *)p, v, mo);
+}
+static uint64_t lx_sync_atomic_cmpxchg(void *p, uint64_t expect, uint64_t nw, size_t sz, int soff, int foff) {
+    int so = lx_sync_memorder(soff), fo = lx_sync_memorder(foff);
+    uint64_t exp = expect;
+    int ok;
+    if (sz == 1) { uint8_t e = (uint8_t)exp; ok = __atomic_compare_exchange_n((uint8_t *)p, &e, (uint8_t)nw, 0, so, fo); exp = e; }
+    else if (sz == 2) { uint16_t e = (uint16_t)exp; ok = __atomic_compare_exchange_n((uint16_t *)p, &e, (uint16_t)nw, 0, so, fo); exp = e; }
+    else if (sz == 4) { uint32_t e = (uint32_t)exp; ok = __atomic_compare_exchange_n((uint32_t *)p, &e, (uint32_t)nw, 0, so, fo); exp = e; }
+    else { uint64_t e = exp; ok = __atomic_compare_exchange_n((uint64_t *)p, &e, nw, 0, so, fo); exp = e; }
+    return ok ? expect : exp;
+}
+static uint64_t lx_sync_atomic_rmw(void *p, uint64_t v, size_t sz, int op, int ord) {
+    int mo = lx_sync_memorder(ord);
+#define LX_RMW(T) do { T *q = (T *)p; T vv = (T)v; \
+    if (op == 0) return (uint64_t)__atomic_exchange_n(q, vv, mo); \
+    if (op == 1) return (uint64_t)__atomic_fetch_add(q, vv, mo); \
+    if (op == 2) return (uint64_t)__atomic_fetch_sub(q, vv, mo); \
+    if (op == 3) return (uint64_t)__atomic_fetch_and(q, vv, mo); \
+    if (op == 4) return (uint64_t)__atomic_fetch_or(q, vv, mo); \
+    return (uint64_t)__atomic_fetch_xor(q, vv, mo); } while (0)
+    if (sz == 1) LX_RMW(uint8_t);
+    if (sz == 2) LX_RMW(uint16_t);
+    if (sz == 4) LX_RMW(uint32_t);
+    LX_RMW(uint64_t);
+#undef LX_RMW
 }
 
 /* —— 执行器运行时（§17.1：1:1 绑定 + work stealing）——
@@ -36160,6 +36540,7 @@ static void __N___clear(__N__ *m) {
             self.err("LX0251", "代码生成无法推断变量类型", st.span);
             return s;
         };
+        let sync_guard = is_sync_lock_expr(init) && matches!(t, CTy::Ref(..));
         // `let (a, b) = expr`：先落到临时变量，再按模式拆开绑定
         if matches!(pat, Pat::Tuple(_) | Pat::Struct { .. }) {
             self.block_id += 1;
@@ -36188,6 +36569,19 @@ static void __N___clear(__N__ *m) {
             let slot = self.declare_slot(name, &t);
             self.mark_moves_in_expr(init);
             let flag = self.register_drop_local_flag(name, &slot, &t);
+            if sync_guard {
+                let _ = writeln!(s, "{}{} = 0;", self.indent(), slot);
+                let _ = writeln!(s, "{}{} = {};", self.indent(), slot, e);
+                let site = self.site_label(st.span.start, "", "", "sync-unlock");
+                if let Some(scope) = self.defers.last_mut() {
+                    scope.push(DeferItem {
+                        site,
+                        text: format!("lx_sync_unlock((void*){slot});"),
+                        is_error: false,
+                    });
+                }
+                return s;
+            }
             match self.unit_pre_stmt(&self.indent(), &t, &e) {
                 Some(pre) => {
                     s.push_str(&pre);
@@ -36269,6 +36663,41 @@ static void __N___clear(__N__ *m) {
             .cloned()
             .unwrap_or_else(|| slot.clone());
         let flag = self.register_drop_local_flag(name, &slot_ref, &t);
+        if sync_guard {
+            // 先声明并清零：若加锁调用本身 panic（例如重入），展开路径上的解锁
+            // 清理必须拿到 NULL 走空操作，而不是未初始化指针。
+            if let Some(pe) = &payload {
+                let _ = writeln!(s, "{}{} = 0;", self.indent(), pe);
+                let _ = writeln!(s, "{}{} = {};", self.indent(), pe, e);
+                self.gc_root(&mut s, &t, pe);
+                let target = pe.clone();
+                let site = self.site_label(st.span.start, "", "", "sync-unlock");
+                if let Some(scope) = self.defers.last_mut() {
+                    scope.push(DeferItem {
+                        site,
+                        text: format!("lx_sync_unlock((void*){target});"),
+                        is_error: false,
+                    });
+                }
+            } else {
+                let _ = writeln!(s, "{}{} {slot} = 0;", self.indent(), t.c());
+                let _ = writeln!(s, "{}{} = {};", self.indent(), slot, e);
+                self.gc_root(&mut s, &t, &slot);
+                let target = slot_ref.clone();
+                let site = self.site_label(st.span.start, "", "", "sync-unlock");
+                if let Some(scope) = self.defers.last_mut() {
+                    scope.push(DeferItem {
+                        site,
+                        text: format!("lx_sync_unlock((void*){target});"),
+                        is_error: false,
+                    });
+                }
+            }
+            if let Some(f) = &flag {
+                let _ = writeln!(s, "{}{} = 1;", self.indent(), f);
+            }
+            return s;
+        }
         if let Some(pe) = &payload {
             // 值槽：只赋值，不再声明 C 局部量
             match &t {
@@ -37630,7 +38059,7 @@ static void __N___clear(__N__ *m) {
                         }
                     }
                     if let Some(prefix) =
-                        self.instantiate_generic_assoc(&p[0], &p[1], args, callee.span)
+                        self.instantiate_generic_assoc(&p[0], &p[1], args, callee.span, None)
                     {
                         if let Some(sig) = self.methods.get(&(prefix, p[1].clone())).cloned() {
                             return Some(sig.ret);
@@ -42783,6 +43212,7 @@ static void __N___clear(__N__ *m) {
         name: &str,
         args: &[Expr],
         span: Span,
+        expected: Option<&CTy>,
     ) -> Option<String> {
         let base = self.inst_base.get(ty).cloned().unwrap_or(ty.to_string());
         let Some((tgens, f)) = self
@@ -42871,6 +43301,43 @@ static void __N___clear(__N__ *m) {
             }
         }
         let mut map = map;
+        if let Some(CTy::Named(en)) = expected {
+            if let (
+                Some(ea),
+                Some(crate::ast::Type::Path {
+                    path: rp,
+                    args: rargs,
+                }),
+            ) = (self.inst_args.get(en).cloned(), &f.ret)
+            {
+                let rtail = rp.last().map(|x| x.as_str()).unwrap_or("");
+                let eb = self
+                    .inst_base
+                    .get(en)
+                    .cloned()
+                    .unwrap_or_else(|| en.clone());
+                let etail = eb
+                    .rsplit("::")
+                    .next()
+                    .unwrap_or(&eb)
+                    .rsplit("__")
+                    .next()
+                    .unwrap_or(&eb);
+                if rtail == etail && rargs.len() == ea.len() {
+                    for (ta, ec) in rargs.iter().zip(ea.iter()) {
+                        if let crate::ast::Type::Path {
+                            path: tp,
+                            args: targs,
+                        } = ta
+                        {
+                            if targs.is_empty() && tp.len() == 1 && tgens.contains(&tp[0]) {
+                                map.entry(tp[0].clone()).or_insert_with(|| ec.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
         for (t, at) in decl.iter().zip(arg_tys.iter()) {
             if let Some(at) = at {
                 self.unify_type(t, at, &tgens, &mut map);
@@ -42881,11 +43348,13 @@ static void __N___clear(__N__ *m) {
             match map.get(g) {
                 Some(t) => iargs.push(t.clone()),
                 None => {
-                    self.err(
-                        "LX0250",
-                        format!("无法从实参推断 `{ty}` 的泛型实参 `{g}`"),
-                        span,
-                    );
+                    if expected.is_some() {
+                        self.err(
+                            "LX0250",
+                            format!("无法从实参推断 `{ty}` 的泛型实参 `{g}`"),
+                            span,
+                        );
+                    }
                     return None;
                 }
             }
@@ -45857,6 +46326,254 @@ static void __N___clear(__N__ *m) {
                 );
                 return Some(("0".into(), Some(CTy::I32)));
             }
+            if p.len() == 1 && p[0].starts_with("lx_sync_builtin_") {
+                let tail = p[0].trim_start_matches("lx_sync_builtin_");
+                if args.len() == 1 && (tail == "mutex_new" || tail == "rw_new") {
+                    let (x, xt) = self.expr(&args[0]);
+                    let t = xt.unwrap_or(CTy::I64);
+                    let tc = t.c();
+                    let root_push = if self.needs_root(&t) {
+                        "if (LX_GC_ON) lx_gc_push(&_sv, sizeof(_sv) / sizeof(void *));".to_string()
+                    } else {
+                        String::new()
+                    };
+                    self.block_id += 1;
+                    let id = self.block_id;
+                    let kind = if tail == "rw_new" { 1 } else { 0 };
+                    let code = format!(
+                        "__extension__ ({{ size_t _sp{id} = lx_gc_t.top; {tc} _sv = ({x}); {root_push} lx_sync_obj *_so = lx_sync_obj_new(sizeof({tc}), {kind}); memcpy(_so->payload, &_sv, sizeof({tc})); lx_gc_pop_to(_sp{id}); (int64_t)(intptr_t)_so; }})"
+                    );
+                    return Some((code, Some(CTy::I64)));
+                }
+                if args.len() == 1
+                    && (tail == "mutex_lock" || tail == "rw_read" || tail == "rw_write")
+                {
+                    let (h, _) = self.expr_expect(&args[0], Some(CTy::I64));
+                    let mutable = tail != "rw_read";
+                    let inner = match &expected {
+                        Some(CTy::Ref(i, m)) if *m == mutable => (**i).clone(),
+                        _ => CTy::I64,
+                    };
+                    let tc = inner.c();
+                    let call = if tail == "rw_read" {
+                        "lx_sync_read"
+                    } else {
+                        "lx_sync_lock"
+                    };
+                    let code = format!(
+                        "__extension__ ({{ void *_sg = {call}((void *)(intptr_t)({h})); ({tc} *)_sg; }})"
+                    );
+                    return Some((code, Some(CTy::Ref(Box::new(inner), mutable))));
+                }
+                if args.len() == 1 && tail == "mutex_try_lock" {
+                    let (h, _) = self.expr_expect(&args[0], Some(CTy::I64));
+                    let inner = match &expected {
+                        Some(CTy::Named(oname)) => self
+                            .enums
+                            .get(oname)
+                            .and_then(|d| d.variants.iter().find(|v| v.name == "Some"))
+                            .and_then(|v| v.tuple.first())
+                            .and_then(|ct| match ct {
+                                CTy::Ref(x, true) => Some((**x).clone()),
+                                _ => None,
+                            })
+                            .unwrap_or(CTy::I64),
+                        _ => CTy::I64,
+                    };
+                    let Some(opt_c) =
+                        self.instantiate_enum("Option", &[CTy::Ref(Box::new(inner.clone()), true)])
+                    else {
+                        self.err("LX0250", "无法实例化 Option<&mut T>", span);
+                        return Some(("0".into(), Some(CTy::Unit)));
+                    };
+                    let tc = inner.c();
+                    let some_ctor = self.enum_ctor(
+                        &opt_c,
+                        0,
+                        "Some",
+                        &[(
+                            "f0".into(),
+                            CTy::Ref(Box::new(inner.clone()), true),
+                            "_p".into(),
+                        )],
+                    );
+                    let none_ctor = format!("(({opt_c}){{ .tag = 1 }})");
+                    self.block_id += 1;
+                    let id = self.block_id;
+                    let code = format!(
+                        "__extension__ ({{ {opt_c} _o{id}; void *_p = lx_sync_try_lock((void *)(intptr_t)({h}), 1); if (_p) {{ {tc} *_qr = ({tc} *)_p; {some_ctor} }} else {{ _o{id} = {none_ctor}; }} _o{id}; }})"
+                    );
+                    return Some((code, Some(CTy::Named(opt_c))));
+                }
+                if args.len() == 1 && tail == "mutex_is_locked" {
+                    let (h, _) = self.expr_expect(&args[0], Some(CTy::I64));
+                    return Some((
+                        format!("lx_sync_is_locked((void *)(intptr_t)({h}))"),
+                        Some(CTy::Bool),
+                    ));
+                }
+                if tail == "cond_new" {
+                    return Some((
+                        "((int64_t)(intptr_t)lx_sync_cond_new())".to_string(),
+                        Some(CTy::I64),
+                    ));
+                }
+                if args.len() == 1 && (tail == "cond_notify_one" || tail == "cond_notify_all") {
+                    let (h, _) = self.expr_expect(&args[0], Some(CTy::I64));
+                    let f = if tail == "cond_notify_one" {
+                        "lx_sync_cond_notify_one"
+                    } else {
+                        "lx_sync_cond_notify_all"
+                    };
+                    return Some((format!("{f}((void *)(intptr_t)({h}))"), Some(CTy::Unit)));
+                }
+                if args.len() == 2 && tail == "cond_wait" {
+                    let (ch, _) = self.expr_expect(&args[0], Some(CTy::I64));
+                    let inner = match &expected {
+                        Some(CTy::Ref(i, true)) => (**i).clone(),
+                        _ => CTy::I64,
+                    };
+                    let tc = inner.c();
+                    let (g, _) =
+                        self.expr_expect(&args[1], Some(CTy::Ref(Box::new(inner.clone()), true)));
+                    let code = format!(
+                        "__extension__ ({{ void *_gw = lx_sync_cond_wait((void *)(intptr_t)({ch}), (void *)({g})); ({tc} *)_gw; }})"
+                    );
+                    return Some((code, Some(CTy::Ref(Box::new(inner), true))));
+                }
+                if args.len() == 1 && tail == "oncelock_new" {
+                    let (_, at) = self.expr(&args[0]);
+                    let elem = match at {
+                        Some(CTy::Vec(e)) => *e,
+                        _ => CTy::I64,
+                    };
+                    let sz = elem.c();
+                    let code = format!("((int64_t)(intptr_t)lx_sync_oncelock_new(sizeof({sz})))");
+                    return Some((code, Some(CTy::I64)));
+                }
+                if args.len() == 2 && tail == "oncelock_set" {
+                    let (h, _) = self.expr_expect(&args[0], Some(CTy::I64));
+                    let (x, xt) = self.expr(&args[1]);
+                    let t = xt.unwrap_or(CTy::I64);
+                    let tc = t.c();
+                    let root_push = if self.needs_root(&t) {
+                        "if (LX_GC_ON) lx_gc_push(&_sv, sizeof(_sv) / sizeof(void *));".to_string()
+                    } else {
+                        String::new()
+                    };
+                    self.block_id += 1;
+                    let id = self.block_id;
+                    let code = format!(
+                        "__extension__ ({{ size_t _sp{id} = lx_gc_t.top; {tc} _sv = ({x}); {root_push} int _ok = lx_sync_oncelock_set((void *)(intptr_t)({h}), &_sv, sizeof({tc})); lx_gc_pop_to(_sp{id}); _ok; }})"
+                    );
+                    return Some((code, Some(CTy::Bool)));
+                }
+                if args.len() == 1 && tail == "oncelock_is_set" {
+                    let (h, _) = self.expr_expect(&args[0], Some(CTy::I64));
+                    return Some((
+                        format!("lx_sync_oncelock_is_set((void *)(intptr_t)({h}))"),
+                        Some(CTy::Bool),
+                    ));
+                }
+                if args.len() == 1 && tail == "oncelock_get" {
+                    let (h, _) = self.expr_expect(&args[0], Some(CTy::I64));
+                    let inner = match &expected {
+                        Some(CTy::Ref(i, false)) => (**i).clone(),
+                        _ => CTy::I64,
+                    };
+                    let tc = inner.c();
+                    let code = format!(
+                        "__extension__ ({{ void *_p = lx_sync_oncelock_get((void *)(intptr_t)({h})); ({tc} *)_p; }})"
+                    );
+                    return Some((code, Some(CTy::Ref(Box::new(inner), false))));
+                }
+                if let Some(suffix) = tail.strip_prefix("atomic_new_") {
+                    if args.len() == 1 {
+                        let (x, xt) = self.expr(&args[0]);
+                        let t = xt.unwrap_or(CTy::I64);
+                        let tc = t.c();
+                        let root_push = if self.needs_root(&t) {
+                            "if (LX_GC_ON) lx_gc_push(&_sv, sizeof(_sv) / sizeof(void *));"
+                                .to_string()
+                        } else {
+                            String::new()
+                        };
+                        self.block_id += 1;
+                        let id = self.block_id;
+                        let code = format!(
+                            "__extension__ ({{ size_t _sp{id} = lx_gc_t.top; {tc} _sv = ({x}); {root_push} void *_ap = lx_sync_atomic_new(&_sv, sizeof({tc})); lx_gc_pop_to(_sp{id}); (int64_t)(intptr_t)_ap; }})"
+                        );
+                        let _ = suffix;
+                        return Some((code, Some(CTy::I64)));
+                    }
+                }
+                if let Some(rest) = tail.strip_prefix("atomic_") {
+                    if let Some((op, tyname)) = rest.rsplit_once('_') {
+                        let ty = match tyname {
+                            "i8" => CTy::I8,
+                            "i16" => CTy::I16,
+                            "i32" => CTy::I32,
+                            "i64" => CTy::I64,
+                            "u8" => CTy::U8,
+                            "u16" => CTy::U16,
+                            "u32" => CTy::U32,
+                            "u64" => CTy::U64,
+                            "bool" => CTy::Bool,
+                            _ => CTy::I64,
+                        };
+                        let tc = ty.c();
+                        if op == "is_lock_free" {
+                            return Some(("1".to_string(), Some(CTy::Bool)));
+                        }
+                        let (h, _) = self.expr_expect(&args[0], Some(CTy::I64));
+                        let sz = format!("sizeof({tc})");
+                        if op == "load" {
+                            let (ord, _) = self.expr_expect(&args[1], Some(CTy::I64));
+                            let code = format!(
+                                "(({tc})(uint64_t)lx_sync_atomic_load((void *)(intptr_t)({h}), {sz}, (int)({ord})))"
+                            );
+                            return Some((code, Some(ty)));
+                        }
+                        if op == "store" {
+                            let (v, vt) = self.expr(&args[1]);
+                            let v = self.coerce(&vt, &ty, v);
+                            let (ord, _) = self.expr_expect(&args[2], Some(CTy::I64));
+                            let code = format!(
+                                "lx_sync_atomic_store((void *)(intptr_t)({h}), (uint64_t)({v}), {sz}, (int)({ord}))"
+                            );
+                            return Some((code, Some(CTy::Unit)));
+                        }
+                        if op == "compare_exchange" {
+                            let (e, et) = self.expr(&args[1]);
+                            let e = self.coerce(&et, &ty, e);
+                            let (nw, nt) = self.expr(&args[2]);
+                            let nw = self.coerce(&nt, &ty, nw);
+                            let (s_ord, _) = self.expr_expect(&args[3], Some(CTy::I64));
+                            let (f_ord, _) = self.expr_expect(&args[4], Some(CTy::I64));
+                            let code = format!(
+                                "(({tc})lx_sync_atomic_cmpxchg((void *)(intptr_t)({h}), (uint64_t)({e}), (uint64_t)({nw}), {sz}, (int)({s_ord}), (int)({f_ord})))"
+                            );
+                            return Some((code, Some(ty)));
+                        }
+                        let (v, vt) = self.expr(&args[1]);
+                        let v = self.coerce(&vt, &ty, v);
+                        let (ord, _) = self.expr_expect(&args[2], Some(CTy::I64));
+                        let opn = match op {
+                            "swap" => 0,
+                            "fetch_add" => 1,
+                            "fetch_sub" => 2,
+                            "fetch_and" => 3,
+                            "fetch_or" => 4,
+                            "fetch_xor" => 5,
+                            _ => 0,
+                        };
+                        let code = format!(
+                            "(({tc})lx_sync_atomic_rmw((void *)(intptr_t)({h}), (uint64_t)({v}), {sz}, {opn}, (int)({ord})))"
+                        );
+                        return Some((code, Some(ty)));
+                    }
+                }
+            }
             let user_box = self.structs.contains_key("Box")
                 || self.enums.contains_key("Box")
                 || self.generic_structs.contains_key("Box")
@@ -46013,6 +46730,29 @@ static void __N___clear(__N__ *m) {
     ) -> Option<(String, Option<CTy>)> {
         if let ExprKind::Path(p) = &callee.kind {
             if p.len() == 2 {
+                if p[1] == "new" && p[0].ends_with("OnceLock") {
+                    if let Some(CTy::Named(en)) = &expected {
+                        if self
+                            .inst_base
+                            .get(en)
+                            .map(|s| s.contains("OnceLock"))
+                            .unwrap_or(false)
+                            || en.contains("OnceLock")
+                        {
+                            if let Some(elem) =
+                                self.inst_args.get(en).and_then(|a| a.first()).cloned()
+                            {
+                                let sz = elem.c();
+                                return Some((
+                                    format!(
+                                        "(({en}){{._h = (int64_t)(intptr_t)lx_sync_oncelock_new(sizeof({sz}))}})"
+                                    ),
+                                    Some(CTy::Named(en.clone())),
+                                ));
+                            }
+                        }
+                    }
+                }
                 if let Some(sig) = self.methods.get(&(p[0].clone(), p[1].clone())).cloned() {
                     if matches!(sig.self_kind, SelfKind::Static) {
                         if sig.is_async {
@@ -46021,7 +46761,9 @@ static void __N___clear(__N__ *m) {
                         return Some(self.emit_assoc(&p[0], &p[1], args, span));
                     }
                 }
-                if let Some(prefix) = self.instantiate_generic_assoc(&p[0], &p[1], args, span) {
+                if let Some(prefix) =
+                    self.instantiate_generic_assoc(&p[0], &p[1], args, span, expected.as_ref())
+                {
                     return Some(self.emit_assoc(&prefix, &p[1], args, span));
                 }
             }

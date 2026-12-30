@@ -415,6 +415,7 @@ pub const CORE_FILES: &[(&str, &str)] = &[
     ("ffi", include_str!("../../../core/ffi.lx")),
     ("json", include_str!("../../../core/json.lx")),
     ("xml", include_str!("../../../core/xml.lx")),
+    ("sync", include_str!("../../../core/sync.lx")),
     ("file", include_str!("../../../core/file.lx")),
     ("net", include_str!("../../../core/net.lx")),
     ("http", include_str!("../../../core/http.lx")),

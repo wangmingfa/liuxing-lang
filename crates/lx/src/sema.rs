@@ -15514,6 +15514,315 @@ impl Checker {
         acc.unwrap_or(Ty::Error)
     }
 
+    fn sync_ref_inner(&mut self, expected: Option<&Ty>, what: &str, mutable: bool) -> Ty {
+        match Self::value_expected(expected) {
+            Some(Ty::Ref { mutable: m, inner }) if *m == mutable => Ty::Ref {
+                mutable,
+                inner: Box::new((**inner).clone()),
+            },
+            _ => {
+                self.err(
+                    "LX0211",
+                    format!(
+                        "`{what}` 只能用于返回 {} 的位置",
+                        if mutable { "`&mut T`" } else { "`&T`" }
+                    ),
+                );
+                Ty::Error
+            }
+        }
+    }
+
+    fn sync_arg_i64(&mut self, arg: &Expr) -> Ty {
+        let _ = self.expr(arg, Some(&Ty::Int(IntTy::I64)));
+        Ty::Int(IntTy::I64)
+    }
+
+    fn sync_atomic_ty(suffix: &str) -> Option<Ty> {
+        Some(match suffix {
+            "i8" => Ty::Int(IntTy::I8),
+            "i16" => Ty::Int(IntTy::I16),
+            "i32" => Ty::Int(IntTy::I32),
+            "i64" => Ty::Int(IntTy::I64),
+            "u8" => Ty::Int(IntTy::U8),
+            "u16" => Ty::Int(IntTy::U16),
+            "u32" => Ty::Int(IntTy::U32),
+            "u64" => Ty::Int(IntTy::U64),
+            "bool" => Ty::Bool,
+            _ => return None,
+        })
+    }
+
+    fn sync_builtin(&mut self, name: &str, args: &[Expr], expected: Option<&Ty>) -> Ty {
+        let tail = name.trim_start_matches("lx_sync_builtin_");
+        match tail {
+            "mutex_new" | "rw_new" => {
+                if args.len() != 1 {
+                    self.err("LX0210", format!("`{name}` 需要 1 个参数"));
+                    for a in args {
+                        let _ = self.expr(a, None);
+                    }
+                    return Ty::Int(IntTy::I64);
+                }
+                let got = self.expr(&args[0], None);
+                if !got.is_error() && !matches!(got, Ty::Param(_)) {
+                    self.require_share(&got, args[0].span, "同步原语构造");
+                }
+                Ty::Int(IntTy::I64)
+            }
+            "mutex_lock" => {
+                if args.len() != 1 {
+                    self.err("LX0210", "`lock` 需要 0 个参数");
+                    return Ty::Error;
+                }
+                let _ = self.expr(&args[0], Some(&Ty::Int(IntTy::I64)));
+                self.sync_ref_inner(expected, tail, true)
+            }
+            "mutex_try_lock" => {
+                if args.len() != 1 {
+                    self.err("LX0210", "`try_lock` 不接受额外参数");
+                    return Ty::Error;
+                }
+                let _ = self.expr(&args[0], Some(&Ty::Int(IntTy::I64)));
+                let inner = match expected {
+                    Some(Ty::Named { name, args })
+                        if name.ends_with("Option") && args.len() == 1 =>
+                    {
+                        match &args[0] {
+                            Ty::Ref {
+                                mutable: true,
+                                inner,
+                            } => (**inner).clone(),
+                            _ => Ty::Error,
+                        }
+                    }
+                    _ => {
+                        self.err("LX0211", "`try_lock` 返回 `(&mut T)?`");
+                        Ty::Error
+                    }
+                };
+                Ty::Named {
+                    name: "Option".into(),
+                    args: vec![Ty::Ref {
+                        mutable: true,
+                        inner: Box::new(inner),
+                    }],
+                }
+            }
+            "mutex_is_locked" => {
+                if args.len() != 1 {
+                    self.err("LX0210", "`is_locked` 不接受参数");
+                    for a in args {
+                        let _ = self.expr(a, None);
+                    }
+                    return Ty::Bool;
+                }
+                let _ = self.expr(&args[0], Some(&Ty::Int(IntTy::I64)));
+                Ty::Bool
+            }
+            "rw_read" => {
+                if args.len() != 1 {
+                    self.err("LX0210", "`read` 不接受参数");
+                    return Ty::Error;
+                }
+                let _ = self.expr(&args[0], Some(&Ty::Int(IntTy::I64)));
+                self.sync_ref_inner(expected, tail, false)
+            }
+            "rw_write" => {
+                if args.len() != 1 {
+                    self.err("LX0210", "`write` 不接受参数");
+                    return Ty::Error;
+                }
+                let _ = self.expr(&args[0], Some(&Ty::Int(IntTy::I64)));
+                self.sync_ref_inner(expected, tail, true)
+            }
+            "cond_new" => {
+                if !args.is_empty() {
+                    self.err("LX0210", "`Condvar::new` 不接受参数");
+                    for a in args {
+                        let _ = self.expr(a, None);
+                    }
+                }
+                Ty::Int(IntTy::I64)
+            }
+            "cond_notify_one" | "cond_notify_all" => {
+                if args.len() != 1 {
+                    self.err("LX0210", "notify 需要接收者");
+                    for a in args {
+                        let _ = self.expr(a, None);
+                    }
+                } else {
+                    let _ = self.expr(&args[0], Some(&Ty::Int(IntTy::I64)));
+                }
+                Ty::Unit
+            }
+            "cond_wait" => {
+                if args.len() != 2 {
+                    self.err("LX0210", "`wait` 需要 1 个 guard 参数");
+                    for a in args {
+                        let _ = self.expr(a, None);
+                    }
+                    return Ty::Error;
+                }
+                let _ = self.expr(&args[0], Some(&Ty::Int(IntTy::I64)));
+                let outer = self.sync_ref_inner(expected, tail, true);
+                let inner_want = match &outer {
+                    Ty::Ref { inner, .. } => Some((**inner).clone()),
+                    _ => None,
+                };
+                let gty = self.expr(
+                    &args[1],
+                    inner_want
+                        .as_ref()
+                        .map(|t| Ty::Ref {
+                            mutable: true,
+                            inner: Box::new(t.clone()),
+                        })
+                        .as_ref(),
+                );
+                if !matches!(gty, Ty::Ref { mutable: true, .. } | Ty::Error) {
+                    self.err("LX0211", "Condvar::wait 需要 MutexGuard");
+                }
+                if let Some((local, _)) = self.place_path(&args[1]) {
+                    self.escape_borrows_of(local);
+                }
+                outer
+            }
+            "oncelock_new" => {
+                if args.len() != 1 {
+                    self.err("LX0210", "`OnceLock::new` 内部参数缺失");
+                    return Ty::Error;
+                }
+                let _ = self.expr(&args[0], None);
+                Ty::Int(IntTy::I64)
+            }
+            "oncelock_set" => {
+                if args.len() != 2 {
+                    self.err("LX0210", "`set` 需要 1 个参数");
+                    for a in args {
+                        let _ = self.expr(a, None);
+                    }
+                    return Ty::Bool;
+                }
+                let _ = self.expr(&args[0], Some(&Ty::Int(IntTy::I64)));
+                let got = self.expr(&args[1], None);
+                if !got.is_error() && !matches!(got, Ty::Param(_)) {
+                    self.require_share(&got, args[1].span, "OnceLock::set");
+                }
+                Ty::Bool
+            }
+            "oncelock_is_set" => {
+                if args.len() != 1 {
+                    self.err("LX0210", "`is_set` 不接受参数");
+                    for a in args {
+                        let _ = self.expr(a, None);
+                    }
+                } else {
+                    let _ = self.expr(&args[0], Some(&Ty::Int(IntTy::I64)));
+                }
+                Ty::Bool
+            }
+            "oncelock_get" => {
+                if args.len() != 1 {
+                    self.err("LX0210", "`get` 不接受参数");
+                    return Ty::Error;
+                }
+                let _ = self.expr(&args[0], Some(&Ty::Int(IntTy::I64)));
+                self.sync_ref_inner(expected, tail, false)
+            }
+            _ if tail.starts_with("atomic_new_") => {
+                let ty = Self::sync_atomic_ty(tail.trim_start_matches("atomic_new_"))
+                    .unwrap_or(Ty::Error);
+                if args.len() != 1 {
+                    self.err("LX0210", "原子构造需要 1 个参数");
+                    for a in args {
+                        let _ = self.expr(a, None);
+                    }
+                    return Ty::Int(IntTy::I64);
+                }
+                let _ = self.expr(&args[0], Some(&ty));
+                Ty::Int(IntTy::I64)
+            }
+            _ if tail.starts_with("atomic_") => {
+                let rest = tail.trim_start_matches("atomic_");
+                let (op, tyname) = rest.rsplit_once('_').unwrap_or(("", ""));
+                let ty = Self::sync_atomic_ty(tyname);
+                let Some(ty) = ty else {
+                    self.err("LX0210", format!("未知原子内建 `{name}`"));
+                    for a in args {
+                        let _ = self.expr(a, None);
+                    }
+                    return Ty::Error;
+                };
+                if matches!(op, "is_lock_free") {
+                    if !args.is_empty() {
+                        for a in args {
+                            let _ = self.expr(a, None);
+                        }
+                    }
+                    return Ty::Bool;
+                }
+                let need = if matches!(op, "compare_exchange") {
+                    5
+                } else if matches!(
+                    op,
+                    "load"
+                        | "store"
+                        | "swap"
+                        | "fetch_add"
+                        | "fetch_sub"
+                        | "fetch_and"
+                        | "fetch_or"
+                        | "fetch_xor"
+                ) {
+                    if op == "load" {
+                        2
+                    } else if op == "store" {
+                        3
+                    } else {
+                        3
+                    }
+                } else {
+                    0
+                };
+                if need == 0 || args.len() != need {
+                    self.err("LX0210", format!("原子内建 `{name}` 参数个数不符"));
+                    for a in args {
+                        let _ = self.expr(a, None);
+                    }
+                    return if matches!(op, "store") { Ty::Unit } else { ty };
+                }
+                let _ = self.expr(&args[0], Some(&Ty::Int(IntTy::I64)));
+                if op == "load" {
+                    let _ = self.expr(&args[1], Some(&Ty::Int(IntTy::I64)));
+                    return ty;
+                }
+                if op == "store" {
+                    let _ = self.expr(&args[1], Some(&ty));
+                    let _ = self.expr(&args[2], Some(&Ty::Int(IntTy::I64)));
+                    return Ty::Unit;
+                }
+                if op == "compare_exchange" {
+                    let _ = self.expr(&args[1], Some(&ty));
+                    let _ = self.expr(&args[2], Some(&ty));
+                    let _ = self.expr(&args[3], Some(&Ty::Int(IntTy::I64)));
+                    let _ = self.expr(&args[4], Some(&Ty::Int(IntTy::I64)));
+                    return ty;
+                }
+                let _ = self.expr(&args[1], Some(&ty));
+                let _ = self.expr(&args[2], Some(&Ty::Int(IntTy::I64)));
+                ty
+            }
+            _ => {
+                self.err("LX0210", format!("未知同步内建 `{name}`"));
+                for a in args {
+                    let _ = self.expr(a, None);
+                }
+                Ty::Error
+            }
+        }
+    }
+
     fn call(
         &mut self,
         callee: &Expr,
@@ -15612,6 +15921,9 @@ impl Checker {
                         Ty::Error
                     }
                 };
+            }
+            if p.len() == 1 && p[0].starts_with("lx_sync_builtin_") {
+                return self.sync_builtin(&p[0], args, expected);
             }
             // 内建 `str::from_chars(cs)`：`chars()` 的逆运算，码点序列编码回 UTF-8 串
             if p.len() == 2 && p[0] == "str" && p[1] == "from_chars" {
@@ -15740,6 +16052,7 @@ impl Checker {
                                 args,
                                 labels,
                                 callee,
+                                expected,
                             );
                         }
                     }
@@ -15748,7 +16061,7 @@ impl Checker {
             if p.len() == 2 {
                 if let Some(m) = self.methods.get(&(p[0].clone(), p[1].clone())).cloned() {
                     if m.self_kind.is_none() {
-                        return self.assoc_call(&p[0], &p[1], &m, args, labels, callee);
+                        return self.assoc_call(&p[0], &p[1], &m, args, labels, callee, expected);
                     }
                 }
                 if let Some(info) = self.enums.get(&p[0]).cloned() {
@@ -19284,9 +19597,14 @@ impl Checker {
         // 返回值里带引用（`get` / `get_mut` / `min` 这类借出口径）时，借用要
         // 挂到调用结果上：区间由结果持有者决定，期间写接收者会落借用冲突。
         // `&mut self` 方法已经在上面登记过独占借用，避免重复。
+        let sync_guard_method = (matches!(name, "lock" | "read" | "write")
+            && matches!(&deref, Ty::Named { name: tn, .. }
+                if tn.contains("Mutex") || tn.contains("RwLock")))
+            || (name == "wait"
+                && matches!(&deref, Ty::Named { name: tn, .. } if tn.contains("Condvar")));
         if let Some(mutable) = ret_borrow_kind(&m.ret) {
             let already = mutable && matches!(m.self_kind, Some(SelfKind::RefMut));
-            if !already {
+            if !already && !sync_guard_method {
                 self.borrow_escape(base, mutable);
             }
         }
@@ -19448,6 +19766,7 @@ impl Checker {
         args: &[Expr],
         labels: &[Option<String>],
         callee: &Expr,
+        expected: Option<&Ty>,
     ) -> Ty {
         let call_span = self.cur_span;
         let out_ret = if m.is_async {
@@ -19509,6 +19828,36 @@ impl Checker {
         }
         let mut map: HashMap<String, Ty> = HashMap::new();
         let mut actual = Vec::new();
+        if !m.target_generics.is_empty() {
+            if let Some(exp) = expected {
+                unify(&m.ret, exp, &mut map);
+                if let (Ty::Named { name: rn, args: ra }, Ty::Named { name: en, args: ea }) =
+                    (&m.ret, exp)
+                {
+                    let rt = rn
+                        .rsplit("::")
+                        .next()
+                        .unwrap_or(rn)
+                        .rsplit("__")
+                        .next()
+                        .unwrap_or(rn);
+                    let et = en
+                        .rsplit("::")
+                        .next()
+                        .unwrap_or(en)
+                        .rsplit("__")
+                        .next()
+                        .unwrap_or(en);
+                    if rt == et && ra.len() == ea.len() {
+                        for (r, e) in ra.iter().zip(ea.iter()) {
+                            if let Ty::Param(g) = r {
+                                map.entry(g.clone()).or_insert_with(|| e.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if m.target_generics.is_empty() {
             for (i, (a, p)) in args.iter().zip(m.params.iter()).enumerate() {
                 if let Some(t) = pre.get(i).and_then(|t| t.clone()) {
