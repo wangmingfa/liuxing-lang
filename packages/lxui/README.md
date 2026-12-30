@@ -228,3 +228,4 @@ let tree = layout_widget(&page[0], 320.0f32, 200.0f32)
 
 - **圆角裁剪直绘与单行富文本快路径（2026-12-30）**：`paint.lx` 新增 `clip_inside_rounded`（脏区完全位于圆角内部时走矩形裁剪直绘）与 `descendants_painted_inside_safe`/`rect_touches_rounded_corners`（整块脏区覆盖圆角面板且所有落墨后代与滚动条带均避开四角衰减区时免离屏图层）；内部脏区跳过阴影/描边/外环并使用 `paint_box_fill`；新增 `try_paint_rich_ascii_line` 单行简单 ASCII `rich-spans` 快路径（支持粗体字重）；`raster.lx::fill_path` 覆盖率缓冲只按裁剪区与路径包围盒交集分配。`layers` 统计可从多帧 1 次（约 28ms）降为 0，Go to File 输入/滚动卡顿明显缓解。
 
+- **gallery 表单示例控件可交互（2026-12-30）**：`examples/gallery_demo/main.lx` 为复选框、单选框、开关示例接入 `GalleryState` 状态与显式 key 命中（整行可点击，含标签），由 `gallery_on_event` 鼠标按下/抬起切换状态并重绘，不再只是静态快照；`--verify` 增加复选框点击切换断言。

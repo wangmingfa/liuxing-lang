@@ -136,6 +136,13 @@ struct GalleryState {
     btn_focus_key: u64
     copy_copied: bool
     copy_copied_until_ms: i64
+    /// 表单示例控件的可交互状态（复选框/单选框/开关）。
+    check_remember: bool
+    check_autosave: bool
+    radio_a: bool
+    radio_b: bool
+    switch_a: bool
+    switch_b: bool
 }
 
 /// 布局树中一个带显式 key 的按钮命中矩形（逻辑窗口坐标，含滚动偏移）。
@@ -480,19 +487,14 @@ fn scrollbar_hot_at(nav_scroll: f32, main_scroll: f32, selected: i64, x: f32, y:
 fn collect_btn_hits(w: &Widget, tree: &LayoutTree, cursor: &mut usize, out: &mut Vec<GalleryBtnHit>) {
     let idx = *cursor
     *cursor = idx + 1usize
-    match &w.content {
-        Content::Button { .. } => {
-            match &w.key {
-                Some(key) => {
-                    if key > 0u64 && idx < tree.nodes.len() {
-                        let r = tree.nodes[idx].rect
-                        out.push(GalleryBtnHit { key: key, x: r.x, y: r.y, w: r.width, h: r.height })
-                    }
-                },
-                None => {}
+    match &w.key {
+        Some(key) => {
+            if key > 0u64 && idx < tree.nodes.len() {
+                let r = tree.nodes[idx].rect
+                out.push(GalleryBtnHit { key: key, x: r.x, y: r.y, w: r.width, h: r.height })
             }
         },
-        _ => {}
+        None => {}
     }
     let n = w.children.len()
     let mut i: usize = 0usize
@@ -598,12 +600,16 @@ fn gallery_button_key_at(x: f32, y: f32, width: f32, height: f32): u64 {
 }
 
 /// 给预览/代码区中的 lxui 按钮挂上显式 key 与当前交互态（hover/pressed/focused）。
-fn state_button(w0: Widget, key: u64, s: &GalleryState): Widget {
-    let mut w = w0.key(key)
+fn control_visual(w0: Widget, key: u64, s: &GalleryState): Widget {
+    let mut w = w0
     w.hovered = s.btn_hover_key == key
     w.pressed = s.btn_pressed_key == key
     w.focused = s.btn_focus_key == key
     return w
+}
+
+fn state_button(w0: Widget, key: u64, s: &GalleryState): Widget {
+    return control_visual(w0.key(key), key, s)
 }
 
 fn nav_scroll_for_index(index: i64, win_h: f32): f32 {
@@ -1028,17 +1034,17 @@ fn preview_for(id: str, t: &Theme, s: &GalleryState): Widget {
         return Widget::container(Style::column().w(280.0f32), v1(g.w_fill()))
     }
     if id == "checkbox" {
-        let a = Widget::checkbox(true)
-        let b = Widget::checkbox(false)
-        let r1 = Widget::row(6.0f32, 0.0f32, v2(a, choice_label("记住我")))
-        let r2 = Widget::row(6.0f32, 0.0f32, v2(b, choice_label("自动保存")))
+        let a = control_visual(Widget::checkbox(s.check_remember), 61601u64, s)
+        let b = control_visual(Widget::checkbox(s.check_autosave), 61602u64, s)
+        let r1 = Widget::row(6.0f32, 0.0f32, v2(a, choice_label("记住我"))).key(61601u64)
+        let r2 = Widget::row(6.0f32, 0.0f32, v2(b, choice_label("自动保存"))).key(61602u64)
         return Widget::row(20.0f32, 0.0f32, v2(r1, r2))
     }
     if id == "radio" {
-        let a = Widget::radio(Style::default().w(16.0f32).h(16.0f32), true)
-        let b = Widget::radio(Style::default().w(16.0f32).h(16.0f32), false)
-        let r1 = Widget::row(6.0f32, 0.0f32, v2(a, choice_label("选项 A")))
-        let r2 = Widget::row(6.0f32, 0.0f32, v2(b, choice_label("选项 B")))
+        let a = control_visual(Widget::radio(Style::default().w(16.0f32).h(16.0f32), s.radio_a), 61603u64, s)
+        let b = control_visual(Widget::radio(Style::default().w(16.0f32).h(16.0f32), s.radio_b), 61604u64, s)
+        let r1 = Widget::row(6.0f32, 0.0f32, v2(a, choice_label("选项 A"))).key(61603u64)
+        let r2 = Widget::row(6.0f32, 0.0f32, v2(b, choice_label("选项 B"))).key(61604u64)
         return Widget::row(20.0f32, 0.0f32, v2(r1, r2))
     }
     if id == "radio_group" {
@@ -1048,8 +1054,8 @@ fn preview_for(id: str, t: &Theme, s: &GalleryState): Widget {
         return Widget::container(Style::column().w(200.0f32), v1(g))
     }
     if id == "switch" {
-        let a = Widget::switch(Style::default().w(42.0f32).h(24.0f32), true)
-        let b = Widget::switch(Style::default().w(42.0f32).h(24.0f32), false)
+        let a = control_visual(Widget::switch(Style::default().w(42.0f32).h(24.0f32), s.switch_a), 61605u64, s).key(61605u64)
+        let b = control_visual(Widget::switch(Style::default().w(42.0f32).h(24.0f32), s.switch_b), 61606u64, s).key(61606u64)
         let note = Widget::text(Style::default(), "即时切换开 / 关", 13.0f32, c_muted())
         return Widget::row(16.0f32, 0.0f32, v3(a, b, note))
     }
@@ -1568,13 +1574,29 @@ fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
                 let pressed = s.btn_pressed_key
                 s.btn_pressed_key = 0u64
                 s.btn_hover_key = over_key
-                if pressed == COPY_BTN_KEY && over_key == COPY_BTN_KEY {
-                    let code = item_at(s.selected).code
-                    let rc = clipboard_write(code)
-                    if rc == 0i32 {
-                        let now = monotonic_ms() as i64
-                        s.copy_copied = true
-                        s.copy_copied_until_ms = now + COPY_TOAST_MS
+                if pressed == over_key {
+                    if pressed == COPY_BTN_KEY {
+                        let code = item_at(s.selected).code
+                        let rc = clipboard_write(code)
+                        if rc == 0i32 {
+                            let now = monotonic_ms() as i64
+                            s.copy_copied = true
+                            s.copy_copied_until_ms = now + COPY_TOAST_MS
+                        }
+                    } else if pressed == 61601u64 {
+                        s.check_remember = !s.check_remember
+                    } else if pressed == 61602u64 {
+                        s.check_autosave = !s.check_autosave
+                    } else if pressed == 61603u64 {
+                        s.radio_a = true
+                        s.radio_b = false
+                    } else if pressed == 61604u64 {
+                        s.radio_a = false
+                        s.radio_b = true
+                    } else if pressed == 61605u64 {
+                        s.switch_a = !s.switch_a
+                    } else if pressed == 61606u64 {
+                        s.switch_b = !s.switch_b
                     }
                 }
                 return EventOutcome { redraw: true, quit: false }
@@ -1822,7 +1844,7 @@ fn setup_demo_fonts() {
 fn main() {
     setup_demo_fonts()
     let argv = args()
-    let mut state = GalleryState { selected: item_index_of("button"), nav_scroll: 0.0f32, main_scroll: 0.0f32, hover: -1i64, scroll_hot: 0i32, drag_bar: 0i32, drag_grab: 0.0f32, copy_x: 0.0f32, copy_y: 0.0f32, copy_w: 0.0f32, copy_h: 0.0f32, btn_hover_key: 0u64, btn_pressed_key: 0u64, btn_focus_key: 0u64, copy_copied: false, copy_copied_until_ms: 0i64 }
+    let mut state = GalleryState { selected: item_index_of("button"), nav_scroll: 0.0f32, main_scroll: 0.0f32, hover: -1i64, scroll_hot: 0i32, drag_bar: 0i32, drag_grab: 0.0f32, copy_x: 0.0f32, copy_y: 0.0f32, copy_w: 0.0f32, copy_h: 0.0f32, btn_hover_key: 0u64, btn_pressed_key: 0u64, btn_focus_key: 0u64, copy_copied: false, copy_copied_until_ms: 0i64, check_remember: true, check_autosave: false, radio_a: true, radio_b: false, switch_a: true, switch_b: false }
     if argv.len() > 0usize && argv[0] == "--verify" {
         // 几何自检：品牌区避让交通灯、滚动偏移按 scale 换算（Retina 下不丢一半），
         // 滚动后导航命中仍落在逻辑坐标对应行。
@@ -1852,7 +1874,7 @@ fn main() {
         let mid = scrollbar_offset_vertical(&ng0, ng0.track_y + ng0.track_h * 0.5f32, ng0.thumb_h * 0.5f32)
         assert(mid > nmax * 0.49f32)
         assert(mid < nmax * 0.51f32)
-        let mut st_drag = GalleryState { selected: state.selected, nav_scroll: 0.0f32, main_scroll: 0.0f32, hover: -1i64, scroll_hot: 0i32, drag_bar: 0i32, drag_grab: 0.0f32, copy_x: 0.0f32, copy_y: 0.0f32, copy_w: 0.0f32, copy_h: 0.0f32, btn_hover_key: 0u64, btn_pressed_key: 0u64, btn_focus_key: 0u64, copy_copied: false, copy_copied_until_ms: 0i64 }
+        let mut st_drag = GalleryState { selected: state.selected, nav_scroll: 0.0f32, main_scroll: 0.0f32, hover: -1i64, scroll_hot: 0i32, drag_bar: 0i32, drag_grab: 0.0f32, copy_x: 0.0f32, copy_y: 0.0f32, copy_w: 0.0f32, copy_h: 0.0f32, btn_hover_key: 0u64, btn_pressed_key: 0u64, btn_focus_key: 0u64, copy_copied: false, copy_copied_until_ms: 0i64, check_remember: true, check_autosave: false, radio_a: true, radio_b: false, switch_a: true, switch_b: false }
         let ev_down = HostEvent { kind: EVENT_MOUSE, key: 0, text: "", modifiers: 0, mouse_kind: MOUSE_DOWN, mouse_button: MOUSE_BUTTON_LEFT, mouse_x: tx, mouse_y: ty, scroll_dx: 0.0f32, scroll_dy: 0.0f32, scroll_precise: false, preedit: "", commit: "", ime_cursor: 0, menu_action: 0, width: WIN_W, height: WIN_H, scale: 1.0f32, focus: true }
         let _ = gallery_on_event(&mut st_drag, &ev_down)
         assert(st_drag.drag_bar == 1i32)
@@ -1962,6 +1984,31 @@ fn main() {
         set_paint_time_ms(0i64)
         assert(bitmap_differs(&sp0, &sp1))
         assert(bitmap_differs(&sp1, &sp2))
+        // 复选框/单选框/开关示例预览应可点击切换（原先为静态快照，点击无反应）。
+        state.selected = item_index_of("checkbox")
+        state.main_scroll = 0.0f32
+        let mut cb_root = build_gallery(&state, &t, WIN_W, WIN_H, 1.0f32)
+        refresh_button_rects(&mut state, &cb_root, &t, WIN_W, WIN_H, 1.0f32)
+        let mut cb_hit: i32 = -1i32
+        let mut chi: usize = 0usize
+        while chi < gallery_btn_hits.len() {
+            if gallery_btn_hits[chi].key == 61602u64 {
+                cb_hit = chi as i32
+            }
+            chi = chi + 1usize
+        }
+        assert(cb_hit >= 0i32)
+        let cb_x = gallery_btn_hits[cb_hit as usize].x + 8.0f32
+        let cb_y = gallery_btn_hits[cb_hit as usize].y + 8.0f32
+        let ev_cb_down = HostEvent { kind: EVENT_MOUSE, key: 0, text: "", modifiers: 0, mouse_kind: MOUSE_DOWN, mouse_button: MOUSE_BUTTON_LEFT, mouse_x: cb_x, mouse_y: cb_y, scroll_dx: 0.0f32, scroll_dy: 0.0f32, scroll_precise: false, preedit: "", commit: "", ime_cursor: 0, menu_action: 0, width: WIN_W, height: WIN_H, scale: 1.0f32, focus: true }
+        let _ = gallery_on_event(&mut state, &ev_cb_down)
+        assert(state.btn_pressed_key == 61602u64)
+        let ev_cb_up = HostEvent { kind: EVENT_MOUSE, key: 0, text: "", modifiers: 0, mouse_kind: MOUSE_UP, mouse_button: MOUSE_BUTTON_LEFT, mouse_x: cb_x, mouse_y: cb_y, scroll_dx: 0.0f32, scroll_dy: 0.0f32, scroll_precise: false, preedit: "", commit: "", ime_cursor: 0, menu_action: 0, width: WIN_W, height: WIN_H, scale: 1.0f32, focus: true }
+        let _ = gallery_on_event(&mut state, &ev_cb_up)
+        assert(state.check_autosave)
+        let _ = gallery_on_event(&mut state, &ev_cb_down)
+        let _ = gallery_on_event(&mut state, &ev_cb_up)
+        assert(!state.check_autosave)
         println(`gallery_demo=ok|count=${flat.len()}|categories=${cats.len()}|rendered=${rendered}`)
         return
     }
