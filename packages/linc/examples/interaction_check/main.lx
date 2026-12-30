@@ -18,6 +18,8 @@ use linc::cli_install::install_cli_rc_path
 use linc::cli_install::install_cli_script
 use linc::cli_install::install_cli_target
 use linc::welcome::welcome_action_rect
+use linc::welcome::welcome_action_rect_in_card
+use linc::welcome::welcome_quick_action
 use linc::welcome::welcome_action_at
 use linc::welcome::welcome_card_rect
 use linc::welcome::WELCOME_ACTION_DEBUG
@@ -9784,6 +9786,72 @@ fn check_island_gap_resize() {
 }
 
 /// 欢迎页特殊标签、首次启动配置持久化、PATH 安装脚本与不显示点号路径回归。
+fn welcome_action_icon_text_center_gap(b: &Bitmap, x0: i64, y0: i64, w: i64, h: i64): f32 {
+    // 按列扫描亮像素：最左一簇是图标，间隔后其余列是文字；比较两组墨迹上下边界中心。
+    let mut seen = false
+    let mut empty_run = 0i64
+    let mut icon_end = -1i64
+    let mut cx = 0i64
+    while cx < w {
+        let mut col_has = false
+        let mut cy = 0i64
+        while cy < h {
+            let px = frame_pixel_rgb(b, x0 + cx, y0 + cy)
+            let rr = (px / 65536i64) % 256i64
+            let gg = (px / 256i64) % 256i64
+            let bb = px % 256i64
+            if rr + gg + bb > 330i64 {
+                col_has = true
+            }
+            cy = cy + 1i64
+        }
+        if col_has {
+            seen = true
+            empty_run = 0i64
+        } else if seen {
+            empty_run = empty_run + 1i64
+            if empty_run >= 4i64 && icon_end < 0i64 {
+                icon_end = cx - 4i64
+            }
+        }
+        cx = cx + 1i64
+    }
+    assert(icon_end > 0i64 && icon_end < w - 1i64)
+    let mut i_min = 100000i64
+    let mut i_max = -1i64
+    let mut t_min = 100000i64
+    let mut t_max = -1i64
+    let mut x = 0i64
+    while x < w {
+        let mut y = 0i64
+        while y < h {
+            let px = frame_pixel_rgb(b, x0 + x, y0 + y)
+            let rr = (px / 65536i64) % 256i64
+            let gg = (px / 256i64) % 256i64
+            let bb = px % 256i64
+            if rr + gg + bb > 330i64 {
+                if x <= icon_end {
+                    if y < i_min { i_min = y }
+                    if y > i_max { i_max = y }
+                } else {
+                    if y < t_min { t_min = y }
+                    if y > t_max { t_max = y }
+                }
+            }
+            y = y + 1i64
+        }
+        x = x + 1i64
+    }
+    assert(i_max >= i_min && t_max >= t_min)
+    let ic = (i_min + i_max) as f32 * 0.5f32
+    let tc = (t_min + t_max) as f32 * 0.5f32
+    let mut gap = ic - tc
+    if gap < 0.0f32 {
+        gap = -gap
+    }
+    return gap
+}
+
 fn check_welcome_page() {
     // 任何路径/工作区根都不显示 "." / ".."。
     assert(workspace_root_name(".") != "." && workspace_root_name(".") != ".." && workspace_root_name(".").len() > 0usize)
@@ -9868,7 +9936,18 @@ fn check_welcome_page() {
     assert(welcome_action_at(aw, ah, r_keymap.x + r_keymap.w * 0.5f32, r_keymap.y + r_keymap.h * 0.5f32) == WELCOME_ACTION_KEYMAP_VSCODE)
     assert(ed.set_welcome_hover(WELCOME_ACTION_DEBUG))
     assert(ed.welcome_hover == WELCOME_ACTION_DEBUG)
-    let _ = render_frame(&ed, ww, wh, 1.0f32)
+    let wbmp = render_frame(&ed, ww, wh, 1.0f32)
+    // 底部快捷入口：图标与右侧文字墨迹垂直中心对齐（文字不再偏上）。
+    let ox = editor_origin_x(&ed) as i64
+    let oy = CHROME_H as i64
+    let mut wi = 0i64
+    while wi < 4i64 {
+        let qa = welcome_quick_action(wi as i32)
+        let qr = welcome_action_rect_in_card(card, qa)
+        let gap = welcome_action_icon_text_center_gap(&wbmp, ox + (qr.x as i64) + 3i64, oy + (qr.y as i64) + 4i64, (qr.w as i64) - 6i64, (qr.h as i64) - 8i64)
+        assert(gap <= 1.5f32)
+        wi = wi + 1i64
+    }
     // 调试入口打开设置并切到调试页；关闭后回到欢迎页可用。
     assert(ed.welcome_action(WELCOME_ACTION_DEBUG))
     assert(ed.settings_open && ed.settings_page == 2i32)

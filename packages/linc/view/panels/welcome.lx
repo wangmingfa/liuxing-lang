@@ -16,6 +16,7 @@ use @view::layout::CHROME_H
 use @view::layout::editor_origin_x
 use @view::layout::main_content_height
 use @view::layout::main_island_width
+use @view::widgets::icon_label_widget
 use @view::widgets::plain_mono_widget
 use @view::widgets::status_span_widget
 use @welcome::welcome_action_at
@@ -207,7 +208,7 @@ fn quick_button_widget(ed: &Editor, theme: &Theme, c: WelcomeRect, index: i32): 
     let icon_color = if hovered { theme.accent } else { theme.muted_foreground }
     let mut kids: Vec<Widget> = Vec::new()
     kids.push(single(ui`<icon src="${action_icon(action)}" size="14" text_color="${icon_color}"/>`))
-    kids.push(status_span_widget(action_label(action), color, 12.5f32))
+    kids.push(icon_label_widget(action_label(action), color, 12.5f32))
     return single(ui`<container direction="row" absolute left="${rect.x - c.x}" top="${rect.y - c.y}" w="${rect.w}" h="${WELCOME_ACTION_H}" justify_center items_center gap="6" rounded="6" bg="${bg}">...${kids}</container>`)
 }
 
@@ -250,7 +251,7 @@ pub fn build_welcome_panel(ed: &Editor, area_w: f32, area_h: f32, theme: &Theme)
     let mut install_kids: Vec<Widget> = Vec::new()
     let install_color = if hovered_install { theme.accent } else { link_color(ed.theme_name, theme) }
     install_kids.push(single(ui`<icon src="download" size="13" text_color="${install_color}"/>`))
-    install_kids.push(status_span_widget(action_label(WELCOME_ACTION_INSTALL_CLI), install_color, 12.0f32))
+    install_kids.push(icon_label_widget(action_label(WELCOME_ACTION_INSTALL_CLI), install_color, 12.0f32))
     let install_bg = if hovered_install { theme.foreground.alpha(0.06f32) } else { theme.foreground.alpha(0.0f32) }
     let install_rect = welcome_action_rect_in_card(card, WELCOME_ACTION_INSTALL_CLI)
     card_kids.push(single(ui`<container direction="row" absolute left="${install_rect.x - card.x}" top="${install_rect.y - card.y}" w="${install_rect.w}" h="${WELCOME_ACTION_H}" pl="8" pr="8" gap="6" items_center rounded="6" bg="${install_bg}">...${install_kids}</container>`))
