@@ -1966,6 +1966,27 @@ fn main() {
             },
             None => { assert(false) }
         }
+        // 两次相隔超过双击窗口的单击应各自只落光标、不选中多字符（事件时间不能恒为 0）。
+        let mut click_root = build_code_block(&sel_item, &state)
+        let click_tree = layout_widget_themed(&click_root, 760.0f32, 400.0f32, 1.0f32, &t)
+        let mut click_st = InputState::new()
+        let mut ck: usize = 0usize
+        while ck < 2usize {
+            let cx = sel_rect.x + 10.0f32 + (ck as f32) * 48.0f32
+            let cy = sel_rect.y + 9.0f32
+            let ct = (ck as f64) * 1.0f64
+            let mut ev_click: Vec<Event> = Vec::new()
+            ev_click.push(Event::Press { button: MouseButton::Left, x: cx, y: cy, time: ct })
+            let _ = dispatch(&mut click_st, &mut click_root, &click_tree, &ev_click)
+            let mut ev_click_up: Vec<Event> = Vec::new()
+            ev_click_up.push(Event::Release { button: MouseButton::Left, x: cx, y: cy, time: ct + 0.05f64 })
+            let _ = dispatch(&mut click_st, &mut click_root, &click_tree, &ev_click_up)
+            match &click_st.selection {
+                Some(sel) => { assert(sel.anchor == sel.caret) },
+                None => { assert(false) }
+            }
+            ck = ck + 1usize
+        }
         // 运行时最终树重建后应把 InputState 选区同步到新树节点，否则高亮丢失。
         let mut sel_root2 = build_code_block(&sel_item, &state)
         let sel_tree2 = layout_widget_themed(&sel_root2, 760.0f32, 400.0f32, 1.0f32, &t)

@@ -1060,6 +1060,11 @@ fn slot_restore(slot: &mut RuntimeSlot, bytes: &[u8]): bool {
     return true
 }
 
+/// 当前单调时钟秒数，用于 Event.time 的双击窗口判定（DOUBLE_CLICK_GAP 单位为秒）。
+fn event_time_seconds(): f64 {
+    return (monotonic_ms() as f64) / 1000.0f64
+}
+
 fn map_mouse_button(button: i32): MouseButton {
     if button == MOUSE_BUTTON_RIGHT {
         return MouseButton::Right
@@ -1248,11 +1253,11 @@ fn run_window_loop(cfg: WindowConfig) {
                 he.modifiers = event_modifiers(window)
                 let b = map_mouse_button(he.mouse_button)
                 if mk == MOUSE_DOWN {
-                    g_slots[0].events.push(Event::Press { button: b, x: he.mouse_x, y: he.mouse_y, time: 0.0f64 })
+                    g_slots[0].events.push(Event::Press { button: b, x: he.mouse_x, y: he.mouse_y, time: event_time_seconds() })
                 } else if mk == MOUSE_UP {
-                    g_slots[0].events.push(Event::Release { button: b, x: he.mouse_x, y: he.mouse_y, time: 0.0f64 })
+                    g_slots[0].events.push(Event::Release { button: b, x: he.mouse_x, y: he.mouse_y, time: event_time_seconds() })
                 } else if mk == MOUSE_MOVE || mk == MOUSE_DRAG {
-                    g_slots[0].events.push(Event::Move { x: he.mouse_x, y: he.mouse_y, time: 0.0f64 })
+                    g_slots[0].events.push(Event::Move { x: he.mouse_x, y: he.mouse_y, time: event_time_seconds() })
                 }
             } else if ev == EVENT_SCROLL {
                 // 滚轮事件必须带上鼠标位置，否则应用层按 (0,0) 命中 WHEEL_REGION_NONE，
@@ -1624,7 +1629,7 @@ pub fn lxui_hot_event_impl(ev: Ptr<()>) {
             he.mouse_x = x
             he.mouse_y = y
             he.modifiers = modifiers
-            g_slots[0].events.push(Event::Move { x: x, y: y, time: 0.0f64 })
+            g_slots[0].events.push(Event::Move { x: x, y: y, time: event_time_seconds() })
         } else if action == 1u32 {
             he.kind = EVENT_MOUSE
             he.mouse_kind = 1
@@ -1632,7 +1637,7 @@ pub fn lxui_hot_event_impl(ev: Ptr<()>) {
             he.mouse_x = x
             he.mouse_y = y
             he.modifiers = modifiers
-            g_slots[0].events.push(Event::Press { button: button, x: x, y: y, time: 0.0f64 })
+            g_slots[0].events.push(Event::Press { button: button, x: x, y: y, time: event_time_seconds() })
         } else if action == 2u32 {
             he.kind = EVENT_MOUSE
             he.mouse_kind = 2
@@ -1640,7 +1645,7 @@ pub fn lxui_hot_event_impl(ev: Ptr<()>) {
             he.mouse_x = x
             he.mouse_y = y
             he.modifiers = modifiers
-            g_slots[0].events.push(Event::Release { button: button, x: x, y: y, time: 0.0f64 })
+            g_slots[0].events.push(Event::Release { button: button, x: x, y: y, time: event_time_seconds() })
         } else if action == 3u32 {
             let dy = event_delta(ev)
             he.kind = EVENT_SCROLL
@@ -1656,7 +1661,7 @@ pub fn lxui_hot_event_impl(ev: Ptr<()>) {
             he.mouse_x = x
             he.mouse_y = y
             he.modifiers = modifiers
-            g_slots[0].events.push(Event::Move { x: x, y: y, time: 0.0f64 })
+            g_slots[0].events.push(Event::Move { x: x, y: y, time: event_time_seconds() })
         }
     } else if kind == 4u32 {
         let key_code = hot_event_key_i32(ev)
