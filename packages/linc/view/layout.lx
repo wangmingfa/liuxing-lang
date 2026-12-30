@@ -9,7 +9,7 @@ use lxpf::window::CURSOR_DEFAULT
 use lxpf::window::CURSOR_RESIZE_HORIZONTAL
 use lxpf::window::CURSOR_RESIZE_VERTICAL
 use @view::editor::metrics::CHAR_WIDTH
-use lxui::font::text_width
+use lxui::font::text_width_spaced
 use lxui::hud::HUD_FONT_SIZE
 use lxui::hud::HUD_HEIGHT
 use lxui::hud::HUD_PAD_X
@@ -146,7 +146,8 @@ pub fn top_hud_right(ed: &Editor): f32 {
 
 /// HUD 胶囊宽度估算（等宽文本 + 水平内边距 + 边框）。
 pub fn hud_pill_w(ed: &Editor): f32 {
-    return text_width(ed.hud_text, HUD_FONT_SIZE, 1.0f32) + HUD_PAD_X * 2.0f32 + 2.0f32
+    // 与 hud_pill 的 mono 文本固有宽度同口径：等宽绘制额外加 1px 字素间距。
+    return text_width_spaced(ed.hud_text, HUD_FONT_SIZE, 1.0f32, 1.0f32) + HUD_PAD_X * 2.0f32 + 2.0f32
 }
 
 /// HUD 合法横坐标范围（逻辑点）：保持整个胶囊在窗口内。

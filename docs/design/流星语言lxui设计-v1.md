@@ -2672,3 +2672,7 @@ gallery 中单选框与复选框的文字与图标未对齐，原因有两层：
 
 按用户反馈修复 Go to File 三处问题：① `app.lx::linc_on_event` 的 `EVENT_RESIZE` 尺寸变化分支在关闭 Find in Files 之后，同样检测 `st.ed.palette_kind == PALETTE_QUICK_OPEN` 并调用 `close_palette()`，拖动窗口缩放期间立即关闭 Go to File 浮窗，避免列表滚动/圆角裁剪/输入框重排带来的卡顿；需要时重新按快捷键打开。② `view/widgets.lx::file_icon_slot_widget` 此前占位行传入空名仍进入 `else` 分支渲染 `file_icon_name("")` 的默认文件图标，导致空槽位出现一排只有图标没有文件名的行；现对 `mono/name` 均为空返回仅含不可见 `boxed 1×1` 子节点的 16×16 槽位（保持节点结构稳定但不落墨），空行不再有图标。③ `view/panels/palette.lx` 的 Go to File 面板不再应用 `.shadow(...)`，仅保留 1px 描边与圆角背景，去掉外层模糊阴影；其他 palette 类型不变。回归：`interaction_check` 新增空槽位图标槽像素等于面板背景的断言；无头 900×600 `--keys QuickOpen` 截图确认无占位图标、无外阴影；`lx check packages/linc` 86 passed、`interaction_check=ok`、`lx fmt --check` 通过。
 
+### 7.217 等宽普通文本固有宽度包含绘制期 +1px 间距（修复 HUD 左右内边距不等）
+
+用户反馈 FPS HUD 胶囊左右内边距不一致（文字明显偏右）。根因：`paint.lx::paint_text_styled` 对 `mono` 样式普通文本用 `sp = spacing + 1.0f32` 绘制，但 `widget.lx::text_intrinsic`（文本固有宽度测量）只用 `letter_spacing`，导致「24 FPS」6 个字符的容器少算 5 个间距（5px），右侧内边距被绘制文字吃掉。修复：`text_intrinsic` 对 `style.font_family == 1i8`（mono）统一取 `eff_spacing = spacing + 1.0f32`，折行宽度与单行宽度都用该口径；`hud.lx::hud_pill_size` 与 `linc/view/layout.lx::hud_pill_w` 同步改用 `text_width_spaced(label, HUD_FONT_SIZE, 1.0, 1.0)` 与胶囊实际布局宽度一致。回归：`hud_demo` 新增断言——文本节点宽度等于 `text_width_spaced(..., 1.0)`，胶囊宽度等于文本宽度 + `HUD_PAD_X * 2`（左右对称）；`hud_demo=ok`、`gallery_demo -- --verify`、`interaction_check=ok`、`lx check packages/lxui packages/linc --verify-output` 316 passed、`lx fmt --check` 通过。
+

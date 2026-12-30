@@ -1362,3 +1362,5 @@ env.sh                非交互 shell 的工具链路径
 
 446. **Go to File 缩放关闭 / 空行无图标 / 去阴影**：`app.lx` 的 `EVENT_RESIZE` 分支对 `PALETTE_QUICK_OPEN` 自动 `close_palette()` 防拖动缩放卡顿；`view/widgets.lx::file_icon_slot_widget` 对空槽位返回不可见占位，修复 Go to File 占位行显示默认图标的问题；`view/panels/palette.lx` 仅 Go to File 去除外阴影。`interaction_check` 新增空槽位像素断言，无头 QuickOpen 截图核对；验证 linc 86 / interaction_check / fmt；同步设计稿 §7.216、Winc §145、README、陷阱文档。
 
+447. **FPS HUD 左右内边距不一致修复**：根因是等宽普通文本绘制额外加 1px 字素间距（`paint_text_styled` 的 `sp = spacing + 1`），但 `lxui/widget.lx::text_intrinsic` 固有宽度未计入，导致 HUD 胶囊少算 `(n-1)px`、右侧内边距被文字吃掉。统一 `text_intrinsic` 对 mono 用 `spacing + 1` 口径；`hud.lx::hud_pill_size` 与 `linc/view/layout.lx::hud_pill_w` 改用 `text_width_spaced(..., 1.0)`；`hud_demo` 新增文本宽度与胶囊左右 padding 对称断言。验证：`hud_demo=ok`、`gallery_demo -- --verify`、`interaction_check=ok`、`lx check packages/lxui packages/linc --verify-output` 316 passed、`lx fmt --check` 通过；同步设计稿 §7.217、Winc §147、README。
+

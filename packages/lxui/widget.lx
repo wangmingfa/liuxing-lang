@@ -692,6 +692,12 @@ fn text_intrinsic(text: str, size: f32, wrap: bool, clamp: u32, spacing: f32, li
     }
     defer set_text_mono_metrics(prev_mono)
     let lh = line_height_with(size, 1.0f32, line_h)
+    // 普通文本绘制在 mono 样式下额外叠加 +1px 字素间距（paint_text_styled 的 sp = spacing + 1），
+    // 固有宽度测量必须用同一间距，否则 HUD 等等宽文本节点的容器宽度偏窄、右侧内边距被吃掉。
+    let mut eff_spacing = spacing
+    if style.font_family == 1i8 {
+        eff_spacing = spacing + 1.0f32
+    }
     let mut max_w = 0.0f32
     match &style.width {
         Sizing::Fixed(w) => {
@@ -701,7 +707,7 @@ fn text_intrinsic(text: str, size: f32, wrap: bool, clamp: u32, spacing: f32, li
     }
     if wrap && max_w > 0.0f32 {
         let gs = graphemes(text)
-        let (lines, truncated) = layout_lines_ex(&gs, size, 1.0f32, max_w, true, spacing, clamp)
+        let (lines, truncated) = layout_lines_ex(&gs, size, 1.0f32, max_w, true, eff_spacing, clamp)
         let mut wmax = 0.0f32
         let mut i: usize = 0
         while i < lines.len() {
@@ -716,7 +722,7 @@ fn text_intrinsic(text: str, size: f32, wrap: bool, clamp: u32, spacing: f32, li
         }
         return (wmax, (n as f32) * lh)
     }
-    return (text_width_spaced(text, size, 1.0f32, spacing), text_height_with(text, size, 1.0f32, line_h))
+    return (text_width_spaced(text, size, 1.0f32, eff_spacing), text_height_with(text, size, 1.0f32, line_h))
 }
 
 impl Widget {

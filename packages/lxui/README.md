@@ -236,3 +236,6 @@ let tree = layout_widget(&page[0], 320.0f32, 200.0f32)
 - **等宽文本选区修复（2026-12-30）**：`paint_text_selection` 与 `dispatch::update_selection` 对 `.mono()` 普通文本统一采用“等宽字形度量 + `letter_spacing + 1px`”口径，修复代码块等多行等宽文本拖选时尾部文字高亮不全、鼠标落点偏移的问题；`gallery_demo -- --verify` 增加对应回归断言。
 - **等宽文本选区竖缝修复（2026-12-30）**：`paint_text_selection` 在相邻选中字素之间把字距并入高亮矩形，消除等宽/自定义字距文本拖选时的逐字竖向空隙；`gallery_demo -- --verify` 补充字素间隙覆盖断言。
 - **选区重叠变深与垂直居中修复（2026-12-30）**：连续选区改为整段单矩形填充，避免半透明选区在 `::` 等标点挤压/分数像素边界处叠加变深；`Content::Text` 显式定制行高时文字在行盒内垂直居中。
+
+- **FPS HUD 左右内边距修复（2026-12-30）**：`widget.lx::text_intrinsic` 对 mono 文本补齐绘制期 `spacing + 1` 的 1px 字素间距，修复 HUD 胶囊宽度少算导致的文字偏右/右侧内边距不足；`hud.lx::hud_pill_size` 用 `text_width_spaced(..., 1.0)` 与布局同口径，`hud_demo` 增加左右 padding 对称断言。
+

@@ -21,7 +21,7 @@
 //   let root = column(8.0f32, 12.0f32, [hud_embed_state(&hud, &theme), body])
 
 use @color::Color
-use @font::text_width
+use @font::text_width_spaced
 use @style::Style
 use @theme::Theme
 use @widget::Widget
@@ -236,7 +236,8 @@ pub fn hud_overlay_left_state(state: &HudState, theme: &Theme, left: f32, top: f
 /// HUD 胶囊的固有逻辑尺寸：文本宽度 + 左右内边距 + 左右描边。
 /// 统一运行时用它计算悬浮 HUD 的命中矩形，不能拿根布局节点的可用宽度当胶囊宽度。
 pub fn hud_pill_size(label: str): (f32, f32) {
-    return (text_width(label, HUD_FONT_SIZE, 1.0f32) + HUD_PAD_X * 2.0f32 + 2.0f32, HUD_HEIGHT)
+    // 与 hud_pill 的 mono 文本固有宽度同口径：等宽绘制额外加 1px 字素间距。
+    return (text_width_spaced(label, HUD_FONT_SIZE, 1.0f32, 1.0f32) + HUD_PAD_X * 2.0f32 + 2.0f32, HUD_HEIGHT)
 }
 
 /// 左上角悬浮 HUD 胶囊（读取 `HudState` 当前文本）的固有逻辑尺寸。

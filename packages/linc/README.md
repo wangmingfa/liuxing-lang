@@ -450,3 +450,6 @@ EAD
 - **侧栏折叠按钮图标按视觉配平放大（2026-12-30）**：`view/chrome/controls.lx::CHROME_TOGGLE_ICON_SIZE` 从 15 调到 18，补偿 `sidebar` 图标内部留白导致的视觉偏小，按钮容器仍为 24pt；`interaction_check::check_immersive_chrome` 同步断言，设计稿见 §144。
 
 - **分支 ahead/behind 徽标（2026-12-30）**：全局顶栏当前分支胶囊与分支下拉菜单项在有待 push 或远端新提交时显示绿色 `↑N` / 蓝色 `↓N`（WebStorm 风格）。`git.lx::GitBranchInfo` 新增 `ahead`/`behind`，`git_branch_menu_refs_command` 追加一次 `rev-list --left-right --count` 统计本地分支相对 upstream 的差值，`TabMenuItem` 同步携带数量并由 `tab_bar.lx` 在标签右侧绘制箭头+数字；`view/chrome/global_bar.lx` 分支胶囊按徽标宽度加宽并同步截断标签，`interaction_check::check_global_bar` 增加解析、几何与像素断言，设计稿见 §146。
+
+- **FPS HUD 左右内边距修复（2026-12-30）**：`lxui/widget.lx::text_intrinsic` 对 mono 文本计入绘制期 +1px 字素间距，修复 HUD 胶囊宽度少算 5px 导致文字偏右；`view/layout.lx::hud_pill_w` 改用 `text_width_spaced(..., 1.0)` 与胶囊宽度一致，设计稿见 §147。
+

@@ -1774,3 +1774,9 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **数据**：`packages/linc/git.lx::GitBranchInfo` 新增 `ahead`/`behind`。`git_branch_menu_refs_command` 在原有一次子进程内追加 `__LINC_REFS_AHEAD_BEHIND__` 段，对每个本地分支用 `git rev-list --left-right --count <branch>...<upstream>` 计算数量（无 upstream 为 0）；解析时回填本地分支，最近分支复用对应本地/远程条目的计数。`editor.lx` 分支菜单项把 `b.ahead/b.behind` 传入 `TabMenuItem`；`on_global_project_push` 成功后同时刷新分支引用。
 - **渲染**：`packages/linc/tab_bar.lx::tab_menu_margin_badge` 在分支标签右侧绘制 11pt `arrow_up`/`arrow_down` + 11pt 数字（ahead 用 `theme.success` 绿色，behind 用 `theme.accent` 蓝色）；`TabMenuItem` 新增 `ahead`/`behind` 字段（默认 0，其余菜单项不显示徽标）。`packages/linc/view/chrome/global_bar.lx` 当前分支胶囊同样渲染两枚徽标，按数字宽度动态加宽胶囊并计入标签截断可用宽度，避免顶栏溢出。
 - **回归**：`interaction_check::check_global_bar` 增加 `parse_git_branch_menu_refs_shell` ahead/behind 解析用例、顶栏分支胶囊加宽与绿/蓝像素断言、分支菜单项字段与行内绿/蓝像素断言。
+
+## 147. 2026-12-30 FPS HUD 左右内边距对齐
+
+- **根因**：等宽普通文本绘制（`paint_text_styled`）额外加 1px 字素间距，但固有宽度测量未计入，导致 HUD 胶囊宽度少算 `(字符数-1)px`，右侧内边距被文字挤掉。
+- **修复**：`packages/lxui/widget.lx::text_intrinsic` 对 `mono` 采用 `spacing + 1` 同口径；`hud.lx::hud_pill_size` 与 `packages/linc/view/layout.lx::hud_pill_w` 用 `text_width_spaced(..., 1.0)` 计算宽度。`hud_demo` 增加左右内边距对称回归断言。
+
