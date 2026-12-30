@@ -25,3 +25,24 @@ ldflags = ["-lutil"]
 # -O1 -fno-inline-functions。条目按模块 key 后缀匹配（:: 边界）；不要放 png、
 # terminal、git log、settings 等交互/工具模块，避免运行期体验退化。
 opt_o0 = ["lsp", "remote", "plugin_state", "async_proc", "watcher", "lxui::pdf", "lxui::svg", "lxui::office", "lxui::webp", "lxui::jpeg", "lxui::bmp", "lxui::gif"]
+
+[bundle]
+name = "Linc"
+identifier = "dev.liuxing.linc"
+icon = "assets/linc.png"
+resources = ["assets", "plugins"]
+description = "Liuxing Language IDE"
+publisher = "Liuxing"
+
+[bundle.macos]
+icon = "assets/linc.icns"
+category = "public.app-category.developer-tools"
+minimum_system_version = "11.0"
+sign = "ad-hoc"
+
+[bundle.windows]
+desktop_shortcut = true
+
+[bundle.linux]
+icon = "assets/linc.png"
+categories = ["Development", "IDE"]

@@ -141,6 +141,8 @@ pub struct Manifest {
     /// `[dev] opt_o0`：开发构建（`lx run` / `lx dev`）下用 `-O0` 编译的冷模块。
     /// 条目是模块 key 或后缀（如 `lsp`、`lxui::pdf`），按 `::` 边界匹配。
     pub dev_opt_o0: Vec<String>,
+    /// `[bundle]`：桌面应用打包配置（opt-in；存在时 `lx build` 成功后自动按宿主 OS 打包）。
+    pub bundle: Option<lx_bundle::BundleConfig>,
 }
 
 impl Manifest {
@@ -625,7 +627,124 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
                     ));
                 }
             }
+            // 桌面应用打包配置：`[bundle]` 及平台子节。
+            // 未知字段/类型错误统一报 LX0410（bundle 配置专用）。
+            sec if sec == "bundle" || sec.starts_with("bundle.") => {
+                let b = m
+                    .bundle
+                    .get_or_insert_with(lx_bundle::BundleConfig::default);
+                let bad = |lineno: usize, msg: String| {
+                    ManifestError::new("LX0410", path, format!("第 {} 行 {msg}", lineno + 1))
+                };
+                let val_raw = val.clone();
+                match sec {
+                    "bundle" => match key.as_str() {
+                        "name" => b.name = val_raw,
+                        "identifier" => b.identifier = val_raw,
+                        "icon" => {
+                            b.icon = (!val_raw.is_empty()).then(|| join_dir(dir, &val_raw));
+                        }
+                        "resources" => {
+                            let arr = parse_array(v.trim()).ok_or_else(|| {
+                                bad(lineno, format!("`[bundle] resources` 必须是字符串数组，如 `[\"assets\"]`：{v}"))
+                            })?;
+                            b.resources = arr.iter().map(|s| join_dir(dir, s)).collect();
+                        }
+                        "description" => b.description = val_raw,
+                        "publisher" => b.publisher = val_raw,
+                        "out_dir" => {
+                            if val_raw.trim().is_empty() {
+                                return Err(bad(lineno, "`[bundle] out_dir` 不能为空".to_string()));
+                            }
+                            b.out_dir = join_dir(dir, &val_raw);
+                        }
+                        other => {
+                            return Err(bad(
+                                lineno,
+                                format!(
+                                    "`[bundle]` 有未知字段 `{other}`（只认 name / identifier / icon / resources / description / publisher / out_dir）"
+                                ),
+                            ));
+                        }
+                    },
+                    "bundle.macos" => match key.as_str() {
+                        "icon" => {
+                            b.macos.icon = (!val_raw.is_empty()).then(|| join_dir(dir, &val_raw));
+                        }
+                        "category" => b.macos.category = Some(val_raw),
+                        "minimum_system_version" => {
+                            b.macos.minimum_system_version = Some(val_raw);
+                        }
+                        "sign" => b.macos.sign = Some(val_raw),
+                        other => {
+                            return Err(bad(
+                                lineno,
+                                format!(
+                                    "`[bundle.macos]` 有未知字段 `{other}`（只认 icon / category / minimum_system_version / sign）"
+                                ),
+                            ));
+                        }
+                    },
+                    "bundle.windows" => match key.as_str() {
+                        "icon" => {
+                            b.windows.icon = (!val_raw.is_empty()).then(|| join_dir(dir, &val_raw));
+                        }
+                        "desktop_shortcut" => {
+                            b.windows.desktop_shortcut = parse_bool(v.trim()).ok_or_else(|| {
+                                bad(lineno, format!("`[bundle.windows] desktop_shortcut` 只能是 true / false：{v}"))
+                            })?;
+                        }
+                        other => {
+                            return Err(bad(
+                                lineno,
+                                format!(
+                                    "`[bundle.windows]` 有未知字段 `{other}`（只认 icon / desktop_shortcut）"
+                                ),
+                            ));
+                        }
+                    },
+                    "bundle.linux" => match key.as_str() {
+                        "icon" => {
+                            b.linux.icon = (!val_raw.is_empty()).then(|| join_dir(dir, &val_raw));
+                        }
+                        "categories" => {
+                            b.linux.categories = parse_array(v.trim()).ok_or_else(|| {
+                                bad(
+                                    lineno,
+                                    format!("`[bundle.linux] categories` 必须是字符串数组：{v}"),
+                                )
+                            })?;
+                        }
+                        other => {
+                            return Err(bad(
+                                lineno,
+                                format!(
+                                    "`[bundle.linux]` 有未知字段 `{other}`（只认 icon / categories）"
+                                ),
+                            ));
+                        }
+                    },
+                    other => {
+                        return Err(bad(lineno, format!("不支持的 bundle 子节 `[{other}]`")));
+                    }
+                }
+            }
             _ => {}
+        }
+    }
+    // [bundle] 默认值依赖 [package]（可能写在 bundle 之后），统一在循环结束后补齐。
+    if let Some(b) = m.bundle.as_mut() {
+        if b.name.trim().is_empty() {
+            b.name = m.name.clone();
+        }
+        if b.identifier.trim().is_empty() {
+            b.identifier = format!("dev.lx.{}", m.name);
+        }
+        if b.out_dir.trim().is_empty() {
+            b.out_dir = join_dir(dir, "dist");
+        }
+        if b.linux.categories.is_empty() {
+            b.linux.categories = vec!["Development".to_string()];
         }
     }
     Ok(m)
@@ -720,6 +839,32 @@ fn validate(m: &Manifest, path: &str, dir: &str) -> Result<(), ManifestError> {
             ));
         }
     }
+    if let Some(b) = &m.bundle {
+        if m.version.is_none() {
+            return Err(ManifestError::new(
+                "LX0410",
+                path,
+                "启用 `[bundle]` 时 `[package] version` 必填（用于产物名与安装器版本号）",
+            ));
+        }
+        if b.name.trim().is_empty()
+            || b.name.contains('/')
+            || b.name.contains('\\')
+            || b.identifier.trim().is_empty()
+            || b.identifier
+                .chars()
+                .any(|c| !(c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_'))
+        {
+            return Err(ManifestError::new(
+                "LX0410",
+                path,
+                format!(
+                    "`[bundle]` 配置无效：name=`{}`，identifier=`{}`（name 不能含路径分隔符，identifier 只能含 ASCII 字母/数字/./-/_）",
+                    b.name, b.identifier
+                ),
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -803,6 +948,15 @@ fn parse_array(text: &str) -> Option<Vec<String>> {
         return None;
     }
     Some(out)
+}
+
+/// 解析 TOML 布尔字面量（只接受裸 `true`/`false`）。
+fn parse_bool(text: &str) -> Option<bool> {
+    match text.trim() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
 }
 
 /// 从 `[ffi.build.target."cfg(os=macos)"]` 里抠出 `cfg(os=macos)`。
@@ -1602,6 +1756,56 @@ ldflags = ["-lgtk-4"]
         let unknown = parse("[dev]\nmode = \"hot\"\n", "/p/lx.toml", "/p").unwrap_err();
         assert_eq!(unknown.code, "LX0278");
         assert!(unknown.msg.contains("只认 opt_o0"));
+    }
+
+    #[test]
+    fn parses_bundle_section_defaults_and_bools() {
+        let m = parse(
+            "[package]\nname = \"linc\"\nversion = \"0.1.0\"\n\
+             [bundle]\nname = \"Linc\"\nicon = \"assets/linc.png\"\nresources = [\"assets\", \"plugins\"]\n\
+             [bundle.macos]\nsign = \"ad-hoc\"\nminimum_system_version = \"11.0\"\n\
+             [bundle.windows]\ndesktop_shortcut = true\n\
+             [bundle.linux]\ncategories = [\"Development\", \"IDE\"]\n",
+            "/p/lx.toml",
+            "/p",
+        )
+        .unwrap();
+        let b = m.bundle.as_ref().expect("应解析出 [bundle]");
+        assert_eq!(b.name, "Linc");
+        assert_eq!(b.identifier, "dev.lx.linc");
+        assert_eq!(b.out_dir, "/p/dist");
+        assert_eq!(b.icon.as_deref(), Some("/p/assets/linc.png"));
+        assert_eq!(b.resources, vec!["/p/assets", "/p/plugins"]);
+        assert_eq!(b.macos.sign.as_deref(), Some("ad-hoc"));
+        assert_eq!(b.macos.minimum_system_version.as_deref(), Some("11.0"));
+        assert!(b.windows.desktop_shortcut);
+        assert_eq!(b.linux.categories, vec!["Development", "IDE"]);
+
+        // 默认 name/identifier/out_dir/categories 依赖 [package]（写在后面也能补）
+        let m = parse(
+            "[bundle]\nname = \"\"\n[package]\nname = \"demo\"\nversion = \"1.0.0\"\n",
+            "/p/lx.toml",
+            "/p",
+        )
+        .unwrap();
+        let b = m.bundle.unwrap();
+        assert_eq!(b.name, "demo");
+        assert_eq!(b.identifier, "dev.lx.demo");
+        assert_eq!(b.out_dir, "/p/dist");
+        assert_eq!(b.linux.categories, vec!["Development"]);
+
+        let bad_bool = parse(
+            "[bundle.windows]\ndesktop_shortcut = \"yes\"\n",
+            "/p/lx.toml",
+            "/p",
+        )
+        .unwrap_err();
+        assert_eq!(bad_bool.code, "LX0410");
+        let bad_field = parse("[bundle]\nfoo = \"x\"\n", "/p/lx.toml", "/p").unwrap_err();
+        assert_eq!(bad_field.code, "LX0410");
+        assert!(bad_field.msg.contains("未知字段"));
+        let bad_arr = parse("[bundle]\nresources = \"assets\"\n", "/p/lx.toml", "/p").unwrap_err();
+        assert_eq!(bad_arr.code, "LX0410");
     }
 
     #[test]

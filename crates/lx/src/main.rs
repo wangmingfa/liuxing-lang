@@ -191,13 +191,16 @@ lx — Liuxing 编译器（流星）
                          error 用例退出码 1、warning 用例退出码 0（快照里声明），
                          符合算通过（汇总显示 `Snapshots N matched`）。
                          首次：先 touch `<文件>.lx.snap` 再 `lx check --update <文件>.lx`。
-  build [<文件.lx|包目录>] [-o <可执行>] [--emit-c] [--c <输出.c>] [--split] [--dev-module] [--locked] [--bin <名字>] [--target <os-arch>] [--sysroot <路径>] [--cc <编译器>]
+  build [<文件.lx|包目录>] [-o <可执行>] [--emit-c] [--c <输出.c>] [--split] [--dev-module] [--no-bundle] [--locked] [--bin <名字>] [--target <os-arch>] [--sysroot <路径>] [--cc <编译器>]
         生成可执行文件，默认放在源文件同目录、与源文件同名（Windows 上补 .exe）
         给目录（含 lx.toml）或什么都不给时按该目录的 [[bin]] 选入口（只有一个直接用，多个要 --bin）
         -o <名字>          指定可执行文件名或路径（别名 --out）
         --emit-c          只生成 C99 源码（默认 <同名>.c），不编译（别名 --emit）
         --c <路径>        同 --emit-c 并指定输出路径（与 --split 同用时是输出目录）
         --dev-module     产出共享库（.dylib/.so/.dll），只导出 #[export] 符号
+        --no-bundle      即使 lx.toml 声明了 [bundle] 也只构建、不打包（--emit-c/--c/--dev-module 自动跳过打包）
+        若入口包 lx.toml 有 [bundle]，构建成功后按宿主 OS 自动生成 dmg / NSIS 安装器 exe / AppImage
+        到 [bundle] out_dir（默认 <包根>/dist）；只支持宿主本机打包，跨目标请加 --no-bundle
         --split          每个模块单独出一个 .o 再链接（C14）：产物是
                          lx_rt.h/.c + lx_prog.h + 每模块一个 u_<模块>.c
                          与 --emit-c 同用时，--c <目录> 表示输出目录
@@ -311,6 +314,10 @@ lx — Liuxing 编译器（流星）
                    启动时还会清扫 /tmp 里上次异常退出遗留的 lx-* 临时程序
   LX_GIT_CACHE_DIR   git 依赖缓存根目录（默认 <cache_root>/git）
   LX_GIT             指定 git 可执行文件（默认 `git`；git 不在 PATH 时用）
+  LX_HDIUTIL / LX_CODESIGN / LX_SIPS / LX_ICONUTIL  覆盖 macOS 打包工具（默认系统自带）
+  LX_MAKENSIS       指定 Windows NSIS 的 makensis（默认 PATH 中的 makensis）
+  LX_APPIMAGETOOL   指定 Linux AppImage 打包工具（默认 PATH 中的 appimagetool）
+  LX_PACKAGE_ROOT   运行期资源根目录（打包应用自动探测 Contents/Resources、resources、usr/share/<bin>；手动设置则优先）
 
 退出码：
   0  成功
@@ -2596,6 +2603,83 @@ fn sweep_stale_temp_exes() {
 
 /// C14：模块独立编译单元。`lx_rt` + `lx_prog.h` + 每个模块一个 `.c`，
 /// 逐个 `-c` 出 `.o` 再链接。
+/// `lx build` 的 `[bundle]` 阶段：在编译前读取入口包配置并做预检。
+///
+/// 返回 `Ok(None)` 表示本次不打包（没写 `[bundle]`、单文件包、`run`/`--emit-c`/
+/// `--dev-module`/`--no-bundle`）。预检错误直接带诊断码交给调用方打印。
+fn prepare_bundle_for_build(
+    path: &str,
+    target: Option<&str>,
+    skip: bool,
+) -> Result<Option<lx_bundle::BundleRequest>, String> {
+    if skip {
+        return Ok(None);
+    }
+    let Some((root, _)) = package_context(path) else {
+        return Ok(None);
+    };
+    let manifest_path = paths::join(&root, "lx.toml");
+    let m = manifest::load_dir(&root)
+        .map_err(|e| format!("error[{}]: {}\n  --> {}\n", e.code, e.msg, e.path))?;
+    let Some(cfg) = m.bundle.clone() else {
+        return Ok(None);
+    };
+    let Some(version) = m.version.as_ref() else {
+        return Err(format!(
+            "error[LX0410]: 启用 `[bundle]` 时 `[package] version` 必填（用于产物名与安装器版本号）\n  --> {manifest_path}\n"
+        ));
+    };
+    let norm_entry = paths::normalize(path);
+    let bin_name = m
+        .bins
+        .iter()
+        .find(|b| paths::normalize(&b.path) == norm_entry)
+        .map(|b| b.name.clone())
+        .unwrap_or_else(|| {
+            std::path::Path::new(path)
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| m.name.clone())
+        });
+    let tgt = buildcfg::Target::resolve(target);
+    let req = lx_bundle::BundleRequest {
+        package_dir: PathBuf::from(&root),
+        package_name: m.name.clone(),
+        version: version.to_string(),
+        bin_name,
+        exe_path: PathBuf::new(),
+        target_os: tgt.os,
+        target_arch: tgt.arch,
+        config: cfg,
+    };
+    lx_bundle::preflight(&req).map_err(|e| lx_bundle::render_error(&e, &manifest_path))?;
+    Ok(Some(req))
+}
+
+/// 构建成功收尾时执行打包；成功打印产物路径，失败打印诊断并返回非零。
+fn run_bundle_stage(
+    plan: Option<&lx_bundle::BundleRequest>,
+    exe_path: &std::path::Path,
+    main_path: &str,
+) -> u8 {
+    let Some(plan) = plan else {
+        return 0;
+    };
+    let mut req = plan.clone();
+    req.exe_path = exe_path.to_path_buf();
+    let manifest_path = paths::join(&req.package_dir.to_string_lossy(), "lx.toml");
+    match lx_bundle::bundle(&req) {
+        Ok(artifact) => {
+            println!("{main_path}: 已打包 → {}", artifact.path.display());
+            0
+        }
+        Err(e) => {
+            note!("{}", lx_bundle::render_error(&e, &manifest_path).trim_end());
+            1
+        }
+    }
+}
+
 fn build_split_files(
     files: &codegen::SplitFiles,
     path: &str,
@@ -2609,6 +2693,7 @@ fn build_split_files(
     cc_override: Option<&str>,
     sysroot: Option<&str>,
     prebuilt_objs: &[std::path::PathBuf],
+    bundle_plan: Option<&lx_bundle::BundleRequest>,
 ) -> u8 {
     let src_path = std::path::Path::new(path);
     let stem = src_path
@@ -2918,10 +3003,10 @@ fn build_split_files(
     let _ = std::fs::remove_dir_all(&dir);
     if dev_module {
         println!("{path}: 已生成热模块 → {}", exe_path.display());
-    } else {
-        println!("{path}: 已生成可执行 → {}", exe_path.display());
+        return 0;
     }
-    0
+    println!("{path}: 已生成可执行 → {}", exe_path.display());
+    run_bundle_stage(bundle_plan, &exe_path, path)
 }
 
 /// 单元键 → 文件名：`""` = 包根，`*inst`/`*entry` 去掉 `*`
@@ -2994,6 +3079,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     let mut emit_c = false; // 只吐 C，不编译
     let mut dev_module = false; // 热模块：链接为共享库并导出 #[export] 符号
     let mut split = false; // C14：每个模块单独出 .o
+    let mut no_bundle = false; // --no-bundle：即使 lx.toml 有 [bundle] 也不打包
     let mut locked = false; // C16：只校验 lx.lock，不自动更新
     let mut bin: Option<String> = None; // 选 [[bin]] 里的哪个入口
     let mut target: Option<String> = None; // --target：FFI 目标三元组（优先于 LX_TARGET）
@@ -3009,6 +3095,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
             "--emit-c" | "--emit" => emit_c = true,
             "--split" => split = true,
             "--dev-module" => dev_module = true,
+            "--no-bundle" => no_bundle = true,
             "--locked" => locked = true,
             "--c" => {
                 emit_c = true;
@@ -3151,6 +3238,17 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         Some(m) => m,
         None => return 2,
     };
+    let bundle_plan = match prepare_bundle_for_build(
+        path,
+        target.as_deref(),
+        no_bundle || run || emit_c || dev_module,
+    ) {
+        Ok(v) => v,
+        Err(msg) => {
+            note!("{}", msg.trim_end());
+            return 2;
+        }
+    };
     let prebuilt_objs = match collect_prebuilt_objects(&man, target.as_deref()) {
         Ok(v) => v,
         Err(e) => {
@@ -3217,6 +3315,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
                 cc_flag.as_deref(),
                 sysroot.as_deref(),
                 &prebuilt_objs,
+                bundle_plan.as_ref(),
             );
         }
     }
@@ -3312,6 +3411,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
                     cc_flag.as_deref(),
                     sysroot.as_deref(),
                     &prebuilt_objs,
+                    bundle_plan.as_ref(),
                 )
             });
         }
@@ -3545,10 +3645,10 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         let _ = std::fs::remove_dir_all(&dir);
         if dev_module {
             println!("{path}: 已生成热模块 → {}", exe_path.display());
-        } else {
-            println!("{path}: 已生成可执行文件 → {}", exe_path.display());
+            return 0;
         }
-        0
+        println!("{path}: 已生成可执行文件 → {}", exe_path.display());
+        run_bundle_stage(bundle_plan.as_ref(), &exe_path, path)
     }
 }
 

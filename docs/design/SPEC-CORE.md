@@ -1587,3 +1587,8 @@ Source → Lexer → Parser → AST
 | LX0372 | 全局变量类型非法（借用 / 切片 / Future / Unit/Never / 拥有式 trait object 等不能作静态全局存储） | §10 第 6 条 |
 | LX0373 | 全局变量初始化形成循环依赖 | §10 第 6 条 |
 | LX0374 | 不能从全局变量按值移出非 Copy 类型的值 | §10 第 6 条 |
+| LX0410 | `[bundle]` 配置错误：未知字段/类型不对、缺 `[package] version`、name/identifier 非法 | 24.build §24.2 |
+| LX0411 | `[bundle]` 目标平台不是宿主（交叉打包） | 24.build §24.2 |
+| LX0412 | 打包图标/资源不存在，或扩展名/尺寸不受支持 | 24.build §24.2 |
+| LX0413 | 打包所需外部工具找不到（hdiutil/codesign/makensis/appimagetool 等） | 24.build §24.2 |
+| LX0414 | 外部打包工具执行失败或产物未生成 | 24.build §24.2 |

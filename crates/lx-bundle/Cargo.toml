@@ -1,0 +1,6 @@
+[package]
+name = "lx-bundle"
+version = "0.1.0"
+edition = "2024"
+license-file = "../LICENSE"
+description = "Liuxing desktop application bundler (macOS dmg, Windows NSIS installer, Linux AppImage)"

@@ -9281,6 +9281,9 @@ impl Codegen {
              #include <dirent.h>\n\
              #include <sys/stat.h>\n\n\
              #endif\n\
+             #ifdef __APPLE__\n\
+             #include <mach-o/dyld.h>\n\
+             #endif\n\
              /* 浮点方法 sqrt/pow/floor/ceil 走 libm；-lm 在链接期补 */\n\
              #include <math.h>\n\\
              /* lx::hot 浮点位模式转换；static inline 随公共头进入每个 split 单元 */\n\
@@ -15936,9 +15939,70 @@ static int64_t lx_deadline_in(int64_t ms) {
     return lx_now_ms() + (ms > 0 ? ms : 0);
 }
 
+/* 打包应用资源根自动探测：仅在 LX_PACKAGE_ROOT 未设置且标准打包布局存在时
+   设置环境变量，使 Linc 等应用无需改动即可在 .app / 安装目录 / AppImage 里
+   通过 $LX_PACKAGE_ROOT/assets 与 $LX_PACKAGE_ROOT/plugins 找到随包资源。
+   macOS: Contents/MacOS/<bin> -> Contents/Resources
+   Windows: <dir>/<bin>.exe -> <dir>/resources
+   Linux: usr/bin/<bin> -> usr/share/<bin> */
+static void lx_bundle_autodetect_package_root(void) {
+    const char *_cur = getenv("LX_PACKAGE_ROOT");
+    if (_cur != NULL && _cur[0] != '\0') return;
+    char _exe[4096];
+    char _root[4096];
+#if defined(__APPLE__)
+    uint32_t _sz = (uint32_t)sizeof(_exe);
+    if (_NSGetExecutablePath(_exe, &_sz) != 0) return;
+    char _real[4096];
+    if (realpath(_exe, _real) == NULL) return;
+    char *_slash = strrchr(_real, '/');
+    if (_slash == NULL) return;
+    *_slash = '\0';
+    _slash = strrchr(_real, '/');
+    if (_slash == NULL) return;
+    *_slash = '\0';
+    if (snprintf(_root, sizeof(_root), "%s/Resources", _real) >= (int)sizeof(_root)) return;
+    struct stat _st;
+    if (stat(_root, &_st) != 0 || !S_ISDIR(_st.st_mode)) return;
+    setenv("LX_PACKAGE_ROOT", _root, 1);
+#elif defined(_WIN32)
+    WCHAR _wexe[4096];
+    DWORD _wn = GetModuleFileNameW(NULL, _wexe, (DWORD)(sizeof(_wexe) / sizeof(_wexe[0])));
+    if (_wn == 0 || _wn >= (DWORD)(sizeof(_wexe) / sizeof(_wexe[0]))) return;
+    if (WideCharToMultiByte(CP_UTF8, 0, _wexe, -1, _exe, (int)sizeof(_exe), NULL, NULL) <= 0) return;
+    char *_slash = strrchr(_exe, '\\');
+    if (_slash == NULL) _slash = strrchr(_exe, '/');
+    if (_slash == NULL) return;
+    *_slash = '\0';
+    if (snprintf(_root, sizeof(_root), "%s\\resources", _exe) >= (int)sizeof(_root)) return;
+    DWORD _attr = GetFileAttributesA(_root);
+    if (_attr == INVALID_FILE_ATTRIBUTES || !(_attr & FILE_ATTRIBUTE_DIRECTORY)) return;
+    _putenv_s("LX_PACKAGE_ROOT", _root);
+#elif defined(__linux__)
+    ssize_t _n = readlink("/proc/self/exe", _exe, sizeof(_exe) - 1);
+    if (_n <= 0) return;
+    _exe[_n] = '\0';
+    char *_slash = strrchr(_exe, '/');
+    if (_slash == NULL) return;
+    char *_base = _slash + 1;
+    *_slash = '\0';
+    _slash = strrchr(_exe, '/');
+    if (_slash == NULL) return;
+    *_slash = '\0';
+    if (snprintf(_root, sizeof(_root), "%s/share/%s", _exe, _base) >= (int)sizeof(_root)) return;
+    struct stat _st;
+    if (stat(_root, &_st) != 0 || !S_ISDIR(_st.st_mode)) return;
+    setenv("LX_PACKAGE_ROOT", _root, 1);
+#else
+    (void)_exe;
+    (void)_root;
+#endif
+}
+
 /* 进程级初始化：Linux 上向已关闭 socket 写入默认触发 SIGPIPE 杀进程；
    TLS（SSL_write）等路径无法逐次传 MSG_NOSIGNAL，统一在入口忽略该信号。 */
 static void lx_runtime_init(void) {
+    lx_bundle_autodetect_package_root();
 #ifndef _WIN32
     signal(SIGPIPE, SIG_IGN);
 #endif
