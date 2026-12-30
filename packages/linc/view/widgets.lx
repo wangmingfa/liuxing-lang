@@ -301,15 +301,13 @@ pub fn file_palette_row_widget(path: str, query: str, selected: bool, hovered: b
     let name_shown = ellipsize_px(name, name_room, fs)
 
     let mut name_spans: Vec<TextSpan> = Vec::new()
+    // 命中字符在选中/未选中行统一用主题前景色，非命中文件名压到 72% 形成对比；
+    // 不再按行状态切换 accent/foreground，避免第一行白色、后续行蓝色的不一致。
     let mut base_color = theme.foreground
-    let mut hl_color = theme.accent
-    if theme.is_dark() {
-        hl_color = theme.accent_hover
-    }
-    if selected {
+    if query.trim().len() > 0usize {
         base_color = theme.foreground.alpha(0.72f32)
-        hl_color = theme.foreground
     }
+    let hl_color = theme.foreground
     file_highlight_spans(&mut name_spans, name_shown, query, base_color, hl_color)
     let mut dir_spans: Vec<TextSpan> = Vec::new()
     if dir_shown.len() > 0usize {
