@@ -141,6 +141,9 @@ pub struct Manifest {
     /// `[dev] opt_o0`：开发构建（`lx run` / `lx dev`）下用 `-O0` 编译的冷模块。
     /// 条目是模块 key 或后缀（如 `lsp`、`lxui::pdf`），按 `::` 边界匹配。
     pub dev_opt_o0: Vec<String>,
+    /// `[build] opt_level`：`lx build` 生成 C 的优化级别（"0"/"1"/"2"/"3"/"s"）。
+    /// 未设置时沿用默认 `-O1`；`LX_OPT_LEVEL` 环境变量优先于它。
+    pub build_opt_level: Option<String>,
     /// `[bundle]`：桌面应用打包配置（opt-in；存在时 `lx build` 成功后自动按宿主 OS 打包）。
     pub bundle: Option<lx_bundle::BundleConfig>,
 }
@@ -561,6 +564,32 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
                         path,
                         format!(
                             "第 {} 行 `[dev]` 有未知字段 `{key}`（只认 opt_o0）",
+                            lineno + 1
+                        ),
+                    ));
+                }
+            }
+            // 生产构建优化：`[build] opt_level = "2"`，只影响 `lx build` 的生成 C 优化级别；
+            // `lx run`/`lx dev` 开发构建与测试保持默认契约，`LX_OPT_LEVEL` 环境变量始终优先。
+            "build" => {
+                if key == "opt_level" {
+                    if !matches!(val.as_str(), "0" | "1" | "2" | "3" | "s") {
+                        return Err(ManifestError::new(
+                            "LX0278",
+                            path,
+                            format!(
+                                "第 {} 行 `[build] opt_level` 只能是 \"0\" / \"1\" / \"2\" / \"3\" / \"s\"：{val}",
+                                lineno + 1
+                            ),
+                        ));
+                    }
+                    m.build_opt_level = Some(val);
+                } else {
+                    return Err(ManifestError::new(
+                        "LX0278",
+                        path,
+                        format!(
+                            "第 {} 行 `[build]` 有未知字段 `{key}`（只认 opt_level）",
                             lineno + 1
                         ),
                     ));
@@ -1756,6 +1785,41 @@ ldflags = ["-lgtk-4"]
         let unknown = parse("[dev]\nmode = \"hot\"\n", "/p/lx.toml", "/p").unwrap_err();
         assert_eq!(unknown.code, "LX0278");
         assert!(unknown.msg.contains("只认 opt_o0"));
+    }
+
+    #[test]
+    fn parses_build_opt_level_and_rejects_bad_values() {
+        let m = parse(
+            "[package]\nname = \"app\"\n[build]\nopt_level = \"2\"\n",
+            "/p/lx.toml",
+            "/p",
+        )
+        .unwrap();
+        assert_eq!(m.build_opt_level.as_deref(), Some("2"));
+        for good in ["0", "1", "2", "3", "s"] {
+            let ok = parse(
+                &format!("[package]\nname = \"app\"\n[build]\nopt_level = \"{good}\"\n"),
+                "/p/lx.toml",
+                "/p",
+            );
+            assert!(ok.is_ok(), "opt_level={good} 应合法");
+        }
+        let bad = parse(
+            "[package]\nname = \"app\"\n[build]\nopt_level = \"4\"\n",
+            "/p/lx.toml",
+            "/p",
+        )
+        .unwrap_err();
+        assert_eq!(bad.code, "LX0278");
+        assert!(bad.msg.contains("opt_level"));
+        let unknown = parse(
+            "[package]\nname = \"app\"\n[build]\nmode = \"release\"\n",
+            "/p/lx.toml",
+            "/p",
+        )
+        .unwrap_err();
+        assert_eq!(unknown.code, "LX0278");
+        assert!(unknown.msg.contains("只认 opt_level"));
     }
 
     #[test]

@@ -275,7 +275,7 @@ lx — Liuxing 编译器（流星）
 环境变量：
   CC                 指定 C 编译器（默认 cc，macOS 上即 clang）；build/run 的 --cc 可覆盖
   LX_TARGET          FFI 目标（os / os-arch，别名 darwin→macos、win32→windows）；低于 --target
-  LX_OPT_LEVEL       生成 C 的 cc 优化级别 0/1/2/3/s（默认 1；白名单，乱填回退 1）
+  LX_OPT_LEVEL       生成 C 的 cc 优化级别 0/1/2/3/s（默认取 lx.toml [build] opt_level，未配则 1；白名单，乱填回退 1；环境变量优先）
   LX_JOBS            多文件检查/文档块/测试/构建并行度（默认 CPU 核数的 1/3，最小 1；1 = 串行）
   LX_CACHE_ROOT      所有缓存的统一根目录（默认 $XDG_CACHE_HOME/lx 或 ~/.cache/lx；与 cargo target-dir 解耦）
   LX_NO_CHECK_CACHE=1  关闭检查结果缓存（.lx 与 .md，等价于 --no-cache）
@@ -2726,6 +2726,7 @@ fn build_split_files(
     target: Option<&str>,
     cc_override: Option<&str>,
     sysroot: Option<&str>,
+    opt: &str,
     prebuilt_objs: &[std::path::PathBuf],
     bundle_plan: Option<&lx_bundle::BundleRequest>,
 ) -> u8 {
@@ -2820,7 +2821,7 @@ fn build_split_files(
     // 未改动的模块直接复用 `.o`，改 A 模块只重编 A 的单元；链接产物也按对象键
     // 缓存，未改源码时整个构建不再调用 cc。
     let cache = BuildCache::new();
-    let mut spec = build_spec_for(Some(path), target, cc_override, sysroot);
+    let mut spec = build_spec_for(Some(path), target, cc_override, sysroot, opt);
     apply_dev_module_flags(&mut spec, dev_module);
     apply_dev_fast_flags(&mut spec, run || dev_module);
     if let Some(hint) = spec.cross_toolchain_hint() {
@@ -2987,7 +2988,7 @@ fn build_split_files(
             }
         }
     };
-    let mut link_spec = build_spec_for(Some(path), target, cc_override, sysroot);
+    let mut link_spec = build_spec_for(Some(path), target, cc_override, sysroot, opt);
     apply_dev_module_flags(&mut link_spec, dev_module);
     let ffi_keys = ffi_source_keys(&link_spec);
     compile_status::stage("编译 FFI 源码");
@@ -3276,6 +3277,12 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         Some(m) => m,
         None => return 2,
     };
+    // `lx build` 可通过 lx.toml `[build] opt_level` 固定优化级别；`lx run`/`--dev-module`
+    // 属于开发构建，忽略该配置；`LX_OPT_LEVEL` 环境变量始终优先。
+    let manifest_opt = package_context(path)
+        .and_then(|(root, _)| manifest::load_dir(&root).ok())
+        .and_then(|m| m.build_opt_level);
+    let opt = build_opt_level(manifest_opt.as_deref(), run || dev_module);
     let bundle_plan = match prepare_bundle_for_build(
         path,
         target.as_deref(),
@@ -3347,7 +3354,6 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     let split = split || auto_split;
     let dsl_cfg = dsl_config_key(&dslcfg::DslScopes::load(&rec, &sm.file_paths()));
     let cg_cache = CodegenCache::new(!cache_env_on("LX_NO_CODEGEN_CACHE"));
-    let opt = cc_opt_level();
     let target_str = target.as_deref().unwrap_or_default();
     let cg_key = cg_cache.key(&src, &deps, &dsl_cfg, opt, split, target_str);
     // 增量第三批：`--split` 也接入 codegen 产物缓存。命中时整份 SplitFiles 已缓存，
@@ -3367,6 +3373,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
                 target.as_deref(),
                 cc_flag.as_deref(),
                 sysroot.as_deref(),
+                opt,
                 &prebuilt_objs,
                 bundle_plan.as_ref(),
             );
@@ -3463,6 +3470,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
                     target.as_deref(),
                     cc_flag.as_deref(),
                     sysroot.as_deref(),
+                    opt,
                     &prebuilt_objs,
                     bundle_plan.as_ref(),
                 )
@@ -3538,6 +3546,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         target.as_deref(),
         cc_flag.as_deref(),
         sysroot.as_deref(),
+        opt,
     );
     apply_dev_module_flags(&mut spec, dev_module);
     apply_dev_fast_flags(&mut spec, run || dev_module);
@@ -3870,17 +3879,49 @@ fn default_jobs() -> usize {
     default_jobs_for_cores(cores)
 }
 
-/// C 编译的优化级别。默认 `-O1`（与历史行为一致）；测试等场景可用
-/// `LX_OPT_LEVEL=0` 换编译速度（本机实测单个 ~7000 行 C：O1 124ms / O0 85ms）。
-/// 只接受白名单值，乱填一律回退 O1——它进 `cc` 命令行，不能让任意字符串注入。
-fn cc_opt_level() -> &'static str {
-    match std::env::var("LX_OPT_LEVEL").as_deref() {
-        Ok("0") => "-O0",
-        Ok("2") => "-O2",
-        Ok("3") => "-O3",
-        Ok("s") => "-Os",
+/// 优化级别白名单到 `cc` 参数。只接受 `0/1/2/3/s`，乱填一律回退 `-O1`——
+/// 它进 `cc` 命令行，不能让任意字符串注入。
+fn opt_flag(level: &str) -> &'static str {
+    match level {
+        "0" => "-O0",
+        "2" => "-O2",
+        "3" => "-O3",
+        "s" => "-Os",
         _ => "-O1",
     }
+}
+
+/// C 编译的优化级别。默认 `-O1`（与历史行为一致）；测试等场景可用
+/// `LX_OPT_LEVEL=0` 换编译速度（本机实测单个 ~7000 行 C：O1 124ms / O0 85ms）。
+fn cc_opt_level() -> &'static str {
+    std::env::var("LX_OPT_LEVEL")
+        .map(|v| opt_flag(v.as_str()))
+        .unwrap_or("-O1")
+}
+
+/// 解析 `lx build` 的生成 C 优化级别（纯函数，便于单测）：
+/// `LX_OPT_LEVEL` 环境变量优先；非开发构建（`lx build`）再读 `lx.toml [build] opt_level`；
+/// 都没有时回退 `-O1`。`lx run` / `--dev-module` 属于开发构建，忽略 `[build] opt_level`。
+fn resolve_build_opt_level(
+    env_value: Option<&str>,
+    manifest_value: Option<&str>,
+    dev_build: bool,
+) -> &'static str {
+    if let Some(v) = env_value {
+        return opt_flag(v);
+    }
+    if !dev_build {
+        if let Some(v) = manifest_value {
+            return opt_flag(v.trim());
+        }
+    }
+    "-O1"
+}
+
+/// `lx build` 实际使用的优化级别，读取环境变量与入口包清单。
+fn build_opt_level(manifest_value: Option<&str>, dev_build: bool) -> &'static str {
+    let env_value = std::env::var("LX_OPT_LEVEL").ok();
+    resolve_build_opt_level(env_value.as_deref(), manifest_value, dev_build)
 }
 
 /// 链接期 section 死段裁剪是否启用：`LX_NO_SECTION_GC` 设真值（非空且不是 0/false/no）时关闭。
@@ -4036,8 +4077,13 @@ fn build_spec_for(
     cli_target: Option<&str>,
     cc_override: Option<&str>,
     sysroot: Option<&str>,
+    opt: &str,
 ) -> BuildSpec {
-    let mut spec = current_build_spec(cli_target);
+    let mut spec = BuildSpec::default_for_with_section_gc(
+        opt,
+        Target::resolve(cli_target),
+        section_gc_enabled(),
+    );
     if let Some(cc) = cc_override {
         spec = spec.with_cc(cc.to_string());
     }
@@ -7661,6 +7707,24 @@ mod tests {
         cache.put(key1, &c1);
         assert_eq!(cache.get(key1).as_deref(), Some(c1.as_str()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_opt_level_precedence() {
+        use super::resolve_build_opt_level;
+        // 环境变量优先于清单
+        assert_eq!(resolve_build_opt_level(Some("3"), Some("2"), false), "-O3");
+        // 非开发构建读取 [build] opt_level
+        assert_eq!(resolve_build_opt_level(None, Some("2"), false), "-O2");
+        assert_eq!(resolve_build_opt_level(None, Some("s"), false), "-Os");
+        // lx run / dev 忽略 [build]，仍用默认 O1
+        assert_eq!(resolve_build_opt_level(None, Some("3"), true), "-O1");
+        // 都没配置或乱填回退 O1
+        assert_eq!(resolve_build_opt_level(None, None, false), "-O1");
+        assert_eq!(
+            resolve_build_opt_level(Some("bad"), Some("3"), false),
+            "-O1"
+        );
     }
 
     #[test]

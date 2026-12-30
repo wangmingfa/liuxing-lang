@@ -202,3 +202,87 @@ fn cross_target_with_explicit_cc_suppresses_hint() {
         "显式 --cc 后不应再打提示\nstderr: {stderr}"
     );
 }
+
+/// `[build] opt_level` 真正进入 `lx build` 的 cc 参数；`LX_OPT_LEVEL` 优先；
+/// `lx run` 属于开发构建，忽略 `[build] opt_level` 仍用 `-O1`。
+#[cfg(unix)]
+#[test]
+fn build_opt_level_from_manifest_and_env_override() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = std::env::temp_dir().join(format!("lx-build-opt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("lx.toml"),
+        "[package]\nname = \"optpkg\"\nversion = \"0.1.0\"\nkind = \"bin\"\n\
+         [[bin]]\nname = \"optpkg\"\npath = \"main.lx\"\n\
+         [build]\nopt_level = \"2\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("main.lx"), "fn main() {\n    println(\"ok\")\n}\n").unwrap();
+    let wrapper = dir.join("cc-proxy.sh");
+    std::fs::write(
+        &wrapper,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$LX_CC_LOG\"\nexec cc \"$@\"\n",
+    )
+    .unwrap();
+    let mut perm = std::fs::metadata(&wrapper).unwrap().permissions();
+    perm.set_mode(0o755);
+    std::fs::set_permissions(&wrapper, perm).unwrap();
+
+    let cc_log = dir.join("cc.log");
+    let cache_root = dir.join("cache");
+    let run_cmd = |sub: &str, env_opt: Option<&str>, tag: &str| -> String {
+        let _ = std::fs::remove_file(&cc_log);
+        let cache_case = cache_root.join(tag);
+        let mut c = lx();
+        c.arg(sub)
+            .arg("--cc")
+            .arg(&wrapper)
+            .arg(&dir)
+            .env("LX_CC_LOG", &cc_log)
+            .env("LX_CACHE_ROOT", &cache_case)
+            .env("LX_NO_BUILD_CACHE", "1")
+            .env("LX_NO_CODEGEN_CACHE", "1")
+            .env("LX_NO_FRONTEND_CACHE", "1")
+            .env_remove("LX_OPT_LEVEL");
+        if let Some(v) = env_opt {
+            c.env("LX_OPT_LEVEL", v);
+        }
+        let out = c.output().unwrap();
+        assert!(
+            out.status.success(),
+            "lx {sub} 失败\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        std::fs::read_to_string(&cc_log).unwrap_or_default()
+    };
+
+    let log = run_cmd("build", None, "manifest");
+    assert!(
+        log.contains("-O2"),
+        "lx build 应使用 [build] opt_level=2\n{log}"
+    );
+    assert!(!log.contains("-O1"), "lx build 不应混入默认 -O1\n{log}");
+
+    let log = run_cmd("build", Some("3"), "env");
+    assert!(
+        log.contains("-O3"),
+        "LX_OPT_LEVEL=3 应覆盖 [build] opt_level\n{log}"
+    );
+    assert!(!log.contains("-O2"), "环境变量覆盖后不应使用 -O2\n{log}");
+
+    let log = run_cmd("run", None, "run");
+    assert!(
+        log.contains("-O1"),
+        "lx run 应忽略 [build] opt_level，仍用 -O1\n{log}"
+    );
+    assert!(
+        !log.contains("-O2"),
+        "lx run 不应使用 [build] 的 -O2\n{log}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
