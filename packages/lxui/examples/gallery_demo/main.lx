@@ -19,6 +19,7 @@ use lxui::app_runtime::TickResult
 use lxui::app_runtime::WindowConfig
 use lxui::bitmap::Bitmap
 use lxui::app_runtime::run_app_window
+use lxui::app_runtime::set_hud_enabled
 use lxui::color::Color
 use lxui::dispatch::dispatch
 use lxui::event::Event
@@ -1648,19 +1649,19 @@ fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
 }
 
 fn gallery_on_tick(s: &mut GalleryState, now_ms: i64): TickResult {
-    let mut redraw = false
+    // gallery 常显 HUD：每帧开启并持续以 ~60fps 重绘，使 FPS 统计窗口能正常采样刷新。
+    set_hud_enabled(true)
     if s.copy_copied && now_ms >= s.copy_copied_until_ms {
         s.copy_copied = false
-        redraw = true
     }
-    let mut wait = 80i32
+    let mut wait = 16i32
     if s.copy_copied {
         let rem = s.copy_copied_until_ms - now_ms
         if rem > 0i64 && rem < (wait as i64) {
             wait = rem as i32
         }
     }
-    return TickResult { redraw: redraw, quit: false, wait_ms: wait }
+    return TickResult { redraw: true, quit: false, wait_ms: wait }
 }
 
 // ---- 系统字体接入（离屏与窗口运行共用；非 macOS 或加载失败时回退内置点阵） ----
