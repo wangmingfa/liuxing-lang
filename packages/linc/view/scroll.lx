@@ -13,6 +13,7 @@ use @view::layout::sidebar_width
 use @view::layout::TAB_BAR_HEIGHT
 use @view::layout::editor_origin_x
 use @view::layout::editor_pane_right
+use @view::layout::find_bar_dock_height
 use @view::layout::git_log_panel_hit
 use @view::layout::git_log_reserve
 use @view::layout::in_sidebar_x
@@ -102,10 +103,10 @@ pub fn sidebar_max_scroll(ed: &Editor, height: f32): i32 {
     return max.ceil() as i32
 }
 
-/// 编辑区行视口高度（扣掉顶栏、岛内边距、状态栏与终端独立岛占用）。
+/// 编辑区行视口高度（扣掉顶栏、岛内边距、状态栏、终端独立岛与查找停靠面板占用）。
 pub fn editor_scroll_height(ed: &Editor, height: f32): f32 {
     let main_h = main_content_height(ed, height)
-    let inner = main_h - EDITOR_PAD * 2.0f32
+    let inner = main_h - find_bar_dock_height(ed) - EDITOR_PAD * 2.0f32
     if inner < 0.0f32 {
         return 0.0f32
     }

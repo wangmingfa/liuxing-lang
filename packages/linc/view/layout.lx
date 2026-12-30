@@ -1,6 +1,9 @@
 // Linc 视图模块 @view::layout：共享布局：窗口/岛/侧栏/编辑区几何与可见性计算，以及跨区域共享常量。
 
 use @editor::Editor
+use @find_bar::FIND_BAR_COLLAPSED_H
+use @find_bar::FIND_BAR_DOCK_TOP_GAP
+use @find_bar::FIND_BAR_EXPANDED_H
 use @plugin_state::plugin_path_matches
 use lxpf::window::CURSOR_DEFAULT
 use lxpf::window::CURSOR_RESIZE_HORIZONTAL
@@ -456,11 +459,22 @@ pub fn lines_top(): f32 {
     return CHROME_H + EDITOR_PAD
 }
 
-/// 正文首行顶部 y：查找/替换栏是覆盖在编辑区顶部的浮层，不挤压正文、不改变滚动视口，
-/// 打开/关闭/展开/收起时代码区位置保持完全不变。
+/// 查找/替换面板停靠在标签栏与代码区之间时占用的编辑区纵向空间（面板高 + 顶部间距）；
+/// 关闭时为 0。面板挤压编辑区高度，但滚动位置由主循环以 keep_scroll 保持不动。
+pub fn find_bar_dock_height(ed: &Editor): f32 {
+    if !ed.find.open {
+        return 0.0f32
+    }
+    if ed.find.expanded {
+        return FIND_BAR_DOCK_TOP_GAP + FIND_BAR_EXPANDED_H
+    }
+    return FIND_BAR_DOCK_TOP_GAP + FIND_BAR_COLLAPSED_H
+}
+
+/// 正文首行顶部 y：顶栏 + 停靠的查找/替换面板占位 + 编辑区上内边距，
+/// 面板位于标签栏与代码区之间，不覆盖正文。
 pub fn lines_top_for(ed: &Editor): f32 {
-    let _ = ed
-    return CHROME_H + EDITOR_PAD
+    return CHROME_H + find_bar_dock_height(ed) + EDITOR_PAD
 }
 
 /// 侧栏文件树首行顶部 y：顶栏 + 侧栏上内边距。
@@ -482,9 +496,9 @@ pub fn viewport_lines_for(height: f32): usize {
 }
 
 /// 带编辑器状态计算可见行数：终端独立岛与底部 Git 日志独立岛可见时按缩小后的编辑区高度
-/// （`main_content_height` 已扣掉两块独立岛及其间距）。
+/// （`main_content_height` 已扣掉两块独立岛及其间距）；查找栏打开时再扣掉停靠面板占位。
 pub fn viewport_lines_for_ed(ed: &Editor, height: f32): usize {
-    let avail = main_content_height(ed, height) - EDITOR_PAD * 2.0f32
+    let avail = main_content_height(ed, height) - find_bar_dock_height(ed) - EDITOR_PAD * 2.0f32
     if avail <= LINE_HEIGHT {
         return 1usize
     }
@@ -494,7 +508,7 @@ pub fn viewport_lines_for_ed(ed: &Editor, height: f32): usize {
 /// Git 日志面板展开动画期间的编辑器行数：按「未扣 Git 日志占位」的编辑区高度计算，
 /// 保证打开过渡中底部行在收缩/裁剪前仍已渲染、关闭过渡中新增行随高度增长逐步露出。
 pub fn viewport_lines_for_ed_expanded(ed: &Editor, height: f32): usize {
-    let mut avail = base_content_height(height) - terminal_reserve(ed) - EDITOR_PAD * 2.0f32
+    let mut avail = base_content_height(height) - terminal_reserve(ed) - find_bar_dock_height(ed) - EDITOR_PAD * 2.0f32
     if avail <= LINE_HEIGHT {
         return 1usize
     }
@@ -504,7 +518,7 @@ pub fn viewport_lines_for_ed_expanded(ed: &Editor, height: f32): usize {
 /// 终端面板展开动画期间的编辑器行数：按「未扣终端独立岛占位」的编辑区高度计算，
 /// 保证打开过渡中底部行在收缩/裁剪前仍已渲染、关闭过渡中新增行随高度增长逐步露出。
 pub fn viewport_lines_for_ed_terminal_expanded(ed: &Editor, height: f32): usize {
-    let mut avail = base_content_height(height) - git_log_reserve(ed, height) - EDITOR_PAD * 2.0f32
+    let mut avail = base_content_height(height) - git_log_reserve(ed, height) - find_bar_dock_height(ed) - EDITOR_PAD * 2.0f32
     if avail <= LINE_HEIGHT {
         return 1usize
     }

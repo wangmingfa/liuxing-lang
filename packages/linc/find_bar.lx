@@ -1,4 +1,4 @@
-// Linc 编辑区查找/替换栏状态（Cmd+F / Cmd+R 共用同一浮层）。
+// Linc 编辑区查找/替换栏状态（Cmd+F / Cmd+R 共用同一面板）。
 // 搜索与替换是同一组件的两种展开态：`expanded=false` 仅显示查找行，`expanded=true` 追加替换行。
 // 查询词、替换文本、输入框光标/选区与 Cc/W/.* 选项在折叠/展开/重新打开间保留。
 
@@ -7,6 +7,8 @@ use @search::LineMatch
 /// 查找栏占位的统一尺寸：视图几何、编辑区正文起点与滚动视口共用，改高度只需改这里。
 pub const FIND_BAR_COLLAPSED_H: f32 = 42.0f32
 pub const FIND_BAR_EXPANDED_H: f32 = 78.0f32
+/// 停靠面板顶部与标签栏下方内容区顶边（CHROME_H）的间距，与编辑区上内边距保持对称。
+pub const FIND_BAR_DOCK_TOP_GAP: f32 = 8.0f32
 
 #[derive(Hot)]
 pub struct FindBarState {

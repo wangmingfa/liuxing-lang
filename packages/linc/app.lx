@@ -629,6 +629,8 @@ struct LincState {
     last_present_ms: i64,
     last_term_visible: bool,
     last_git_log_visible: bool,
+    /// 上一帧查找/替换停靠面板是否打开；用于开合/折叠切换时保持代码滚动锚点不跳。
+    last_find_dock_open: bool,
     force_render_next: bool,
     sidebar_anim_finishing: bool,
 }
@@ -758,17 +760,20 @@ fn linc_render_custom_into(st: &mut LincState, width: f32, height: f32, scale: f
     let _ = render_needed
     let git_visible_now = st.ed.git_log_visible
     let git_visible_prev = st.last_git_log_visible
+    let find_dock_now = st.ed.find.open
+    let find_dock_prev = st.last_find_dock_open
     let git_log_opening = git_visible_now && (linc_motion_active() || git_visible_now != git_visible_prev)
     let term_opening = term_visible_now && (linc_motion_active() || term_visible_now != term_visible_prev)
     // 展开/收起终端岛与 Git 日志面板只改变可见行数，保持代码滚动位置不动
     //（动画期间与收起后都不主动拉回光标；展开期间按未占位高度多渲染底部行，随高度收缩裁剪）。
+    // 查找/替换停靠面板同理：面板插入标签栏与代码区之间只挤压视口，不改变顶行锚点。
     if git_log_opening {
         let next_lines = viewport_lines_for_ed_expanded(&st.ed, cur_h as f32)
         let _ = st.ed.set_viewport_lines_keep_scroll(next_lines)
     } else if term_opening {
         let next_lines = viewport_lines_for_ed_terminal_expanded(&st.ed, cur_h as f32)
         let _ = st.ed.set_viewport_lines_keep_scroll(next_lines)
-    } else if git_visible_now || git_visible_prev || term_visible_now || term_visible_prev {
+    } else if git_visible_now || git_visible_prev || term_visible_now || term_visible_prev || find_dock_now || find_dock_prev {
         let next_lines = viewport_lines_for_ed(&st.ed, cur_h as f32)
         let _ = st.ed.set_viewport_lines_keep_scroll(next_lines)
     } else {
@@ -776,6 +781,7 @@ fn linc_render_custom_into(st: &mut LincState, width: f32, height: f32, scale: f
         let _ = st.ed.set_viewport_lines(next_lines)
     }
     st.last_git_log_visible = git_visible_now
+    st.last_find_dock_open = find_dock_now
     let _ = st.ed.schedule_git_blame()
     st.last_frame_ms = now_ms
     st.last_present_ms = now_ms
@@ -2984,6 +2990,7 @@ pub fn run_window(ed: Editor, width: i32, height: i32, x: i32?, y: i32?, boot_ls
         last_present_ms: now,
         last_term_visible: false,
         last_git_log_visible: false,
+        last_find_dock_open: false,
         force_render_next: false,
         sidebar_anim_finishing: false,
     }
@@ -2993,6 +3000,7 @@ pub fn run_window(ed: Editor, width: i32, height: i32, x: i32?, y: i32?, boot_ls
     st.last_session_ms = now
     st.last_term_visible = terminal_is_visible(&st.ed)
     st.last_git_log_visible = st.ed.git_log_visible
+    st.last_find_dock_open = st.ed.find.open
     st.caret_focused = st.ed.caret_focused() || st.ed.terminal_caret_focused()
     st.ed.window_active = true
     let mut cfg = window_config_default()

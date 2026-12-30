@@ -86,6 +86,7 @@ use @view::layout::STATUS_HEIGHT
 use @view::layout::terminal_panel_height
 use @view::layout::terminal_top_for
 use @view::layout::editor_origin_x
+use @view::layout::find_bar_dock_height
 use @view::layout::git_log_reserve
 use @view::layout::main_content_height
 use @view::layout::main_island_width
@@ -139,9 +140,20 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
     let sb_geom = sidebar_scrollbar_geom(ed, height)
 
     let editor = build_editor_pane(ed, width, height, scale, &theme)
+    // 查找/替换面板停靠在标签栏与代码区之间：固定槽位始终存在（关闭时高度 0），
+    // 打开时挤压编辑区高度；编辑区节点路径保持不变，避免开合面板重置编辑区子树。
+    let mut find_dock_kids: Vec<Widget> = Vec::new()
+    if ed.find.open {
+        find_dock_kids.push(build_find_bar(ed, width, height, &theme))
+    }
+    let find_dock = single(ui`<container direction="stack" w_fill h="${find_bar_dock_height(ed)}" p="0" gap="0">...${find_dock_kids}</container>`)
+    let mut ed_col_kids: Vec<Widget> = Vec::new()
+    ed_col_kids.push(find_dock)
+    ed_col_kids.push(editor)
+    let editor_and_find = single(ui`<container direction="column" gap="0" w_fill h_fill>...${ed_col_kids}</container>`)
     let ed_geom = editor_scrollbar_geom(ed, width, height)
     let mut main_children: Vec<Widget> = Vec::new()
-    main_children.push(editor)
+    main_children.push(editor_and_find)
     let pw = preview_pane_width(ed, width)
     if pw > 0.0f32 {
         main_children.push(single(ui`<container w="${SEP_WIDTH}" h_fill bg="${theme.border}"/>`))
@@ -325,9 +337,7 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
             root_kids.push(build_tab_menu(ed, width, height, &theme, scale))
         } else if ed.editor_menu.open {
             root_kids.push(build_editor_menu(ed, width, height, &theme, scale))
-        } else if ed.find.open && ed.palette_kind == PALETTE_NONE {
-            root_kids.push(build_find_bar(ed, width, height, &theme))
-        } else if ed.inline_blame_hover_hash.len() > 0usize && ed.inline_blame_hover_text.len() > 0usize && ed.palette_kind == PALETTE_NONE && !ed.lsp_completion_open && !ed.git_log_visible {
+        } else if ed.inline_blame_hover_hash.len() > 0usize && ed.inline_blame_hover_text.len() > 0usize && ed.palette_kind == PALETTE_NONE && !ed.find.open && !ed.lsp_completion_open && !ed.git_log_visible {
             let lines: Vec<str> = ed.inline_blame_hover_text.split("\n").collect()
             let mut tk: Vec<Widget> = Vec::new()
             if lines.len() > 0usize {
