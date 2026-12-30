@@ -200,6 +200,68 @@ fn resize_while_borrowed_is_lx0217() {
 }
 
 #[test]
+fn split_at_mut_borrow_blocks_resize_and_move() {
+    let resize = "fn main() {\n    let mut b = RawBuf<i32>::zeroed(4)\n    let (left, right) = b.split_at_mut(2)\n    b.push(1)\n    println(left[0] + right[0])\n}\n";
+    assert_check_err("split_resize", resize, "LX0217");
+    let moved = "fn main() {\n    let mut b = RawBuf<i32>::zeroed(4)\n    let (left, right) = b.split_at_mut(2)\n    let c = b\n    println(left[0] + right[0])\n    println(c.len())\n}\n";
+    assert_check_err("split_move", moved, "LX0217");
+    let ok = "\
+fn main() {
+    let mut b = RawBuf<i32>::zeroed(4)
+    let (left, right) = b.split_at_mut(2)
+    left[0] = 7
+    right[0] = 9
+    println(left[0] + right[0])
+    b.push(5)
+    println(b.len())
+}
+";
+    assert_stats_clean("split_nll", ok, "16\n5\n");
+}
+
+#[test]
+fn split_at_mut_halves_and_bounds_panics() {
+    let src = "\
+fn main() {
+    let mut b = RawBuf<i32>::filled(5, 0)
+    for i in 0..5 {
+        b[i] = i
+    }
+    let (left, right) = b.split_at_mut(2)
+    left[1] = 20
+    right[0] = 30
+    println(left.len())
+    println(right.len())
+    println(b[1])
+    println(b[2])
+    println(b[0] + b[4])
+    let (empty, all) = b.split_at_mut(0)
+    println(empty.len())
+    println(all.len())
+    println(all[3])
+}
+";
+    assert_stats_clean("split_halves", src, "2\n3\n20\n30\n4\n0\n5\n3\n");
+
+    for (name, mid) in [("oob_high", "6"), ("oob_negative", "-1")] {
+        let bad = if name == "oob_negative" {
+            "fn main() {\n    let mut b = RawBuf<i32>::zeroed(4)\n    let mid: i64 = -1\n    let (_left, _right) = b.split_at_mut(mid)\n}\n".to_string()
+        } else {
+            format!(
+                "fn main() {{\n    let mut b = RawBuf<i32>::zeroed(4)\n    let (_left, _right) = b.split_at_mut({mid})\n}}\n"
+            )
+        };
+        let out = run_src(&format!("split_{name}"), &bad, false);
+        let stderr = stderr_of(&out);
+        assert_eq!(out.status.code(), Some(1), "{name}: stderr:\n{stderr}");
+        assert!(
+            stderr.contains("panic: rawbuf split_at_mut out of bounds"),
+            "{name}: stderr:\n{stderr}"
+        );
+    }
+}
+
+#[test]
 fn index_out_of_bounds_panics() {
     for (name, access) in [("read", "let _x = b[2]"), ("write", "b[2] = 1.0")] {
         let src = format!(

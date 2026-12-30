@@ -202,4 +202,27 @@ fn main() {
     }
     println(check)
     println(junk.len())
+
+    // 12. split_at_mut：两半独立可写、首尾边界切片
+    let mut sb = RawBuf<i32>::filled(5, 0)
+    for i in 0..5 {
+        sb[i] = i
+    }
+    let (sl, sr) = sb.split_at_mut(2)
+    println(sl.len())
+    println(sr.len())
+    println(sl[0])
+    println(sl[1])
+    println(sr[0])
+    println(sr[2])
+    sl[1] = 20
+    sr[0] = 30
+    println(sb[1])
+    println(sb[2])
+    let (e0, eall) = sb.split_at_mut(0)
+    println(e0.len())
+    println(eall.len())
+    println(eall[4])
+    let (_all2, eend) = sb.split_at_mut(5)
+    println(eend.len())
 }

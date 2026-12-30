@@ -24428,6 +24428,10 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
             );
             let _ = writeln!(
                 rb_buf,
+                "static void {name}_split_at_mut({name} *b, int64_t mid, {sname} *left, {sname} *right) {{\n    if (mid < 0 || (uint64_t)mid > (uint64_t)b->len) {{ fprintf(stderr, \"panic: rawbuf split_at_mut out of bounds\\n\"); exit(1); }}\n    left->data = b->data; left->len = mid;\n    right->data = b->data ? b->data + mid : NULL; right->len = b->len - mid;\n}}"
+            );
+            let _ = writeln!(
+                rb_buf,
                 "static {vname} {name}_to_vec(const {name} *b) {{\n    {vname} v = {vname}_new();\n    if (b->len > 0) {{\n        size_t bytes = (size_t)b->len * sizeof({e});\n        void *d;\n        if (LX_GC_ON) {{ d = lx_gc_alloc(bytes); if (b->data) memcpy(d, b->data, bytes); lx_gc_keep(d); }}\n        else {{ d = malloc(bytes); if (b->data) memcpy(d, b->data, bytes); }}\n        if (!d) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }}\n        v.data = d; v.len = b->len; v.cap = b->len;\n    }}\n    return v;\n}}"
             );
             if let Some(opt) = self.instantiate_enum("Option", &[elem.clone()]) {
@@ -24461,6 +24465,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                     format!("{name}_fill"),
                     format!("{name}_copy_from_slice"),
                     format!("{name}_copy_within"),
+                    format!("{name}_split_at_mut"),
                     format!("{name}_to_vec"),
                     format!("{name}_pop"),
                 ];
@@ -49494,6 +49499,24 @@ static void __N___clear(__N__ *m) {
                         "__extension__ ({{ {rname} _t = {src}; ({sname}){{ .data = _t.data, .len = _t.len }}; }})"
                     ),
                     Some(CTy::Slice(Box::new(elem))),
+                ))
+            }
+            "split_at_mut" => {
+                let Some(a) = args.first() else {
+                    self.err("LX0251", "`split_at_mut` 需要 1 个参数", span);
+                    return Some(("0".into(), None));
+                };
+                let (mid, mt) = self.expr_expect(a, Some(CTy::I64));
+                let mid = self.coerce(&mt, &CTy::I64, mid);
+                let sname = self.ensure_slice(&elem);
+                let half = CTy::Slice(Box::new(elem.clone()));
+                let tup = CTy::Tuple(vec![half.clone(), half.clone()]);
+                let tname = self.ensure_tuple(&[half.clone(), half]);
+                Some((
+                    format!(
+                        "__extension__ ({{ {sname} _sp0, _sp1; {rname}_split_at_mut({recv_arg}, (int64_t)({mid}), &_sp0, &_sp1); ({tname}){{ .f0 = _sp0, .f1 = _sp1 }}; }})"
+                    ),
+                    Some(tup),
                 ))
             }
             "to_vec" => {

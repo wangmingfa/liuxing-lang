@@ -7476,6 +7476,18 @@ impl Checker {
                     inner: Box::new(Ty::Slice(Box::new(elem.clone()))),
                 }
             }
+            "split_at_mut" => {
+                if !check_arity(self, 1) {
+                    return Ty::Error;
+                }
+                self.rawbuf_write_borrow(base);
+                let _ = self.rawbuf_int_arg(&args[0]);
+                let half = Ty::Ref {
+                    mutable: true,
+                    inner: Box::new(Ty::Slice(Box::new(elem.clone()))),
+                };
+                Ty::Tuple(vec![half.clone(), half])
+            }
             "to_vec" => {
                 if !check_arity(self, 0) {
                     return Ty::Error;
@@ -7495,7 +7507,7 @@ impl Checker {
                     format!(
                         "`{disp}` 没有方法 `{name}`（可用：len/is_empty/capacity/clear/reserve/\
                          resize/push/pop/free/fill/copy_from_slice/copy_within/as_slice/\
-                         as_mut_slice/to_vec；遍历用 `0..b.len()` 或 `b.as_slice()`）"
+                         as_mut_slice/split_at_mut/to_vec；遍历用 `0..b.len()` 或 `b.as_slice()`）"
                     ),
                 );
                 Ty::Error
@@ -9328,11 +9340,51 @@ impl Checker {
         } else {
             None
         };
-        let Some(new_local) = new_local else {
-            self.pending_borrows.clear();
+        if new_local.is_none() {
+            // 解构模式（如 `let (a, b) = b.split_at_mut(mid)`）里的引用绑定
+            // 同样是借用的载体：挂到所有引用型新局部量上，借用区间覆盖它们
+            // 的最后一次使用。普通解构无可承载引用时清掉临时借用。
+            let carriers: Vec<usize> = (before..self.locals.len())
+                .filter(|&i| ret_borrow_kind(&self.locals[i].ty).is_some())
+                .collect();
+            let pending = std::mem::take(&mut self.pending_borrows);
+            if !carriers.is_empty() {
+                for id in pending {
+                    for &carrier in &carriers {
+                        self.borrows[id].carriers.push(carrier);
+                        self.carriers.entry(carrier).or_default().push(id);
+                    }
+                    if self.borrows[id].end < self.point {
+                        self.borrows[id].end = self.point;
+                    }
+                    if self.borrows[id].escape_on_bind {
+                        self.borrows[id].escaped = true;
+                    }
+                }
+                // `let (a, b) = tuple`：源元组变量已是借用载体时把借用转挂到
+                // 新解构出的引用局部量上，保证后续使用切片仍能约束原缓冲区。
+                if let Some((src, _)) = self.place_path(init)
+                    && !matches!(
+                        init.kind,
+                        ExprKind::Unary {
+                            op: UnOp::Deref,
+                            ..
+                        }
+                    )
+                {
+                    let ids = self.carriers.get(&src).cloned().unwrap_or_default();
+                    for id in ids {
+                        for &carrier in &carriers {
+                            self.borrows[id].carriers.push(carrier);
+                            self.carriers.entry(carrier).or_default().push(id);
+                        }
+                    }
+                }
+            }
             self.pending_captures.clear();
             return;
-        };
+        }
+        let new_local = new_local.unwrap();
         if matches!(bind_ty, Ty::Ref { .. }) && sync_guard_init_kind(init) != 2 {
             self.locals[new_local].sync_guard = true;
         }
