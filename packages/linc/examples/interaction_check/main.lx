@@ -495,6 +495,7 @@ use linc::view::chrome::global_bar::global_bar_project_hovered
 use linc::view::chrome::global_bar::global_bar_branch_hovered
 use linc::view::layout::chrome_center_y
 use linc::view::chrome::controls::CHROME_TOGGLE_X
+use linc::view::chrome::controls::CHROME_TOGGLE_ICON_SIZE
 use linc::view::chrome::controls::CHROME_TOGGLE_SIZE
 use linc::view::chrome::controls::chrome_toggle_x
 use linc::view::chrome::controls::CHROME_HOVER_GLOBAL_BRANCH
@@ -5750,6 +5751,8 @@ fn check_immersive_chrome() {
     // 收起态折叠按钮移到第二层顶栏最左侧（标签栏最左端），与交通灯/文件树箭头列左对齐。
     let toggle_x = chrome_toggle_x(&ed)
     assert(CHROME_TOGGLE_X == 12.0f32)
+    // 折叠按钮图标与左侧文件/Git 分段滑块图标保持同一 15pt 尺寸。
+    assert(CHROME_TOGGLE_ICON_SIZE == 15.0f32 && CHROME_TOGGLE_ICON_SIZE == SIDEBAR_VIEW_SIZE - 9.0f32)
     assert(CHROME_TOGGLE_X == ISLAND_MARGIN + SIDEBAR_PAD + 2.0f32)
     assert(CHROME_TOGGLE_X == linc::view::layout::TRAFFIC_LIGHT_X)
     assert(SIDEBAR_VIEW_X == ISLAND_MARGIN + SIDEBAR_PAD + 2.0f32)

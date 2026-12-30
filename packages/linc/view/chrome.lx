@@ -31,6 +31,7 @@ use @view::chrome::controls::CHROME_HOVER_FILES
 use @view::chrome::controls::CHROME_HOVER_NEW_TAB
 use @view::chrome::controls::CHROME_HOVER_SCM
 use @view::chrome::controls::CHROME_HOVER_TOGGLE
+use @view::chrome::controls::CHROME_TOGGLE_ICON_SIZE
 use @view::chrome::controls::CHROME_TOGGLE_SIZE
 use @view::chrome::controls::chrome_toggle_x
 use @view::chrome::controls::SIDEBAR_VIEW_GAP
@@ -65,7 +66,7 @@ pub fn build_chrome_at(ed: &Editor, theme: &Theme, x_shift: f32): Widget {
     let toggle_icon = if ed.show_sidebar { "sidebar" } else { "sidebar_collapsed" }
     let toggle_color = if toggle_hovered { theme.foreground } else { theme.muted_foreground }
     kids.push(single(ui`<container direction="row" absolute left="${chrome_toggle_x(ed) + x_shift}" top="${toggle_top}" w="${CHROME_TOGGLE_SIZE}" h="${CHROME_TOGGLE_SIZE}" justify_center items_center rounded="6" bg="${toggle_bg}">
-        <icon src="${toggle_icon}" size="16" text_color="${toggle_color}"/>
+        <icon src="${toggle_icon}" size="${CHROME_TOGGLE_ICON_SIZE}" text_color="${toggle_color}"/>
     </container>`))
 
     // 侧栏视图切换：参照 Winc 活动栏的图标组，用「文件 / Git」两个并排图标在 EXPLORER 与

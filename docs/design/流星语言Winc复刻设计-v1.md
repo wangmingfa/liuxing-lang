@@ -1749,3 +1749,8 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **问题**：侧栏最小宽度原为 140，Source Control 提交区两个固定宽度按钮按可用宽度等比收缩后仅约 56pt，「提交并推送」文字放不下被裁切。
 - **调整**：`packages/linc/view/layout.lx::SIDEBAR_MIN_W` 从 140 提高到 200（与默认宽度一致），可容纳 `2*84 + 4 + 2*8 + 2*4 = 196` 的提交按钮行与内边距；按钮固定宽度 84pt 不再在最小宽度下被压缩，亮色/暗色主题共用。同步更新侧栏尺寸注释。
 - **回归**：`interaction_check::check_scm_commit_panel` 在 `SIDEBAR_MIN_W` 下断言两个按钮仍保持 `SCM_COMMIT_BTN_W = 84pt`；验证 `lx check packages/linc --verify-output`、`interaction_check=ok`、`lx fmt --check`。
+
+## 143. 2026-12-30 侧栏折叠按钮图标尺寸与左侧图标统一
+
+- **调整**：`packages/linc/view/chrome/controls.lx` 新增 `CHROME_TOGGLE_ICON_SIZE = 15.0f32`，`packages/linc/view/chrome.lx` 折叠按钮图标 `size` 从 16 改为 `CHROME_TOGGLE_ICON_SIZE`，与左侧「文件 / Git」分段滑块图标（`SEGMENTED_SLIDER_ICON_SIZE = 15`）保持同一视觉尺寸；按钮容器仍为 `CHROME_TOGGLE_SIZE = 24`，命中与定位不变。
+- **回归**：`interaction_check::check_immersive_chrome` 断言 `CHROME_TOGGLE_ICON_SIZE == 15`。
