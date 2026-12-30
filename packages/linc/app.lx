@@ -11,6 +11,7 @@
 
 use @editor::Editor
 use @config::load_config_file
+use @config::resolve_lsp_command
 use @config::load_user_config
 use @open_project::open_project_dialog_hit_at
 use @open_project::OPEN_PROJECT_HIT_CANCEL
@@ -754,6 +755,8 @@ fn linc_switch_project_window(st: &mut LincState, root: str): bool {
         ed.status = "Config error: " + cfg_note
     }
     ed.recent_workspaces = recent_workspaces_touch(ed.workspace.root)
+    let resolved_lsp = resolve_lsp_command(&cfg, ed.uses_lx_language())
+    st.boot_lsp = resolved_lsp
     st.ed = ed
     plugin_load_all(&mut st.ed)
     if st.boot_lsp.len() > 0usize {
@@ -3009,10 +3012,9 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         let precise = ev.scroll_precise
         let raw_dy = ev.scroll_dy
         let alt_wheel = (ev.modifiers & MOD_ALT) != 0
-        if precise {
-            st.settings_scroll_acc.reset()
-        }
-        let v_delta_px = wheel_scroll_px(raw_dy, precise, SETTINGS_ROW_H, alt_wheel)
+        // 与编辑区/侧栏同一物理速度：鼠标滚轮每格固定按编辑行高 LINE_HEIGHT 换算，
+        // 不再按设置行高 SETTINGS_ROW_H(34) 放大；触控板精确像素增量按 1:1 累积。
+        let v_delta_px = wheel_scroll_px(raw_dy, precise, LINE_HEIGHT, alt_wheel)
         let step = st.settings_scroll_acc.push_px(v_delta_px)
         if step != 0 {
             if st.ed.settings_scroll_by(step as f32) {
