@@ -1734,7 +1734,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **回归**：`interaction_check::check_scm_commit_panel` 增加 `SCM_COMMIT_BUTTON_H == 24`、`SCM_COMMIT_BTN_W == 84`、固定宽度与左对齐起始位置断言；`lx check packages/linc` 86 passed、`interaction_check=ok`、`lx fmt --check` 干净。
 
 
-## 140. 2026-12-30 暗色主题主色改为晴空蓝
+## 140. 2026-12-30 暗色主题主色改为亮蓝
 
-- **调整**：`packages/linc/theme.lx` 新增 `dark_theme()`，在 `Theme::dark()` 基础上把暗色主色从 `#3b82f6`（深灰面板上偏暗发闷）改为晴空蓝 `#6ea8fe`，同步 `accent_hover=#8bb9ff`、`accent_active=#5b93ef`、`ring=#6ea8fe@40%`、`selection=#6ea8fe@32%`；亮色主题与高对比度主题保持不变。
+- **调整**：`packages/linc/theme.lx` 新增 `dark_theme()`，在 `Theme::dark()` 基础上把暗色主色从 `#3b82f6`（深灰面板上偏暗发闷）改为亮蓝 `#2684FF`，同步 `accent_hover=#4a97ff`、`accent_active=#1c6fe0`、`ring=#2684FF@40%`、`selection=#2684FF@32%`；亮色主题与高对比度主题保持不变。
 - **回归**：`interaction_check::check_theme_config` 增加暗色主色/hover/active/ring/selection 颜色断言；验证 `lx check packages/linc --verify-output` 86 passed、`interaction_check=ok`。
