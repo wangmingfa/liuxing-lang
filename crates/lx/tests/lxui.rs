@@ -3487,3 +3487,25 @@ fn main() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn code_editor_metrics_demo_covers_metrics_and_selection_geometry() {
+    let root = repo_root();
+    let demo = root.join("packages/lxui/examples/code_editor_metrics_demo/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "code_editor_metrics_demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec!["code_editor_metrics=ok|col=0,1,1,3|utf8=0,1,4,5,5|corners=4,4,4,0"],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+}

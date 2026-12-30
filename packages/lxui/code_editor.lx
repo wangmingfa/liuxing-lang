@@ -1,0 +1,389 @@
+// 代码编辑器公共度量与选区几何（阶段 1）。
+//
+// 提供与 Linc 编辑区一致的 mono 文本前进宽度、行内横坐标 ↔ 码点列换算、
+// 选区行跨度与跨行圆角连接计算。所有函数以 `CodeEditorMetrics` 参数化字号、
+// 行高、缩放倍率与额外字距，不写死 13pt / scale=1；文本绘制与命中测试必须共用
+// 同一套度量，避免 Linc 与 lxui 控件各维护一份导致选区偏移或字距错位。
+
+use @font::get_text_mono_metrics
+use @font::grapheme_advance
+use @font::set_text_mono_metrics
+use @font::squeeze_between
+
+/// 代码编辑器度量：逻辑字号、行高、缩放倍率与等宽度量开关。
+pub copy struct CodeEditorMetrics {
+    /// 逻辑字号（pt），例如 13.0。
+    pub font_size: f32,
+    /// 逻辑行高（pt），例如 20.0；仅布局使用，纯度量函数不依赖。
+    pub line_height: f32,
+    /// 窗口/绘制缩放倍率（1.0 / 1.25 / 1.5 / 2.0 ...）。
+    pub scale: f32,
+    /// 额外字距（逻辑像素）：`Content::Text` 等宽文本会叠加 1px，富文本编辑区为 0。
+    pub letter_spacing: f32,
+    /// 是否按等宽前进宽度口径推进行宽（代码编辑器默认为 true）。
+    pub mono: bool,
+}
+
+impl CodeEditorMetrics {
+    /// 构造默认代码编辑器度量（等宽、无额外字距）。
+    fn new(font_size: f32, line_height: f32, scale: f32): CodeEditorMetrics {
+        return CodeEditorMetrics {
+            font_size: font_size,
+            line_height: line_height,
+            scale: scale,
+            letter_spacing: 0.0f32,
+            mono: true,
+        }
+    }
+
+    /// 设置额外字距（逻辑像素）。
+    fn with_letter_spacing(self, spacing: f32): CodeEditorMetrics {
+        let mut m = self
+        m.letter_spacing = spacing
+        return m
+    }
+
+    /// 设置是否等宽度量口径。
+    fn with_mono(self, mono: bool): CodeEditorMetrics {
+        let mut m = self
+        m.mono = mono
+        return m
+    }
+}
+
+/// 文本逻辑坐标（行号 + 码点列号）。
+pub copy struct CodeTextPosition {
+    pub line: usize,
+    pub col: usize,
+}
+
+/// 编辑器选区：anchor 为起点、cursor 为终点；两者相同表示空选区。
+pub copy struct CodeSelection {
+    pub anchor_line: usize,
+    pub anchor_col: usize,
+    pub cursor_line: usize,
+    pub cursor_col: usize,
+}
+
+impl CodeSelection {
+    /// 空选区（位于 (0,0)）。
+    fn empty(): CodeSelection {
+        return CodeSelection {
+            anchor_line: 0usize,
+            anchor_col: 0usize,
+            cursor_line: 0usize,
+            cursor_col: 0usize,
+        }
+    }
+
+    /// 是否有非空选区。
+    fn has_selection(&self): bool {
+        return self.anchor_line != self.cursor_line || self.anchor_col != self.cursor_col
+    }
+
+    /// 有序选区起点（anchor/cursor 按行列字典序取小）。
+    fn start(&self): CodeTextPosition {
+        if self.anchor_line < self.cursor_line || (self.anchor_line == self.cursor_line && self.anchor_col <= self.cursor_col) {
+            return CodeTextPosition { line: self.anchor_line, col: self.anchor_col }
+        }
+        return CodeTextPosition { line: self.cursor_line, col: self.cursor_col }
+    }
+
+    /// 有序选区终点（anchor/cursor 按行列字典序取大）。
+    fn end(&self): CodeTextPosition {
+        if self.anchor_line < self.cursor_line || (self.anchor_line == self.cursor_line && self.anchor_col <= self.cursor_col) {
+            return CodeTextPosition { line: self.cursor_line, col: self.cursor_col }
+        }
+        return CodeTextPosition { line: self.anchor_line, col: self.anchor_col }
+    }
+}
+
+/// 某一行选区几何：`x0..x1` 为行内逻辑像素范围（不含选区色）。
+pub copy struct CodeLineSpan {
+    /// 文档逻辑行号。
+    pub line: usize,
+    /// 该行是否有可见选区。
+    pub has: bool,
+    /// 选区左边界（逻辑像素）。
+    pub x0: f32,
+    /// 选区右边界（逻辑像素）。
+    pub x1: f32,
+}
+
+impl CodeLineSpan {
+    /// 空行选区跨度。
+    fn none(line: usize): CodeLineSpan {
+        return CodeLineSpan { line: line, has: false, x0: 0.0f32, x1: 0.0f32 }
+    }
+}
+
+/// 行选区四角圆角半径：外露角取给定半径，与相邻行选区相接的角为 0。
+pub copy struct CodeSelectionCorners {
+    pub top_left: f32,
+    pub top_right: f32,
+    pub bottom_right: f32,
+    pub bottom_left: f32,
+}
+
+/// 命中测试结果类别（为阶段 2/3 完整 hit test 预留统一枚举）。
+pub copy enum CodeEditorHitKind {
+    Empty,
+    Text,
+    Gutter,
+    Fold,
+    Action,
+}
+
+/// 命中类别稳定编号（跨模块比较与测试断言用）。
+pub fn code_editor_hit_kind_code(kind: CodeEditorHitKind): i64 {
+    return match kind {
+        CodeEditorHitKind::Empty => 0i64,
+        CodeEditorHitKind::Text => 1i64,
+        CodeEditorHitKind::Gutter => 2i64,
+        CodeEditorHitKind::Fold => 3i64,
+        CodeEditorHitKind::Action => 4i64,
+    }
+}
+
+/// 编辑器命中结果：坐标均为逻辑像素/码点列。
+pub copy struct CodeEditorHit {
+    pub kind: CodeEditorHitKind,
+    pub line: usize,
+    pub col: usize,
+    pub visible_row: usize,
+    pub x_in_line: f32,
+}
+
+fn code_utf8_byte_width(b: u8): usize {
+    if b < 128u8 {
+        return 1usize
+    }
+    if b < 224u8 {
+        return 2usize
+    }
+    if b < 240u8 {
+        return 3usize
+    }
+    return 4usize
+}
+
+/// 码点列 → UTF-8 字节偏移（超出则返回串尾，非法截断字节按单字节前进）。
+pub fn code_byte_index_of_col(s: str, col: usize): usize {
+    let mut i = 0usize
+    let mut c = 0usize
+    while i < s.len() && c < col {
+        let w = code_utf8_byte_width(s[i])
+        if i + w > s.len() {
+            i = i + 1usize
+        } else {
+            i = i + w
+        }
+        c = c + 1usize
+    }
+    return i
+}
+
+/// 码点总数（与 `code_byte_index_of_col` 同口径，不按字素簇聚合）。
+pub fn code_char_count(s: str): usize {
+    let mut i = 0usize
+    let mut c = 0usize
+    while i < s.len() {
+        let w = code_utf8_byte_width(s[i])
+        if i + w > s.len() {
+            i = i + 1usize
+        } else {
+            i = i + w
+        }
+        c = c + 1usize
+    }
+    return c
+}
+
+/// 文本前缀推进宽度（逻辑像素）：等宽/比例口径按 `metrics.mono` 切换，累加字素前进宽度、
+/// 相邻挤压/字偶间距与额外字距（仅在字素之间，不在尾部追加）。
+pub fn code_text_advance_width(metrics: &CodeEditorMetrics, text: str): f32 {
+    if text.len() == 0usize || metrics.font_size <= 0.0f32 {
+        return 0.0f32
+    }
+    let prev_mono = get_text_mono_metrics()
+    set_text_mono_metrics(metrics.mono)
+    defer set_text_mono_metrics(prev_mono)
+    let fs = metrics.font_size
+    let scale = metrics.scale
+    let mut i = 0usize
+    let mut x = 0.0f32
+    let mut prev = ""
+    while i < text.len() {
+        let w = code_utf8_byte_width(text[i])
+        if i + w > text.len() {
+            break
+        }
+        let g = text[i..i + w]
+        if prev.len() > 0usize {
+            x = x + squeeze_between(prev, g, fs, scale) + metrics.letter_spacing * scale
+        }
+        x = x + grapheme_advance(g, fs, scale)
+        prev = g
+        i = i + w
+    }
+    return x
+}
+
+/// 码点列 → 行内横坐标（逻辑像素）：前缀宽度，超过行尾钳制到行宽。
+pub fn code_x_at_col(metrics: &CodeEditorMetrics, line: str, col: usize): f32 {
+    if metrics.font_size <= 0.0f32 || line.len() == 0usize || col == 0usize {
+        return 0.0f32
+    }
+    let prev_mono = get_text_mono_metrics()
+    set_text_mono_metrics(metrics.mono)
+    defer set_text_mono_metrics(prev_mono)
+    let fs = metrics.font_size
+    let scale = metrics.scale
+    let mut i = 0usize
+    let mut c = 0usize
+    let mut x = 0.0f32
+    let mut prev = ""
+    while i < line.len() && c < col {
+        let w = code_utf8_byte_width(line[i])
+        if i + w > line.len() {
+            break
+        }
+        let g = line[i..i + w]
+        if prev.len() > 0usize {
+            x = x + squeeze_between(prev, g, fs, scale) + metrics.letter_spacing * scale
+        }
+        x = x + grapheme_advance(g, fs, scale)
+        prev = g
+        i = i + w
+        c = c + 1usize
+    }
+    return x
+}
+
+/// 行内横坐标 → 码点列：按真实排版推进（等宽 0.6em/全角 1em + 相邻挤压/字偶间距），
+/// 与 `code_x_at_col` / 绘制共用同一口径，保证点击与拖拽落点准确。
+pub fn code_col_at_x(metrics: &CodeEditorMetrics, line: str, rel_x: f32): usize {
+    if rel_x <= 0.0f32 || metrics.font_size <= 0.0f32 {
+        return 0usize
+    }
+    let prev_mono = get_text_mono_metrics()
+    set_text_mono_metrics(metrics.mono)
+    defer set_text_mono_metrics(prev_mono)
+    let fs = metrics.font_size
+    let scale = metrics.scale
+    let mut i = 0usize
+    let mut col = 0usize
+    let mut x = 0.0f32
+    let mut prev = ""
+    while i < line.len() {
+        let w = code_utf8_byte_width(line[i])
+        if i + w > line.len() {
+            break
+        }
+        let g = line[i..i + w]
+        let mut gap = 0.0f32
+        if prev.len() > 0usize {
+            gap = squeeze_between(prev, g, fs, scale) + metrics.letter_spacing * scale
+        }
+        let start = x + gap
+        let adv = grapheme_advance(g, fs, scale)
+        if rel_x < start + adv {
+            break
+        }
+        x = start + adv
+        prev = g
+        i = i + w
+        col = col + 1usize
+    }
+    return col
+}
+
+/// 任意一行在有序选区中的几何跨度。跨过行尾时按 0.6 个空格宽延伸表示换行符被选中。
+pub fn code_selection_line_span(metrics: &CodeEditorMetrics, line: usize, text: str, sel: &CodeSelection): CodeLineSpan {
+    if !sel.has_selection() {
+        return CodeLineSpan::none(line)
+    }
+    let sp = sel.start()
+    let ep = sel.end()
+    if line < sp.line || line > ep.line {
+        return CodeLineSpan::none(line)
+    }
+    let line_len = code_char_count(text)
+    let mut a = 0usize
+    let mut b = line_len
+    if line == sp.line {
+        a = sp.col
+    }
+    if line == ep.line {
+        b = ep.col
+    }
+    if a > line_len {
+        a = line_len
+    }
+    if b > line_len {
+        b = line_len
+    }
+    let x0 = code_text_advance_width(metrics, text[..code_byte_index_of_col(text, a)])
+    let mut x1 = x0
+    if a < b {
+        x1 = code_text_advance_width(metrics, text[..code_byte_index_of_col(text, b)])
+    }
+    if line < ep.line {
+        x1 = x1 + code_text_advance_width(metrics, " ") * 0.6f32
+    }
+    if x1 <= x0 {
+        return CodeLineSpan::none(line)
+    }
+    return CodeLineSpan { line: line, has: true, x0: x0, x1: x1 }
+}
+
+/// 相邻行选区是否覆盖某个 x 边界（0.5px 容差，与 Linc/Winc 选区圆角口径一致）。
+pub fn code_sel_span_covers(span: &CodeLineSpan, x: f32): bool {
+    return span.has && span.x0 <= x + 0.5f32 && span.x1 >= x - 0.5f32
+}
+
+/// 计算某行选区四角半径：上下相邻行覆盖到的角取消圆角，外露角保持 `radius`。
+pub fn code_selection_corners(span: &CodeLineSpan, above: &CodeLineSpan, below: &CodeLineSpan, radius: f32): CodeSelectionCorners {
+    if !span.has {
+        return CodeSelectionCorners { top_left: 0.0f32, top_right: 0.0f32, bottom_right: 0.0f32, bottom_left: 0.0f32 }
+    }
+    let mut r_tl = radius
+    let mut r_tr = radius
+    let mut r_br = radius
+    let mut r_bl = radius
+    if code_sel_span_covers(above, span.x0 + 1.0f32) {
+        r_tl = 0.0f32
+    }
+    if code_sel_span_covers(above, span.x1 - 1.0f32) {
+        r_tr = 0.0f32
+    }
+    if code_sel_span_covers(below, span.x1 - 1.0f32) {
+        r_br = 0.0f32
+    }
+    if code_sel_span_covers(below, span.x0 + 1.0f32) {
+        r_bl = 0.0f32
+    }
+    return CodeSelectionCorners { top_left: r_tl, top_right: r_tr, bottom_right: r_br, bottom_left: r_bl }
+}
+
+/// 文本行命中：按行内相对 x 换算码点列并返回统一命中结构。
+pub fn code_editor_hit_text(metrics: &CodeEditorMetrics, text: str, line: usize, visible_row: usize, rel_x: f32): CodeEditorHit {
+    return CodeEditorHit {
+        kind: CodeEditorHitKind::Text,
+        line: line,
+        col: code_col_at_x(metrics, text, rel_x),
+        visible_row: visible_row,
+        x_in_line: rel_x,
+    }
+}
+
+/// 空命中结果。
+pub fn code_editor_hit_empty(): CodeEditorHit {
+    return CodeEditorHit {
+        kind: CodeEditorHitKind::Empty,
+        line: 0usize,
+        col: 0usize,
+        visible_row: 0usize,
+        x_in_line: 0.0f32,
+    }
+}

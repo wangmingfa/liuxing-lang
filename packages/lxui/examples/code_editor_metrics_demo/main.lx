@@ -1,0 +1,92 @@
+// lxui::code_editor 阶段 1 度量/选区几何自检：等宽口径、缩放、字距、UTF-8 列映射与跨行选区。
+
+use lxui::code_editor::CodeEditorMetrics
+use lxui::code_editor::CodeLineSpan
+use lxui::code_editor::CodeSelection
+use lxui::code_editor::code_byte_index_of_col
+use lxui::code_editor::code_char_count
+use lxui::code_editor::code_col_at_x
+use lxui::code_editor::code_editor_hit_text
+use lxui::code_editor::code_editor_hit_empty
+use lxui::code_editor::code_editor_hit_kind_code
+use lxui::code_editor::code_sel_span_covers
+use lxui::code_editor::code_selection_corners
+use lxui::code_editor::code_selection_line_span
+use lxui::code_editor::code_text_advance_width
+use lxui::code_editor::code_x_at_col
+
+fn near(a: f32, b: f32): bool {
+    let d = a - b
+    if d < 0.0f32 {
+        return -d < 0.01f32
+    }
+    return d < 0.01f32
+}
+
+fn main() {
+    let m = CodeEditorMetrics::new(13.0f32, 20.0f32, 1.0f32)
+    let m125 = CodeEditorMetrics::new(13.0f32, 20.0f32, 1.25f32)
+    let m15 = CodeEditorMetrics::new(13.0f32, 20.0f32, 1.5f32)
+    let m2 = CodeEditorMetrics::new(13.0f32, 20.0f32, 2.0f32)
+    let ms = m.with_letter_spacing(1.0f32)
+
+    // 等宽 ASCII 宽度 0.6em，缩放倍率线性放大，额外字距只加在字素之间。
+    assert(near(code_text_advance_width(&m, "abc"), 23.4f32))
+    assert(near(code_text_advance_width(&m125, "abc"), 29.25f32))
+    assert(near(code_text_advance_width(&m15, "abc"), 35.1f32))
+    assert(near(code_text_advance_width(&m2, "abc"), 46.8f32))
+    assert(near(code_text_advance_width(&ms, "ab"), 16.6f32))
+    assert(near(code_text_advance_width(&m, "中"), 13.0f32))
+    assert(near(code_text_advance_width(&m125, "中"), 16.25f32))
+    assert(near(code_text_advance_width(&m15, "中"), 19.5f32))
+    assert(near(code_text_advance_width(&m2, "中"), 26.0f32))
+    assert(near(code_x_at_col(&m, "abc", 2usize), 15.6f32))
+    assert(near(code_x_at_col(&m2, "abc", 1usize), 15.6f32))
+    assert(code_col_at_x(&m2, "abc", 15.7f32) == 1usize)
+    assert(code_col_at_x(&m2, "abc", 31.3f32) == 2usize)
+    assert(code_col_at_x(&m, "abc", 7.0f32) == 0usize)
+    assert(code_col_at_x(&m, "abc", 7.8f32) == 1usize)
+    assert(code_col_at_x(&m, "abc", 15.5f32) == 1usize)
+    assert(code_col_at_x(&m, "abc", 23.5f32) == 3usize)
+
+    // 相邻标点挤压与 UTF-8 码点列映射。
+    let punct = code_text_advance_width(&m, "::")
+    let plain2 = code_text_advance_width(&m, "ab")
+    assert(punct < plain2)
+    assert(code_char_count("a中b") == 3usize)
+    assert(code_byte_index_of_col("a中b", 0usize) == 0usize)
+    assert(code_byte_index_of_col("a中b", 1usize) == 1usize)
+    assert(code_byte_index_of_col("a中b", 2usize) == 4usize)
+    assert(code_byte_index_of_col("a中b", 3usize) == 5usize)
+    assert(code_byte_index_of_col("a中b", 99usize) == 5usize)
+
+    // 跨行选区：首行从列 1 到行尾并按 0.6 cell 延伸；次行从 0 到列 2；反向 anchor 等价。
+    let sel_fwd = CodeSelection { anchor_line: 0usize, anchor_col: 1usize, cursor_line: 1usize, cursor_col: 2usize }
+    let sel_rev = CodeSelection { anchor_line: 1usize, anchor_col: 2usize, cursor_line: 0usize, cursor_col: 1usize }
+    let l0 = code_selection_line_span(&m, 0usize, "abcd", &sel_fwd)
+    let l1 = code_selection_line_span(&m, 1usize, "efg", &sel_fwd)
+    let r0 = code_selection_line_span(&m, 0usize, "abcd", &sel_rev)
+    let none = code_selection_line_span(&m, 2usize, "xy", &sel_fwd)
+    let empty = code_selection_line_span(&m, 0usize, "abcd", &CodeSelection::empty())
+    assert(l0.has && l1.has && !none.has && !empty.has)
+    assert(near(l0.x0, 7.8f32) && near(l0.x1, 35.88f32))
+    assert(near(l1.x0, 0.0f32) && near(l1.x1, 15.6f32))
+    assert(r0.has && near(r0.x0, l0.x0) && near(r0.x1, l0.x1))
+
+    // 选区覆盖与跨行圆角连接：下行覆盖左边 -> 左下角取消圆角，右上/左上保持圆角。
+    let above = CodeLineSpan { line: 0usize, has: false, x0: 0.0f32, x1: 0.0f32 }
+    assert(code_sel_span_covers(&l0, 8.0f32))
+    assert(!code_sel_span_covers(&l0, 37.0f32))
+    let corners = code_selection_corners(&l0, &above, &l1, 4.0f32)
+    assert(corners.top_left == 4.0f32 && corners.top_right == 4.0f32)
+    assert(corners.bottom_left == 0.0f32 && corners.bottom_right == 4.0f32)
+
+    // 命中结构：行内相对 x 落到码点列，空命中为 Empty。
+    let hit = code_editor_hit_text(&m, "abc", 3usize, 1usize, 8.0f32)
+    assert(code_editor_hit_kind_code(hit.kind) == 1i64)
+    assert(hit.line == 3usize && hit.visible_row == 1usize && hit.col == 1usize)
+    let eh = code_editor_hit_empty()
+    assert(code_editor_hit_kind_code(eh.kind) == 0i64)
+
+    println("code_editor_metrics=ok|col=0,1,1,3|utf8=0,1,4,5,5|corners=4,4,4,0")
+}
