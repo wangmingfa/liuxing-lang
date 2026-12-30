@@ -1140,6 +1140,11 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             let sb_cur = st.ed.sidebar_scroll
             let _ = st.ed.set_sidebar_scroll(sb_cur, sb_max)
             let _ = sync_terminal_island(&mut st.ed, st.cur_w as f32, st.cur_h as f32)
+            // 拖动窗口边缘缩放时自动关闭 Find in Files 悬浮窗：查找结果列表/预览重排绘制开销大，
+            // 关掉后每帧缩放可保持实时重排且不拉伸旧帧；需要查找时重新按快捷键打开。
+            if st.ed.find_files.open {
+                let _ = st.ed.close_find_files()
+            }
             render_needed = true
         }
     } else if kind == EVENT_MENU {

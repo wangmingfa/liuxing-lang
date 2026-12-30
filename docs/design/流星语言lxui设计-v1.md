@@ -2664,3 +2664,7 @@ gallery 中单选框与复选框的文字与图标未对齐，原因有两层：
 
 修复：`packages/lxpf/ffi/platform.c::lxpf_resize_apply` 恢复改 frame 前切 `topLeft`（旧帧保持原像素尺寸，不拉伸；`present_frame` 送新帧后恢复 `resize` 匹配新 bounds）；`packages/lxui/app_runtime.lx` 移除两处 `window_resize_dragging(window) == 0` 门控，保留拖动期每个 `EVENT_RESIZE` 的逐帧重排重绘；`lxpf::window::window_resize_dragging` 仅保留为状态查询接口，默认运行时不再据此暂停重绘。保留前提交的 `stroke_rounded_rect` 等圆角面板描边快路径。真实窗口拖动中截帧确认文字/控件按新宽度实时重排、比例正常无拉伸；`lx check packages/lxui` 229 passed、`gallery_demo -- --verify`、`lx fmt --check` 通过。
 
+### 7.215 Linc 窗口尺寸变化时自动关闭 Find in Files
+
+为避免缩放拖动期间同时绘制「在文件中查找」悬浮窗（18 行结果列表 + 富文本预览）造成的重排绘制负担，`packages/linc/app.lx::linc_on_event` 在 `EVENT_RESIZE` 且 `cur_w/cur_h/cur_scale` 确实变化时调用 `st.ed.close_find_files()`（取消 `FF_TASK_SEARCH` 后台任务并清理 hover/confirm/IME 状态）；随后该帧只渲染常规主界面，保持实时重排且不拉伸旧帧。需要查找时重新按快捷键打开即可。验证：`lx check packages/linc` 86 passed、`interaction_check=ok`、`lx fmt --check` 通过。
+

@@ -49,3 +49,4 @@ Linc 打开「在文件中查找（Find in Files）」悬浮窗后，拖动窗�
 - **修正**：`packages/lxpf/ffi/platform.c::lxpf_resize_apply` 改 frame 前恢复 `lxpf_layer_set_gravity(window, "topLeft")`（旧帧保持原像素尺寸，不缩放；`present_frame` 送新帧时再恢复 `resize`）；`packages/lxui/app_runtime.lx` 两处重绘条件去掉 `window_resize_dragging(window) == 0` 门控，拖动期间每个 `EVENT_RESIZE` 都按新尺寸重新 build/layout/paint 并送帧。保留本 v2 的 `stroke_rounded_rect` 圆角描边快路径与去阴影等真实性能优化。
 - **验证**：合成鼠标拖拽 gallery 窗口右缘并在按住未松手时截窗，界面文字/控件已按新宽度重新排列、比例正常无拉伸；`lx check packages/lxui` 229 passed、`gallery_demo -- --verify`、`lx fmt --check` 通过。
 - **教训**：窗口拖动期“拉伸旧帧换 60fps 边框”会让整个 UI 变形，不能作为默认行为；优先保证内容真实重排，性能不足时接受较低但清晰的重绘帧率，不要用变形过渡掩盖慢帧。
+- **进一步减负**：Linc 在 `EVENT_RESIZE` 且尺寸发生变化时自动调用 `Editor::close_find_files()` 关闭 Find in Files 悬浮窗（并取消后台搜索任务），拖动缩放时只绘制常规主界面，避免 18 行结果 + 预览富文本的昂贵重排；查找窗需要时重新按快捷键打开。
