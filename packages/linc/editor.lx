@@ -4473,7 +4473,19 @@ impl Editor {
                 return true
             }
             let label = self.palette_items[idx]
+            // 按当前筛选后的可见行标签反查完整提交 hash；Enter 打开底部 Git 日志面板并定位到该提交。
+            let mut hash = ""
+            let mut hi = 0usize
+            while hi < self.git_history.len() {
+                if git_commit_label(self.git_history[hi]) == label {
+                    hash = self.git_history[hi].hash
+                }
+                hi = hi + 1usize
+            }
             let _ = self.close_palette()
+            if hash.len() > 0usize {
+                return self.open_git_log_for_hash(hash)
+            }
             self.status = "Commit: " + label
             return true
         }
@@ -5977,12 +5989,15 @@ impl Editor {
         self.git_log_pending_open_hash = ""
         if want.len() > 0usize {
             let mut found = false
+            let mut found_hash = ""
             let mut vi = 0usize
             while vi < self.git_log_view.len() {
                 let h = self.git_commits[self.git_log_view[vi]].hash
-                if h == want {
+                // 支持短 hash（文件历史最多 7 位）按前缀定位到日志面板里的完整 hash。
+                if h == want || (want.len() < h.len() && h.starts_with(want)) {
                     self.git_log_scroll = vi
                     found = true
+                    found_hash = h
                 }
                 vi = vi + 1usize
             }
@@ -5992,7 +6007,7 @@ impl Editor {
                     short = want[..7]
                 }
                 self.status = "Git 日志: " + short
-                self.git_log_selected = want
+                self.git_log_selected = found_hash
                 let sel = self.git_log_selected
                 self.git_log_select_commit(sel)
                 return

@@ -409,3 +409,5 @@ EAD
 - **输入框清空按钮悬停反馈（2026-12-30）**：分支菜单 `TabMenuState.search_clear_hover`（`update_hover` 经 `tab_menu_search_clear_hit` 更新）、命令面板/项目替换 `Editor.palette_clear_hover`（`app.lx` 鼠标移动经 `palette_input_clear_kind_at` 更新）、设置搜索框 `Editor.settings_search_clear_hover`（设置弹窗鼠标移动经 `settings_search_clear_hit` 更新）共同驱动 lxui 输入框清空按钮的圆形悬停底色与图标提亮；清空/关闭/编辑查询时复位，设计稿见 §129。
 
 - **palette 行首选中指示符预留固定槽位（2026-12-30）**：`view/widgets.lx::palette_row_widget`/`git_diff_row_widget` 不再把 `"> "`/`"  "` 拼进行文本，而是用按 `text_width("> ", fs, 1.0f32)` 计算的固定宽度前缀槽（选中画 `>`、未选中留空），标签与提示在后独立排布并扣除槽宽；切换选中时文件历史/命令面板/项目搜索/Git Diff/LSP 列表文字不再左右移动，设计稿见 §130。
+
+- **文件历史 Enter 打开 Git 日志面板并定位提交（2026-12-30）**：文件历史 palette 按 Enter 后按当前选中行反查 `git_history` 短 hash，调用 `open_git_log_for_hash` 展开底部 Git 日志面板并定位/选中该提交；`apply_git_log_commits` 支持短 hash 前缀匹配完整 hash，提示文案改为 `Enter: open in Git Log · Esc: close`，设计稿见 §131。

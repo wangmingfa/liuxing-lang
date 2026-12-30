@@ -1665,3 +1665,9 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **问题**：文件历史/命令面板等 palette 列表行原先通过拼接文本前缀 `"> "`（选中）与 `"  "`（未选中）绘制选中指示符；比例字体中 `>` 与空格/字符宽度不同，↑↓ 切换选中时整行文字会左右轻微移动。
 - **修复**：`view/widgets.lx::palette_row_widget` 与 `git_diff_row_widget` 将前缀拆成固定宽度槽位容器（宽度按 `text_width("> ", fs, 1.0f32)` 计算，选中画 `>`、未选中留空），标签与右侧提示作为独立 `rich-spans` 放在槽位之后；省略宽度同步扣除槽位宽度。覆盖文件历史、命令面板、快速打开、项目搜索、Git Diff 与 LSP 符号列表，切换选中时标签横坐标保持不变。
 - **回归**：`interaction_check::check_palette` 用两行相同提交文本（一行选中、一行未选中）渲染，按列统计前景亮度增量断言两行标签首字起始 x 完全一致；原有省略、选中胶囊与溢出裁剪断言保持通过。验证：`lx check packages/linc --verify-output` 78 passed、`interaction_check=ok`、`lx fmt --check` 干净。
+
+## 131. 2026-12-30 文件历史 Enter 打开 Git 日志面板并定位提交
+
+- **行为**：文件历史 palette（`PALETTE_GIT_HISTORY`）按 Enter 不再只写状态栏；`editor.lx::palette_accept` 按当前过滤后选中行的标签反查 `git_history` 中对应提交的短 hash，关闭 palette 后调用 `open_git_log_for_hash(hash)`，展开底部 Git 日志面板并定位/选中该提交；提示文案同步改为 `Enter: open in Git Log · Esc: close`。
+- **短 hash 定位**：文件历史 `git_log` 输出 `%h` 短 hash（7 位），而 Git 日志面板使用完整 hash；`apply_git_log_commits` 的 pending hash 匹配新增前缀命中（`h.starts_with(want)`），命中后以完整 hash 作为 `git_log_selected` 并滚动到对应行、异步加载提交详情。
+- **回归**：`interaction_check::check_git_integration` 在真实临时仓库中验证：文件历史筛选 `init` 后按 Enter 立即展开 `git_log_visible`、pending hash 等于选中提交短 hash，异步落地后选中完整 hash、列表滚动到索引 1 且状态栏显示 `Git 日志: <短 hash>`；再次打开未筛选历史移动选中到第二行按 Enter 同样定位到旧提交。验证：`lx check packages/linc --verify-output` 78 passed、`interaction_check=ok`、`lx fmt --check` 干净。

@@ -3984,6 +3984,28 @@ fn check_git_integration() {
     assert(ed.status == "Committed: second")
     assert(ed.dispatch_action("git_history"))
     assert(ed.palette_kind == PALETTE_GIT_HISTORY && ed.palette_items.len() == 2usize)
+    // 文件历史 Enter：按选中提交（含筛选后的可见行）打开底部 Git 日志面板并定位到具体提交。
+    assert(ed.palette_items[1].contains("init"))
+    let init_short = ed.git_history[1].hash
+    assert(init_short.len() >= 7usize)
+    assert(ed.palette_type_text("init"))
+    assert(ed.palette_items.len() == 1usize)
+    assert(ed.palette_accept())
+    assert(ed.palette_kind == PALETTE_NONE && ed.git_log_visible)
+    assert(ed.git_log_selected == init_short && ed.git_log_pending_open_hash == init_short)
+    pump_editor_async(&mut ed)
+    // 文件历史给的是 7 位短 hash，日志面板异步落地后定位到对应完整 hash 并滚动到该行。
+    assert(ed.git_log_selected.starts_with(init_short))
+    assert(ed.git_log_view.len() == 2usize && ed.git_log_scroll == 1usize)
+    assert(ed.status.starts_with("Git 日志: "))
+    // 重新打开文件历史并直接对未筛选的第二行按 Enter，同样定位到旧提交。
+    assert(ed.dispatch_action("git_history"))
+    assert(ed.palette_kind == PALETTE_GIT_HISTORY && ed.palette_items.len() == 2usize)
+    assert(ed.palette_move(1i64))
+    assert(ed.palette_accept())
+    assert(ed.palette_kind == PALETTE_NONE && ed.git_log_visible && ed.git_log_selected == init_short)
+    pump_editor_async(&mut ed)
+    assert(ed.git_log_selected.starts_with(init_short) && ed.git_log_scroll == 1usize)
     let _ = ed.key_escape()
     ed.ensure_git_blame()
     assert(ed.git_blame.available && ed.git_blame.lines.len() >= 3usize)
