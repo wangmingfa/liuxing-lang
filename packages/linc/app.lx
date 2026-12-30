@@ -2104,13 +2104,6 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                                 }
                             }
                         }
-                        HitTarget::ScmBranch => {
-                            st.dragging = false
-                            st.ed.editor_focused = false
-                            st.ed.git_log_filter_focus = false
-                            let _ = st.ed.git_log_toggle_action()
-                            changed = true
-                        }
                         HitTarget::ScmCommit => {
                             st.dragging = false
                             st.ed.editor_focused = false

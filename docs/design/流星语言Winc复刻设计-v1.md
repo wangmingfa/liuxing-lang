@@ -1685,3 +1685,10 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **问题**：Git 日志面板筛选框仍为手写 `<container>` + 搜索图标 + 文本 + `▏` 字符光标，未复用 `lxui::form_control::input_box_selected`，因此缺少统一的聚焦 1px 强调色描边、占位符/图标排布及闪烁光标，与 palette/设置搜索框观感不一致。
 - **修复**：`view/git_log.lx` 筛选框改调 `input_box_selected`（含 `search` 图标、占位符 `按说明或提交号筛选`、聚焦 `theme.accent` 描边、未聚焦柔和边框/底色），文本合并 `git_log_query + git_log_filter_preedit`；聚焦时在输入控件栈内叠加 1pt 闪烁光标（`Editor.git_log_caret_on` 由 `app.lx::linc_on_tick` 按 `CURSOR_BLINK_MS` 翻转，点击筛选框与输入/退格/IME 变更重置为亮显），光标 x 计入前置图标与间距；`clearable=false` 暂不显示未接入点击热区的清空按钮。
 - **回归**：`interaction_check::check_git_panels` 渲染对比未聚焦/聚焦帧确认存在描边与光标像素差异，关闭 `git_log_caret_on` 后光标相位渲染不同，并断言 `git_log_filter_input` 重置光标亮显；验证 `lx check packages/linc --verify-output` 78 passed、`interaction_check=ok`、`lx fmt --check` 干净。
+
+
+## 134. 2026-12-30 Source Control 侧栏参照 WebStorm 并移除重复分支行
+
+- **布局**：左侧 Source Control 侧栏不再显示顶部分支行（应用顶栏已显示当前分支），`scm_rows` 首行直接是 `SCM_SECTION_CHANGES`；更改分组标题改为 WebStorm 风格「更改 N 个文件」，其后依次为文件行、工作树、储藏与最近提交入口。`HitTarget::ScmBranch` 与 `app.lx` 分支行点击分发同步移除；移除后行索引整体上移，`hit_test` 文件行命中与回归断言同步更新。
+- **行内排布**：SCM 行文本从默认 `w_fill` 的 `plain_span_widget` 改为自适应宽度 `status_span_widget`，修复文件状态字母与路径等相邻文本被均分拉伸的问题，状态字母与路径紧凑相邻，更接近 WebStorm 的提交列表观感。
+- **回归**：`interaction_check::check_git_panels` 断言 `scm_rows` 首行为 `SCM_SECTION_CHANGES`、第二行为 `SCM_FILE`，第 0 行命中 `ScmStatic`（不再命中分支行），第 1 行命中 `ScmFile(0)`；验证 `lx check packages/linc --verify-output`、`interaction_check=ok`、`lx fmt --check` 干净。

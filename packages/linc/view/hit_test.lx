@@ -66,7 +66,6 @@ use @view::scroll::sidebar_scrollbar_geom
 use @view::scroll::terminal_scroll_region_hit
 use @view::scroll::terminal_scrollbar_geom
 use @view::sidebar::rows::sidebar_index_at_height
-use @view::sidebar::scm::SCM_BRANCH
 use @view::sidebar::scm::SCM_COMMIT
 use @view::sidebar::scm::SCM_FILE
 use @view::sidebar::scm::SCM_WORKTREE
@@ -253,9 +252,6 @@ pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window
                 }
                 if r.kind == SCM_COMMIT {
                     return HitTarget::ScmCommit
-                }
-                if r.kind == SCM_BRANCH {
-                    return HitTarget::ScmBranch
                 }
                 if r.kind == SCM_WORKTREE {
                     return HitTarget::ScmWorktree(r.index)

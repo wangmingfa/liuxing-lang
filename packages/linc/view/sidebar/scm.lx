@@ -25,12 +25,11 @@ use lxui::widget::Widget
 use @view::layout::SIDEBAR_ITEM_H
 use @view::layout::SIDEBAR_ROW_PAD_R
 use @view::widgets::ellipsize_chars
-use @view::widgets::plain_span_widget
+use @view::widgets::status_span_widget
 
-/// 左侧 Source Control 视图的扁平行列表（分支行/更改/文件/工作树/储藏/最近提交）。
+/// 左侧 Source Control 视图的扁平行列表（参照 WebStorm：更改/文件/工作树/储藏/最近提交，顶栏已显示分支故不重复分支行）。
 pub fn scm_rows(ed: &Editor): Vec<ScmRow> {
     let mut rows: Vec<ScmRow> = Vec::new()
-    rows.push(ScmRow { kind: SCM_BRANCH, index: 0usize })
     rows.push(ScmRow { kind: SCM_SECTION_CHANGES, index: ed.git.files.len() })
     if ed.git.files.len() == 0usize {
         rows.push(ScmRow { kind: SCM_EMPTY, index: 0usize })
@@ -64,8 +63,6 @@ pub fn sidebar_scm_row_count(ed: &Editor): usize {
 }
 
 /// 左侧 Source Control 行类型（与 `scm_rows` 一致）。
-pub const SCM_BRANCH: i32 = 0i32
-
 pub const SCM_SECTION_CHANGES: i32 = 1i32
 
 pub const SCM_FILE: i32 = 2i32
@@ -95,7 +92,7 @@ fn scm_stash_label(raw: str): str {
     return raw
 }
 
-/// 左侧 Source Control 视图（参照 Winc）：分支行、更改列表、工作树、储藏与最近提交入口。
+/// 左侧 Source Control 视图（参照 WebStorm）：更改列表、工作树、储藏与最近提交入口。
 pub fn build_scm_nodes(ed: &Editor, theme: &Theme): Vec<Widget> {
     let mut nodes: Vec<Widget> = Vec::new()
     let rows = scm_rows(ed)
@@ -108,18 +105,13 @@ pub fn build_scm_nodes(ed: &Editor, theme: &Theme): Vec<Widget> {
             row_bg = Some(theme.foreground.alpha(0.06f32))
         }
         let mut kids: Vec<Widget> = Vec::new()
-        if row.kind == SCM_BRANCH {
-            let branch = if ed.git.branch.len() > 0usize { ed.git.branch } else { "main" }
-            kids.push(single(ui`<icon src="git_branch" size="14" text_color="${theme.accent}"/>`))
-            kids.push(plain_span_widget(branch, theme.foreground, 13.0f32))
-            kids.push(single(ui`<icon src="chevron_down" size="12" text_color="${theme.muted_foreground}"/>`))
-        } else if row.kind == SCM_SECTION_CHANGES {
-            kids.push(plain_span_widget("更改  " + to_string(row.index as i64), theme.muted_foreground, 10.5f32))
+        if row.kind == SCM_SECTION_CHANGES {
+            kids.push(status_span_widget("更改 " + to_string(row.index as i64) + " 个文件", theme.muted_foreground, 11.0f32))
         } else if row.kind == SCM_EMPTY {
             if ed.git_scm_loading {
-                kids.push(plain_span_widget("加载中…", theme.muted_foreground.alpha(0.8f32), 11.5f32))
+                kids.push(status_span_widget("加载中…", theme.muted_foreground.alpha(0.8f32), 11.5f32))
             } else {
-                kids.push(plain_span_widget("暂无待提交的更改", theme.muted_foreground.alpha(0.8f32), 11.5f32))
+                kids.push(status_span_widget("暂无待提交的更改", theme.muted_foreground.alpha(0.8f32), 11.5f32))
             }
         } else if row.kind == SCM_FILE {
             let fi = row.index
@@ -134,11 +126,11 @@ pub fn build_scm_nodes(ed: &Editor, theme: &Theme): Vec<Widget> {
                     mark = f.index_status
                 }
                 let mark_color = if mark == "U" { Color::hex(0x61afef) } else if mark == "!" { Color::hex(0xe06c75) } else { theme.warning }
-                kids.push(plain_span_widget(mark, mark_color, 11.0f32))
-                kids.push(plain_span_widget(ellipsize_chars(f.path, 23usize), theme.foreground, 11.5f32))
+                kids.push(status_span_widget(mark, mark_color, 11.0f32))
+                kids.push(status_span_widget(ellipsize_chars(f.path, 23usize), theme.foreground, 11.5f32))
             }
         } else if row.kind == SCM_SECTION_WORKTREES {
-            kids.push(plain_span_widget("工作树  " + to_string(row.index as i64), theme.muted_foreground, 10.5f32))
+            kids.push(status_span_widget("工作树  " + to_string(row.index as i64), theme.muted_foreground, 10.5f32))
         } else if row.kind == SCM_WORKTREE {
             let wi = row.index
             if wi < ed.git_worktrees.len() {
@@ -151,7 +143,7 @@ pub fn build_scm_nodes(ed: &Editor, theme: &Theme): Vec<Widget> {
                 } else if wt.branch.len() > 0usize {
                     label = wt.branch
                 }
-                kids.push(plain_span_widget(ellipsize_chars(label, 13usize), if wt.is_current { theme.foreground } else { theme.muted_foreground }, 11.5f32))
+                kids.push(status_span_widget(ellipsize_chars(label, 13usize), if wt.is_current { theme.foreground } else { theme.muted_foreground }, 11.5f32))
                 let mut tag = ""
                 if wt.prunable {
                     tag = "目录已不存在"
@@ -161,21 +153,21 @@ pub fn build_scm_nodes(ed: &Editor, theme: &Theme): Vec<Widget> {
                     tag = wt.branch
                 }
                 if tag.len() > 0usize {
-                    kids.push(plain_span_widget(ellipsize_chars(tag, 10usize), if wt.prunable { Color::hex(0x6b7280) } else { theme.muted_foreground.alpha(0.75f32) }, 10.0f32))
+                    kids.push(status_span_widget(ellipsize_chars(tag, 10usize), if wt.prunable { Color::hex(0x6b7280) } else { theme.muted_foreground.alpha(0.75f32) }, 10.0f32))
                 }
             }
         } else if row.kind == SCM_SECTION_STASH {
-            kids.push(plain_span_widget("储藏  " + to_string(row.index as i64), theme.muted_foreground, 10.5f32))
+            kids.push(status_span_widget("储藏  " + to_string(row.index as i64), theme.muted_foreground, 10.5f32))
         } else if row.kind == SCM_STASH {
             let si = row.index
             if si < ed.git_stashes.len() {
                 kids.push(single(ui`<icon src="history" size="13" text_color="${theme.muted_foreground}"/>`))
-                kids.push(plain_span_widget(ellipsize_chars(scm_stash_label(ed.git_stashes[si]), 18usize), theme.muted_foreground, 11.0f32))
+                kids.push(status_span_widget(ellipsize_chars(scm_stash_label(ed.git_stashes[si]), 18usize), theme.muted_foreground, 11.0f32))
             }
         } else if row.kind == SCM_COMMIT {
             kids.push(single(ui`<icon src="git_commit" size="13" text_color="${theme.accent}"/>`))
-            kids.push(plain_span_widget(ellipsize_chars(ed.git_latest.subject, 14usize), theme.foreground, 11.0f32))
-            kids.push(plain_span_widget(ed.git_latest.date, theme.muted_foreground.alpha(0.8f32), 9.5f32))
+            kids.push(status_span_widget(ellipsize_chars(ed.git_latest.subject, 14usize), theme.foreground, 11.0f32))
+            kids.push(status_span_widget(ed.git_latest.date, theme.muted_foreground.alpha(0.8f32), 9.5f32))
         }
         let pad_l = if row.kind == SCM_FILE || row.kind == SCM_WORKTREE || row.kind == SCM_STASH { 14.0f32 } else { 6.0f32 }
         nodes.push(single(ui`<container direction="row" w_fill h="${SIDEBAR_ITEM_H}" pl="${pad_l}" pr="${SIDEBAR_ROW_PAD_R}" gap="4" items_center rounded="6" bg="${row_bg}">...${kids}</container>`))

@@ -219,6 +219,9 @@ use linc::view::editor::input::inline_blame_hit_at
 use linc::view::editor::input::inline_blame_gesture_is_click
 use linc::view::editor::input::INLINE_BLAME_CLICK_SLOP
 use linc::view::chrome::controls::SCM_TOGGLE_X
+use linc::view::sidebar::scm::SCM_FILE
+use linc::view::sidebar::scm::SCM_SECTION_CHANGES
+use linc::view::sidebar::scm::scm_rows
 use linc::view::chrome::controls::SIDEBAR_VIEW_X
 use linc::view::chrome::controls::SIDEBAR_VIEW_SIZE
 use linc::view::chrome::controls::CHROME_HOVER_SCM
@@ -4686,7 +4689,7 @@ fn check_git_panels() {
     assert(ed.dispatch_action("git_log_toggle"))
     assert(!ed.git_log_visible)
 
-    // 左侧 Source Control：顶栏切换按钮、分支/文件/工作树/储藏行与视口行数扣减。
+    // 左侧 Source Control：参照 WebStorm，顶栏已显示分支故不重复分支行，首行为“更改 N 个文件”。
     assert(ed.dispatch_action("git_source_control"))
     assert(ed.sidebar_git && ed.show_sidebar)
     // 切换必须非阻塞：立即返回并挂起后台任务，不能同步等待 status/工作树/储藏/最近提交。
@@ -4697,7 +4700,13 @@ fn check_git_panels() {
     assert(ed.git_stashes.len() == 1usize)
     assert(ed.git_latest.hash.len() > 0usize && ed.git_latest.subject == "feat: add b")
     assert(ed.git.available && ed.git.branch == "feat/panel")
-    match hit_test_in_height(&ed, 20.0f32, sidebar_items_top() + SIDEBAR_ITEM_H * 2.5f32, w, h) {
+    let srows = scm_rows(&ed)
+    assert(srows.len() >= 2usize && srows[0].kind == SCM_SECTION_CHANGES && srows[1].kind == SCM_FILE)
+    match hit_test_in_height(&ed, 20.0f32, sidebar_items_top() + SIDEBAR_ITEM_H * 0.5f32, w, h) {
+        HitTarget::ScmStatic => {},
+        _ => { assert(false) },
+    }
+    match hit_test_in_height(&ed, 20.0f32, sidebar_items_top() + SIDEBAR_ITEM_H * 1.5f32, w, h) {
         HitTarget::ScmFile(idx) => { assert(idx == 0usize) },
         _ => { assert(false) },
     }

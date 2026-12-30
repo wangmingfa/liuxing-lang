@@ -18,7 +18,6 @@ pub copy enum HitTarget {
     NewTab,
     Sidebar(usize),
     ScmFile(usize),
-    ScmBranch,
     ScmCommit,
     ScmWorktree(usize),
     ScmStatic,
