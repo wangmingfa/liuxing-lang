@@ -11,7 +11,6 @@ use @view::layout::SIDEBAR_ITEM_H
 use @view::layout::SIDEBAR_PAD
 use @view::layout::sidebar_width
 use @view::layout::TAB_BAR_HEIGHT
-use @view::layout::editor_find_reserve
 use @view::layout::editor_origin_x
 use @view::layout::editor_pane_right
 use @view::layout::git_log_panel_hit
@@ -106,7 +105,7 @@ pub fn sidebar_max_scroll(ed: &Editor, height: f32): i32 {
 /// 编辑区行视口高度（扣掉顶栏、岛内边距、状态栏与终端独立岛占用）。
 pub fn editor_scroll_height(ed: &Editor, height: f32): f32 {
     let main_h = main_content_height(ed, height)
-    let inner = main_h - EDITOR_PAD * 2.0f32 - editor_find_reserve(ed)
+    let inner = main_h - EDITOR_PAD * 2.0f32
     if inner < 0.0f32 {
         return 0.0f32
     }

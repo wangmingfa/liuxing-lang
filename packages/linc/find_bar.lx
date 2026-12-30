@@ -7,8 +7,6 @@ use @search::LineMatch
 /// 查找栏占位的统一尺寸：视图几何、编辑区正文起点与滚动视口共用，改高度只需改这里。
 pub const FIND_BAR_COLLAPSED_H: f32 = 42.0f32
 pub const FIND_BAR_EXPANDED_H: f32 = 78.0f32
-/// 查找栏底边与正文首行之间的留白。
-pub const FIND_BAR_CONTENT_GAP: f32 = 6.0f32
 
 #[derive(Hot)]
 pub struct FindBarState {

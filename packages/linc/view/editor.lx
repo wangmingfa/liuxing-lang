@@ -36,7 +36,6 @@ use @view::editor::metrics::sel_span_covers
 use @view::editor::metrics::selection_line_span
 use @view::editor::metrics::text_advance_width
 use @view::layout::EDITOR_PAD
-use @view::layout::editor_find_reserve
 use @view::layout::LINE_HEIGHT
 use @view::layout::editor_gutter_digits
 use @view::layout::editor_gutter_width
@@ -541,14 +540,7 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
     let editor_row = single(ui`<container direction="row" gap="0" items_start="true" w_fill h_fill>...${row_kids}</container>`)
     ed_stack.push(editor_row)
     editor_children.push(single(ui`<container direction="stack" w_fill h_fill>...${ed_stack}</container>`))
-    // 查找/替换栏打开时在正文顶部留出与浮层等高的占位，避免首行代码被面板遮住（参照 WebStorm）。
-    let find_reserve = editor_find_reserve(ed)
-    let mut pane_children: Vec<Widget> = Vec::new()
-    if find_reserve > 0.0f32 {
-        pane_children.push(single(ui`<container w_fill h="${find_reserve}"/>`))
-    }
-    pane_children.push(single(ui`<container direction="stack" gap="0" w_fill h_fill>...${editor_children}</container>`))
-    let editor = single(ui`<container direction="column" gap="0" p="${EDITOR_PAD}" w_fill="true" h_fill>...${pane_children}</container>`)
+    let editor = single(ui`<container gap="0" p="${EDITOR_PAD}" w_fill="true" h_fill>...${editor_children}</container>`)
 
     return editor
 }

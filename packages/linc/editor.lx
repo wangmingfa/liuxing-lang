@@ -5300,8 +5300,10 @@ impl Editor {
                 }
                 mi = mi + 1usize
             }
+            let _ = self.find_bar_select_current()
         }
-        let _ = self.find_bar_select_current()
+        // 仅当查询词来自当前选区预填时才把选区落到命中上；保留旧查询重新打开面板或折叠/展开切换时
+        // 不重选命中、不触发 ensure_cursor_visible 滚动，保证打开/关闭面板时正文位置完全不变。
         return true
     }
 

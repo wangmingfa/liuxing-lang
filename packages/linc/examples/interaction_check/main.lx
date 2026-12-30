@@ -377,7 +377,6 @@ use linc::view::editor::find_bar::FIND_HIT_PANEL
 use linc::find_bar::FIND_FOCUS_SEARCH
 use linc::find_bar::FIND_FOCUS_REPLACE
 use linc::find_bar::FIND_FOCUS_NONE
-use linc::find_bar::FIND_BAR_CONTENT_GAP
 use linc::view::layout::lines_top_for
 use linc::view::layout::EDITOR_GAP
 use linc::view::layout::EDITOR_PAD
@@ -799,13 +798,15 @@ fn check_editor_find_bar() {
     ed.viewport_lines = 12usize
 
     // Cmd+F 打开折叠态查找栏并聚焦搜索框；替换行不可见、点击折叠箭头/替换输入框不命中。
+    let vp_before_find = viewport_lines_for_ed(&ed, 900.0f32)
     assert(handle_key_event(&mut ed, 3, false, false, false, true, "f"))
     assert(ed.find.open && !ed.find.expanded && ed.find.focus == FIND_FOCUS_SEARCH)
     let g0 = find_bar_geom(&ed, 900.0f32)
     assert(g0.h < 50.0f32 && g0.w > 300.0f32)
-    // 查找栏在正文上方占位：首行坐标 = 面板底边 + 留白，不再覆盖前几行代码。
+    // 查找栏是覆盖浮层：打开/展开/关闭都不改变正文首行坐标与滚动视口位置。
     assert(g0.y == lines_top())
-    assert(lines_top_for(&ed) == g0.y + g0.h + FIND_BAR_CONTENT_GAP)
+    assert(lines_top_for(&ed) == lines_top())
+    assert(viewport_lines_for_ed(&ed, 900.0f32) == vp_before_find)
     assert(find_bar_hit_at(&ed, 900.0f32, g0.x + g0.replace_x + 4.0f32, g0.y + g0.row2_y + 4.0f32) == 0i32)
     assert(find_bar_hit_at(&ed, 900.0f32, g0.x + g0.search_x + 10.0f32, g0.y + g0.row1_y + 10.0f32) == FIND_HIT_SEARCH_INPUT)
     assert(find_bar_hit_at(&ed, 900.0f32, g0.x + g0.toggle_x + 4.0f32, g0.y + g0.row1_y + 10.0f32) == FIND_HIT_TOGGLE)
@@ -871,7 +872,8 @@ fn check_editor_find_bar() {
     assert(ed.find.open && ed.find.expanded && ed.find.focus == FIND_FOCUS_REPLACE)
     let g1 = find_bar_geom(&ed, 900.0f32)
     assert(g1.h > g0.h && find_bar_hit_at(&ed, 900.0f32, g1.x + g1.replace_x + 8.0f32, g1.y + g1.row2_y + 8.0f32) == FIND_HIT_REPLACE_INPUT)
-    assert(lines_top_for(&ed) == g1.y + g1.h + FIND_BAR_CONTENT_GAP)
+    assert(lines_top_for(&ed) == lines_top())
+    assert(viewport_lines_for_ed(&ed, 900.0f32) == vp_before_find)
     assert(find_bar_hit_at(&ed, 900.0f32, g1.x + g1.replace_all_x + 8.0f32, g1.y + g1.btn_y + 8.0f32) == FIND_HIT_REPLACE_ALL)
     assert(handle_key_event(&mut ed, 3, false, false, false, false, "F"))
     assert(handle_key_event(&mut ed, 0, false, false, false, false, "X"))
