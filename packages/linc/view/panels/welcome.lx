@@ -2,6 +2,11 @@
 // 几何与命中区域复用 @welcome，保证绘制与点击一致。
 
 use @editor::Editor
+use @keys::action_hint
+use @keys::Keymap
+use @keys::normalize_scheme_id
+use @keys::scheme_keymap
+use @keys::scheme_title
 use @theme::link_color
 use @theme::normalize_theme_name
 use @theme::theme_for
@@ -16,8 +21,10 @@ use @view::widgets::status_span_widget
 use @welcome::welcome_action_at
 use @welcome::welcome_action_rect_in_card
 use @welcome::welcome_card_rect
+use @welcome::welcome_keymap_action
+use @welcome::welcome_keymap_card_rect
+use @welcome::welcome_keymap_name
 use @welcome::welcome_quick_action
-use @welcome::welcome_shortcut_cell_rect
 use @welcome::welcome_theme_action
 use @welcome::welcome_theme_card_rect
 use @welcome::welcome_theme_name
@@ -31,7 +38,7 @@ use @welcome::WELCOME_ACTION_SHORTCUTS
 use @welcome::WELCOME_ACTION_H
 use @welcome::WELCOME_PAD
 use @welcome::WELCOME_SECTION_THEME
-use @welcome::WELCOME_SECTION_SHORTCUTS
+use @welcome::WELCOME_SECTION_KEYMAP
 use lxui::color::Color
 use lxui::dsl::boxed
 use lxui::dsl::container
@@ -105,44 +112,6 @@ fn theme_desc(name: str): str {
     return "深色界面"
 }
 
-fn welcome_shortcut_actions(): Vec<str> {
-    let mut v: Vec<str> = Vec::new()
-    v.push("quick_open")
-    v.push("command_palette")
-    v.push("find")
-    v.push("replace")
-    v.push("settings")
-    v.push("toggle_sidebar")
-    v.push("save")
-    v.push("close")
-    return v
-}
-
-fn welcome_shortcut_label(action: str): str {
-    if action == "quick_open" {
-        return "快速打开文件"
-    }
-    if action == "command_palette" {
-        return "命令面板"
-    }
-    if action == "find" {
-        return "当前文件查找"
-    }
-    if action == "replace" {
-        return "当前文件替换"
-    }
-    if action == "settings" {
-        return "打开设置"
-    }
-    if action == "toggle_sidebar" {
-        return "切换侧边栏"
-    }
-    if action == "save" {
-        return "保存文件"
-    }
-    return "关闭标签页"
-}
-
 fn theme_card_widget(ed: &Editor, theme: &Theme, c: WelcomeRect, index: i32): Widget {
     let r = welcome_theme_card_rect(c, index)
     let name = welcome_theme_name(index)
@@ -179,19 +148,50 @@ fn theme_card_widget(ed: &Editor, theme: &Theme, c: WelcomeRect, index: i32): Wi
     return single(ui`<container style="${style}">...${kids}</container>`)
 }
 
-fn shortcut_cell_widget(ed: &Editor, theme: &Theme, c: WelcomeRect, index: i32, actions: &Vec<str>): Widget {
-    let r = welcome_shortcut_cell_rect(c, index)
-    let action = actions[index]
-    let hint = ed.action_hint(action)
-    let mut kids: Vec<Widget> = Vec::new()
-    kids.push(status_span_widget(welcome_shortcut_label(action), theme.foreground.alpha(0.88f32), 12.5f32))
-    if hint.len() > 0usize {
-        let chip = single(ui`<container direction="row" h="20" pl="7" pr="7" items_center justify_center rounded="4" bg="${theme.foreground.alpha(0.07f32)}">...${one(plain_mono_widget(hint, theme.muted_foreground, 11.0f32))}</container>`)
-        kids.push(chip)
-    } else {
-        kids.push(status_span_widget("未绑定", theme.muted_foreground.alpha(0.6f32), 11.0f32))
+fn keymap_desc(name: str): str {
+    if name == "vscode" {
+        return "Visual Studio Code 风格快捷键"
     }
-    let style = Style::row().absolute().left(r.x - c.x).top(r.y - c.y).w(r.w).h(r.h).justify_between().items_center()
+    return "JetBrains / WebStorm 风格快捷键（默认）"
+}
+
+fn keymap_card_widget(ed: &Editor, theme: &Theme, c: WelcomeRect, index: i32): Widget {
+    let r = welcome_keymap_card_rect(c, index)
+    let name = welcome_keymap_name(index)
+    let action = welcome_keymap_action(index)
+    let selected = normalize_scheme_id(ed.keymap_scheme) == name
+    let hovered = ed.welcome_hover == action
+    let mut bg = theme.foreground.alpha(0.045f32)
+    if selected {
+        bg = theme.accent.alpha(0.18f32)
+    } else if hovered {
+        bg = theme.foreground.alpha(0.10f32)
+    }
+    let name_color = if selected { theme.accent } else { theme.foreground }
+    let desc_color = theme.muted_foreground.alpha(0.85f32)
+    let mut hint = ""
+    let base_opt: Keymap? = scheme_keymap(name) or { let _ = e; None }
+    match base_opt {
+        Some(km) => { hint = action_hint(&km, "command_palette") },
+        None => {},
+    }
+    let mut kids: Vec<Widget> = Vec::new()
+    if hint.len() > 0usize {
+        let mut chip_kids: Vec<Widget> = Vec::new()
+        chip_kids.push(plain_mono_widget(hint, theme.muted_foreground, 11.0f32))
+        kids.push(single(ui`<container direction="row" absolute right="15" top="20" h="20" pl="7" pr="7" items_center justify_center rounded="4" bg="${theme.foreground.alpha(0.07f32)}">...${chip_kids}</container>`))
+    }
+    kids.push(single(ui`<container absolute left="15" top="14" w="200" h="20">...${one(status_span_widget(scheme_title(name), name_color, 14.0f32))}</container>`))
+    let mut desc_kids: Vec<Widget> = Vec::new()
+    desc_kids.push(status_span_widget(keymap_desc(name), desc_color, 11.0f32))
+    if selected {
+        desc_kids.push(status_span_widget("当前", theme.accent, 11.0f32))
+    }
+    kids.push(single(ui`<container direction="row" absolute left="15" top="44" gap="6" items_center>...${desc_kids}</container>`))
+    if selected {
+        kids.push(single(ui`<boxed absolute left="10" top="${r.h - 2.0f32}" w="${r.w - 20.0f32}" h="2" bg="${theme.accent}" rounded="1"/>`))
+    }
+    let style = Style::stack().absolute().left(r.x - c.x).top(r.y - c.y).w(r.w).h(r.h).rounded(10.0f32).bg(bg)
     return single(ui`<container style="${style}">...${kids}</container>`)
 }
 
@@ -223,7 +223,7 @@ pub fn build_welcome_panel(ed: &Editor, area_w: f32, area_h: f32, theme: &Theme)
     title_kids.push(single(ui`<container direction="row" w="28" h="28" justify_center items_center rounded="8" bg="${theme.accent.alpha(0.16f32)}">...${logo_kids}</container>`))
     title_kids.push(status_span_widget("欢迎使用 Linc", theme.foreground, 23.0f32))
     card_kids.push(single(ui`<container direction="row" absolute left="${WELCOME_PAD}" top="0" gap="10" items_center>...${title_kids}</container>`))
-    card_kids.push(single(ui`<container direction="row" absolute left="${WELCOME_PAD}" top="40" gap="6" items_center>...${one(status_span_widget("快速选择主题、查看常用快捷键，或从下面的入口开始。", theme.muted_foreground.alpha(0.85f32), 12.5f32))}</container>`))
+    card_kids.push(single(ui`<container direction="row" absolute left="${WELCOME_PAD}" top="40" gap="6" items_center>...${one(status_span_widget("快速选择主题、切换键位方案，或从下面的入口开始。", theme.muted_foreground.alpha(0.85f32), 12.5f32))}</container>`))
 
     card_kids.push(single(ui`<container direction="row" absolute left="${WELCOME_PAD}" top="80">...${one(status_span_widget(WELCOME_SECTION_THEME, theme.muted_foreground, 11.5f32))}</container>`))
     let mut ti = 0i32
@@ -232,12 +232,11 @@ pub fn build_welcome_panel(ed: &Editor, area_w: f32, area_h: f32, theme: &Theme)
         ti = ti + 1i32
     }
 
-    card_kids.push(single(ui`<container direction="row" absolute left="${WELCOME_PAD}" top="204">...${one(status_span_widget(WELCOME_SECTION_SHORTCUTS, theme.muted_foreground, 11.5f32))}</container>`))
-    let actions = welcome_shortcut_actions()
-    let mut si = 0usize
-    while si < actions.len() {
-        card_kids.push(shortcut_cell_widget(ed, theme, card, si as i32, &actions))
-        si = si + 1usize
+    card_kids.push(single(ui`<container direction="row" absolute left="${WELCOME_PAD}" top="204">...${one(status_span_widget(WELCOME_SECTION_KEYMAP, theme.muted_foreground, 11.5f32))}</container>`))
+    let mut ki = 0i32
+    while ki < 2i32 {
+        card_kids.push(keymap_card_widget(ed, theme, card, ki))
+        ki = ki + 1i32
     }
 
     let mut qi = 0i32

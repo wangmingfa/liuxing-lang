@@ -4,6 +4,8 @@
 pub const WELCOME_ACTION_THEME_DARK: str = "theme:dark"
 pub const WELCOME_ACTION_THEME_LIGHT: str = "theme:light"
 pub const WELCOME_ACTION_THEME_CONTRAST: str = "theme:contrast"
+pub const WELCOME_ACTION_KEYMAP_JETBRAINS: str = "keymap:jetbrains"
+pub const WELCOME_ACTION_KEYMAP_VSCODE: str = "keymap:vscode"
 pub const WELCOME_ACTION_OPEN_FOLDER: str = "open_folder"
 pub const WELCOME_ACTION_COMMAND_PALETTE: str = "command_palette"
 pub const WELCOME_ACTION_SHORTCUTS: str = "shortcuts"
@@ -13,15 +15,15 @@ pub const WELCOME_ACTION_DISMISS: str = "dismiss"
 
 pub const WELCOME_VERSION: i32 = 1i32
 pub const WELCOME_SECTION_THEME: str = "主题"
-pub const WELCOME_SECTION_SHORTCUTS: str = "常用快捷键"
+pub const WELCOME_SECTION_KEYMAP: str = "键位方案"
 
 pub const WELCOME_PAD: f32 = 0.0f32
 pub const WELCOME_THEME_TOP: f32 = 100.0f32
 pub const WELCOME_THEME_H: f32 = 82.0f32
 pub const WELCOME_THEME_GAP: f32 = 16.0f32
-pub const WELCOME_SHORTCUT_TOP: f32 = 232.0f32
-pub const WELCOME_SHORTCUT_ROW_H: f32 = 30.0f32
-pub const WELCOME_SHORTCUT_COL_GAP: f32 = 24.0f32
+pub const WELCOME_KEYMAP_TOP: f32 = 226.0f32
+pub const WELCOME_KEYMAP_H: f32 = 82.0f32
+pub const WELCOME_KEYMAP_GAP: f32 = 16.0f32
 pub const WELCOME_ACTION_H: f32 = 32.0f32
 pub const WELCOME_ACTION_GAP: f32 = 10.0f32
 
@@ -50,6 +52,20 @@ pub fn welcome_theme_action(index: i32): str {
         return WELCOME_ACTION_THEME_CONTRAST
     }
     return WELCOME_ACTION_THEME_DARK
+}
+
+pub fn welcome_keymap_name(index: i32): str {
+    if index == 1i32 {
+        return "vscode"
+    }
+    return "jetbrains"
+}
+
+pub fn welcome_keymap_action(index: i32): str {
+    if index == 1i32 {
+        return WELCOME_ACTION_KEYMAP_VSCODE
+    }
+    return WELCOME_ACTION_KEYMAP_JETBRAINS
 }
 
 pub fn welcome_quick_action(index: i32): str {
@@ -130,16 +146,14 @@ pub fn welcome_theme_card_rect(c: WelcomeRect, index: i32): WelcomeRect {
     }
 }
 
-pub fn welcome_shortcut_cell_rect(c: WelcomeRect, index: i32): WelcomeRect {
+pub fn welcome_keymap_card_rect(c: WelcomeRect, index: i32): WelcomeRect {
     let inner_w = c.w - WELCOME_PAD * 2.0f32
-    let cw = (inner_w - WELCOME_SHORTCUT_COL_GAP) * 0.5f32
-    let col = index % 2
-    let row = index / 2
+    let kw = (inner_w - WELCOME_KEYMAP_GAP) * 0.5f32
     return WelcomeRect {
-        x: c.x + WELCOME_PAD + (col as f32) * (cw + WELCOME_SHORTCUT_COL_GAP),
-        y: c.y + WELCOME_SHORTCUT_TOP + (row as f32) * WELCOME_SHORTCUT_ROW_H,
-        w: cw,
-        h: WELCOME_SHORTCUT_ROW_H,
+        x: c.x + WELCOME_PAD + (index as f32) * (kw + WELCOME_KEYMAP_GAP),
+        y: c.y + WELCOME_KEYMAP_TOP,
+        w: kw,
+        h: WELCOME_KEYMAP_H,
     }
 }
 
@@ -161,6 +175,13 @@ pub fn welcome_action_rect_in_card(c: WelcomeRect, action: str): WelcomeRect {
             return welcome_theme_card_rect(c, i)
         }
         i = i + 1i32
+    }
+    let mut ki = 0i32
+    while ki < 2i32 {
+        if welcome_keymap_action(ki) == action {
+            return welcome_keymap_card_rect(c, ki)
+        }
+        ki = ki + 1i32
     }
     let mut qi = 0i32
     while qi < 4i32 {
@@ -194,6 +215,13 @@ pub fn welcome_action_at(area_w: f32, area_h: f32, x: f32, y: f32): str {
             return welcome_theme_action(i)
         }
         i = i + 1i32
+    }
+    let mut ki = 0i32
+    while ki < 2i32 {
+        if rect_contains(welcome_keymap_card_rect(c, ki), x, y) {
+            return welcome_keymap_action(ki)
+        }
+        ki = ki + 1i32
     }
     let mut qi = 0i32
     while qi < 4i32 {

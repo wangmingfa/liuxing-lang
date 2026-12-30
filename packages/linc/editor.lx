@@ -19,6 +19,8 @@ use @cli_install::install_linc_cli
 use @welcome::WELCOME_ACTION_THEME_DARK
 use @welcome::WELCOME_ACTION_THEME_LIGHT
 use @welcome::WELCOME_ACTION_THEME_CONTRAST
+use @welcome::WELCOME_ACTION_KEYMAP_JETBRAINS
+use @welcome::WELCOME_ACTION_KEYMAP_VSCODE
 use @welcome::WELCOME_ACTION_OPEN_FOLDER
 use @welcome::WELCOME_ACTION_COMMAND_PALETTE
 use @welcome::WELCOME_ACTION_SHORTCUTS
@@ -2299,6 +2301,40 @@ impl Editor {
         return changed
     }
 
+    /// 欢迎页切换键位方案：重置按键覆盖并写回配置。
+    fn welcome_select_keymap(&mut self, scheme: str): bool {
+        let sid = normalize_scheme_id(scheme)
+        if sid.len() == 0usize {
+            return false
+        }
+        let base_opt: Keymap? = scheme_keymap(sid) or {
+            self.status = "Keymap scheme error: " + e
+            None
+        }
+        match base_opt {
+            Some(km) => {
+                let changed = self.keymap_scheme != sid
+                self.keymap = km
+                self.keymap_scheme = sid
+                self.keymap_overrides = Vec::new()
+                let mut saved_note = ""
+                if self.config_file.len() > 0usize {
+                    let _ = save_keymap_config(self.config_file, sid, &self.keymap_overrides) or {
+                        saved_note = "Config save failed: " + e
+                        false
+                    }
+                }
+                if saved_note.len() > 0usize {
+                    self.status = saved_note
+                } else {
+                    self.status = "Keymap: " + scheme_title(sid)
+                }
+                return changed
+            },
+            None => { return false },
+        }
+    }
+
     fn install_cli_action(&mut self): bool {
         self.status = install_linc_cli()
         return true
@@ -2325,6 +2361,12 @@ impl Editor {
         }
         if action == WELCOME_ACTION_THEME_CONTRAST {
             return self.welcome_select_theme(THEME_CONTRAST)
+        }
+        if action == WELCOME_ACTION_KEYMAP_JETBRAINS {
+            return self.welcome_select_keymap("jetbrains")
+        }
+        if action == WELCOME_ACTION_KEYMAP_VSCODE {
+            return self.welcome_select_keymap("vscode")
         }
         if action == WELCOME_ACTION_OPEN_FOLDER {
             return self.open_folder_action()

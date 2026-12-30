@@ -22,6 +22,8 @@ use linc::welcome::welcome_action_at
 use linc::welcome::welcome_card_rect
 use linc::welcome::WELCOME_ACTION_DEBUG
 use linc::welcome::WELCOME_ACTION_INSTALL_CLI
+use linc::welcome::WELCOME_ACTION_KEYMAP_JETBRAINS
+use linc::welcome::WELCOME_ACTION_KEYMAP_VSCODE
 use linc::welcome::WELCOME_ACTION_THEME_LIGHT
 use linc::welcome::WELCOME_VERSION
 use linc::view::panels::welcome::welcome_action_at_window
@@ -9771,6 +9773,17 @@ fn check_welcome_page() {
     assert(ed.theme_name == THEME_CONTRAST)
     assert(ed.welcome_action("theme:dark"))
     assert(ed.theme_name == THEME_DARK)
+    // 欢迎页键位方案切换：更新当前键位、重置覆盖并持久化到配置。
+    let jb_palette_hint = ed.action_hint("command_palette")
+    assert(ed.welcome_action(WELCOME_ACTION_KEYMAP_VSCODE))
+    assert(ed.keymap_scheme == "vscode" && ed.keymap_overrides.len() == 0usize)
+    assert(ed.action_hint("command_palette") != jb_palette_hint)
+    let cfg_vscode = load_config_file(ed.config_file) or { let _ = e; panic("unexpected error") }
+    { assert(cfg_vscode.keymap_scheme == "vscode") }
+    assert(ed.welcome_action(WELCOME_ACTION_KEYMAP_JETBRAINS))
+    assert(ed.keymap_scheme == "jetbrains" && ed.action_hint("command_palette") == jb_palette_hint)
+    let cfg_jb = load_config_file(ed.config_file) or { let _ = e; panic("unexpected error") }
+    { assert(cfg_jb.keymap_scheme == "jetbrains") }
     // 只读拦截：文本/保存/查找都不落入隐藏文档；命令面板仍可打开。
     assert(!ed.insert_text("x"))
     assert(!ed.dispatch_action("save"))
@@ -9801,6 +9814,8 @@ fn check_welcome_page() {
     }
     assert(welcome_action_at_window(&ed, dx, dy, ww, wh) == WELCOME_ACTION_DEBUG)
     assert(welcome_action_at(aw, ah, card.x + 4.0f32, card.y + 4.0f32) == "")
+    let r_keymap = welcome_action_rect(aw, ah, WELCOME_ACTION_KEYMAP_VSCODE)
+    assert(welcome_action_at(aw, ah, r_keymap.x + r_keymap.w * 0.5f32, r_keymap.y + r_keymap.h * 0.5f32) == WELCOME_ACTION_KEYMAP_VSCODE)
     assert(ed.set_welcome_hover(WELCOME_ACTION_DEBUG))
     assert(ed.welcome_hover == WELCOME_ACTION_DEBUG)
     let _ = render_frame(&ed, ww, wh, 1.0f32)
