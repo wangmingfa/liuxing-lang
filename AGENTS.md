@@ -161,7 +161,7 @@
 `.github/workflows/ci.yml` 在每次 push / PR 时自动跑全量，本地不再重复：
 
 ```sh
-./scripts/test-fast.sh            # → CI test job：四平台 release + 按套件分片（TEST_SHARDS/TEST_SHARD），TEST_TIMEOUT=300
+./scripts/test-fast.sh            # → CI test job：macOS x86_64/arm64 release（Linux/Windows 暂时注释）+ 按套件分片（TEST_SHARDS/TEST_SHARD），TEST_TIMEOUT=300
 ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-output   # → CI checks job
 ./target/debug/lx reference --check               # → CI checks job
 cargo fmt --check                 # → CI quality job（cargo fmt --all --check，卡死）
@@ -206,7 +206,7 @@ CI 用同一脚本 `TEST_PROFILE=release` + 分片（`TEST_SHARDS/TEST_SHARD`，
 > （其中约 4000 行是重复编译的运行时）→ `cc`。根治要把运行时预编译成静态库，是语言后端重构，
 > 另立条目，别塞进门禁优化。
 
-CI 还会跑 Tree-sitter 语料和 macos-15-intel，本地复现不了，由 CI 兜底。
+CI 还会跑 Tree-sitter 语料和 macos-15-intel（暂时只保留 macOS x86_64 / arm64，Linux/Windows 与 Linux sanitizer 已注释），本地复现不了，由 CI 兜底。
 
 **平台差异要提前想**：CI 的 ubuntu / windows 用的是真 GCC，macOS 是 clang，
 两者对 C99 的宽容度不同。踩过的坑：
