@@ -22,6 +22,9 @@ use lxui::app_runtime::WindowConfig
 use lxui::bitmap::Bitmap
 use lxui::app_runtime::run_app_window
 use lxui::app_runtime::set_hud_enabled
+use lxui::resource::request_window_drag
+use lxui::resource::take_window_drag_request
+use lxpf::window::window_set_movable_current
 use lxui::color::Color
 use lxui::dispatch::dispatch
 use lxui::dispatch::sync_selection_state
@@ -192,6 +195,10 @@ let mut gallery_btn_hits: Vec<GalleryBtnHit> = Vec::new()
 /// 当前构建采用的调色板模式。widget 构建期间由 `build_gallery` 按 `GalleryState.dark_mode` 同步，
 /// 让画廊既有硬编码浅色表面在深色模式下统一切换；渲染时颜色已写入 Widget 样式，不再依赖全局。
 let mut gallery_palette_dark: bool = false
+
+/// 首帧禁用系统原生标题栏拖动：沉浸式标题栏会同时把内容区顶部当标题栏热区，
+/// 导致拖动 HUD/顶部控件时窗口跟着移动；空白顶栏改由 gallery_on_event 显式请求拖窗。
+let mut gallery_window_drag_ready: bool = false
 
 fn c_text(): Color { if gallery_palette_dark { return Color::hex(0xf4f4f5) }; return Color::hex(0x1f2225) }
 fn c_muted(): Color { if gallery_palette_dark { return Color::hex(0xa1a1aa) }; return Color::hex(0x767c82) }
@@ -1837,7 +1844,8 @@ fn build_sidebar(s: &GalleryState, t: &Theme, height: f32, scale: f32): Widget {
     let mode_label = Widget::text(Style::default(), if s.dark_mode { "深色" } else { "浅色" }, 11.0f32, c_muted())
     let mode_switch = state_button(Widget::switch(Style::default(), s.dark_mode), THEME_SWITCH_KEY, s)
     let mode_control = Widget::row(6.0f32, 0.0f32, v2(mode_label, mode_switch))
-    let top_strip = Widget::container(Style::row().w_fill().h(SIDEBAR_TOP_SAFE).pl(84.0f32).pr(14.0f32).items_center(), v1(mode_control))
+    // 开关靠右排布，避开默认停在左上交通灯右侧（x=96）的 FPS HUD。
+    let top_strip = Widget::container(Style::row().w_fill().h(SIDEBAR_TOP_SAFE).pl(184.0f32).pr(14.0f32).items_center(), v1(mode_control))
     let brand_row = Widget::container(Style::row().w_fill().h(SIDEBAR_BRAND_H).px(20.0f32).gap(11.0f32).items_center(), v2(logo, title_col))
     let header = Widget::container(Style::column().w_fill().h(SIDEBAR_HEAD_H).items_start(), v2(top_strip, brand_row))
 
@@ -1959,6 +1967,10 @@ fn build_gallery(s: &GalleryState, t: &Theme, width: f32, height: f32, scale: f3
 }
 
 fn gallery_view(ctx: &mut BuildCtx, s: &mut GalleryState, rt: &mut ThemeRuntime): Widget {
+    if !gallery_window_drag_ready {
+        let _ = window_set_movable_current(0)
+        gallery_window_drag_ready = true
+    }
     let t = gallery_theme(s.dark_mode)
     let snap: &GalleryState = &(*s)
     let root = build_gallery(snap, &t, ctx.width, ctx.height, ctx.scale)
@@ -2100,6 +2112,17 @@ fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
                 return EventOutcome { redraw: true, quit: false }
             }
         } else if ev.mouse_kind == MOUSE_DOWN && ev.mouse_button == MOUSE_BUTTON_LEFT {
+            // 沉浸式顶栏：空白侧栏品牌区/主区顶栏按下时显式请求系统拖窗；
+            // 顶部开关等控件仍交给正常命中流程（HUD 已在 app_runtime 层优先吞掉）。
+            if ev.mouse_x < SIDEBAR_W && ev.mouse_y < SIDEBAR_HEAD_H {
+                if gallery_button_key_at(ev.mouse_x, ev.mouse_y, ev.width, ev.height) == 0u64 {
+                    request_window_drag()
+                    return EventOutcome { redraw: false, quit: false }
+                }
+            } else if ev.mouse_x >= SIDEBAR_W && ev.mouse_y < TOPBAR_H {
+                request_window_drag()
+                return EventOutcome { redraw: false, quit: false }
+            }
             // 滚动条轨道/滑块优先：按下即抓取并跳到指针位置，持续拖动更新偏移。
             if ev.mouse_x >= 0.0f32 && ev.mouse_x < SIDEBAR_W && ev.mouse_y >= SIDEBAR_HEAD_H {
                 let g = nav_scrollbar_geom(s.nav_scroll, ev.height)
@@ -2439,12 +2462,19 @@ fn main() {
         let tsr = hit_rect_for_key(THEME_SWITCH_KEY)
         assert(tsr.width > 0.0f32 && tsr.height > 0.0f32)
         assert(tsr.y < SIDEBAR_TOP_SAFE)
-        assert(tsr.x >= 76.0f32)
+        assert(tsr.x > 170.0f32)
         assert(color_differs(c_page(), gallery_theme(true).background))
+        // 空白顶栏请求原生拖窗；主题开关不会触发窗口拖动。
+        let _ = take_window_drag_request()
+        let _ = gallery_on_event(&mut state, &verify_mouse_ev(MOUSE_DOWN, 170.0f32, 12.0f32))
+        assert(take_window_drag_request())
+        let _ = gallery_on_event(&mut state, &verify_mouse_ev(MOUSE_DOWN, 400.0f32, 20.0f32))
+        assert(take_window_drag_request())
         let light_page = c_page()
         let tsx = tsr.x + tsr.width * 0.5f32
         let tsy = tsr.y + tsr.height * 0.5f32
         let _ = gallery_on_event(&mut state, &verify_mouse_ev(MOUSE_DOWN, tsx, tsy))
+        assert(!take_window_drag_request())
         let _ = gallery_on_event(&mut state, &verify_mouse_ev(MOUSE_UP, tsx, tsy))
         assert(state.dark_mode)
         let dark_root = build_gallery(&state, &gallery_theme(true), WIN_W, WIN_H, 1.0f32)
