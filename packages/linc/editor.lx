@@ -493,16 +493,16 @@ fn global_menu_push_branch_group(
     let mut expanded = open
     if searching {
         expanded = true
-        out.push(TabMenuItem { kind: TAB_MENU_KIND_GROUP_OPEN, action: GLOBAL_MENU_ACT_NONE, label: label, hint: "", enabled: false, checked: false })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_GROUP_OPEN, action: GLOBAL_MENU_ACT_NONE, label: label, hint: "", enabled: false, checked: false, ahead: 0i64, behind: 0i64 })
     } else {
         let hkind = if expanded { TAB_MENU_KIND_GROUP_OPEN } else { TAB_MENU_KIND_GROUP }
-        out.push(TabMenuItem { kind: hkind, action: group_action, label: label, hint: "", enabled: true, checked: false })
+        out.push(TabMenuItem { kind: hkind, action: group_action, label: label, hint: "", enabled: true, checked: false, ahead: 0i64, behind: 0i64 })
     }
     if !expanded {
         return matched.len() > 0usize
     }
     if matched.len() == 0usize {
-        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_NONE, label: empty_label, hint: "", enabled: false, checked: false })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_NONE, label: empty_label, hint: "", enabled: false, checked: false, ahead: 0i64, behind: 0i64 })
         return false
     }
     let mut j = 0usize
@@ -513,7 +513,7 @@ fn global_menu_push_branch_group(
         if mark_current {
             is_current = b.current || (current_branch.len() > 0usize && b.name == current_branch)
         }
-        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: action_base + idx as i32, label: b.name, hint: b.tip, enabled: !is_current, checked: is_current })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: action_base + idx as i32, label: b.name, hint: b.tip, enabled: !is_current, checked: is_current, ahead: b.ahead, behind: b.behind })
         j = j + 1usize
     }
     return true
@@ -1280,10 +1280,10 @@ fn on_global_menu_branches(ed: &mut Editor, out: lxui::task::TaskOutcome<lxui::t
                 ed.global_menu_tags = refs.tags
                 ed.global_menu_recent = refs.recent
                 if ed.global_menu_branches.len() == 0usize && ed.git.branch.len() > 0usize {
-                    ed.global_menu_branches.push(GitBranchInfo { name: ed.git.branch, current: true, tip: "" })
+                    ed.global_menu_branches.push(GitBranchInfo { name: ed.git.branch, current: true, tip: "", ahead: ed.git.ahead, behind: ed.git.behind })
                 }
                 if ed.global_menu_recent.len() == 0usize && ed.git.branch.len() > 0usize {
-                    ed.global_menu_recent.push(GitBranchInfo { name: ed.git.branch, current: true, tip: "" })
+                    ed.global_menu_recent.push(GitBranchInfo { name: ed.git.branch, current: true, tip: "", ahead: ed.git.ahead, behind: ed.git.behind })
                 }
             }
         },
@@ -1321,6 +1321,7 @@ fn on_global_project_push(ed: &mut Editor, out: lxui::task::TaskOutcome<lxui::ta
         TaskOutcome::Ok(o) => {
             if o.code == 0i64 {
                 ed.refresh_git()
+                let _ = ed.schedule_global_branches_refresh()
                 ed.status = "已推送到远程"
             } else {
                 let mut msg = git_output_first_line(o.stdout)
@@ -2669,16 +2670,16 @@ impl Editor {
         let close_hint = self.tab_menu_hint("close")
         let save_hint = self.tab_menu_hint("save")
         let reopen_hint = self.tab_menu_hint("reopen")
-        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_CLOSE, label: "关闭", hint: close_hint, enabled: true, checked: false })
-        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_CLOSE_OTHERS, label: "关闭其他标签", hint: "", enabled: count > 1usize, checked: false })
-        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_CLOSE_RIGHT, label: "关闭右侧标签", hint: "", enabled: idx + 1usize < count, checked: false })
-        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_CLOSE_ALL, label: "关闭全部标签", hint: "", enabled: count > 0usize, checked: false })
-        out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: TAB_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false })
-        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_SAVE, label: "保存", hint: save_hint, enabled: !binary, checked: false })
-        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_COPY_PATH, label: "复制路径", hint: "", enabled: has_path, checked: false })
-        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_COPY_REL_PATH, label: "复制相对路径", hint: "", enabled: has_path, checked: false })
-        out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: TAB_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false })
-        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_REOPEN, label: "重新打开关闭的标签", hint: reopen_hint, enabled: self.closed.len() > 0usize, checked: false })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_CLOSE, label: "关闭", hint: close_hint, enabled: true, checked: false, ahead: 0i64, behind: 0i64 })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_CLOSE_OTHERS, label: "关闭其他标签", hint: "", enabled: count > 1usize, checked: false, ahead: 0i64, behind: 0i64 })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_CLOSE_RIGHT, label: "关闭右侧标签", hint: "", enabled: idx + 1usize < count, checked: false, ahead: 0i64, behind: 0i64 })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_CLOSE_ALL, label: "关闭全部标签", hint: "", enabled: count > 0usize, checked: false, ahead: 0i64, behind: 0i64 })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: TAB_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false, ahead: 0i64, behind: 0i64 })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_SAVE, label: "保存", hint: save_hint, enabled: !binary, checked: false, ahead: 0i64, behind: 0i64 })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_COPY_PATH, label: "复制路径", hint: "", enabled: has_path, checked: false, ahead: 0i64, behind: 0i64 })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_COPY_REL_PATH, label: "复制相对路径", hint: "", enabled: has_path, checked: false, ahead: 0i64, behind: 0i64 })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: TAB_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false, ahead: 0i64, behind: 0i64 })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_REOPEN, label: "重新打开关闭的标签", hint: reopen_hint, enabled: self.closed.len() > 0usize, checked: false, ahead: 0i64, behind: 0i64 })
         return out
     }
 
@@ -2895,52 +2896,52 @@ impl Editor {
 
         // 1. 编辑：撤销/重做 + 剪切/复制/粘贴/全选（二进制预览整组隐藏）。
         if can_edit {
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_UNDO, label: "撤销", hint: self.tab_menu_hint("undo"), enabled: self.docs[idx].history.can_undo(), checked: false })
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_REDO, label: "重做", hint: self.tab_menu_hint("redo"), enabled: self.docs[idx].history.can_redo(), checked: false })
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: EDITOR_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false })
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_CUT, label: "剪切", hint: self.tab_menu_hint("cut"), enabled: has_sel, checked: false })
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_COPY, label: "复制", hint: self.tab_menu_hint("copy"), enabled: has_sel, checked: false })
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_PASTE, label: "粘贴", hint: self.tab_menu_hint("paste"), enabled: self.clipboard.len() > 0usize, checked: false })
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_SELECT_ALL, label: "全选", hint: self.tab_menu_hint("select_all"), enabled: true, checked: false })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_UNDO, label: "撤销", hint: self.tab_menu_hint("undo"), enabled: self.docs[idx].history.can_undo(), checked: false, ahead: 0i64, behind: 0i64 })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_REDO, label: "重做", hint: self.tab_menu_hint("redo"), enabled: self.docs[idx].history.can_redo(), checked: false, ahead: 0i64, behind: 0i64 })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: EDITOR_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false, ahead: 0i64, behind: 0i64 })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_CUT, label: "剪切", hint: self.tab_menu_hint("cut"), enabled: has_sel, checked: false, ahead: 0i64, behind: 0i64 })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_COPY, label: "复制", hint: self.tab_menu_hint("copy"), enabled: has_sel, checked: false, ahead: 0i64, behind: 0i64 })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_PASTE, label: "粘贴", hint: self.tab_menu_hint("paste"), enabled: self.clipboard.len() > 0usize, checked: false, ahead: 0i64, behind: 0i64 })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_SELECT_ALL, label: "全选", hint: self.tab_menu_hint("select_all"), enabled: true, checked: false, ahead: 0i64, behind: 0i64 })
         }
 
         // 2. 代码（LSP）：仅在 LSP 已启用且服务端至少支持其中一项时显示该组。
         let lsp_caps_ok = self.lsp.caps.definition || self.lsp.caps.rename || self.lsp.caps.formatting || self.lsp.caps.code_action
         if self.lsp_enabled && can_edit && lsp_caps_ok {
             if out.len() > 0usize {
-                out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: EDITOR_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false })
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: EDITOR_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false, ahead: 0i64, behind: 0i64 })
             }
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_LSP_DEFINITION, label: "转到定义", hint: self.tab_menu_hint("lsp_definition"), enabled: self.lsp.caps.definition, checked: false })
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_LSP_RENAME, label: "重命名符号", hint: self.tab_menu_hint("lsp_rename"), enabled: self.lsp.caps.rename, checked: false })
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_LSP_FORMAT, label: "格式化文档", hint: self.tab_menu_hint("lsp_format"), enabled: self.lsp.caps.formatting, checked: false })
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_LSP_CODE_ACTION, label: "代码操作", hint: self.tab_menu_hint("lsp_code_action"), enabled: self.lsp.caps.code_action, checked: false })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_LSP_DEFINITION, label: "转到定义", hint: self.tab_menu_hint("lsp_definition"), enabled: self.lsp.caps.definition, checked: false, ahead: 0i64, behind: 0i64 })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_LSP_RENAME, label: "重命名符号", hint: self.tab_menu_hint("lsp_rename"), enabled: self.lsp.caps.rename, checked: false, ahead: 0i64, behind: 0i64 })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_LSP_FORMAT, label: "格式化文档", hint: self.tab_menu_hint("lsp_format"), enabled: self.lsp.caps.formatting, checked: false, ahead: 0i64, behind: 0i64 })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_LSP_CODE_ACTION, label: "代码操作", hint: self.tab_menu_hint("lsp_code_action"), enabled: self.lsp.caps.code_action, checked: false, ahead: 0i64, behind: 0i64 })
         }
 
         // 3. 折叠：仅当右键行本身可折叠时显示，文案随当前折叠状态切换。
         if can_edit && self.docs[idx].fold_end_for(line) > line as i64 {
             if out.len() > 0usize {
-                out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: EDITOR_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false })
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: EDITOR_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false, ahead: 0i64, behind: 0i64 })
             }
             let folded = self.docs[idx].is_folded(line)
             let fold_label = if folded { "展开当前区域" } else { "折叠当前区域" }
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_FOLD_TOGGLE, label: fold_label, hint: "", enabled: true, checked: false })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_FOLD_TOGGLE, label: fold_label, hint: "", enabled: true, checked: false, ahead: 0i64, behind: 0i64 })
         }
 
         // 4. 查找：有非空选区时显示，搜索框自动带入所选内容。
         if has_sel {
             if out.len() > 0usize {
-                out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: EDITOR_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false })
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: EDITOR_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false, ahead: 0i64, behind: 0i64 })
             }
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_SEARCH_SELECTION, label: "搜索所选内容", hint: self.tab_menu_hint("project_search"), enabled: true, checked: false })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_SEARCH_SELECTION, label: "搜索所选内容", hint: self.tab_menu_hint("project_search"), enabled: true, checked: false, ahead: 0i64, behind: 0i64 })
         }
 
         // 5. Git：已保存文件位于 Git 仓库时显示。
         if has_path && self.git.available {
             if out.len() > 0usize {
-                out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: EDITOR_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false })
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: EDITOR_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false, ahead: 0i64, behind: 0i64 })
             }
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_GIT_DIFF, label: "查看与 HEAD 的差异", hint: self.tab_menu_hint("git_diff"), enabled: true, checked: false })
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_GIT_HISTORY, label: "查看文件历史", hint: self.tab_menu_hint("git_history"), enabled: true, checked: false })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_GIT_DIFF, label: "查看与 HEAD 的差异", hint: self.tab_menu_hint("git_diff"), enabled: true, checked: false, ahead: 0i64, behind: 0i64 })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_GIT_HISTORY, label: "查看文件历史", hint: self.tab_menu_hint("git_history"), enabled: true, checked: false, ahead: 0i64, behind: 0i64 })
         }
 
         // 6. 文件与运行：复制路径（已保存文件）+ 运行当前文件 + 检查当前 LX 文件。
@@ -2950,16 +2951,16 @@ impl Editor {
         let file_group = has_path || run_ok || lx_src
         if file_group {
             if out.len() > 0usize {
-                out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: EDITOR_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false })
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: EDITOR_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false, ahead: 0i64, behind: 0i64 })
             }
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_COPY_PATH, label: "复制路径", hint: "", enabled: has_path, checked: false })
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_COPY_REL_PATH, label: "复制相对路径", hint: "", enabled: has_path, checked: false })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_COPY_PATH, label: "复制路径", hint: "", enabled: has_path, checked: false, ahead: 0i64, behind: 0i64 })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_COPY_REL_PATH, label: "复制相对路径", hint: "", enabled: has_path, checked: false, ahead: 0i64, behind: 0i64 })
             if run_ok {
                 let run_hint = if lx_src { self.tab_menu_hint("lx_run") } else { "" }
-                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_RUN_FILE, label: "运行当前文件", hint: run_hint, enabled: true, checked: false })
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_RUN_FILE, label: "运行当前文件", hint: run_hint, enabled: true, checked: false, ahead: 0i64, behind: 0i64 })
             }
             if lx_src {
-                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_CHECK_LX, label: "检查当前 LX 文件", hint: self.tab_menu_hint("lx_check"), enabled: true, checked: false })
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_CHECK_LX, label: "检查当前 LX 文件", hint: self.tab_menu_hint("lx_check"), enabled: true, checked: false, ahead: 0i64, behind: 0i64 })
             }
         }
 
@@ -2967,9 +2968,9 @@ impl Editor {
         let previewable = has_path && preview_kind_for_path(path) != PREVIEW_NONE
         if previewable {
             if out.len() > 0usize {
-                out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: EDITOR_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false })
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: EDITOR_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false, ahead: 0i64, behind: 0i64 })
             }
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_PREVIEW_TOGGLE, label: "切换预览", hint: self.tab_menu_hint("preview_toggle"), enabled: true, checked: false })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_PREVIEW_TOGGLE, label: "切换预览", hint: self.tab_menu_hint("preview_toggle"), enabled: true, checked: false, ahead: 0i64, behind: 0i64 })
         }
         return out
     }
@@ -3218,28 +3219,28 @@ impl Editor {
                 let root = self.recent_workspaces[ri]
                 let name = @workspace::short_name(root)
                 let is_current = root == current
-                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_RECENT_BASE + ri as i32, label: name, hint: "", enabled: true, checked: is_current })
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_RECENT_BASE + ri as i32, label: name, hint: "", enabled: true, checked: is_current, ahead: 0i64, behind: 0i64 })
                 ri = ri + 1usize
             }
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: GLOBAL_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false })
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_OPEN_FOLDER, label: "打开文件夹...", hint: "", enabled: true, checked: false })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: GLOBAL_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false, ahead: 0i64, behind: 0i64 })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_OPEN_FOLDER, label: "打开文件夹...", hint: "", enabled: true, checked: false, ahead: 0i64, behind: 0i64 })
             return out
         }
         if kind == 1usize {
             // 顶部搜索框：首项约定为 SEARCH 行，打开菜单即自动聚焦（输入路由在 keymap 中处理）。
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_SEARCH, action: GLOBAL_MENU_ACT_NONE, label: "", hint: "", enabled: true, checked: false })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_SEARCH, action: GLOBAL_MENU_ACT_NONE, label: "", hint: "", enabled: true, checked: false, ahead: 0i64, behind: 0i64 })
             if !self.git.available {
-                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_NONE, label: "当前目录不是 Git 仓库", hint: "", enabled: false, checked: false })
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_NONE, label: "当前目录不是 Git 仓库", hint: "", enabled: false, checked: false, ahead: 0i64, behind: 0i64 })
                 return out
             }
             let tokens = split_tokens(self.global_menu.search)
             let searching = tokens.len() > 0usize
             if !searching {
-                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_UPDATE_PROJECT, label: "更新项目", hint: "", enabled: true, checked: false })
-                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_COMMIT, label: "提交...", hint: "", enabled: true, checked: false })
-                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_PUSH, label: "推送...", hint: "", enabled: true, checked: false })
-                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_NEW_BRANCH, label: "新建分支...", hint: "", enabled: true, checked: false })
-                out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: GLOBAL_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false })
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_UPDATE_PROJECT, label: "更新项目", hint: "", enabled: true, checked: false, ahead: 0i64, behind: 0i64 })
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_COMMIT, label: "提交...", hint: "", enabled: true, checked: false, ahead: 0i64, behind: 0i64 })
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_PUSH, label: "推送...", hint: "", enabled: true, checked: false, ahead: 0i64, behind: 0i64 })
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_NEW_BRANCH, label: "新建分支...", hint: "", enabled: true, checked: false, ahead: 0i64, behind: 0i64 })
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: GLOBAL_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false, ahead: 0i64, behind: 0i64 })
             }
             let current = self.git.branch
             let mut any = false
@@ -3256,7 +3257,7 @@ impl Editor {
                 any = true
             }
             if searching && !any {
-                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_NONE, label: "没有匹配的分支", hint: "", enabled: false, checked: false })
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_NONE, label: "没有匹配的分支", hint: "", enabled: false, checked: false, ahead: 0i64, behind: 0i64 })
             }
             return out
         }

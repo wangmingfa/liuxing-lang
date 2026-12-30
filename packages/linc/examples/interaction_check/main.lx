@@ -72,6 +72,7 @@ use linc::git::git_staged_count
 use linc::git::git_status_summary
 use linc::git::is_conflict_marker_line
 use linc::git::parse_git_status
+use linc::git::parse_git_branch_menu_refs_shell
 use linc::git::run_shell
 use linc::git::git_branches
 use linc::git::git_commit_body
@@ -483,6 +484,7 @@ use linc::view::chrome::tabs::TAB_CLOSE_W
 use linc::view::chrome::global_bar::global_bar_branch_text
 use linc::view::chrome::global_bar::global_bar_chip_hit
 use linc::view::chrome::global_bar::global_bar_chip_rects
+use linc::view::chrome::global_bar::GLOBAL_CHIP_TOP
 use linc::view::chrome::global_bar::global_bar_project_text
 use linc::view::layout::CHROME_H
 use linc::view::layout::GLOBAL_BAR_CENTER_Y
@@ -4944,7 +4946,7 @@ fn check_git_panels() {
     // 分支列按最长分支名自适应：长分支名不再被固定 14 字截断而产生右侧空白。
     let base_branch_w = git_log_branch_w(&ed, w)
     assert(base_branch_w >= GIT_LOG_BRANCH_MIN_W && base_branch_w <= GIT_LOG_BRANCH_MAX_W)
-    ed.git_branches.push(GitBranchInfo { name: "feat/lxui-transition-enter-exit", current: false, tip: "" })
+    ed.git_branches.push(GitBranchInfo { name: "feat/lxui-transition-enter-exit", current: false, tip: "", ahead: 0i64, behind: 0i64 })
     let long_branch_w = git_log_branch_w(&ed, w)
     assert(long_branch_w > base_branch_w && long_branch_w >= 31.0f32 * 6.0f32 + 53.0f32)
     let _ = ed.git_branches.pop()
@@ -4981,7 +4983,7 @@ fn check_git_panels() {
     assert(bg0.max_scroll == 0i32 && cg0.max_scroll == 0i32 && dg0.max_scroll == 0i32)
     let mut extra = 0usize
     while extra < 12usize {
-        ed.git_branches.push(GitBranchInfo { name: "feat/scroll-" + to_string(extra as i64), current: false, tip: "" })
+        ed.git_branches.push(GitBranchInfo { name: "feat/scroll-" + to_string(extra as i64), current: false, tip: "", ahead: 0i64, behind: 0i64 })
         extra = extra + 1usize
     }
     let bvis = linc::view::git_log::layout::git_log_branch_visible_rows(&ed, h)
@@ -8489,7 +8491,7 @@ fn check_tab_context_menu() {
     let mut tall_items: Vec<TabMenuItem> = Vec::new()
     let mut tall_i = 0usize
     while tall_i < 40usize {
-        tall_items.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: 300i32 + tall_i as i32, label: "Item " + to_string(tall_i as i64), hint: "", enabled: true, checked: false })
+        tall_items.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: 300i32 + tall_i as i32, label: "Item " + to_string(tall_i as i64), hint: "", enabled: true, checked: false, ahead: 0i64, behind: 0i64 })
         tall_i = tall_i + 1usize
     }
     let tall_full_h = tab_menu_height(&tall_items)
@@ -8717,10 +8719,10 @@ fn check_tab_context_menu() {
     let mut cm = tab_menu_state_new()
     assert(!cm.is_open())
     let mut custom: Vec<TabMenuItem> = Vec::new()
-    custom.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: 101i32, label: "Custom A", hint: "Alt+A", enabled: true, checked: false })
-    custom.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: TAB_MENU_ACTION_NONE, label: "", hint: "", enabled: false, checked: false })
-    custom.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: 102i32, label: "Custom B", hint: "", enabled: false, checked: false })
-    custom.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: 103i32, label: "Custom C", hint: "", enabled: true, checked: false })
+    custom.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: 101i32, label: "Custom A", hint: "Alt+A", enabled: true, checked: false, ahead: 0i64, behind: 0i64 })
+    custom.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: TAB_MENU_ACTION_NONE, label: "", hint: "", enabled: false, checked: false, ahead: 0i64, behind: 0i64 })
+    custom.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: 102i32, label: "Custom B", hint: "", enabled: false, checked: false, ahead: 0i64, behind: 0i64 })
+    custom.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: 103i32, label: "Custom C", hint: "", enabled: true, checked: false, ahead: 0i64, behind: 0i64 })
     cm.open_at(7i32, 50.0f32, 60.0f32)
     assert(cm.is_open() && cm.tab_index == 7i32 && cm.hover == -1i32)
     let crect = tab_menu_rect(50.0f32, 60.0f32, 800.0f32, 600.0f32, &custom)
@@ -9022,6 +9024,58 @@ fn check_global_bar() {
     let r = global_bar_chip_rects(&ed)
     assert(r.0 == 72.0f32 && r.2 >= 56.0f32 && r.2 <= 220.0f32)
     assert(r.3 >= r.0 + r.2 + 10.0f32 && r.5 >= 56.0f32 && r.5 <= 320.0f32)
+
+    // 分支 ahead/behind 解析：本地分支相对 upstream 的待 push / 待 pull 数量，
+    // 最近分支沿用同本地分支的 ahead/behind，无 upstream 的分支保持 0。
+    let refs_raw = "*\tmain\tab12\n \tfeature\tab34\n__LINC_REFS_REMOTE__\n__LINC_REFS_TAG__\n__LINC_REFS_REMOTES__\norigin\n__LINC_REFS_RECENT__\ncheckout: moving from main to feature\ncheckout: moving from feature to main\n__LINC_REFS_AHEAD_BEHIND__\nmain 2 1\nfeature 0 3\n__LINC_EXIT__0"
+    let parsed_refs = parse_git_branch_menu_refs_shell(refs_raw)
+    assert(parsed_refs.local.len() == 2usize)
+    assert(parsed_refs.local[0].name == "main" && parsed_refs.local[0].ahead == 2i64 && parsed_refs.local[0].behind == 1i64)
+    assert(parsed_refs.local[1].name == "feature" && parsed_refs.local[1].ahead == 0i64 && parsed_refs.local[1].behind == 3i64)
+    assert(parsed_refs.recent.len() == 2usize)
+    let mut recent_ok = false
+    let mut pr_i = 0usize
+    while pr_i < parsed_refs.recent.len() {
+        if parsed_refs.recent[pr_i].name == "feature" {
+            assert(parsed_refs.recent[pr_i].ahead == 0i64 && parsed_refs.recent[pr_i].behind == 3i64)
+            recent_ok = true
+        }
+        pr_i = pr_i + 1usize
+    }
+    assert(recent_ok)
+    // 顶栏当前分支胶囊：有待 push / 待 pull 时加宽以容纳图标+数字，并实际渲染绿色上行/蓝色下行徽标。
+    let mut ab_ed = Editor::new("/tmp")
+    ab_ed.git.available = true
+    ab_ed.git.branch = "ahead-behind-branch"
+    ab_ed.git.ahead = 0i64
+    ab_ed.git.behind = 0i64
+    let ab_base = global_bar_chip_rects(&ab_ed)
+    ab_ed.git.ahead = 2i64
+    ab_ed.git.behind = 3i64
+    let ab_rects = global_bar_chip_rects(&ab_ed)
+    assert(ab_rects.5 > ab_base.5 + 10.0f32)
+    let ab_bmp = render_frame(&ab_ed, w, h, 1.0f32)
+    let mut ab_green = 0i64
+    let mut ab_blue = 0i64
+    let mut ab_y = GLOBAL_CHIP_TOP as i64
+    while ab_y < (GLOBAL_CHIP_TOP + 24.0f32) as i64 {
+        let mut ab_x = ab_rects.3 as i64
+        while ab_x < (ab_rects.3 + ab_rects.5) as i64 {
+            let pi = ((ab_y * w as i64 + ab_x) * 4i64) as usize
+            let rr = ab_bmp.pixels[pi] as i64
+            let gg = ab_bmp.pixels[pi + 1usize] as i64
+            let bb = ab_bmp.pixels[pi + 2usize] as i64
+            if gg > 120i64 && gg > rr + 30i64 && gg > bb + 20i64 {
+                ab_green = ab_green + 1i64
+            }
+            if bb > 160i64 && bb > rr + 50i64 && bb > gg + 30i64 {
+                ab_blue = ab_blue + 1i64
+            }
+            ab_x = ab_x + 1i64
+        }
+        ab_y = ab_y + 1i64
+    }
+    assert(ab_green > 8i64 && ab_blue > 8i64)
     // 全局顶栏底部 1pt 分隔线与窗口底色不同（全局栏有独立底色）。
     let fr = render_frame(&ed, w, h, 1.0f32)
     let base_i = (((GLOBAL_BAR_H + 2.0f32) as i64 * w as i64 + 1i64) * 4i64) as usize
@@ -9420,7 +9474,7 @@ fn check_global_bar() {
     assert(warm_px > 10i64)
     // 缩写搜索：flt 命中 fix-last-time，且菜单内有 warning 高亮像素。
     // 临时注入分支项避免改变 git 仓库分支总数，影响后续滚动高度断言。
-    ged.global_menu_branches.push(GitBranchInfo { name: "fix-last-time", current: false, tip: "" })
+    ged.global_menu_branches.push(GitBranchInfo { name: "fix-last-time", current: false, tip: "", ahead: 0i64, behind: 0i64 })
     ged.global_menu.search = "flt"
     let flt_items = ged.global_menu_items(1usize)
     let mut found_flt = false
@@ -9452,6 +9506,45 @@ fn check_global_bar() {
         fy = fy + 1i64
     }
     assert(flt_warm > 5i64)
+    let _ = ged.global_menu_branches.pop()
+    // 分支菜单项携带 ahead/behind，并在标签右侧绘制绿色上行/蓝色下行箭头与数字。
+    ged.global_menu_branches.push(GitBranchInfo { name: "ahead-only", current: false, tip: "", ahead: 2i64, behind: 3i64 })
+    ged.global_menu.search = "ahead-only"
+    let ab_items = ged.global_menu_items(1usize)
+    let mut ab_item_idx = -1i32
+    let mut abi = 0usize
+    while abi < ab_items.len() {
+        if ab_items[abi].kind == TAB_MENU_KIND_ITEM && ab_items[abi].label == "ahead-only" {
+            ab_item_idx = abi as i32
+            assert(ab_items[abi].ahead == 2i64 && ab_items[abi].behind == 3i64)
+        }
+        abi = abi + 1usize
+    }
+    assert(ab_item_idx > 0i32)
+    let ab_mrect = tab_menu_rect_w(gr.3, GLOBAL_BAR_H, w, h, &ab_items, ged.global_menu.menu_w)
+    let ab_row_top = ab_mrect.y + tab_menu_rows_top(&ab_items) + (ab_item_idx - 1i32) as f32 * TAB_MENU_ROW_H
+    let ab_mbmp = render_frame(&ged, w, h, 1.0f32)
+    let mut abm_green = 0i64
+    let mut abm_blue = 0i64
+    let mut amy = (ab_row_top + 2.0f32) as i64
+    while amy < (ab_row_top + TAB_MENU_ROW_H - 2.0f32) as i64 {
+        let mut amx = (ab_mrect.x + 1.0f32) as i64
+        while amx < (ab_mrect.x + ab_mrect.w - 1.0f32) as i64 {
+            let pi = ((amy * w as i64 + amx) * 4i64) as usize
+            let rr = ab_mbmp.pixels[pi] as i64
+            let gg = ab_mbmp.pixels[pi + 1usize] as i64
+            let bb = ab_mbmp.pixels[pi + 2usize] as i64
+            if gg > 120i64 && gg > rr + 30i64 && gg > bb + 20i64 {
+                abm_green = abm_green + 1i64
+            }
+            if bb > 160i64 && bb > rr + 50i64 && bb > gg + 30i64 {
+                abm_blue = abm_blue + 1i64
+            }
+            amx = amx + 1i64
+        }
+        amy = amy + 1i64
+    }
+    assert(abm_green > 8i64 && abm_blue > 8i64)
     let _ = ged.global_menu_branches.pop()
     ged.global_menu.search = "feat"
     // 输入过滤后键盘可继续上下选择匹配项。
@@ -9564,7 +9657,7 @@ fn check_global_bar() {
     // 分支很多且窗口较矮：菜单限制高度到窗口内，滚动时复用 lxui `<scroll>` 控件并保持命中/键盘跟随。
     let mut extra_b = 0usize
     while extra_b < 30usize {
-        ged.global_menu_branches.push(GitBranchInfo { name: "bulk/" + to_string(extra_b as i64), current: false, tip: "" })
+        ged.global_menu_branches.push(GitBranchInfo { name: "bulk/" + to_string(extra_b as i64), current: false, tip: "", ahead: 0i64, behind: 0i64 })
         extra_b = extra_b + 1usize
     }
     ged.window_w = 900.0f32

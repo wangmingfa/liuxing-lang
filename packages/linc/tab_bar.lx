@@ -260,6 +260,9 @@ pub struct TabMenuItem {
     pub enabled: bool,
     /// 是否选中项：在行最右侧绘制勾选图标（如项目菜单当前工作区）。
     pub checked: bool,
+    /// 分支相对 upstream 的待推送/待拉取提交数（>0 时在标签右侧绘制箭头+数字，WebStorm 风格）。
+    pub ahead: i64,
+    pub behind: i64,
 }
 
 /// 菜单面板矩形（窗口逻辑坐标）。
@@ -1019,6 +1022,14 @@ fn tab_menu_label_widget(text: str, color: Color, match_color: Color, tokens: &V
     return single(ui`<rich-spans size="${fs}" wrap="false" style="${fit}">...${spans}</rich-spans>`)
 }
 
+/// 分支行的 ahead/behind 徽标：语义色箭头 + 数字（上行绿=待 push，下行蓝=有待 pull 的新提交）。
+fn tab_menu_margin_badge(icon_name: str, count: i64, color: Color): Widget {
+    let mut bk: Vec<Widget> = Vec::new()
+    bk.push(single(ui`<icon src="${icon_name}" size="11" text_color="${color}"/>`))
+    bk.push(tab_menu_span_widget(to_string(count), color, 11.0f32))
+    return single(ui`<container direction="row" gap="2" items_center>...${bk}</container>`)
+}
+
 /// 通用菜单浮层渲染：1px 描边 + 圆角面板 + 可选顶部搜索框 + 分组横线/折叠分组标题 +
 /// 悬停高亮 + 禁用降透明 + 右侧键帽；行列表超出面板高度时复用 lxui `<scroll>` 控件
 /// （由控件按 `scroll_y` 裁剪内容并绘制滚动条），不再手写偏移/滚动条。
@@ -1100,6 +1111,12 @@ pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f3
                     lk.push(single(ui`<boxed w="12" h="12"/>`))
                 }
                 lk.push(tab_menu_label_widget(it.label, color, match_color, &highlight_tokens, 12.5f32))
+                if it.ahead > 0i64 {
+                    lk.push(tab_menu_margin_badge("arrow_up", it.ahead, theme.success))
+                }
+                if it.behind > 0i64 {
+                    lk.push(tab_menu_margin_badge("arrow_down", it.behind, theme.accent))
+                }
                 // 显式 gap 属性同上，避免被 container 默认 gap=0 覆盖。
                 let left_style = Style::row().items_center()
                 rk.push(single(ui`<container style="${left_style}" gap="4">...${lk}</container>`))

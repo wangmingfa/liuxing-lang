@@ -41,6 +41,11 @@ pub const GLOBAL_BRANCH_MAX_W: f32 = 320.0f32
 /// 胶囊内部固定开销：左内边距 8 + 图标 14 + 间距 5 + 文本尾部间距 8 + 箭头 10 + 右内边距 6。
 const GLOBAL_CHIP_FIXED_W: f32 = 51.0f32
 const GLOBAL_CHIP_FONT: f32 = 12.5f32
+/// 分支胶囊内的 ahead/behind 图标与数字（WebStorm 风格：绿色上行=待 push，蓝色下行=待 pull）。
+const GLOBAL_CHIP_MARGIN_ICON: f32 = 11.0f32
+const GLOBAL_CHIP_MARGIN_FONT: f32 = 11.0f32
+const GLOBAL_CHIP_MARGIN_GAP: f32 = 2.0f32
+const GLOBAL_CHIP_CHILD_GAP: f32 = 5.0f32
 
 /// 项目名：远程工作区优先显示远端根名，否则显示本地工作区根名。
 pub fn global_bar_project_text(ed: &Editor): str {
@@ -58,8 +63,27 @@ pub fn global_bar_branch_text(ed: &Editor): str {
     return "无 Git"
 }
 
-fn global_chip_fit_label(text: str, max_w: f32): str {
-    let avail = max_w - GLOBAL_CHIP_FIXED_W
+fn global_chip_margin_badge_w(count: i64): f32 {
+    if count <= 0i64 {
+        return 0.0f32
+    }
+    return GLOBAL_CHIP_MARGIN_ICON + GLOBAL_CHIP_MARGIN_GAP + text_width(to_string(count), GLOBAL_CHIP_MARGIN_FONT, 1.0f32)
+}
+
+/// 分支胶囊内 ahead/behind 徽标占用的额外宽度（每个徽标前还占一个容器 gap）。
+fn global_chip_margin_width(ahead: i64, behind: i64): f32 {
+    let mut w = 0.0f32
+    if ahead > 0i64 {
+        w = w + GLOBAL_CHIP_CHILD_GAP + global_chip_margin_badge_w(ahead)
+    }
+    if behind > 0i64 {
+        w = w + GLOBAL_CHIP_CHILD_GAP + global_chip_margin_badge_w(behind)
+    }
+    return w
+}
+
+fn global_chip_fit_label(text: str, max_w: f32, extra_w: f32): str {
+    let avail = max_w - GLOBAL_CHIP_FIXED_W - extra_w
     if avail <= 0.0f32 {
         return ""
     }
@@ -76,15 +100,15 @@ fn global_chip_fit_label(text: str, max_w: f32): str {
 }
 
 pub fn global_bar_project_label(ed: &Editor): str {
-    return global_chip_fit_label(global_bar_project_text(ed), GLOBAL_PROJECT_MAX_W)
+    return global_chip_fit_label(global_bar_project_text(ed), GLOBAL_PROJECT_MAX_W, 0.0f32)
 }
 
 pub fn global_bar_branch_label(ed: &Editor): str {
-    return global_chip_fit_label(global_bar_branch_text(ed), GLOBAL_BRANCH_MAX_W)
+    return global_chip_fit_label(global_bar_branch_text(ed), GLOBAL_BRANCH_MAX_W, global_chip_margin_width(ed.git.ahead, ed.git.behind))
 }
 
-fn global_chip_width(label: str, max_w: f32): f32 {
-    let mut w = GLOBAL_CHIP_FIXED_W + text_width(label, GLOBAL_CHIP_FONT, 1.0f32)
+fn global_chip_width(label: str, max_w: f32, extra_w: f32): f32 {
+    let mut w = GLOBAL_CHIP_FIXED_W + extra_w + text_width(label, GLOBAL_CHIP_FONT, 1.0f32)
     if w > max_w {
         w = max_w
     }
@@ -96,8 +120,8 @@ fn global_chip_width(label: str, max_w: f32): f32 {
 
 /// 两枚胶囊的窗口矩形：`(项目 x, 项目 y, 项目 w, 分支 x, 分支 y, 分支 w)`。
 pub fn global_bar_chip_rects(ed: &Editor): (f32, f32, f32, f32, f32, f32) {
-    let pw = global_chip_width(global_bar_project_label(ed), GLOBAL_PROJECT_MAX_W)
-    let bw = global_chip_width(global_bar_branch_label(ed), GLOBAL_BRANCH_MAX_W)
+    let pw = global_chip_width(global_bar_project_label(ed), GLOBAL_PROJECT_MAX_W, 0.0f32)
+    let bw = global_chip_width(global_bar_branch_label(ed), GLOBAL_BRANCH_MAX_W, global_chip_margin_width(ed.git.ahead, ed.git.behind))
     let px = GLOBAL_PROJECT_X
     let bx = px + pw + GLOBAL_CHIP_GAP
     return (px, GLOBAL_CHIP_TOP, pw, bx, GLOBAL_CHIP_TOP, bw)
@@ -130,7 +154,23 @@ fn global_chip_span(label: str, color: Color, semibold: bool): Widget {
     return single(ui`<rich-spans size="${GLOBAL_CHIP_FONT}" wrap="false">...${spans}</rich-spans>`)
 }
 
-fn global_chip_widget(label: str, icon_name: str, left: f32, w: f32, hovered: bool, semibold: bool, theme: &Theme): Widget {
+fn global_chip_count_span(label: str, color: Color): Widget {
+    let mut spans: Vec<TextSpan> = Vec::new()
+    let frag = ui`<span text="${label}" color="${color}"/>`
+    for sp in frag {
+        spans.push(sp)
+    }
+    return single(ui`<rich-spans size="${GLOBAL_CHIP_MARGIN_FONT}" wrap="false">...${spans}</rich-spans>`)
+}
+
+fn global_chip_margin_badge(icon_name: str, count: i64, color: Color): Widget {
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(single(ui`<icon src="${icon_name}" size="${GLOBAL_CHIP_MARGIN_ICON}" text_color="${color}"/>`))
+    kids.push(global_chip_count_span(to_string(count), color))
+    return single(ui`<container direction="row" gap="${GLOBAL_CHIP_MARGIN_GAP}" items_center>...${kids}</container>`)
+}
+
+fn global_chip_widget(label: str, icon_name: str, left: f32, w: f32, hovered: bool, semibold: bool, theme: &Theme, ahead: i64, behind: i64): Widget {
     let mut bg: Color? = None
     if hovered {
         bg = Some(theme.foreground.alpha(0.08f32))
@@ -140,8 +180,14 @@ fn global_chip_widget(label: str, icon_name: str, left: f32, w: f32, hovered: bo
     let mut kids: Vec<Widget> = Vec::new()
     kids.push(single(ui`<icon src="${icon_name}" size="14" text_color="${icon_color}"/>`))
     kids.push(global_chip_span(label, text_color, semibold))
+    if ahead > 0i64 {
+        kids.push(global_chip_margin_badge("arrow_up", ahead, theme.success))
+    }
+    if behind > 0i64 {
+        kids.push(global_chip_margin_badge("arrow_down", behind, theme.accent))
+    }
     kids.push(single(ui`<icon src="chevron_down" size="10" text_color="${icon_color}"/>`))
-    return single(ui`<container direction="row" absolute left="${left}" top="${GLOBAL_CHIP_TOP}" w="${w}" h="${GLOBAL_CHIP_H}" pl="8" pr="6" gap="5" items_center rounded="6" bg="${bg}">...${kids}</container>`)
+    return single(ui`<container direction="row" absolute left="${left}" top="${GLOBAL_CHIP_TOP}" w="${w}" h="${GLOBAL_CHIP_H}" pl="8" pr="6" gap="${GLOBAL_CHIP_CHILD_GAP}" items_center rounded="6" bg="${bg}">...${kids}</container>`)
 }
 
 /// 全局项目胶囊是否处于 hover/打开态。
@@ -164,8 +210,8 @@ pub fn build_global_bar_window(ed: &Editor, theme: &Theme, width: f32, x_shift: 
     kids.push(single(ui`<boxed absolute left="0" top="${GLOBAL_BAR_H - 1.0f32}" w="${width}" h="1" bg="${theme.border}"/>`))
     let project_hover = global_bar_project_hovered(ed)
     let branch_hover = global_bar_branch_hovered(ed)
-    kids.push(global_chip_widget(global_bar_project_label(ed), "folder", r.0 + x_shift, r.2, project_hover, true, theme))
-    kids.push(global_chip_widget(global_bar_branch_label(ed), "git_branch", r.3 + x_shift, r.5, branch_hover, false, theme))
+    kids.push(global_chip_widget(global_bar_project_label(ed), "folder", r.0 + x_shift, r.2, project_hover, true, theme, 0i64, 0i64))
+    kids.push(global_chip_widget(global_bar_branch_label(ed), "git_branch", r.3 + x_shift, r.5, branch_hover, false, theme, ed.git.ahead, ed.git.behind))
 
     // 右上角动作按钮（参照 WebStorm）：运行（仅 .sh/.js 活动文件显示）+ 设置。
     let settings_hover = ed.chrome_hover == CHROME_HOVER_SETTINGS

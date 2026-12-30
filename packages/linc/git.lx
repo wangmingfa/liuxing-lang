@@ -911,6 +911,10 @@ pub copy struct GitBranchInfo {
     pub name: str,
     pub current: bool,
     pub tip: str,
+    /// 本地分支相对其 upstream 多出的提交数（待 push）；无 upstream 或其它引用为 0。
+    pub ahead: i64,
+    /// 本地分支相对其 upstream 落后的提交数（待 pull，远端有新提交）；无 upstream 或其它引用为 0。
+    pub behind: i64,
 }
 
 /// 全局顶栏分支菜单一次异步刷新得到的引用集合：最近使用、本地分支、远程分支、标签。
@@ -1085,7 +1089,7 @@ pub fn git_push_command(root: str): str {
 pub fn git_branch_menu_refs_command(root: str): str {
     let local_fmt = sh_quote("--format=%(HEAD)%09%(refname:short)%09%(objectname:short)")
     let ref_fmt = sh_quote("--format=%(refname:short)%09%(objectname:short)")
-    let args = "for-each-ref --sort=-committerdate " + local_fmt + " refs/heads 2>&1; echo __LINC_REFS_REMOTE__; git for-each-ref --sort=-committerdate " + ref_fmt + " refs/remotes 2>&1; echo __LINC_REFS_TAG__; git for-each-ref --sort=-creatordate " + ref_fmt + " refs/tags 2>&1; echo __LINC_REFS_REMOTES__; git remote 2>&1; echo __LINC_REFS_RECENT__; git reflog --format=%gs -n 80 2>&1"
+    let args = "for-each-ref --sort=-committerdate " + local_fmt + " refs/heads 2>&1; echo __LINC_REFS_REMOTE__; git for-each-ref --sort=-committerdate " + ref_fmt + " refs/remotes 2>&1; echo __LINC_REFS_TAG__; git for-each-ref --sort=-creatordate " + ref_fmt + " refs/tags 2>&1; echo __LINC_REFS_REMOTES__; git remote 2>&1; echo __LINC_REFS_RECENT__; git reflog --format=%gs -n 80 2>&1; echo __LINC_REFS_AHEAD_BEHIND__; git for-each-ref --format='%(refname:short)%09%(upstream:short)' refs/heads 2>/dev/null | while read b u; do if [ -n \"$u\" ]; then git rev-list --left-right --count \"$b...$u\" 2>/dev/null | awk -v b=\"$b\" '{print b, $1, $2}'; fi; done"
     return git_shell_command(root, args)
 }
 
@@ -1112,18 +1116,20 @@ pub fn parse_git_branch_menu_refs_shell(text: str): GitBranchMenuRefs {
             section = 3i32
         } else if marker == "__LINC_REFS_RECENT__" {
             section = 4i32
+        } else if marker == "__LINC_REFS_AHEAD_BEHIND__" {
+            section = 5i32
         } else if line.len() > 0usize {
             if section == 0i32 {
                 let parts: Vec<str> = line.split("\t").collect()
                 if parts.len() >= 3usize {
-                    refs.local.push(GitBranchInfo { name: parts[1], current: parts[0].trim() == "*", tip: parts[2] })
+                    refs.local.push(GitBranchInfo { name: parts[1], current: parts[0].trim() == "*", tip: parts[2], ahead: 0i64, behind: 0i64 })
                 }
             } else if section == 1i32 {
                 let parts: Vec<str> = line.split("\t").collect()
                 if parts.len() >= 2usize {
                     let name = parts[0].trim()
                     if name.len() > 0usize && name != "HEAD" && !name.ends_with("/HEAD") && name.contains("/") {
-                        refs.remote.push(GitBranchInfo { name: name, current: false, tip: parts[1] })
+                        refs.remote.push(GitBranchInfo { name: name, current: false, tip: parts[1], ahead: 0i64, behind: 0i64 })
                     }
                 }
             } else if section == 2i32 {
@@ -1131,11 +1137,29 @@ pub fn parse_git_branch_menu_refs_shell(text: str): GitBranchMenuRefs {
                 if parts.len() >= 2usize {
                     let name = parts[0].trim()
                     if name.len() > 0usize {
-                        refs.tags.push(GitBranchInfo { name: name, current: false, tip: parts[1] })
+                        refs.tags.push(GitBranchInfo { name: name, current: false, tip: parts[1], ahead: 0i64, behind: 0i64 })
                     }
                 }
             } else if section == 3i32 {
                 refs.has_remote = true
+            } else if section == 5i32 {
+                // 每行 `branch ahead behind`（分支名不含空白；由 rev-list --left-right --count 生成）。
+                let parts: Vec<str> = line.split(" ").collect()
+                if parts.len() >= 3usize {
+                    let bname = parts[0].trim()
+                    let ah = parse_i64_digits(parts[1].trim())
+                    let bh = parse_i64_digits(parts[2].trim())
+                    if ah >= 0i64 && bh >= 0i64 {
+                        let mut bi = 0usize
+                        while bi < refs.local.len() {
+                            if refs.local[bi].name == bname {
+                                refs.local[bi].ahead = ah
+                                refs.local[bi].behind = bh
+                            }
+                            bi = bi + 1usize
+                        }
+                    }
+                }
             } else if line.starts_with("checkout: moving from ") {
                 // reflog 摘要形如 `checkout: moving from A to B`；取最后一个 ` to ` 之后的目标分支名。
                 let rest = line[22..]
@@ -1178,9 +1202,12 @@ pub fn parse_git_branch_menu_refs_shell(text: str): GitBranchMenuRefs {
         let nm = recent_names[ri]
         let suffix = "/" + nm
         let mut exists = false
+        let mut picked = GitBranchInfo { name: nm, current: false, tip: "", ahead: 0i64, behind: 0i64 }
         let mut i = 0usize
         while i < refs.local.len() {
             if refs.local[i].name == nm {
+                picked = refs.local[i]
+                picked.name = nm
                 exists = true
                 break
             }
@@ -1190,6 +1217,8 @@ pub fn parse_git_branch_menu_refs_shell(text: str): GitBranchMenuRefs {
             i = 0usize
             while i < refs.remote.len() {
                 if refs.remote[i].name.ends_with(suffix) {
+                    picked = refs.remote[i]
+                    picked.name = nm
                     exists = true
                     break
                 }
@@ -1197,7 +1226,7 @@ pub fn parse_git_branch_menu_refs_shell(text: str): GitBranchMenuRefs {
             }
         }
         if exists {
-            refs.recent.push(GitBranchInfo { name: nm, current: false, tip: "" })
+            refs.recent.push(picked)
         }
         ri = ri + 1usize
     }
@@ -1522,7 +1551,7 @@ fn parse_git_branches_output(output: str): Vec<GitBranchInfo> {
         if line.len() > 0usize {
             let parts: Vec<str> = line.split("\t").collect()
             if parts.len() >= 3usize {
-                out.push(GitBranchInfo { name: parts[1], current: parts[0].trim() == "*", tip: parts[2] })
+                out.push(GitBranchInfo { name: parts[1], current: parts[0].trim() == "*", tip: parts[2], ahead: 0i64, behind: 0i64 })
             }
         }
         i = i + 1usize
