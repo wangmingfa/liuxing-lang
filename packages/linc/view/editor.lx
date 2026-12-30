@@ -345,7 +345,7 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
                 for sp in lead {
                     spans.push(sp)
                 }
-                let cf = ui`<span text="..." color="${theme.muted_foreground}" background="${theme.foreground.alpha(0.12f32)}" kind="code"/>`
+                let cf = ui`<span text="..." color="${theme.muted_foreground}" background="${theme.secondary}" kind="code"/>`
                 for sp in cf {
                     spans.push(sp)
                 }

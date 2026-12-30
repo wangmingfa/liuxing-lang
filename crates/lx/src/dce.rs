@@ -12,8 +12,29 @@
 //! 字符串与注释，只会多保留不会误删。开关 `LX_NO_DEADCODE_TRIM=1` 关闭。
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const RUNTIME_END: &str = "/*@runtime-end*/";
+
+/// 有 `.lxpkg` 依赖时临时关闭整单元淘汰：预编译对象可能引用消费方没有直接
+/// 用到的 core 符号，需要保留全部生成单元让链接器解析。
+static FORCE_DISABLED: AtomicUsize = AtomicUsize::new(0);
+
+/// RAII 守卫：作用域内强制关闭 DCE 裁剪（可嵌套计数）。
+pub struct DisableTrimGuard;
+
+impl DisableTrimGuard {
+    pub fn new() -> Self {
+        FORCE_DISABLED.fetch_add(1, Ordering::Relaxed);
+        DisableTrimGuard
+    }
+}
+
+impl Drop for DisableTrimGuard {
+    fn drop(&mut self) {
+        FORCE_DISABLED.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 #[cfg(test)]
 thread_local! {
@@ -25,6 +46,9 @@ thread_local! {
 
 /// 裁剪是否启用：`LX_NO_DEADCODE_TRIM` 设真值（非空且不是 0/false/no）时关闭。
 pub fn trim_enabled() -> bool {
+    if FORCE_DISABLED.load(Ordering::Relaxed) > 0 {
+        return false;
+    }
     #[cfg(test)]
     if TEST_TRIM_DISABLED.with(|off| off.get()) {
         return false;

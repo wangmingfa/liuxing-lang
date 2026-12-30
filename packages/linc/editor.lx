@@ -54,6 +54,7 @@ use @tab_bar::TabMenuItem
 use @tab_bar::TabMenuState
 use @tab_bar::tab_menu_state_new
 use @tab_bar::tab_menu_search_caret_clamped
+use @tab_bar::tab_menu_search_selection_range
 use @tab_bar::tab_menu_search_caret_at
 use @tab_bar::tab_menu_search_box_contains
 use @tab_bar::TAB_MENU_KIND_ITEM
@@ -143,6 +144,7 @@ use @workspace::Workspace
 use @preview::build_preview
 use @preview::empty_preview
 use @preview::preview_kind_for_path
+use @preview::PREVIEW_NONE
 use @preview::preview_kind_name
 use @preview::PreviewDoc
 use @preview::PREVIEW_IMAGE
@@ -319,6 +321,30 @@ pub const TAB_MENU_ACT_COPY_PATH: i32 = 6i32
 pub const TAB_MENU_ACT_COPY_REL_PATH: i32 = 7i32
 pub const TAB_MENU_ACT_REOPEN: i32 = 8i32
 
+/// 编辑器正文右键上下文菜单动作码（0 保留为无动作；由 `editor_menu_items`/`editor_menu_execute` 解释）。
+pub const EDITOR_MENU_ACT_NONE: i32 = 0i32
+pub const EDITOR_MENU_ACT_UNDO: i32 = 1i32
+pub const EDITOR_MENU_ACT_REDO: i32 = 2i32
+pub const EDITOR_MENU_ACT_CUT: i32 = 3i32
+pub const EDITOR_MENU_ACT_COPY: i32 = 4i32
+pub const EDITOR_MENU_ACT_PASTE: i32 = 5i32
+pub const EDITOR_MENU_ACT_SELECT_ALL: i32 = 6i32
+pub const EDITOR_MENU_ACT_LSP_DEFINITION: i32 = 7i32
+pub const EDITOR_MENU_ACT_LSP_RENAME: i32 = 8i32
+pub const EDITOR_MENU_ACT_LSP_FORMAT: i32 = 9i32
+pub const EDITOR_MENU_ACT_LSP_CODE_ACTION: i32 = 10i32
+pub const EDITOR_MENU_ACT_FOLD_TOGGLE: i32 = 11i32
+pub const EDITOR_MENU_ACT_SEARCH_SELECTION: i32 = 12i32
+pub const EDITOR_MENU_ACT_GIT_DIFF: i32 = 13i32
+pub const EDITOR_MENU_ACT_GIT_HISTORY: i32 = 14i32
+pub const EDITOR_MENU_ACT_COPY_PATH: i32 = 15i32
+pub const EDITOR_MENU_ACT_COPY_REL_PATH: i32 = 16i32
+pub const EDITOR_MENU_ACT_RUN_FILE: i32 = 17i32
+pub const EDITOR_MENU_ACT_CHECK_LX: i32 = 18i32
+pub const EDITOR_MENU_ACT_PREVIEW_TOGGLE: i32 = 19i32
+/// 编辑器右键菜单面板宽度（逻辑像素）：容纳较长的分组项文案与右侧快捷键提示。
+pub const EDITOR_MENU_W: f32 = 248.0f32
+
 /// 全局顶栏项目/分支菜单动作码（100+/200+/1000+/2000+/3000+ 分别映射最近项目、本地/远程/标签/最近分支下标）。
 /// 分组标题动作码 300+ 用于折叠/展开「最近/本地/远程/标签」分组，执行后保持菜单打开。
 pub const GLOBAL_MENU_ACT_NONE: i32 = 0i32
@@ -374,16 +400,16 @@ fn global_menu_push_branch_group(
     let mut expanded = open
     if searching {
         expanded = true
-        out.push(TabMenuItem { kind: TAB_MENU_KIND_GROUP_OPEN, action: GLOBAL_MENU_ACT_NONE, label: label, hint: "", enabled: false })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_GROUP_OPEN, action: GLOBAL_MENU_ACT_NONE, label: label, hint: "", enabled: false, checked: false })
     } else {
         let hkind = if expanded { TAB_MENU_KIND_GROUP_OPEN } else { TAB_MENU_KIND_GROUP }
-        out.push(TabMenuItem { kind: hkind, action: group_action, label: label, hint: "", enabled: true })
+        out.push(TabMenuItem { kind: hkind, action: group_action, label: label, hint: "", enabled: true, checked: false })
     }
     if !expanded {
         return matched.len() > 0usize
     }
     if matched.len() == 0usize {
-        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_NONE, label: empty_label, hint: "", enabled: false })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_NONE, label: empty_label, hint: "", enabled: false, checked: false })
         return false
     }
     let mut j = 0usize
@@ -394,8 +420,7 @@ fn global_menu_push_branch_group(
         if mark_current {
             is_current = b.current || (current_branch.len() > 0usize && b.name == current_branch)
         }
-        let item_label = if is_current { "✓ " + b.name } else { b.name }
-        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: action_base + idx as i32, label: item_label, hint: b.tip, enabled: !is_current })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: action_base + idx as i32, label: b.name, hint: b.tip, enabled: !is_current, checked: is_current })
         j = j + 1usize
     }
     return true
@@ -456,6 +481,12 @@ pub fn run_kind_for_path(path: str): str {
     return ""
 }
 
+/// 路径是否为 `.lx` 源文件（与 `lx_run_action` 的扩展名判断保持同一口径）。
+pub fn is_lx_source_path(path: str): bool {
+    let n = path.len()
+    return n >= 3usize && path[n - 3usize] == 46u8 && path[n - 2usize] == 108u8 && path[n - 1usize] == 120u8
+}
+
 /// 取路径最后一段文件名（供运行终端标签标题使用）。
 fn run_file_title(path: str): str {
     let mut i = path.len()
@@ -487,6 +518,89 @@ pub fn next_click_count(last_ms: i64, last_x: f32, last_y: f32, last_count: i32,
         return last_count % 3i32 + 1i32
     }
     return 1i32
+}
+
+fn palette_utf8_next(s: str, pos: usize): usize {
+    let len = s.len()
+    if pos >= len {
+        return len
+    }
+    let mut i = pos + 1usize
+    while i < len && (s[i] & 192u8) == 128u8 {
+        i = i + 1usize
+    }
+    return i
+}
+
+fn palette_utf8_prev(s: str, pos: usize): usize {
+    if pos == 0usize {
+        return 0usize
+    }
+    let mut i = pos - 1usize
+    while i > 0usize && (s[i] & 192u8) == 128u8 {
+        i = i - 1usize
+    }
+    return i
+}
+
+fn palette_clamp_byte(s: str, pos: usize): usize {
+    let mut p = pos
+    if p > s.len() {
+        p = s.len()
+    }
+    while p > 0usize && p < s.len() && (s[p] & 192u8) == 128u8 {
+        p = p - 1usize
+    }
+    return p
+}
+
+fn palette_word_class(b: u8): i32 {
+    if (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 {
+        return 1i32
+    }
+    if b >= 128u8 {
+        return 1i32
+    }
+    if b <= 32u8 {
+        return 0i32
+    }
+    return 2i32
+}
+
+/// 双击选词：返回 `pos` 所在连续词段（字母数字下划线/非 ASCII 归为词，空白和标点各自成段）。
+fn palette_word_bounds(q: str, pos: usize): (usize, usize) {
+    let len = q.len()
+    if len == 0usize {
+        return (0usize, 0usize)
+    }
+    let mut p = palette_clamp_byte(q, pos)
+    if p >= len {
+        p = palette_utf8_prev(q, len)
+    } else if palette_word_class(q[p]) == 0i32 && p > 0usize {
+        let prev = palette_utf8_prev(q, p)
+        if palette_word_class(q[prev]) != 0i32 {
+            p = prev
+        }
+    }
+    let cls = palette_word_class(q[p])
+    let mut ws = p
+    while ws > 0usize {
+        let prev = palette_utf8_prev(q, ws)
+        if palette_word_class(q[prev]) == cls {
+            ws = prev
+        } else {
+            break
+        }
+    }
+    let mut we = palette_utf8_next(q, p)
+    while we < len {
+        if palette_word_class(q[we]) == cls {
+            we = palette_utf8_next(q, we)
+        } else {
+            break
+        }
+    }
+    return (ws, we)
 }
 
 fn lsp_diagnostic_tag(severity: i64): str {
@@ -708,13 +822,17 @@ pub struct Editor {
     pub tab_menu: TabMenuState,
     /// 全局顶栏项目/分支下拉菜单（复用 TabMenuState 状态机；tab_index 0=项目、1=分支）。
     pub global_menu: TabMenuState,
+    /// 编辑器正文右键上下文菜单（复用 TabMenuState 状态机；tab_index 为右键命中的 0 基行号）。
+    pub editor_menu: TabMenuState,
+    /// 右键菜单动作是否刚把文本写入内部剪贴板，待窗口层同步到系统剪贴板（取用后清零）。
+    pub editor_menu_copy_pending: bool,
     /// 全局顶栏分支菜单的分组数据（后台异步刷新，不阻塞送帧）：
     /// 本地分支（含当前分支标记）、远程分支（`origin/...`）、标签、最近使用的分支。
     pub global_menu_branches: Vec<GitBranchInfo>,
     pub global_menu_remotes: Vec<GitBranchInfo>,
     pub global_menu_tags: Vec<GitBranchInfo>,
     pub global_menu_recent: Vec<GitBranchInfo>,
-    /// 分支菜单折叠分组展开态（最近/本地默认展开，远程/标签默认折叠；搜索时自动展开全部匹配分组）。
+    /// 分支菜单折叠分组展开态（仅「最近」默认展开，本地/远程/标签默认折叠；搜索时自动展开全部匹配分组）。
     pub global_menu_recent_open: bool,
     pub global_menu_local_open: bool,
     pub global_menu_remote_open: bool,
@@ -731,6 +849,11 @@ pub struct Editor {
     /// 命令面板/快速打开浮层状态（`palette.lx` 的 `PALETTE_*`）。
     pub palette_kind: i32,
     pub palette_query: str,
+    /// Palette 输入框光标闪烁相位：true 表示显示；输入/打开重置，事件循环每 530ms 翻转。
+    pub palette_caret_on: bool,
+    /// Palette 过滤框光标位置与选区锚点（`palette_query` 的 UTF-8 字节偏移；相等表示无选区）。
+    pub palette_caret: usize,
+    pub palette_sel_anchor: usize,
     pub palette_all: Vec<str>,
     pub palette_items: Vec<str>,
     pub palette_selected: usize,
@@ -1226,12 +1349,14 @@ impl Editor {
             ui_font_weight: 400i32,
             tab_menu: tab_menu_state_new(),
             global_menu: tab_menu_state_new(),
+            editor_menu: tab_menu_state_new(),
+            editor_menu_copy_pending: false,
             global_menu_branches: Vec::new(),
             global_menu_remotes: Vec::new(),
             global_menu_tags: Vec::new(),
             global_menu_recent: Vec::new(),
             global_menu_recent_open: true,
-            global_menu_local_open: true,
+            global_menu_local_open: false,
             global_menu_remote_open: false,
             global_menu_tags_open: false,
             window_w: 1200.0f32,
@@ -1242,6 +1367,9 @@ impl Editor {
             ime_cursor: 0usize,
             palette_kind: PALETTE_NONE,
             palette_query: "",
+            palette_caret_on: true,
+            palette_caret: 0usize,
+            palette_sel_anchor: 0usize,
             palette_all: Vec::new(),
             palette_items: Vec::new(),
             palette_selected: 0usize,
@@ -1844,16 +1972,16 @@ impl Editor {
         let close_hint = self.tab_menu_hint("close")
         let save_hint = self.tab_menu_hint("save")
         let reopen_hint = self.tab_menu_hint("reopen")
-        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_CLOSE, label: "关闭", hint: close_hint, enabled: true })
-        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_CLOSE_OTHERS, label: "关闭其他标签", hint: "", enabled: count > 1usize })
-        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_CLOSE_RIGHT, label: "关闭右侧标签", hint: "", enabled: idx + 1usize < count })
-        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_CLOSE_ALL, label: "关闭全部标签", hint: "", enabled: count > 0usize })
-        out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: TAB_MENU_ACT_NONE, label: "", hint: "", enabled: false })
-        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_SAVE, label: "保存", hint: save_hint, enabled: !binary })
-        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_COPY_PATH, label: "复制路径", hint: "", enabled: has_path })
-        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_COPY_REL_PATH, label: "复制相对路径", hint: "", enabled: has_path })
-        out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: TAB_MENU_ACT_NONE, label: "", hint: "", enabled: false })
-        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_REOPEN, label: "重新打开关闭的标签", hint: reopen_hint, enabled: self.closed.len() > 0usize })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_CLOSE, label: "关闭", hint: close_hint, enabled: true, checked: false })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_CLOSE_OTHERS, label: "关闭其他标签", hint: "", enabled: count > 1usize, checked: false })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_CLOSE_RIGHT, label: "关闭右侧标签", hint: "", enabled: idx + 1usize < count, checked: false })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_CLOSE_ALL, label: "关闭全部标签", hint: "", enabled: count > 0usize, checked: false })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: TAB_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_SAVE, label: "保存", hint: save_hint, enabled: !binary, checked: false })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_COPY_PATH, label: "复制路径", hint: "", enabled: has_path, checked: false })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_COPY_REL_PATH, label: "复制相对路径", hint: "", enabled: has_path, checked: false })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: TAB_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_REOPEN, label: "重新打开关闭的标签", hint: reopen_hint, enabled: self.closed.len() > 0usize, checked: false })
         return out
     }
 
@@ -2049,6 +2177,338 @@ impl Editor {
         return false
     }
 
+    /// 编辑器正文右键菜单：按右键命中的行与当前文档/选区/LSP/Git 状态生成扁平分组菜单。
+    /// 不适用的项禁用，整组不适用的分组直接隐藏；首版不提供二级子菜单。
+    fn editor_menu_items(&self, line: usize): Vec<TabMenuItem> {
+        let mut out: Vec<TabMenuItem> = Vec::new()
+        if !self.has_active() {
+            return out
+        }
+        let idx = self.workspace.active
+        if idx >= self.docs.len() {
+            return out
+        }
+        let binary = self.docs[idx].binary_preview
+        let path = self.docs[idx].path
+        let untitled = self.docs[idx].is_untitled()
+        let has_path = path.len() > 0usize && !untitled
+        let sel_text = self.docs[idx].selected_text()
+        let has_sel = !binary && sel_text.trim().len() > 0usize
+        let can_edit = !binary
+
+        // 1. 编辑：撤销/重做 + 剪切/复制/粘贴/全选（二进制预览整组隐藏）。
+        if can_edit {
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_UNDO, label: "撤销", hint: self.tab_menu_hint("undo"), enabled: self.docs[idx].history.can_undo(), checked: false })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_REDO, label: "重做", hint: self.tab_menu_hint("redo"), enabled: self.docs[idx].history.can_redo(), checked: false })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: EDITOR_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_CUT, label: "剪切", hint: self.tab_menu_hint("cut"), enabled: has_sel, checked: false })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_COPY, label: "复制", hint: self.tab_menu_hint("copy"), enabled: has_sel, checked: false })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_PASTE, label: "粘贴", hint: self.tab_menu_hint("paste"), enabled: self.clipboard.len() > 0usize, checked: false })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_SELECT_ALL, label: "全选", hint: self.tab_menu_hint("select_all"), enabled: true, checked: false })
+        }
+
+        // 2. 代码（LSP）：仅在 LSP 已启用且服务端至少支持其中一项时显示该组。
+        let lsp_caps_ok = self.lsp.caps.definition || self.lsp.caps.rename || self.lsp.caps.formatting || self.lsp.caps.code_action
+        if self.lsp_enabled && can_edit && lsp_caps_ok {
+            if out.len() > 0usize {
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: EDITOR_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false })
+            }
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_LSP_DEFINITION, label: "转到定义", hint: self.tab_menu_hint("lsp_definition"), enabled: self.lsp.caps.definition, checked: false })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_LSP_RENAME, label: "重命名符号", hint: self.tab_menu_hint("lsp_rename"), enabled: self.lsp.caps.rename, checked: false })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_LSP_FORMAT, label: "格式化文档", hint: self.tab_menu_hint("lsp_format"), enabled: self.lsp.caps.formatting, checked: false })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_LSP_CODE_ACTION, label: "代码操作", hint: self.tab_menu_hint("lsp_code_action"), enabled: self.lsp.caps.code_action, checked: false })
+        }
+
+        // 3. 折叠：仅当右键行本身可折叠时显示，文案随当前折叠状态切换。
+        if can_edit && self.docs[idx].fold_end_for(line) > line as i64 {
+            if out.len() > 0usize {
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: EDITOR_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false })
+            }
+            let folded = self.docs[idx].is_folded(line)
+            let fold_label = if folded { "展开当前区域" } else { "折叠当前区域" }
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_FOLD_TOGGLE, label: fold_label, hint: "", enabled: true, checked: false })
+        }
+
+        // 4. 查找：有非空选区时显示，搜索框自动带入所选内容。
+        if has_sel {
+            if out.len() > 0usize {
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: EDITOR_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false })
+            }
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_SEARCH_SELECTION, label: "搜索所选内容", hint: self.tab_menu_hint("project_search"), enabled: true, checked: false })
+        }
+
+        // 5. Git：已保存文件位于 Git 仓库时显示。
+        if has_path && self.git.available {
+            if out.len() > 0usize {
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: EDITOR_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false })
+            }
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_GIT_DIFF, label: "查看与 HEAD 的差异", hint: self.tab_menu_hint("git_diff"), enabled: true, checked: false })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_GIT_HISTORY, label: "查看文件历史", hint: self.tab_menu_hint("git_history"), enabled: true, checked: false })
+        }
+
+        // 6. 文件与运行：复制路径（已保存文件）+ 运行当前文件 + 检查当前 LX 文件。
+        let lx_src = can_edit && is_lx_source_path(path)
+        let run_kind = self.active_run_kind()
+        let run_ok = can_edit && (lx_src || run_kind.len() > 0usize)
+        let file_group = has_path || run_ok || lx_src
+        if file_group {
+            if out.len() > 0usize {
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: EDITOR_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false })
+            }
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_COPY_PATH, label: "复制路径", hint: "", enabled: has_path, checked: false })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_COPY_REL_PATH, label: "复制相对路径", hint: "", enabled: has_path, checked: false })
+            if run_ok {
+                let run_hint = if lx_src { self.tab_menu_hint("lx_run") } else { "" }
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_RUN_FILE, label: "运行当前文件", hint: run_hint, enabled: true, checked: false })
+            }
+            if lx_src {
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_CHECK_LX, label: "检查当前 LX 文件", hint: self.tab_menu_hint("lx_check"), enabled: true, checked: false })
+            }
+        }
+
+        // 7. 预览：当前已保存文件支持派生预览（Markdown/HTML/图片/PDF/Office/表格等）时显示。
+        let previewable = has_path && preview_kind_for_path(path) != PREVIEW_NONE
+        if previewable {
+            if out.len() > 0usize {
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: EDITOR_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false })
+            }
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_PREVIEW_TOGGLE, label: "切换预览", hint: self.tab_menu_hint("preview_toggle"), enabled: true, checked: false })
+        }
+        return out
+    }
+
+    /// 在编辑区右键位置打开上下文菜单：点在现有选区内保留选区，否则先把光标移到点击位置；
+    /// 打开前关闭其他菜单并重置剪贴板同步标记。
+    fn open_editor_menu(&mut self, line: usize, col: usize, x: f32, y: f32): bool {
+        if !self.has_active() {
+            return false
+        }
+        let idx = self.workspace.active
+        if idx >= self.docs.len() {
+            return false
+        }
+        let sel = self.docs[idx].selection
+        let p = Position::new(line, col)
+        let mut keep_sel = false
+        if !sel.is_empty() {
+            let start = sel.start()
+            let end = sel.end()
+            if !p.before(&start) && !end.before(&p) {
+                keep_sel = true
+            }
+        }
+        if !keep_sel {
+            let _ = self.click_at(line, col)
+        }
+        let _ = self.tab_menu.close_menu()
+        let _ = self.global_menu.close_menu()
+        self.terminal_blur()
+        self.editor_focused = true
+        self.editor_menu_copy_pending = false
+        self.editor_menu.open_at(line as i32, x, y)
+        self.editor_menu.menu_w = EDITOR_MENU_W
+        return true
+    }
+
+    fn close_editor_menu(&mut self): bool {
+        self.editor_menu_copy_pending = false
+        return self.editor_menu.close_menu()
+    }
+
+    fn editor_menu_update_hover(&mut self, x: f32, y: f32, window_w: f32, window_h: f32): bool {
+        if !self.editor_menu.open || self.editor_menu.tab_index < 0i32 {
+            return false
+        }
+        let items = self.editor_menu_items(self.editor_menu.tab_index as usize)
+        return self.editor_menu.update_hover(&items, x, y, window_w, window_h)
+    }
+
+    fn editor_menu_contains_pt(&self, x: f32, y: f32, window_w: f32, window_h: f32): bool {
+        if !self.editor_menu.open || self.editor_menu.tab_index < 0i32 {
+            return false
+        }
+        let items = self.editor_menu_items(self.editor_menu.tab_index as usize)
+        return self.editor_menu.contains_pt(&items, x, y, window_w, window_h)
+    }
+
+    fn editor_menu_action_at(&self, x: f32, y: f32, window_w: f32, window_h: f32): i32 {
+        if !self.editor_menu.open || self.editor_menu.tab_index < 0i32 {
+            return EDITOR_MENU_ACT_NONE
+        }
+        let items = self.editor_menu_items(self.editor_menu.tab_index as usize)
+        return self.editor_menu.action_at(&items, x, y, window_w, window_h)
+    }
+
+    fn editor_menu_move(&mut self, delta: i32): bool {
+        if !self.editor_menu.open || self.editor_menu.tab_index < 0i32 {
+            return false
+        }
+        let items = self.editor_menu_items(self.editor_menu.tab_index as usize)
+        return self.editor_menu.move_hover(&items, delta, self.window_w, self.window_h)
+    }
+
+    fn editor_menu_scroll_by(&mut self, dy: f32, window_w: f32, window_h: f32): bool {
+        if !self.editor_menu.open || self.editor_menu.tab_index < 0i32 {
+            return false
+        }
+        let items = self.editor_menu_items(self.editor_menu.tab_index as usize)
+        return self.editor_menu.scroll_by(&items, dy, window_w, window_h)
+    }
+
+    fn editor_menu_activate_hover(&mut self): bool {
+        if !self.editor_menu.open || self.editor_menu.tab_index < 0i32 {
+            return false
+        }
+        let items = self.editor_menu_items(self.editor_menu.tab_index as usize)
+        let act = self.editor_menu.hover_action(&items)
+        if act == EDITOR_MENU_ACT_NONE {
+            return false
+        }
+        return self.editor_menu_execute(act)
+    }
+
+    /// 执行编辑器右键菜单动作（菜单先关闭；复制/剪切类动作置 `editor_menu_copy_pending` 供窗口层写系统剪贴板）。
+    fn editor_menu_execute(&mut self, action: i32): bool {
+        if !self.editor_menu.open {
+            return false
+        }
+        let mut line = 0usize
+        if self.editor_menu.tab_index >= 0i32 {
+            line = self.editor_menu.tab_index as usize
+        }
+        let _ = self.editor_menu.close_menu()
+        if !self.has_active() {
+            return false
+        }
+        let idx = self.workspace.active
+        if idx >= self.docs.len() {
+            return false
+        }
+        let binary = self.docs[idx].binary_preview
+        if action == EDITOR_MENU_ACT_UNDO {
+            return self.undo()
+        }
+        if action == EDITOR_MENU_ACT_REDO {
+            return self.redo()
+        }
+        if action == EDITOR_MENU_ACT_CUT {
+            if binary {
+                return false
+            }
+            let text = self.cut_selection()
+            if text.len() == 0usize {
+                return false
+            }
+            self.editor_menu_copy_pending = true
+            return true
+        }
+        if action == EDITOR_MENU_ACT_COPY {
+            if binary {
+                return false
+            }
+            let text = self.copy_selection()
+            if text.len() == 0usize {
+                return false
+            }
+            self.editor_menu_copy_pending = true
+            return true
+        }
+        if action == EDITOR_MENU_ACT_PASTE {
+            if binary || self.clipboard.len() == 0usize {
+                return false
+            }
+            return self.paste_clipboard()
+        }
+        if action == EDITOR_MENU_ACT_SELECT_ALL {
+            if binary {
+                return false
+            }
+            return self.select_all()
+        }
+        if action == EDITOR_MENU_ACT_LSP_DEFINITION {
+            return self.dispatch_action("lsp_definition")
+        }
+        if action == EDITOR_MENU_ACT_LSP_RENAME {
+            return self.dispatch_action("lsp_rename")
+        }
+        if action == EDITOR_MENU_ACT_LSP_FORMAT {
+            return self.dispatch_action("lsp_format")
+        }
+        if action == EDITOR_MENU_ACT_LSP_CODE_ACTION {
+            return self.dispatch_action("lsp_code_action")
+        }
+        if action == EDITOR_MENU_ACT_FOLD_TOGGLE {
+            return self.toggle_fold_line(line)
+        }
+        if action == EDITOR_MENU_ACT_SEARCH_SELECTION {
+            let raw = self.docs[idx].selected_text()
+            let q = raw.trim()
+            if q.len() == 0usize {
+                return false
+            }
+            let _ = self.open_project_search()
+            self.palette_query = q
+            self.palette_caret = q.len()
+            self.palette_sel_anchor = q.len()
+            self.palette_selected = 0usize
+            self.palette_refresh()
+            self.status = "Project Search: " + q
+            return true
+        }
+        if action == EDITOR_MENU_ACT_GIT_DIFF {
+            return self.dispatch_action("git_diff")
+        }
+        if action == EDITOR_MENU_ACT_GIT_HISTORY {
+            return self.dispatch_action("git_history")
+        }
+        if action == EDITOR_MENU_ACT_COPY_PATH {
+            let p = self.docs[idx].path
+            if p.len() == 0usize {
+                self.status = "No file path to copy"
+                return false
+            }
+            self.clipboard = p
+            self.editor_menu_copy_pending = true
+            self.status = "Copied path: " + p
+            return true
+        }
+        if action == EDITOR_MENU_ACT_COPY_REL_PATH {
+            let p = self.docs[idx].path
+            if p.len() == 0usize {
+                self.status = "No file path to copy"
+                return false
+            }
+            let rel = tab_menu_relative_path(self.workspace.root, p)
+            self.clipboard = rel
+            self.editor_menu_copy_pending = true
+            self.status = "Copied relative path: " + rel
+            return true
+        }
+        if action == EDITOR_MENU_ACT_RUN_FILE {
+            let p = self.docs[idx].path
+            if is_lx_source_path(p) {
+                return self.dispatch_action("lx_run")
+            }
+            return self.dispatch_action("run_file")
+        }
+        if action == EDITOR_MENU_ACT_CHECK_LX {
+            return self.dispatch_action("lx_check")
+        }
+        if action == EDITOR_MENU_ACT_PREVIEW_TOGGLE {
+            return self.dispatch_action("preview_toggle")
+        }
+        return false
+    }
+
+    /// 取出并清零“右键菜单动作待同步系统剪贴板”标记；有内容待同步返回 true。
+    fn editor_menu_take_clipboard_pending(&mut self): bool {
+        if !self.editor_menu_copy_pending {
+            return false
+        }
+        self.editor_menu_copy_pending = false
+        return self.clipboard.len() > 0usize
+    }
+
     /// 全局顶栏项目/分支菜单项：kind 0=项目（最近工作区 + 打开文件夹）；
     /// kind 1=分支（WebStorm 风格：搜索框 + 更新项目/提交/推送/新建分支 + 最近/本地/远程/标签分组）。
     fn global_menu_items(&self, kind: usize): Vec<TabMenuItem> {
@@ -2059,30 +2519,30 @@ impl Editor {
             while ri < self.recent_workspaces.len() {
                 let root = self.recent_workspaces[ri]
                 let name = @workspace::short_name(root)
-                let label = if root == current { "✓ " + name } else { name }
-                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_RECENT_BASE + ri as i32, label: label, hint: "", enabled: true })
+                let is_current = root == current
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_RECENT_BASE + ri as i32, label: name, hint: "", enabled: true, checked: is_current })
                 ri = ri + 1usize
             }
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: GLOBAL_MENU_ACT_NONE, label: "", hint: "", enabled: false })
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_OPEN_FOLDER, label: "打开文件夹…", hint: "", enabled: true })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: GLOBAL_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_OPEN_FOLDER, label: "打开文件夹…", hint: "", enabled: true, checked: false })
             return out
         }
         if kind == 1usize {
             // 顶部搜索框：首项约定为 SEARCH 行，打开菜单即自动聚焦（输入路由在 keymap 中处理）。
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_SEARCH, action: GLOBAL_MENU_ACT_NONE, label: "", hint: "", enabled: true })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_SEARCH, action: GLOBAL_MENU_ACT_NONE, label: "", hint: "", enabled: true, checked: false })
             if !self.git.available {
-                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_NONE, label: "当前目录不是 Git 仓库", hint: "", enabled: false })
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_NONE, label: "当前目录不是 Git 仓库", hint: "", enabled: false, checked: false })
                 return out
             }
             let query = self.global_menu.search.trim()
             let searching = query.len() > 0usize
             let q_lower = query.to_lower()
             if !searching {
-                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_UPDATE_PROJECT, label: "更新项目", hint: "", enabled: true })
-                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_COMMIT, label: "提交…", hint: "", enabled: true })
-                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_PUSH, label: "推送…", hint: "", enabled: true })
-                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_NEW_BRANCH, label: "新建分支…", hint: "", enabled: true })
-                out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: GLOBAL_MENU_ACT_NONE, label: "", hint: "", enabled: false })
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_UPDATE_PROJECT, label: "更新项目", hint: "", enabled: true, checked: false })
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_COMMIT, label: "提交…", hint: "", enabled: true, checked: false })
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_PUSH, label: "推送…", hint: "", enabled: true, checked: false })
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_NEW_BRANCH, label: "新建分支…", hint: "", enabled: true, checked: false })
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: GLOBAL_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false })
             }
             let current = self.git.branch
             let mut any = false
@@ -2099,7 +2559,7 @@ impl Editor {
                 any = true
             }
             if searching && !any {
-                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_NONE, label: "没有匹配的分支", hint: "", enabled: false })
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_NONE, label: "没有匹配的分支", hint: "", enabled: false, checked: false })
             }
             return out
         }
@@ -2114,6 +2574,11 @@ impl Editor {
         let _ = self.tab_menu.close_menu()
         self.global_menu.open_at(kind, x, y)
         if kind == 1i32 {
+            // 每次打开分支菜单都恢复默认分组态：仅「最近」展开，本地/远程/标签折叠。
+            self.global_menu_recent_open = true
+            self.global_menu_local_open = false
+            self.global_menu_remote_open = false
+            self.global_menu_tags_open = false
             self.global_menu.menu_w = GLOBAL_MENU_W
             let _ = self.schedule_global_branches_refresh()
         } else {
@@ -2167,6 +2632,42 @@ impl Editor {
         return self.global_menu.scroll_by(&items, dy, window_w, window_h)
     }
 
+    /// 指针是否落在全局菜单滚动条轨道热区（有溢出时）。
+    fn global_menu_scrollbar_hit(&self, x: f32, y: f32, window_w: f32, window_h: f32): bool {
+        if !self.global_menu.open || self.global_menu.tab_index < 0i32 {
+            return false
+        }
+        let items = self.global_menu_items(self.global_menu.tab_index as usize)
+        return self.global_menu.scrollbar_hit(&items, x, y, window_w, window_h)
+    }
+
+    /// 在全局菜单滚动条上按下并开始拖拽；返回是否接管本次按下。
+    fn global_menu_scrollbar_drag_start(&mut self, x: f32, y: f32, window_w: f32, window_h: f32): bool {
+        if !self.global_menu.open || self.global_menu.tab_index < 0i32 {
+            return false
+        }
+        let items = self.global_menu_items(self.global_menu.tab_index as usize)
+        return self.global_menu.scrollbar_drag_start(&items, x, y, window_w, window_h)
+    }
+
+    /// 拖拽全局菜单滚动条按指针 y 更新滚动偏移；变化返回 true。
+    fn global_menu_scrollbar_drag_to(&mut self, y: f32, window_w: f32, window_h: f32): bool {
+        if !self.global_menu.open || self.global_menu.tab_index < 0i32 {
+            return false
+        }
+        let items = self.global_menu_items(self.global_menu.tab_index as usize)
+        return self.global_menu.scrollbar_drag_to(&items, y, window_w, window_h)
+    }
+
+    /// 结束全局菜单滚动条拖拽并按松开位置刷新悬停高亮；返回是否结束拖拽。
+    fn global_menu_scrollbar_drag_end(&mut self, x: f32, y: f32, window_w: f32, window_h: f32): bool {
+        if !self.global_menu.open || self.global_menu.tab_index < 0i32 {
+            return false
+        }
+        let items = self.global_menu_items(self.global_menu.tab_index as usize)
+        return self.global_menu.scrollbar_drag_end(&items, x, y, window_w, window_h)
+    }
+
     fn global_menu_activate_hover(&mut self): bool {
         if !self.global_menu.open || self.global_menu.tab_index < 0i32 {
             return false
@@ -2184,15 +2685,24 @@ impl Editor {
         return self.global_menu.open && self.global_menu.tab_index == 1i32
     }
 
-    /// 分支菜单搜索光标左移一个 UTF-8 字符；返回是否移动。
+    /// 分支菜单搜索光标左移一个 UTF-8 字符（有选区时先折叠到选区左端）；返回是否移动。
     fn global_menu_caret_left(&mut self): bool {
         if !self.global_menu_search_active() {
             return false
+        }
+        if self.global_menu.search_selecting {
+            let (a, _b) = tab_menu_search_selection_range(&self.global_menu)
+            self.global_menu.search_caret = a
+            self.global_menu.search_sel_anchor = a
+            self.global_menu.search_selecting = false
+            self.global_menu.search_caret_on = true
+            return true
         }
         let q = self.global_menu.search
         let pos = tab_menu_search_caret_clamped(q, self.global_menu.search_caret)
         if pos == 0usize {
             self.global_menu.search_caret = 0usize
+            self.global_menu.search_sel_anchor = 0usize
             return false
         }
         let mut start = pos - 1usize
@@ -2201,22 +2711,32 @@ impl Editor {
         }
         let moved = start != self.global_menu.search_caret
         self.global_menu.search_caret = start
+        self.global_menu.search_sel_anchor = start
         if moved {
             self.global_menu.search_caret_on = true
         }
         return moved
     }
 
-    /// 分支菜单搜索光标右移一个 UTF-8 字符；返回是否移动。
+    /// 分支菜单搜索光标右移一个 UTF-8 字符（有选区时先折叠到选区右端）；返回是否移动。
     fn global_menu_caret_right(&mut self): bool {
         if !self.global_menu_search_active() {
             return false
+        }
+        if self.global_menu.search_selecting {
+            let (_a, b) = tab_menu_search_selection_range(&self.global_menu)
+            self.global_menu.search_caret = b
+            self.global_menu.search_sel_anchor = b
+            self.global_menu.search_selecting = false
+            self.global_menu.search_caret_on = true
+            return true
         }
         let q = self.global_menu.search
         let len = q.len()
         let pos = tab_menu_search_caret_clamped(q, self.global_menu.search_caret)
         if pos >= len {
             self.global_menu.search_caret = len
+            self.global_menu.search_sel_anchor = len
             return false
         }
         let mut next = pos + 1usize
@@ -2225,6 +2745,7 @@ impl Editor {
         }
         let moved = next != self.global_menu.search_caret
         self.global_menu.search_caret = next
+        self.global_menu.search_sel_anchor = next
         if moved {
             self.global_menu.search_caret_on = true
         }
@@ -2243,27 +2764,39 @@ impl Editor {
         }
         let pos = tab_menu_search_caret_at(self.global_menu.anchor_x, self.global_menu.anchor_y, window_w, window_h, &items, self.global_menu.menu_w, self.global_menu.search, x)
         self.global_menu.search_caret = pos
+        self.global_menu.search_sel_anchor = pos
+        self.global_menu.search_selecting = false
         self.global_menu.search_caret_on = true
         return true
     }
 
-    /// 在光标处向分支菜单搜索框插入文本并重置悬停/滚动；打开的分支菜单自动聚焦搜索框，无需点击。
+    /// 在光标/选区处向分支菜单搜索框插入文本并重置悬停/滚动；打开的分支菜单自动聚焦搜索框，无需点击。
     fn global_menu_type_text(&mut self, text: str): bool {
         if !self.global_menu_search_active() || text.len() == 0usize {
             return false
         }
         let old = self.global_menu.search
-        let pos = tab_menu_search_caret_clamped(old, self.global_menu.search_caret)
-        let next = (old[..pos] + text) + old[pos..]
+        let mut start = tab_menu_search_caret_clamped(old, self.global_menu.search_caret)
+        let mut end = start
+        if self.global_menu.search_selecting {
+            let (a, b) = tab_menu_search_selection_range(&self.global_menu)
+            if b > a {
+                start = a
+                end = b
+            }
+        }
+        let next = (old[..start] + text) + old[end..]
         self.global_menu.search = next
-        self.global_menu.search_caret = pos + text.len()
+        self.global_menu.search_caret = start + text.len()
+        self.global_menu.search_sel_anchor = self.global_menu.search_caret
+        self.global_menu.search_selecting = false
         self.global_menu.search_caret_on = true
         self.global_menu.hover = -1i32
         self.global_menu.scroll = 0.0f32
         return true
     }
 
-    /// 删除分支菜单搜索光标前一个 UTF-8 字符（光标在开头不删）并重置悬停/滚动。
+    /// 删除分支菜单搜索选区，或光标前一个 UTF-8 字符（光标在开头不删），并重置悬停/滚动。
     fn global_menu_backspace(&mut self): bool {
         if !self.global_menu_search_active() {
             return false
@@ -2273,21 +2806,64 @@ impl Editor {
         if len == 0usize {
             return false
         }
-        let pos = tab_menu_search_caret_clamped(q, self.global_menu.search_caret)
-        if pos == 0usize {
-            self.global_menu.search_caret = 0usize
-            return false
+        let mut from = tab_menu_search_caret_clamped(q, self.global_menu.search_caret)
+        let mut to = from
+        if self.global_menu.search_selecting {
+            let (a, b) = tab_menu_search_selection_range(&self.global_menu)
+            if b > a {
+                from = a
+                to = b
+            }
         }
-        let mut start = pos - 1usize
-        while start > 0usize && (q[start] & 192u8) == 128u8 {
-            start = start - 1usize
+        if from == to {
+            if to == 0usize {
+                self.global_menu.search_caret = 0usize
+                self.global_menu.search_sel_anchor = 0usize
+                self.global_menu.search_selecting = false
+                return false
+            }
+            from = to - 1usize
+            while from > 0usize && (q[from] & 192u8) == 128u8 {
+                from = from - 1usize
+            }
         }
-        self.global_menu.search = q[..start] + q[pos..]
-        self.global_menu.search_caret = start
+        self.global_menu.search = q[..from] + q[to..]
+        self.global_menu.search_caret = from
+        self.global_menu.search_sel_anchor = from
+        self.global_menu.search_selecting = false
         self.global_menu.search_caret_on = true
         self.global_menu.hover = -1i32
         self.global_menu.scroll = 0.0f32
         return true
+    }
+
+    /// Cmd/Ctrl+A：全选分支菜单搜索框文本（空串仅归位光标）；返回是否处理。
+    fn global_menu_select_all(&mut self): bool {
+        if !self.global_menu_search_active() {
+            return false
+        }
+        let len = self.global_menu.search.len()
+        self.global_menu.search_sel_anchor = 0usize
+        self.global_menu.search_caret = len
+        self.global_menu.search_selecting = len > 0usize
+        self.global_menu.search_caret_on = true
+        return true
+    }
+
+    /// Cmd/Ctrl+Backspace：清空分支菜单搜索框并重置悬停/滚动；返回是否发生删除。
+    fn global_menu_delete_all(&mut self): bool {
+        if !self.global_menu_search_active() {
+            return false
+        }
+        let had = self.global_menu.search.len() > 0usize || self.global_menu.search_selecting
+        self.global_menu.search = ""
+        self.global_menu.search_caret = 0usize
+        self.global_menu.search_sel_anchor = 0usize
+        self.global_menu.search_selecting = false
+        self.global_menu.search_caret_on = true
+        self.global_menu.hover = -1i32
+        self.global_menu.scroll = 0.0f32
+        return had
     }
 
     /// IME 提交文本写入菜单搜索框（预编辑态不单独展示）。
@@ -2362,6 +2938,8 @@ impl Editor {
         let _ = self.lsp_close_completion()
         self.palette_kind = PALETTE_NEW_BRANCH
         self.palette_query = ""
+        self.palette_caret = 0usize
+        self.palette_sel_anchor = 0usize
         self.palette_selected = 0usize
         self.palette_all = Vec::new()
         self.palette_items = Vec::new()
@@ -2421,8 +2999,7 @@ impl Editor {
             } else if g == 3i32 {
                 self.global_menu_tags_open = !self.global_menu_tags_open
             }
-            self.global_menu.hover = -1i32
-            self.global_menu.scroll = 0.0f32
+            // 点击分组仅原地展开/折叠：保留当前 hover 与滚动位置，避免鼠标未移动时高亮背景消失。
             return true
         }
         let _ = self.close_global_menu()
@@ -2472,6 +3049,10 @@ impl Editor {
             let idx = (action - GLOBAL_MENU_ACT_RECENT_BASE) as usize
             if idx < self.recent_workspaces.len() {
                 let root = self.recent_workspaces[idx]
+                // 当前项目已是当前窗口工作区：只关闭下拉面板，不响应重新打开、不拉起新窗口。
+                if root == recent_workspace_abs_root(self.workspace.root) {
+                    return true
+                }
                 return self.open_project_in_new_window(root)
             }
             return false
@@ -2656,6 +3237,26 @@ impl Editor {
                 return false
             }
             ti = ti + 1usize
+        }
+        if self.settings_open {
+            return false
+        }
+        return self.palette_kind == PALETTE_NONE
+    }
+
+    /// 终端插入符是否应显示为聚焦闪烁态：应用在前台且窗口是 key window、
+    /// 当前终端面板可见并持有焦点、终端光标未被 DEC 隐藏、且无设置/命令浮层遮挡。
+    /// 不满足时终端光标仍显示（由绘制层按失焦态常显空心长方形）。
+    fn terminal_caret_focused(&self): bool {
+        if !self.window_active {
+            return false
+        }
+        if self.terminal_active >= self.terminals.len() {
+            return false
+        }
+        let term = &self.terminals[self.terminal_active]
+        if !term.visible || !term.focused || !term.model.cursor_visible {
+            return false
         }
         if self.settings_open {
             return false
@@ -3128,6 +3729,7 @@ impl Editor {
     }
 
     fn palette_refresh(&mut self) {
+        self.palette_caret_on = true
         let q = self.palette_query
         let mut items: Vec<str> = Vec::new()
         if self.palette_kind == PALETTE_QUICK_OPEN {
@@ -3243,6 +3845,8 @@ impl Editor {
     fn open_quick_open(&mut self): bool {
         self.palette_kind = PALETTE_QUICK_OPEN
         self.palette_query = ""
+        self.palette_caret = 0usize
+        self.palette_sel_anchor = 0usize
         self.palette_selected = 0usize
         self.palette_all = collect_files(self.workspace.root, 1000usize)
         self.palette_refresh()
@@ -3266,6 +3870,8 @@ impl Editor {
         let _ = self.lsp_close_completion()
         self.palette_kind = PALETTE_RENAME
         self.palette_query = ""
+        self.palette_caret = 0usize
+        self.palette_sel_anchor = 0usize
         self.palette_selected = 0usize
         self.palette_all = Vec::new()
         self.palette_items = Vec::new()
@@ -3306,6 +3912,8 @@ impl Editor {
         let _ = self.lsp_close_completion()
         self.palette_kind = PALETTE_DIAGNOSTICS
         self.palette_query = ""
+        self.palette_caret = 0usize
+        self.palette_sel_anchor = 0usize
         self.palette_selected = 0usize
         self.palette_all = Vec::new()
         self.palette_items = Vec::new()
@@ -3319,6 +3927,8 @@ impl Editor {
     fn open_command_palette(&mut self): bool {
         self.palette_kind = PALETTE_COMMANDS
         self.palette_query = ""
+        self.palette_caret = 0usize
+        self.palette_sel_anchor = 0usize
         self.palette_selected = 0usize
         self.palette_all = command_ids()
         let mut pi = 0usize
@@ -3394,6 +4004,8 @@ impl Editor {
     fn open_project_search(&mut self): bool {
         self.palette_kind = PALETTE_PROJECT_SEARCH
         self.palette_query = ""
+        self.palette_caret = 0usize
+        self.palette_sel_anchor = 0usize
         self.reset_search_options()
         self.palette_selected = 0usize
         self.palette_all = collect_files(self.workspace.root, 1000usize)
@@ -3406,6 +4018,8 @@ impl Editor {
     fn open_project_replace(&mut self): bool {
         self.palette_kind = PALETTE_PROJECT_REPLACE
         self.palette_query = ""
+        self.palette_caret = 0usize
+        self.palette_sel_anchor = 0usize
         self.replace_text = ""
         self.replace_field = false
         self.reset_search_options()
@@ -3423,6 +4037,8 @@ impl Editor {
         }
         self.palette_kind = PALETTE_NONE
         self.palette_query = ""
+        self.palette_caret = 0usize
+        self.palette_sel_anchor = 0usize
         self.replace_text = ""
         self.replace_field = false
         self.reset_search_options()
@@ -3445,6 +4061,35 @@ impl Editor {
         return true
     }
 
+    fn palette_sync_offsets(&mut self) {
+        let q = self.palette_query
+        let len = q.len()
+        let mut c = self.palette_caret
+        if c > len {
+            c = len
+        }
+        c = palette_clamp_byte(q, c)
+        self.palette_caret = c
+        let mut a = self.palette_sel_anchor
+        if a > len {
+            a = len
+        }
+        a = palette_clamp_byte(q, a)
+        self.palette_sel_anchor = a
+    }
+
+    fn palette_selection_range(&self): (usize, usize) {
+        let q = self.palette_query
+        let mut a = palette_clamp_byte(q, self.palette_sel_anchor)
+        let mut b = palette_clamp_byte(q, self.palette_caret)
+        if a > b {
+            let tmp = a
+            a = b
+            b = tmp
+        }
+        return (a, b)
+    }
+
     fn palette_type_text(&mut self, text: str): bool {
         if self.palette_kind == PALETTE_NONE {
             return false
@@ -3453,8 +4098,16 @@ impl Editor {
             self.replace_text = self.replace_text + text
             return true
         }
-        self.palette_query = self.palette_query + text
+        self.palette_sync_offsets()
+        let q = self.palette_query
+        let (s, e) = self.palette_selection_range()
+        let mut next = q[..s] + text + q[e..]
+        self.palette_query = next
+        let pos = s + text.len()
+        self.palette_caret = pos
+        self.palette_sel_anchor = pos
         self.palette_selected = 0usize
+        self.palette_caret_on = true
         self.palette_refresh()
         return true
     }
@@ -3468,24 +4121,175 @@ impl Editor {
                 return false
             }
             let r = self.replace_text
-            let mut start = r.len() - 1usize
-            while start > 0usize && (r[start] & 192u8) == 128u8 {
-                start = start - 1usize
-            }
+            let start = palette_utf8_prev(r, r.len())
             self.replace_text = r[..start]
             return true
         }
-        if self.palette_query.len() == 0 {
+        self.palette_sync_offsets()
+        let q = self.palette_query
+        let (s, e) = self.palette_selection_range()
+        let mut from = s
+        let mut to = e
+        if from == to {
+            if to == 0usize {
+                return false
+            }
+            from = palette_utf8_prev(q, to)
+        }
+        if from == to {
             return false
         }
-        let q = self.palette_query
-        let mut start = q.len() - 1usize
-        while start > 0usize && (q[start] & 192u8) == 128u8 {
-            start = start - 1usize
+        self.palette_query = q[..from] + q[to..]
+        self.palette_caret = from
+        self.palette_sel_anchor = from
+        self.palette_selected = 0usize
+        self.palette_caret_on = true
+        self.palette_refresh()
+        return true
+    }
+
+    fn palette_delete_forward(&mut self): bool {
+        if self.palette_kind == PALETTE_NONE || self.is_replace_field_active() {
+            return false
         }
-        self.palette_query = q[..start]
+        self.palette_sync_offsets()
+        let q = self.palette_query
+        let (s, e) = self.palette_selection_range()
+        let mut from = s
+        let mut to = e
+        if from == to {
+            if to >= q.len() {
+                return false
+            }
+            to = palette_utf8_next(q, from)
+        }
+        if from == to {
+            return false
+        }
+        self.palette_query = q[..from] + q[to..]
+        self.palette_caret = from
+        self.palette_sel_anchor = from
+        self.palette_selected = 0usize
+        self.palette_caret_on = true
+        self.palette_refresh()
+        return true
+    }
+
+    fn palette_select_all(&mut self): bool {
+        if self.palette_kind == PALETTE_NONE || self.is_replace_field_active() {
+            return false
+        }
+        self.palette_sync_offsets()
+        self.palette_sel_anchor = 0usize
+        self.palette_caret = self.palette_query.len()
+        self.palette_caret_on = true
+        return true
+    }
+
+    fn palette_delete_all(&mut self): bool {
+        if self.palette_kind == PALETTE_NONE {
+            return false
+        }
+        if self.is_replace_field_active() {
+            let had = self.replace_text.len() > 0usize
+            self.replace_text = ""
+            return had
+        }
+        let had = self.palette_query.len() > 0usize || self.palette_sel_anchor != self.palette_caret
+        self.palette_query = ""
+        self.palette_caret = 0usize
+        self.palette_sel_anchor = 0usize
         self.palette_selected = 0usize
         self.palette_refresh()
+        return had
+    }
+
+    fn palette_move_caret(&mut self, delta: i64, extend: bool): bool {
+        if self.palette_kind == PALETTE_NONE || self.is_replace_field_active() {
+            return false
+        }
+        self.palette_sync_offsets()
+        let q = self.palette_query
+        let old_caret = self.palette_caret
+        let old_anchor = self.palette_sel_anchor
+        let mut next = old_caret
+        if delta < 0i64 {
+            next = palette_utf8_prev(q, old_caret)
+        } else if delta > 0i64 {
+            next = palette_utf8_next(q, old_caret)
+        }
+        if extend {
+            if old_anchor == old_caret {
+                self.palette_sel_anchor = old_caret
+            }
+        } else {
+            self.palette_sel_anchor = next
+        }
+        self.palette_caret = next
+        self.palette_caret_on = true
+        return old_caret != next || old_anchor != self.palette_sel_anchor
+    }
+
+    fn palette_caret_to(&mut self, target: usize, extend: bool): bool {
+        if self.palette_kind == PALETTE_NONE || self.is_replace_field_active() {
+            return false
+        }
+        self.palette_sync_offsets()
+        let q = self.palette_query
+        let old_caret = self.palette_caret
+        let old_anchor = self.palette_sel_anchor
+        let mut next = target
+        if next > q.len() {
+            next = q.len()
+        }
+        if extend {
+            if old_anchor == old_caret {
+                self.palette_sel_anchor = old_caret
+            }
+        } else {
+            self.palette_sel_anchor = next
+        }
+        self.palette_caret = next
+        self.palette_caret_on = true
+        return old_caret != next || old_anchor != self.palette_sel_anchor
+    }
+
+    fn palette_mouse_down(&mut self, pos: usize, shift: bool, click_count: i32): bool {
+        if self.palette_kind == PALETTE_NONE || self.is_replace_field_active() {
+            return false
+        }
+        self.palette_sync_offsets()
+        let q = self.palette_query
+        let p = palette_clamp_byte(q, pos)
+        if click_count >= 3i32 {
+            self.palette_sel_anchor = 0usize
+            self.palette_caret = q.len()
+        } else if click_count == 2i32 {
+            let (ws, we) = palette_word_bounds(q, p)
+            self.palette_sel_anchor = ws
+            self.palette_caret = we
+        } else if shift {
+            self.palette_caret = p
+        } else {
+            self.palette_caret = p
+            self.palette_sel_anchor = p
+        }
+        self.palette_caret_on = true
+        return true
+    }
+
+    fn palette_drag_to(&mut self, pos: usize): bool {
+        if self.palette_kind == PALETTE_NONE || self.is_replace_field_active() {
+            return false
+        }
+        self.palette_sync_offsets()
+        let q = self.palette_query
+        let p = palette_clamp_byte(q, pos)
+        if p == self.palette_caret {
+            return false
+        }
+        self.palette_caret = p
+        self.palette_caret_on = true
         return true
     }
 
@@ -4576,6 +5380,14 @@ impl Editor {
                 Key::Enter => { return self.palette_accept() },
                 Key::Escape => { return self.close_palette() },
                 Key::Backspace => { return self.palette_backspace() },
+                Key::Delete => { return self.palette_delete_forward() },
+                Key::Left => { return self.palette_move_caret(-1i64, shift) },
+                Key::Right => { return self.palette_move_caret(1i64, shift) },
+                Key::Home => { return self.palette_caret_to(0usize, shift) },
+                Key::End => {
+                    let len = self.palette_query.len()
+                    return self.palette_caret_to(len, shift)
+                },
                 Key::Up => { return self.palette_move(-1i64) },
                 Key::Down => { return self.palette_move(1i64) },
                 Key::Tab => { return self.palette_toggle_field() },
@@ -5551,6 +6363,8 @@ impl Editor {
         let _ = self.lsp_close_completion()
         self.palette_kind = PALETTE_GIT_STATUS
         self.palette_query = ""
+        self.palette_caret = 0usize
+        self.palette_sel_anchor = 0usize
         self.palette_selected = 0usize
         self.palette_all = Vec::new()
         self.palette_items = Vec::new()
@@ -5574,6 +6388,8 @@ impl Editor {
         self.git_diff_lines = lines
         self.palette_kind = PALETTE_GIT_DIFF
         self.palette_query = ""
+        self.palette_caret = 0usize
+        self.palette_sel_anchor = 0usize
         self.palette_selected = 0usize
         self.palette_all = Vec::new()
         self.palette_items = Vec::new()
@@ -5618,6 +6434,8 @@ impl Editor {
         let _ = self.lsp_close_completion()
         self.palette_kind = PALETTE_COMMIT
         self.palette_query = ""
+        self.palette_caret = 0usize
+        self.palette_sel_anchor = 0usize
         self.palette_selected = 0usize
         self.palette_all = Vec::new()
         self.palette_items = Vec::new()
@@ -5742,6 +6560,8 @@ impl Editor {
         self.git_history_path = rel
         self.palette_kind = PALETTE_GIT_HISTORY
         self.palette_query = ""
+        self.palette_caret = 0usize
+        self.palette_sel_anchor = 0usize
         self.palette_selected = 0usize
         self.palette_all = labels
         self.palette_items = Vec::new()
@@ -5959,9 +6779,7 @@ impl Editor {
             self.status = "LX: save the file first"
             return false
         }
-        let plen = path.len()
-        let is_lx = plen >= 3usize && path[plen - 3usize] == 46u8 && path[plen - 2usize] == 108u8 && path[plen - 1usize] == 120u8
-        if !is_lx {
+        if !is_lx_source_path(path) {
             self.status = "LX: active file is not .lx"
             return false
         }
@@ -6434,7 +7252,7 @@ impl Editor {
 
     /// 完整修饰键快捷键：`cmd`/`ctrl`/`alt`/`shift` + 字符键。
     fn shortcut_ex(&mut self, cmd: bool, ctrl: bool, alt: bool, shift: bool, key: char): bool {
-        let sc = Shortcut { cmd: cmd, ctrl: ctrl, alt: alt, shift: shift, key: key }
+        let sc = Shortcut { cmd: cmd, ctrl: ctrl, alt: alt, shift: shift, key: key, backspace: false }
         return self.handle_shortcut(&sc)
     }
 
@@ -6826,7 +7644,7 @@ impl Editor {
     fn set_mouse_hover(&mut self, line: i64, col: i64, mx: f32, my: f32): bool {
         let mut valid = line >= 0i64 && col >= 0i64 && self.lsp_enabled && self.lsp.caps.hover && self.has_active()
         if valid {
-            if self.settings_open || self.palette_kind != PALETTE_NONE || self.tab_menu.open || self.lsp_completion_open || self.lsp_signature.len() > 0usize {
+            if self.settings_open || self.palette_kind != PALETTE_NONE || self.tab_menu.open || self.editor_menu.open || self.lsp_completion_open || self.lsp_signature.len() > 0usize {
                 valid = false
             }
         }
@@ -7049,6 +7867,8 @@ impl Editor {
         self.lsp_symbol_entries = Vec::new()
         self.palette_kind = PALETTE_SYMBOLS
         self.palette_query = ""
+        self.palette_caret = 0usize
+        self.palette_sel_anchor = 0usize
         self.palette_selected = 0usize
         self.palette_all = Vec::new()
         self.palette_items = Vec::new()
@@ -7463,6 +8283,8 @@ impl Editor {
             let _ = self.lsp_close_completion()
             self.palette_kind = PALETTE_CODE_ACTIONS
             self.palette_query = ""
+            self.palette_caret = 0usize
+            self.palette_sel_anchor = 0usize
             self.palette_selected = 0usize
             self.palette_all = Vec::new()
             self.palette_items = Vec::new()
@@ -7758,6 +8580,8 @@ impl Editor {
                 let _ = self.lsp_close_completion()
                 self.palette_kind = PALETTE_SYMBOLS
                 self.palette_query = ""
+                self.palette_caret = 0usize
+                self.palette_sel_anchor = 0usize
                 self.palette_selected = 0usize
                 self.palette_all = Vec::new()
                 self.palette_items = Vec::new()

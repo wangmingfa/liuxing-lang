@@ -11,6 +11,8 @@
 use @color::Color
 use @style::Style
 use @theme::Theme
+use @widget::SpanKind
+use @widget::TextSpan
 use @widget::Widget
 
 /// 输入框配置：尺寸、圆角、内边距、字体/图标与各状态配色。
@@ -34,6 +36,7 @@ pub copy struct InputConfig {
     pub focus_border: Color,
     pub text_color: Color,
     pub placeholder_color: Color,
+    pub selection_bg: Color,
     pub icon_color: Color,
 }
 
@@ -57,6 +60,7 @@ pub fn input_config_theme(theme: &Theme): InputConfig {
         focus_border: theme.accent,
         text_color: theme.foreground,
         placeholder_color: theme.muted_foreground,
+        selection_bg: theme.selection,
         icon_color: theme.muted_foreground,
     }
 }
@@ -70,6 +74,21 @@ pub fn input_box(
     icon: str,
     hovered: bool,
     focused: bool,
+): Widget {
+    return input_box_selected(config, text, placeholder, icon, hovered, focused, 0usize, 0usize)
+}
+
+/// 带选区高亮的输入框皮肤：`sel_start..sel_end` 为 `text` 的 UTF-8 字节区间，
+/// 选中片段使用 `config.selection_bg` 作背景，其余外观与 `input_box` 完全一致。
+pub fn input_box_selected(
+    config: &InputConfig,
+    text: str,
+    placeholder: str,
+    icon: str,
+    hovered: bool,
+    focused: bool,
+    sel_start: usize,
+    sel_end: usize,
 ): Widget {
     let mut bg = config.bg
     let mut border = config.border
@@ -96,7 +115,35 @@ pub fn input_box(
         color = config.text_color
     }
     // 文本行盒取字号高度，让占位符/输入值的可见字形与前置图标在行内垂直居中。
-    kids.push(Widget::text(Style::default().h(config.font_size), shown, config.font_size, color))
+    let mut s0 = sel_start
+    let mut s1 = sel_end
+    if s0 > s1 {
+        let tmp = s0
+        s0 = s1
+        s1 = tmp
+    }
+    if s0 > text.len() {
+        s0 = text.len()
+    }
+    if s1 > text.len() {
+        s1 = text.len()
+    }
+    if text.len() > 0usize && s1 > s0 {
+        let mut spans: Vec<TextSpan> = Vec::new()
+        if s0 > 0usize {
+            spans.push(TextSpan { text: text[..s0], color: color, bold: false, underline: false, background: None, italic: false, strike: false, kind: SpanKind::Text })
+        }
+        spans.push(TextSpan { text: text[s0..s1], color: color, bold: false, underline: false, background: Some(config.selection_bg), italic: false, strike: false, kind: SpanKind::Text })
+        if s1 < text.len() {
+            spans.push(TextSpan { text: text[s1..], color: color, bold: false, underline: false, background: None, italic: false, strike: false, kind: SpanKind::Text })
+        }
+        let mut tw = Widget::rich_spans(spans, config.font_size, false, 0u32)
+        let text_style = Style::default().h(config.font_size)
+        tw.style = text_style
+        kids.push(tw)
+    } else {
+        kids.push(Widget::text(Style::default().h(config.font_size), shown, config.font_size, color))
+    }
     return Widget::container(style, kids)
 }
 

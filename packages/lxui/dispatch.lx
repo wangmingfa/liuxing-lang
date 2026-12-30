@@ -20,6 +20,18 @@ use @event::KeyHolder
 use @control_route::route_controls
 use @event::MouseButton
 use @event::Shortcut
+use @event::ScrollbarMemo
+use @scrollbar::ScrollbarGeometry
+use @scrollbar::SCROLLBAR_AXIS_VERTICAL
+use @scrollbar::scrollbar_geom_vertical
+use @scrollbar::scrollbar_geom_horizontal
+use @scrollbar::scrollbar_interaction_new
+use @scrollbar::scrollbar_interaction_hover
+use @scrollbar::scrollbar_interaction_press
+use @scrollbar::scrollbar_interaction_drag
+use @scrollbar::scrollbar_interaction_release
+use @scrollbar::scrollbar_interaction_active
+use @scrollbar::scrollbar_interaction_track_hit
 use @event::shortcut_equals
 use @event::call
 use @event::key_equals
@@ -179,7 +191,125 @@ impl LayoutTree {
     }
 }
 
-fn hit_id(tree: &LayoutTree, x: f32, y: f32): u64? {
+/// 滚动条几何对：纵向/横向（未启用或未溢出时对应项可为 None/ max_scroll=0）。
+struct ScrollGeoms {
+    v: ScrollbarGeometry?,
+    h: ScrollbarGeometry?,
+}
+
+fn scroll_scale(tree: &LayoutTree): f32 {
+    if tree.scale > 0.0f32 {
+        return tree.scale
+    }
+    return 1.0f32
+}
+
+fn scroll_geoms_at(tree: &LayoutTree, idx: u32, sx: f32, sy: f32): ScrollGeoms {
+    let node = &tree.nodes[idx as usize]
+    let mut gs = ScrollGeoms { v: None, h: None }
+    if !node.scroll {
+        return gs
+    }
+    let mut content_w = node.extent_w
+    let mut content_h = node.extent_h
+    if node.scroll_ext_w > 0.0f32 {
+        content_w = node.scroll_ext_w
+    }
+    if node.scroll_ext_h > 0.0f32 {
+        content_h = node.scroll_ext_h
+    }
+    let r = node.rect
+    gs.v = Some(scrollbar_geom_vertical(r.x, r.y, r.width, r.height, content_h, sy))
+    if node.scroll_both {
+        gs.h = Some(scrollbar_geom_horizontal(r.x, r.y, r.width, r.height, content_w, sx))
+    }
+    return gs
+}
+
+fn scrollbar_memo_find(state: &InputState, id: u64): i32 {
+    let n = state.scrollbar_memos.len()
+    let mut i: usize = 0
+    while i < n {
+        if state.scrollbar_memos[i].id == id {
+            return i as i32
+        }
+        i = i + 1
+    }
+    return -1i32
+}
+
+fn scroll_geoms_for_state(state: &InputState, tree: &LayoutTree, idx: u32): ScrollGeoms {
+    let node = &tree.nodes[idx as usize]
+    let s = scroll_scale(tree)
+    let mut sx = (node.scroll_x as f32) / s
+    let mut sy = (node.scroll_y as f32) / s
+    let mi = scrollbar_memo_find(state, node.id.raw)
+    if mi >= 0i32 {
+        let m = state.scrollbar_memos[mi as usize]
+        sx = m.scroll_x
+        sy = m.scroll_y
+    }
+    return scroll_geoms_at(tree, idx, sx, sy)
+}
+
+/// 指针是否落在某滚动容器的滚动条轨道热区：返回最上层滚动节点下标（无则 -1）。
+fn scrollbar_hit_index(state: &InputState, tree: &LayoutTree, x: f32, y: f32): i32 {
+    let n = tree.nodes.len()
+    let mut i = n
+    let p = Point::new(x, y)
+    while i > 0 {
+        i = i - 1
+        let node = &tree.nodes[i]
+        if node.scroll && node.rect.contains(&p) {
+            let gs = scroll_geoms_for_state(state, tree, i as u32)
+            if scrollbar_interaction_track_hit(&gs.v, &gs.h, x, y) {
+                return i as i32
+            }
+        }
+    }
+    return -1i32
+}
+
+fn scrollbar_memo_sync(state: &mut InputState, id: u64, w: &mut Widget, scale: f32): ScrollbarMemo {
+    let s = if scale > 0.0f32 { scale } else { 1.0f32 }
+    let mi = scrollbar_memo_find(& * state, id)
+    if mi < 0i32 {
+        let m = ScrollbarMemo {
+            id: id,
+            inter: scrollbar_interaction_new(),
+            app_x: w.scroll_x,
+            app_y: w.scroll_y,
+            shown_x: w.scroll_x,
+            shown_y: w.scroll_y,
+            scroll_x: (w.scroll_x as f32) / s,
+            scroll_y: (w.scroll_y as f32) / s,
+        }
+        state.scrollbar_memos.push(m)
+        return m
+    }
+    let idx = mi as usize
+    let mut m = state.scrollbar_memos[idx]
+    if w.scroll_x != m.app_x && w.scroll_x != m.shown_x {
+        m.app_x = w.scroll_x
+        m.scroll_x = (w.scroll_x as f32) / s
+    }
+    if w.scroll_y != m.app_y && w.scroll_y != m.shown_y {
+        m.app_y = w.scroll_y
+        m.scroll_y = (w.scroll_y as f32) / s
+    }
+    w.scroll_x = (m.scroll_x * s + 0.5f32) as i32
+    w.scroll_y = (m.scroll_y * s + 0.5f32) as i32
+    m.shown_x = w.scroll_x
+    m.shown_y = w.scroll_y
+    state.scrollbar_memos[idx] = m
+    return m
+}
+
+fn hit_id(state: &InputState, tree: &LayoutTree, x: f32, y: f32): u64? {
+    let si = scrollbar_hit_index(state, tree, x, y)
+    if si >= 0i32 {
+        return Some(tree.nodes[si as usize].id.raw)
+    }
     let hit = tree.hit_test_pointer(x, y)
     return match hit {
         Some(i) => Some(tree.nodes[i as usize].id.raw),
@@ -244,7 +374,7 @@ pub fn process_events(state: &mut InputState, tree: &LayoutTree, events: &Vec<Ev
         let py = state.py
         match ev {
             Event::Press { button, x, y, time } => {
-                let raw_hit = hit_id(tree, px, py)
+                let raw_hit = hit_id(& * state, tree, px, py)
                 let blocked = modal_blocked(& * state, tree, &raw_hit)
                 let hit: u64? = if blocked { None } else { raw_hit }
                 if !blocked {
@@ -272,7 +402,7 @@ pub fn process_events(state: &mut InputState, tree: &LayoutTree, events: &Vec<Ev
                 }
             }
             Event::Release { button, x, y, time } => {
-                let raw_hit = hit_id(tree, px, py)
+                let raw_hit = hit_id(& * state, tree, px, py)
                 let blocked = modal_blocked(& * state, tree, &raw_hit)
                 let hit: u64? = if blocked { None } else { raw_hit }
                 if blocked {
@@ -550,6 +680,11 @@ fn advance_glide(state: &mut InputState, root: &mut Widget, tree: &LayoutTree) {
 
 /// 重算命中链（指针位置变化后调用）。
 pub fn update_hover(state: &mut InputState, tree: &LayoutTree) {
+    let si = scrollbar_hit_index(& * state, tree, state.px, state.py)
+    if si >= 0i32 {
+        state.hover = tree.hover_chain(si as u32)
+        return
+    }
     let hit = tree.hit_test(state.px, state.py)
     match hit {
         Some(i) => {
@@ -1367,6 +1502,76 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
         w.hovered = r.hov
         w.pressed = r.prs
         w.focused = r.foc
+    }
+    // 滚动容器：内置滚动条交互（悬停加宽高亮、按下抓取/拖拽、松开刷新），偏移按节点 id 跨帧记忆。
+    let mut scroll_consumed = false
+    match &w.content {
+        Content::Scroll { .. } => {
+            let s_scale = scroll_scale(tree)
+            let mut memo = scrollbar_memo_sync(&mut * state, id, &mut * w, s_scale)
+            if !disabled {
+                let gs = scroll_geoms_at(tree, i, memo.scroll_x, memo.scroll_y)
+                if state.pressed_left {
+                    let step = scrollbar_interaction_press(&mut memo.inter, &gs.v, &gs.h, state.px, state.py)
+                    if step.consumed {
+                        scroll_consumed = true
+                        match step.offset {
+                            Some(v) => {
+                                if memo.inter.axis == SCROLLBAR_AXIS_VERTICAL {
+                                    memo.scroll_y = v
+                                } else {
+                                    memo.scroll_x = v
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                }
+                if memo.inter.dragging && (state.buttons & 1) != 0 {
+                    let step2 = scrollbar_interaction_drag(&mut memo.inter, &gs.v, &gs.h, state.px, state.py)
+                    if step2.consumed {
+                        scroll_consumed = true
+                        match step2.offset {
+                            Some(v) => {
+                                if memo.inter.axis == SCROLLBAR_AXIS_VERTICAL {
+                                    memo.scroll_y = v
+                                } else {
+                                    memo.scroll_x = v
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                }
+                if state.released_left && memo.inter.dragging {
+                    scroll_consumed = true
+                    let _ = scrollbar_interaction_release(&mut memo.inter, &gs.v, &gs.h, state.px, state.py)
+                }
+                if !memo.inter.dragging {
+                    let _ = scrollbar_interaction_hover(&mut memo.inter, &gs.v, &gs.h, state.px, state.py)
+                }
+                w.scrollbar_hot = scrollbar_interaction_active(&memo.inter)
+                if scroll_consumed {
+                    r.prs = false
+                    r.prs_start = false
+                    r.rel = false
+                    r.clk = false
+                    w.pressed = false
+                    state.clicked = false
+                    state.click_id = None
+                    state.released_id = None
+                }
+            }
+            w.scroll_x = (memo.scroll_x * s_scale + 0.5f32) as i32
+            w.scroll_y = (memo.scroll_y * s_scale + 0.5f32) as i32
+            memo.shown_x = w.scroll_x
+            memo.shown_y = w.scroll_y
+            let mi2 = scrollbar_memo_find(& * state, id)
+            if mi2 >= 0i32 {
+                state.scrollbar_memos[mi2 as usize] = memo
+            }
+        }
+        _ => {}
     }
     // 富文本链接/标签：逐片段 hover/pressed/焦点环、点击/中键/键盘激活与无障碍 Click。
     let mut span_click: usize? = None
@@ -2602,6 +2807,41 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
             anchor = 0usize
             caret = cur.len()
             claim_shortcut(&mut * state, sh)
+        }
+        if sh.deletes_backward_word() && !composing {
+            claim_shortcut(&mut * state, sh)
+            if !read_only {
+                let mut from = caret
+                let mut to = caret
+                if anchor != caret {
+                    if anchor < caret {
+                        from = anchor
+                        to = caret
+                    } else {
+                        from = caret
+                        to = anchor
+                    }
+                } else if multiline {
+                    let mut line_start = caret
+                    while line_start > 0usize && cur[line_start - 1usize] != 10u8 {
+                        line_start = line_start - 1usize
+                    }
+                    if line_start < caret {
+                        from = line_start
+                    } else if caret > 0usize {
+                        from = word_left(cur, caret)
+                    }
+                } else {
+                    from = 0usize
+                }
+                if from < to {
+                    cur = cur[..from] + cur[to..]
+                    anchor = from
+                    caret = from
+                    changed = true
+                    did_delete = true
+                }
+            }
         }
         si = si + 1
     }

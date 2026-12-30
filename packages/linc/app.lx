@@ -174,6 +174,10 @@ use @view::editor::input::inline_blame_gesture_is_click
 use @view::layout::git_log_panel_hit
 use @git::git_abs_path
 use @view::hit_target::HitTarget
+use @palette::PALETTE_PROJECT_REPLACE
+use @view::panels::palette::palette_input_kind_at
+use @view::panels::palette::palette_panel_contains
+use @view::panels::palette::palette_query_caret_at_x
 use @view::panels::settings::settings_close_hit
 use @view::panels::settings::settings_font_control_at
 use @view::panels::settings::settings_row_probe
@@ -787,7 +791,7 @@ fn linc_on_tick(st: &mut LincState, now_ms: i64): TickResult {
     if st.ed.poll_async_jobs() {
         render_needed = true
     }
-    let now_caret_focused = st.ed.caret_focused()
+    let now_caret_focused = st.ed.caret_focused() || st.ed.terminal_caret_focused()
     if now_caret_focused != st.caret_focused {
         st.caret_focused = now_caret_focused
         render_needed = true
@@ -817,13 +821,19 @@ fn linc_on_tick(st: &mut LincState, now_ms: i64): TickResult {
     }
     if now_ms - st.last_blink_ms >= CURSOR_BLINK_MS {
         st.last_blink_ms = now_ms
-        if st.ed.caret_focused() && st.ed.has_active() && st.ed.ime_preedit.len() == 0 {
+        let editor_blink = st.ed.caret_focused() && st.ed.has_active() && st.ed.ime_preedit.len() == 0
+        if editor_blink || st.ed.terminal_caret_focused() {
             st.ed.cursor_blink_on = !st.ed.cursor_blink_on
             render_needed = true
         }
         if st.ed.global_menu_search_active() {
             let next_caret = !st.ed.global_menu.search_caret_on
             st.ed.global_menu.search_caret_on = next_caret
+            render_needed = true
+        }
+        if st.ed.is_palette_open() {
+            let next_palette_caret = !st.ed.palette_caret_on
+            st.ed.palette_caret_on = next_palette_caret
             render_needed = true
         }
     }
@@ -917,7 +927,7 @@ fn linc_on_tick(st: &mut LincState, now_ms: i64): TickResult {
 }
 fn linc_sync_cursor(st: &mut LincState, mx: f32, my: f32) {
     let mut gap_kind = 0i32
-    if st.island_resize_mode == 0i32 && !st.hud_dragging && !st.ed.settings_open && !st.ed.is_palette_open() && !st.ed.global_menu.open && !st.ed.tab_menu.open {
+    if st.island_resize_mode == 0i32 && !st.hud_dragging && !st.ed.settings_open && !st.ed.is_palette_open() && !st.ed.global_menu.open && !st.ed.tab_menu.open && !st.ed.editor_menu.open {
         gap_kind = island_gap_kind(&st.ed, mx, my, st.cur_w as f32, st.cur_h as f32)
     }
     let active_kind = if st.island_resize_mode != 0i32 { st.island_resize_mode } else { gap_kind }
@@ -951,7 +961,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             focus_changed = true
         }
     }
-    let now_caret_focused = st.ed.caret_focused()
+    let now_caret_focused = st.ed.caret_focused() || st.ed.terminal_caret_focused()
     if now_caret_focused != st.caret_focused {
         st.caret_focused = now_caret_focused
         focus_changed = true
@@ -973,6 +983,10 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         }
         if st.ed.global_menu.open && !st.ed.global_menu.search_caret_on {
             st.ed.global_menu.search_caret_on = true
+            blink_redraw_needed = true
+        }
+        if st.ed.is_palette_open() && !st.ed.palette_caret_on {
+            st.ed.palette_caret_on = true
             blink_redraw_needed = true
         }
     }
@@ -1038,7 +1052,9 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         }
     } else if kind == EVENT_MENU {
         let action = menu_action_name(menu_id)
-        let closed_menu = st.ed.close_tab_menu()
+        let closed_tab = st.ed.close_tab_menu()
+        let closed_editor = st.ed.close_editor_menu()
+        let closed_menu = closed_tab || closed_editor
         if action.len() > 0 {
             if apply_menu_action(&mut st.ed, action) || closed_menu {
                 render_needed = true
@@ -1055,10 +1071,10 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         if iti < st.ed.terminals.len() && st.ed.terminals[iti].visible && st.ed.terminals[iti].focused {
             ime_term_focused = true
         }
-        if !ime_term_focused && !st.ed.is_palette_open() && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.global_menu.open {
+        if !ime_term_focused && !st.ed.is_palette_open() && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open {
             st.ed.editor_focused = true
         }
-        let ime_changed = if st.ed.settings_open || st.ed.tab_menu.open {
+        let ime_changed = if st.ed.settings_open || st.ed.tab_menu.open || st.ed.editor_menu.open {
             false
         } else if st.ed.global_menu.open {
             if st.ed.global_menu_ime_commit(commit) {
@@ -1091,11 +1107,12 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         let alt = (mods & MOD_ALT) != 0
         let cmd = (mods & MOD_CMD) != 0
         let text = ev.text
-        if !cmd && !st.ed.is_palette_open() && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.global_menu.open && !st.ed.git_log_filter_focus && !(st.ed.git_log_visible && !st.ed.editor_focused) {
+        if !cmd && !st.ed.is_palette_open() && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !st.ed.git_log_filter_focus && !(st.ed.git_log_visible && !st.ed.editor_focused) {
             st.ed.editor_focused = true
         }
         let tab_menu_was_open = st.ed.tab_menu.open
         let global_menu_was_open = st.ed.global_menu.open
+        let editor_menu_was_open = st.ed.editor_menu.open
         let clip = clipboard_action_for(&st.ed, code, shift, ctrl, alt, cmd)
         let ime_was = st.ed.clear_ime()
         if ime_was {
@@ -1104,7 +1121,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         let mut key_changed = st.ed.clear_mouse_hover()
         let kti = st.ed.terminal_active
         let mut term_active = false
-        if !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.global_menu.open && kti < st.ed.terminals.len() && st.ed.terminals[kti].visible && st.ed.terminals[kti].focused {
+        if !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && kti < st.ed.terminals.len() && st.ed.terminals[kti].visible && st.ed.terminals[kti].focused {
             term_active = true
         }
         if term_active {
@@ -1136,7 +1153,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             }
         } else {
             let mut vim_owned = false
-            if st.ed.vim_enabled && !cmd && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.global_menu.open {
+            if st.ed.vim_enabled && !cmd && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open {
                 let token = vim_key_token(code, text)
                 if st.ed.vim.mode == VIM_INSERT {
                     if code == 53 {
@@ -1152,7 +1169,11 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 key_changed = handle_key_event(&mut st.ed, code, shift, ctrl, alt, cmd, text)
             }
         }
-        if !term_active && !tab_menu_was_open && !global_menu_was_open && (clip == CLIPBOARD_COPY || clip == CLIPBOARD_CUT) && (cmd || ctrl) && key_changed && st.ed.clipboard.len() > 0 {
+        if !term_active && !tab_menu_was_open && !global_menu_was_open && !editor_menu_was_open && (clip == CLIPBOARD_COPY || clip == CLIPBOARD_CUT) && (cmd || ctrl) && key_changed && st.ed.clipboard.len() > 0 {
+            let _ = clipboard_write(st.ed.clipboard)
+        }
+        let editor_menu_sync_clip = st.ed.editor_menu_take_clipboard_pending()
+        if editor_menu_was_open && editor_menu_sync_clip {
             let _ = clipboard_write(st.ed.clipboard)
         }
         if key_changed {
@@ -1202,24 +1223,46 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         let wh = st.cur_h as f32
         let mut menu_changed = false
         if mkind == MOUSE_MOVE {
-            if st.ed.global_menu_update_hover(mx, my, ww, wh) {
+            if st.ed.global_menu.scrollbar.dragging {
+                if st.ed.global_menu_scrollbar_drag_to(my, ww, wh) {
+                    menu_changed = true
+                }
+            } else if st.ed.global_menu_update_hover(mx, my, ww, wh) {
                 menu_changed = true
             }
+        } else if mkind == MOUSE_DRAG {
+            if st.ed.global_menu.scrollbar.dragging {
+                if st.ed.global_menu_scrollbar_drag_to(my, ww, wh) {
+                    menu_changed = true
+                }
+            }
+        } else if mkind == MOUSE_UP {
+            if st.ed.global_menu.scrollbar.dragging {
+                if st.ed.global_menu_scrollbar_drag_end(mx, my, ww, wh) {
+                    menu_changed = true
+                }
+            }
         } else if mkind == MOUSE_DOWN && button == MOUSE_BUTTON_LEFT {
-            let act = st.ed.global_menu_action_at(mx, my, ww, wh)
-            if act != 0i32 {
-                let _ = st.ed.global_menu_execute(act)
+            if st.ed.global_menu_scrollbar_hit(mx, my, ww, wh) {
+                // 点在滚动条轨道上：开始拖拽滑块（点轨道空白处跳到该位置），不触发菜单项。
+                let _ = st.ed.global_menu_scrollbar_drag_start(mx, my, ww, wh)
                 menu_changed = true
             } else {
-                let search_clicked = st.ed.global_menu_search_click(mx, my, ww, wh)
-                if search_clicked {
-                    // 点在搜索框内：按横坐标移动光标，保持菜单打开。
+                let act = st.ed.global_menu_action_at(mx, my, ww, wh)
+                if act != 0i32 {
+                    let _ = st.ed.global_menu_execute(act)
                     menu_changed = true
-                } else if st.ed.global_menu_contains_pt(mx, my, ww, wh) {
-                    // 点在菜单内边距/分隔线/禁用项上：吞掉点击并保持菜单打开。
                 } else {
-                    let _ = st.ed.close_global_menu()
-                    menu_changed = true
+                    let search_clicked = st.ed.global_menu_search_click(mx, my, ww, wh)
+                    if search_clicked {
+                        // 点在搜索框内：按横坐标移动光标，保持菜单打开。
+                        menu_changed = true
+                    } else if st.ed.global_menu_contains_pt(mx, my, ww, wh) {
+                        // 点在菜单内边距/分隔线/禁用项上：吞掉点击并保持菜单打开。
+                    } else {
+                        let _ = st.ed.close_global_menu()
+                        menu_changed = true
+                    }
                 }
             }
         } else if mkind == MOUSE_DOWN && button == MOUSE_BUTTON_RIGHT {
@@ -1457,6 +1500,59 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         if menu_changed {
             render_needed = true
         }
+    } else if kind == EVENT_MOUSE && st.ed.editor_menu.open {
+        let mkind = ev.mouse_kind
+        let button = ev.mouse_button
+        let mx = ev.mouse_x
+        let my = ev.mouse_y
+        let ww = st.cur_w as f32
+        let wh = st.cur_h as f32
+        let mut menu_changed = false
+        if mkind == MOUSE_MOVE {
+            if st.ed.editor_menu_update_hover(mx, my, ww, wh) {
+                menu_changed = true
+            }
+        } else if mkind == MOUSE_DOWN && button == MOUSE_BUTTON_LEFT {
+            let act = st.ed.editor_menu_action_at(mx, my, ww, wh)
+            if act != 0i32 {
+                let _ = st.ed.editor_menu_execute(act)
+                let editor_menu_sync_clip = st.ed.editor_menu_take_clipboard_pending()
+                if editor_menu_sync_clip {
+                    let _ = clipboard_write(st.ed.clipboard)
+                }
+                menu_changed = true
+            } else if st.ed.editor_menu_contains_pt(mx, my, ww, wh) {
+                // 点在菜单内边距/分隔线/禁用项上：吞掉点击并保持菜单打开。
+            } else {
+                let _ = st.ed.close_editor_menu()
+                menu_changed = true
+            }
+        } else if mkind == MOUSE_DOWN && button == MOUSE_BUTTON_RIGHT {
+            if st.ed.editor_menu_contains_pt(mx, my, ww, wh) {
+                // 在菜单面板内再次右键：保持菜单打开。
+            } else {
+                let _ = st.ed.close_editor_menu()
+                menu_changed = true
+                let tab_r = tab_index_at(&st.ed, mx, my)
+                if tab_r >= 0i64 {
+                    if st.ed.open_tab_menu(tab_r as i32, mx, my) {
+                        menu_changed = true
+                    }
+                } else {
+                    match editor_pos_at_in(&st.ed, mx, my, ww) {
+                        Some(pos) => {
+                            if st.ed.open_editor_menu(pos.line, pos.col, mx, my) {
+                                menu_changed = true
+                            }
+                        },
+                        None => {}
+                    }
+                }
+            }
+        }
+        if menu_changed {
+            render_needed = true
+        }
     } else if kind == EVENT_MOUSE {
         let mkind = ev.mouse_kind
         let button = ev.mouse_button
@@ -1518,7 +1614,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             let down_top_run = top_run_hit(&st.ed, mx, my, cur_w as f32)
             let down_term_visible = terminal_is_visible(&st.ed)
             let mut down_gap = 0i32
-            if !st.ed.settings_open && !st.ed.is_palette_open() && !st.ed.global_menu.open && !st.ed.tab_menu.open {
+            if !st.ed.settings_open && !st.ed.is_palette_open() && !st.ed.global_menu.open && !st.ed.tab_menu.open && !st.ed.editor_menu.open {
                 down_gap = island_gap_kind(&st.ed, mx, my, cur_w as f32, cur_h as f32)
             }
             if down_top_settings {
@@ -1602,9 +1698,40 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                     changed = true
                 }
             } else if st.ed.is_palette_open() {
-                let _ = st.ed.close_palette()
+                // 点击面板内部（过滤输入框/列表/空白）保持面板打开；只有点面板外侧才关闭。
                 st.dragging = false
-                changed = true
+                st.drag_select_mode = 0i32
+                let in_palette_panel = palette_panel_contains(&st.ed, cur_w as f32, cur_h as f32, mx, my)
+                if !in_palette_panel {
+                    let _ = st.ed.close_palette()
+                    changed = true
+                } else {
+                    let input_kind = palette_input_kind_at(&st.ed, cur_w as f32, cur_h as f32, mx, my)
+                    if input_kind == 1i32 {
+                        if st.ed.palette_kind == PALETTE_PROJECT_REPLACE && st.ed.replace_field {
+                            st.ed.replace_field = false
+                            changed = true
+                        }
+                        let qpos = palette_query_caret_at_x(&st.ed, cur_w as f32, mx)
+                        let click_now = monotonic_ms()
+                        let click_count = next_click_count(st.click_prev_ms, st.click_prev_x, st.click_prev_y, st.click_prev_count, click_now, mx, my)
+                        st.click_prev_ms = click_now
+                        st.click_prev_x = mx
+                        st.click_prev_y = my
+                        st.click_prev_count = click_count
+                        let shift_down = (ev.modifiers & MOD_SHIFT) != 0
+                        if st.ed.palette_mouse_down(qpos, shift_down, click_count) {
+                            changed = true
+                        }
+                        st.dragging = true
+                        st.drag_select_mode = 4i32
+                    } else if input_kind == 2i32 {
+                        if !st.ed.replace_field {
+                            st.ed.replace_field = true
+                            changed = true
+                        }
+                    }
+                }
             } else if st.ed.lsp_completion_open || st.ed.lsp_hover.len() > 0 || st.ed.lsp_signature.len() > 0 {
                 let _ = st.ed.lsp_close_completion()
                 st.dragging = false
@@ -2022,11 +2149,20 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 }
             }
         } else if mkind == MOUSE_DOWN && button == MOUSE_BUTTON_RIGHT {
-            if !st.ed.settings_open && !st.ed.is_palette_open() {
+            if !st.ed.settings_open && !st.ed.is_palette_open() && !st.ed.editor_menu.open {
                 let tab_r = tab_index_at(&st.ed, mx, my)
                 if tab_r >= 0i64 {
                     if st.ed.open_tab_menu(tab_r as i32, mx, my) {
                         changed = true
+                    }
+                } else {
+                    match editor_pos_at_in(&st.ed, mx, my, cur_w as f32) {
+                        Some(pos) => {
+                            if st.ed.open_editor_menu(pos.line, pos.col, mx, my) {
+                                changed = true
+                            }
+                        },
+                        None => {}
                     }
                 }
             }
@@ -2090,7 +2226,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 }
                 let mut mh_line = -1i64
                 let mut mh_col = -1i64
-                if !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.global_menu.open && !st.ed.is_palette_open() && !st.ed.lsp_completion_open && st.ed.lsp_signature.len() == 0usize && wheel_region_at(&st.ed, mx, my, cur_w as f32, cur_h as f32) == WHEEL_REGION_EDITOR {
+                if !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !st.ed.is_palette_open() && !st.ed.lsp_completion_open && st.ed.lsp_signature.len() == 0usize && wheel_region_at(&st.ed, mx, my, cur_w as f32, cur_h as f32) == WHEEL_REGION_EDITOR {
                     match editor_hover_pos_at_in(&st.ed, mx, my, cur_w as f32) {
                         Some(pos) => {
                             mh_line = pos.line as i64
@@ -2216,6 +2352,11 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                     changed = true
                 }
             }
+        } else if mkind == MOUSE_DRAG && st.dragging && st.drag_select_mode == 4i32 {
+            let qpos = palette_query_caret_at_x(&st.ed, cur_w as f32, mx)
+            if st.ed.palette_drag_to(qpos) {
+                changed = true
+            }
         } else if mkind == MOUSE_DRAG && st.dragging {
             if st.inline_blame_press && !inline_blame_gesture_is_click(st.inline_blame_press_x, st.inline_blame_press_y, mx, my) {
                 st.inline_blame_press = false
@@ -2303,7 +2444,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         if changed {
             render_needed = true
         }
-    } else if kind == EVENT_SCROLL && (st.ed.tab_menu.open || st.ed.global_menu.open) {
+    } else if kind == EVENT_SCROLL && (st.ed.tab_menu.open || st.ed.global_menu.open || st.ed.editor_menu.open) {
         // 菜单打开时模态吞掉滚轮：指针在菜单面板内则滚动菜单内容（限高溢出时），不穿透下方区域。
         let precise = ev.scroll_precise
         let raw_dy = ev.scroll_dy
@@ -2323,6 +2464,12 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             let scrolled = st.ed.tab_menu_scroll_by(px, ww, wh)
             if scrolled {
                 let _ = st.ed.tab_menu_update_hover(mx, my, ww, wh)
+                render_needed = true
+            }
+        } else if st.ed.editor_menu.open && st.ed.editor_menu_contains_pt(mx, my, ww, wh) {
+            let scrolled = st.ed.editor_menu_scroll_by(px, ww, wh)
+            if scrolled {
+                let _ = st.ed.editor_menu_update_hover(mx, my, ww, wh)
                 render_needed = true
             }
         }
@@ -2631,7 +2778,7 @@ pub fn run_window(ed: Editor, width: i32, height: i32, x: i32?, y: i32?, boot_ls
     st.last_session_ms = now
     st.last_term_visible = terminal_is_visible(&st.ed)
     st.last_git_log_visible = st.ed.git_log_visible
-    st.caret_focused = st.ed.caret_focused()
+    st.caret_focused = st.ed.caret_focused() || st.ed.terminal_caret_focused()
     st.ed.window_active = true
     let mut cfg = window_config_default()
     cfg.title = "Linc"

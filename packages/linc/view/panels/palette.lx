@@ -16,7 +16,8 @@ use @palette::PALETTE_GIT_STATUS
 use @palette::PALETTE_QUICK_OPEN
 use @palette::PALETTE_RENAME
 use @palette::PALETTE_SYMBOLS
-use @theme::panel_background
+use lxui::color::Color
+use lxui::style::Style
 use @textfont::ui_text_size
 use lxui::dsl::boxed
 use lxui::dsl::canvas
@@ -25,7 +26,6 @@ use lxui::dsl::container
 use lxui::dsl::hud
 use lxui::dsl::icon
 use lxui::dsl::image
-use lxui::dsl::rich_spans
 use lxui::dsl::row
 use lxui::dsl::scroll
 use lxui::dsl::separator
@@ -36,14 +36,121 @@ use lxui::dsl::span
 use lxui::dsl::tabs
 use lxui::dsl::text
 use lxui::dsl::transition
+use lxui::form_control::input_box_selected
+use lxui::form_control::input_config_theme
+use lxui::font::text_width
 use lxui::theme::Theme
-use lxui::widget::TextSpan
 use lxui::widget::Widget
+use @view::widgets::ellipsize_px
 use @view::widgets::git_diff_row_widget
 use @view::widgets::palette_row_widget
 use @view::widgets::plain_span_widget
 
-pub fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Widget {
+pub const PALETTE_PANEL_OFFSET_Y: f32 = 64.0f32
+const PALETTE_PANEL_PAD: f32 = 12.0f32
+const PALETTE_PANEL_GAP: f32 = 6.0f32
+const PALETTE_INPUT_H: f32 = 30.0f32
+const PALETTE_INPUT_PAD_LEFT: f32 = 8.0f32
+
+fn palette_utf8_next(s: str, pos: usize): usize {
+    let len = s.len()
+    if pos >= len {
+        return len
+    }
+    let mut i = pos + 1usize
+    while i < len && (s[i] & 192u8) == 128u8 {
+        i = i + 1usize
+    }
+    return i
+}
+
+fn palette_input_left_x(width: f32): f32 {
+    let pw = palette_panel_width(width)
+    return (width - pw) * 0.5f32 + PALETTE_PANEL_PAD
+}
+
+fn palette_input_row_width(width: f32): f32 {
+    return palette_panel_width(width) - PALETTE_PANEL_PAD * 2.0f32
+}
+
+fn palette_primary_input_top(): f32 {
+    return PALETTE_PANEL_OFFSET_Y + PALETTE_PANEL_PAD + ui_text_size(12.0f32) * 1.2f32 + PALETTE_PANEL_GAP
+}
+
+/// 输入框文本左缘的窗口横坐标（与输入框渲染的内边距共用同一常量）。
+pub fn palette_input_text_left_x(width: f32): f32 {
+    return palette_input_left_x(width) + PALETTE_INPUT_PAD_LEFT
+}
+
+/// 主查询框内光标字节位置相对输入框左缘的横偏移（与渲染光标使用同一文本宽度口径）。
+pub fn palette_input_caret_x(ed: &Editor, caret: usize): f32 {
+    let prefix = palette_query_prefix(ed)
+    let q = ed.palette_query
+    let mut c = caret
+    if c > q.len() {
+        c = q.len()
+    }
+    let text = prefix + q[..c]
+    let qfs = ui_text_size(14.0f32)
+    return PALETTE_INPUT_PAD_LEFT + text_width(text, qfs, 1.0f32)
+}
+
+/// 鼠标命中的 palette 输入框：0=不在输入框内，1=主过滤/查询框，2=项目替换的第二个输入框。
+pub fn palette_input_kind_at(ed: &Editor, width: f32, height: f32, x: f32, y: f32): i32 {
+    if !palette_panel_contains(ed, width, height, x, y) {
+        return 0i32
+    }
+    let left = palette_input_left_x(width)
+    let right = left + palette_input_row_width(width)
+    if x < left || x > right {
+        return 0i32
+    }
+    let top = palette_primary_input_top()
+    if y >= top - 2.0f32 && y <= top + PALETTE_INPUT_H + 1.0f32 {
+        return 1i32
+    }
+    if ed.palette_kind == PALETTE_PROJECT_REPLACE {
+        let top2 = top + PALETTE_INPUT_H + PALETTE_PANEL_GAP
+        if y >= top2 - 2.0f32 && y <= top2 + PALETTE_INPUT_H + 1.0f32 {
+            return 2i32
+        }
+    }
+    return 0i32
+}
+
+/// 把输入框内的横坐标映射为 `palette_query` 的 UTF-8 字节光标位置（前缀只读，点击前缀归到 0）。
+pub fn palette_query_caret_at_x(ed: &Editor, width: f32, x: f32): usize {
+    let prefix = palette_query_prefix(ed)
+    let plen = prefix.len()
+    let text = prefix + ed.palette_query
+    let qfs = ui_text_size(14.0f32)
+    let text_left = palette_input_left_x(width) + PALETTE_INPUT_PAD_LEFT
+    let dx = x - text_left
+    if dx <= 0.0f32 || qfs <= 0.0f32 {
+        return 0usize
+    }
+    let prefix_w = text_width(text[..plen], qfs, 1.0f32)
+    if dx <= prefix_w {
+        return 0usize
+    }
+    let mut prev = plen
+    let mut prev_w = prefix_w
+    let mut cur = plen
+    while cur < text.len() {
+        let nxt = palette_utf8_next(text, cur)
+        let next_w = text_width(text[..nxt], qfs, 1.0f32)
+        let mid = (prev_w + next_w) * 0.5f32
+        if dx < mid {
+            return prev - plen
+        }
+        prev = nxt
+        prev_w = next_w
+        cur = nxt
+    }
+    return ed.palette_query.len()
+}
+
+fn palette_panel_width(width: f32): f32 {
     let mut pw = width - 32.0f32
     if pw > 520.0f32 {
         pw = 520.0f32
@@ -51,6 +158,10 @@ pub fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme):
     if pw < 240.0f32 {
         pw = 240.0f32
     }
+    return pw
+}
+
+fn palette_panel_height(ed: &Editor, height: f32): f32 {
     let mut ph = 280.0f32
     if ed.palette_kind == PALETTE_PROJECT_SEARCH {
         ph = 310.0f32
@@ -91,6 +202,90 @@ pub fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme):
     if ph < 140.0f32 {
         ph = 140.0f32
     }
+    return ph
+}
+
+/// 命令面板浮层矩形命中（与 `build_palette_panel` 的尺寸及 `justify_self_center offset_y=64` 布局共用同一几何）。
+pub fn palette_panel_contains(ed: &Editor, width: f32, height: f32, x: f32, y: f32): bool {
+    let pw = palette_panel_width(width)
+    let ph = palette_panel_height(ed, height)
+    let px = (width - pw) * 0.5f32
+    let py = PALETTE_PANEL_OFFSET_Y
+    return x >= px && x < px + pw && y >= py && y < py + ph
+}
+
+/// 命令面板输入框前缀：文件历史过滤框不显示命令面板的 `> ` 提示符。
+pub fn palette_query_prefix(ed: &Editor): str {
+    if ed.palette_kind == PALETTE_RENAME {
+        return "Rename: "
+    } else if ed.palette_kind == PALETTE_COMMIT {
+        return "Message: "
+    } else if ed.palette_kind == PALETTE_NEW_BRANCH {
+        return "Branch: "
+    } else if ed.palette_kind == PALETTE_GIT_DIFF {
+        return "Diff  "
+    } else if ed.palette_kind == PALETTE_GIT_HISTORY {
+        return ""
+    } else if ed.palette_kind == PALETTE_PROJECT_REPLACE && ed.replace_field {
+        return "  "
+    }
+    return "> "
+}
+
+/// Palette 过滤/输入框：复用 lxui 配置化输入框皮肤（聚焦时 1px 强调色描边，带选区高亮），
+/// 并在光标字节位置叠加绝对定位的闪烁光标（与全局菜单搜索框同一套自绘光标方案）。
+fn palette_input_widget(
+    ed: &Editor,
+    text: str,
+    placeholder: str,
+    focused: bool,
+    show_caret: bool,
+    caret_byte: usize,
+    sel_start: usize,
+    sel_end: usize,
+    theme: &Theme,
+): Widget {
+    let qfs = ui_text_size(14.0f32)
+    let mut cfg = input_config_theme(theme)
+    cfg.w = 0.0f32
+    cfg.h = PALETTE_INPUT_H
+    cfg.radius = 4.0f32
+    cfg.border_w = 1.0f32
+    cfg.pad_left = PALETTE_INPUT_PAD_LEFT
+    cfg.pad_right = 8.0f32
+    cfg.gap = 0.0f32
+    cfg.font_size = qfs
+    cfg.bg = theme.muted
+    cfg.hover_bg = theme.muted
+    cfg.focus_bg = theme.muted
+    cfg.border = theme.foreground.alpha(0.10f32)
+    cfg.hover_border = theme.foreground.alpha(0.16f32)
+    cfg.focus_border = theme.accent
+    cfg.text_color = theme.foreground
+    cfg.placeholder_color = theme.muted_foreground.alpha(0.70f32)
+    let box_w = input_box_selected(&cfg, text, placeholder, "", false, focused, sel_start, sel_end)
+    if !show_caret {
+        return box_w
+    }
+    let mut cb = caret_byte
+    if cb > text.len() {
+        cb = text.len()
+    }
+    let caret_x = cfg.pad_left + text_width(text[..cb], qfs, 1.0f32)
+    let caret_top = (PALETTE_INPUT_H - qfs) * 0.5f32
+    let mut caret_bg = theme.foreground
+    if !ed.palette_caret_on {
+        caret_bg = theme.foreground.alpha(0.0f32)
+    }
+    let mut stack_kids: Vec<Widget> = Vec::new()
+    stack_kids.push(box_w)
+    stack_kids.push(single(ui`<boxed absolute left="${caret_x}" top="${caret_top}" w="1" h="${qfs}" bg="${caret_bg}"/>`))
+    return single(ui`<container direction="stack" w_fill h="${PALETTE_INPUT_H}" gap="0">...${stack_kids}</container>`)
+}
+
+pub fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Widget {
+    let pw = palette_panel_width(width)
+    let ph = palette_panel_height(ed, height)
     let title = if ed.palette_kind == PALETTE_QUICK_OPEN {
         "Quick Open"
     } else if ed.palette_kind == PALETTE_PROJECT_SEARCH {
@@ -147,43 +342,46 @@ pub fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme):
         header = "History  ·  " + ed.git_history_path + "  ·  " + to_string(ed.palette_items.len() as i64) + " commits"
     }
     let mut kids: Vec<Widget> = Vec::new()
-    kids.push(plain_span_widget(header, theme.muted_foreground, 12.0f32))
+    let header_shown = ellipsize_px(header, pw - 24.0f32, ui_text_size(12.0f32))
+    kids.push(plain_span_widget(header_shown, theme.muted_foreground, 12.0f32))
 
-    let qprefix = if ed.palette_kind == PALETTE_RENAME {
-        "Rename: "
-    } else if ed.palette_kind == PALETTE_COMMIT {
-        "Message: "
-    } else if ed.palette_kind == PALETTE_NEW_BRANCH {
-        "Branch: "
-    } else if ed.palette_kind == PALETTE_GIT_DIFF {
-        "Diff  "
-    } else if ed.palette_kind == PALETTE_PROJECT_REPLACE && ed.replace_field {
-        "  "
-    } else {
-        "> "
+    let qprefix = palette_query_prefix(ed)
+    let qtext = qprefix + ed.palette_query
+    let mut qph = ""
+    if qprefix.len() == 0usize && ed.palette_kind == PALETTE_GIT_HISTORY {
+        qph = "Filter commits"
     }
-    let mut qspans: Vec<TextSpan> = Vec::new()
-    let qfrag = ui`<span text="${qprefix + ed.palette_query}" color="${theme.foreground}"/>`
-    for sp in qfrag {
-        qspans.push(sp)
+    let mut primary_focus = true
+    if ed.palette_kind == PALETTE_PROJECT_REPLACE && ed.replace_field {
+        primary_focus = false
     }
-    let qfs = ui_text_size(14.0f32)
-    let qw = single(ui`<rich-spans size="${qfs}" wrap="false">...${qspans}</rich-spans>`)
-    let mut qkids: Vec<Widget> = Vec::new()
-    qkids.push(qw)
-    kids.push(single(ui`<container direction="row" w_fill h="30" p="6" bg="${theme.muted}" rounded="4">...${qkids}</container>`))
+    let qlen = ed.palette_query.len()
+    let mut qcaret = ed.palette_caret
+    if qcaret > qlen {
+        qcaret = qlen
+    }
+    let mut qanchor = ed.palette_sel_anchor
+    if qanchor > qlen {
+        qanchor = qlen
+    }
+    let mut sel_start = 0usize
+    let mut sel_end = 0usize
+    if qanchor != qcaret {
+        let mut a = qanchor
+        let mut b = qcaret
+        if a > b {
+            a = qcaret
+            b = qanchor
+        }
+        sel_start = qprefix.len() + a
+        sel_end = qprefix.len() + b
+    }
+    kids.push(palette_input_widget(ed, qtext, qph, primary_focus, primary_focus, qprefix.len() + qcaret, sel_start, sel_end, theme))
     if ed.palette_kind == PALETTE_PROJECT_REPLACE {
         let rprefix = if ed.replace_field { "> " } else { "  " }
-        let mut rspans: Vec<TextSpan> = Vec::new()
-        let rfrag = ui`<span text="${rprefix + ed.replace_text}" color="${theme.foreground}"/>`
-        for sp in rfrag {
-            rspans.push(sp)
-        }
-        let rfs = ui_text_size(14.0f32)
-        let rw = single(ui`<rich-spans size="${rfs}" wrap="false">...${rspans}</rich-spans>`)
-        let mut rkids: Vec<Widget> = Vec::new()
-        rkids.push(rw)
-        kids.push(single(ui`<container direction="row" w_fill h="30" p="6" bg="${theme.muted}" rounded="4">...${rkids}</container>`))
+        let rtext = rprefix + ed.replace_text
+        let primary_focus = !ed.replace_field
+        kids.push(palette_input_widget(ed, rtext, "", !primary_focus, !primary_focus, rtext.len(), 0usize, 0usize, theme))
     }
     if ed.palette_kind == PALETTE_PROJECT_SEARCH || ed.palette_kind == PALETTE_PROJECT_REPLACE {
         let cs = if ed.search_case_sensitive { "ON" } else { "off" }
@@ -220,20 +418,32 @@ pub fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme):
         if ed.palette_selected >= max_rows {
             start = ed.palette_selected + 1usize - max_rows
         }
+        let row_w = pw - 42.0f32
         let mut i = start
         while i < n && i < start + max_rows {
             let item = ed.palette_items[i]
             let selected = i == ed.palette_selected
             let prefix = if selected { "> " } else { "  " }
             if ed.palette_kind == PALETTE_GIT_DIFF {
-                kids.push(git_diff_row_widget(prefix, item, selected, theme))
+                kids.push(git_diff_row_widget(prefix, item, selected, theme, row_w))
             } else {
                 let label = if ed.palette_kind == PALETTE_COMMANDS { command_title(item) } else { item }
                 let hint = if ed.palette_kind == PALETTE_COMMANDS { ed.action_hint(item) } else { "" }
-                kids.push(palette_row_widget(prefix, label, hint, selected, theme))
+                kids.push(palette_row_widget(prefix, label, hint, selected, theme, row_w))
             }
             i = i + 1usize
         }
     }
-    return single(ui`<container absolute w="${pw}" h="${ph}" p="12" gap="6" bg="${panel_background(theme)}" rounded="8" justify_self_center offset_y="64">...${kids}</container>`)
+    let dark = theme.is_dark()
+    let mut panel_bg = theme.surface
+    let mut border_color = theme.foreground.alpha(0.10f32)
+    let mut shadow_color = Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.20f32)
+    if dark {
+        // 暗色主题：面板比编辑岛底色更亮一档，配合外阴影和 1px 描边与底下内容拉开层次。
+        panel_bg = theme.surface.mix(&theme.foreground, 0.075f32)
+        border_color = theme.foreground.alpha(0.14f32)
+        shadow_color = Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.45f32)
+    }
+    let panel_style = Style::column().bg(panel_bg).rounded(8.0f32).border(1.0f32, border_color).shadow(24.0f32, 8.0f32, shadow_color).overflow_hidden()
+    return single(ui`<container absolute w="${pw}" h="${ph}" p="12" gap="6" style="${panel_style}" justify_self_center offset_y="${PALETTE_PANEL_OFFSET_Y}">...${kids}</container>`)
 }

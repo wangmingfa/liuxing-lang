@@ -39,6 +39,8 @@ pub enum DepSource {
     Path(String),
     /// git 仓库（URL + 可选 rev/branch/tag）
     Git(GitSpec),
+    /// 本地 `.lxpkg` 预编译包文件（已按清单目录拼接、归一）
+    LxPkg(String),
 }
 
 /// git 仓库依赖的清单写法。
@@ -63,7 +65,7 @@ impl DepSpec {
     pub fn path(&self) -> Option<&str> {
         match &self.source {
             DepSource::Path(p) => Some(p),
-            DepSource::Git(_) => None,
+            DepSource::Git(_) | DepSource::LxPkg(_) => None,
         }
     }
 }
@@ -397,6 +399,7 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
                 let raw = v.trim();
                 let mut path_val: Option<String> = None;
                 let mut git_val: Option<String> = None;
+                let mut lxpkg_val: Option<String> = None;
                 let mut req_val: Option<String> = None;
                 let mut rev_val: Option<String> = None;
                 let mut branch_val: Option<String> = None;
@@ -413,6 +416,7 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
                         match k.as_str() {
                             "path" => path_val = Some(val),
                             "git" => git_val = Some(val),
+                            "lxpkg" => lxpkg_val = Some(val),
                             "version" => req_val = Some(val),
                             "rev" => rev_val = Some(val),
                             "branch" => branch_val = Some(val),
@@ -422,7 +426,7 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
                                     "LX0278",
                                     path,
                                     format!(
-                                        "第 {} 行的依赖 `{key}` 有未知字段 `{other}`（只认 path / git / version / rev / branch / tag）",
+                                        "第 {} 行的依赖 `{key}` 有未知字段 `{other}`（只认 path / git / lxpkg / version / rev / branch / tag）",
                                         lineno + 1
                                     ),
                                 ));
@@ -432,12 +436,16 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
                 } else {
                     path_val = Some(unquote(raw));
                 }
-                if path_val.is_some() && git_val.is_some() {
+                let source_count = [path_val.is_some(), git_val.is_some(), lxpkg_val.is_some()]
+                    .iter()
+                    .filter(|b| **b)
+                    .count();
+                if source_count > 1 {
                     return Err(ManifestError::new(
                         "LX0278",
                         path,
                         format!(
-                            "第 {} 行依赖 `{key}` 同时写了 `path` 和 `git`（只能选一种来源）",
+                            "第 {} 行依赖 `{key}` 同时写了多种来源（path / git / lxpkg 只能选一种）",
                             lineno + 1
                         ),
                     ));
@@ -495,12 +503,22 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
                     }
                     let full = crate::paths::join(dir, &p);
                     DepSource::Path(normalize(&full))
+                } else if let Some(p) = lxpkg_val {
+                    if p.is_empty() {
+                        return Err(ManifestError::new(
+                            "LX0278",
+                            path,
+                            format!("依赖 `{key}` 的 `lxpkg` 没有写路径"),
+                        ));
+                    }
+                    let full = crate::paths::join(dir, &p);
+                    DepSource::LxPkg(normalize(&full))
                 } else {
                     return Err(ManifestError::new(
                         "LX0278",
                         path,
                         format!(
-                            "第 {} 行依赖 `{key}` 的表里既没有 `path` 也没有 `git`（依赖只能是本地路径或 git 仓库）",
+                            "第 {} 行依赖 `{key}` 的表里没有来源（依赖只能是 path / git / lxpkg）",
                             lineno + 1
                         ),
                     ));
@@ -875,6 +893,8 @@ pub struct PkgNode {
     pub parent: Option<usize>,
     /// git 依赖的锁定信息；本地路径依赖为 `None`
     pub git: Option<GitResolved>,
+    /// `.lxpkg` 预编译依赖信息；普通路径/git 依赖为 `None`
+    pub prebuilt: Option<crate::lxpkg::PrebuiltPkg>,
 }
 
 impl PkgNode {
@@ -931,6 +951,7 @@ pub fn graph_of(root_dir: &str, deps: &[(&str, &str)]) -> PackageGraph {
         req: None,
         parent: None,
         git: None,
+        prebuilt: None,
     });
     for (prefix, dir) in deps {
         let segs: Vec<String> = prefix.split("::").map(|s| s.to_string()).collect();
@@ -953,6 +974,7 @@ pub fn graph_of(root_dir: &str, deps: &[(&str, &str)]) -> PackageGraph {
             req: None,
             parent: Some(parent),
             git: None,
+            prebuilt: None,
         });
         g.pkgs[parent].deps.insert(alias, idx);
         g.prefixes.push(prefix.to_string());
@@ -994,6 +1016,7 @@ pub fn load_graph_with(entry_path: &str, locked: bool) -> Result<PackageGraph, M
         req: None,
         parent: None,
         git: None,
+        prebuilt: None,
     });
     let mut i = 0;
     while i < g.pkgs.len() {
@@ -1009,8 +1032,28 @@ pub fn load_graph_with(entry_path: &str, locked: bool) -> Result<PackageGraph, M
         }
         let mut resolved: BTreeMap<String, usize> = BTreeMap::new();
         for (alias, spec) in &man.deps {
-            let (dep_dir, git) = match &spec.source {
-                DepSource::Path(p) => (p.clone(), None),
+            let (dep_dir, git, prebuilt) = match &spec.source {
+                DepSource::Path(p) => (p.clone(), None, None),
+                DepSource::LxPkg(archive) => {
+                    let ex = crate::lxpkg::extract(archive)?;
+                    if ex.meta.name != *alias {
+                        return Err(ManifestError::new(
+                            "LX0402",
+                            archive,
+                            format!(
+                                "预编译包依赖别名 `{alias}` 必须等于包名 `{}`（MVP 直接复用现有符号命名，暂不支持符号重映射）",
+                                ex.meta.name
+                            ),
+                        ));
+                    }
+                    let pb = crate::lxpkg::PrebuiltPkg {
+                        archive: archive.clone(),
+                        hash: ex.hash,
+                        target: ex.meta.target.clone(),
+                        objects: ex.objects,
+                    };
+                    (ex.dir, None, Some(pb))
+                }
                 DepSource::Git(gs) => {
                     let (commit, checkout) = resolve_git_dep(
                         alias,
@@ -1029,6 +1072,7 @@ pub fn load_graph_with(entry_path: &str, locked: bool) -> Result<PackageGraph, M
                             tag: gs.tag.clone(),
                             commit,
                         }),
+                        None,
                     )
                 }
             };
@@ -1077,6 +1121,7 @@ pub fn load_graph_with(entry_path: &str, locked: bool) -> Result<PackageGraph, M
                 req: spec.req.as_ref().map(|r| r.text.clone()),
                 parent: Some(i),
                 git,
+                prebuilt,
             });
             resolved.insert(alias.clone(), idx);
         }
@@ -1185,6 +1230,7 @@ fn ref_description(gs: &GitSpec) -> String {
 pub fn resolve_dep_dir(root_dir: &str, spec: &DepSpec) -> Result<String, ManifestError> {
     match &spec.source {
         DepSource::Path(p) => Ok(p.clone()),
+        DepSource::LxPkg(archive) => Ok(crate::lxpkg::extract(archive)?.dir),
         DepSource::Git(gs) => {
             let lock_path = crate::paths::join(root_dir, "lx.lock");
             let entries = crate::lockfile::read(&lock_path);

@@ -26,6 +26,8 @@ pub struct LockEntry {
     pub branch: Option<String>,
     pub tag: Option<String>,
     pub commit: Option<String>,
+    pub lxpkg: Option<String>,
+    pub hash: Option<String>,
     pub reqs: Vec<String>,
 }
 
@@ -66,6 +68,8 @@ pub fn read(path: &str) -> Vec<LockEntry> {
             "branch" => e.branch = Some(unquote(val)),
             "tag" => e.tag = Some(unquote(val)),
             "commit" => e.commit = Some(unquote(val)),
+            "lxpkg" => e.lxpkg = Some(unquote(val)),
+            "hash" => e.hash = Some(unquote(val)),
             "reqs" => e.reqs = parse_string_array(val),
             _ => {}
         }
@@ -100,12 +104,16 @@ type GitKey = (
     String,
 );
 
+type LxPkgKey = (String, String, String, String);
+
 /// 渲染锁文件内容（路径按锁文件所在目录算相对路径）。
 pub fn render(g: &PackageGraph, root_dir: &str) -> String {
     // (相对路径, 名字, 版本) → 版本要求集合
     let mut entries: BTreeMap<(String, String, String), BTreeSet<String>> = BTreeMap::new();
     // (git URL, rev, branch, tag, 名字, 版本, commit) → 版本要求集合
     let mut git_entries: BTreeMap<GitKey, BTreeSet<String>> = BTreeMap::new();
+    // (相对 .lxpkg 路径, 名字, 版本, 内容哈希) → 版本要求集合
+    let mut lxpkg_entries: BTreeMap<LxPkgKey, BTreeSet<String>> = BTreeMap::new();
     for p in g.pkgs.iter().skip(1) {
         let name = if p.name.is_empty() {
             p.prefix.last().cloned().unwrap_or_default()
@@ -116,7 +124,16 @@ pub fn render(g: &PackageGraph, root_dir: &str) -> String {
             .version
             .map(|v| v.to_string())
             .unwrap_or_else(|| "0.0.0".to_string());
-        let slot = if let Some(gi) = &p.git {
+        let slot = if let Some(pb) = &p.prebuilt {
+            lxpkg_entries
+                .entry((
+                    rel_path(root_dir, &pb.archive),
+                    name,
+                    version,
+                    pb.hash.clone(),
+                ))
+                .or_default()
+        } else if let Some(gi) = &p.git {
             git_entries
                 .entry((
                     gi.url.clone(),
@@ -146,6 +163,17 @@ pub fn render(g: &PackageGraph, root_dir: &str) -> String {
         out.push_str(&format!("name = \"{name}\"\n"));
         out.push_str(&format!("version = \"{version}\"\n"));
         out.push_str(&format!("path = \"{path}\"\n"));
+        if !reqs.is_empty() {
+            let list: Vec<String> = reqs.iter().map(|r| format!("\"{r}\"")).collect();
+            out.push_str(&format!("reqs = [{}]\n", list.join(", ")));
+        }
+    }
+    for ((archive, name, version, hash), reqs) in lxpkg_entries {
+        out.push_str("\n[[package]]\n");
+        out.push_str(&format!("name = \"{name}\"\n"));
+        out.push_str(&format!("version = \"{version}\"\n"));
+        out.push_str(&format!("lxpkg = \"{archive}\"\n"));
+        out.push_str(&format!("hash = \"{hash}\"\n"));
         if !reqs.is_empty() {
             let list: Vec<String> = reqs.iter().map(|r| format!("\"{r}\"")).collect();
             out.push_str(&format!("reqs = [{}]\n", list.join(", ")));

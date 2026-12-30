@@ -154,26 +154,40 @@ pub fn file_monogram_widget(text: str, color: Color): Widget {
     </container>`)
 }
 
-pub fn palette_row_widget(prefix: str, label: str, hint: str, selected: bool, theme: &Theme): Widget {
+pub fn palette_row_widget(prefix: str, label: str, hint: str, selected: bool, theme: &Theme, max_w: f32): Widget {
     let mut spans: Vec<TextSpan> = Vec::new()
-    let bg: Color? = if selected { Some(theme.selection) } else { None }
-    let frag = ui`<span text="${prefix + label}" color="${theme.foreground}" background="${bg}"/>`
+    let fs = ui_text_size(13.0f32)
+    let mut hint_part = ""
+    if hint.len() > 0 {
+        hint_part = "  " + hint
+    }
+    let hint_w = text_width(hint_part, fs, 1.0f32)
+    if hint_part.len() > 0 && max_w - hint_w < 24.0f32 {
+        hint_part = ""
+    }
+    let label_room = max_w - text_width(hint_part, fs, 1.0f32)
+    let shown = ellipsize_px(prefix + label, label_room, fs)
+    let frag = ui`<span text="${shown}" color="${theme.foreground}"/>`
     for sp in frag {
         spans.push(sp)
     }
-    if hint.len() > 0 {
-        let hf = ui`<span text="${"  " + hint}" color="${theme.muted_foreground}"/>`
+    if hint_part.len() > 0 {
+        let hf = ui`<span text="${hint_part}" color="${theme.muted_foreground}"/>`
         for sp in hf {
             spans.push(sp)
         }
     }
-    let fs = ui_text_size(13.0f32)
-    return single(ui`<container direction="row" w_fill h="22" p="3">
+    let bg: Color? = if selected { Some(theme.selection) } else { None }
+    let mut rad = 0.0f32
+    if selected {
+        rad = 5.0f32
+    }
+    return single(ui`<container direction="row" w_fill h="22" p="3" pl="8" pr="8" bg="${bg}" rounded="${rad}">
         <rich-spans size="${fs}" wrap="false">...${spans}</rich-spans>
     </container>`)
 }
 
-pub fn git_diff_row_widget(prefix: str, line: str, selected: bool, theme: &Theme): Widget {
+pub fn git_diff_row_widget(prefix: str, line: str, selected: bool, theme: &Theme, max_w: f32): Widget {
     let mut color = theme.foreground
     if (line.starts_with("+") && !line.starts_with("+++")) || line.starts_with("@@") {
         color = theme.success
@@ -183,13 +197,18 @@ pub fn git_diff_row_widget(prefix: str, line: str, selected: bool, theme: &Theme
         color = theme.muted_foreground
     }
     let mut spans: Vec<TextSpan> = Vec::new()
-    let bg: Color? = if selected { Some(theme.selection) } else { None }
-    let frag = ui`<span text="${prefix + line}" color="${color}" background="${bg}"/>`
+    let fs = ui_text_size(12.0f32)
+    let shown = ellipsize_px(prefix + line, max_w, fs)
+    let frag = ui`<span text="${shown}" color="${color}"/>`
     for sp in frag {
         spans.push(sp)
     }
-    let fs = ui_text_size(12.0f32)
-    return single(ui`<container direction="row" w_fill h="20" p="3">
+    let bg: Color? = if selected { Some(theme.selection) } else { None }
+    let mut rad = 0.0f32
+    if selected {
+        rad = 5.0f32
+    }
+    return single(ui`<container direction="row" w_fill h="20" p="3" pl="8" pr="8" bg="${bg}" rounded="${rad}">
         <rich-spans size="${fs}" wrap="false">...${spans}</rich-spans>
     </container>`)
 }

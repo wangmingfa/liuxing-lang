@@ -1517,3 +1517,91 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **内置 `package-scripts` 插件**（`packages/linc/plugins/package-scripts/`，纯 lx + 轻量 `io.c` stdin/stdout JSON-RPC 帧 FFI）：`initialize` 注册 `packageScripts.run`；监听 `workspace/didOpen/didChange/didSave/didClose`，仅处理 `package.json`；解析 scripts 键所在行号并发布常驻 action（tooltip `Run "<name>": <pm> run <name>`，arguments 含 script/packageManager/cwd）；包管理器识别优先级：`package.json` 的 `packageManager` 字段（`pnpm@x` 等）> 从当前目录最多向上 32 层查找 lock 文件，同目录按 `pnpm-lock.yaml` > `yarn.lock` > `package-lock.json`/`npm-shrinkwrap.json` > 默认 `npm`；非法 JSON、缺失/非对象 scripts 清空该文档 actions；点击后 `tasks/run` 执行 `[pm, "run", script]`、`title="<pm> run <script>"`、`cwd` 为 package.json 所在目录（相对工作区）、`reveal=true`。
 - **构建与测试**：构建命令 `./target/debug/lx build packages/linc/plugins/package-scripts`，产物 `package_scripts` 已写入 `.gitignore`；新增 `examples/package_scripts_check/check.py` 模拟宿主协议回归，`crates/lx/tests/linc.rs` 新增 `linc_package_scripts_plugin_protocol` 并调整插件发现测试不再依赖精确插件总数（兼容未构建内置插件的干净 checkout）；`examples/plugin_check` 扩展 gutter 发布/栏宽/命中/tooltip/带参点击/`tasks/run`/关闭清理回归，demo 插件 manifest 增加 `tasks.run` 能力。
 - **验证**：`plugin_check=ok`、`package_scripts_check=ok`、`lx check packages/linc`、`lx run packages/linc/examples/interaction_check/main.lx`、`lx run packages/linc/examples/model_check/main.lx` 通过；真实 `lx run packages/linc/main.lx --headless --root <含 package.json 目录>` 加载内置插件并渲染两条绿色播放按钮。
+
+## 112. 2026-12-29 编辑器正文右键上下文菜单
+
+- **目标**：为编辑器正文区增加首版扁平分组右键菜单（无二级子菜单），复用公共 `TabMenuState`/`tab_menu_overlay` 状态机与渲染，按当前上下文决定分组显隐、禁用项与快捷键提示。
+- **菜单分组与动作码**（`editor.lx`）：
+  - 编辑：撤销/重做（按历史栈可撤销/重做启用）、剪切/复制（需非空选区）、粘贴（需内部剪贴板非空）、全选；二进制预览整组隐藏。
+  - 代码（LSP）：LSP 已启用且服务端至少声明 `definition`/`rename`/`formatting`/`code_action` 之一时显示「转到定义/重命名符号/格式化文档/代码操作」，逐项按对应能力禁用。
+  - 折叠：右键命中行可折叠时显示「折叠当前区域」，已折叠时文案切换为「展开当前区域」，动作按右键命中行调用 `toggle_fold_line`。
+  - 查找：有非空选区时显示「搜索所选内容」，执行打开项目搜索并预填选区文本（`trim`）。
+  - Git：已保存文件位于 Git 仓库（`git.available`）时显示「查看与 HEAD 的差异/查看文件历史」。
+  - 文件与运行：已保存文件显示「复制路径/复制相对路径」（沿用 `tab_menu_relative_path`）；可运行文件显示「运行当前文件」（`.lx` 走 `lx_run`，`.sh`/`.js` 走 `run_file`）；`.lx` 文件显示「检查当前 LX 文件」。
+  - 预览：已保存文件的 `preview_kind_for_path` 非 `PREVIEW_NONE` 时显示「切换预览」。
+- **状态与模态**（`editor.lx`/`keymap.lx`/`app.lx`/`view`）：
+  - `Editor` 新增 `editor_menu: TabMenuState`（`tab_index` 存右键命中的 0 基行号）、`editor_menu_copy_pending: bool`、`EDITOR_MENU_ACT_*` 动作码与 `EDITOR_MENU_W=248`。
+  - `open_editor_menu(line,col,x,y)`：右键落点在现有选区内保留选区，否则先 `click_at` 把光标移到点击位置；打开前关闭标签/全局菜单、让终端失焦并聚焦编辑区。
+  - `app.lx` 普通右键分支优先命中标签页打开标签菜单，否则用 `editor_pos_at_in` 判断是否在编辑正文区并打开编辑器菜单；`editor_menu.open` 期间鼠标（悬停/左键执行或外部关闭/右键切换目标）、滚轮滚动菜单、IME 与按键均被模态拦截，`keymap.lx::handle_editor_menu_key` 支持 Esc 关闭、上下选择、Enter 执行；复制/剪切/复制路径动作通过 `editor_menu_copy_pending` 通知窗口层写入系统剪贴板。
+  - 视图 `view/chrome/tabs.lx::build_editor_menu` 复用 `tab_menu_overlay` 渲染，`view/shell.lx` 在标签菜单之后叠加 editor_menu 浮层。
+- **回归**：`interaction_check::check_editor_context_menu` 覆盖各分组显隐与禁用条件、Git 条件、选区内保留/选区外定位光标、搜索所选内容预填项目搜索、折叠/展开文案与动作、复制路径/相对路径与剪贴板同步标记、键盘 Down/Enter/Esc/字符关闭模态、Markdown/JS/未命名文档的菜单差异；验证 `lx check packages/linc` 75 passed、`interaction_check=ok`、`model_check=ok`、`lx fmt --check` 干净。
+
+## 113. 2026-12-29 折叠省略号胶囊背景连续化与配色修正
+
+- **问题**：Linc 折叠行尾部 `...` 使用 `<span kind="code">` 背景，但 `lxui/paint.lx::paint_rich_text` 对每个字素单独调用 `fill_rounded_rect`；三字符 span 看到的是三个圆角背景拼在一起，中间字缝上下露底，且半透明 `foreground.alpha(0.12)` 叠在当前行蓝色高亮上偏蓝灰，背景颜色不对。
+- **通用渲染修复（`packages/lxui/paint.lx`）**：富文本布局时新增 `span_owners` 记录每个字素所属 span；每行先按视觉顺序预计算字形坐标与背景左右边界，再把同一 span 的连续背景字符合并成一个完整圆角矩形（`fill_rounded_rect` / `fill_rect` 仅画一次，端点内边距由 span 首尾字形保留）。字形、删除线、下划线、焦点环随后按预计算几何绘制，保持既有版式与 RTL/换行行为。
+- **折叠徽标样式（`packages/linc/view/editor.lx`）**：折叠省略号颜色改用 `theme.muted_foreground`，背景改用实心 `theme.secondary`（不再用半透明前景色叠在选中行上），配合 `kind="code"` 的 `radius_sm` 与左右 3pt 内边距，形成单个连续中性灰胶囊，中间无圆角。
+- **回归**：`interaction_check::check_code_folding_and_indent_guides` 在保留灰底/点击命中/展开断言之外，新增中间两个字缝在胶囊上下边缘均不露底色的像素断言。
+
+## 114. 2026-12-29 命令面板/文件历史浮层层次感修复（阴影、描边与抬升底色）
+
+- **问题**：右键菜单「查看文件历史」以及其它复用 `build_palette_panel` 的浮层直接使用与编辑岛相同的 `panel_background` 底色，且无描边/阴影，浮在编辑器上方时与背景融为一体、缺少层次。
+- **修复**：`packages/linc/view/panels/palette.lx::build_palette_panel` 面板改用 `Style::column().bg(...).rounded(8).border(1, ...).shadow(24, 8, ...)`：暗色主题面板底色改为 `theme.surface.mix(&theme.foreground, 0.075f32)`（比编辑岛底色亮一档），1px 描边为 `theme.foreground.alpha(0.14f32)`，外阴影 `rgba(0,0,0,0.45)` 模糊 24、下移 8；亮色主题保持 `theme.surface` 白底、`alpha(0.10)` 描边与 `rgba(0,0,0,0.20)` 柔和阴影。修复覆盖命令面板、快速打开、项目搜索/替换、Git 差异/历史/状态等所有 palette 浮层。
+- **回归**：`interaction_check::check_palette` 新增像素断言：暗色主题下历史面板内部底色比编辑岛亮、右缘 1px 描边比面板底色亮、紧邻外侧投影比原底色暗且向外衰减、底部投影同样可见。验证：`lx check packages/linc` 77 passed、`interaction_check=ok`、`model_check=ok`、`lx fmt --check` 干净。
+
+## 115. 2026-12-29 命令面板/文件历史长文本按面板宽度省略防溢出
+
+- **问题**：`view/widgets.lx::palette_row_widget` / `git_diff_row_widget` 内 `<rich-spans wrap="false">` 不换行也不截断，面板容器也未裁剪；Git 文件历史/差异等长提交标题、长 diff 行会直接画出面板右边界覆盖到编辑器区域。
+- **修复**：`palette_row_widget` 与 `git_diff_row_widget` 新增 `max_w` 参数，使用 `ellipsize_px(prefix + label, 可用宽度, 对应字号)` 按真实字体宽度截断并追加 `…`；命令面板带快捷键提示时先预留提示宽度（过窄时丢弃提示），再省略主文案。`view/panels/palette.lx` 传入 `pw - 32`（面板左右 12pt 内边距 + 行左右 3pt 内边距 + 2pt 余量），长标题 `header` 同样按 `pw - 24` 省略，并在面板 `Style` 上追加 `overflow_hidden()` 作为兜底裁剪；LSP 补全面板调用同步传入 `pw - 32`。覆盖文件历史、Git 差异、Git 状态、快速打开、项目搜索/替换、命令面板及 LSP 补全列表。
+- **回归**：`interaction_check::check_palette` 追加长历史标题 + 长路径渲染断言：历史面板右缘外侧区域（x=711..820, y=70..360）不得出现高亮前景文字像素。验证：`lx check packages/linc` 77 passed、`interaction_check=ok`、`model_check=ok`、`lx fmt --check` 干净。
+
+## 116. 2026-12-29 终端光标竖向块样式与实心/空心闪烁
+
+- **问题**：`packages/linc/terminal_paint.lx` 一直把终端光标画成 cell 底部 2pt 高的横线，且只有聚焦时的编辑区光标参与 530ms 闪烁定时，终端失焦也没有空心块状态。
+- **绘制（`terminal_paint.lx`）**：光标改为竖向长方形块，位于当前 cell 内 `y+1..y+15`（`TERM_CURSOR_H=14`），宽度覆盖 cell（宽字符取 `width * CELL_W`），颜色 `#ebebf0`；实心态填充整块并将块内非空格字符用所在格背景色重画（反显，避免遮挡），空心态分别绘制上/下/左/右 1pt 边框；`terminal_paint_sync(term, bg, cursor_focused, cursor_blink_on)` 计算 `snap_cursor_solid = cursor_focused && cursor_blink_on` 并写入 FNV 签名，内容或实心/空心变化时递增 `terminal_paint_revision`，失焦时相位变化不改签名避免无谓重绘。
+- **焦点与闪烁（`editor.lx`/`app.lx`/`view/panels/terminal.lx`）**：`Editor` 新增 `terminal_caret_focused()`（窗口前台且 key、当前终端可见且 `focused`、`model.cursor_visible`、无设置/palette 浮层）；`app.lx` 的闪烁焦点跟踪与 530ms 相位翻转从仅编辑区扩展为 `caret_focused() || terminal_caret_focused()`，焦点切换与键鼠输入仍重置 `cursor_blink_on=true`；`build_terminal_panel` 构造 canvas 前传入终端焦点与全局闪烁相位。失焦或窗口失活时固定画空心长方形。
+- **回归**：`interaction_check::check_terminal_cursor_style` 断言聚焦实心块像素量 >70 且覆盖中上部、熄灭相位中心回到面板底色且仅保留边框（高亮像素显著减少）、终端失焦与窗口失活常显空心且不同闪烁相位下光标区域像素完全一致、实心块覆盖字符时出现背景色字形反显像素、DEC 关闭 `cursor_visible` 后光标区域恢复纯背景；验证 `interaction_check=ok` 与 `lx fmt --check`。
+
+
+## 117. 2026-12-29 文件历史过滤输入框去前缀与面板内点击不再关闭
+
+- **问题**：文件历史面板的过滤输入框沿用命令面板前缀显示孤立的 `> `，容易误解为无意义符号；同时 `app.lx` 的鼠标左键分支在 `is_palette_open()` 时无条件 `close_palette()`，导致点击过滤输入框（或面板内任意位置）直接把整个面板关掉。
+- **修复**：`view/panels/palette.lx` 新增 `palette_query_prefix(ed)`，`PALETTE_GIT_HISTORY` 返回空串（不再显示 `> `），其他面板保持原前缀；抽取 `palette_panel_width`/`palette_panel_height` 与 `PALETTE_PANEL_OFFSET_Y=64` 供渲染和命中复用，新增 `palette_panel_contains(ed,width,height,x,y)` 按面板实际矩形（水平居中、`offset_y=64`）判断点击位置；`app.lx` 在 palette 打开时仅点击面板外侧才关闭，点击面板内部（过滤输入框、列表、空白）保持打开。
+- **回归**：`interaction_check::check_palette` 断言文件历史 `palette_query_prefix` 为空、命令面板仍为 `> `，并覆盖面板内（含过滤输入框位置 y=72）/左缘外/底缘外命中几何；验证：`lx check packages/linc` 77 passed、`interaction_check=ok`、`model_check=ok`、`lx fmt --check` 干净。
+
+
+## 118. 2026-12-29 Linc 状态栏左右留白避开窗口缩放热区
+
+- **问题**：状态栏沿用岛式外边距 `ISLAND_MARGIN=6` 作为左右内边距，左侧路径文本与右侧终端/Git 图标贴近窗口底角，正好落在 macOS 窗口四角缩放热区（约 16–19pt）内，用户点击/拖动状态栏边缘时容易误触窗口缩放。
+- **修复**：`view/chrome/status.lx` 新增 `STATUS_SIDE_PAD=20.0f32`，状态栏容器左右内边距由 `ISLAND_MARGIN` 改为 `STATUS_SIDE_PAD`；`status_terminal_hit` 与 `status_git_log_hit` 的右缘基准同步改为 `width - STATUS_SIDE_PAD`，侧栏动画快速帧 `view/sidebar/anim.lx::build_anim_status_root` 的左右 padding 也同步使用该常量，保证普通帧/动画帧/命中区域一致；20pt 大于 macOS 约 16–19pt 的底角缩放热区，状态栏文字与图标不再落在热区内。
+- **回归**：`interaction_check::check_terminal_island` 断言 `STATUS_SIDE_PAD >= 20` 且右下角缩放热区内（`w-19, h-8`）不再命中终端图标；验证：`lx check packages/linc`、`interaction_check=ok`、`lx fmt --check`。
+
+## 119. 2026-12-29 Palette 过滤输入框聚焦描边/光标与输入卡顿修复
+
+- **问题**：文件历史等 palette 过滤框是手绘 `<rich-spans>` 套普通 `<container bg="${theme.muted}">`，并非 lxui `text-input` 表单控件，因此没有聚焦边框色也没有插入光标；并且每次按键输入明显卡顿。
+- **输入框皮肤与光标（`view/panels/palette.lx`/`editor.lx`/`app.lx`）**：Palette 过滤框改用 `lxui::form_control::input_box` 配置化输入框皮肤，聚焦态 1px `theme.accent` 描边、圆角 4、高 30、左右内边距 8、文本 14pt，文件历史空输入显示占位符 `Filter commits`；输入框叠放绝对定位 1pt 光标于文本末尾（命令前缀与查询文本同宽测量 `text_width`，不占布局宽度），`Editor` 新增 `palette_caret_on`，`palette_refresh` 重置为显示，`app.lx` 530ms 相位切换与键鼠输入重置同步驱动闪烁；项目替换的两个输入框按 `replace_field` 切换焦点描边与光标显隐。不改用可编辑 `text-input` 通用控件：Linc 的事件路由由宿主 `Editor` 驱动，palette 保持追加/退格语义，复用 `input_box` 视觉皮肤可与设置面板保持同一聚焦样式。
+- **输入卡顿根因与优化（`lxui/paint.lx::paint_shadow`）**：按键仅令输入框局部脏区变化（实测 damage≈12201px²），但 damage 局部重绘会遍历整棵树并对祖先节点 `paint_shadow`，原实现只按整张位图范围扫描阴影 bounds 内约 20 万像素（每像素 4 层 SDF 覆盖率）再由 `blend_pixel` 裁剪掉，导致每次按键都白算整块阴影。现将阴影循环与 `Bitmap.clip_x0..clip_y1` 求交，只计算实际可见脏区像素。headless 1200x800@1x 历史 palette 连打 5 字符实测单次渲染 114ms→14ms（首键）、38ms→4ms（稳态约 9.5 倍提速），像素结果不变。
+- **回归**：`interaction_check::check_palette` 新增聚焦描边强调色像素范围断言、光标显示/隐藏相位像素差异断言以及输入后光标重置断言；`docs/pitfalls/linc-palette-shadow-clip-v1.md` 记录测量数据与根因。验证：`lx check packages/linc`、`interaction_check=ok`、`model_check=ok`、`lx fmt --check`。
+
+
+## 119. 2026-12-29 全局分支菜单搜索框光标垂直居中修复
+
+- **问题**：全局分支菜单顶部搜索框的闪烁光标明显偏下。`tab_bar.lx::tab_menu_overlay` 中文本行盒高度取字号 `fs`（12pt），但光标高 14pt、`top=(14-fs)/2`，该公式实际按 14pt 行盒居中，导致光标在 12pt 行盒中整体向下偏 `(14-fs)/2 = 1pt`（中心偏 2pt）。
+- **修复**：`caret_top` 改为以行盒高度 `fs` 为基准：`(fs - 14.0f32) * 0.5f32`，使 14pt 光标在字号行盒内上下对称、与搜索框垂直中心及文本居中一致。
+- **回归**：`interaction_check` 分支菜单搜索框用例增加像素扫描断言：光标亮/灭两帧在光标列的变化像素高度 12–14px，且像素中心与搜索框垂直中心（`TAB_MENU_PAD + TAB_MENU_SEARCH_BOX_H / 2`）误差不超过 0.5pt；验证：`lx check packages/linc` 77 passed、`interaction_check=ok`。
+
+
+## 120. 2026-12-29 分支菜单分组展开/折叠后保留悬停高亮
+
+- **问题**：全局分支菜单中悬停在「本地/远程/标签/最近」分组标题上点击展开或折叠后，该行悬停背景立即消失，需移动鼠标才恢复。原因是 `editor.lx::global_menu_execute` 处理分组动作时显式重置 `global_menu.hover = -1` 且 `global_menu.scroll = 0`，而鼠标未移动不会触发新的 `update_hover`。
+- **修复**：分组动作仅切换对应 `*_open` 状态，不再清空 hover 与 scroll；点击行在展开/折叠后仍留在原索引位置，鼠标不动也能继续显示悬停背景，滚动位置也不再跳回顶部（内容高度变化后由 `tab_menu_clamped_scroll` 自动夹取）。
+- **回归**：`interaction_check` 分支菜单用例在点击「本地」分组前后设置/断言 `global_menu.hover == local_group_idx`，覆盖展开→折叠→再展开全程 hover 保持；验证：`lx check packages/linc` 77 passed、`interaction_check=ok`。
+
+## 121. 2026-12-29 Palette 输入框选区/快捷操作与选中行圆角内边距
+
+- **问题**：① 过滤输入框只能末尾追加/退格，不支持 Cmd+A 全选、Cmd+Backspace 全部删除、鼠标单击定位、双击选词；② 列表选中行背景铺在文字 span 上，形状是直角紧贴文字的色块，缺少圆角与内边距。
+- **输入框选区模型（`editor.lx`/`view/panels/palette.lx`/`keymap.lx`/`app.lx`）**：`Editor` 新增 `palette_caret`/`palette_sel_anchor`（`palette_query` 的 UTF-8 字节偏移，相等即无选区）；`palette_type_text`/`palette_backspace` 支持在光标处插入与按选区替换/删除，新增 `palette_delete_forward`、`palette_select_all`、`palette_delete_all`、`palette_move_caret`、`palette_caret_to`、`palette_mouse_down`、`palette_drag_to`。`keymap.lx` 在 palette 模态打开时优先拦截 Cmd/Ctrl+A（全选查询）、Cmd/Ctrl+Backspace（清空查询，不落到编辑区）；`handle_key` 支持左右方向键、Home/End（Shift 扩展选区）与 Delete。鼠标：`palette_input_kind_at` 与渲染共用面板/输入框几何，单击定位光标、Shift+单击扩展、双击按连续词段选词（字母数字下划线/非 ASCII 为词，标点/空白各自成段）、三击全选、按下拖拽扩选；点击第二个输入框切换项目替换焦点。
+- **选区渲染（`view/panels/palette.lx`/`lxui/form_control.lx`）**：`input_box` 底层新增 `input_box_selected(config, text, placeholder, icon, hovered, focused, sel_start, sel_end)`，将选中 UTF-8 片段用 `config.selection_bg`（主题 `theme.selection`）画成富文本 span 背景，其余皮肤不变；光标按 `palette_input_caret_x`（与渲染同一文本宽度口径、相对输入框左缘）定位，点击反算 `palette_query_caret_at_x` 使用同一度量。
+- **选中行样式（`view/widgets.lx`/`view/panels/palette.lx`/`view/panels/lsp.lx`）**：`palette_row_widget`/`git_diff_row_widget` 将选中背景从文字 span 移到整行容器：`p=3 pl=8 pr=8`，选中时 `rounded=5` + `bg=theme.selection`，未选中透明但保留相同水平内边距保证文字对齐；行内可用宽度同步按 `pw - 42` 省略，避免内边距增加后长文本溢出。
+- **lxui text-input 对拍与补齐**：核查 `lxui/dispatch.lx`/`selection.lx`：`text-input` 原本已支持 Cmd/Ctrl+A 全选、单击定位、Shift+单击/拖拽选区、双击选词（`state.clicks==2` 调 `word_range`）、三击全选；缺少 Cmd/Ctrl+Backspace。现 `Shortcut` 新增 `backspace` 字段与 `Shortcut::command_backspace()`，`dispatch.lx::handle_text_editing` 在非预编辑/非只读时按选区删除，单行无选区删到 0（多行删到行首或上一词），`actions.lx::text_input_handles` 将 Cmd/Ctrl+Backspace 归为文本输入消费。
+- **回归**：`interaction_check::check_palette` 新增选区背景像素断言、选中行圆角角落退回面板底色/左边中段与内边距为选中底色的像素断言、全选替换/清空、双击选词/拖拽退格、快捷键路由与点击反算坐标断言；`packages/lxui/examples/stage8_text_input_more` 新增 `cmd_backspace=true` 并同步 `crates/lx/tests/lxui.rs` 预期。验证：`lx check packages/linc packages/lxui`、`interaction_check=ok`、`model_check=ok`、`stage8_selection_remaining` 全行通过。

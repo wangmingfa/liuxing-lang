@@ -31,6 +31,7 @@ mod lint;
 mod lockfile;
 mod lower;
 mod lsp;
+mod lxpkg;
 mod manifest;
 mod modnames;
 mod module;
@@ -382,6 +383,7 @@ fn dispatch(args: &[String]) -> ExitCode {
         Some("bench") => ExitCode::from(bench_cmd(&args[1..])),
         Some("test") => ExitCode::from(test_cmd(&args[1..])),
         Some("new") => ExitCode::from(newpkg::run(&args[1..])),
+        Some("pack") => ExitCode::from(lxpkg::pack_cmd(&args[1..])),
         Some("doc") => ExitCode::from(docgen::run(&args[1..])),
         Some("reference") => ExitCode::from(refgen::run(&args[1..])),
         Some("lsp") => ExitCode::from(lsp::serve()),
@@ -2606,6 +2608,7 @@ fn build_split_files(
     target: Option<&str>,
     cc_override: Option<&str>,
     sysroot: Option<&str>,
+    prebuilt_objs: &[std::path::PathBuf],
 ) -> u8 {
     let src_path = std::path::Path::new(path);
     let stem = src_path
@@ -2876,6 +2879,17 @@ fn build_split_files(
             return 1;
         }
     }
+    for o in prebuilt_objs {
+        if !o.is_file() {
+            note!(
+                "error[LX0400]: 预编译对象不存在：`{}`（请检查 .lxpkg 缓存或重新 pack）",
+                o.display()
+            );
+            return 1;
+        }
+        objs.push(o.clone());
+        obj_keys.push(prebuilt_object_key(o));
+    }
     compile_status::stage("链接可执行文件");
     match link_executable_cached(&cache, &link_spec, &objs, &obj_keys, &ffi_keys, &exe_path) {
         Ok(()) => {}
@@ -2926,6 +2940,39 @@ fn unit_file_name(key: &str) -> String {
         }
     }
     out
+}
+
+/// 收集依赖图里所有 `.lxpkg` 预编译对象路径，并校验目标平台与本次构建一致。
+fn collect_prebuilt_objects(
+    man: &manifest::PackageGraph,
+    target: Option<&str>,
+) -> Result<Vec<std::path::PathBuf>, String> {
+    let want = buildcfg::Target::resolve(target).triple();
+    let mut out = Vec::new();
+    for p in &man.pkgs {
+        let Some(pb) = &p.prebuilt else { continue };
+        if pb.target != want {
+            return Err(format!(
+                "预编译包 `{}` 的目标平台是 `{}`，当前目标为 `{want}`（MVP 暂不支持跨平台预编译包）",
+                pb.archive, pb.target
+            ));
+        }
+        for o in &pb.objects {
+            out.push(std::path::PathBuf::from(o));
+        }
+    }
+    Ok(out)
+}
+
+/// 预编译对象进链接缓存键：按文件字节内容哈希，避免换路径/更新时间造成假失效。
+fn prebuilt_object_key(path: &std::path::Path) -> String {
+    let mut h = Fnv64::new();
+    h.feed_str("lx-prebuilt-obj-v1");
+    match std::fs::read(path) {
+        Ok(bytes) => h.feed(&bytes),
+        Err(_) => h.feed_str(&path.to_string_lossy()),
+    }
+    format!("lxpkg-{:016x}", h.finish())
 }
 
 /// 构建收尾时补跑一次 build 缓存淘汰；放在 `build()` 入口由 RAII 保证所有返回路径都执行。
@@ -3104,6 +3151,16 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         Some(m) => m,
         None => return 2,
     };
+    let prebuilt_objs = match collect_prebuilt_objects(&man, target.as_deref()) {
+        Ok(v) => v,
+        Err(e) => {
+            note!("error[LX0401]: {e}");
+            return 2;
+        }
+    };
+    // 预编译对象可能引用消费方没有直接使用的 core 符号；有 lxpkg 依赖时保留完整
+    // 生成单元（不影响普通无 lxpkg 项目的 DCE 行为）。
+    let _prebuilt_dce_guard = (!prebuilt_objs.is_empty()).then(crate::dce::DisableTrimGuard::new);
     // C16：把依赖解析结果落到包根目录的 `lx.lock`（`--locked` 时只校验）
     if let Err(e) = lockfile::sync(path, &man, locked, !run) {
         note!("error[{}]: {}\n  --> {}", e.code, e.msg, e.path);
@@ -3159,6 +3216,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
                 target.as_deref(),
                 cc_flag.as_deref(),
                 sysroot.as_deref(),
+                &prebuilt_objs,
             );
         }
     }
@@ -3253,6 +3311,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
                     target.as_deref(),
                     cc_flag.as_deref(),
                     sysroot.as_deref(),
+                    &prebuilt_objs,
                 )
             });
         }
@@ -3446,6 +3505,17 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     objs.push(prog_obj);
     obj_keys.push(prog_key);
     objs.extend(ffi_objs);
+    for o in &prebuilt_objs {
+        if !o.is_file() {
+            note!(
+                "error[LX0400]: 预编译对象不存在：`{}`（请检查 .lxpkg 缓存或重新 pack）",
+                o.display()
+            );
+            return 1;
+        }
+        objs.push(o.clone());
+        obj_keys.push(prebuilt_object_key(o));
+    }
     let ffi_keys = ffi_source_keys(&spec);
 
     compile_status::stage("链接可执行文件");

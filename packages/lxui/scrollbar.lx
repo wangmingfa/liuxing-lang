@@ -260,3 +260,174 @@ pub fn scrollbar_thumb_color(theme: &Theme, hot: bool): Color {
     }
     return theme.border_strong
 }
+
+/// 滚动条拖拽轴：无 / 纵向 / 横向。
+pub const SCROLLBAR_AXIS_NONE: i32 = 0
+pub const SCROLLBAR_AXIS_VERTICAL: i32 = 1
+pub const SCROLLBAR_AXIS_HORIZONTAL: i32 = 2
+
+/// 滚动条交互状态：悬停高亮与拖拽抓取，与几何计算分离，便于控件/业务跨帧保存。
+#[derive(Hot)]
+pub copy struct ScrollbarInteraction {
+    /// 悬停或拖拽中（paint 据此加宽滑块并提亮）。
+    pub hot: bool,
+    /// 是否正在拖拽滑块。
+    pub dragging: bool,
+    /// 当前拖拽轴：0 无 / 1 纵向 / 2 横向。
+    pub axis: i32,
+    /// 按下时指针相对滑块起点的抓取偏移（纵向取 y / 横向取 x）。
+    pub grab: f32,
+}
+
+/// 滚动条一步交互结果：`consumed` 表示事件被滚动条接管；
+/// `offset` 非空表示应把对应轴滚动偏移更新为该逻辑像素值。
+pub struct ScrollbarStep {
+    pub consumed: bool,
+    pub offset: f32?,
+}
+
+/// 新建滚动条交互状态。
+pub fn scrollbar_interaction_new(): ScrollbarInteraction {
+    return ScrollbarInteraction {
+        hot: false,
+        dragging: false,
+        axis: SCROLLBAR_AXIS_NONE,
+        grab: 0.0f32,
+    }
+}
+
+fn scrollbar_opt_hit_vertical(g: &ScrollbarGeometry?, x: f32, y: f32): bool {
+    return match g {
+        Some(v) => scrollbar_hit_vertical(&v, x, y),
+        None => false,
+    }
+}
+
+fn scrollbar_opt_thumb_vertical(g: &ScrollbarGeometry?, x: f32, y: f32): bool {
+    return match g {
+        Some(v) => scrollbar_thumb_hover_vertical(&v, x, y),
+        None => false,
+    }
+}
+
+fn scrollbar_opt_hit_horizontal(g: &ScrollbarGeometry?, x: f32, y: f32): bool {
+    return match g {
+        Some(v) => scrollbar_hit_horizontal(&v, x, y),
+        None => false,
+    }
+}
+
+fn scrollbar_opt_thumb_horizontal(g: &ScrollbarGeometry?, x: f32, y: f32): bool {
+    return match g {
+        Some(v) => scrollbar_thumb_hover_horizontal(&v, x, y),
+        None => false,
+    }
+}
+
+/// 交互态是否处于高亮（悬停或拖拽中）。
+pub fn scrollbar_interaction_active(inter: &ScrollbarInteraction): bool {
+    return inter.hot || inter.dragging
+}
+
+/// 指针是否落在任一轴滚动条轨道热区（含抓取热区；无溢出返回 false）。
+pub fn scrollbar_interaction_track_hit(vg: &ScrollbarGeometry?, hg: &ScrollbarGeometry?, x: f32, y: f32): bool {
+    if scrollbar_opt_hit_vertical(vg, x, y) {
+        return true
+    }
+    if scrollbar_opt_hit_horizontal(hg, x, y) {
+        return true
+    }
+    return false
+}
+
+/// 指针移动悬停：在滑块（含加宽热区）上则高亮；拖拽中保持高亮不更新。返回 hot 是否变化。
+pub fn scrollbar_interaction_hover(inter: &mut ScrollbarInteraction, vg: &ScrollbarGeometry?, hg: &ScrollbarGeometry?, x: f32, y: f32): bool {
+    if inter.dragging {
+        return false
+    }
+    let mut hot = false
+    if scrollbar_opt_thumb_vertical(vg, x, y) || scrollbar_opt_thumb_horizontal(hg, x, y) {
+        hot = true
+    }
+    if hot != inter.hot {
+        inter.hot = hot
+        return true
+    }
+    return false
+}
+
+/// 在滚动条轨道上按下：命中则接管（记录拖拽轴与抓取偏移，并给出按下位置对应的新偏移）。
+pub fn scrollbar_interaction_press(inter: &mut ScrollbarInteraction, vg: &ScrollbarGeometry?, hg: &ScrollbarGeometry?, x: f32, y: f32): ScrollbarStep {
+    let mut step = ScrollbarStep { consumed: false, offset: None }
+    if inter.dragging {
+        return step
+    }
+    if scrollbar_opt_hit_vertical(vg, x, y) {
+        match vg {
+            Some(g) => {
+                inter.dragging = true
+                inter.axis = SCROLLBAR_AXIS_VERTICAL
+                inter.grab = scrollbar_grab_vertical(&g, y)
+                inter.hot = true
+                step.consumed = true
+                step.offset = Some(scrollbar_offset_vertical(&g, y, inter.grab))
+                return step
+            }
+            None => {}
+        }
+    }
+    if scrollbar_opt_hit_horizontal(hg, x, y) {
+        match hg {
+            Some(g) => {
+                inter.dragging = true
+                inter.axis = SCROLLBAR_AXIS_HORIZONTAL
+                inter.grab = scrollbar_grab_horizontal(&g, x)
+                inter.hot = true
+                step.consumed = true
+                step.offset = Some(scrollbar_offset_horizontal(&g, x, inter.grab))
+                return step
+            }
+            None => {}
+        }
+    }
+    return step
+}
+
+/// 拖拽中按指针位置更新偏移（夹在可滚动范围内）。
+pub fn scrollbar_interaction_drag(inter: &mut ScrollbarInteraction, vg: &ScrollbarGeometry?, hg: &ScrollbarGeometry?, x: f32, y: f32): ScrollbarStep {
+    let mut step = ScrollbarStep { consumed: false, offset: None }
+    if !inter.dragging {
+        return step
+    }
+    step.consumed = true
+    if inter.axis == SCROLLBAR_AXIS_VERTICAL {
+        match vg {
+            Some(g) => {
+                step.offset = Some(scrollbar_offset_vertical(&g, y, inter.grab))
+            }
+            None => {}
+        }
+    } else if inter.axis == SCROLLBAR_AXIS_HORIZONTAL {
+        match hg {
+            Some(g) => {
+                step.offset = Some(scrollbar_offset_horizontal(&g, x, inter.grab))
+            }
+            None => {}
+        }
+    }
+    return step
+}
+
+/// 松开拖拽：清空抓取并按松开位置重算悬停高亮；返回此前是否处于拖拽。
+pub fn scrollbar_interaction_release(inter: &mut ScrollbarInteraction, vg: &ScrollbarGeometry?, hg: &ScrollbarGeometry?, x: f32, y: f32): bool {
+    let was = inter.dragging
+    inter.dragging = false
+    inter.axis = SCROLLBAR_AXIS_NONE
+    inter.grab = 0.0f32
+    let mut hot = false
+    if scrollbar_opt_thumb_vertical(vg, x, y) || scrollbar_opt_thumb_horizontal(hg, x, y) {
+        hot = true
+    }
+    inter.hot = hot
+    return was
+}

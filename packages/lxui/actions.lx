@@ -919,6 +919,7 @@ pub fn text_input_handles(s: &ActionShortcut): bool {
         KeyCode::Named { key } => {
             return match key {
                 NamedKey::SelectAll => true,
+                NamedKey::Backspace => (s.mods.cmd || s.mods.ctrl) && !s.mods.alt,
                 _ => false,
             }
         },

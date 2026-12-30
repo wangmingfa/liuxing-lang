@@ -28,6 +28,15 @@ let mut snap_cols: usize = 0usize
 let mut snap_rows: usize = 0usize
 let mut snap_cursor_row: i32 = -1i32
 let mut snap_cursor_col: i32 = -1i32
+// 终端光标样式状态：聚焦时随全局闪烁相位在实心/空心块之间切换；失焦时常显空心块。
+let mut snap_cursor_solid: bool = false
+// 光标块几何：与 cell 同宽（宽字符跨两格），上下各留 1pt 边距形成竖向长方形。
+pub const TERM_CURSOR_INSET_Y: f32 = 1.0f32
+pub const TERM_CURSOR_H: f32 = 14.0f32
+pub const TERM_CURSOR_BORDER: f32 = 1.0f32
+pub const TERM_CURSOR_R: u8 = 235u8
+pub const TERM_CURSOR_G: u8 = 235u8
+pub const TERM_CURSOR_B: u8 = 240u8
 // 快照修订号：内容签名变化时递增，供 `<canvas revision=...>` 触发 damage 重绘。
 let mut snap_revision: u64 = 0u64
 let mut snap_sig: u64 = 0u64
@@ -186,9 +195,12 @@ pub fn terminal_paint_bg_color(): Color {
 
 /// 同步终端可见网格快照（由 `build_terminal_panel` 在构造绘制回调前调用）。
 /// `bg` 为统一面板底色（与编辑区/侧栏一致），同步写入供默认格背景与画布填充使用。
+/// `cursor_focused` 表示终端是否持有输入焦点，`cursor_blink_on` 为全局闪烁相位：
+/// 仅聚焦且相位为真时画实心块，其余时候（含失焦）画空心块。
 /// 若历史区有内容或 `scroll_offset > 0`，按 `scroll_offset` 取对应视口行。
-pub fn terminal_paint_sync(term: &Terminal, bg: Color) {
+pub fn terminal_paint_sync(term: &Terminal, bg: Color, cursor_focused: bool, cursor_blink_on: bool) {
     snap_bg = bg
+    snap_cursor_solid = cursor_focused && cursor_blink_on
     snap_cols = term.cols
     snap_rows = term.rows
     snap_cells = Vec::new()
@@ -255,6 +267,11 @@ pub fn terminal_paint_sync(term: &Terminal, bg: Color) {
     sig = sig * 1099511628211u64 + (snap_rows as u64)
     sig = sig * 1099511628211u64 + (snap_cursor_row as i64 as u64)
     sig = sig * 1099511628211u64 + (snap_cursor_col as i64 as u64)
+    if snap_cursor_solid {
+        sig = sig * 1099511628211u64 + 1u64
+    } else {
+        sig = sig * 1099511628211u64 + 2u64
+    }
     let mut ci = 0usize
     while ci < snap_cells.len() {
         let cell = snap_cells[ci]
@@ -399,8 +416,34 @@ pub fn terminal_paint_callback() {
         r = r + 1usize
     }
     if snap_cursor_row >= 0i32 && snap_cursor_col >= 0i32 {
-        painter_fill_rect((snap_cursor_col as f32) * TERM_PAINT_CELL_W,
-            (snap_cursor_row as f32) * TERM_PAINT_CELL_H + TERM_PAINT_CELL_H - 2.0f32,
-            TERM_PAINT_CELL_W, 2.0f32, Color::from_u8(235u8, 235u8, 240u8, 255u8))
+        let cr = snap_cursor_row as usize
+        let cc = snap_cursor_col as usize
+        let cell = snap_cells[cr * snap_cols + cc]
+        let mut span_cells = 1usize
+        if cell.width > 1u8 {
+            span_cells = cell.width as usize
+            if cc + span_cells > snap_cols {
+                span_cells = snap_cols - cc
+            }
+        }
+        let cx = (cc as f32) * TERM_PAINT_CELL_W
+        let cy = (cr as f32) * TERM_PAINT_CELL_H + TERM_CURSOR_INSET_Y
+        let cw = (span_cells as f32) * TERM_PAINT_CELL_W
+        let caret_color = Color::from_u8(TERM_CURSOR_R, TERM_CURSOR_G, TERM_CURSOR_B, 255u8)
+        if snap_cursor_solid {
+            painter_fill_rect(cx, cy, cw, TERM_CURSOR_H, caret_color)
+            // 反显块内字符：用所在格背景色把原位置的字形重画一遍，避免实心块遮住文字。
+            if cell.width != 0u8 && !cell.attr.hidden && cell.ch != ' ' {
+                let mut single: Vec<char> = Vec::new()
+                single.push(cell.ch)
+                paint_term_run(cc, cr, &single, 1usize, cell_bg_color(&cell), cell.attr.bold, cell.attr.italic)
+            }
+        } else {
+            let bw = TERM_CURSOR_BORDER
+            painter_fill_rect(cx, cy, cw, bw, caret_color)
+            painter_fill_rect(cx, cy + TERM_CURSOR_H - bw, cw, bw, caret_color)
+            painter_fill_rect(cx, cy, bw, TERM_CURSOR_H, caret_color)
+            painter_fill_rect(cx + cw - bw, cy, bw, TERM_CURSOR_H, caret_color)
+        }
     }
 }

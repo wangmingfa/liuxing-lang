@@ -351,10 +351,19 @@ fn paint_shadow(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, shadow: &Shado
     }
     let blur = shadow.blur * scale
     let bounds = if blur > 0.0f32 { core.inset(-blur, -blur) } else { core }
-    let x0 = bounds.x.floor().max(0.0f32) as i32
-    let y0 = bounds.y.floor().max(0.0f32) as i32
-    let x1 = bounds.right().ceil().min(bmp.width as f32) as i32
-    let y1 = bounds.bottom().ceil().min(bmp.height as f32) as i32
+    // 与当前裁剪矩形求交后再逐像素求覆盖率：damage 局部重绘时只计算可见脏区，
+    // 避免每次都把整块阴影范围扫一遍（大面板带阴影时会导致每次按键重绘明显卡顿）。
+    let mut x0 = bounds.x.floor().max(0.0f32) as i32
+    let mut y0 = bounds.y.floor().max(0.0f32) as i32
+    let mut x1 = bounds.right().ceil().min(bmp.width as f32) as i32
+    let mut y1 = bounds.bottom().ceil().min(bmp.height as f32) as i32
+    if x0 < bmp.clip_x0 { x0 = bmp.clip_x0 }
+    if y0 < bmp.clip_y0 { y0 = bmp.clip_y0 }
+    if x1 > bmp.clip_x1 { x1 = bmp.clip_x1 }
+    if y1 > bmp.clip_y1 { y1 = bmp.clip_y1 }
+    if x0 >= x1 || y0 >= y1 {
+        return
+    }
     let mut y = y0
     while y < y1 {
         let mut x = x0
@@ -2267,6 +2276,7 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
     let mut span_pads: Vec<f32> = Vec::new()
     let mut span_kinds: Vec<u8> = Vec::new()
     let mut span_focused: Vec<bool> = Vec::new()
+    let mut span_owners: Vec<usize> = Vec::new()
     let mut si = 0usize
     while si < spans.len() {
         let sg = graphemes(spans[si].text)
@@ -2385,6 +2395,7 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
             span_pads.push(pad)
             span_kinds.push(kind_id)
             span_focused.push(sf)
+            span_owners.push(si)
             gi = gi + 1
         }
         si = si + 1
@@ -2427,15 +2438,21 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
         let mut pen_x = text_lx
         let gy = y + glyph_dy
         let vis_n = line.end - line.start
+        // 先按视觉顺序预先算出每个字形的坐标与左右边界；同一 span 的连续字形背景合并成
+        // 一个完整矩形，避免多字符 span（如折叠省略号 `...`）逐字形画圆角在中间留下拼接缝。
+        let mut g_idx: Vec<usize> = Vec::new()
+        let mut g_cp: Vec<u32> = Vec::new()
+        let mut g_adv: Vec<f32> = Vec::new()
+        let mut g_x: Vec<f32> = Vec::new()
+        let mut g_left: Vec<f32> = Vec::new()
+        let mut g_right: Vec<f32> = Vec::new()
         let mut k: usize = 0
         while k < vis_n {
             let mut idx = line.start + k
             if rtl {
                 idx = order[k]
             }
-            let g = gs[idx]
-            let color = colors[idx]
-            let cp = first_codepoint(g)
+            let cp = first_codepoint(gs[idx])
             let mut x = pen_x
             if rtl {
                 x = text_lx + offs[idx - line.start]
@@ -2468,15 +2485,84 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
                     }
                 }
             }
-            if has_bgs[idx] {
-                let bw = right - left
-                if bg_radii[idx] > 0.0f32 {
-                    let rr = bg_radii[idx].min(lh * 0.5f32)
-                    fill_rounded_rect(&mut * bmp, &Rect::new(left, y, bw, lh), rr, bg_colors[idx])
+            g_idx.push(idx)
+            g_cp.push(cp)
+            g_adv.push(adv)
+            g_x.push(x)
+            g_left.push(left)
+            g_right.push(right)
+            k = k + 1usize
+        }
+        let mut bg_run_on = false
+        let mut bg_run_owner = 0usize
+        let mut bg_run_x0 = 0.0f32
+        let mut bg_run_x1 = 0.0f32
+        let mut bg_run_color = Color::black()
+        let mut bg_run_rad = 0.0f32
+        k = 0usize
+        while k < vis_n {
+            let idx = g_idx[k]
+            let owner = span_owners[idx]
+            if has_bgs[idx] && (!bg_run_on || owner == bg_run_owner) {
+                if !bg_run_on {
+                    bg_run_on = true
+                    bg_run_owner = owner
+                    bg_run_x0 = g_left[k]
+                    bg_run_x1 = g_right[k]
+                    bg_run_color = bg_colors[idx]
+                    bg_run_rad = bg_radii[idx]
                 } else {
-                    fill_rect(&mut * bmp, &Rect::new(left, y, bw, lh), bg_colors[idx])
+                    if g_left[k] < bg_run_x0 {
+                        bg_run_x0 = g_left[k]
+                    }
+                    if g_right[k] > bg_run_x1 {
+                        bg_run_x1 = g_right[k]
+                    }
+                }
+            } else {
+                if bg_run_on {
+                    let bw = bg_run_x1 - bg_run_x0
+                    if bw > 0.0f32 {
+                        if bg_run_rad > 0.0f32 {
+                            let rr = bg_run_rad.min(lh * 0.5f32)
+                            fill_rounded_rect(&mut * bmp, &Rect::new(bg_run_x0, y, bw, lh), rr, bg_run_color)
+                        } else {
+                            fill_rect(&mut * bmp, &Rect::new(bg_run_x0, y, bw, lh), bg_run_color)
+                        }
+                    }
+                    bg_run_on = false
+                }
+                if has_bgs[idx] {
+                    bg_run_on = true
+                    bg_run_owner = owner
+                    bg_run_x0 = g_left[k]
+                    bg_run_x1 = g_right[k]
+                    bg_run_color = bg_colors[idx]
+                    bg_run_rad = bg_radii[idx]
                 }
             }
+            k = k + 1usize
+        }
+        if bg_run_on {
+            let bw = bg_run_x1 - bg_run_x0
+            if bw > 0.0f32 {
+                if bg_run_rad > 0.0f32 {
+                    let rr = bg_run_rad.min(lh * 0.5f32)
+                    fill_rounded_rect(&mut * bmp, &Rect::new(bg_run_x0, y, bw, lh), rr, bg_run_color)
+                } else {
+                    fill_rect(&mut * bmp, &Rect::new(bg_run_x0, y, bw, lh), bg_run_color)
+                }
+            }
+        }
+        k = 0usize
+        while k < vis_n {
+            let idx = g_idx[k]
+            let cp = g_cp[k]
+            let x = g_x[k]
+            let adv = g_adv[k]
+            let left = g_left[k]
+            let right = g_right[k]
+            let color = colors[idx]
             let it = italics[idx]
             let bd = bolds[idx]
             let mir = rtl && mirror_codepoint(cp) != cp
@@ -2514,7 +2600,7 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
                     ring_on = false
                 }
             }
-            k = k + 1
+            k = k + 1usize
         }
         if last_trunc {
             let mut ec = Color::black()

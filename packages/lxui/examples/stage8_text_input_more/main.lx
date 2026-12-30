@@ -319,4 +319,15 @@ fn main() {
     let bottom_y = root5.children[0].scroll_y
     let scroll_ok = wheel_y == 40 && caret_after_wheel == lines.len() && top_y == 0 && bottom_y > 200
     println(`textarea_scroll=${scroll_ok} wheel=${wheel_y} top=${top_y} bottom=${bottom_y}`)
+    // Command/Ctrl + Backspace：单行文本框删除全部内容（含选区状态）。
+    let mut st1e = InputState::new()
+    let mut root1e = single_input("hello world")
+    let tree1e = layout_widget(&root1e, 300.0f32, 80.0f32)
+    let id1e = find_role(&extract_accessibility(&root1e), ROLE_TEXTBOX)
+    request_focus(&mut st1e, id1e)
+    push_shortcut(&mut st1e, Shortcut::command_backspace())
+    let _ = dispatch(&mut st1e, &mut root1e, &tree1e, &no_evs)
+    let cleared_all = input_value(&root1e) == ""
+    println(`cmd_backspace=${cleared_all}`)
+
 }

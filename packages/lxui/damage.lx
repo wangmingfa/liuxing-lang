@@ -764,6 +764,14 @@ fn hash_widget_look(h0: u64, w: &Widget): u64 {
     h = hash_bool(h, w.read_only)
     h = hash_bool(h, w.selectable)
     h = hash_bool(h, w.both_axes)
+    h = hash_bool(h, w.scrollbar_hot)
+    h = match &w.scroll_extent {
+        Some(e) => {
+            let h1 = hash_f32(h, e.0)
+            hash_f32(h1, e.1)
+        }
+        None => mix(h, 0u64)
+    }
     h = hash_bool(h, w.disabled)
     h = hash_bool(h, w.field_required)
     h = hash_bool(h, w.field_error)
@@ -942,6 +950,8 @@ fn node_look(w: &Widget, node: &LayoutNode, eff_w: u16, eff_i_code: i8, eff_f_co
     let mut h: u64 = 1469598103934665603u64
     h = hash_f32(h, node.rect.width)
     h = hash_f32(h, node.rect.height)
+    h = hash_f32(h, node.extent_w)
+    h = hash_f32(h, node.extent_h)
     h = hash_style(h, &node.style)
     h = hash_widget_look(h, w)
     h = hash_content(h, &w.content)

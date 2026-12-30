@@ -2263,6 +2263,7 @@ fn stage8_text_input_more_ports_ime_undo_wrap_scroll_assertions() {
             "wrap_visual=true home=21 end=42 up=4 down=46",
             "max_rows=true h1=28.8 h2=45.6 h3=62.4 h4=62.4",
             "textarea_scroll=true wheel=40 top=0 bottom=284",
+            "cmd_backspace=true",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"
     );
@@ -2731,6 +2732,11 @@ fn stage8_focus_return_ports_cpui_focus_return_assertions() {
 #[test]
 fn stage8_scrollbars_ports_cpui_scrollbars_assertions() {
     run_lxui_demo("stage8_scrollbars", &["scrollbars=ok"]);
+}
+
+#[test]
+fn scrollbar_interaction_demo_covers_builtin_dispatch_interactions() {
+    run_lxui_demo("scrollbar_interaction", &["scrollbar_interaction=ok"]);
 }
 
 #[test]

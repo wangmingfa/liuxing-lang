@@ -40,6 +40,7 @@ use @view::chrome::status::STATUS_GIT_LOG_SIZE
 use @view::chrome::status::STATUS_HOVER_GIT_LOG
 use @view::chrome::status::STATUS_HOVER_TERMINAL
 use @view::chrome::status::STATUS_ICON_GAP
+use @view::chrome::status::STATUS_SIDE_PAD
 use @view::chrome::status::STATUS_TERMINAL_SIZE
 use @view::chrome::status::status_git_log_shown
 use @view::chrome::status::status_path_text
@@ -395,8 +396,8 @@ fn build_anim_status_root(ed: &Editor, backing_w: f32, win_w: f32, height: f32, 
         <icon src="terminal" size="14" text_color="${term_btn_color}"/>
     </container>`))
     kids.push(single(ui`<container direction="row" items_center gap="${STATUS_ICON_GAP}">...${status_right_kids}</container>`))
-    let left_pad = oq + ISLAND_MARGIN
-    let mut right_pad = backing_w - (oq + win_w) + ISLAND_MARGIN
+    let left_pad = oq + STATUS_SIDE_PAD
+    let mut right_pad = backing_w - (oq + win_w) + STATUS_SIDE_PAD
     if right_pad < 0.0f32 {
         right_pad = 0.0f32
     }

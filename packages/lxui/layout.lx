@@ -86,6 +86,13 @@ pub struct LayoutNode {
     pub scroll_y: i32,
     /// 交叉方向也可滚动。
     pub both_axes: bool,
+    /// 是否为可滚动容器（`Content::Scroll`），供 dispatch 内置滚动条交互/命中。
+    pub scroll: bool,
+    /// 是否同时显示横向滚动条（`Content::Scroll.both` 或 `both_axes`）。
+    pub scroll_both: bool,
+    /// 滚动条显式内容尺寸覆盖（逻辑像素；0 表示用布局 extent）。
+    pub scroll_ext_w: f32,
+    pub scroll_ext_h: f32,
     /// 表格式横向平移标记。
     pub pans: bool,
     /// 表格容器（`Content::Table`）：内容高度上限 240，且不随父拉伸。
@@ -100,6 +107,8 @@ pub struct LayoutNode {
 /// 布局树：从 `Widget` 值树构建，求解后逐节点保存矩形与稳定 `Id`。
 pub struct LayoutTree {
     pub nodes: Vec<LayoutNode>,
+    /// 求解时使用的渲染缩放（逻辑点→物理像素；用于把 Widget 物理滚动偏移换算回逻辑像素）。
+    pub scale: f32,
 }
 
 fn finite_f32(v: f32): bool {
@@ -110,6 +119,34 @@ fn is_table(c: &Content): bool {
     return match c {
         Content::Table { .. } => true,
         _ => false,
+    }
+}
+
+fn is_scroll_content(c: &Content): bool {
+    return match c {
+        Content::Scroll { .. } => true,
+        _ => false,
+    }
+}
+
+fn is_scroll_both(c: &Content, both_axes: bool): bool {
+    return match c {
+        Content::Scroll { both } => both || both_axes,
+        _ => false,
+    }
+}
+
+fn scroll_extent_w(w: &Widget): f32 {
+    return match &w.scroll_extent {
+        Some(e) => e.0,
+        None => 0.0f32,
+    }
+}
+
+fn scroll_extent_h(w: &Widget): f32 {
+    return match &w.scroll_extent {
+        Some(e) => e.1,
+        None => 0.0f32,
     }
 }
 
@@ -487,7 +524,7 @@ impl LayoutTree {
     }
 
     fn build_themed(root: &Widget, theme: Theme): LayoutTree {
-        let mut t = LayoutTree { nodes: Vec::new() }
+        let mut t = LayoutTree { nodes: Vec::new(), scale: 1.0f32 }
         t.add_widget_themed(root, 0xFFFFFFFFu32, Id::root(), theme)
         return t
     }
@@ -543,6 +580,10 @@ impl LayoutTree {
             scroll_x: w.scroll_x,
             scroll_y: w.scroll_y,
             both_axes: w.both_axes,
+            scroll: is_scroll_content(&w.content),
+            scroll_both: is_scroll_both(&w.content, w.both_axes),
+            scroll_ext_w: scroll_extent_w(w),
+            scroll_ext_h: scroll_extent_h(w),
             pans: w.pans,
             table: is_table(&w.content),
             drawn_x: 0.0f32,
@@ -596,6 +637,9 @@ impl LayoutTree {
     fn layout_scaled(&mut self, width: f32, height: f32, scale: f32) {
         if self.nodes.len() == 0 {
             return
+        }
+        if scale > 0.0f32 {
+            self.scale = scale
         }
         self.nodes[0].style.width = Sizing::Fixed(width)
         self.nodes[0].style.height = Sizing::Fixed(height)
@@ -2030,7 +2074,7 @@ pub fn build_frame<T>(ctx: &mut BuildCtx, state: &mut T, mut build: fn mut(&mut 
     ctx.frame = ctx.frame + 1u64
     let mut passes: i32 = 0
     let mut root = Widget::boxed(Style::column())
-    let mut tree = LayoutTree { nodes: Vec::new() }
+    let mut tree = LayoutTree { nodes: Vec::new(), scale: 1.0f32 }
     let mut done = false
     while !done && passes < MAX_BUILD_PASSES {
         ctx.stack = Vec::new()
@@ -2096,7 +2140,7 @@ pub fn build_frame_themed<T>(ctx: &mut BuildCtx, state: &mut T, rt: &mut ThemeRu
     ctx.frame = ctx.frame + 1u64
     let mut passes: i32 = 0
     let mut root = Widget::boxed(Style::column())
-    let mut tree = LayoutTree { nodes: Vec::new() }
+    let mut tree = LayoutTree { nodes: Vec::new(), scale: 1.0f32 }
     let mut done = false
     while !done && passes < MAX_BUILD_PASSES {
         ctx.stack = Vec::new()

@@ -20,7 +20,7 @@ Liuxing 的设计借鉴了 Rust、MoonBit 等语言的优秀理念，也受益�
 - **错误处理三通道**：`T raise E` 可恢复错误（自动上抛、`raise`/`or` 就地处理、`raise?` 多态）+ 可选值 `T?` + `?` 传播 + `catch` 运行时 panic 边界；旧的 `Result<T,E>`/`Result::Ok`/`Result::Err` 已退役并报 `LX0358`，静默丢弃可选值会告警。
 - **惰性迭代器链**：`v.iter().map(f).filter(g).take(3)` 一路链式接下去，句柄是小结构、可复制。
 - **模块系统 v2**：目录即模块树、`@` 包根、全路径符号键、跨模块重名、`use ... as`、`lx.toml [deps]` 本地路径 / git 仓库依赖 + `lx.lock` 锁定。
-- **工具链一体**：`check` / `build` / `run` / `dev` / `fmt` / `doc` / `test` / `bench` / `lsp`（根目录 `./bench-compare.sh` 可并排对比 Lx 与 Rust / Go / MoonBit 同名基准）；教程与设计稿里的代码块是活的——真的编译、运行并逐行核对输出。
+- **工具链一体**：`check` / `build` / `run` / `pack` / `dev` / `fmt` / `doc` / `test` / `bench` / `lsp`（根目录 `./bench-compare.sh` 可并排对比 Lx 与 Rust / Go / MoonBit 同名基准）；教程与设计稿里的代码块是活的——真的编译、运行并逐行核对输出；`lx pack` 可把纯 Lx 库包打成 `.lxpkg` 预编译包（接口 stub + 目标对象），消费方在 `lx.toml` 用 `alias = { lxpkg = "path" }` 引入后只编译自己的代码（MVP 边界见 [lxpkg 设计稿](docs/design/流星语言lxpkg预编译包设计-v1.md)）。
 - **标准库用 lx 自己写**：`core/` 的算法层（字符串、`Vec`、`Map`、`Set`、JSON）用 lx 实现，与内建逐项对齐；`lx::hot` 提供热重载快照 TLV 编解码与资源句柄层，`#[derive(Hot)]` 为结构体/枚举自动生成快照编解码并实现 `lx::hot::HotState`，lxui 统一运行时的 `run_app` 可零代码导出 HotApp ABI；`#[export(symbol = "...")]` 可把顶层函数导出为共享库 C 符号（`lx build --dev-module` 产出热模块，`lx-dev-host` 负责加载与状态交接）。
 
 ## 当前进度与开发细节

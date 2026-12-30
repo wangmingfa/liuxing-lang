@@ -240,9 +240,32 @@ fn handle_tab_menu_key(ed: &mut Editor, code: i32): bool {
     return true
 }
 
+/// 编辑器正文右键上下文菜单打开时的按键路由（模态浮层）：Esc 关闭、上下切换选择、
+/// Enter 执行悬停项，其余按键关闭菜单并吞掉（不落到编辑区/终端/Vim）。
+fn handle_editor_menu_key(ed: &mut Editor, code: i32): bool {
+    if code == 53 {
+        return ed.close_editor_menu()
+    }
+    if code == 125 {
+        let _ = ed.editor_menu_move(1i32)
+        return true
+    }
+    if code == 126 {
+        let _ = ed.editor_menu_move(-1i32)
+        return true
+    }
+    if code == 36 || code == 76 {
+        let _ = ed.editor_menu_activate_hover()
+        return true
+    }
+    let _ = ed.close_editor_menu()
+    return true
+}
+
 /// 全局顶栏项目/分支下拉菜单打开时的按键路由（模态浮层）：Esc 关闭、上下切换选择、
-/// Enter 执行悬停项；分支菜单搜索框自动聚焦：字符输入写入搜索词、退格删除、其余无修饰键吞掉
-/// （不落到编辑区/终端/Vim）；带 Cmd/Ctrl/Alt 的未知组合键关闭菜单并吞掉。
+/// Enter 执行悬停项；分支菜单搜索框自动聚焦：字符输入写入搜索词、退格删除、Cmd/Ctrl+A 全选、
+/// Cmd/Ctrl+Backspace 清空，其余无修饰键吞掉（不落到编辑区/终端/Vim）；
+/// 带 Cmd/Ctrl/Alt 的未知组合键关闭菜单并吞掉。
 fn handle_global_menu_key(ed: &mut Editor, code: i32, ctrl: bool, alt: bool, cmd: bool, text: str): bool {
     if code == 53 {
         return ed.close_global_menu()
@@ -260,6 +283,17 @@ fn handle_global_menu_key(ed: &mut Editor, code: i32, ctrl: bool, alt: bool, cmd
         return true
     }
     if ed.global_menu_search_active() {
+        if (cmd || ctrl) && !alt {
+            if code == 51 {
+                let _ = ed.global_menu_delete_all()
+                return true
+            }
+            let gsc = shortcut_key(code)
+            if gsc == 'a' || gsc == 'A' {
+                let _ = ed.global_menu_select_all()
+                return true
+            }
+        }
         if code == 123 && !cmd && !ctrl && !alt {
             let _ = ed.global_menu_caret_left()
             return true
@@ -301,6 +335,21 @@ pub fn handle_key_event(
     }
     if ed.tab_menu.open {
         return handle_tab_menu_key(ed, code)
+    }
+    if ed.editor_menu.open {
+        return handle_editor_menu_key(ed, code)
+    }
+    // Palette 模态输入框：Cmd/Ctrl+A 全选查询文本、Cmd/Ctrl+Backspace 删除全部查询（不落到编辑区全选/退格）。
+    if ed.is_palette_open() && (cmd || ctrl) && !alt {
+        if code == 51 {
+            let _ = ed.palette_delete_all()
+            return true
+        }
+        let psc = shortcut_key(code)
+        if psc == 'a' || psc == 'A' {
+            let _ = ed.palette_select_all()
+            return true
+        }
     }
     // Git 日志面板筛选框聚焦时，字符/退格/方向键/回车/Esc 全部路由到筛选输入，不落到编辑区。
     if ed.git_log_visible && ed.git_log_filter_focus && !cmd && !ctrl && !alt {

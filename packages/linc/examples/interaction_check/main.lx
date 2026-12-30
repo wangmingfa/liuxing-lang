@@ -175,6 +175,12 @@ use linc::view::render_frame_motion_cached
 use linc::view::view_motion_active
 use linc::view::view_motion_state_new
 use linc::view::render_frame_hud
+use linc::view::panels::palette::palette_input_kind_at
+use linc::view::panels::palette::palette_panel_contains
+use linc::view::panels::palette::palette_query_caret_at_x
+use linc::view::panels::palette::palette_input_caret_x
+use linc::view::panels::palette::palette_input_text_left_x
+use linc::view::panels::palette::palette_query_prefix
 use linc::view::layout::HUD_RIGHT
 use linc::view::layout::HUD_TOP
 use linc::view::chrome::status::status_cursor_text
@@ -250,6 +256,16 @@ use linc::editor::TAB_MENU_ACT_COPY_PATH
 use linc::editor::TAB_MENU_ACT_COPY_REL_PATH
 use linc::editor::TAB_MENU_ACT_REOPEN
 use linc::editor::TAB_MENU_ACT_SAVE
+use linc::editor::EDITOR_MENU_ACT_CHECK_LX
+use linc::editor::EDITOR_MENU_ACT_COPY_PATH
+use linc::editor::EDITOR_MENU_ACT_COPY_REL_PATH
+use linc::editor::EDITOR_MENU_ACT_FOLD_TOGGLE
+use linc::editor::EDITOR_MENU_ACT_GIT_DIFF
+use linc::editor::EDITOR_MENU_ACT_GIT_HISTORY
+use linc::editor::EDITOR_MENU_ACT_PREVIEW_TOGGLE
+use linc::editor::EDITOR_MENU_ACT_RUN_FILE
+use linc::editor::EDITOR_MENU_ACT_SEARCH_SELECTION
+use linc::editor::EDITOR_MENU_ACT_SELECT_ALL
 use linc::tab_bar::TabMenuItem
 use linc::tab_bar::tab_menu_contains
 use linc::tab_bar::tab_menu_content_h
@@ -259,6 +275,7 @@ use linc::tab_bar::tab_menu_rect
 use linc::tab_bar::tab_menu_rect_w
 use linc::tab_bar::tab_menu_row_at
 use linc::tab_bar::tab_menu_rows_top
+use linc::tab_bar::tab_menu_scrollbar_geom
 use linc::tab_bar::tab_menu_state_new
 use linc::tab_bar::TAB_MENU_ACTION_NONE
 use linc::tab_bar::TAB_MENU_KIND_GROUP
@@ -267,6 +284,7 @@ use linc::tab_bar::TAB_MENU_KIND_ITEM
 use linc::tab_bar::TAB_MENU_KIND_SEARCH
 use linc::tab_bar::TAB_MENU_KIND_SEP
 use linc::tab_bar::TAB_MENU_PAD
+use linc::tab_bar::TAB_MENU_SEARCH_BOX_H
 use linc::tab_bar::TAB_MENU_SEARCH_TEXT_LEFT
 use linc::tab_bar::tab_menu_search_text_width
 use linc::tab_bar::TAB_MENU_ROW_H
@@ -454,6 +472,7 @@ use linc::view::layout::terminal_panel_height
 use linc::view::layout::terminal_top_for
 use linc::view::layout::main_content_height
 use linc::view::scroll::editor_scroll_height
+use linc::view::chrome::status::STATUS_SIDE_PAD
 use linc::view::chrome::status::status_terminal_hit
 use linc::view::layout::top_settings_hit
 use linc::view::layout::top_settings_left
@@ -1452,6 +1471,220 @@ fn check_palette() {
     assert(ed.palette_query == "palette" && ed.docs[0].text() == "abc")
     assert(ed.shortcut(true, false, 'p'))
     assert(ed.palette_kind == PALETTE_NONE)
+
+    // 面板层次：暗色主题下面的底色比编辑岛更亮，带 1px 描边与向外的柔和投影（右侧/底部逐渐衰减）。
+    let mut ped = Editor::new(".")
+    let _ = ped.open_text("/tmp/palette_style.lx", "fn a() {}\n")
+    let pbase = render_frame(&ped, 900.0f32, 600.0f32, 1.0f32)
+    ped.palette_kind = PALETTE_GIT_HISTORY
+    ped.palette_items.push("ac76ed60 2026-12-28 chore(tasks)")
+    ped.palette_items.push("6d6f21fc 2026-12-18 fix(async)")
+    let pshot = render_frame(&ped, 900.0f32, 600.0f32, 1.0f32)
+    // 面板矩形 x=190..710, y=64..364；内部贴近右缘的空白区和编辑岛底色不同。
+    let inside = frame_pixel_rgb(&pshot, 705i64, 200i64)
+    let base_inside = frame_pixel_rgb(&pbase, 705i64, 200i64)
+    assert(inside != base_inside)
+    assert(inside > base_inside)
+    // 右缘 1px 描边可见且比面板底色更亮；紧贴描边外侧是暗色投影，并向外逐渐变淡。
+    let border = frame_pixel_rgb(&pshot, 709i64, 200i64)
+    let shadow_near = frame_pixel_rgb(&pshot, 712i64, 200i64)
+    let shadow_far = frame_pixel_rgb(&pshot, 730i64, 200i64)
+    assert(border > inside && shadow_near < base_inside && shadow_far < base_inside && shadow_far > shadow_near)
+    // 底部投影同样存在（面板底边 y=363，紧邻下方 y=368 比原底色更暗）。
+    let bottom_shadow = frame_pixel_rgb(&pshot, 450i64, 368i64)
+    let bottom_base = frame_pixel_rgb(&pbase, 450i64, 368i64)
+    assert(bottom_shadow < bottom_base)
+
+    // 长提交标题/长路径按可用宽度省略：画到面板右缘外侧（x>=711，仅应有暗色投影/原背景）
+    // 不得出现比编辑岛底色更亮的前景文字像素，避免文字溢出面板。
+    let mut oed = Editor::new(".")
+    let _ = oed.open_text("/tmp/palette_overflow.lx", "")
+    oed.palette_kind = PALETTE_GIT_HISTORY
+    oed.git_history_path = "examples/async/a_very_very_long_directory_name/palette_overflow_probe_with_long_name.lx"
+    oed.palette_items.push("a5621bc3 2026-12-14 fix(env): 这是一条非常非常非常非常非常非常非常非常非常非常非常非常非常长的提交标题，用来验证历史面板省略")
+    let oshot = render_frame(&oed, 900.0f32, 600.0f32, 1.0f32)
+    let mut leaked = false
+    let mut oy = 70i64
+    while oy < 360 {
+        let mut ox = 711i64
+        while ox < 820 {
+            // 面板外只应有暗色投影/编辑岛底色（最高约 0x30 万级），前景文字亮度在 0x90 万级以上。
+            if frame_pixel_rgb(&oshot, ox, oy) > 6291456i64 {
+                leaked = true
+            }
+            ox = ox + 1i64
+        }
+        oy = oy + 1i64
+    }
+    assert(!leaked)
+    // 文件历史过滤框不显示 `> ` 前缀；点击面板内部（含过滤输入框）不应触发关闭，面板命中几何与布局一致。
+    assert(palette_query_prefix(&oed) == "")
+    let mut cmd_ed = Editor::new(".")
+    cmd_ed.palette_kind = PALETTE_COMMANDS
+    assert(palette_query_prefix(&cmd_ed) == "> ")
+    assert(palette_panel_contains(&oed, 900.0f32, 600.0f32, 450.0f32, 72.0f32))
+    assert(palette_panel_contains(&oed, 900.0f32, 600.0f32, 190.0f32, 64.0f32))
+    assert(!palette_panel_contains(&oed, 900.0f32, 600.0f32, 189.0f32, 100.0f32))
+    assert(!palette_panel_contains(&oed, 900.0f32, 600.0f32, 450.0f32, 364.0f32))
+
+    // Palette 输入框聚焦态：强调色描边可见，且插入光标随闪烁相位显示/隐藏。
+    let mut ied = Editor::new(".")
+    let _ = ied.open_text("/tmp/palette_focus.lx", "")
+    ied.palette_kind = PALETTE_GIT_HISTORY
+    ied.git_history_path = "env.sh"
+    ied.palette_query = "fix"
+    ied.palette_caret = 3usize
+    ied.palette_sel_anchor = 3usize
+    ied.palette_caret_on = true
+    ied.palette_items.push("a5621bc3 2026-12-14 fix(env): CARGO_TARGET_DIR")
+    ied.palette_items.push("858762b3 2026-12-14 docs(config): 移除机器特定路径")
+    let focus_on = render_frame(&ied, 900.0f32, 600.0f32, 1.0f32)
+    let mut accent_n = 0i64
+    let mut accent_min_x = 999i64
+    let mut accent_max_x = -1i64
+    let mut fy = 90i64
+    while fy < 135 {
+        let mut fx = 195i64
+        while fx < 705 {
+            let p = frame_pixel_rgb(&focus_on, fx, fy)
+            let r = (p / 65536i64) % 256i64
+            let g = (p / 256i64) % 256i64
+            let b = p % 256i64
+            if b - r > 80i64 && b - g > 50i64 {
+                accent_n = accent_n + 1i64
+                if fx < accent_min_x { accent_min_x = fx }
+                if fx > accent_max_x { accent_max_x = fx }
+            }
+            fx = fx + 1i64
+        }
+        fy = fy + 1i64
+    }
+    // 输入框四边描边约 2*(496+30) 像素，显著覆盖整个输入框左右边界。
+    assert(accent_n > 800i64 && accent_min_x <= 203i64 && accent_max_x >= 696i64)
+    ied.palette_caret_on = false
+    let focus_off = render_frame(&ied, 900.0f32, 600.0f32, 1.0f32)
+    let mut caret_diff = 0i64
+    let mut cy = 96i64
+    while cy < 127 {
+        let mut cx = 202i64
+        while cx < 698 {
+            if frame_pixel_rgb(&focus_on, cx, cy) != frame_pixel_rgb(&focus_off, cx, cy) {
+                caret_diff = caret_diff + 1i64
+            }
+            cx = cx + 1i64
+        }
+        cy = cy + 1i64
+    }
+    assert(caret_diff > 0i64)
+    // 输入内容后光标相位重置为显示。
+    assert(ied.palette_type_text("x"))
+    assert(ied.palette_caret_on)
+
+    // 输入框选区高亮：全选后选区背景出现，并支持输入替换、退格/全删。
+    ied.palette_query = "fix env"
+    ied.palette_caret = 7usize
+    ied.palette_sel_anchor = 7usize
+    assert(ied.palette_select_all())
+    assert(ied.palette_sel_anchor == 0usize && ied.palette_caret == 7usize)
+    ied.palette_caret_on = true
+    ied.palette_items = Vec::new()
+    ied.palette_items.push("a5621bc3 2026-12-14 fix(env): CARGO_TARGET_DIR")
+    ied.palette_items.push("858762b3 2026-12-14 docs(config): 移除机器特定路径")
+    ied.palette_selected = 0usize
+    let selected_frame = render_frame(&ied, 900.0f32, 600.0f32, 1.0f32)
+    ied.palette_sel_anchor = 7usize
+    ied.palette_caret = 7usize
+    let plain_frame = render_frame(&ied, 900.0f32, 600.0f32, 1.0f32)
+    let mut sel_diff = 0i64
+    let mut sy = 100i64
+    while sy < 124 {
+        let mut sx = 206i64
+        while sx < 320 {
+            if frame_pixel_rgb(&selected_frame, sx, sy) != frame_pixel_rgb(&plain_frame, sx, sy) {
+                sel_diff = sel_diff + 1i64
+            }
+            sx = sx + 1i64
+        }
+        sy = sy + 1i64
+    }
+    assert(sel_diff > 200i64)
+    // 选中行样式：背景移出文字 span 改为整行圆角胶囊，四角透出面板底色且文字左侧留出内边距。
+    let mut rmin_x = 999i64
+    let mut rmin_y = 999i64
+    let mut rmax_x = -1i64
+    let mut ry = 130i64
+    while ry < 260 {
+        let mut rx = 195i64
+        while rx < 705 {
+            let p = frame_pixel_rgb(&selected_frame, rx, ry)
+            let r = (p / 65536i64) % 256i64
+            let b = p % 256i64
+            if b - r > 20i64 && b > 40i64 {
+                if rx < rmin_x { rmin_x = rx }
+                if rx > rmax_x { rmax_x = rx }
+                if ry < rmin_y { rmin_y = ry }
+            }
+            rx = rx + 1i64
+        }
+        ry = ry + 1i64
+    }
+    assert(rmin_x == 202i64 && rmax_x == 697i64 && rmin_y > 140i64)
+    let row_panel_bg = frame_pixel_rgb(&selected_frame, 197i64, rmin_y)
+    let row_corner = frame_pixel_rgb(&selected_frame, rmin_x, rmin_y)
+    let row_edge_mid = frame_pixel_rgb(&selected_frame, rmin_x, rmin_y + 11i64)
+    let row_inside_pad = frame_pixel_rgb(&selected_frame, rmin_x + 3i64, rmin_y + 11i64)
+    // 圆角：左上角像素退回面板底色；左边中段与文字左侧内边距都是选中底色。
+    assert(row_corner == row_panel_bg)
+    assert(row_edge_mid != row_corner)
+    assert(row_inside_pad == row_edge_mid)
+    ied.palette_sel_anchor = 0usize
+    ied.palette_caret = 7usize
+    assert(ied.palette_type_text("ab"))
+    assert(ied.palette_query == "ab" && ied.palette_caret == 2usize && ied.palette_sel_anchor == 2usize)
+    ied.palette_query = "hello"
+    ied.palette_caret = 5usize
+    ied.palette_sel_anchor = 5usize
+    assert(ied.palette_delete_all())
+    assert(ied.palette_query.len() == 0usize && ied.palette_caret == 0usize && ied.palette_sel_anchor == 0usize)
+
+    // 鼠标单击定位、双击选词、拖拽选区与选区退格删除。
+    ied.palette_query = "fix env bug"
+    ied.palette_caret = 11usize
+    ied.palette_sel_anchor = 11usize
+    assert(ied.palette_mouse_down(5usize, false, 2i32))
+    assert(ied.palette_sel_anchor == 4usize && ied.palette_caret == 7usize)
+    assert(ied.palette_mouse_down(4usize, false, 1i32))
+    assert(ied.palette_sel_anchor == 4usize && ied.palette_caret == 4usize)
+    assert(ied.palette_drag_to(7usize))
+    assert(ied.palette_sel_anchor == 4usize && ied.palette_caret == 7usize)
+    assert(ied.palette_backspace())
+    assert(ied.palette_query == "fix  bug" && ied.palette_caret == 4usize)
+    // 输入框命中几何与横坐标到光标的映射。
+    assert(palette_input_kind_at(&ied, 900.0f32, 600.0f32, 300.0f32, 110.0f32) == 1i32)
+    assert(palette_input_kind_at(&ied, 900.0f32, 600.0f32, 300.0f32, 220.0f32) == 0i32)
+    assert(palette_input_kind_at(&ied, 900.0f32, 600.0f32, 100.0f32, 110.0f32) == 0i32)
+    ied.palette_query = "fix env"
+    let text_left = palette_input_text_left_x(900.0f32)
+    // palette_input_caret_x 相对输入框左缘（面板左 190 + 内边距 12），文本左缘再向内缩进输入框左内边距 8。
+    let input_left = text_left - 8.0f32
+    let x_after_fix = input_left + palette_input_caret_x(&ied, 3usize) + 1.0f32
+    let x_after_env = input_left + palette_input_caret_x(&ied, 7usize) + 1.0f32
+    assert(palette_query_caret_at_x(&ied, 900.0f32, x_after_fix) == 3usize)
+    assert(palette_query_caret_at_x(&ied, 900.0f32, x_after_env) == 7usize)
+
+    // 快捷键路由：Cmd+A 全选查询、Cmd+Backspace 一次清空查询，不落到编辑区全选/退格。
+    let mut ked = Editor::new(".")
+    let _ = ked.open_text("/tmp/palette_keys.lx", "")
+    ked.palette_kind = PALETTE_GIT_HISTORY
+    ked.palette_query = "fix env"
+    ked.palette_caret = 7usize
+    ked.palette_sel_anchor = 7usize
+    assert(handle_key_event(&mut ked, 0, false, false, false, true, "a"))
+    assert(ked.palette_sel_anchor == 0usize && ked.palette_caret == 7usize)
+    assert(ked.palette_type_text("ab"))
+    assert(ked.palette_query == "ab" && ked.palette_caret == 2usize)
+    assert(handle_key_event(&mut ked, 51, false, false, false, true, ""))
+    assert(ked.palette_query.len() == 0usize && ked.palette_caret == 0usize && ked.palette_sel_anchor == 0usize)
 
     // 快速打开：遍历工作区文件，过滤后 Enter 打开真实文件。
     let mut qed = Editor::new(".")
@@ -5070,7 +5303,7 @@ fn check_status_bar() {
     let _ = rel.open_text("src/main.lx", "x")
     assert(status_path_text(&rel) == "linc-status-root > src > main.lx")
 
-    // 渲染验证：左侧路径贴左缘、右侧信息贴右缘，底部 24px 区域中间留空。
+    // 渲染验证：左右内容距窗口边缘至少 20pt（避开窗口四角缩放热区），底部 24px 区域中间留空。
     let fr = render_frame(&ed, 640.0f32, 320.0f32, 1.0f32)
     let bg = ((319i64 * 640i64 + 4i64) * 4i64) as usize
     let mut min_x = 640i64
@@ -5092,8 +5325,8 @@ fn check_status_bar() {
         }
         sy = sy + 1i64
     }
-    assert(min_x <= 10i64)
-    assert(max_x >= 620i64)
+    assert(min_x >= 20i64 && min_x <= 30i64)
+    assert(max_x <= 619i64 && max_x >= 610i64)
 }
 
 fn style_count_hue(pixels: &Vec<u8>, width: i64, x0: i64, y0: i64, x1: i64, y1: i64, mode: i32): i32 {
@@ -5211,6 +5444,124 @@ fn check_terminal_text_style() {
     let fr_bold = render_frame(&ed, w, h, 1.0f32)
     let bold_count = style_count_hue(&fr_bold.pixels, 900i64, ox, oy, ox + 36i64, oy + 16i64, 1i32)
     assert(bold_count > reg_count)
+}
+
+/// 统计指定矩形内的高亮光标色像素（终端光标 RGB 235/235/240，阈值避开面板底色与普通正文灰）。
+fn terminal_cursor_bright_count(pixels: &Vec<u8>, width: i64, x0: i64, y0: i64, x1: i64, y1: i64): i32 {
+    let mut c = 0i32
+    let mut y = y0
+    while y < y1 {
+        let mut x = x0
+        while x < x1 {
+            let i = ((y * width + x) * 4i64) as usize
+            if pixels[i] as i64 >= 210i64 && pixels[i + 1usize] as i64 >= 210i64 && pixels[i + 2usize] as i64 >= 215i64 {
+                c = c + 1i32
+            }
+            x = x + 1i64
+        }
+        y = y + 1i64
+    }
+    return c
+}
+
+/// 终端光标样式回归：竖向长方形块光标，聚焦时实心/空心随闪烁相位切换，
+/// 失焦（终端未聚焦或窗口失活）时常显空心，DEC 隐藏光标时不绘制。
+fn check_terminal_cursor_style() {
+    let w = 900.0f32
+    let h = 600.0f32
+    let mut ed = Editor::new(".")
+    ed.show_sidebar = false
+    let _ = ed.open_text("/tmp/terminal-cursor.lx", "one\n")
+    ed.terminals[ed.terminal_active].visible = true
+    ed.terminals[ed.terminal_active].focused = true
+    ed.terminals[ed.terminal_active].started = true
+    ed.terminals[ed.terminal_active].cols = 20usize
+    ed.terminals[ed.terminal_active].rows = 3usize
+    ed.terminals[ed.terminal_active].model = terminal_new(20usize, 3usize, 1000usize)
+    assert(ed.terminal_caret_focused())
+    let ox = (editor_origin_x(&ed) + 8.0f32) as i64
+    let oy = (terminal_top(h) + 40.0f32) as i64
+    let bg = panel_background(&theme_for(ed.theme_name))
+    let bg_r = (bg.r * 255.0f32 + 0.5f32) as i64
+    let bg_g = (bg.g * 255.0f32 + 0.5f32) as i64
+    let bg_b = (bg.b * 255.0f32 + 0.5f32) as i64
+    // 聚焦 + 实心相位：光标为满 cell 宽、高 14 的竖向实心长方形（而非原底部 2pt 横线）。
+    ed.cursor_blink_on = true
+    let solid = render_frame(&ed, w, h, 1.0f32)
+    let solid_n = terminal_cursor_bright_count(&solid.pixels, 900i64, ox, oy, ox + 8i64, oy + 16i64)
+    assert(solid_n > 70i32)
+    assert(style_pixel_matches(&solid.pixels, 900i64, ox + 3i64, oy + 2i64, 235i64, 235i64, 240i64, 2i64))
+    assert(style_pixel_matches(&solid.pixels, 900i64, ox + 3i64, oy + 13i64, 235i64, 235i64, 240i64, 2i64))
+
+    // 聚焦 + 熄灭相位：同一长方形位置变为空心，中心回到面板底色，边框保持光标色。
+    ed.cursor_blink_on = false
+    let hollow = render_frame(&ed, w, h, 1.0f32)
+    let hollow_n = terminal_cursor_bright_count(&hollow.pixels, 900i64, ox, oy, ox + 8i64, oy + 16i64)
+    assert(hollow_n > 10i32 && hollow_n < solid_n - 30i32)
+    assert(style_pixel_matches(&hollow.pixels, 900i64, ox + 3i64, oy + 7i64, bg_r, bg_g, bg_b, 2i64))
+    assert(style_pixel_matches(&hollow.pixels, 900i64, ox + 3i64, oy + 1i64, 235i64, 235i64, 240i64, 2i64))
+    assert(style_pixel_matches(&hollow.pixels, 900i64, ox + 0i64, oy + 7i64, 235i64, 235i64, 240i64, 2i64))
+
+    // 终端失焦：无论闪烁相位如何都常显空心长方形，两帧光标区域像素一致。
+    ed.terminals[ed.terminal_active].focused = false
+    assert(!ed.terminal_caret_focused())
+    ed.cursor_blink_on = true
+    let unfocused_a = render_frame(&ed, w, h, 1.0f32)
+    assert(style_pixel_matches(&unfocused_a.pixels, 900i64, ox + 3i64, oy + 7i64, bg_r, bg_g, bg_b, 2i64))
+    assert(style_pixel_matches(&unfocused_a.pixels, 900i64, ox + 3i64, oy + 1i64, 235i64, 235i64, 240i64, 2i64))
+    ed.cursor_blink_on = false
+    let unfocused_b = render_frame(&ed, w, h, 1.0f32)
+    let mut diff = 0i32
+    let mut yy = oy
+    while yy < oy + 16i64 {
+        let mut xx = ox
+        while xx < ox + 8i64 {
+            let i = ((yy * 900i64 + xx) * 4i64) as usize
+            if unfocused_a.pixels[i] != unfocused_b.pixels[i] || unfocused_a.pixels[i + 1usize] != unfocused_b.pixels[i + 1usize] || unfocused_a.pixels[i + 2usize] != unfocused_b.pixels[i + 2usize] {
+                diff = diff + 1i32
+            }
+            xx = xx + 1i64
+        }
+        yy = yy + 1i64
+    }
+    assert(diff == 0i32)
+    // 应用失活时同样视为终端失焦，常显空心。
+    ed.terminals[ed.terminal_active].focused = true
+    ed.window_active = false
+    assert(!ed.terminal_caret_focused())
+    ed.cursor_blink_on = true
+    let inactive = render_frame(&ed, w, h, 1.0f32)
+    assert(style_pixel_matches(&inactive.pixels, 900i64, ox + 3i64, oy + 7i64, bg_r, bg_g, bg_b, 2i64))
+    ed.window_active = true
+
+    // 实心块覆盖字符时反显字形：块内应出现背景色字形像素，而非整块纯光标色。
+    let bytes = "A\u{1b}[1;1H".to_bytes()
+    let _ = terminal_feed(&mut ed.terminals[ed.terminal_active].model, &bytes[..])
+    ed.cursor_blink_on = true
+    let on_char = render_frame(&ed, w, h, 1.0f32)
+    let mut glyph_px = 0i32
+    yy = oy + 1i64
+    while yy < oy + 15i64 {
+        let mut xx = ox
+        while xx < ox + 8i64 {
+            let i = ((yy * 900i64 + xx) * 4i64) as usize
+            if style_pixel_matches(&on_char.pixels, 900i64, xx, yy, bg_r, bg_g, bg_b, 12i64) {
+                glyph_px = glyph_px + 1i32
+            }
+            xx = xx + 1i64
+        }
+        yy = yy + 1i64
+    }
+    assert(glyph_px > 2i32)
+
+    // DEC 隐藏光标：移到空白格后关闭 cursor_visible，不绘制实心/空心块。
+    let hide_bytes = "\u{1b}[1;2H".to_bytes()
+    let _ = terminal_feed(&mut ed.terminals[ed.terminal_active].model, &hide_bytes[..])
+    ed.terminals[ed.terminal_active].model.cursor_visible = false
+    let hidden = render_frame(&ed, w, h, 1.0f32)
+    let hx = ox + 8i64
+    assert(style_pixel_matches(&hidden.pixels, 900i64, hx + 3i64, oy + 7i64, bg_r, bg_g, bg_b, 2i64))
+    assert(style_pixel_matches(&hidden.pixels, 900i64, hx + 3i64, oy + 1i64, bg_r, bg_g, bg_b, 2i64))
 }
 
 /// 终端统一背景 + 滚动条/滚轮回归：整块底色一致，scrollback 非空才有滚动条；
@@ -5443,9 +5794,11 @@ fn check_terminal_island() {
     assert(workspace_height(h) - tt == TERMINAL_PANEL_H)
 
     // 状态栏最右侧是终端图标（设置按钮已移至右上角顶栏）：中心命中、边缘/上方/零尺寸不命中。
-    let btn_x = w - ISLAND_MARGIN - STATUS_TERMINAL_SIZE * 0.5f32
+    let btn_x = w - STATUS_SIDE_PAD - STATUS_TERMINAL_SIZE * 0.5f32
     let btn_y = h - STATUS_HEIGHT * 0.5f32
+    assert(STATUS_SIDE_PAD >= 20.0f32)
     assert(status_terminal_hit(btn_x, btn_y, w, h))
+    assert(!status_terminal_hit(w - 19.0f32, h - 8.0f32, w, h))
     assert(!status_terminal_hit(btn_x - STATUS_TERMINAL_SIZE, btn_y, w, h))
     assert(!status_terminal_hit(btn_x, btn_y - STATUS_HEIGHT, w, h))
     assert(!status_terminal_hit(btn_x, btn_y, 0.0f32, 0.0f32))
@@ -5538,7 +5891,7 @@ fn check_terminal_island() {
 
     // 状态栏图标：终端可见时由弱色转为前景色，图标矩形内像素发生变化。
     let mut icon_diff = 0i32
-    let term_left = w - ISLAND_MARGIN - STATUS_TERMINAL_SIZE
+    let term_left = w - STATUS_SIDE_PAD - STATUS_TERMINAL_SIZE
     let mut iy = (h - STATUS_HEIGHT) as i64
     while iy < h as i64 {
         let mut ix = term_left as i64
@@ -5762,7 +6115,7 @@ fn check_git_log_status_button() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/status-git-log.lx", "one\ntwo\n")
     assert(status_git_log_shown(&ed))
-    let term_cx = w - ISLAND_MARGIN - STATUS_TERMINAL_SIZE * 0.5f32
+    let term_cx = w - STATUS_SIDE_PAD - STATUS_TERMINAL_SIZE * 0.5f32
     let git_cx = term_cx - STATUS_TERMINAL_SIZE * 0.5f32 - STATUS_ICON_GAP - STATUS_GIT_LOG_SIZE * 0.5f32
     let btn_y = h - STATUS_HEIGHT * 0.5f32
     assert(status_git_log_hit(&ed, git_cx, btn_y, w, h))
@@ -5798,7 +6151,7 @@ fn check_git_log_status_button() {
     assert(ed.git_log_visible && !ed.terminals[ed.terminal_active].visible)
     pump_editor_async(&mut ed)
     let opened = render_frame(&ed, w, h, 1.0f32)
-    let icon_right = (w - ISLAND_MARGIN - STATUS_TERMINAL_SIZE - STATUS_ICON_GAP) as i64
+    let icon_right = (w - STATUS_SIDE_PAD - STATUS_TERMINAL_SIZE - STATUS_ICON_GAP) as i64
     let icon_left = icon_right - STATUS_GIT_LOG_SIZE as i64
     let mut icon_diff = 0i32
     let mut iy = (h - STATUS_HEIGHT) as i64
@@ -6333,6 +6686,22 @@ fn check_code_folding_and_indent_guides() {
     let bg_i = ((pad_y * (hb2.width as i64) + bg_x) * 4i64) as usize
     let badge_diff = (hb2.pixels[pad_i] as i64 - hb2.pixels[bg_i] as i64).abs() + (hb2.pixels[pad_i + 1] as i64 - hb2.pixels[bg_i + 1] as i64).abs() + (hb2.pixels[pad_i + 2] as i64 - hb2.pixels[bg_i + 2] as i64).abs()
     assert(badge_diff > 10i64)
+    // 省略号背景必须是整段连续圆角矩形：中间两个字形接缝在胶囊上下边缘也不能露出底色。
+    let seam_y0 = (lines_top() + 1.0f32) as i64
+    let seam_y1 = (lines_top() + LINE_HEIGHT - 2.0f32) as i64
+    let mut seam_idx = 0i64
+    while seam_idx < 2i64 {
+        let seam_x = (ell_base + CHAR_WIDTH * (3.0f32 + seam_idx as f32)) as i64
+        let bg0_i = ((seam_y0 * (hb2.width as i64) + bg_x) * 4i64) as usize
+        let s0_i = ((seam_y0 * (hb2.width as i64) + seam_x) * 4i64) as usize
+        let d0t = (hb2.pixels[s0_i] as i64 - hb2.pixels[bg0_i] as i64).abs() + (hb2.pixels[s0_i + 1] as i64 - hb2.pixels[bg0_i + 1] as i64).abs() + (hb2.pixels[s0_i + 2] as i64 - hb2.pixels[bg0_i + 2] as i64).abs()
+        assert(d0t > 10i64)
+        let bg1_i = ((seam_y1 * (hb2.width as i64) + bg_x) * 4i64) as usize
+        let s1_i = ((seam_y1 * (hb2.width as i64) + seam_x) * 4i64) as usize
+        let d1t = (hb2.pixels[s1_i] as i64 - hb2.pixels[bg1_i] as i64).abs() + (hb2.pixels[s1_i + 1] as i64 - hb2.pixels[bg1_i + 1] as i64).abs() + (hb2.pixels[s1_i + 2] as i64 - hb2.pixels[bg1_i + 2] as i64).abs()
+        assert(d1t > 10i64)
+        seam_idx = seam_idx + 1i64
+    }
     // 点击省略号后折叠段展开，下一任意点击位置回落为普通编辑定位。
     assert(hed.toggle_fold_line(0usize))
     assert(!hed.docs[0].is_folded(0usize))
@@ -7141,7 +7510,7 @@ fn check_tab_context_menu() {
     let mut tall_items: Vec<TabMenuItem> = Vec::new()
     let mut tall_i = 0usize
     while tall_i < 40usize {
-        tall_items.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: 300i32 + tall_i as i32, label: "Item " + to_string(tall_i as i64), hint: "", enabled: true })
+        tall_items.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: 300i32 + tall_i as i32, label: "Item " + to_string(tall_i as i64), hint: "", enabled: true, checked: false })
         tall_i = tall_i + 1usize
     }
     let tall_full_h = tab_menu_height(&tall_items)
@@ -7369,10 +7738,10 @@ fn check_tab_context_menu() {
     let mut cm = tab_menu_state_new()
     assert(!cm.is_open())
     let mut custom: Vec<TabMenuItem> = Vec::new()
-    custom.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: 101i32, label: "Custom A", hint: "Alt+A", enabled: true })
-    custom.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: TAB_MENU_ACTION_NONE, label: "", hint: "", enabled: false })
-    custom.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: 102i32, label: "Custom B", hint: "", enabled: false })
-    custom.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: 103i32, label: "Custom C", hint: "", enabled: true })
+    custom.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: 101i32, label: "Custom A", hint: "Alt+A", enabled: true, checked: false })
+    custom.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: TAB_MENU_ACTION_NONE, label: "", hint: "", enabled: false, checked: false })
+    custom.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: 102i32, label: "Custom B", hint: "", enabled: false, checked: false })
+    custom.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: 103i32, label: "Custom C", hint: "", enabled: true, checked: false })
     cm.open_at(7i32, 50.0f32, 60.0f32)
     assert(cm.is_open() && cm.tab_index == 7i32 && cm.hover == -1i32)
     let crect = tab_menu_rect(50.0f32, 60.0f32, 800.0f32, 600.0f32, &custom)
@@ -7456,6 +7825,161 @@ fn check_async_blame_on_tab_close() {
 
 /// WebStorm 风格全局顶栏回归：双层几何、项目/分支胶囊与像素、下拉菜单状态机与键盘导航、
 /// 异步分支刷新/checkout、新建分支输入浮层、最近工作区路径归一化。
+fn editor_menu_find_action(items: &Vec<TabMenuItem>, action: i32): i32 {
+    let mut i = 0usize
+    while i < items.len() {
+        if items[i].action == action {
+            return i as i32
+        }
+        i = i + 1usize
+    }
+    return -1i32
+}
+
+fn check_editor_context_menu() {
+    let tmp = "/tmp/linc_editor_menu_test"
+    let _ = run_shell("rm -rf '" + tmp + "' && mkdir -p '" + tmp + "/src'") or { let _ = e; panic("unexpected error") }
+    let pa = tmp + "/src/a.lx"
+    let pm = tmp + "/src/note.md"
+    let pj = tmp + "/src/run.js"
+    let text = "fn foo() {\n    let x = 1\n}\ntail\n"
+    let _ = write_text(pa, text) or { let _ = e; panic("unexpected error") }
+    let _ = write_text(pm, "# Title\n") or { let _ = e; panic("unexpected error") }
+    let _ = write_text(pj, "console.log(1)\n") or { let _ = e; panic("unexpected error") }
+
+    let mut ed = Editor::new(tmp)
+    assert(ed.open_text(pa, text) == 0usize)
+    let _ = ed.set_viewport_lines(20usize)
+    ed.window_w = 960.0f32
+    ed.window_h = 640.0f32
+
+    // 非 Git 仓库、无选区、无 LSP：仅显示编辑 / 折叠 / 文件与运行三组，组间以横线分隔。
+    let items = ed.editor_menu_items(0usize)
+    assert(items[0].label == "撤销" && !items[0].enabled)
+    assert(items[1].label == "重做" && !items[1].enabled)
+    assert(items[2].kind == TAB_MENU_KIND_SEP)
+    assert(items[3].label == "剪切" && !items[3].enabled)
+    assert(items[4].label == "复制" && !items[4].enabled)
+    assert(items[5].label == "粘贴" && !items[5].enabled)
+    assert(items[6].label == "全选" && items[6].enabled)
+    let fold_i = editor_menu_find_action(&items, EDITOR_MENU_ACT_FOLD_TOGGLE)
+    assert(fold_i > 0i32 && items[fold_i as usize].label == "折叠当前区域" && items[fold_i as usize].enabled)
+    assert(editor_menu_find_action(&items, EDITOR_MENU_ACT_SEARCH_SELECTION) < 0i32)
+    assert(editor_menu_find_action(&items, EDITOR_MENU_ACT_GIT_DIFF) < 0i32)
+    assert(editor_menu_find_action(&items, EDITOR_MENU_ACT_GIT_HISTORY) < 0i32)
+    let cp_i = editor_menu_find_action(&items, EDITOR_MENU_ACT_COPY_PATH)
+    let cr_i = editor_menu_find_action(&items, EDITOR_MENU_ACT_COPY_REL_PATH)
+    let run_i = editor_menu_find_action(&items, EDITOR_MENU_ACT_RUN_FILE)
+    let chk_i = editor_menu_find_action(&items, EDITOR_MENU_ACT_CHECK_LX)
+    assert(cp_i > 0i32 && items[cp_i as usize].enabled)
+    assert(cr_i > 0i32 && items[cr_i as usize].enabled)
+    assert(run_i > 0i32 && items[run_i as usize].enabled && items[run_i as usize].label == "运行当前文件")
+    assert(chk_i > 0i32 && items[chk_i as usize].enabled && items[chk_i as usize].label == "检查当前 LX 文件")
+    assert(editor_menu_find_action(&items, EDITOR_MENU_ACT_PREVIEW_TOGGLE) < 0i32)
+    // 不可折叠的普通行（缩进的 let 行）隐藏折叠组。
+    let line1_items = ed.editor_menu_items(1usize)
+    assert(editor_menu_find_action(&line1_items, EDITOR_MENU_ACT_FOLD_TOGGLE) < 0i32)
+
+    // Git 仓库条件：已保存文件且 git.available 时展示差异/历史两项；未保存的无路径文档不展示。
+    ed.git.available = true
+    let git_items = ed.editor_menu_items(0usize)
+    assert(editor_menu_find_action(&git_items, EDITOR_MENU_ACT_GIT_DIFF) > 0i32)
+    assert(editor_menu_find_action(&git_items, EDITOR_MENU_ACT_GIT_HISTORY) > 0i32)
+    ed.git.available = false
+
+    // 右键在选区内保留选区；右键在选区外先把光标移到点击位置并清空选区。
+    assert(ed.select_range(Position::new(0usize, 3usize), Position::new(0usize, 6usize)))
+    assert(ed.docs[0].selected_text() == "foo")
+    assert(ed.open_editor_menu(0usize, 4usize, 120.0f32, 80.0f32))
+    assert(ed.editor_menu.open && ed.editor_menu.tab_index == 0i32)
+    assert(ed.docs[0].selected_text() == "foo")
+    assert(ed.docs[0].selection.start().col == 3usize && ed.docs[0].selection.end().col == 6usize)
+    let closed_one = ed.close_editor_menu()
+    assert(closed_one && !ed.editor_menu.open)
+    assert(ed.open_editor_menu(1usize, 4usize, 120.0f32, 80.0f32))
+    assert(ed.editor_menu.open && ed.editor_menu.tab_index == 1i32)
+    assert(ed.docs[0].selection.is_empty())
+    assert(ed.docs[0].selection.cursor.line == 1usize && ed.docs[0].selection.cursor.col == 4usize)
+    assert(ed.close_editor_menu())
+
+    // 有选区时出现「搜索所选内容」，执行后打开项目搜索并带入选区文本，菜单关闭。
+    assert(ed.select_range(Position::new(0usize, 3usize), Position::new(0usize, 6usize)))
+    assert(ed.open_editor_menu(0usize, 4usize, 120.0f32, 80.0f32))
+    let sel_items = ed.editor_menu_items(0usize)
+    let search_i = editor_menu_find_action(&sel_items, EDITOR_MENU_ACT_SEARCH_SELECTION)
+    assert(search_i > 0i32 && sel_items[search_i as usize].label == "搜索所选内容" && sel_items[search_i as usize].enabled)
+    assert(ed.editor_menu_execute(EDITOR_MENU_ACT_SEARCH_SELECTION))
+    assert(!ed.editor_menu.open)
+    assert(ed.palette_kind == PALETTE_PROJECT_SEARCH && ed.palette_query == "foo")
+    assert(ed.status == "Project Search: foo")
+    assert(ed.close_palette())
+
+    // 折叠/展开当前区域：文案随折叠态切换，执行按右键命中的行切换折叠。
+    assert(ed.open_editor_menu(0usize, 0usize, 120.0f32, 80.0f32))
+    assert(ed.editor_menu_execute(EDITOR_MENU_ACT_FOLD_TOGGLE))
+    assert(!ed.editor_menu.open && ed.docs[0].is_folded(0usize))
+    assert(ed.open_editor_menu(0usize, 0usize, 120.0f32, 80.0f32))
+    let folded_items = ed.editor_menu_items(0usize)
+    let unfold_i = editor_menu_find_action(&folded_items, EDITOR_MENU_ACT_FOLD_TOGGLE)
+    assert(unfold_i > 0i32 && folded_items[unfold_i as usize].label == "展开当前区域")
+    assert(ed.editor_menu_execute(EDITOR_MENU_ACT_FOLD_TOGGLE))
+    assert(!ed.docs[0].is_folded(0usize))
+
+    // 复制路径 / 复制相对路径：写内部剪贴板并置系统剪贴板同步标记（取用后清零）。
+    assert(ed.open_editor_menu(0usize, 0usize, 120.0f32, 80.0f32))
+    assert(ed.editor_menu_execute(EDITOR_MENU_ACT_COPY_PATH))
+    assert(ed.clipboard == pa && ed.status == "Copied path: " + pa)
+    let first_pending = ed.editor_menu_take_clipboard_pending()
+    let second_pending = ed.editor_menu_take_clipboard_pending()
+    assert(first_pending && !second_pending)
+    assert(ed.open_editor_menu(0usize, 0usize, 120.0f32, 80.0f32))
+    assert(ed.editor_menu_execute(EDITOR_MENU_ACT_COPY_REL_PATH))
+    assert(ed.clipboard == "src/a.lx" && ed.status == "Copied relative path: src/a.lx")
+    assert(ed.editor_menu_take_clipboard_pending())
+
+    // 键盘模态：Down 跳过分隔线/禁用项落到「全选」，Enter 执行并关闭菜单。
+    ed.clipboard = ""
+    assert(ed.open_editor_menu(0usize, 0usize, 120.0f32, 80.0f32))
+    assert(handle_key_event(&mut ed, 125, false, false, false, false, ""))
+    assert(ed.editor_menu.hover == 6i32)
+    assert(handle_key_event(&mut ed, 36, false, false, false, false, ""))
+    assert(!ed.editor_menu.open)
+    assert(ed.docs[0].selected_text() == text)
+    // 其它按键：关闭菜单并吞掉，不把字符打进文档。
+    let before_text = ed.docs[0].text()
+    assert(ed.open_editor_menu(0usize, 0usize, 120.0f32, 80.0f32))
+    assert(handle_key_event(&mut ed, 0, false, false, false, false, "x"))
+    assert(!ed.editor_menu.open && ed.docs[0].text() == before_text)
+    // Esc 关闭菜单。
+    assert(ed.open_editor_menu(0usize, 0usize, 120.0f32, 80.0f32))
+    assert(handle_key_event(&mut ed, 53, false, false, false, false, ""))
+    assert(!ed.editor_menu.open)
+
+    // Markdown 文件出现「切换预览」；JS 文件出现「运行当前文件」但不出现 LX 检查。
+    let mut md_ed = Editor::new(tmp)
+    let _ = md_ed.open_text(pm, "# Title\n")
+    let md_items = md_ed.editor_menu_items(0usize)
+    assert(editor_menu_find_action(&md_items, EDITOR_MENU_ACT_PREVIEW_TOGGLE) > 0i32)
+    assert(editor_menu_find_action(&md_items, EDITOR_MENU_ACT_RUN_FILE) < 0i32)
+    assert(editor_menu_find_action(&md_items, EDITOR_MENU_ACT_CHECK_LX) < 0i32)
+    let mut js_ed = Editor::new(tmp)
+    let _ = js_ed.open_text(pj, "console.log(1)\n")
+    let js_items = js_ed.editor_menu_items(0usize)
+    assert(editor_menu_find_action(&js_items, EDITOR_MENU_ACT_RUN_FILE) > 0i32)
+    assert(editor_menu_find_action(&js_items, EDITOR_MENU_ACT_CHECK_LX) < 0i32)
+    // 未命名临时文档：无路径，不展示复制路径/运行/检查/预览/Git，仅保留编辑与全选。
+    let mut un_ed = Editor::new(tmp)
+    let _ = un_ed.new_untitled()
+    let un_items = un_ed.editor_menu_items(0usize)
+    assert(editor_menu_find_action(&un_items, EDITOR_MENU_ACT_COPY_PATH) < 0i32)
+    assert(editor_menu_find_action(&un_items, EDITOR_MENU_ACT_RUN_FILE) < 0i32)
+    assert(editor_menu_find_action(&un_items, EDITOR_MENU_ACT_CHECK_LX) < 0i32)
+    assert(editor_menu_find_action(&un_items, EDITOR_MENU_ACT_PREVIEW_TOGGLE) < 0i32)
+    assert(editor_menu_find_action(&un_items, EDITOR_MENU_ACT_SELECT_ALL) > 0i32)
+    // 未打开状态下的动作执行与越界行菜单项返回空/失败。
+    assert(!un_ed.editor_menu_execute(EDITOR_MENU_ACT_COPY_PATH))
+}
+
 fn check_global_bar() {
     let w = 900.0f32
     let h = 600.0f32
@@ -7489,6 +8013,8 @@ fn check_global_bar() {
     assert(ed.global_menu.open && ed.global_menu.tab_index == 0i32)
     let pitems = ed.global_menu_items(0usize)
     assert(pitems.len() >= 3usize)
+    // 当前项目：名称不再带「✓ 」前缀，选中勾选标记由菜单项右侧 checked 状态渲染。
+    assert(pitems[0].checked && pitems[0].label == global_bar_project_text(&ed))
     assert(pitems[pitems.len() - 1usize].action == GLOBAL_MENU_ACT_OPEN_FOLDER)
     assert(pitems[pitems.len() - 2usize].kind == TAB_MENU_KIND_SEP)
     let prect = tab_menu_rect(r.0, GLOBAL_BAR_H, w, h, &pitems)
@@ -7501,8 +8027,14 @@ fn check_global_bar() {
     // 菜单浮层可正常渲染（不破坏整帧尺寸）。
     let menu_bmp = render_frame(&ed, w, h, 1.0f32)
     assert(menu_bmp.width == 900 && menu_bmp.height == 600)
+    // 点击当前项目：只关闭下拉面板，不触发新窗口/状态变化，也不改动最近列表。
+    let before_status = ed.status
+    assert(ed.global_menu_execute(GLOBAL_MENU_ACT_RECENT_BASE))
+    assert(!ed.global_menu.open && ed.status == before_status && ed.recent_workspaces.len() == 1usize)
 
     // 键盘模态：↑↓ 移动、Esc 关闭、其它键吞掉并关闭。
+    assert(ed.open_global_menu(0i32, r.0, GLOBAL_BAR_H))
+    assert(ed.global_menu_update_hover(r.0 + 20.0f32, first_y, w, h))
     assert(handle_key_event(&mut ed, 125, false, false, false, false, ""))
     // ↓ 跳过分隔线与禁用项，落到最后一个可执行项「打开文件夹…」。
     assert(ed.global_menu.open && ed.global_menu.hover == (pitems.len() as i32 - 1i32))
@@ -7552,7 +8084,7 @@ fn check_global_bar() {
     assert(var_has_recent_side && var_has_recent_feat)
 
     // 菜单结构（WebStorm 风格）：搜索框 + 更新项目/提交/推送/新建分支 + 最近/本地/远程/标签分组；
-    // 远程/标签默认折叠，最近/本地默认展开。
+    // 仅「最近」默认展开，本地/远程/标签默认折叠。
     let bitems = ged.global_menu_items(1usize)
     assert(bitems[0].kind == TAB_MENU_KIND_SEARCH && bitems[0].label == "")
     assert(bitems[1].action == GLOBAL_MENU_ACT_UPDATE_PROJECT && bitems[1].label == "更新项目" && bitems[1].enabled)
@@ -7560,6 +8092,18 @@ fn check_global_bar() {
     assert(bitems[3].action == GLOBAL_MENU_ACT_PUSH && bitems[3].label == "推送…" && bitems[3].enabled)
     assert(bitems[4].action == GLOBAL_MENU_ACT_NEW_BRANCH && bitems[4].label == "新建分支…" && bitems[4].enabled)
     assert(bitems[5].kind == TAB_MENU_KIND_SEP)
+    // 展开分组里的当前分支：名称不带「✓ 」前缀，勾选由 checked 渲染到缩进槽位，避免文本起点右移。
+    let mut bitems_side_checked = false
+    let mut bi = 0usize
+    while bi < bitems.len() {
+        let it = &bitems[bi]
+        if it.kind == TAB_MENU_KIND_ITEM && it.label == "side" && it.action >= GLOBAL_MENU_ACT_RECENT_BRANCH_BASE && it.action < GLOBAL_MENU_ACT_RECENT_BRANCH_BASE + 1000i32 {
+            assert(it.checked && !it.enabled)
+            bitems_side_checked = true
+        }
+        bi = bi + 1usize
+    }
+    assert(bitems_side_checked)
     // 搜索框光标：白色、可闪烁，且熄灭时只隐藏光标列，不引起占位符/输入文本横向抖动。
     assert(ged.global_menu.search_caret_on)
     let brect = tab_menu_rect_w(gr.3, GLOBAL_BAR_H, w, h, &bitems, ged.global_menu.menu_w)
@@ -7570,6 +8114,24 @@ fn check_global_bar() {
     let cy = (brect.y + 21.0f32) as i64
     let ci = ((cy * w as i64 + cx) * 4i64) as usize
     assert(caret_on_bmp.pixels[ci] != caret_off_bmp.pixels[ci] || caret_on_bmp.pixels[ci + 1usize] != caret_off_bmp.pixels[ci + 1usize] || caret_on_bmp.pixels[ci + 2usize] != caret_off_bmp.pixels[ci + 2usize])
+    // 光标在搜索框内垂直居中：扫描光标列变化像素的上下界，中心与搜索框垂直中心对齐。
+    let mut caret_top_y = -1i64
+    let mut caret_bottom_y = -1i64
+    let mut scan_caret_y = (brect.y + TAB_MENU_PAD) as i64
+    while scan_caret_y < (brect.y + TAB_MENU_PAD + TAB_MENU_SEARCH_BOX_H) as i64 {
+        let si = ((scan_caret_y * w as i64 + cx) * 4i64) as usize
+        if caret_on_bmp.pixels[si] != caret_off_bmp.pixels[si] || caret_on_bmp.pixels[si + 1usize] != caret_off_bmp.pixels[si + 1usize] || caret_on_bmp.pixels[si + 2usize] != caret_off_bmp.pixels[si + 2usize] {
+            if caret_top_y < 0i64 {
+                caret_top_y = scan_caret_y
+            }
+            caret_bottom_y = scan_caret_y
+        }
+        scan_caret_y = scan_caret_y + 1i64
+    }
+    assert(caret_top_y >= 0i64 && caret_bottom_y - caret_top_y >= 12i64 && caret_bottom_y - caret_top_y <= 14i64)
+    let search_center_y = brect.y + TAB_MENU_PAD + TAB_MENU_SEARCH_BOX_H * 0.5f32
+    let caret_center_y = (caret_top_y + caret_bottom_y) as f32 * 0.5f32 + 0.5f32
+    assert(caret_center_y >= search_center_y - 0.5f32 && caret_center_y <= search_center_y + 0.5f32)
     // 光标亮时像素是中性白/浅灰（允许小数字子像素混色），而不是强调色蓝。
     let cr = caret_on_bmp.pixels[ci] as i32
     let cg = caret_on_bmp.pixels[ci + 1usize] as i32
@@ -7667,7 +8229,7 @@ fn check_global_bar() {
             }
             if it.label == "本地" {
                 g_local = gi as i32
-                assert(it.kind == TAB_MENU_KIND_GROUP_OPEN && it.action == GLOBAL_MENU_ACT_GROUP_BASE + 1i32 && it.enabled)
+                assert(it.kind == TAB_MENU_KIND_GROUP && it.action == GLOBAL_MENU_ACT_GROUP_BASE + 1i32 && it.enabled)
             }
             if it.label == "远程" {
                 g_remote = gi as i32
@@ -7678,7 +8240,10 @@ fn check_global_bar() {
                 assert(it.kind == TAB_MENU_KIND_GROUP && it.action == GLOBAL_MENU_ACT_GROUP_BASE + 3i32 && it.enabled)
             }
         }
-        // 折叠的远程/标签分组下不应出现对应分支项（远程 1000+ / 标签 2000+ 区间）。
+        // 折叠的本地/远程/标签分组下不应出现对应分支项（本地 200+ / 远程 1000+ / 标签 2000+ 区间）。
+        if it.kind == TAB_MENU_KIND_ITEM && it.action >= GLOBAL_MENU_ACT_BRANCH_BASE && it.action < GLOBAL_MENU_ACT_GROUP_BASE {
+            assert(false)
+        }
         if it.kind == TAB_MENU_KIND_ITEM && it.action >= GLOBAL_MENU_ACT_REMOTE_BASE && it.action < GLOBAL_MENU_ACT_RECENT_BRANCH_BASE {
             assert(false)
         }
@@ -7734,22 +8299,82 @@ fn check_global_bar() {
     assert(handle_key_event(&mut ged, 51, false, false, false, false, ""))
     assert(handle_key_event(&mut ged, 51, false, false, false, false, ""))
     assert(ged.global_menu.search == "")
+    // Cmd/Ctrl+A 在搜索框内全选文本而不是关闭菜单；选区高亮、选区替换/退格与方向键折叠均正常。
+    assert(handle_key_event(&mut ged, 0, false, false, false, false, "abc"))
+    assert(ged.global_menu.open && ged.global_menu.search == "abc")
+    let nosel_bmp = render_frame(&ged, w, h, 1.0f32)
+    assert(handle_key_event(&mut ged, 0, false, false, false, true, "a"))
+    assert(ged.global_menu.open && ged.global_menu.search == "abc")
+    assert(ged.global_menu.search_selecting && ged.global_menu.search_sel_anchor == 0usize && ged.global_menu.search_caret == 3usize)
+    let sel_bmp = render_frame(&ged, w, h, 1.0f32)
+    let mut sel_diff = 0i64
+    let mut sel_y = (brect.y + TAB_MENU_PAD + 4.0f32) as i64
+    while sel_y < (brect.y + TAB_MENU_PAD + TAB_MENU_SEARCH_BOX_H - 4.0f32) as i64 {
+        let mut sel_x = (brect.x + 28.0f32) as i64
+        while sel_x < (brect.x + 100.0f32) as i64 {
+            let pi = ((sel_y * w as i64 + sel_x) * 4i64) as usize
+            if nosel_bmp.pixels[pi] != sel_bmp.pixels[pi] || nosel_bmp.pixels[pi + 1usize] != sel_bmp.pixels[pi + 1usize] || nosel_bmp.pixels[pi + 2usize] != sel_bmp.pixels[pi + 2usize] {
+                sel_diff = sel_diff + 1i64
+            }
+            sel_x = sel_x + 1i64
+        }
+        sel_y = sel_y + 1i64
+    }
+    assert(sel_diff > 20i64)
+    assert(handle_key_event(&mut ged, 0, false, false, false, false, "分支"))
+    assert(ged.global_menu.open && ged.global_menu.search == "分支" && !ged.global_menu.search_selecting)
+    assert(handle_key_event(&mut ged, 0, false, true, false, false, "a"))
+    assert(ged.global_menu.open && ged.global_menu.search == "分支" && ged.global_menu.search_selecting)
+    assert(handle_key_event(&mut ged, 51, false, false, false, false, ""))
+    assert(ged.global_menu.open && ged.global_menu.search == "")
+    assert(handle_key_event(&mut ged, 0, false, false, false, false, "feat"))
+    assert(handle_key_event(&mut ged, 0, false, false, false, true, "a"))
+    assert(handle_key_event(&mut ged, 123, false, false, false, false, ""))
+    assert(ged.global_menu.open && ged.global_menu.search == "feat" && !ged.global_menu.search_selecting && ged.global_menu.search_caret == 0usize)
+    assert(handle_key_event(&mut ged, 0, false, false, false, true, "a"))
+    assert(handle_key_event(&mut ged, 51, false, false, false, true, ""))
+    assert(ged.global_menu.open && ged.global_menu.search == "")
     // Esc 关闭并清空搜索词。
     assert(handle_key_event(&mut ged, 53, false, false, false, false, ""))
     assert(!ged.global_menu.open && ged.global_menu.search == "")
 
-    // 点击分组标题折叠/展开，保持菜单打开；展开远程/标签后对应引用项出现。
+    // 重新打开菜单恢复默认：仅「最近」展开，本地/远程/标签折叠。
+    // 点击分组标题折叠/展开，保持菜单打开；展开本地/远程/标签后对应引用项出现。
     assert(ged.open_global_menu(1i32, gr.3, GLOBAL_BAR_H))
+    assert(ged.global_menu_recent_open && !ged.global_menu_local_open && !ged.global_menu_remote_open && !ged.global_menu_tags_open)
+    // 悬停在分组标题上点击展开/折叠后仍保留该行 hover（鼠标未移动也能继续显示悬停背景）。
+    let mut local_group_idx = -1i32
+    let pre_group_items = ged.global_menu_items(1usize)
+    let mut pgi = 0usize
+    while pgi < pre_group_items.len() {
+        if pre_group_items[pgi].action == GLOBAL_MENU_ACT_GROUP_BASE + 1i32 {
+            local_group_idx = pgi as i32
+        }
+        pgi = pgi + 1usize
+    }
+    assert(local_group_idx >= 0i32)
+    ged.global_menu.hover = local_group_idx
+    assert(ged.global_menu_execute(GLOBAL_MENU_ACT_GROUP_BASE + 1i32))
+    assert(ged.global_menu.open && ged.global_menu_local_open)
+    assert(ged.global_menu.hover == local_group_idx)
+    assert(ged.global_menu_execute(GLOBAL_MENU_ACT_GROUP_BASE + 1i32))
+    assert(ged.global_menu.open && !ged.global_menu_local_open && ged.global_menu.hover == local_group_idx)
+    assert(ged.global_menu_execute(GLOBAL_MENU_ACT_GROUP_BASE + 1i32))
+    assert(ged.global_menu.open && ged.global_menu_local_open)
     assert(ged.global_menu_execute(GLOBAL_MENU_ACT_GROUP_BASE + 2i32))
     assert(ged.global_menu.open && ged.global_menu_remote_open)
     assert(ged.global_menu_execute(GLOBAL_MENU_ACT_GROUP_BASE + 3i32))
     assert(ged.global_menu.open && ged.global_menu_tags_open)
     let expanded_items = ged.global_menu_items(1usize)
+    let mut ex_has_local = false
     let mut ex_has_remote = false
     let mut ex_has_tag = false
     let mut exi = 0usize
     while exi < expanded_items.len() {
         let it = &expanded_items[exi]
+        if it.action >= GLOBAL_MENU_ACT_BRANCH_BASE && it.action < GLOBAL_MENU_ACT_GROUP_BASE && it.label == "feat/second" && it.enabled {
+            ex_has_local = true
+        }
         if it.action == GLOBAL_MENU_ACT_REMOTE_BASE + 0i32 && it.label == "origin/feat/second" && it.enabled {
             ex_has_remote = true
         }
@@ -7758,7 +8383,7 @@ fn check_global_bar() {
         }
         exi = exi + 1usize
     }
-    assert(ex_has_remote && ex_has_tag)
+    assert(ex_has_local && ex_has_remote && ex_has_tag)
 
     // 分支很多且窗口较矮：菜单限制高度到窗口内，滚动时复用 lxui `<scroll>` 控件并保持命中/键盘跟随。
     let mut extra_b = 0usize
@@ -7816,6 +8441,41 @@ fn check_global_bar() {
     assert(ged.global_menu.scroll > 0.0f32)
     let last_y2 = tall_branch_rect.y + tab_menu_rows_top(&tall_branch_items) + (last_row_top + TAB_MENU_ROW_H * 0.5f32 - ged.global_menu.scroll)
     assert(ged.global_menu_action_at(gr.3 + 20.0f32, last_y2, 900.0f32, 320.0f32) == last_sel_act)
+
+    // 菜单滚动条交互：hover 滑块加宽高亮（lxui ScrollbarInteraction.hot），移开取消；按下拖拽滑块滚动。
+    ged.global_menu.scroll = 0.0f32
+    ged.global_menu.hover = -1i32
+    let sbg = tab_menu_scrollbar_geom(&tall_branch_items, &ged.global_menu, 900.0f32, 320.0f32)
+    assert(sbg.max_scroll > 0.0f32 && sbg.thumb_h > 0.0f32 && sbg.thumb_h < sbg.track_h)
+    let sb_x = sbg.track_x + 3.0f32
+    let sb_y = sbg.thumb_y + sbg.thumb_h * 0.5f32
+    assert(ged.global_menu_update_hover(sb_x, sb_y, 900.0f32, 320.0f32))
+    assert(ged.global_menu.scrollbar.hot && !ged.global_menu.scrollbar.dragging && ged.global_menu.hover == -1i32)
+    // 悬停滚动条时不误命中下方被挡住的菜单行。
+    assert(ged.global_menu_action_at(sb_x, sb_y, 900.0f32, 320.0f32) == GLOBAL_MENU_ACT_NONE)
+    // 移出滚动条：取消高亮，恢复行悬停。
+    let away_x = tall_branch_rect.x + 20.0f32
+    let away_y = tall_branch_rect.y + tab_menu_rows_top(&tall_branch_items) + TAB_MENU_ROW_H * 0.5f32
+    let _ = ged.global_menu_update_hover(away_x, away_y, 900.0f32, 320.0f32)
+    assert(!ged.global_menu.scrollbar.hot)
+    // 在滑块上按下：进入拖拽并保持高亮；拖到底滚动到最大偏移，松开结束拖拽。
+    assert(ged.global_menu_scrollbar_hit(sb_x, sb_y, 900.0f32, 320.0f32))
+    assert(ged.global_menu_scrollbar_drag_start(sb_x, sb_y, 900.0f32, 320.0f32))
+    assert(ged.global_menu.open && ged.global_menu.scrollbar.dragging && ged.global_menu.scrollbar.hot)
+    assert(ged.global_menu.scroll == 0.0f32)
+    let sb_bottom = sbg.track_y + sbg.track_h + 60.0f32
+    assert(ged.global_menu_scrollbar_drag_to(sb_bottom, 900.0f32, 320.0f32))
+    assert(ged.global_menu.scroll == tall_branch_max)
+    assert(ged.global_menu_scrollbar_drag_end(sb_x, sb_bottom, 900.0f32, 320.0f32))
+    assert(!ged.global_menu.scrollbar.dragging)
+    // 点轨道空白（不在滑块上）直接跳到该位置并进入拖拽；拖拽期间不触发菜单项动作。
+    ged.global_menu.scroll = 0.0f32
+    let sb_track_y = sbg.track_y + 4.0f32
+    assert(ged.global_menu_scrollbar_hit(sb_x, sb_track_y, 900.0f32, 320.0f32))
+    assert(ged.global_menu_scrollbar_drag_start(sb_x, sb_track_y, 900.0f32, 320.0f32))
+    assert(ged.global_menu.scrollbar.dragging && ged.global_menu.scroll >= 0.0f32)
+    let _ = ged.global_menu_scrollbar_drag_end(sb_x, sb_track_y, 900.0f32, 320.0f32)
+    ged.global_menu.scroll = 0.0f32
 
     // 本地分支 checkout：执行分支动作码后关闭菜单并异步切分支。
     let mut target_act = 0i32
@@ -7998,6 +8658,7 @@ fn main() {
     check_terminal_island()
     check_island_gap_resize()
     check_terminal_text_style()
+    check_terminal_cursor_style()
     check_terminal_scroll()
     check_terminal_resize_reflow()
     check_terminal_tabs()
@@ -8045,5 +8706,6 @@ fn main() {
     check_mono_glyph_families()
     check_mono_stem_pixels()
     check_global_bar()
+    check_editor_context_menu()
     println("interaction_check=ok")
 }

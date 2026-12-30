@@ -5,6 +5,7 @@ use @geom::Point
 use @geom::Rect
 use @calendar::CalendarState
 use @popups::TooltipState
+use @scrollbar::ScrollbarInteraction
 use @geom::zoom_within
 use @selection::TextSelection
 use @sort::Sort
@@ -119,12 +120,24 @@ pub copy struct Shortcut {
     pub alt: bool,
     pub shift: bool,
     pub key: char,
+    /// 是否为命名键 Backspace（如 Command/Ctrl + Backspace 删除到行首/整词），此时 `key` 为 NUL。
+    pub backspace: bool,
 }
 
 impl Shortcut {
     /// 主修饰键（macOS 为 Command，其余平台为 Ctrl；本包统一按 `cmd` 标记）加字符键。
     fn command(c: char): Shortcut {
-        return Shortcut { cmd: true, ctrl: false, alt: false, shift: false, key: c }
+        return Shortcut { cmd: true, ctrl: false, alt: false, shift: false, key: c, backspace: false }
+    }
+
+    /// Command/Ctrl + Backspace：单行文本输入删除到起始位置（等价整段删除），多行删除当前词/到行首。
+    fn command_backspace(): Shortcut {
+        return Shortcut { cmd: true, ctrl: false, alt: false, shift: false, key: '\0', backspace: true }
+    }
+
+    /// 是否为 Command/Ctrl + Backspace。
+    fn deletes_backward_word(&self): bool {
+        return (self.cmd || self.ctrl) && self.backspace
     }
 
     /// 是否为粘贴快捷键（Command/Ctrl + V）。
@@ -225,6 +238,21 @@ pub struct ComboMemo {
 pub struct CalendarMemo {
     pub id: u64,
     pub state: CalendarState,
+}
+
+/// 滚动容器滚动条持久状态（按节点 id）：交互状态、应用传入的偏移与 lxui 掌握的滚动偏移。
+pub copy struct ScrollbarMemo {
+    pub id: u64,
+    pub inter: ScrollbarInteraction,
+    /// 应用构建时传入的 Widget.scroll_x / scroll_y（物理像素，用于识别应用主动改偏移）。
+    pub app_x: i32,
+    pub app_y: i32,
+    /// lxui 上一帧回写到 Widget 的物理像素偏移（树持续复用时据此识别非应用改动）。
+    pub shown_x: i32,
+    pub shown_y: i32,
+    /// lxui 掌握的滚动偏移（逻辑像素）。
+    pub scroll_x: f32,
+    pub scroll_y: f32,
 }
 
 /// 跨帧输入状态：指针、按键、命中链、焦点与点击计数。
@@ -392,6 +420,8 @@ pub struct InputState {
     pub histories: Vec<TextHistory>,
     /// 多行输入框上次光标位置表（按节点 id 登记）。
     pub caret_memos: Vec<CaretMemo>,
+    /// 滚动容器滚动条状态（按节点 id 登记）。
+    pub scrollbar_memos: Vec<ScrollbarMemo>,
     /// 当前焦点是否在文本编辑控件上（`shortcut_pressed` 排除全选）。
     pub editing_focus: bool,
     /// 当前文本选择（可选中标签或文本输入，按节点 id 归属；无选区为 None）。
@@ -556,6 +586,7 @@ impl InputState {
             ime_committed_owner: None,
             histories: Vec::new(),
             caret_memos: Vec::new(),
+            scrollbar_memos: Vec::new(),
             editing_focus: false,
             selection: None,
             goal_col: None,

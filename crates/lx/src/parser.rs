@@ -1203,11 +1203,12 @@ impl Parser<'_, '_> {
                     && name != "should_panic"
                     && name != "snapshot"
                     && name != "ignore"
+                    && name != "lxpkg"
                 {
                     self.diags.push(Diag::new(
                         "LX0280",
                         format!(
-                            "未知属性 `#[{name}]`；目前只支持 `#[test]`、`#[bench]`、`#[should_panic]`、`#[snapshot]`、`#[ignore]` 与 `#[derive(...)]`"
+                            "未知属性 `#[{name}]`；目前只支持 `#[test]`、`#[bench]`、`#[should_panic]`、`#[snapshot]`、`#[ignore]`、`#[lxpkg]` 与 `#[derive(...)]`"
                         ),
                         span,
                     ));
@@ -1309,6 +1310,17 @@ impl Parser<'_, '_> {
                 None => {}
             }
         }
+        // `#[lxpkg]`：预编译包接口 stub 的“有 Lx ABI 但无函数体”声明。
+        // 只允许写在 `.lxpkg` 生成的接口源里；语义检查仍按普通 Lx 函数，代码生成
+        // 只发射原型、不发射函数体，链接到预编译对象。
+        let is_lxpkg = attrs.iter().any(|a| a.name == "lxpkg");
+        if is_lxpkg && (is_extern || is_async || is_blocking) {
+            self.diags.push(Diag::new(
+                "LX0403",
+                "`#[lxpkg]` 只能用于同步的普通 Lx 函数声明".to_string(),
+                span,
+            ));
+        }
         // `separators()` 会把 `;` 当普通分隔符吃掉，所以分号必须在这里先探测，
         // 否则合法的 `extern fn f(): i32;` 会被误判成缺分号。
         let had_semi = {
@@ -1321,6 +1333,14 @@ impl Parser<'_, '_> {
         self.separators();
         // 外部声明以 `;` 结尾、不读块；普通函数必须有体。
         let body = if is_extern {
+            if is_lxpkg {
+                self.diags.push(Diag::new(
+                    "LX0403",
+                    "`#[lxpkg]` 不能与 `extern fn` 同时使用：前者是 Lx ABI 导入，后者是 C FFI 导入"
+                        .to_string(),
+                    span,
+                ));
+            }
             if !had_semi {
                 self.diags.push(Diag::new(
                     "LX0316",
@@ -1331,6 +1351,23 @@ impl Parser<'_, '_> {
                 if self.at(&Tok::LBrace) {
                     let _ = self.block();
                 }
+            }
+            None
+        } else if is_lxpkg {
+            if !had_semi {
+                self.diags.push(Diag::new(
+                    "LX0403",
+                    format!("`#[lxpkg] fn {name}` 是预编译包接口声明，结尾要写 `;`"),
+                    self.span(),
+                ));
+            }
+            if self.at(&Tok::LBrace) {
+                self.diags.push(Diag::new(
+                    "LX0403",
+                    format!("`#[lxpkg] fn {name}` 只能写声明，不能带函数体"),
+                    self.span(),
+                ));
+                let _ = self.block();
             }
             None
         } else {
@@ -1567,7 +1604,8 @@ impl Parser<'_, '_> {
                 // 规范 §2.1：方法可以直接写在类型体内（`fn drop() { … }`）。
                 // 这里按语法形状收下，出口处由 lower_struct_methods 展开成 impl。
                 if matches!(self.tok(), Tok::Fn | Tok::Async | Tok::Blocking) {
-                    methods.push(self.fn_decl(false, Vec::new())?);
+                    let attrs = self.attrs()?;
+                    methods.push(self.fn_decl(false, attrs)?);
                     continue;
                 }
                 fs.push(self.field_decl()?);
@@ -1881,7 +1919,8 @@ impl Parser<'_, '_> {
                 assocs.push(AssocBinding { name, ty });
                 continue;
             }
-            methods.push(self.fn_decl(false, Vec::new())?);
+            let attrs = self.attrs()?;
+            methods.push(self.fn_decl(false, attrs)?);
         }
         Ok(Item::Impl(ImplBlock {
             span: start.merge(self.prev_span()),

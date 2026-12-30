@@ -3,7 +3,6 @@
 use @editor::Editor
 use @git::git_repo_detect
 use @workspace::breadcrumb
-use @view::layout::ISLAND_MARGIN
 use @view::layout::STATUS_HEIGHT
 use lxui::color::Color
 use lxui::dsl::single
@@ -28,6 +27,10 @@ use lxui::dsl::tabs
 use lxui::dsl::text
 use lxui::dsl::transition
 
+/// 状态栏左右两侧留白：大于窗口四角缩放热区（macOS 约 16–19pt），
+/// 避免状态栏文字/图标贴边落在窗口缩放热区内导致误触。
+pub const STATUS_SIDE_PAD: f32 = 20.0f32
+
 /// 状态栏右侧图标按钮尺寸（逻辑点；在 24pt 状态栏内垂直居中）。
 pub const STATUS_TERMINAL_SIZE: f32 = 22.0f32
 
@@ -48,7 +51,7 @@ pub fn status_terminal_hit(x: f32, y: f32, width: f32, height: f32): bool {
     if width <= 0.0f32 || height <= 0.0f32 {
         return false
     }
-    let right = width - ISLAND_MARGIN
+    let right = width - STATUS_SIDE_PAD
     let left = right - STATUS_TERMINAL_SIZE
     let top = height - STATUS_HEIGHT + (STATUS_HEIGHT - STATUS_TERMINAL_SIZE) * 0.5f32
     return x >= left && x < right && y >= top && y < top + STATUS_TERMINAL_SIZE
@@ -67,7 +70,7 @@ pub fn status_git_log_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32):
     if width <= 0.0f32 || height <= 0.0f32 || !status_git_log_shown(ed) {
         return false
     }
-    let term_left = width - ISLAND_MARGIN - STATUS_TERMINAL_SIZE
+    let term_left = width - STATUS_SIDE_PAD - STATUS_TERMINAL_SIZE
     let right = term_left - STATUS_ICON_GAP
     let left = right - STATUS_GIT_LOG_SIZE
     let top = height - STATUS_HEIGHT + (STATUS_HEIGHT - STATUS_GIT_LOG_SIZE) * 0.5f32
@@ -177,7 +180,7 @@ pub fn build_status_bar(ed: &Editor, th: &Theme): Widget {
         <icon src="terminal" size="14" text_color="${term_btn_color}"/>
     </container>`))
     status_kids.push(single(ui`<container direction="row" items_center gap="${STATUS_ICON_GAP}">...${status_right_kids}</container>`))
-    let status_style = Style::row().justify_between().items_center().pl(ISLAND_MARGIN).pr(ISLAND_MARGIN)
+    let status_style = Style::row().justify_between().items_center().pl(STATUS_SIDE_PAD).pr(STATUS_SIDE_PAD)
     let status_bar = single(ui`<container style="${status_style}" w_fill h="${STATUS_HEIGHT}">...${status_kids}</container>`)
 
     return status_bar

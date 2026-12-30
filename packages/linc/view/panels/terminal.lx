@@ -38,7 +38,7 @@ pub fn build_terminal_panel(ed: &Editor, width: f32, theme: &Theme): Widget {
     kids.push(single(ui`<container direction="stack" w_fill h="${TAB_BAR_HEIGHT}" overflow_hidden>...${bar_kids}</container>`))
     let ti = ed.terminal_active
     if ti < ed.terminals.len() {
-        terminal_paint_sync(&ed.terminals[ti].model, panel_background(theme))
+        terminal_paint_sync(&ed.terminals[ti].model, panel_background(theme), ed.terminal_caret_focused(), ed.cursor_blink_on)
         let sz = terminal_paint_size()
         let mut body: Vec<Widget> = Vec::new()
         let cw = sz.0

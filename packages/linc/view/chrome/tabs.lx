@@ -206,3 +206,13 @@ pub fn build_tab_menu(ed: &Editor, width: f32, height: f32, theme: &Theme, scale
     let items = ed.tab_menu_items(ed.tab_menu.tab_index as usize)
     return @tab_bar::tab_menu_overlay(&items, &ed.tab_menu, width, height, theme, scale)
 }
+
+/// 编辑器正文右键上下文菜单浮层：复用公共标签栏控件渲染，菜单项由 Editor 按右键行/上下文提供。
+pub fn build_editor_menu(ed: &Editor, width: f32, height: f32, theme: &Theme, scale: f32): Widget {
+    if !ed.editor_menu.open || ed.editor_menu.tab_index < 0i32 {
+        let items: Vec<TabMenuItem> = Vec::new()
+        return @tab_bar::tab_menu_overlay(&items, &ed.editor_menu, width, height, theme, scale)
+    }
+    let items = ed.editor_menu_items(ed.editor_menu.tab_index as usize)
+    return @tab_bar::tab_menu_overlay(&items, &ed.editor_menu, width, height, theme, scale)
+}

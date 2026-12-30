@@ -51,7 +51,7 @@ pub fn build_lsp_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
             let item = ed.lsp_completions[i]
             let selected = i == ed.lsp_completion_index
             let prefix = if selected { "> " } else { "  " }
-            kids.push(palette_row_widget(prefix, item.label, item.detail, selected, theme))
+            kids.push(palette_row_widget(prefix, item.label, item.detail, selected, theme, pw - 42.0f32))
             shown = shown + 1usize
             i = i + 1usize
         }
