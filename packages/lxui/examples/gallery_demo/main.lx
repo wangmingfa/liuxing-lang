@@ -17,6 +17,7 @@ use lxui::app_runtime::EventOutcome
 use lxui::app_runtime::HostEvent
 use lxui::app_runtime::TickResult
 use lxui::app_runtime::WindowConfig
+use lxui::bitmap::Bitmap
 use lxui::app_runtime::run_app_window
 use lxui::color::Color
 use lxui::dispatch::dispatch
@@ -40,6 +41,7 @@ use lxui::paint::painter_draw_line
 use lxui::paint::painter_draw_text
 use lxui::paint::painter_fill_rect
 use lxui::paint::render_widget
+use lxui::paint::set_paint_time_ms
 use lxui::png::encode as png_encode
 use lxui::segmented_slider::SegmentedSliderItem
 use lxui::segmented_slider::segmented_slider
@@ -488,6 +490,26 @@ fn collect_btn_hits(w: &Widget, tree: &LayoutTree, cursor: &mut usize, out: &mut
         collect_btn_hits(&w.children[i], tree, &mut * cursor, &mut * out)
         i = i + 1usize
     }
+}
+
+fn bitmap_differs(a: &Bitmap, b: &Bitmap): bool {
+    if a.width != b.width || a.height != b.height {
+        return true
+    }
+    let mut y = 0i32
+    while y < a.height {
+        let mut x = 0i32
+        while x < a.width {
+            let pa = a.get_raw(x, y)
+            let pb = b.get_raw(x, y)
+            if pa.0 != pb.0 || pa.1 != pb.1 || pa.2 != pb.2 || pa.3 != pb.3 {
+                return true
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return false
 }
 
 /// 在并行遍历中查找目标可选文本的布局矩形（用于 --verify 的代码块拖选自检）。
@@ -1889,6 +1911,19 @@ fn main() {
             },
             None => { assert(false) }
         }
+        // Spinner 自动轮转自检：frame=0 的 spinner 随绘制时钟切换高亮点。
+        let mut sp_kids: Vec<Widget> = Vec::new()
+        sp_kids.push(Widget::spinner(24.0f32))
+        let sp_root = Widget::container(Style::default().w(40.0f32).h(40.0f32).bg(Color::white()), sp_kids)
+        set_paint_time_ms(0i64)
+        let sp0 = render_widget(&sp_root, 40.0f32, 40.0f32, Color::white(), &t, 1.0f32)
+        set_paint_time_ms(150i64)
+        let sp1 = render_widget(&sp_root, 40.0f32, 40.0f32, Color::white(), &t, 1.0f32)
+        set_paint_time_ms(300i64)
+        let sp2 = render_widget(&sp_root, 40.0f32, 40.0f32, Color::white(), &t, 1.0f32)
+        set_paint_time_ms(0i64)
+        assert(bitmap_differs(&sp0, &sp1))
+        assert(bitmap_differs(&sp1, &sp2))
         println(`gallery_demo=ok|count=${flat.len()}|categories=${cats.len()}|rendered=${rendered}`)
         return
     }

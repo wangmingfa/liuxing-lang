@@ -15,6 +15,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| Spinner 自动轮转：`paint_spinner` 对 frame==0 按绘制时钟 900ms/圈轮转 8 点（frame>0 保留显式帧兼容旧断言）；`app_runtime.lx` 检测自动 Spinner 与 loading 按钮共用 `animating` 持续重绘；`gallery_demo -- --verify` 增三相位像素差异自检；同步设计稿 §7.209、PROGRESS 416 | wangmingfa | main | 12-30 | 本提交 |
 | gallery 示例代码块拖选：行号列+单个可选中多行代码文本（跨行拖选/双击选词/三击全选）；`app_runtime.lx` 应用事件后若 `slot.events` 非空强制 `render_needed=true` 保证 dispatch 选区重绘；`--verify` 增加跨行拖选自检；同步设计稿 §7.209、PROGRESS 415 | wangmingfa | main | 12-30 | 本提交 |
 | 按钮 loading 旋转动画：`paint.lx` 增绘制时钟与 270° 旋转弧线 spinner（900ms/圈，圆头，前景色），`paint_button` loading 态改画弧线；`app_runtime.lx` 写 `now_ms` 并检测 loading 按钮以 `animating` 持续重绘（≤16ms 帧间隔，消失自动停）；`button_states_demo` 增加相位差异断言；同步设计稿 §7.209、PROGRESS 414 | wangmingfa | main | 12-30 | 本提交 |
 | 实心语义按钮白字修复：`paint.lx::button_look` 的 primary/success/warning/danger/info 实心按钮统一白字，不取亮绿/橙底上会变黑的语义前景令牌；`button_states_demo` 增加黑底白字像素断言；同步设计稿 §7.209、PROGRESS 413 | wangmingfa | main | 12-30 | 本提交 |

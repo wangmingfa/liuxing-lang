@@ -3593,7 +3593,18 @@ fn paint_spinner(bmp: &mut Bitmap, rect: &Rect, frame: u32, theme: &Theme, scale
     let cy = rect.y + rect.height / 2.0f32
     let dr = (side * 0.12f32).max(1.0f32 * scale)
     let rr = (side / 2.0f32 - dr).max(0.0f32)
-    let active = frame % 8u32
+    // frame==0 表示自动轮转：按绘制时钟 900ms 一圈切换 8 个高亮点；
+    // 显式 spinner_frame(size, frame>0) 保持手工逐帧控制（兼容既有像素断言）。
+    let mut f = frame
+    if f == 0u32 {
+        let cycle = 900i64
+        let mut phase_ms = g_paint_time_ms % cycle
+        if phase_ms < 0i64 {
+            phase_ms = phase_ms + cycle
+        }
+        f = ((phase_ms as f32 / cycle as f32) * 8.0f32) as u32
+    }
+    let active = f % 8u32
     let mut i: u32 = 0u32
     while i < 8u32 {
         let d = ring_dir(i)

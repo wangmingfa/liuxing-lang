@@ -502,11 +502,16 @@ pub fn push_event(ev: Event) {
     g_slots[0].events.push(ev)
 }
 
-/// 是否存在需要持续刷新绘制的控件（当前为 loading 按钮的旋转指示器）。
+/// 是否存在需要持续刷新绘制的控件（loading 按钮旋转弧线与自动轮转 Spinner）。
 fn widget_has_spinner_animation(w: &Widget): bool {
     match &w.content {
         Content::Button { .. } => {
             if w.loading {
+                return true
+            }
+        }
+        Content::Spinner { frame, .. } => {
+            if frame == 0u32 {
                 return true
             }
         }
