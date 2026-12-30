@@ -239,8 +239,11 @@ pub fn palette_panel_contains(ed: &Editor, width: f32, height: f32, x: f32, y: f
     return x >= px && x < px + pw && y >= py && y < py + ph
 }
 
-/// 命令面板输入框前缀：文件历史过滤框不显示命令面板的 `> ` 提示符。
+/// 命令面板输入框前缀：Go to File 与文件历史过滤框不显示命令面板的 `> ` 提示符。
 pub fn palette_query_prefix(ed: &Editor): str {
+    if ed.palette_kind == PALETTE_QUICK_OPEN {
+        return ""
+    }
     if ed.palette_kind == PALETTE_RENAME {
         return "Rename: "
     } else if ed.palette_kind == PALETTE_COMMIT {
@@ -460,7 +463,7 @@ pub fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme):
             if ed.palette_kind == PALETTE_GIT_DIFF {
                 kids.push(git_diff_row_widget(prefix, item, selected, theme, row_w))
             } else if ed.palette_kind == PALETTE_QUICK_OPEN {
-                kids.push(file_palette_row_widget(prefix, item, ed.palette_query, selected, theme, row_w))
+                kids.push(file_palette_row_widget(item, ed.palette_query, selected, theme, row_w))
             } else {
                 let label = if ed.palette_kind == PALETTE_COMMANDS { command_title(item) } else { item }
                 let hint = if ed.palette_kind == PALETTE_COMMANDS { ed.action_hint(item) } else { "" }

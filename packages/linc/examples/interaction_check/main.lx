@@ -1721,6 +1721,9 @@ fn check_palette() {
     assert(!leaked)
     // 文件历史过滤框不显示 `> ` 前缀；点击面板内部（含过滤输入框）不应触发关闭，面板命中几何与布局一致。
     assert(palette_query_prefix(&oed) == "")
+    let mut quick_ed = Editor::new(".")
+    quick_ed.palette_kind = PALETTE_QUICK_OPEN
+    assert(palette_query_prefix(&quick_ed) == "")
     let mut cmd_ed = Editor::new(".")
     cmd_ed.palette_kind = PALETTE_COMMANDS
     assert(palette_query_prefix(&cmd_ed) == "> ")

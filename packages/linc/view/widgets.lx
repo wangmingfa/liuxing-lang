@@ -262,15 +262,14 @@ fn file_highlight_spans(spans: &mut Vec<TextSpan>, text: str, query: str, base_c
     push_span_text(&mut * spans, text[start..], color)
 }
 
-/// Go to File 行：固定宽度选中指示槽 + 文件类型图标 + 文件名（高亮命中字符）+ 灰色相对目录。
-pub fn file_palette_row_widget(prefix: str, path: str, query: str, selected: bool, theme: &Theme, max_w: f32): Widget {
+/// Go to File 行：文件类型图标 + 文件名（高亮命中字符）+ 灰色相对目录（用选中底色而非 `>` 指示符）。
+pub fn file_palette_row_widget(path: str, query: str, selected: bool, theme: &Theme, max_w: f32): Widget {
     let fs = ui_text_size(13.0f32)
-    let prefix_w = text_width("> ", fs, 1.0f32)
     let name = file_basename(path)
     let dir = file_dir(path)
     let icon_slot = 16.0f32
     let gap = 6.0f32
-    let mut total_room = max_w - prefix_w - icon_slot - gap * 3.0f32 - 2.0f32
+    let mut total_room = max_w - icon_slot - gap * 3.0f32 - 2.0f32
     if total_room < 24.0f32 {
         total_room = 24.0f32
     }
@@ -301,8 +300,6 @@ pub fn file_palette_row_widget(prefix: str, path: str, query: str, selected: boo
     }
     let name_shown = ellipsize_px(name, name_room, fs)
 
-    let mut prefix_spans: Vec<TextSpan> = Vec::new()
-    push_span_text(&mut prefix_spans, prefix, theme.foreground)
     let mut name_spans: Vec<TextSpan> = Vec::new()
     file_highlight_spans(&mut name_spans, name_shown, query, theme.foreground, theme.accent)
     let mut dir_spans: Vec<TextSpan> = Vec::new()
@@ -312,9 +309,6 @@ pub fn file_palette_row_widget(prefix: str, path: str, query: str, selected: boo
 
     let fit = Style::default()
     let mut row_kids: Vec<Widget> = Vec::new()
-    let mut prefix_kids: Vec<Widget> = Vec::new()
-    prefix_kids.push(single(ui`<rich-spans size="${fs}" wrap="false">...${prefix_spans}</rich-spans>`))
-    row_kids.push(single(ui`<container direction="row" w="${prefix_w}" h="16" items_center>...${prefix_kids}</container>`))
     let mono = file_icon_monogram(name)
     if mono.len() > 0usize {
         row_kids.push(file_monogram_widget(mono, file_icon_color(name, theme)))
