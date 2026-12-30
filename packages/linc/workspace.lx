@@ -223,6 +223,20 @@ fn is_same_or_under(path: str, dir: str): bool {
 /// 状态栏左侧路径面包屑（参照 Winc）：`<工作区目录名> > <相对路径各段>`。
 /// 工作区外/远端文件退化为去掉前导斜杠的完整路径分段；根目录无法解析时原样返回。
 /// 把工作区根规范为绝对路径（相对根按启动目录 `PWD` 解析）。
+/// 无显式 `--root` / 文件参数时的默认工作区根。
+/// 普通终端启动时 `PWD` 存在且不是根目录，返回 `"."` 保持现有相对根语义；
+/// 打包应用由 Finder 启动时通常没有 `PWD`（或 `PWD=/`），退回到 `$HOME`，
+/// 避免把整个文件系统当成项目并把顶栏项目名显示成 `"."`。
+pub fn default_workspace_root(pwd: str, home: str): str {
+    if pwd.len() > 0usize && pwd != "/" && pwd != "." {
+        return "."
+    }
+    if home.len() > 0usize && home != "/" {
+        return home
+    }
+    return "."
+}
+
 pub fn workspace_root_abs(root: str): str {
     let mut root_abs = clean(root)
     if !is_absolute(root_abs) {

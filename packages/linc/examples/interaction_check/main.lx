@@ -558,6 +558,7 @@ use linc::view::chrome::controls::chrome_hover_at
 use linc::view::chrome::tabs::tab_hover_at
 use linc::workspace::TreeEntry
 use linc::workspace::workspace_root_name
+use linc::workspace::default_workspace_root
 use linc::preview::build_preview
 use linc::preview::html_preview_lines
 use linc::preview::html_strip_to_lines
@@ -8684,6 +8685,11 @@ fn check_global_bar() {
     let project_text = global_bar_project_text(&ed)
     assert(project_text.len() > 1usize && project_text != ".")
     assert(workspace_root_name("/") == "/")
+    // 终端里有 PWD 时沿用 "."；打包应用 PWD 缺失或为 "/" 时回退 HOME，不能显示 "."。
+    assert(default_workspace_root("/Users/me/repo", "/Users/me") == ".")
+    assert(default_workspace_root("", "/Users/me") == "/Users/me")
+    assert(default_workspace_root("/", "/Users/me") == "/Users/me")
+    assert(default_workspace_root("", "") == ".")
     if ed.git.branch.len() > 0usize {
         assert(global_bar_branch_text(&ed) == ed.git.branch)
     } else {

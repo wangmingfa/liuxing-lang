@@ -41,6 +41,7 @@ use @theme::normalize_theme_name
 use @theme::THEME_CONTRAST
 use @theme::THEME_DARK
 use @theme::THEME_LIGHT
+use @workspace::default_workspace_root
 use @workspace::parent_dir
 use @workspace::short_name
 use core::file::is_dir
@@ -576,7 +577,15 @@ fn main() {
         i = i + 1
     }
 
-    let mut root = "."
+    let pwd_env = match env("PWD") {
+        Some(v) => v,
+        None => "",
+    }
+    let home_env = match env("HOME") {
+        Some(v) => v,
+        None => "",
+    }
+    let mut root = default_workspace_root(pwd_env, home_env)
     if root_arg.len() > 0 {
         root = root_arg
     } else if path.len() > 0 {
