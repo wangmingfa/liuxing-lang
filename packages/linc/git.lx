@@ -906,6 +906,8 @@ pub struct GitBranchMenuRefs {
     pub local: Vec<GitBranchInfo>,
     pub remote: Vec<GitBranchInfo>,
     pub tags: Vec<GitBranchInfo>,
+    /// 仓库是否配置了至少一个远端（`git remote` 非空），用于区分「无远端」与「有远端但尚未拉取」。
+    pub has_remote: bool,
 }
 
 #[derive(Hot)]
@@ -1051,14 +1053,14 @@ pub fn git_push_command(root: str): str {
 pub fn git_branch_menu_refs_command(root: str): str {
     let local_fmt = sh_quote("--format=%(HEAD)%09%(refname:short)%09%(objectname:short)")
     let ref_fmt = sh_quote("--format=%(refname:short)%09%(objectname:short)")
-    let args = "for-each-ref --sort=-committerdate " + local_fmt + " refs/heads 2>&1; echo __LINC_REFS_REMOTE__; git for-each-ref --sort=-committerdate " + ref_fmt + " refs/remotes 2>&1; echo __LINC_REFS_TAG__; git for-each-ref --sort=-creatordate " + ref_fmt + " refs/tags 2>&1; echo __LINC_REFS_RECENT__; git reflog --format=%gs -n 80 2>&1"
+    let args = "for-each-ref --sort=-committerdate " + local_fmt + " refs/heads 2>&1; echo __LINC_REFS_REMOTE__; git for-each-ref --sort=-committerdate " + ref_fmt + " refs/remotes 2>&1; echo __LINC_REFS_TAG__; git for-each-ref --sort=-creatordate " + ref_fmt + " refs/tags 2>&1; echo __LINC_REFS_REMOTES__; git remote 2>&1; echo __LINC_REFS_RECENT__; git reflog --format=%gs -n 80 2>&1"
     return git_shell_command(root, args)
 }
 
 /// 解析 `git_branch_menu_refs_command` 输出：本地分支（含当前标记）、远程分支（跳过 `*/HEAD`）、
 /// 标签与 reflog 中最近 checkout 过的分支名（按本地/远程引用过滤去重，最多 6 条）。
 pub fn parse_git_branch_menu_refs_shell(text: str): GitBranchMenuRefs {
-    let mut refs = GitBranchMenuRefs { recent: Vec::new(), local: Vec::new(), remote: Vec::new(), tags: Vec::new() }
+    let mut refs = GitBranchMenuRefs { recent: Vec::new(), local: Vec::new(), remote: Vec::new(), tags: Vec::new(), has_remote: false }
     let r = parse_shell_output(text)
     if r.code != 0i64 {
         return refs
@@ -1074,8 +1076,10 @@ pub fn parse_git_branch_menu_refs_shell(text: str): GitBranchMenuRefs {
             section = 1i32
         } else if marker == "__LINC_REFS_TAG__" {
             section = 2i32
-        } else if marker == "__LINC_REFS_RECENT__" {
+        } else if marker == "__LINC_REFS_REMOTES__" {
             section = 3i32
+        } else if marker == "__LINC_REFS_RECENT__" {
+            section = 4i32
         } else if line.len() > 0usize {
             if section == 0i32 {
                 let parts: Vec<str> = line.split("\t").collect()
@@ -1098,6 +1102,8 @@ pub fn parse_git_branch_menu_refs_shell(text: str): GitBranchMenuRefs {
                         refs.tags.push(GitBranchInfo { name: name, current: false, tip: parts[1] })
                     }
                 }
+            } else if section == 3i32 {
+                refs.has_remote = true
             } else if line.starts_with("checkout: moving from ") {
                 // reflog 摘要形如 `checkout: moving from A to B`；取最后一个 ` to ` 之后的目标分支名。
                 let rest = line[22..]
