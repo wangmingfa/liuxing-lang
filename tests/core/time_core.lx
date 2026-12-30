@@ -81,6 +81,21 @@ fn toms_catch_dt(t: DateTime): str {
     return "OK:" + to_string(v)
 }
 
+fn dt_add_catch(t: DateTime, n: i64): str {
+    let r = t.add(Duration::from_nanos(n)) catch (e) { return "PANIC:" + e }
+    return "OK:" + format_rfc3339(r)
+}
+
+fn dt_sub_catch(t: DateTime, n: i64): str {
+    let r = t.sub(Duration::from_nanos(n)) catch (e) { return "PANIC:" + e }
+    return "OK:" + format_rfc3339(r)
+}
+
+fn dt_diff_catch(a: DateTime, b: DateTime): str {
+    let d = a.diff(b) catch (e) { return "PANIC:" + e }
+    return "OK:" + to_string(d.as_nanos())
+}
+
 fn usec_catch(s: i64): str {
     let t = utc_from_sec(s) catch (e) { return "PANIC:" + e }
     return "OK:" + to_string(t.year)
@@ -248,6 +263,50 @@ fn main() raise str {
     println(dur_abs_catch(-9223372036854775807i64 - 1))
     println(dur_add_catch(9223372036854775807i64, 1))
     println(dur_sub_catch(-9223372036854775807i64 - 1, 1))
+
+    println("=== DateTime 线性时间轴运算 ===")
+    let neg_half = DateTime { year: 1969, month: 12, day: 31, hour: 23, minute: 59, second: 59, nanos: 500000000 }
+    println(dt_add_catch(neg_half, 600000000))
+    println(dt_sub_catch(utc_from_sec(0), 1))
+    println(dt_add_catch(DateTime { year: 1969, month: 12, day: 31, hour: 23, minute: 59, second: 59, nanos: 999999999 }, 1))
+    println(dt_sub_catch(utc_from_sec(-1), 1))
+    println(dt_add_catch(utc_from_millis(999), 1000000))
+    println(dt_add_catch(utc_from_millis(-1), 1))
+    println(dt_sub_catch(utc_from_millis(-1), 1000000))
+    println(dt_add_catch(parse_rfc3339("2024-02-28T23:59:59.999999999Z") or { panic(e) }, 1))
+    println(dt_add_catch(parse_rfc3339("2024-02-29T23:59:59Z") or { panic(e) }, 86400000000000))
+    println(dt_sub_catch(parse_rfc3339("2024-03-01T00:00:00Z") or { panic(e) }, 1000000000))
+    let min_dur = -9223372036854775807i64 - 1
+    let max_dur = 9223372036854775807i64
+    println(dt_add_catch(utc_from_sec(0), min_dur))
+    println(dt_sub_catch(utc_from_sec(0), min_dur))
+    println(dt_add_catch(utc_from_sec(0), max_dur))
+    println(dt_sub_catch(utc_from_sec(0), max_dur))
+    let min_dt = parse_rfc3339("0000-01-01T00:00:00Z") or { panic(e) }
+    let max_dt = parse_rfc3339("9999-12-31T23:59:59.999999999Z") or { panic(e) }
+    println(dt_add_catch(min_dt, 0))
+    println(dt_add_catch(min_dt, -1))
+    println(dt_sub_catch(min_dt, 1))
+    println(dt_add_catch(max_dt, 1))
+    println(dt_sub_catch(max_dt, -1))
+    println(dt_sub_catch(max_dt, 0))
+    println(dt_add_catch(bad_day, 1))
+    println(dt_sub_catch(bad_day, 1))
+    let t0 = parse_rfc3339("2024-02-29T12:00:00Z") or { panic(e) }
+    let t1 = t0.add(Duration::from_nanos(1500000000))
+    println(dt_diff_catch(t1, t0))
+    println(dt_diff_catch(t0, t1))
+    println(dt_diff_catch(utc_from_sec(0), utc_from_millis(-500)))
+    println(dt_diff_catch(utc_from_millis(-500), utc_from_sec(0)))
+    println(dt_diff_catch(utc_from_millis(-1), utc_from_sec(-1)))
+    println(dt_diff_catch(utc_from_sec(-1), utc_from_millis(-1)))
+    println(dt_diff_catch(t0, t0))
+    let y0 = parse_rfc3339("0000-01-01T00:00:00Z") or { panic(e) }
+    let y9999 = parse_rfc3339("9999-12-31T23:59:59Z") or { panic(e) }
+    println(dt_diff_catch(y9999, y0))
+    println(dt_diff_catch(bad_day, t0))
+    println(t1.add(Duration::from_nanos(-1500000000)) == t0)
+    println(t1.diff(t0).as_nanos() == 1500000000)
 
     println("=== now_utc ===")
     let m0 = unix_ms()

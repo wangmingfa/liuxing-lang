@@ -16,6 +16,17 @@ fn time_floor_div(a: i64, b: i64): i64 {
     return q
 }
 
+// 有符号纳秒拆成向下取整的整秒与 [0, 1_000_000_000) 纳秒余数（避免 i64::MIN 乘法溢出）
+fn time_split_nanos(n: i64): (i64, i64) {
+    let mut sec = n / 1000000000
+    let mut ns = n % 1000000000
+    if ns < 0 {
+        sec = sec - 1
+        ns = ns + 1000000000
+    }
+    return (sec, ns)
+}
+
 fn time_is_leap(y: i64): bool {
     return y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
 }
@@ -114,6 +125,62 @@ impl Display for DateTime {
     /// 等同于 `format_rfc3339`（UTC `Z` 后缀 RFC 3339 串）
     fn to_string(&self): str {
         return format_rfc3339(*self)
+    }
+}
+
+impl DateTime {
+    /// UTC 线性时间轴固定时长加法（不含日历月/本地时区规则）；字段非法或结果超出 0000-9999 年范围 panic
+    fn add(&self, d: Duration): DateTime {
+        if !is_valid_datetime(*self) { panic("DateTime::add: 时间字段非法") }
+        let (d_sec, d_ns) = time_split_nanos(d.nanos)
+        let base_ns = (*self).nanos as i64 + d_ns
+        let carry = base_ns / 1000000000
+        let out_ns = base_ns - carry * 1000000000
+        let t_sec = to_unix_sec(*self)
+        let sec = time_unwrap_i64(t_sec.checked_add(d_sec), "DateTime::add: 超出 0000-9999 年范围")
+        let out_sec = time_unwrap_i64(sec.checked_add(carry), "DateTime::add: 超出 0000-9999 年范围")
+        if out_sec < time_min_sec() || out_sec > time_max_sec() {
+            panic("DateTime::add: 超出 0000-9999 年范围")
+        }
+        let mut r = utc_from_sec(out_sec)
+        r.nanos = out_ns as u32
+        return r
+    }
+
+    /// UTC 线性时间轴固定时长减法（不含日历月/本地时区规则）；字段非法或结果超出 0000-9999 年范围 panic
+    fn sub(&self, d: Duration): DateTime {
+        if !is_valid_datetime(*self) { panic("DateTime::sub: 时间字段非法") }
+        let (d_sec, d_ns) = time_split_nanos(d.nanos)
+        let base_ns = (*self).nanos as i64 - d_ns
+        let mut borrow: i64 = 0
+        let mut out_ns = base_ns
+        if out_ns < 0 {
+            borrow = 1
+            out_ns = out_ns + 1000000000
+        }
+        let t_sec = to_unix_sec(*self)
+        let sec = time_unwrap_i64(t_sec.checked_sub(d_sec), "DateTime::sub: 超出 0000-9999 年范围")
+        let out_sec = time_unwrap_i64(sec.checked_sub(borrow), "DateTime::sub: 超出 0000-9999 年范围")
+        if out_sec < time_min_sec() || out_sec > time_max_sec() {
+            panic("DateTime::sub: 超出 0000-9999 年范围")
+        }
+        let mut r = utc_from_sec(out_sec)
+        r.nanos = out_ns as u32
+        return r
+    }
+
+    /// 两时刻有符号差值 `self - other`（UTC 固定纳秒轴）；字段非法 panic，结果超出 Duration 范围 panic `DateTime::diff: 溢出`
+    fn diff(&self, other: DateTime): Duration {
+        if !is_valid_datetime(*self) || !is_valid_datetime(other) {
+            panic("DateTime::diff: 时间字段非法")
+        }
+        let s1 = to_unix_sec(*self)
+        let s2 = to_unix_sec(other)
+        let dsec = time_unwrap_i64(s1.checked_sub(s2), "DateTime::diff: 溢出")
+        let part = time_unwrap_i64(dsec.checked_mul(1000000000), "DateTime::diff: 溢出")
+        let ns = (*self).nanos as i64 - other.nanos as i64
+        let total = time_unwrap_i64(part.checked_add(ns), "DateTime::diff: 溢出")
+        return Duration { nanos: total }
     }
 }
 
