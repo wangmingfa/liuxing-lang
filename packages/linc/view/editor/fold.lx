@@ -4,11 +4,10 @@ use @document::Document
 use @editor::Editor
 use lxui::dsl::row
 use @view::editor::metrics::CHAR_WIDTH
+use @view::editor::metrics::editor_gutter_slots
 use @view::editor::metrics::text_advance_width
 use @view::layout::EDITOR_PAD
 use @view::layout::LINE_HEIGHT
-use @view::layout::editor_gutter_width
-use @view::layout::gutter_action_slot_width
 use @view::layout::editor_origin_x
 use @view::layout::line_text_x
 use @view::layout::lines_top_for
@@ -130,11 +129,10 @@ pub fn fold_toggle_hit_at(ed: &Editor, x: f32, y: f32, window_width: f32): i64 {
         }
     }
     let gutter_left = editor_origin_x(ed) + EDITOR_PAD
-    let gutter_w = editor_gutter_width(ed)
-    let action_w = gutter_action_slot_width(ed)
+    let slots = editor_gutter_slots(ed)
     // 命中区覆盖折叠图标槽（含图标左右留白），行号区仍归整行选择；右边界半开，不侵入操作槽/正文列。
-    let x0 = gutter_left + gutter_w - action_w - CHAR_WIDTH * 2.0f32
-    let x1 = gutter_left + gutter_w - action_w
+    let x0 = gutter_left + slots.fold_x
+    let x1 = gutter_left + slots.fold_x + slots.fold_w
     if x < x0 || x >= x1 {
         return -1i64
     }

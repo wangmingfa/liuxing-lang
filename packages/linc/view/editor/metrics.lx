@@ -4,12 +4,19 @@
 use @document::Document
 use @selection::Position
 use lxui::code_editor::CodeEditorMetrics
+use lxui::code_editor::CodeEditorGutterConfig
+use lxui::code_editor::CodeEditorGutterSlots
+use lxui::code_editor::code_editor_gutter_slots_for
+use lxui::code_editor::code_editor_gutter_default
 use lxui::code_editor::CodeLineSpan
 use lxui::code_editor::CodeSelection
 use lxui::code_editor::code_byte_index_of_col
 use lxui::code_editor::code_col_at_x
 use lxui::code_editor::code_selection_line_span
 use lxui::code_editor::code_text_advance_width
+use @editor::Editor
+use @view::layout::editor_gutter_width
+use @view::layout::gutter_action_slot_width
 
 pub const CHAR_WIDTH: f32 = 7.8f32
 
@@ -18,6 +25,28 @@ pub const EDITOR_FONT_SIZE: f32 = 13.0f32
 
 fn editor_metrics(): CodeEditorMetrics {
     return CodeEditorMetrics { font_size: EDITOR_FONT_SIZE, line_height: 0.0f32, scale: 1.0f32, letter_spacing: 0.0f32, mono: true, tab_width: 4usize }
+}
+
+/// 编辑区行号栏配置：Linc 的精确列宽/槽位口径（1 列左留白 + 1 列诊断 + 行号 + 折叠槽 + 可选 action 槽）。
+/// 绘制与命中都从这一份配置派生，避免视图与 hit_test 各算一套。
+pub fn editor_gutter_config(ed: &Editor): CodeEditorGutterConfig {
+    let mut gutter = code_editor_gutter_default(editor_gutter_width(ed))
+    gutter.show_line_numbers = true
+    gutter.show_fold_slot = true
+    gutter.show_action_slot = gutter_action_slot_width(ed) > 0.0f32
+    gutter.pad_left = CHAR_WIDTH
+    gutter.pad_right = 0.0f32
+    return gutter
+}
+
+/// 行号栏槽位几何（与 `lxui::code_editor` 绘制/GutterHit 使用同一 helper）。
+pub fn editor_gutter_slots(ed: &Editor): CodeEditorGutterSlots {
+    let mut total = 100usize
+    if ed.has_active() {
+        total = ed.docs[ed.workspace.active].line_count()
+    }
+    let m = editor_metrics()
+    return code_editor_gutter_slots_for(total, &m, &editor_gutter_config(ed))
 }
 
 /// 码点列 → 字节偏移（超出则返回串尾）。

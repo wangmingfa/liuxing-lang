@@ -414,6 +414,10 @@ pub copy struct CodeEditorColors {
     pub guide: Color,
     pub border: Color,
     pub preedit: Color,
+    pub gutter_fold: Color,
+    pub gutter_action: Color,
+    pub gutter_action_hover: Color,
+    pub gutter_action_hover_bg: Color,
 }
 
 /// 从 lxui 主题生成默认编辑器配色。
@@ -430,6 +434,10 @@ pub fn code_editor_colors_theme(theme: &Theme): CodeEditorColors {
         guide: theme.foreground.alpha(0.14f32),
         border: theme.border,
         preedit: theme.accent,
+        gutter_fold: theme.muted_foreground,
+        gutter_action: theme.success,
+        gutter_action_hover: theme.success.mix(&theme.foreground, 0.28f32),
+        gutter_action_hover_bg: theme.success.alpha(0.18f32),
     }
 }
 
@@ -599,6 +607,11 @@ pub struct CodeEditorProps {
     pub guides: Vec<CodeEditorGuide>,
     pub focused: bool,
     pub selection_radius: f32,
+    /// 插入符宽/高（逻辑像素）；`<= 0` 时宽回退 2px、高回退 `line_height - 4`。
+    pub caret_w: f32,
+    pub caret_h: f32,
+    /// 插入符文本列横坐标覆盖（逻辑像素，未扣横向滚动）；负值表示按 `caret.col` 自动换算。
+    pub caret_x_override: f32,
 }
 
 /// 默认 props（空行、无选区、无焦点）。
@@ -620,6 +633,9 @@ pub fn code_editor_props_new(metrics: CodeEditorMetrics, colors: CodeEditorColor
         guides: Vec::new(),
         focused: false,
         selection_radius: 4.0f32,
+        caret_w: 2.0f32,
+        caret_h: 0.0f32,
+        caret_x_override: -1.0f32,
     }
 }
 
@@ -690,13 +706,18 @@ pub copy struct CodeEditorGutterSlots {
 }
 
 pub fn code_editor_gutter_slots(props: &CodeEditorProps): CodeEditorGutterSlots {
-    let m = code_editor_logical_metrics(&props.metrics)
+    return code_editor_gutter_slots_for(props.total_lines, &props.metrics, &props.gutter)
+}
+
+/// 纯行号栏槽位几何：宿主命中测试/布局可只传行数、度量与 gutter 配置，无需构造完整 props。
+pub fn code_editor_gutter_slots_for(total_lines: usize, metrics: &CodeEditorMetrics, gutter: &CodeEditorGutterConfig): CodeEditorGutterSlots {
+    let m = code_editor_logical_metrics(metrics)
     let mut cw = code_text_advance_width(&m, "0")
     if cw <= 0.0f32 {
         cw = 7.8f32
     }
-    let digits = code_editor_gutter_digits(props.total_lines)
-    if !props.gutter.visible || props.gutter.width <= 0.0f32 {
+    let digits = code_editor_gutter_digits(total_lines)
+    if !gutter.visible || gutter.width <= 0.0f32 {
         return CodeEditorGutterSlots {
             visible: false,
             width: 0.0f32,
@@ -712,14 +733,14 @@ pub fn code_editor_gutter_slots(props: &CodeEditorProps): CodeEditorGutterSlots 
             action_w: 0.0f32,
         }
     }
-    let right = props.gutter.width - props.gutter.pad_right
+    let right = gutter.width - gutter.pad_right
     let mut action_w = 0.0f32
-    if props.gutter.show_action_slot {
+    if gutter.show_action_slot {
         action_w = cw * 2.0f32
     }
     let action_x = right - action_w
     let mut fold_w = 0.0f32
-    if props.gutter.show_fold_slot {
+    if gutter.show_fold_slot {
         fold_w = cw * 2.0f32
     }
     let fold_x = action_x - fold_w
@@ -727,11 +748,11 @@ pub fn code_editor_gutter_slots(props: &CodeEditorProps): CodeEditorGutterSlots 
     let number_x0 = number_x1 - cw * (digits as f32)
     return CodeEditorGutterSlots {
         visible: true,
-        width: props.gutter.width,
-        text_x: props.gutter.width,
+        width: gutter.width,
+        text_x: gutter.width,
         cell_width: cw,
         digits: digits,
-        diag_x: props.gutter.pad_left,
+        diag_x: gutter.pad_left,
         number_x0: number_x0,
         number_x1: number_x1,
         fold_x: fold_x,
@@ -754,14 +775,25 @@ pub fn code_editor_caret_rect(props: &CodeEditorProps): CodeEditorRect {
     let m = code_editor_logical_metrics(&props.metrics)
     let lh = code_editor_line_height(&props.metrics)
     let slots = code_editor_gutter_slots(props)
-    let caret_h = if lh > 4.0f32 { lh - 4.0f32 } else { lh }
+    let mut caret_h = props.caret_h
+    if caret_h <= 0.0f32 {
+        caret_h = if lh > 4.0f32 { lh - 4.0f32 } else { lh }
+    }
+    let mut caret_w = props.caret_w
+    if caret_w <= 0.0f32 {
+        caret_w = 2.0f32
+    }
     let mut ri = 0usize
     while ri < props.rows.len() {
         let row = &props.rows[ri]
         if row.line == props.caret.line {
-            let cx = slots.width + code_x_at_col(&m, row.text, props.caret.col) - props.scroll_x
+            let mut tx = props.caret_x_override
+            if tx < 0.0f32 {
+                tx = code_x_at_col(&m, row.text, props.caret.col)
+            }
+            let cx = slots.width + tx - props.scroll_x
             let cy = (row.visible_row as f32) * lh - props.scroll_y + (lh - caret_h) * 0.5f32
-            return CodeEditorRect { x: cx, y: cy, w: 2.0f32, h: caret_h }
+            return CodeEditorRect { x: cx, y: cy, w: caret_w, h: caret_h }
         }
         ri = ri + 1usize
     }
@@ -939,7 +971,8 @@ pub fn code_editor(props: &CodeEditorProps): Widget {
     }
     let mut cur_top = 0.0f32
     let mut cur_bg = props.colors.current_line.alpha(0.0f32)
-    if cur_found {
+    // 当前行色全透明时保持几何固定（选区拖选期间隐藏当前行背景），避免透明占位节点随光标行抖动触发大面积重绘。
+    if cur_found && props.colors.current_line.a > 0.0f32 {
         cur_top = (props.rows[ri].visible_row as f32) * lh - props.scroll_y
         cur_bg = props.colors.current_line
     }
@@ -984,13 +1017,16 @@ pub fn code_editor(props: &CodeEditorProps): Widget {
             let icon_sz = if fs >= 13.0f32 { 14.0f32 } else { 12.0f32 }
             if props.gutter.show_fold_slot && row.gutter.fold != 0u8 {
                 let fold_name = if row.gutter.fold == 2u8 { "chevron_right" } else { "chevron_down" }
-                let fold_color = if row.gutter.fold_hover || is_cur { props.colors.gutter_current } else { props.colors.gutter_text }
-                let mut fi = Widget::icon(fold_name, icon_sz).text_color(fold_color)
+                let mut fi = Widget::icon(fold_name, icon_sz).text_color(props.colors.gutter_fold)
                 fi.style = fi.style.dup().absolute().left(slots.fold_x + (slots.fold_w - icon_sz) * 0.5f32).top(top + (lh - icon_sz) * 0.5f32)
                 gutter_kids.push(fi)
             }
             if props.gutter.show_action_slot && row.gutter.action_icon.len() > 0usize {
-                let act_color = if row.gutter.action_hover { props.colors.caret } else { props.colors.muted_foreground }
+                if row.gutter.action_hover && slots.action_w > 0.0f32 {
+                    let mut ast = Style::default().absolute().bg(props.colors.gutter_action_hover_bg).left(slots.action_x).top(top + 2.0f32).w(slots.action_w).h(16.0f32).rounded(4.0f32)
+                    gutter_kids.push(Widget::boxed(ast))
+                }
+                let act_color = if row.gutter.action_hover { props.colors.gutter_action_hover } else { props.colors.gutter_action }
                 let mut ai = Widget::icon(row.gutter.action_icon, icon_sz).text_color(act_color)
                 ai.style = ai.style.dup().absolute().left(slots.action_x + (slots.action_w - icon_sz) * 0.5f32).top(top + (lh - icon_sz) * 0.5f32)
                 gutter_kids.push(ai)
@@ -1172,12 +1208,11 @@ pub fn code_editor(props: &CodeEditorProps): Widget {
     let text_widget = code_editor_scroller(text_kids, text_w, props.height, sx_px, sy_px);
 
     // 5) 插入符：始终保留单个节点；不可见时透明零尺寸。
-    let caret_h = if lh > 4.0f32 { lh - 4.0f32 } else { lh }
-    let mut caret_style = Style::default().absolute().bg(props.colors.caret.alpha(0.0f32)).left(0.0f32).top(0.0f32).w(0.0f32).h(0.0f32).rounded(1.0f32)
+    let mut caret_style = Style::default().absolute().bg(props.colors.caret.alpha(0.0f32)).left(0.0f32).top(0.0f32).w(0.0f32).h(0.0f32)
     if props.focused && props.caret.visible {
         let cr = code_editor_caret_rect(props)
         if cr.w > 0.0f32 {
-            caret_style = Style::default().absolute().bg(props.colors.caret).left(cr.x - gw).top(cr.y).w(cr.w).h(caret_h).rounded(1.0f32)
+            caret_style = Style::default().absolute().bg(props.colors.caret).left(cr.x - gw).top(cr.y).w(cr.w).h(cr.h)
         }
     }
     let caret_widget = Widget::boxed(caret_style);

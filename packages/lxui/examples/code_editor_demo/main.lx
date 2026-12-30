@@ -267,6 +267,33 @@ fn main() {
     let cr = code_editor_caret_rect(&pv)
     check(near(cr.x, gv + code_x_at_col_demo(&m, "HHHH", 2usize)), "caret x")
     check(near(cr.w, 2.0f32) && near(cr.h, 16.0f32) && near(cr.y, 2.0f32), "caret size/center")
+    // 宿主可覆盖 caret 宽高与文本列横坐标（Linc 12px 插入符 / IME 预编辑前缀宽度）。
+    pv.caret_w = 2.0f32
+    pv.caret_h = 12.0f32
+    pv.caret_x_override = 33.0f32
+    let cr_linc = code_editor_caret_rect(&pv)
+    check(near(cr_linc.w, 2.0f32) && near(cr_linc.h, 12.0f32) && near(cr_linc.y, 4.0f32), "caret override size")
+    check(near(cr_linc.x, gv + 33.0f32), "caret x override")
+    pv.caret_h = 0.0f32
+    pv.caret_x_override = -1.0f32
+
+    // 3b) gutter action hover 胶囊：同位置 hover 前后应有像素差异且 action 槽颜色来自主题色。
+    let mut p_act_off = demo_props(&theme, m, 220.0f32, 40.0f32)
+    p_act_off.total_lines = 1usize
+    let mut act_r = code_editor_line_view(0usize, 0usize, "let x = 1;", Vec::new())
+    act_r.gutter = CodeGutterRow { line_number: "1", diagnostic: 0u8, fold: 0u8, action_icon: "play", action_hover: false, fold_hover: false }
+    p_act_off.rows.push(act_r)
+    let bmp_act_off = render_at(&p_act_off, &theme, 1.0f32)
+    let mut p_act_on = demo_props(&theme, m, 220.0f32, 40.0f32)
+    p_act_on.total_lines = 1usize
+    let mut act_r2 = code_editor_line_view(0usize, 0usize, "let x = 1;", Vec::new())
+    act_r2.gutter = CodeGutterRow { line_number: "1", diagnostic: 0u8, fold: 0u8, action_icon: "play", action_hover: true, fold_hover: false }
+    p_act_on.rows.push(act_r2)
+    let bmp_act_on = render_at(&p_act_on, &theme, 1.0f32)
+    let aslots = lxui::code_editor::code_editor_gutter_slots(&p_act_on)
+    let probe_x = (aslots.action_x + 1.0f32) as i32
+    let probe_y = 3i32
+    check(!same(bmp_act_off.get_pixel(probe_x, probe_y), bmp_act_on.get_pixel(probe_x, probe_y)), "action hover pill")
 
     // 4) 滚动偏移：scroll_y 命中下一可见行，scroll_x 计入文本列命中。
     let mut ps = demo_props(&theme, m, 280.0f32, 60.0f32)

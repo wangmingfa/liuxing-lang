@@ -1,6 +1,6 @@
 # 流星语言 lxui 代码编辑器控件设计 v1
 
-> 实现状态（2026-12-30）：阶段 1（公共度量/选区几何，`packages/lxui/code_editor.lx` + `metrics.lx` 委托）与阶段 2（受控组合式 `code_editor(props)` 视图、gutter/选区/高亮/引导线/caret/IME props、命中与像素回归 `code_editor_demo`）已完成并合入 main；阶段 3（Linc 视图接入）待开始。
+> 实现状态（2026-12-30）：阶段 1（公共度量/选区几何，`packages/lxui/code_editor.lx` + `metrics.lx` 委托）、阶段 2（受控组合式 `code_editor(props)` 视图、gutter/选区/高亮/引导线/caret/IME props、命中与像素回归 `code_editor_demo`）与阶段 3（Linc 编辑区绘制层切到 `lxui::code_editor`：`view/editor.lx` 只构造行/装饰/查找高亮 props，删除 `view/editor/find_paint.lx` 全局 canvas 回调，gutter/fold/action 命中与绘制共用 `lxui` 槽位几何）已完成并合入 main；阶段 4 为后续可选扩展。
 
 > 本文件是**设计稿**，只回答「Linc 编辑器哪些能力收进 `lxui`、控件边界怎么切、宿主和控件各管什么状态、分几步迁移」，不改语法、不改语义、不动业务代码。
 > 文中伪代码一律标 `text`，不参与 `lx check` 的编译校验；实现前以仓库当前代码为准。
@@ -330,6 +330,7 @@ CodeEditorHit {
   - gutter 点击、fold 点击、插件 action 仍由 Linc `hit_test` 处理，但几何改用 `lxui::code_editor` 的 gutter hit helper。
 - 保留 Linc `view/editor/input.lx` 的鼠标/Vim/keymap 语义，先只替换几何换算调用；删除 `view/editor/metrics.lx` 的重复实现。
 - 回归：`interaction_check` 全过、选区拖选 FPS 不下降、跨行拖选不触发整块重绘、Linc 渲染截图与旧版比对（允许抗锯齿 1px 差）。
+- 落地结果（2026-12-30）：`lxui::code_editor` 补齐 `caret_w`/`caret_h`/`caret_x_override` 宿主覆盖、gutter fold/action 语义色与 action hover 胶囊、透明当前行占位几何固定（避免选区拖选抖动触发大脏区）；Linc `build_editor_pane` 通过 `code_editor_props_new` 映射 `CodeLineView`/`CodeGutterRow`/`CodeEditorHighlight`/`CodeEditorGuide`，tokenize/折叠省略/inlay hints/decorations/conflict/inline blame/IME 预编辑仍在宿主拼好后传给 `lxui::code_editor`；删除 `find_paint.lx`；`view/editor/metrics.lx` 集中 `editor_gutter_config`/`editor_gutter_slots`，gutter/fold/action 命中统一走 lxui 槽位几何；`interaction_check`、`plugin_check`、`code_editor_demo` 与包检查全部通过。
 
 ### 阶段 4：收口与可选扩展
 

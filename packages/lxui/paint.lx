@@ -145,6 +145,16 @@ pub fn painter_draw_line(x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: 
     painter_queue.push(PaintCmd { kind: 3i32, x: x0, y: y0, w: x1, h: y1, size: width, color: color, text: "", weight: 400u16, italic: false, mono: false, spacing: 0.0f32 })
 }
 
+/// 自绘：填充圆角矩形（逻辑坐标，相对节点左上角；radius 为逻辑圆角半径）。
+pub fn painter_fill_rounded_rect(x: f32, y: f32, w: f32, h: f32, radius: f32, color: Color) {
+    painter_queue.push(PaintCmd { kind: 4i32, x: x, y: y, w: w, h: h, size: radius, color: color, text: "", weight: 400u16, italic: false, mono: false, spacing: 0.0f32 })
+}
+
+/// 自绘：绘制命名图标（逻辑坐标，相对节点左上角；size 为逻辑边长）。
+pub fn painter_draw_icon(x: f32, y: f32, size: f32, name: str, color: Color) {
+    painter_queue.push(PaintCmd { kind: 5i32, x: x, y: y, w: size, h: size, size: size, color: color, text: name, weight: 400u16, italic: false, mono: false, spacing: 0.0f32 })
+}
+
 fn painter_replay(bmp: &mut Bitmap, rect: &Rect, scale: f32) {
     let mut i = 0usize
     while i < painter_queue.len() {
@@ -164,6 +174,12 @@ fn painter_replay(bmp: &mut Bitmap, rect: &Rect, scale: f32) {
         } else if c.kind == 3i32 {
             stroke_line(&mut * bmp, &Point::new(rect.x + c.x * scale, rect.y + c.y * scale),
                 &Point::new(rect.x + c.w * scale, rect.y + c.h * scale), c.size * scale, c.color)
+        } else if c.kind == 4i32 {
+            let r = Rect::new(rect.x + c.x * scale, rect.y + c.y * scale, c.w * scale, c.h * scale)
+            fill_rounded_rect(&mut * bmp, &r, c.size * scale, c.color)
+        } else if c.kind == 5i32 {
+            let r = Rect::new(rect.x + c.x * scale, rect.y + c.y * scale, c.size * scale, c.size * scale)
+            let _ = paint_icon(&mut * bmp, &r, c.text, c.color)
         }
         i = i + 1usize
     }
@@ -5348,8 +5364,9 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
             paint_switch(&mut * bmp, &content, on, thumb, theme, scale)
         }
         Content::Drawing { width, height, revision } => {
-            paint_placeholder(&mut * bmp, &content, &corners, theme, scale)
             if w.on_paint.is_some() {
+                // 自绘画布：回调负责全部像素（背景/内容），不再铺占位底色与描边，
+                // 否则透明画布会带一层主题 muted 底和边框（设置快捷键列表即如此）。
                 painter_hover_value = w.hovered
                 painter_queue.clear()
                 match &w.on_paint {
@@ -5361,6 +5378,8 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
                 painter_replay(&mut * bmp, rect, scale)
                 painter_queue.clear()
                 painter_hover_value = false
+            } else {
+                paint_placeholder(&mut * bmp, &content, &corners, theme, scale)
             }
         }
         Content::Slider { value, max } => {

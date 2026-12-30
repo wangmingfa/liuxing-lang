@@ -458,3 +458,5 @@ EAD
 
 
 - **打开项目确认框（2026-12-30）**：最近项目或「打开文件夹」选中非当前项目时，参照 WebStorm 弹出居中确认框（取消 / 新窗口(W) / 此窗口(T)，去掉「附加」），支持「不再询问(D)」记住 `open_project_mode` 与按钮悬停反馈；「此窗口」原地保存旧会话并重建新工作区，`interaction_check::check_open_project_dialog` 覆盖配置、命中、hover 像素和状态机，设计稿见 §149。
+
+- **编辑区绘制层迁移到 lxui::code_editor（2026-12-30，阶段 3）**：`view/editor.lx::build_editor_pane` 不再自建编辑区节点树，改为把文档快照映射为 `CodeEditorProps` 后调用 `lxui::code_editor`：tokenize/同色合并、折叠省略、inlay hints、插件 decorations、conflict marker、inline blame 与 IME 预编辑片段仍在 Linc 拼装后作为 `CodeLineView.spans` 传入；selection/caret/current line/滚动偏移/搜索命中（`CodeEditorHighlight`）/缩进引导线（`CodeEditorGuide`）按当前可见行快照传入；删除 `view/editor/find_paint.lx` 全局 canvas 回调；`view/editor/metrics.lx` 的新 `editor_gutter_config`/`editor_gutter_slots` 统一绘制与 `input.lx`/`actions.lx`/`fold.lx` 的 gutter/fold/action 命中几何；`interaction_check`、`plugin_check` 全过，Linc 输入/选区/滚动/Vim/keymap 状态机保持不变。

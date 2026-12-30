@@ -4,12 +4,10 @@ use @editor::Editor
 use @plugin_state::plugin_gutter_action_index
 use @view::editor::fold::fold_line_at_visible_row
 use @view::editor::fold::fold_visible_first_line
-use @view::editor::metrics::CHAR_WIDTH
+use @view::editor::metrics::editor_gutter_slots
 use @view::layout::EDITOR_PAD
 use @view::layout::LINE_HEIGHT
-use @view::layout::editor_gutter_width
 use @view::layout::editor_origin_x
-use @view::layout::gutter_action_slot_width
 use @view::layout::lines_top_for
 use @view::layout::preview_pane_left
 use @view::layout::preview_pane_width
@@ -31,14 +29,13 @@ pub fn gutter_action_hit_at(ed: &Editor, x: f32, y: f32, window_width: f32): i64
             return -1i64
         }
     }
-    let action_w = gutter_action_slot_width(ed)
-    if action_w <= 0.0f32 {
+    let slots = editor_gutter_slots(ed)
+    if slots.action_w <= 0.0f32 {
         return -1i64
     }
     let gutter_left = editor_origin_x(ed) + EDITOR_PAD
-    let gutter_w = editor_gutter_width(ed)
-    let x0 = gutter_left + gutter_w - action_w
-    let x1 = gutter_left + gutter_w
+    let x0 = gutter_left + slots.action_x
+    let x1 = gutter_left + slots.action_x + slots.action_w
     if x < x0 || x >= x1 {
         return -1i64
     }

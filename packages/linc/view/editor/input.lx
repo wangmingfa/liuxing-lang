@@ -8,6 +8,7 @@ use @view::editor::fold::fold_visible_first_line
 use @view::editor::fold::fold_visible_row_offset
 use @view::editor::fold::last_visible_line
 use @view::editor::metrics::col_at_x_in_line
+use @view::editor::metrics::editor_gutter_slots
 use @view::editor::metrics::text_advance_width
 use @view::layout::EDITOR_PAD
 use @view::layout::LINE_HEIGHT
@@ -85,8 +86,8 @@ pub fn editor_gutter_hit(ed: &Editor, x: f32, y: f32, window_width: f32): bool {
         return false
     }
     let left = editor_origin_x(ed) + EDITOR_PAD
-    let right = line_text_x(ed)
-    if x < left || x >= right {
+    let slots = editor_gutter_slots(ed)
+    if x < left || x >= left + slots.width {
         return false
     }
     return editor_pos_at_in(ed, x, y, window_width).is_some()
