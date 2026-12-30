@@ -55,6 +55,8 @@ use linc::git::git_branches
 use linc::git::git_commit_body
 use linc::git::git_commit_files
 use linc::git::git_log_full
+use linc::git::git_log_commits_with_target_command
+use linc::git::parse_git_log_commits_shell
 use linc::git::git_worktrees
 use linc::git::git_stashes
 use linc::git::GitBranchInfo
@@ -4161,6 +4163,29 @@ fn check_git_integration() {
     assert(ed.git_log_selected.starts_with(init_short))
     assert(ed.git_log_view.len() == 2usize && ed.git_log_scroll == 1usize)
     assert(ed.status.starts_with("Git 日志: "))
+    // 旧提交早于最近 limit 条时（模拟真实仓库 200 条窗口），命令仍会把目标提交追加进列表并能按短 hash 定位。
+    let tcmd = git_log_commits_with_target_command(tmp, "", 1i64, init_short)
+    let tr = run_shell(tcmd) or { let _ = e; panic("unexpected error") }
+    assert(tr.code == 0i64)
+    let tc = parse_git_log_commits_shell(tr.output + "\n__LINC_EXIT__" + to_string(tr.code))
+    assert(tc.len() == 2usize && !tc[0].hash.starts_with(init_short) && tc[1].hash.starts_with(init_short))
+    // 目标已在最近窗口内时不会重复追加。
+    let dcmd = git_log_commits_with_target_command(tmp, "", 2i64, init_short)
+    let dr = run_shell(dcmd) or { let _ = e; panic("unexpected error") }
+    assert(dr.code == 0i64)
+    let dc = parse_git_log_commits_shell(dr.output + "\n__LINC_EXIT__" + to_string(dr.code))
+    assert(dc.len() == 2usize)
+    // 筛选框聚焦后普通按键与输入法（preedit/commit）都能写入筛选框。
+    ed.git_log_filter_focus = true
+    ed.editor_focused = false
+    assert(handle_key_event(&mut ed, 0, false, false, false, false, "init"))
+    assert(ed.git_log_query == "init" && ed.git_log_view.len() == 1usize && ed.git_log_selected.starts_with(init_short))
+    assert(ed.git_log_filter_ime("ni", ""))
+    assert(ed.git_log_filter_preedit == "ni")
+    assert(ed.git_log_filter_ime("", "你"))
+    assert(ed.git_log_filter_preedit == "" && ed.git_log_query == "init你")
+    assert(handle_key_event(&mut ed, 53, false, false, false, false, ""))
+    assert(!ed.git_log_filter_focus && ed.git_log_visible)
     // 重新打开文件历史并直接对未筛选的第二行按 Enter，同样定位到旧提交。
     assert(ed.dispatch_action("git_history"))
     assert(ed.palette_kind == PALETTE_GIT_HISTORY && ed.palette_items.len() == 2usize)
@@ -4450,6 +4475,39 @@ fn check_git_panels() {
     assert(panel_frame.pixels[gap_i] == panel_frame.pixels[pbg] && panel_frame.pixels[gap_i + 1] == panel_frame.pixels[pbg + 1] && panel_frame.pixels[gap_i + 2] == panel_frame.pixels[pbg + 2])
     let island_i = ((((ptop + ph - 12.0f32) as i64) * 1100i64 + (ISLAND_MARGIN + 24.0f32) as i64) * 4i64) as usize
     assert(panel_frame.pixels[island_i] != panel_frame.pixels[pbg] || panel_frame.pixels[island_i + 1] != panel_frame.pixels[pbg + 1] || panel_frame.pixels[island_i + 2] != panel_frame.pixels[pbg + 2])
+    // 筛选框复用 lxui 输入控件：聚焦出现强调色描边与闪烁光标（亮/灭相位渲染不同）。
+    ed.git_log_filter_focus = false
+    let flt_unfocused = render_frame(&ed, w, h, 1.0f32)
+    ed.git_log_filter_focus = true
+    ed.git_log_caret_on = true
+    let flt_focused = render_frame(&ed, w, h, 1.0f32)
+    let mut flt_focus_diff = false
+    let mut pi = 0usize
+    while pi + 2usize < flt_unfocused.pixels.len() {
+        if flt_unfocused.pixels[pi] != flt_focused.pixels[pi] || flt_unfocused.pixels[pi + 1usize] != flt_focused.pixels[pi + 1usize] || flt_unfocused.pixels[pi + 2usize] != flt_focused.pixels[pi + 2usize] {
+            flt_focus_diff = true
+        }
+        pi = pi + 4usize
+    }
+    assert(flt_focus_diff)
+    ed.git_log_caret_on = false
+    let flt_blink_off = render_frame(&ed, w, h, 1.0f32)
+    let mut flt_caret_diff = false
+    let mut pj = 0usize
+    while pj + 2usize < flt_focused.pixels.len() {
+        if flt_focused.pixels[pj] != flt_blink_off.pixels[pj] || flt_focused.pixels[pj + 1usize] != flt_blink_off.pixels[pj + 1usize] || flt_focused.pixels[pj + 2usize] != flt_blink_off.pixels[pj + 2usize] {
+            flt_caret_diff = true
+        }
+        pj = pj + 4usize
+    }
+    assert(flt_caret_diff)
+    ed.git_log_caret_on = false
+    assert(ed.git_log_filter_input("fe"))
+    assert(ed.git_log_caret_on)
+    let _ = ed.git_log_filter_backspace()
+    let _ = ed.git_log_filter_backspace()
+    ed.git_log_filter_focus = false
+    ed.git_log_caret_on = true
     assert(scroll_hover_region_at(&ed, 300.0f32, ptop + 60.0f32, w, h) == SCROLL_HOVER_NONE)
     // 分支列按最长分支名自适应：长分支名不再被固定 14 字截断而产生右侧空白。
     let base_branch_w = git_log_branch_w(&ed, w)

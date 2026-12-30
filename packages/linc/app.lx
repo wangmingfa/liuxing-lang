@@ -877,6 +877,11 @@ fn linc_on_tick(st: &mut LincState, now_ms: i64): TickResult {
             st.ed.find.caret_on = !st.ed.find.caret_on
             render_needed = true
         }
+        if st.ed.git_log_visible && st.ed.git_log_filter_focus {
+            let next_git_log_caret = !st.ed.git_log_caret_on
+            st.ed.git_log_caret_on = next_git_log_caret
+            render_needed = true
+        }
     }
     let sidebar_anim_was_active = st.ed.sidebar_anim_active
     let sidebar_anim_step = st.ed.step_sidebar_anim(now_ms)
@@ -1131,7 +1136,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             ime_term_focused = true
         }
         let find_input_focused = st.ed.find.open && st.ed.find.focus != FIND_FOCUS_NONE && !st.ed.is_palette_open()
-        if !ime_term_focused && !st.ed.is_palette_open() && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !find_input_focused {
+        if !ime_term_focused && !st.ed.is_palette_open() && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !st.ed.git_log_filter_focus && !find_input_focused {
             st.ed.editor_focused = true
         }
         let ime_changed = if st.ed.settings_open || st.ed.tab_menu.open || st.ed.editor_menu.open {
@@ -1149,6 +1154,8 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 }
             }
             did
+        } else if st.ed.git_log_visible && st.ed.git_log_filter_focus {
+            st.ed.git_log_filter_ime(preedit, commit)
         } else if ime_term_focused {
             let mut did = false
             let mut wrote = false
@@ -1190,7 +1197,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         let mut key_changed = st.ed.clear_mouse_hover()
         let kti = st.ed.terminal_active
         let mut term_active = false
-        if !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && kti < st.ed.terminals.len() && st.ed.terminals[kti].visible && st.ed.terminals[kti].focused {
+        if !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !st.ed.git_log_filter_focus && kti < st.ed.terminals.len() && st.ed.terminals[kti].visible && st.ed.terminals[kti].focused {
             term_active = true
         }
         if term_active {
@@ -1222,7 +1229,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             }
         } else {
             let mut vim_owned = false
-            if st.ed.vim_enabled && !cmd && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !find_input_focused {
+            if st.ed.vim_enabled && !cmd && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !st.ed.git_log_filter_focus && !find_input_focused {
                 let token = vim_key_token(code, text)
                 if st.ed.vim.mode == VIM_INSERT {
                     if code == 53 {
@@ -2167,6 +2174,8 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                             st.dragging = false
                             st.ed.editor_focused = false
                             st.ed.terminal_blur()
+                            st.ed.git_log_filter_preedit = ""
+                            st.ed.git_log_caret_on = true
                             st.ed.git_log_filter_focus = true
                             changed = true
                         }

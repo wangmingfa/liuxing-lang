@@ -1671,3 +1671,17 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **行为**：文件历史 palette（`PALETTE_GIT_HISTORY`）按 Enter 不再只写状态栏；`editor.lx::palette_accept` 按当前过滤后选中行的标签反查 `git_history` 中对应提交的短 hash，关闭 palette 后调用 `open_git_log_for_hash(hash)`，展开底部 Git 日志面板并定位/选中该提交；提示文案同步改为 `Enter: open in Git Log · Esc: close`。
 - **短 hash 定位**：文件历史 `git_log` 输出 `%h` 短 hash（7 位），而 Git 日志面板使用完整 hash；`apply_git_log_commits` 的 pending hash 匹配新增前缀命中（`h.starts_with(want)`），命中后以完整 hash 作为 `git_log_selected` 并滚动到对应行、异步加载提交详情。
 - **回归**：`interaction_check::check_git_integration` 在真实临时仓库中验证：文件历史筛选 `init` 后按 Enter 立即展开 `git_log_visible`、pending hash 等于选中提交短 hash，异步落地后选中完整 hash、列表滚动到索引 1 且状态栏显示 `Git 日志: <短 hash>`；再次打开未筛选历史移动选中到第二行按 Enter 同样定位到旧提交。验证：`lx check packages/linc --verify-output` 78 passed、`interaction_check=ok`、`lx fmt --check` 干净。
+
+## 132. 2026-12-30 Git 日志定位旧提交与筛选框 IME 输入修复
+
+- **问题 1（定位失败）**：文件历史按 Enter 打开 Git 日志后仍选中最新提交 `cc5be1ea` 而非目标旧提交。根因是日志面板初始只加载 `git log --exclude=refs/stash --all ... -n 200`，真实仓库中 12-28 的旧提交（如 `ac76ed60`、`6d6f21fc`）不在最近 200 条内；`apply_git_log_commits` 的前缀匹配未命中后落入回退分支选中最新的第一条。小仓库回归因总提交数 ≤200 未暴露该边界。
+- **修复 1**：`git.lx` 抽出 `git_log_branch_full_format()` 并新增 `git_log_commits_with_target_command(root, branch, limit, target)`：`target` 非空时在最近 `limit` 条日志后追加 `git show -s` 该提交（`|| true` 保证无效/已删除 hash 不破坏正常列表），解析器按完整 hash 去重，目标已在窗口内时不重复；`editor.lx::refresh_git_panels` 读取 `git_log_pending_open_hash` 作为目标传入。旧提交追加进列表后由原有前缀匹配定位、滚动并加载详情。
+- **问题 2（筛选框无法输入）**：点击筛选框后 `git_log_filter_focus=true`，但 macOS 中文输入法下键入先走 `EVENT_IME`；`app.lx` 的 IME 分支未区分 Git 日志筛选框，直接 `apply_ime` 给编辑区并把 `editor_focused` 置真，筛选框既不显示 preedit 也收不到 commit。另 `EVENT_KEY` 的 Vim/终端分支也未排除 `git_log_filter_focus`，可能抢走按键。
+- **修复 2**：`Editor` 新增 `git_log_filter_preedit` 与 `git_log_filter_ime(preedit, commit)`（提交文本追加进 `git_log_query`，未提交 preedit 暂存显示）；`app.lx` IME 分支在 Git 日志筛选框聚焦时优先路由到 `git_log_filter_ime`，并排除 `editor_focused` 置真、终端/Vim 抢占；`view/git_log.lx` 将查询与 preedit 合并渲染；点击筛选框/打开定位时清空残留 preedit；普通按键输入/退格也清空 preedit。
+- **回归**：`interaction_check::check_git_integration` 在临时仓库新增：以 `limit=1` 模拟窗口外旧提交时 target 命令输出 2 条且第二条为目标旧提交、窗口内目标不重复；筛选框聚焦后普通按键 `handle_key_event` 与 IME `preedit/commit` 均写入查询；验证 `lx check packages/linc --verify-output` 78 passed、`interaction_check=ok`、`lx fmt --check` 干净。
+
+## 133. 2026-12-30 Git 日志筛选框迁移到 lxui 输入控件
+
+- **问题**：Git 日志面板筛选框仍为手写 `<container>` + 搜索图标 + 文本 + `▏` 字符光标，未复用 `lxui::form_control::input_box_selected`，因此缺少统一的聚焦 1px 强调色描边、占位符/图标排布及闪烁光标，与 palette/设置搜索框观感不一致。
+- **修复**：`view/git_log.lx` 筛选框改调 `input_box_selected`（含 `search` 图标、占位符 `按说明或提交号筛选`、聚焦 `theme.accent` 描边、未聚焦柔和边框/底色），文本合并 `git_log_query + git_log_filter_preedit`；聚焦时在输入控件栈内叠加 1pt 闪烁光标（`Editor.git_log_caret_on` 由 `app.lx::linc_on_tick` 按 `CURSOR_BLINK_MS` 翻转，点击筛选框与输入/退格/IME 变更重置为亮显），光标 x 计入前置图标与间距；`clearable=false` 暂不显示未接入点击热区的清空按钮。
+- **回归**：`interaction_check::check_git_panels` 渲染对比未聚焦/聚焦帧确认存在描边与光标像素差异，关闭 `git_log_caret_on` 后光标相位渲染不同，并断言 `git_log_filter_input` 重置光标亮显；验证 `lx check packages/linc --verify-output` 78 passed、`interaction_check=ok`、`lx fmt --check` 干净。

@@ -184,7 +184,7 @@ use @git::git_commit_files
 use @git::git_commit_detail
 use @git::git_commit_detail_command
 use @git::git_log_branches_command
-use @git::git_log_commits_command
+use @git::git_log_commits_with_target_command
 use @git::parse_git_blame_shell
 use @git::parse_git_commit_detail_shell
 use @git::parse_git_log_branches_shell
@@ -1026,7 +1026,11 @@ pub struct Editor {
     pub sidebar_git: bool,
     pub git_log_visible: bool,
     pub git_log_filter_focus: bool,
+    /// Git 日志筛选框光标闪烁亮显相位（输入/点击时重置为亮）。
+    pub git_log_caret_on: bool,
     pub git_log_query: str,
+    /// Git 日志筛选框的输入法组合中文本（未提交的 preedit）。
+    pub git_log_filter_preedit: str,
     pub git_log_branch: str,
     pub git_log_scroll: usize,
     /// 左侧分支列滚动行偏移（含“全部分支”行）。
@@ -1527,7 +1531,9 @@ impl Editor {
             sidebar_git: false,
             git_log_visible: false,
             git_log_filter_focus: false,
+            git_log_caret_on: true,
             git_log_query: "",
+            git_log_filter_preedit: "",
             git_log_branch: "",
             git_log_scroll: 0usize,
             git_log_branch_scroll: 0usize,
@@ -6836,7 +6842,9 @@ impl Editor {
         }
         let bcmd = git_log_branches_command(root)
         let _ = spawn_process_task(&mut g_linc_tasks, bcmd, Some(GIT_TASK_BRANCHES), 0i64, on_git_branches)
-        let ccmd = git_log_commits_command(root, self.git_log_branch, 200i64)
+        // 文件历史等入口可能指向早于最近 200 条的旧提交：把待定位 hash 一并取回，避免定位失败回退到最新提交。
+        let ctarget = self.git_log_pending_open_hash
+        let ccmd = git_log_commits_with_target_command(root, self.git_log_branch, 200i64, ctarget)
         let _ = spawn_process_task(&mut g_linc_tasks, ccmd, Some(GIT_TASK_COMMITS), 0i64, on_git_commits)
     }
 
@@ -6907,11 +6915,15 @@ impl Editor {
     }
 
     fn git_log_filter_input(&mut self, text: str): bool {
+        self.git_log_filter_preedit = ""
+        self.git_log_caret_on = true
         self.git_log_query = self.git_log_query + text
         return self.git_log_filter_changed()
     }
 
     fn git_log_filter_backspace(&mut self): bool {
+        self.git_log_filter_preedit = ""
+        self.git_log_caret_on = true
         if self.git_log_query.len_chars() == 0usize {
             return false
         }
@@ -6919,6 +6931,24 @@ impl Editor {
         let _ = cs.pop()
         self.git_log_query = str::from_chars(cs)
         return self.git_log_filter_changed()
+    }
+
+    /// 输入法事件路由到筛选框：已提交的 commit 追加进查询，未提交的 preedit 作为临时可见文本。
+    fn git_log_filter_ime(&mut self, preedit: str, commit: str): bool {
+        let mut changed = false
+        if commit.len() > 0usize {
+            self.git_log_filter_preedit = ""
+            let _ = self.git_log_filter_input(commit)
+            changed = true
+        }
+        if self.git_log_filter_preedit != preedit {
+            self.git_log_filter_preedit = preedit
+            changed = true
+        }
+        if changed {
+            self.git_log_caret_on = true
+        }
+        return changed
     }
 
     fn git_log_select_delta(&mut self, delta: i64): bool {
@@ -7115,6 +7145,8 @@ impl Editor {
         self.terminal_hide_all()
         self.git_log_branch = ""
         self.git_log_query = ""
+        self.git_log_filter_preedit = ""
+        self.git_log_caret_on = true
         self.git_log_selected = hash
         self.git_log_pending_open_hash = hash
         self.refresh_git_panels()

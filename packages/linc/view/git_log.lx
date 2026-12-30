@@ -4,6 +4,7 @@ use @editor::Editor
 use @fileicons::file_icon_color
 use @fileicons::file_icon_name
 use @git::git_blame_time_text
+use @textfont::ui_text_size
 use @theme::panel_background
 use lxui::color::Color
 use lxui::dsl::boxed
@@ -25,6 +26,8 @@ use lxui::dsl::tabs
 use lxui::dsl::text
 use lxui::dsl::transition
 use lxui::font::text_width
+use lxui::form_control::input_box_selected
+use lxui::form_control::input_config_theme
 use lxui::theme::Theme
 use lxui::widget::Widget
 use @view::git_log::format::git_find_commit
@@ -132,21 +135,49 @@ pub fn build_git_log_panel(ed: &Editor, width: f32, height: f32, theme: &Theme):
     }
     let left_col = single(ui`<container direction="column" w="${branch_w}" h_fill p="6" gap="0">...${left_kids}</container>`)
 
-    // 中列：筛选框 + 提交列表
-    let mut flt_kids: Vec<Widget> = Vec::new()
-    flt_kids.push(single(ui`<icon src="search" size="12" text_color="${theme.muted_foreground}"/>`))
-    if ed.git_log_query.len() == 0usize {
-        flt_kids.push(plain_span_widget("按说明或提交号筛选", theme.muted_foreground.alpha(0.75f32), 10.5f32))
-    } else {
-        flt_kids.push(plain_span_widget(ed.git_log_query, theme.foreground, 10.5f32))
-    }
-    if ed.git_log_filter_focus {
-        flt_kids.push(plain_span_widget("▏", theme.accent, 11.0f32))
-    }
+    // 中列：筛选框（复用 lxui 配置化输入框皮肤：聚焦 1px 强调色描边、前置搜索图标、闪烁光标）+ 提交列表
+    let flt_h = 22.0f32
+    let flt_text = ed.git_log_query + ed.git_log_filter_preedit
+    let qfs = ui_text_size(10.5f32)
     let flt_bg = if ed.git_log_filter_focus { theme.background } else { theme.background.mix(&theme.foreground, 0.04f32) }
-    let flt_box = single(ui`<container direction="row" w_fill h="22" pl="7" pr="6" gap="5" items_center rounded="5" bg="${flt_bg}">...${flt_kids}</container>`)
+    let mut flt_cfg = input_config_theme(theme)
+    flt_cfg.clearable = false
+    flt_cfg.w = 0.0f32
+    flt_cfg.h = flt_h
+    flt_cfg.radius = 5.0f32
+    flt_cfg.border_w = 1.0f32
+    flt_cfg.pad_left = 7.0f32
+    flt_cfg.pad_right = 6.0f32
+    flt_cfg.gap = 5.0f32
+    flt_cfg.font_size = qfs
+    flt_cfg.icon_size = 12.0f32
+    flt_cfg.bg = flt_bg
+    flt_cfg.hover_bg = flt_bg
+    flt_cfg.focus_bg = theme.background
+    flt_cfg.border = theme.foreground.alpha(0.10f32)
+    flt_cfg.hover_border = theme.foreground.alpha(0.16f32)
+    flt_cfg.focus_border = theme.accent
+    flt_cfg.text_color = theme.foreground
+    flt_cfg.placeholder_color = theme.muted_foreground.alpha(0.75f32)
+    flt_cfg.icon_color = theme.muted_foreground
+    let mut flt_widget: Widget = single(ui`<container w_fill h="${flt_h}"/>`)
+    if ed.git_log_filter_focus {
+        let flt_box = input_box_selected(&flt_cfg, flt_text, "按说明或提交号筛选", "search", false, true, 0usize, 0usize, false)
+        let caret_x = flt_cfg.pad_left + flt_cfg.icon_size + flt_cfg.gap + text_width(flt_text, qfs, 1.0f32)
+        let caret_top = (flt_h - qfs) * 0.5f32
+        let mut caret_bg = theme.foreground
+        if !ed.git_log_caret_on {
+            caret_bg = theme.foreground.alpha(0.0f32)
+        }
+        let mut stack_kids: Vec<Widget> = Vec::new()
+        stack_kids.push(flt_box)
+        stack_kids.push(single(ui`<boxed absolute left="${caret_x}" top="${caret_top}" w="1" h="${qfs}" bg="${caret_bg}"/>`))
+        flt_widget = single(ui`<container direction="stack" w_fill h="${flt_h}" gap="0">...${stack_kids}</container>`)
+    } else {
+        flt_widget = input_box_selected(&flt_cfg, flt_text, "按说明或提交号筛选", "search", false, false, 0usize, 0usize, false)
+    }
     let mut frow: Vec<Widget> = Vec::new()
-    frow.push(flt_box)
+    frow.push(flt_widget)
     frow.push(plain_span_widget(to_string(ed.git_log_view.len() as i64) + " 个提交", theme.muted_foreground, 10.0f32))
     let filter_row = single(ui`<container direction="row" w_fill h="${GIT_LOG_FILTER_H}" pl="8" pr="8" gap="7" items_center>...${frow}</container>`)
 
