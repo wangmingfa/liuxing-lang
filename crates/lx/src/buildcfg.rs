@@ -147,6 +147,8 @@ impl BuildSpec {
         let mut ldflags = vec!["-pthread".to_string(), "-lm".to_string()];
         if target.os == "windows" {
             ldflags.push("-lws2_32".to_string());
+            // lx_args_capture 用 CommandLineToArgvW 解析 Windows 宽字符命令行
+            ldflags.push("-lshell32".to_string());
         }
         if target.os == "linux" {
             ldflags.push("-ldl".to_string());
@@ -317,10 +319,20 @@ mod tests {
             "{:?}",
             win.ldflags
         );
+        assert!(
+            win.ldflags.contains(&"-lshell32".to_string()),
+            "Windows 需要 shell32 解析宽字符命令行：{:?}",
+            win.ldflags
+        );
         assert!(win.ldflags.contains(&"-Wl,--gc-sections".to_string()));
         let mac = BuildSpec::default_for("-O1", Target::parse("macos-aarch64"));
         assert!(
             !mac.ldflags.contains(&"-lws2_32".to_string()),
+            "{:?}",
+            mac.ldflags
+        );
+        assert!(
+            !mac.ldflags.contains(&"-lshell32".to_string()),
             "{:?}",
             mac.ldflags
         );

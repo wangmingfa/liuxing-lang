@@ -9106,6 +9106,7 @@ impl Codegen {
              #include <winsock2.h>\n\
              #include <ws2tcpip.h>\n\
              #include <windows.h>\n\
+             #include <shellapi.h>\n\
              #include <io.h>\n\
              #include <direct.h>\n\
              #include <fcntl.h>\n\
@@ -15754,16 +15755,62 @@ static void lx_runtime_init(void) {
 #endif
 }
 
-/* 命令行参数：`int main(argc, argv)` 一进来就把用户参数记下（跳过 argv[0] 程序名），
-   `args()` 再按需包成 `Vec<str>`。不复制字符串——argv 活到进程退出，`lx_str` 直接
-   指向它；因此 `args()` 里只有 Vec 增长会分配，和 `lines()`/`split()` 一个量级。 */
+/* 命令行参数：入口一进来就把用户参数记下（跳过 argv[0] 程序名），
+   `args()` 再按需包成 `Vec<str>`。POSIX 不复制字符串——argv 活到进程退出，`lx_str`
+   直接指向它；因此 `args()` 里只有 Vec 增长会分配，和 `lines()`/`split()` 一个量级。
+   Windows 的 ANSI `argv` 按系统代码页解码，中文等非 ASCII 参数会乱码，改用
+   `GetCommandLineW` + `CommandLineToArgvW` 取宽字符参数，逐个转成 UTF-8 后保存
+   （进程生命周期内有效，与 POSIX argv 视图口径一致）。 */
 static int lx_argc;
 static char **lx_argv;
 
 static void lx_args_capture(int argc, char **argv) {
+#ifdef _WIN32
+    (void)argc;
+    (void)argv;
+    lx_argc = 0;
+    lx_argv = (char **)0;
+    int _wargc = 0;
+    LPWSTR *_wargv = CommandLineToArgvW(GetCommandLineW(), &_wargc);
+    if (!_wargv || _wargc <= 0) {
+        if (_wargv) LocalFree(_wargv);
+        return;
+    }
+    int _n = _wargc - 1;
+    if (_n <= 0) {
+        LocalFree(_wargv);
+        return;
+    }
+    char **_out = (char **)malloc((size_t)_n * sizeof(char *));
+    if (!_out) {
+        LocalFree(_wargv);
+        return;
+    }
+    for (int _i = 0; _i < _n; _i += 1) {
+        const WCHAR *_ws = _wargv[_i + 1];
+        int _need = WideCharToMultiByte(CP_UTF8, 0, _ws, -1, NULL, 0, NULL, NULL);
+        if (_need <= 0) {
+            _out[_i] = (char *)malloc(1);
+            if (_out[_i]) _out[_i][0] = '\0';
+            continue;
+        }
+        char *_s = (char *)malloc((size_t)_need);
+        if (!_s) {
+            _out[_i] = (char *)malloc(1);
+            if (_out[_i]) _out[_i][0] = '\0';
+            continue;
+        }
+        WideCharToMultiByte(CP_UTF8, 0, _ws, -1, _s, _need, NULL, NULL);
+        _out[_i] = _s;
+    }
+    LocalFree(_wargv);
+    lx_argc = _n;
+    lx_argv = _out;
+#else
     /* argc 至少是 1（argv[0] 是程序名，可空串）；0 说明调用方自己传了个假的 */
     lx_argc = argc > 0 ? argc - 1 : 0;
     lx_argv = argc > 0 ? argv + 1 : (char **)0;
+#endif
 }
 
 static int64_t lx_arg_len(void) {
@@ -57284,6 +57331,18 @@ fn main() {
         assert!(
             c.contains("static void lx_args_capture(int argc, char **argv)"),
             "缺少参数捕获 helper：{c}"
+        );
+        assert!(
+            c.contains("CommandLineToArgvW(GetCommandLineW(), &_wargc)"),
+            "Windows 没有从宽字符命令行取参数：{c}"
+        );
+        assert!(
+            c.contains("WideCharToMultiByte(CP_UTF8, 0, _ws, -1, _s, _need, NULL, NULL)"),
+            "Windows 参数没有按 UTF-8 编码：{c}"
+        );
+        assert!(
+            c.contains("#include <shellapi.h>"),
+            "Windows 缺少 shellapi.h：{c}"
         );
         assert!(c.contains("argv + 1"), "argv[0]（程序名）没有被跳过：{c}");
         assert!(

@@ -44,6 +44,32 @@ fn split_mode_forwards_program_args() {
 }
 
 #[test]
+fn unicode_program_args_preserve_utf8() {
+    // Windows CRT 的 ANSI argv 会按系统代码页乱码；生成程序必须从宽字符命令行转 UTF-8。
+    let path = write_temp(
+        "unicode",
+        "fn main() {\n    let a = args()\n    println(a.join(\"|\"))\n}\n",
+    );
+    for split in [false, true] {
+        let mut argv = vec!["run"];
+        if split {
+            argv.push("--split");
+        }
+        argv.push(path.to_str().unwrap());
+        argv.extend_from_slice(&["--", "中文", "--query", "流星 语言", "emoji😀"]);
+        let out = run_lx(&argv);
+        let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+        assert_eq!(
+            stdout, "中文|--query|流星 语言|emoji😀\n",
+            "split={split} stderr:\n{stderr}"
+        );
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn missing_dashdash_points_at_the_fix() {
     let path = write_temp("missing", "fn main() {\n    println(args().len())\n}\n");
     let out = run_lx(&["run", path.to_str().unwrap(), "a", "b"]);
