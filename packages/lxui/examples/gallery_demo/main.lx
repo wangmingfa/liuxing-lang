@@ -97,6 +97,8 @@ const CAT_H: f32 = 34.0f32
 const ITEM_H: f32 = 32.0f32
 /// 示例代码复制按钮的显式布局 key（用于从布局树反查真实命中矩形）。
 const COPY_BTN_KEY: u64 = 60201u64
+/// 侧栏顶部深色/浅色模式开关的显式 key。
+const THEME_SWITCH_KEY: u64 = 60202u64
 const COPY_TOAST_MS: i64 = 1500i64
 
 struct GalleryItem {
@@ -120,6 +122,8 @@ struct NavRow {
 #[derive(Hot)]
 struct GalleryState {
     selected: i64
+    /// 深色模式开关：false 为浅色主题，true 为深色主题。
+    dark_mode: bool
     nav_scroll: f32
     main_scroll: f32
     hover: i64
@@ -185,20 +189,33 @@ struct GalleryBtnHit {
 
 let mut gallery_btn_hits: Vec<GalleryBtnHit> = Vec::new()
 
-fn c_text(): Color { return Color::hex(0x1f2225) }
-fn c_muted(): Color { return Color::hex(0x767c82) }
-fn c_page(): Color { return Color::hex(0xf7f8fa) }
-fn c_white(): Color { return Color::hex(0xffffff) }
-fn c_line(): Color { return Color::hex(0xefeff5) }
-fn c_accent(): Color { return Color::hex(0x18a058) }
-fn c_accent_soft(): Color { return Color::hex(0xe7f5ec) }
-fn c_blue(): Color { return Color::hex(0x2080f0) }
-fn c_blue_soft(): Color { return Color::hex(0xeaf2ff) }
-fn c_code(): Color { return Color::hex(0x24292f) }
-fn c_code_bg(): Color { return Color::hex(0xf6f8fa) }
+/// 当前构建采用的调色板模式。widget 构建期间由 `build_gallery` 按 `GalleryState.dark_mode` 同步，
+/// 让画廊既有硬编码浅色表面在深色模式下统一切换；渲染时颜色已写入 Widget 样式，不再依赖全局。
+let mut gallery_palette_dark: bool = false
 
-fn gallery_theme(): Theme {
-    return Theme::light().with_accent(c_accent()).with_radius(8.0f32)
+fn c_text(): Color { if gallery_palette_dark { return Color::hex(0xf4f4f5) }; return Color::hex(0x1f2225) }
+fn c_muted(): Color { if gallery_palette_dark { return Color::hex(0xa1a1aa) }; return Color::hex(0x767c82) }
+fn c_page(): Color { if gallery_palette_dark { return Color::hex(0x18181b) }; return Color::hex(0xf7f8fa) }
+fn c_white(): Color { if gallery_palette_dark { return Color::hex(0x1f1f23) }; return Color::hex(0xffffff) }
+fn c_line(): Color { if gallery_palette_dark { return Color::hex(0x2e2e33) }; return Color::hex(0xefeff5) }
+fn c_accent(): Color { if gallery_palette_dark { return Color::hex(0x3ecf8e) }; return Color::hex(0x18a058) }
+fn c_accent_soft(): Color { if gallery_palette_dark { return Color::hex(0x163326) }; return Color::hex(0xe7f5ec) }
+fn c_blue(): Color { if gallery_palette_dark { return Color::hex(0x63a8ff) }; return Color::hex(0x2080f0) }
+fn c_blue_soft(): Color { if gallery_palette_dark { return Color::hex(0x1b2e47) }; return Color::hex(0xeaf2ff) }
+fn c_code(): Color { if gallery_palette_dark { return Color::hex(0xe6edf3) }; return Color::hex(0x24292f) }
+fn c_code_bg(): Color { if gallery_palette_dark { return Color::hex(0x161b22) }; return Color::hex(0xf6f8fa) }
+fn c_code_muted(): Color { if gallery_palette_dark { return Color::hex(0x7d8590) }; return Color::hex(0x9ca3af) }
+fn c_hover(): Color { if gallery_palette_dark { return Color::hex(0x27272a) }; return Color::hex(0xf3f4f6) }
+
+fn color_differs(a: Color, b: Color): bool {
+    return a.r != b.r || a.g != b.g || a.b != b.b || a.a != b.a
+}
+
+fn gallery_theme(dark: bool): Theme {
+    if dark {
+        return Theme::dark().with_accent(Color::hex(0x3ecf8e)).with_radius(8.0f32)
+    }
+    return Theme::light().with_accent(Color::hex(0x18a058)).with_radius(8.0f32)
 }
 
 fn choice_label(content: str): Widget {
@@ -617,15 +634,22 @@ fn refresh_button_rects(s: &mut GalleryState, root: &Widget, t: &Theme, width: f
 
 /// 当前指针命中的按钮 key（无则返回 0）；只认主内容可见区域内的按钮，避免侧栏/顶栏/视口外穿透。
 fn gallery_button_key_at(x: f32, y: f32, width: f32, height: f32): u64 {
+    let mut i: usize = 0usize
+    while i < gallery_btn_hits.len() {
+        if gallery_btn_hits[i].key == THEME_SWITCH_KEY && x >= gallery_btn_hits[i].x && x <= gallery_btn_hits[i].x + gallery_btn_hits[i].w && y >= gallery_btn_hits[i].y && y <= gallery_btn_hits[i].y + gallery_btn_hits[i].h {
+            return THEME_SWITCH_KEY
+        }
+        i = i + 1usize
+    }
     if x < SIDEBAR_W || y < TOPBAR_H || x > width || y > height {
         return 0u64
     }
-    let mut i: usize = 0usize
-    while i < gallery_btn_hits.len() {
-        if x >= gallery_btn_hits[i].x && x <= gallery_btn_hits[i].x + gallery_btn_hits[i].w && y >= gallery_btn_hits[i].y && y <= gallery_btn_hits[i].y + gallery_btn_hits[i].h {
-            return gallery_btn_hits[i].key
+    let mut j: usize = 0usize
+    while j < gallery_btn_hits.len() {
+        if x >= gallery_btn_hits[j].x && x <= gallery_btn_hits[j].x + gallery_btn_hits[j].w && y >= gallery_btn_hits[j].y && y <= gallery_btn_hits[j].y + gallery_btn_hits[j].h {
+            return gallery_btn_hits[j].key
         }
-        i = i + 1usize
+        j = j + 1usize
     }
     return 0u64
 }
@@ -806,6 +830,11 @@ fn menu_label_for_key(key: u64): str {
 
 /// 处理一次命中控件 key 的激活行为（鼠标抬起且按下/抬起落在同一 key）。
 fn activate_ui_key(s: &mut GalleryState, key: u64, mx: f32, my: f32) {
+    // 侧栏主题开关：切换深色/浅色模式。
+    if key == THEME_SWITCH_KEY {
+        s.dark_mode = !s.dark_mode
+        return
+    }
     // 文本输入类：点击进入编辑态，由 EVENT_KEY 驱动内容更新。
     if ui_input_is_focus_key(key) {
         s.ui_focus_key = key
@@ -1158,7 +1187,7 @@ fn preview_for(id: str, t: &Theme, s: &GalleryState): Widget {
         return Widget::row(10.0f32, 0.0f32, v3(a, b, c))
     }
     if id == "column" {
-        return Widget::column(8.0f32, 0.0f32, v3(chip("第一项", c_accent_soft(), c_accent()), chip("第二项", c_blue_soft(), c_blue()), chip("第三项", Color::hex(0xf3f4f6), c_text())))
+        return Widget::column(8.0f32, 0.0f32, v3(chip("第一项", c_accent_soft(), c_accent()), chip("第二项", c_blue_soft(), c_blue()), chip("第三项", c_hover(), c_text())))
     }
     if id == "flow" {
         let mut items: Vec<Widget> = Vec::new()
@@ -1166,7 +1195,7 @@ fn preview_for(id: str, t: &Theme, s: &GalleryState): Widget {
         items.push(chip("标签二", c_blue_soft(), c_blue()))
         items.push(chip("标签三", Color::hex(0xfff4e5), Color::hex(0xd97706)))
         items.push(chip("标签四", Color::hex(0xf3e8ff), Color::hex(0x7c3aed)))
-        items.push(chip("标签五", Color::hex(0xf3f4f6), c_text()))
+        items.push(chip("标签五", c_hover(), c_text()))
         items.push(chip("标签六", c_accent_soft(), c_accent()))
         return Widget::container(Style::column().w(300.0f32), v1(Widget::flow(8.0f32, 0.0f32, items)))
     }
@@ -1248,7 +1277,7 @@ fn preview_for(id: str, t: &Theme, s: &GalleryState): Widget {
     if id == "rich_spans" {
         let s0 = TextSpan { text: "普通文本 ", color: c_text(), bold: false, underline: false, background: None, italic: false, strike: false, kind: SpanKind::Text }
         let s1 = TextSpan { text: "加粗文本 ", color: c_text(), bold: true, underline: false, background: None, italic: false, strike: false, kind: SpanKind::Text }
-        let s2 = TextSpan { text: "code() ", color: Color::hex(0x24292f), bold: false, underline: false, background: None, italic: false, strike: false, kind: SpanKind::Code }
+        let s2 = TextSpan { text: "code() ", color: c_code(), bold: false, underline: false, background: None, italic: false, strike: false, kind: SpanKind::Code }
         let s3 = TextSpan { text: "查看文档", color: c_blue(), bold: false, underline: true, background: None, italic: false, strike: false, kind: SpanKind::Link }
         let mut spans: Vec<TextSpan> = Vec::new()
         spans.push(s0)
@@ -1489,7 +1518,7 @@ fn preview_for(id: str, t: &Theme, s: &GalleryState): Widget {
         cfg.w = 240.0f32
         cfg.menu_bg = c_white()
         cfg.menu_border = c_line()
-        cfg.option_hover_bg = Color::hex(0xf3f4f6)
+        cfg.option_hover_bg = c_hover()
         cfg.option_selected_bg = c_accent_soft()
         cfg.option_selected_text = c_accent()
         let w = select_menu(&cfg, &labels, s.ui_i0, -1i32, "当前").key(62403u64)
@@ -1803,8 +1832,14 @@ fn build_sidebar(s: &GalleryState, t: &Theme, height: f32, scale: f32): Widget {
     let title = Widget::text(Style::default(), "lxui", 17.0f32, c_text()).font_semibold()
     let sub = Widget::text(Style::default(), "UI Gallery · 95 个控件", 10.5f32, c_muted())
     let title_col = Widget::column(1.0f32, 0.0f32, v2(title, sub))
-    // 顶部留出 SIDEBAR_TOP_SAFE 避开 macOS 交通灯，品牌内容落在下方 SIDEBAR_BRAND_H 区域居中。
-    let header = Widget::container(Style::row().w_fill().h(SIDEBAR_HEAD_H).px(20.0f32).pt(SIDEBAR_TOP_SAFE).gap(11.0f32).items_center(), v2(logo, title_col))
+    // 顶部留出 SIDEBAR_TOP_SAFE 避开 macOS 交通灯；交通灯右侧放深色/浅色模式开关，
+    // 品牌内容落在下方 SIDEBAR_BRAND_H 区域居中。
+    let mode_label = Widget::text(Style::default(), if s.dark_mode { "深色" } else { "浅色" }, 11.0f32, c_muted())
+    let mode_switch = state_button(Widget::switch(Style::default(), s.dark_mode), THEME_SWITCH_KEY, s)
+    let mode_control = Widget::row(6.0f32, 0.0f32, v2(mode_label, mode_switch))
+    let top_strip = Widget::container(Style::row().w_fill().h(SIDEBAR_TOP_SAFE).pl(84.0f32).pr(14.0f32).items_center(), v1(mode_control))
+    let brand_row = Widget::container(Style::row().w_fill().h(SIDEBAR_BRAND_H).px(20.0f32).gap(11.0f32).items_center(), v2(logo, title_col))
+    let header = Widget::container(Style::column().w_fill().h(SIDEBAR_HEAD_H).items_start(), v2(top_strip, brand_row))
 
     let cats = all_categories()
     let mut nav_kids: Vec<Widget> = Vec::new()
@@ -1822,7 +1857,7 @@ fn build_sidebar(s: &GalleryState, t: &Theme, height: f32, scale: f32): Widget {
             let bg = if selected {
                 c_accent_soft()
             } else if hovered {
-                Color::hex(0xf3f4f6)
+                c_hover()
             } else {
                 Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32)
             }
@@ -1872,7 +1907,7 @@ fn build_code_block(item: &GalleryItem, s: &GalleryState): Widget {
         nums_text = nums_text + `${i + 1usize}`
         i = i + 1
     }
-    let nums = Widget::text(Style::default().w(22.0f32), nums_text, 12.5f32, Color::hex(0x9ca3af)).mono().line_height(20.0f32)
+    let nums = Widget::text(Style::default().w(22.0f32), nums_text, 12.5f32, c_code_muted()).mono().line_height(20.0f32)
     let code_text = Widget::text(Style::default().w_fill(), item.code, 12.5f32, c_code()).mono().line_height(20.0f32).selectable()
     let code_row = Widget::row(12.0f32, 0.0f32, v2(nums, code_text))
     let code_box = Widget::container(Style::column().w_fill().p(14.0f32).bg(c_code_bg()).rounded(10.0f32).border(1.0f32, c_line()), v1(code_row))
@@ -1916,6 +1951,7 @@ fn build_main(s: &GalleryState, t: &Theme, width: f32, height: f32, scale: f32):
 }
 
 fn build_gallery(s: &GalleryState, t: &Theme, width: f32, height: f32, scale: f32): Widget {
+    gallery_palette_dark = s.dark_mode
     let sidebar = build_sidebar(s, t, height, scale)
     let main = build_main(s, t, width, height, scale)
     let root = Widget::container(Style::row().w(width).h(height).bg(c_page()).items_start(), v2(sidebar, main))
@@ -1923,7 +1959,7 @@ fn build_gallery(s: &GalleryState, t: &Theme, width: f32, height: f32, scale: f3
 }
 
 fn gallery_view(ctx: &mut BuildCtx, s: &mut GalleryState, rt: &mut ThemeRuntime): Widget {
-    let t = gallery_theme()
+    let t = gallery_theme(s.dark_mode)
     let snap: &GalleryState = &(*s)
     let root = build_gallery(snap, &t, ctx.width, ctx.height, ctx.scale)
     // 主区中所有带显式 key 的 lxui 按钮（预览按钮与复制按钮）在构建后统一从真实布局
@@ -2355,7 +2391,7 @@ fn verify_key_ev(key: i32, text: str): HostEvent {
 fn main() {
     setup_demo_fonts()
     let argv = args()
-    let mut state = GalleryState { selected: item_index_of("button"), nav_scroll: 0.0f32, main_scroll: 0.0f32, hover: -1i64, scroll_hot: 0i32, drag_bar: 0i32, drag_grab: 0.0f32, copy_x: 0.0f32, copy_y: 0.0f32, copy_w: 0.0f32, copy_h: 0.0f32, btn_hover_key: 0u64, btn_pressed_key: 0u64, btn_focus_key: 0u64, copy_copied: false, copy_copied_until_ms: 0i64, check_remember: true, check_autosave: false, radio_a: true, radio_b: false, switch_a: true, switch_b: false, ui_i0: 0i64, ui_i1: 0i64, ui_i2: 0i64, ui_a: true, ui_b: false, ui_c: false, ui_d: false, ui_open: true, ui_text0: "lxui", ui_text1: "", ui_text2: "", ui_text3: "", ui_focus_key: 0u64, ui_drag_key: 0u64, ui_drag_x0: 0.0f32, ui_drag_y0: 0.0f32, ui_drag_v0: 0.0f32, ui_drag_v1: 0.0f32, ui_w: 280.0f32, ui_h: 120.0f32, ui_w0: 280.0f32, ui_h0: 120.0f32, ui_feedback: "", ui_count: 0i64 }
+    let mut state = GalleryState { selected: item_index_of("button"), dark_mode: false, nav_scroll: 0.0f32, main_scroll: 0.0f32, hover: -1i64, scroll_hot: 0i32, drag_bar: 0i32, drag_grab: 0.0f32, copy_x: 0.0f32, copy_y: 0.0f32, copy_w: 0.0f32, copy_h: 0.0f32, btn_hover_key: 0u64, btn_pressed_key: 0u64, btn_focus_key: 0u64, copy_copied: false, copy_copied_until_ms: 0i64, check_remember: true, check_autosave: false, radio_a: true, radio_b: false, switch_a: true, switch_b: false, ui_i0: 0i64, ui_i1: 0i64, ui_i2: 0i64, ui_a: true, ui_b: false, ui_c: false, ui_d: false, ui_open: true, ui_text0: "lxui", ui_text1: "", ui_text2: "", ui_text3: "", ui_focus_key: 0u64, ui_drag_key: 0u64, ui_drag_x0: 0.0f32, ui_drag_y0: 0.0f32, ui_drag_v0: 0.0f32, ui_drag_v1: 0.0f32, ui_w: 280.0f32, ui_h: 120.0f32, ui_w0: 280.0f32, ui_h0: 120.0f32, ui_feedback: "", ui_count: 0i64 }
     if argv.len() > 0usize && argv[0] == "--verify" {
         // 几何自检：品牌区避让交通灯、滚动偏移按 scale 换算（Retina 下不丢一半），
         // 滚动后导航命中仍落在逻辑坐标对应行。
@@ -2385,7 +2421,7 @@ fn main() {
         let mid = scrollbar_offset_vertical(&ng0, ng0.track_y + ng0.track_h * 0.5f32, ng0.thumb_h * 0.5f32)
         assert(mid > nmax * 0.49f32)
         assert(mid < nmax * 0.51f32)
-        let mut st_drag = GalleryState { selected: state.selected, nav_scroll: 0.0f32, main_scroll: 0.0f32, hover: -1i64, scroll_hot: 0i32, drag_bar: 0i32, drag_grab: 0.0f32, copy_x: 0.0f32, copy_y: 0.0f32, copy_w: 0.0f32, copy_h: 0.0f32, btn_hover_key: 0u64, btn_pressed_key: 0u64, btn_focus_key: 0u64, copy_copied: false, copy_copied_until_ms: 0i64, check_remember: true, check_autosave: false, radio_a: true, radio_b: false, switch_a: true, switch_b: false, ui_i0: 0i64, ui_i1: 0i64, ui_i2: 0i64, ui_a: true, ui_b: false, ui_c: false, ui_d: false, ui_open: true, ui_text0: "lxui", ui_text1: "", ui_text2: "", ui_text3: "", ui_focus_key: 0u64, ui_drag_key: 0u64, ui_drag_x0: 0.0f32, ui_drag_y0: 0.0f32, ui_drag_v0: 0.0f32, ui_drag_v1: 0.0f32, ui_w: 280.0f32, ui_h: 120.0f32, ui_w0: 280.0f32, ui_h0: 120.0f32, ui_feedback: "", ui_count: 0i64 }
+        let mut st_drag = GalleryState { selected: state.selected, dark_mode: false, nav_scroll: 0.0f32, main_scroll: 0.0f32, hover: -1i64, scroll_hot: 0i32, drag_bar: 0i32, drag_grab: 0.0f32, copy_x: 0.0f32, copy_y: 0.0f32, copy_w: 0.0f32, copy_h: 0.0f32, btn_hover_key: 0u64, btn_pressed_key: 0u64, btn_focus_key: 0u64, copy_copied: false, copy_copied_until_ms: 0i64, check_remember: true, check_autosave: false, radio_a: true, radio_b: false, switch_a: true, switch_b: false, ui_i0: 0i64, ui_i1: 0i64, ui_i2: 0i64, ui_a: true, ui_b: false, ui_c: false, ui_d: false, ui_open: true, ui_text0: "lxui", ui_text1: "", ui_text2: "", ui_text3: "", ui_focus_key: 0u64, ui_drag_key: 0u64, ui_drag_x0: 0.0f32, ui_drag_y0: 0.0f32, ui_drag_v0: 0.0f32, ui_drag_v1: 0.0f32, ui_w: 280.0f32, ui_h: 120.0f32, ui_w0: 280.0f32, ui_h0: 120.0f32, ui_feedback: "", ui_count: 0i64 }
         let ev_down = HostEvent { kind: EVENT_MOUSE, key: 0, text: "", modifiers: 0, mouse_kind: MOUSE_DOWN, mouse_button: MOUSE_BUTTON_LEFT, mouse_x: tx, mouse_y: ty, scroll_dx: 0.0f32, scroll_dy: 0.0f32, scroll_precise: false, preedit: "", commit: "", ime_cursor: 0, menu_action: 0, width: WIN_W, height: WIN_H, scale: 1.0f32, focus: true }
         let _ = gallery_on_event(&mut st_drag, &ev_down)
         assert(st_drag.drag_bar == 1i32)
@@ -2397,14 +2433,35 @@ fn main() {
         let ev_up = HostEvent { kind: EVENT_MOUSE, key: 0, text: "", modifiers: 0, mouse_kind: MOUSE_UP, mouse_button: MOUSE_BUTTON_LEFT, mouse_x: tx, mouse_y: ng0.track_y + ng0.track_h * 0.5f32, scroll_dx: 0.0f32, scroll_dy: 0.0f32, scroll_precise: false, preedit: "", commit: "", ime_cursor: 0, menu_action: 0, width: WIN_W, height: WIN_H, scale: 1.0f32, focus: true }
         let _ = gallery_on_event(&mut st_drag, &ev_up)
         assert(st_drag.drag_bar == 0i32)
+        // 主题开关：位于交通灯右侧，点击切换深色/浅色并实际改变调色板。
+        let light_root = build_gallery(&state, &gallery_theme(false), WIN_W, WIN_H, 1.0f32)
+        refresh_button_rects(&mut state, &light_root, &gallery_theme(false), WIN_W, WIN_H, 1.0f32)
+        let tsr = hit_rect_for_key(THEME_SWITCH_KEY)
+        assert(tsr.width > 0.0f32 && tsr.height > 0.0f32)
+        assert(tsr.y < SIDEBAR_TOP_SAFE)
+        assert(tsr.x >= 76.0f32)
+        assert(color_differs(c_page(), gallery_theme(true).background))
+        let light_page = c_page()
+        let tsx = tsr.x + tsr.width * 0.5f32
+        let tsy = tsr.y + tsr.height * 0.5f32
+        let _ = gallery_on_event(&mut state, &verify_mouse_ev(MOUSE_DOWN, tsx, tsy))
+        let _ = gallery_on_event(&mut state, &verify_mouse_ev(MOUSE_UP, tsx, tsy))
+        assert(state.dark_mode)
+        let dark_root = build_gallery(&state, &gallery_theme(true), WIN_W, WIN_H, 1.0f32)
+        refresh_button_rects(&mut state, &dark_root, &gallery_theme(true), WIN_W, WIN_H, 1.0f32)
+        assert(color_differs(c_page(), light_page))
+        assert(color_differs(c_text(), Color::hex(0x1f2225)))
+        let _ = gallery_on_event(&mut state, &verify_mouse_ev(MOUSE_DOWN, tsx, tsy))
+        let _ = gallery_on_event(&mut state, &verify_mouse_ev(MOUSE_UP, tsx, tsy))
+        assert(!state.dark_mode)
         // 交互回环：真实布局命中后点击应更新 GalleryState。
         let mut ist = st_drag
         ist.drag_bar = 0i32
         ist.scroll_hot = 0i32
         ist.selected = item_index_of("toggle")
         reset_ui_for_item(&mut ist, "toggle")
-        let root_tog = build_gallery(&ist, &gallery_theme(), WIN_W, WIN_H, 1.0f32)
-        refresh_button_rects(&mut ist, &root_tog, &gallery_theme(), WIN_W, WIN_H, 1.0f32)
+        let root_tog = build_gallery(&ist, &gallery_theme(false), WIN_W, WIN_H, 1.0f32)
+        refresh_button_rects(&mut ist, &root_tog, &gallery_theme(false), WIN_W, WIN_H, 1.0f32)
         let hr_tog = hit_rect_for_key(62101u64)
         assert(hr_tog.width > 0.0f32)
         let cx_tog = hr_tog.x + hr_tog.width * 0.5f32
@@ -2415,8 +2472,8 @@ fn main() {
         // 滑块：按下即映射，拖动连续更新。
         ist.selected = item_index_of("slider")
         reset_ui_for_item(&mut ist, "slider")
-        let root_sl = build_gallery(&ist, &gallery_theme(), WIN_W, WIN_H, 1.0f32)
-        refresh_button_rects(&mut ist, &root_sl, &gallery_theme(), WIN_W, WIN_H, 1.0f32)
+        let root_sl = build_gallery(&ist, &gallery_theme(false), WIN_W, WIN_H, 1.0f32)
+        refresh_button_rects(&mut ist, &root_sl, &gallery_theme(false), WIN_W, WIN_H, 1.0f32)
         let hr_sl = hit_rect_for_key(62201u64)
         assert(hr_sl.width > 0.0f32)
         let _ = gallery_on_event(&mut ist, &verify_mouse_ev(MOUSE_DOWN, hr_sl.x + hr_sl.width * 0.2f32, hr_sl.y + hr_sl.height * 0.5f32))
@@ -2428,8 +2485,8 @@ fn main() {
         // 文本输入：点击聚焦 -> 键入追加 -> Backspace 删除末尾。
         ist.selected = item_index_of("text_input")
         reset_ui_for_item(&mut ist, "text_input")
-        let root_tx = build_gallery(&ist, &gallery_theme(), WIN_W, WIN_H, 1.0f32)
-        refresh_button_rects(&mut ist, &root_tx, &gallery_theme(), WIN_W, WIN_H, 1.0f32)
+        let root_tx = build_gallery(&ist, &gallery_theme(false), WIN_W, WIN_H, 1.0f32)
+        refresh_button_rects(&mut ist, &root_tx, &gallery_theme(false), WIN_W, WIN_H, 1.0f32)
         let hr_tx = hit_rect_for_key(62302u64)
         assert(hr_tx.width > 0.0f32)
         let _ = gallery_on_event(&mut ist, &verify_mouse_ev(MOUSE_DOWN, hr_tx.x + hr_tx.width * 0.5f32, hr_tx.y + hr_tx.height * 0.5f32))
@@ -2442,16 +2499,16 @@ fn main() {
         // 对话框：点击确定关闭，点击重新打开按钮恢复。
         ist.selected = item_index_of("dialog")
         reset_ui_for_item(&mut ist, "dialog")
-        let root_dl = build_gallery(&ist, &gallery_theme(), WIN_W, WIN_H, 1.0f32)
-        refresh_button_rects(&mut ist, &root_dl, &gallery_theme(), WIN_W, WIN_H, 1.0f32)
+        let root_dl = build_gallery(&ist, &gallery_theme(false), WIN_W, WIN_H, 1.0f32)
+        refresh_button_rects(&mut ist, &root_dl, &gallery_theme(false), WIN_W, WIN_H, 1.0f32)
         let hr_ok = hit_rect_for_key(60402u64)
         assert(hr_ok.width > 0.0f32)
         let _ = gallery_on_event(&mut ist, &verify_mouse_ev(MOUSE_DOWN, hr_ok.x + hr_ok.width * 0.5f32, hr_ok.y + hr_ok.height * 0.5f32))
         let _ = gallery_on_event(&mut ist, &verify_mouse_ev(MOUSE_UP, hr_ok.x + hr_ok.width * 0.5f32, hr_ok.y + hr_ok.height * 0.5f32))
         assert(ist.ui_open == false)
         assert(ist.ui_feedback.len() > 0usize)
-        let root_dl2 = build_gallery(&ist, &gallery_theme(), WIN_W, WIN_H, 1.0f32)
-        refresh_button_rects(&mut ist, &root_dl2, &gallery_theme(), WIN_W, WIN_H, 1.0f32)
+        let root_dl2 = build_gallery(&ist, &gallery_theme(false), WIN_W, WIN_H, 1.0f32)
+        refresh_button_rects(&mut ist, &root_dl2, &gallery_theme(false), WIN_W, WIN_H, 1.0f32)
         let hr_reopen = hit_rect_for_key(63100u64)
         assert(hr_reopen.width > 0.0f32)
         let _ = gallery_on_event(&mut ist, &verify_mouse_ev(MOUSE_DOWN, hr_reopen.x + hr_reopen.width * 0.5f32, hr_reopen.y + hr_reopen.height * 0.5f32))
@@ -2473,7 +2530,7 @@ fn main() {
         }
         assert(item_at(item_index_of("slider")).code.contains("fn set_volume"))
         assert(item_at(item_index_of("button")).code.contains("on_primary_click"))
-        let t = gallery_theme()
+        let t = gallery_theme(false)
         // 示例代码复制按钮：每个 item 的 code 块都带显式 key 的 lxui 按钮，
         // 命中矩形来自真实布局（含滚动），且按钮位于主内容区内。
         let probe_snap: &GalleryState = &state
@@ -2671,7 +2728,7 @@ fn main() {
             state.selected = item_index_of(argv[2])
         }
         state.nav_scroll = nav_scroll_for_index(state.selected, WIN_H)
-        let t = gallery_theme()
+        let t = gallery_theme(state.dark_mode)
         let root = build_gallery(&state, &t, WIN_W, WIN_H, 1.0f32)
         let bmp = render_widget(&root, WIN_W, WIN_H, c_page(), &t, 1.0f32)
         let png = png_encode(&bmp)
