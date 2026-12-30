@@ -161,12 +161,22 @@ pub fn file_monogram_widget(text: str, color: Color): Widget {
 }
 
 pub fn palette_row_widget(prefix: str, label: str, hint: str, selected: bool, theme: &Theme, max_w: f32): Widget {
+    return palette_row_widget_colored(prefix, label, hint, selected, theme, max_w, theme.foreground)
+}
+
+/// 空槽位/无结果提示行：与 `palette_row_widget` 节点结构完全一致，只把主文字改成弱化色，
+/// 保证过滤结果在 0/非 0 间变化时节点数不变（避免增量脏区整块重绘）。
+pub fn palette_placeholder_row_widget(label: str, theme: &Theme, max_w: f32): Widget {
+    return palette_row_widget_colored("  ", label, "", false, theme, max_w, theme.muted_foreground)
+}
+
+fn palette_row_widget_colored(prefix: str, label: str, hint: str, selected: bool, theme: &Theme, max_w: f32, label_color: Color): Widget {
     let mut spans: Vec<TextSpan> = Vec::new()
     let fs = ui_text_size(13.0f32)
     // 选中指示符使用固定宽度槽位：无论是否选中，标签始终从同一横坐标开始，切换选中时不会左右跳动。
     let prefix_w = text_width("> ", fs, 1.0f32)
     let mut prefix_spans: Vec<TextSpan> = Vec::new()
-    let pfrag = ui`<span text="${prefix}" color="${theme.foreground}"/>`
+    let pfrag = ui`<span text="${prefix}" color="${label_color}"/>`
     for sp in pfrag {
         prefix_spans.push(sp)
     }
@@ -180,7 +190,7 @@ pub fn palette_row_widget(prefix: str, label: str, hint: str, selected: bool, th
     }
     let label_room = max_w - text_width(hint_part, fs, 1.0f32) - prefix_w
     let shown = ellipsize_px(label, label_room, fs)
-    let frag = ui`<span text="${shown}" color="${theme.foreground}"/>`
+    let frag = ui`<span text="${shown}" color="${label_color}"/>`
     for sp in frag {
         spans.push(sp)
     }

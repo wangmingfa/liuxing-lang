@@ -53,6 +53,7 @@ use lxui::scrollbar::scrollbar_interaction_release
 use @view::widgets::ellipsize_px
 use @view::widgets::git_diff_row_widget
 use @view::widgets::file_palette_row_widget
+use @view::widgets::palette_placeholder_row_widget
 use @view::widgets::palette_row_widget
 use @view::widgets::plain_span_widget
 
@@ -563,7 +564,8 @@ fn palette_input_widget(
 ): Widget {
     let qfs = ui_text_size(14.0f32)
     let mut cfg = input_config_theme(theme)
-    cfg.clearable = has_content
+    cfg.clearable = true
+    cfg.clear_visible = has_content
     cfg.w = 0.0f32
     cfg.h = PALETTE_INPUT_H
     cfg.radius = 4.0f32
@@ -778,27 +780,37 @@ pub fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme, 
         }
     } else if ed.palette_kind == PALETTE_RENAME || ed.palette_kind == PALETTE_COMMIT || ed.palette_kind == PALETTE_NEW_BRANCH {
         // 输入型浮层不显示候选列表
-    } else if n == 0usize {
-        kids.push(plain_span_widget("No matches", theme.muted_foreground, 13.0f32))
     } else {
         let mut start = 0usize
         if ed.palette_selected >= max_rows {
             start = ed.palette_selected + 1usize - max_rows
         }
         let row_w = pw - 42.0f32
-        let mut i = start
-        while i < n && i < start + max_rows {
-            let item = ed.palette_items[i]
-            let selected = i == ed.palette_selected
-            let prefix = if selected { "> " } else { "  " }
-            if ed.palette_kind == PALETTE_GIT_DIFF {
-                kids.push(git_diff_row_widget(prefix, item, selected, theme, row_w))
+        // 固定渲染 max_rows 个行槽位（含空占位行）：过滤前后节点数稳定，
+        // lxui 按节点序做增量脏区时不会因结果行数增减导致整块面板重绘。
+        let mut slot = 0usize
+        while slot < max_rows {
+            if slot + start < n {
+                let i = slot + start
+                let item = ed.palette_items[i]
+                let selected = i == ed.palette_selected
+                let prefix = if selected { "> " } else { "  " }
+                if ed.palette_kind == PALETTE_GIT_DIFF {
+                    kids.push(git_diff_row_widget(prefix, item, selected, theme, row_w))
+                } else {
+                    let label = if ed.palette_kind == PALETTE_COMMANDS { command_title(item) } else { item }
+                    let hint = if ed.palette_kind == PALETTE_COMMANDS { ed.action_hint(item) } else { "" }
+                    kids.push(palette_row_widget(prefix, label, hint, selected, theme, row_w))
+                }
             } else {
-                let label = if ed.palette_kind == PALETTE_COMMANDS { command_title(item) } else { item }
-                let hint = if ed.palette_kind == PALETTE_COMMANDS { ed.action_hint(item) } else { "" }
-                kids.push(palette_row_widget(prefix, label, hint, selected, theme, row_w))
+                let empty_label = if n == 0usize && slot == 0usize { "No matches" } else { "" }
+                if ed.palette_kind == PALETTE_GIT_DIFF {
+                    kids.push(git_diff_row_widget("  ", empty_label, false, theme, row_w))
+                } else {
+                    kids.push(palette_placeholder_row_widget(empty_label, theme, row_w))
+                }
             }
-            i = i + 1usize
+            slot = slot + 1usize
         }
     }
     let dark = theme.is_dark()

@@ -40,6 +40,8 @@ pub copy struct InputConfig {
     pub icon_color: Color,
     /// 内容非空时在输入框右侧显示清空按钮；默认 true，宿主可关闭。
     pub clearable: bool,
+    /// 清空按钮当前是否可见（节点始终保留以稳定增量渲染树；空文本或宿主带固定前缀时可单独控制显隐）。
+    pub clear_visible: bool,
     /// 清空按钮悬停背景与图标色（`clear_hovered` 为真时生效）。
     pub clear_hover_bg: Color,
     pub clear_hover_color: Color,
@@ -68,6 +70,7 @@ pub fn input_config_theme(theme: &Theme): InputConfig {
         selection_bg: theme.selection,
         icon_color: theme.muted_foreground,
         clearable: true,
+        clear_visible: true,
         clear_hover_bg: theme.foreground.alpha(0.18f32),
         clear_hover_color: theme.foreground,
     }
@@ -153,15 +156,21 @@ pub fn input_box_selected(
     } else {
         kids.push(Widget::text(Style::default().h(config.font_size), shown, config.font_size, color))
     }
-    if text.len() > 0usize && config.clearable {
+    if config.clearable {
         // 弹性占位把清空按钮推到输入框右侧；按钮只负责视觉，点击清空与 hover 状态由宿主按同一几何接入。
+        // 节点始终保留：内容为空时隐藏而不是摘除，保持控件节点数与输入首字符前后一致，
+        // 避免宿主按节点序做增量脏区时因新增按钮导致整块面板重绘。
         kids.push(Widget::container(Style::default().w_fill(), Vec::new()))
         let clear_side = config.icon_size + 4.0f32
         let mut clear_style = Style::row().w(clear_side).h(clear_side).items_center().justify_center().rounded(clear_side * 0.5f32)
-        let mut clear_color = config.icon_color
-        if clear_hovered {
-            clear_style.background = Some(config.clear_hover_bg)
-            clear_color = config.clear_hover_color
+        let has_content = text.len() > 0usize && config.clear_visible
+        let mut clear_color = config.icon_color.alpha(0.0f32)
+        if has_content {
+            clear_color = config.icon_color
+            if clear_hovered {
+                clear_style.background = Some(config.clear_hover_bg)
+                clear_color = config.clear_hover_color
+            }
         }
         let mut clear_kids: Vec<Widget> = Vec::new()
         clear_kids.push(Widget::icon("close", config.icon_size).text_color(clear_color))

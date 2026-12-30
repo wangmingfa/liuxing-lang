@@ -339,7 +339,112 @@ fn stroke_box(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, width: f32, colo
     fill_path(&mut * bmp, &p, color)
 }
 
-/// 阴影：4 层逐层外扩的圆角矩形叠加，近似高斯模糊。
+struct ShadowMaskEntry {
+    x0: i32,
+    y0: i32,
+    w: i32,
+    h: i32,
+    core_x: f32,
+    core_y: f32,
+    core_w: f32,
+    core_h: f32,
+    rect_x: f32,
+    rect_y: f32,
+    rect_w: f32,
+    rect_h: f32,
+    radius: f32,
+    blur: f32,
+    mask: Vec<f32>,
+}
+
+const SHADOW_MASK_MAX: usize = 8
+
+let mut shadow_mask_cache: Vec<ShadowMaskEntry> = Vec::new()
+let mut shadow_mask_hits: i32 = 0
+
+/// 清空阴影覆盖率缓存（主题/缩放无关，几何变化会自动换键；供测试或内存回收）。
+pub fn clear_shadow_mask_cache() {
+    shadow_mask_cache.truncate(0)
+}
+
+/// 累计阴影缓存命中次数。
+pub fn shadow_mask_cache_hits(): i32 {
+    return shadow_mask_hits
+}
+
+fn shadow_mask_lookup(x0: i32, y0: i32, w: i32, h: i32, core: &Rect, rect: &Rect, radius: f32, blur: f32): i32 {
+    let mut i = 0usize
+    while i < shadow_mask_cache.len() {
+        let e = &shadow_mask_cache[i]
+        if e.x0 == x0 && e.y0 == y0 && e.w == w && e.h == h && e.core_x == core.x && e.core_y == core.y && e.core_w == core.width && e.core_h == core.height && e.rect_x == rect.x && e.rect_y == rect.y && e.rect_w == rect.width && e.rect_h == rect.height && e.radius == radius && e.blur == blur {
+            shadow_mask_hits = shadow_mask_hits + 1
+            return i as i32
+        }
+        i = i + 1usize
+    }
+    return -1i32
+}
+
+fn shadow_mask_build(x0: i32, y0: i32, w: i32, h: i32, core: &Rect, rect: &Rect, radius: f32, blur: f32): i32 {
+    let n = (w as i64) * (h as i64)
+    let buf = RawBuf<f32>::zeroed(n as usize)
+    let mut mask: Vec<f32> = buf.to_vec()
+    let mut iy = 0i32
+    while iy < h {
+        let py = (y0 + iy) as f32 + 0.5f32
+        let mut ix = 0i32
+        while ix < w {
+            let px = (x0 + ix) as f32 + 0.5f32
+            let mut scov = 0.0f32
+            if blur <= 0.0f32 {
+                scov = rounded_coverage(px, py, core, radius)
+            } else {
+                let mut k = 0
+                while k < 4 {
+                    let t = ((k + 1) as f32) / 4.0f32
+                    let grow = blur * t
+                    let r = core.inset(-grow, -grow)
+                    scov = scov + rounded_coverage(px, py, &r, radius + grow)
+                    k = k + 1
+                }
+                scov = scov / 4.0f32
+            }
+            if scov > 0.0f32 {
+                let bcov = rounded_coverage(px, py, rect, radius)
+                let cov = scov * (1.0f32 - bcov)
+                if cov > 0.0f32 {
+                    mask[(iy as i64 * w as i64 + ix as i64) as usize] = cov
+                }
+            }
+            ix = ix + 1i32
+        }
+        iy = iy + 1i32
+    }
+    if shadow_mask_cache.len() >= SHADOW_MASK_MAX {
+        let _ = shadow_mask_cache.remove(0)
+    }
+    shadow_mask_cache.push(ShadowMaskEntry {
+        x0: x0,
+        y0: y0,
+        w: w,
+        h: h,
+        core_x: core.x,
+        core_y: core.y,
+        core_w: core.width,
+        core_h: core.height,
+        rect_x: rect.x,
+        rect_y: rect.y,
+        rect_w: rect.width,
+        rect_h: rect.height,
+        radius: radius,
+        blur: blur,
+        mask: mask,
+    })
+    return (shadow_mask_cache.len() - 1usize) as i32
+}
+
+/// 阴影：4 层逐层外扩的圆角矩形叠加，近似高斯模糊；按几何缓存覆盖率掩码，
+/// 同一面板滚动/输入引发的重复局部重绘不再逐像素做 5 次 SDF 求值。
 fn paint_shadow(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, shadow: &Shadow, off_x: f32, spread: f32, scale: f32) {
     if shadow.color.a <= 0.0f32 {
         return
@@ -351,12 +456,24 @@ fn paint_shadow(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, shadow: &Shado
     }
     let blur = shadow.blur * scale
     let bounds = if blur > 0.0f32 { core.inset(-blur, -blur) } else { core }
-    // 与当前裁剪矩形求交后再逐像素求覆盖率：damage 局部重绘时只计算可见脏区，
-    // 避免每次都把整块阴影范围扫一遍（大面板带阴影时会导致每次按键重绘明显卡顿）。
-    let mut x0 = bounds.x.floor().max(0.0f32) as i32
-    let mut y0 = bounds.y.floor().max(0.0f32) as i32
-    let mut x1 = bounds.right().ceil().min(bmp.width as f32) as i32
-    let mut y1 = bounds.bottom().ceil().min(bmp.height as f32) as i32
+    let x0f = bounds.x.floor() as i32
+    let y0f = bounds.y.floor() as i32
+    let x1f = bounds.right().ceil() as i32
+    let y1f = bounds.bottom().ceil() as i32
+    let mw = x1f - x0f
+    let mh = y1f - y0f
+    if mw <= 0 || mh <= 0 {
+        return
+    }
+    let mut idx = shadow_mask_lookup(x0f, y0f, mw, mh, &core, rect, base_r, blur)
+    if idx < 0i32 {
+        idx = shadow_mask_build(x0f, y0f, mw, mh, &core, rect, base_r, blur)
+    }
+    // 与当前裁剪矩形求交后只混合可见脏区。
+    let mut x0 = x0f
+    let mut y0 = y0f
+    let mut x1 = x1f
+    let mut y1 = y1f
     if x0 < bmp.clip_x0 { x0 = bmp.clip_x0 }
     if y0 < bmp.clip_y0 { y0 = bmp.clip_y0 }
     if x1 > bmp.clip_x1 { x1 = bmp.clip_x1 }
@@ -364,32 +481,15 @@ fn paint_shadow(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, shadow: &Shado
     if x0 >= x1 || y0 >= y1 {
         return
     }
+    let ui = idx as usize
     let mut y = y0
     while y < y1 {
+        let row_base = ((y - y0f) as i64 * mw as i64) as usize
         let mut x = x0
         while x < x1 {
-            let px = x as f32 + 0.5f32
-            let py = y as f32 + 0.5f32
-            let mut scov = 0.0f32
-            if blur <= 0.0f32 {
-                scov = rounded_coverage(px, py, &core, base_r)
-            } else {
-                let mut k = 0
-                while k < 4 {
-                    let t = ((k + 1) as f32) / 4.0f32
-                    let grow = blur * t
-                    let r = core.inset(-grow, -grow)
-                    scov = scov + rounded_coverage(px, py, &r, base_r + grow)
-                    k = k + 1
-                }
-                scov = scov / 4.0f32
-            }
-            if scov > 0.0f32 {
-                let bcov = rounded_coverage(px, py, rect, base_r)
-                let cov = scov * (1.0f32 - bcov)
-                if cov > 0.0f32 {
-                    bmp.blend_pixel(x, y, shadow.color, cov)
-                }
+            let cov = shadow_mask_cache[ui].mask[row_base + (x - x0f) as usize]
+            if cov > 0.0f32 {
+                bmp.blend_pixel(x, y, shadow.color, cov)
             }
             x = x + 1
         }
@@ -5413,6 +5513,78 @@ fn collect_subtree_bounds(w: &Widget, tree: &LayoutTree, cursor: &mut usize, sca
     return res
 }
 
+/// 对圆角裁剪离屏图层按覆盖率衰减 alpha。只扫描圆角所在的上下带状行和
+/// 左右直边的 1px 列（其余内部像素覆盖率恒为 1），避免大图层逐像素 SDF 求值。
+fn layer_round_mask(layer: &mut Bitmap, lrect: &Rect, radii: &Corners, scale: f32) {
+    let rtl = radii.top_left * scale
+    let rtr = radii.top_right * scale
+    let rbl = radii.bottom_left * scale
+    let rbr = radii.bottom_right * scale
+    let mut rmax = rtl
+    if rtr > rmax { rmax = rtr }
+    if rbl > rmax { rmax = rbl }
+    if rbr > rmax { rmax = rbr }
+    if rmax <= 0.0f32 {
+        return
+    }
+    let midx = lrect.x + lrect.width / 2.0f32
+    let midy = lrect.y + lrect.height / 2.0f32
+    let y_top_end = lrect.y + rmax + 1.0f32
+    let y_bot_start = lrect.bottom() - rmax - 1.0f32
+    let mut cy = 0i32
+    while cy < layer.height {
+        let py = (cy as f32) + 0.5f32
+        let band = py <= y_top_end || py >= y_bot_start
+        if band {
+            let mut cx = 0i32
+            while cx < layer.width {
+                let px = (cx as f32) + 0.5f32
+                let mut rr = rtl
+                if px < midx {
+                    if py < midy { rr = rtl } else { rr = rbl }
+                } else {
+                    if py < midy { rr = rtr } else { rr = rbr }
+                }
+                if rr > 0.0f32 {
+                    let cov = rounded_coverage(px, py, lrect, rr)
+                    if cov < 1.0f32 {
+                        let di = (((cy as i64) * (layer.width as i64) + (cx as i64)) * 4i64) as usize
+                        let mut na = ((layer.pixels[di + 3usize] as f32) * cov) as i32
+                        if na < 0 { na = 0 }
+                        if na > 255 { na = 255 }
+                        layer.pixels[di + 3usize] = na as u8
+                    }
+                }
+                cx = cx + 1i32
+            }
+        } else {
+            let edge_lx0 = ((lrect.x - 1.0f32).floor() as i32).max(0)
+            let edge_lx1 = ((lrect.x + 1.0f32).ceil() as i32).min(layer.width)
+            let edge_rx0 = ((lrect.right() - 1.0f32).floor() as i32).max(0)
+            let edge_rx1 = ((lrect.right() + 1.0f32).ceil() as i32).min(layer.width)
+            let mut pass = 0i32
+            while pass < 2i32 {
+                let mut cx = if pass == 0i32 { edge_lx0 } else { edge_rx0 }
+                let end_x = if pass == 0i32 { edge_lx1 } else { edge_rx1 }
+                while cx < end_x {
+                    let px = (cx as f32) + 0.5f32
+                    let cov = rounded_coverage(px, py, lrect, rtl)
+                    if cov < 1.0f32 {
+                        let di = (((cy as i64) * (layer.width as i64) + (cx as i64)) * 4i64) as usize
+                        let mut na = ((layer.pixels[di + 3usize] as f32) * cov) as i32
+                        if na < 0 { na = 0 }
+                        if na > 255 { na = 255 }
+                        layer.pixels[di + 3usize] = na as u8
+                    }
+                    cx = cx + 1i32
+                }
+                pass = pass + 1i32
+            }
+        }
+        cy = cy + 1i32
+    }
+}
+
 fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usize, theme: &Theme, scale: f32, ox: f32, oy: f32, field_invalid: bool, inh_weight: u16, inh_italic: i8, inh_family: i8, ps: f32, ptx: f32, pty: f32, inh_disabled: bool, bounds: &Vec<Rect>, use_bounds: bool) {
     let mut local_theme = *theme
     match &w.theme_override {
@@ -5615,33 +5787,7 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
         paint_scroll_overlay(&mut layer, w, node.extent_w, node.extent_h, &lrect, theme, scale)
         if st.clip && (st.radius.top_left > 0.0f32 || st.radius.top_right > 0.0f32 || st.radius.bottom_right > 0.0f32 || st.radius.bottom_left > 0.0f32) {
             let tr0 = monotonic_ms()
-            let mut cy = 0i32
-            while cy < layer.height {
-                let mut cx = 0i32
-                while cx < layer.width {
-                    let px = (cx as f32) + 0.5f32
-                    let py = (cy as f32) + 0.5f32
-                    let mut rr = st.radius.top_left
-                    let midx = lrect.x + lrect.width / 2.0f32
-                    let midy = lrect.y + lrect.height / 2.0f32
-                    if px < midx {
-                        if py < midy { rr = st.radius.top_left } else { rr = st.radius.bottom_left }
-                    } else {
-                        if py < midy { rr = st.radius.top_right } else { rr = st.radius.bottom_right }
-                    }
-                    rr = rr * scale
-                    let cov = rounded_coverage(px, py, &lrect, rr)
-                    if cov < 1.0f32 {
-                        let di = (((cy as i64) * (layer.width as i64) + (cx as i64)) * 4i64) as usize
-                        let mut na = ((layer.pixels[di + 3usize] as f32) * cov) as i32
-                        if na < 0 { na = 0 }
-                        if na > 255 { na = 255 }
-                        layer.pixels[di + 3usize] = na as u8
-                    }
-                    cx = cx + 1i32
-                }
-                cy = cy + 1i32
-            }
+            layer_round_mask(&mut layer, &lrect, &st.radius, scale)
             prof_round_ms = prof_round_ms + (monotonic_ms() - tr0)
         }
         let tl_comp0 = monotonic_ms()

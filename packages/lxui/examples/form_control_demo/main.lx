@@ -65,7 +65,11 @@ fn main() {
     let normal = form_input_box(&ic, "", "搜索命令", "search", false, false)
     let hovered = form_input_box(&ic, "", "搜索命令", "search", true, false)
     let focused = form_input_box(&ic, "main.lx", "搜索命令", "search", false, true)
-    check(normal.children.len() == 2usize && focused.children.len() == 4usize, "input children with clear")
+    check(normal.children.len() == 4usize && focused.children.len() == 4usize, "input children stay stable for clear slot")
+    match &normal.children[3usize].children[0usize].text_color {
+        Some(c) => check(c.a == 0.0f32, "input empty clear icon hidden"),
+        None => check(false, "input empty clear icon color missing"),
+    }
     // 清空按钮 hover 态：容器显示悬停底色，图标改用提亮前景色；非悬停态无底色。
     let mut has_idle_bg = false
     match &focused.children[3usize].style.background {
@@ -113,6 +117,14 @@ fn main() {
     ic_noclear.w = 240.0f32
     let noclear = form_input_box(&ic_noclear, "main.lx", "搜索命令", "search", false, false)
     check(noclear.children.len() == 2usize, "input clearable false hides clear")
+    let mut ic_hidden = ic0
+    ic_hidden.clear_visible = false
+    let hidden_clear = form_input_box(&ic_hidden, "main.lx", "搜索命令", "search", false, false)
+    check(hidden_clear.children.len() == 4usize, "input clear_visible false keeps stable slot")
+    match &hidden_clear.children[3usize].children[0usize].text_color {
+        Some(c) => check(c.a == 0.0f32, "input clear_visible false hides icon"),
+        None => check(false, "input clear_visible false icon color missing"),
+    }
     let mut field_kids: Vec<Widget> = Vec::new()
     field_kids.push(normal)
     field_kids.push(hovered)
