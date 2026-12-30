@@ -105,6 +105,13 @@ pub fn chrome_hover_at_window(ed: &Editor, x: f32, y: f32, width: f32): i32 {
     return chrome_hover_at(ed, x, y)
 }
 
+/// 全局菜单打开时仍同步顶栏胶囊 hover（菜单模态分支会吞掉普通 MOUSE_MOVE，
+/// 若不更新会让其它胶囊 hover 无反馈，或切到另一菜单后残留旧胶囊高亮）。
+pub fn sync_global_menu_chrome_hover(ed: &mut Editor, x: f32, y: f32, width: f32): bool {
+    let region = chrome_hover_at_window(ed, x, y, width)
+    return ed.set_chrome_hover(region)
+}
+
 /// 顶栏 hover 区域（0=无，1=折叠按钮，2=+ 按钮，3=Git 视图，4=文件视图，5/6=全局项目/分支胶囊，7=运行，8=设置）。
 pub fn chrome_hover_at(ed: &Editor, x: f32, y: f32): i32 {
     let global_chip = global_bar_chip_hit(ed, x, y)

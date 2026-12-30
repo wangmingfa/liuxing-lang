@@ -391,3 +391,5 @@ EAD
 - **分词搜索支持缩写与子序列（2026-12-30）**：`token_search.lx` 单 token 匹配升级为连续子串优先，其次词段首字母缩写（`-`/`_`/`/`/`.`/空格/`:`/`@`/`+` 分隔与 camelCase 边界，`flt` 命中 `fix-last-time`，高亮 `f`/`l`/`t`），最后一般子序列模糊匹配（`fx` 命中 `fix-last-time`）；分支菜单过滤与高亮自动复用；`interaction_check::check_token_search`/`check_global_bar` 增加缩写过滤与高亮回归，设计稿见 §124。
 
 - **分支菜单行间距生效修复（2026-12-30）**：`container` DSL 的默认 `gap=0` 会覆盖 `Style.gap`，导致分组标题箭头与文字、子项勾选槽位与文字实际间距为 0（上一轮 12pt 箭头与 8pt 间距中的 gap 实际未生效）；改为在 `gap` 属性上显式设置（分组标题 8pt、子项 4pt），修复折叠态 `chevron_right` 贴字问题并保持展开/折叠标题文字对齐。
+
+- **全局菜单打开期间顶栏胶囊 hover 同步（2026-12-30）**：分支/项目下拉菜单打开时，菜单模态分支也会同步 `chrome_hover`（`view::chrome::controls::sync_global_menu_chrome_hover`），移到另一枚胶囊会显示 hover 反馈；点击另一胶囊切换菜单后旧胶囊高亮立即清除，不再出现旧菜单胶囊残留 hover。`view::chrome::global_bar` 的 `global_bar_project_hovered`/`global_bar_branch_hovered` 统一渲染与回归判定，`interaction_check::check_global_bar` 覆盖跨胶囊 hover 与切换后残留清理。

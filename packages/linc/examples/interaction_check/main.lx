@@ -421,6 +421,12 @@ use linc::view::chrome::global_bar::global_bar_project_text
 use linc::view::layout::CHROME_H
 use linc::view::layout::GLOBAL_BAR_CENTER_Y
 use linc::view::layout::GLOBAL_BAR_H
+use linc::view::chrome::controls::sync_global_menu_chrome_hover
+use linc::view::chrome::controls::CHROME_HOVER_GLOBAL_BRANCH
+use linc::view::chrome::controls::CHROME_HOVER_GLOBAL_PROJECT
+use linc::view::chrome::controls::CHROME_HOVER_NONE
+use linc::view::chrome::global_bar::global_bar_project_hovered
+use linc::view::chrome::global_bar::global_bar_branch_hovered
 use linc::view::layout::chrome_center_y
 use linc::view::chrome::controls::CHROME_TOGGLE_X
 use linc::view::chrome::controls::CHROME_TOGGLE_SIZE
@@ -8109,6 +8115,19 @@ fn check_global_bar() {
     assert(global_menu_click_forwards(&ged, 0i32, branch_pt_x, chip_pt_y, w, h))
     assert(!global_menu_click_forwards(&ged, 0i32, proj_pt_x, chip_pt_y, w, h))
     assert(global_menu_click_forwards(&ged, 1i32, 420.0f32, 300.0f32, w, h))
+    // 菜单打开期间顶栏胶囊 hover 仍跟随指针：分支菜单打开时移到项目胶囊应出现 hover；
+    // 点击项目胶囊切到项目菜单后，旧的分支胶囊 hover 必须清除，不能两枚同时高亮。
+    assert(ged.open_global_menu(1i32, gr.3, GLOBAL_BAR_H))
+    ged.chrome_hover = CHROME_HOVER_GLOBAL_BRANCH
+    assert(sync_global_menu_chrome_hover(&mut ged, proj_pt_x, chip_pt_y, w))
+    assert(ged.chrome_hover == CHROME_HOVER_GLOBAL_PROJECT)
+    assert(global_bar_project_hovered(&ged) && global_bar_branch_hovered(&ged))
+    assert(ged.open_global_menu(0i32, gr.0, GLOBAL_BAR_H))
+    assert(global_bar_project_hovered(&ged) && !global_bar_branch_hovered(&ged))
+    // 指针移入菜单/编辑区后清空顶栏 hover（打开中的项目菜单本身继续保持高亮）。
+    assert(sync_global_menu_chrome_hover(&mut ged, proj_pt_x, 200.0f32, w))
+    assert(ged.chrome_hover == CHROME_HOVER_NONE)
+    assert(global_bar_project_hovered(&ged) && !global_bar_branch_hovered(&ged))
     assert(ged.open_global_menu(1i32, gr.3, GLOBAL_BAR_H))
     assert(ged.global_menu.menu_w == GLOBAL_MENU_W)
     assert(ged.has_pending_async_jobs())

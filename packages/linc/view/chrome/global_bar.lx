@@ -144,6 +144,16 @@ fn global_chip_widget(label: str, icon_name: str, left: f32, w: f32, hovered: bo
     return single(ui`<container direction="row" absolute left="${left}" top="${GLOBAL_CHIP_TOP}" w="${w}" h="${GLOBAL_CHIP_H}" pl="8" pr="6" gap="5" items_center rounded="6" bg="${bg}">...${kids}</container>`)
 }
 
+/// 全局项目胶囊是否处于 hover/打开态。
+pub fn global_bar_project_hovered(ed: &Editor): bool {
+    return ed.chrome_hover == CHROME_HOVER_GLOBAL_PROJECT || (ed.global_menu.open && ed.global_menu.tab_index == 0i32)
+}
+
+/// 全局分支胶囊是否处于 hover/打开态。
+pub fn global_bar_branch_hovered(ed: &Editor): bool {
+    return ed.chrome_hover == CHROME_HOVER_GLOBAL_BRANCH || (ed.global_menu.open && ed.global_menu.tab_index == 1i32)
+}
+
 /// 全局顶栏控件：背景与分隔线 + 项目/分支胶囊 + 右上角运行/设置按钮；
 /// `x_shift` 供侧栏折叠动画按虚拟宽底图定位，`win_w` 为真实窗口宽（右上按钮按窗口右缘对齐）。
 pub fn build_global_bar_window(ed: &Editor, theme: &Theme, width: f32, x_shift: f32, win_w: f32): Widget {
@@ -152,8 +162,8 @@ pub fn build_global_bar_window(ed: &Editor, theme: &Theme, width: f32, x_shift: 
     let mut kids: Vec<Widget> = Vec::new()
     kids.push(single(ui`<boxed absolute left="0" top="0" w="${width}" h="${GLOBAL_BAR_H}" bg="${bar_bg}"/>`))
     kids.push(single(ui`<boxed absolute left="0" top="${GLOBAL_BAR_H - 1.0f32}" w="${width}" h="1" bg="${theme.border}"/>`))
-    let project_hover = ed.chrome_hover == CHROME_HOVER_GLOBAL_PROJECT || (ed.global_menu.open && ed.global_menu.tab_index == 0i32)
-    let branch_hover = ed.chrome_hover == CHROME_HOVER_GLOBAL_BRANCH || (ed.global_menu.open && ed.global_menu.tab_index == 1i32)
+    let project_hover = global_bar_project_hovered(ed)
+    let branch_hover = global_bar_branch_hovered(ed)
     kids.push(global_chip_widget(global_bar_project_label(ed), "folder", r.0 + x_shift, r.2, project_hover, true, theme))
     kids.push(global_chip_widget(global_bar_branch_label(ed), "git_branch", r.3 + x_shift, r.5, branch_hover, false, theme))
 

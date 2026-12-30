@@ -115,6 +115,7 @@ use @view::scroll::SCROLL_HOVER_TERMINAL
 use @view::chrome::controls::chrome_drag_at
 use @view::chrome::controls::chrome_hover_at
 use @view::chrome::controls::chrome_hover_at_window
+use @view::chrome::controls::sync_global_menu_chrome_hover
 use @view::chrome::global_bar::global_bar_chip_rects
 use @view::chrome::global_bar::global_bar_traffic_light_y
 use @view::chrome::tabs::tab_close_hit
@@ -1223,6 +1224,10 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         let ww = st.cur_w as f32
         let wh = st.cur_h as f32
         let mut menu_changed = false
+        // 菜单打开期间仍让顶栏胶囊 hover 跟随指针：移到另一胶囊有反馈，切菜单后不残留旧胶囊高亮。
+        if sync_global_menu_chrome_hover(&mut st.ed, mx, my, ww) {
+            menu_changed = true
+        }
         if mkind == MOUSE_MOVE {
             if st.ed.global_menu.scrollbar.dragging {
                 if st.ed.global_menu_scrollbar_drag_to(my, ww, wh) {
