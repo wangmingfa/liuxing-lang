@@ -300,27 +300,35 @@ fn run_script_step(ed: &mut Editor, k: str) {
         },
         "GitStatus" => {
             let _ = ed.dispatch_action("git_status")
+            let _ = ed.wait_async_jobs(10000i64)
         },
         "GitDiff" => {
             let _ = ed.dispatch_action("git_diff")
+            let _ = ed.wait_async_jobs(10000i64)
         },
         "GitStage" => {
             let _ = ed.dispatch_action("git_stage")
+            let _ = ed.wait_async_jobs(10000i64)
         },
         "GitCommitPrompt" => {
             let _ = ed.dispatch_action("git_commit")
+            let _ = ed.wait_async_jobs(10000i64)
         },
         "GitHistory" => {
             let _ = ed.dispatch_action("git_history")
+            let _ = ed.wait_async_jobs(10000i64)
         },
         "GitRefresh" => {
             let _ = ed.dispatch_action("git_refresh")
+            let _ = ed.wait_async_jobs(10000i64)
         },
         _ if k.starts_with("GitCommit:") => {
             let rest = k[10..]
             let _ = ed.dispatch_action("git_commit")
+            let _ = ed.wait_async_jobs(10000i64)
             let _ = ed.palette_type_text(rest)
             let _ = ed.palette_accept()
+            let _ = ed.wait_async_jobs(10000i64)
         },
         "PreviewToggle" => {
             let _ = ed.dispatch_action("preview_toggle")

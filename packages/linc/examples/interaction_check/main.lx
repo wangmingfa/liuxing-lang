@@ -4129,6 +4129,7 @@ fn check_git_integration() {
     let r = run_shell(init_cmd) or { let _ = e; panic("unexpected error") }
     assert(r.code == 0i64)
     let mut ed = Editor::new(tmp)
+    pump_editor_async(&mut ed)
     assert(ed.git.available && ed.git.branch.len() > 0usize)
     let _ = ed.open_file(tmp + "/a.lx") or { let _ = e; panic("open failed") }
     ed.ensure_git_blame()
@@ -4137,10 +4138,12 @@ fn check_git_integration() {
     assert(blame_open.starts_with("linc, ") && blame_open.contains("· init"))
     let _ = write_text(tmp + "/a.lx", "one\ntwo\nthree\n") or { let _ = e; panic("unexpected error") }
     assert(ed.dispatch_action("git_status"))
+    pump_editor_async(&mut ed)
     assert(ed.palette_kind == PALETTE_GIT_STATUS && ed.palette_items.len() == 1usize)
     assert(ed.git_status_entries[0].path == "a.lx")
     let _ = ed.key_escape()
     assert(ed.dispatch_action("git_diff"))
+    pump_editor_async(&mut ed)
     assert(ed.palette_kind == PALETTE_GIT_DIFF && ed.git_diff_lines.len() > 0usize)
     let mut has_added = false
     let mut i = 0usize
@@ -4153,14 +4156,18 @@ fn check_git_integration() {
     assert(has_added)
     let _ = ed.key_escape()
     assert(ed.dispatch_action("git_stage"))
+    pump_editor_async(&mut ed)
     assert(git_staged_count(&ed.git) == 1i64)
     assert(ed.dispatch_action("git_commit"))
+    pump_editor_async(&mut ed)
     assert(ed.palette_kind == PALETTE_COMMIT)
     assert(ed.palette_type_text("second"))
     assert(ed.palette_accept())
+    pump_editor_async(&mut ed)
     assert(ed.palette_kind == PALETTE_NONE && git_staged_count(&ed.git) == 0i64)
     assert(ed.status == "Committed: second")
     assert(ed.dispatch_action("git_history"))
+    pump_editor_async(&mut ed)
     assert(ed.palette_kind == PALETTE_GIT_HISTORY && ed.palette_items.len() == 2usize)
     // 文件历史 Enter：按选中提交（含筛选后的可见行）打开底部 Git 日志面板并定位到具体提交。
     assert(ed.palette_items[1].contains("init"))
@@ -4201,6 +4208,7 @@ fn check_git_integration() {
     assert(!ed.git_log_filter_focus && ed.git_log_visible)
     // 重新打开文件历史并直接对未筛选的第二行按 Enter，同样定位到旧提交。
     assert(ed.dispatch_action("git_history"))
+    pump_editor_async(&mut ed)
     assert(ed.palette_kind == PALETTE_GIT_HISTORY && ed.palette_items.len() == 2usize)
     assert(ed.palette_move(1i64))
     assert(ed.palette_accept())
@@ -4414,10 +4422,12 @@ fn check_scm_commit_panel() {
     let r = run_shell("cd '" + tmp + "' && git add a.lx; echo __LINC_EXIT__$?") or { let _ = e; panic("unexpected error") }
     assert(r.code == 0i64)
     ed.refresh_git()
+    pump_editor_async(&mut ed)
     assert(ed.scm_commit.focus_at(0usize, false, 1i32))
     assert(handle_key_event(&mut ed, 0, false, false, false, true, "a"))
     assert(handle_key_event(&mut ed, 0, false, false, false, false, "feat: scm commit"))
     assert(ed.scm_commit_submit(false))
+    pump_editor_async(&mut ed)
     let commits1 = git_log_full(tmp, 2i64)
     assert(ed.scm_commit.text.len() == 0usize && ed.status == "Committed: feat: scm commit")
     assert(commits1.len() == 2usize && commits1[0].subject == "feat: scm commit")
@@ -4428,6 +4438,7 @@ fn check_scm_commit_panel() {
     let r = run_shell("cd '" + tmp + "' && git add a.lx; echo __LINC_EXIT__$?") or { let _ = e; panic("unexpected error") }
     assert(r.code == 0i64)
     ed.refresh_git()
+    pump_editor_async(&mut ed)
     assert(ed.scm_commit.focus_at(0usize, false, 1i32))
     assert(handle_key_event(&mut ed, 0, false, false, false, true, "a"))
     assert(handle_key_event(&mut ed, 0, false, false, false, false, "feat: scm push"))
@@ -4875,6 +4886,7 @@ fn check_git_panels() {
     // 内联 blame 命中与点击：光标行行尾 4 空格后的标注区域返回 InlineBlame。
     let _ = ed.open_file(tmp + "/a.lx") or { let _ = e; panic("open failed") }
     ed.refresh_git()
+    pump_editor_async(&mut ed)
     ed.ensure_git_blame()
     let _ = ed.set_viewport_lines(viewport_lines_for_ed(&ed, h));
     let btext = ed.current_inline_blame()
@@ -8734,6 +8746,7 @@ fn check_global_bar() {
     let ir = run_shell(init) or { let _ = e; panic("unexpected error") }
     assert(ir.code == 0i64)
     let mut ged = Editor::new(tmp)
+    pump_editor_async(&mut ged)
     assert(ged.git.available && ged.git.branch == "side")
     assert(global_bar_branch_text(&ged) == "side")
     let gr = global_bar_chip_rects(&ged)
@@ -9341,6 +9354,7 @@ fn check_global_bar() {
     assert(staged.code == 0i64)
     assert(ged.open_global_menu(1i32, gr.3, GLOBAL_BAR_H))
     assert(ged.global_menu_execute(GLOBAL_MENU_ACT_COMMIT))
+    pump_editor_async(&mut ged)
     assert(!ged.global_menu.open && ged.palette_kind == PALETTE_COMMIT && ged.is_palette_open())
     assert(ged.close_palette())
     assert(ged.open_global_menu(1i32, gr.3, GLOBAL_BAR_H))
@@ -9391,6 +9405,7 @@ fn check_global_bar() {
     let nir = run_shell(ninit) or { let _ = e; panic("unexpected error") }
     assert(nir.code == 0i64)
     let mut ned = Editor::new(ntmp)
+    pump_editor_async(&mut ned)
     assert(ned.git.available && ned.git.branch.len() > 0usize)
     let nr = global_bar_chip_rects(&ned)
     assert(ned.open_global_menu(1i32, nr.3, GLOBAL_BAR_H))

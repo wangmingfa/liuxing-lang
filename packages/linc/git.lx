@@ -241,6 +241,11 @@ fn git_shell_command(root: str, args: str): str {
     return cmd
 }
 
+fn shell_script_command(root: str, body: str): str {
+    let cmd = "cd " + sh_quote(root) + " || { echo \"cd failed\"; echo __LINC_EXIT__1; exit 1; }; " + body + "; echo __LINC_EXIT__$?"
+    return cmd
+}
+
 fn run_git(root: str, args: str): GitCommandResult raise str {
     return run_shell(git_shell_command(root, args))
 }
@@ -562,35 +567,44 @@ pub fn git_commit(root: str, message: str) raise str {
     }
 }
 
-/// 读取文件（rel 为空则整个仓库）最近提交历史，最多 30 条。
-pub fn git_log(root: str, rel: str): Vec<GitCommit> {
+fn git_log_args(rel: str): str {
     let mut args = "log --no-color --format=%h%x09%ad%x09%s --date=short -n 30"
     if rel.len() > 0 {
         args = args + " -- " + sh_quote(rel)
     }
+    return args
+}
+
+fn parse_git_log_output(output: str): Vec<GitCommit> {
     let mut out: Vec<GitCommit> = Vec::new()
-    let r_opt: GitCommandResult? = run_git(root, args) or { let _ = e; None }
+    let lines: Vec<str> = output.split("\n").collect()
+    let mut i = 0usize
+    while i < lines.len() {
+        let line = lines[i].trim_end()
+        if line.len() > 0 {
+            let parts: Vec<str> = line.split("\t").collect()
+            if parts.len() >= 3usize {
+                out.push(GitCommit { hash: parts[0], date: parts[1], subject: parts[2] })
+            }
+        }
+        i = i + 1usize
+    }
+    return out
+}
+
+/// 读取文件（rel 为空则整个仓库）最近提交历史，最多 30 条。
+pub fn git_log(root: str, rel: str): Vec<GitCommit> {
+    let r_opt: GitCommandResult? = run_git(root, git_log_args(rel)) or { let _ = e; None }
     match r_opt {
         Some(r) => {
             if r.code != 0i64 {
-                return out
+                return Vec::new()
             }
-            let lines: Vec<str> = r.output.split("\n").collect()
-            let mut i = 0usize
-            while i < lines.len() {
-                let line = lines[i].trim_end()
-                if line.len() > 0 {
-                    let parts: Vec<str> = line.split("\t").collect()
-                    if parts.len() >= 3usize {
-                        out.push(GitCommit { hash: parts[0], date: parts[1], subject: parts[2] })
-                    }
-                }
-                i = i + 1usize
-            }
+            return parse_git_log_output(r.output)
         }
         None => {}
     }
-    return out
+    return Vec::new()
 }
 
 pub fn git_commit_label(c: GitCommit): str {
@@ -1217,6 +1231,59 @@ pub fn parse_git_status_shell(text: str): GitStatus {
         return empty_git_status()
     }
     return parse_git_status(r.output)
+}
+
+/// 异步差异命令：非暂存模式下若工作区 diff 为空，自动回退到未跟踪文件的 `--no-index` 差异。
+pub fn git_diff_command(root: str, rel: str, staged: bool): str {
+    let rq = sh_quote(rel)
+    if staged {
+        return git_shell_command(root, "diff --no-color --cached -- " + rq)
+    }
+    let body = "out=$(git diff --no-color -- " + rq + " 2>&1); rc=$?; if [ $rc -ne 0 ]; then printf '%s' \"$out\"; false; elif [ -z \"$out\" ] && ! git ls-files --error-unmatch -- " + rq + " >/dev/null 2>&1; then git diff --no-color --no-index -- /dev/null " + rq + " 2>&1 || true; else printf '%s' \"$out\"; fi"
+    return shell_script_command(root, body)
+}
+
+pub fn parse_git_diff_shell(text: str): str {
+    let r = parse_shell_output(text)
+    return r.output
+}
+
+/// 异步暂存/取消暂存命令与解析（unstage 在无 HEAD 时回退 `rm --cached`）。
+pub fn git_stage_command(root: str, rel: str): str {
+    return git_shell_command(root, "add -- " + sh_quote(rel))
+}
+
+pub fn git_unstage_command(root: str, rel: str): str {
+    let rq = sh_quote(rel)
+    let body = "git reset -q HEAD -- " + rq + " 2>&1 || git rm --cached -q -- " + rq + " 2>&1"
+    return shell_script_command(root, body)
+}
+
+pub fn parse_git_stage_shell(text: str): GitCommandResult {
+    return parse_shell_output(text)
+}
+
+/// 异步提交命令与解析。
+pub fn git_commit_command(root: str, message: str): str {
+    let trimmed = message.trim()
+    return git_shell_command(root, "commit -m " + sh_quote(trimmed))
+}
+
+pub fn parse_git_commit_shell(text: str): GitCommandResult {
+    return parse_shell_output(text)
+}
+
+/// 异步文件历史命令与解析（与同步 `git_log` 同口径）。
+pub fn git_log_command(root: str, rel: str): str {
+    return git_shell_command(root, git_log_args(rel))
+}
+
+pub fn parse_git_log_shell(text: str): Vec<GitCommit> {
+    let r = parse_shell_output(text)
+    if r.code != 0i64 {
+        return Vec::new()
+    }
+    return parse_git_log_output(r.output)
 }
 
 /// 异步工作树列表命令：先输出 toplevel，再用哨兵分隔 porcelain 列表。

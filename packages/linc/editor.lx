@@ -204,13 +204,22 @@ use @git::parse_git_latest_commit_shell
 use @git::find_git_file
 use @git::git_abs_path
 use @git::git_commit
+use @git::git_commit_command
+use @git::parse_git_commit_shell
 use @git::git_commit_label
 use @git::git_diff_lines
 use @git::git_diff_text
+use @git::git_diff_command
+use @git::parse_git_diff_shell
 use @git::git_file_label
 use @git::git_log
+use @git::git_log_command
+use @git::parse_git_log_shell
 use @git::git_repo_detect
 use @git::git_stage
+use @git::git_stage_command
+use @git::git_unstage_command
+use @git::parse_git_stage_shell
 use @git::git_status
 use @git::git_status_summary
 use @git::git_unstage
@@ -468,6 +477,12 @@ const GIT_TASK_STATUS: str = "git/status"
 const GIT_TASK_WORKTREES: str = "git/worktrees"
 const GIT_TASK_STASHES: str = "git/stashes"
 const GIT_TASK_LATEST: str = "git/latest"
+/// 普通编辑器状态刷新/交互动作异步任务 key（与 Source Control 批量刷新分开，避免 pending 计数串扰）。
+const GIT_TASK_REFRESH_STATUS: str = "git/refresh_status"
+const GIT_TASK_STAGE: str = "git/stage"
+const GIT_TASK_COMMIT: str = "git/commit"
+const GIT_TASK_DIFF: str = "git/diff"
+const GIT_TASK_HISTORY: str = "git/history"
 /// 全局顶栏项目/分支菜单异步任务 key。
 const GIT_TASK_GLOBAL_BRANCHES: str = "git/global_branches"
 const GIT_TASK_GLOBAL_CHECKOUT: str = "git/global_checkout"
@@ -1064,6 +1079,21 @@ pub struct Editor {
     pub git_log_load_error: str,
     pub git_log_detail_pending_hash: str,
     pub git_log_pending_open_hash: str,
+    /// 普通 Git 操作异步 pending 状态（状态刷新/暂存/提交/diff/历史）。
+    pub git_status_loading: bool,
+    pub git_refresh_notify: bool,
+    pub git_pending_commit_prompt: bool,
+    pub git_pending_scm_commit: bool,
+    pub git_pending_scm_push: bool,
+    pub git_commit_pending: bool,
+    pub git_commit_pending_msg: str,
+    pub git_commit_pending_from_palette: bool,
+    pub git_commit_pending_from_scm: bool,
+    pub git_commit_pending_push: bool,
+    pub git_stage_pending_rel: str,
+    pub git_stage_pending_stage: bool,
+    pub git_diff_pending: bool,
+    pub git_history_pending: bool,
     /// 内联 blame 悬停提示（Winc hover 完整提交信息），坐标由 app 鼠标移动更新。
     pub inline_blame_hover_hash: str,
     pub inline_blame_hover_text: str,
@@ -1319,20 +1349,169 @@ fn on_git_blame(ed: &mut Editor, out: lxui::task::TaskOutcome<lxui::task::Proces
     }
 }
 
+/// 把异步 status 结果落回编辑器；若源码管理面板正打开则同步刷新列表与页脚。
+fn apply_git_status_result(ed: &mut Editor, st: GitStatus) {
+    ed.git = st
+    ed.git_status_loading = false
+    if ed.palette_kind == PALETTE_GIT_STATUS {
+        ed.palette_refresh()
+        ed.status = "Source Control: " + git_status_summary(&ed.git)
+    }
+    if ed.git_refresh_notify {
+        ed.git_refresh_notify = false
+        ed.status = "Git: " + git_status_summary(&ed.git)
+    }
+}
+
 fn on_git_status(ed: &mut Editor, out: lxui::task::TaskOutcome<lxui::task::ProcessOutput>) {
     match out {
         TaskOutcome::Ok(o) => {
             if o.code == 0i64 {
-                ed.git = parse_git_status_shell(o.stdout)
+                apply_git_status_result(ed, parse_git_status_shell(o.stdout))
             } else {
-                ed.git = empty_git_status()
+                apply_git_status_result(ed, empty_git_status())
             }
         },
-        TaskOutcome::Failed(_) => { ed.git = empty_git_status() },
+        TaskOutcome::Failed(_) => { apply_git_status_result(ed, empty_git_status()) },
         TaskOutcome::Cancelled => {},
-        TaskOutcome::TimedOut => { ed.git = empty_git_status() }
+        TaskOutcome::TimedOut => { apply_git_status_result(ed, empty_git_status()) }
     }
     ed.finish_git_scm_job()
+}
+
+/// 普通状态刷新任务（Editor::new / refresh_git / 保存后 / 交互动作前）：落地后处理等待状态结果的 UI 意图。
+fn on_git_refresh_status(ed: &mut Editor, out: lxui::task::TaskOutcome<lxui::task::ProcessOutput>) {
+    match out {
+        TaskOutcome::Ok(o) => {
+            if o.code == 0i64 {
+                apply_git_status_result(ed, parse_git_status_shell(o.stdout))
+            } else {
+                apply_git_status_result(ed, empty_git_status())
+            }
+        },
+        TaskOutcome::Failed(_) => { apply_git_status_result(ed, empty_git_status()) },
+        TaskOutcome::Cancelled => {},
+        TaskOutcome::TimedOut => { apply_git_status_result(ed, empty_git_status()) }
+    }
+    ed.apply_git_status_pending_actions()
+}
+
+fn on_git_stage(ed: &mut Editor, out: lxui::task::TaskOutcome<lxui::task::ProcessOutput>) {
+    let rel = ed.git_stage_pending_rel
+    let make_staged = ed.git_stage_pending_stage
+    let prefix_ok = if make_staged { "Staged: " } else { "Unstaged: " }
+    let prefix_err = if make_staged { "Stage failed: " } else { "Unstage failed: " }
+    match out {
+        TaskOutcome::Ok(o) => {
+            let r = parse_git_stage_shell(o.stdout)
+            if r.code == 0i64 {
+                ed.status = prefix_ok + rel
+                ed.refresh_git()
+            } else {
+                let mut msg = git_output_first_line(r.output)
+                if msg.len() == 0usize {
+                    msg = "未知错误"
+                }
+                ed.status = prefix_err + msg
+            }
+        },
+        TaskOutcome::Failed(_) => { ed.status = prefix_err + "后台任务失败" },
+        TaskOutcome::Cancelled => {},
+        TaskOutcome::TimedOut => { ed.status = prefix_err + "超时" }
+    }
+}
+
+fn on_git_commit(ed: &mut Editor, out: lxui::task::TaskOutcome<lxui::task::ProcessOutput>) {
+    let msg = ed.git_commit_pending_msg
+    let from_palette = ed.git_commit_pending_from_palette
+    let from_scm = ed.git_commit_pending_from_scm
+    let push = ed.git_commit_pending_push
+    ed.git_commit_pending = false
+    ed.git_commit_pending_msg = ""
+    ed.git_commit_pending_from_palette = false
+    ed.git_commit_pending_from_scm = false
+    ed.git_commit_pending_push = false
+    match out {
+        TaskOutcome::Ok(o) => {
+            let r = parse_git_commit_shell(o.stdout)
+            if r.code == 0i64 {
+                if from_palette && ed.palette_kind == PALETTE_COMMIT {
+                    let _ = ed.close_palette()
+                }
+                if from_scm {
+                    ed.scm_commit.clear()
+                }
+                ed.status = "Committed: " + msg
+                ed.refresh_git()
+                if push {
+                    let _ = ed.schedule_global_project_push()
+                }
+            } else {
+                let mut err = git_output_first_line(r.output)
+                if err.len() == 0usize {
+                    err = "未知错误"
+                }
+                ed.status = "Commit failed: " + err
+            }
+        },
+        TaskOutcome::Failed(_) => { ed.status = "Commit failed: 后台任务失败" },
+        TaskOutcome::Cancelled => {},
+        TaskOutcome::TimedOut => { ed.status = "Commit failed: 超时" }
+    }
+}
+
+fn on_git_diff(ed: &mut Editor, out: lxui::task::TaskOutcome<lxui::task::ProcessOutput>) {
+    let path = ed.git_diff_path
+    ed.git_diff_pending = false
+    match out {
+        TaskOutcome::Ok(o) => {
+            let lines = git_diff_lines(parse_git_diff_shell(o.stdout))
+            if lines.len() == 0usize {
+                if ed.palette_kind == PALETTE_GIT_DIFF {
+                    let _ = ed.close_palette()
+                }
+                ed.status = "No diff for " + path
+            } else {
+                ed.git_diff_lines = lines
+                if ed.palette_kind == PALETTE_GIT_DIFF {
+                    ed.palette_refresh()
+                }
+                ed.status = "Diff: " + path
+            }
+        },
+        TaskOutcome::Failed(_) => {
+            if ed.palette_kind == PALETTE_GIT_DIFF {
+                let _ = ed.close_palette()
+            }
+            ed.status = "Diff failed: " + path
+        },
+        TaskOutcome::Cancelled => {},
+        TaskOutcome::TimedOut => {
+            if ed.palette_kind == PALETTE_GIT_DIFF {
+                let _ = ed.close_palette()
+            }
+            ed.status = "Diff timeout: " + path
+        }
+    }
+}
+
+fn on_git_history(ed: &mut Editor, out: lxui::task::TaskOutcome<lxui::task::ProcessOutput>) {
+    let path = ed.git_history_path
+    ed.git_history_pending = false
+    match out {
+        TaskOutcome::Ok(o) => {
+            let commits = parse_git_log_shell(o.stdout)
+            if commits.len() == 0usize {
+                ed.status = "No history for " + path
+            } else {
+                ed.git_history = commits
+                ed.show_git_history_palette()
+            }
+        },
+        TaskOutcome::Failed(_) => { ed.status = "History failed: " + path },
+        TaskOutcome::Cancelled => {},
+        TaskOutcome::TimedOut => { ed.status = "History timeout: " + path }
+    }
 }
 
 fn on_git_worktrees(ed: &mut Editor, out: lxui::task::TaskOutcome<lxui::task::ProcessOutput>) {
@@ -1388,13 +1567,10 @@ impl Editor {
         // 全局任务队列单所有者：新建 Editor 时取消旧实例遗留任务，避免回调落到新实例/测试下一个 Editor。
         g_linc_tasks.cancel_all()
         ensure_async_process_backend()
-        let mut initial_git = empty_git_status()
-        if git_repo_detect(root) {
-            initial_git = git_status(root)
-        }
+        let initial_git = empty_git_status()
         let mut initial_terminals: Vec<TerminalPanel> = Vec::new()
         initial_terminals.push(terminal_panel_new())
-        return Editor {
+        let mut ed = Editor {
             workspace: Workspace::new(root),
             docs: Vec::new(),
             viewport_top: 0usize,
@@ -1565,6 +1741,20 @@ impl Editor {
             git_log_load_error: "",
             git_log_detail_pending_hash: "",
             git_log_pending_open_hash: "",
+            git_status_loading: false,
+            git_refresh_notify: false,
+            git_pending_commit_prompt: false,
+            git_pending_scm_commit: false,
+            git_pending_scm_push: false,
+            git_commit_pending: false,
+            git_commit_pending_msg: "",
+            git_commit_pending_from_palette: false,
+            git_commit_pending_from_scm: false,
+            git_commit_pending_push: false,
+            git_stage_pending_rel: "",
+            git_stage_pending_stage: false,
+            git_diff_pending: false,
+            git_history_pending: false,
             inline_blame_hover_hash: "",
             inline_blame_hover_text: "",
             inline_blame_hover_x: 0.0f32,
@@ -1590,6 +1780,10 @@ impl Editor {
             remote: sftp_new(),
             remote_hosts: Vec::new(),
         }
+        if git_repo_detect(root) {
+            ed.schedule_git_status_refresh()
+        }
+        return ed
     }
 
     fn refresh_tree(&mut self) {
@@ -4733,7 +4927,7 @@ impl Editor {
         {
             let saved_path = self.docs[idx].path
             self.status = "Saved " + saved_path
-            if self.git.available {
+            if git_repo_detect(self.workspace.root) {
                 self.refresh_git()
             }
             if self.lsp_enabled {
@@ -4765,7 +4959,7 @@ impl Editor {
             remember_doc(&mut self.watcher, path)
             self.refresh_tree()
             self.status = "Saved " + path
-            if self.git.available {
+            if git_repo_detect(self.workspace.root) {
                 self.refresh_git()
             }
             if self.lsp_enabled {
@@ -6373,14 +6567,48 @@ impl Editor {
     }
 
     /// 执行 action：面板打开时只允许关闭面板/主题切换/面板选项，其余忽略。
+    /// 非阻塞刷新 Git 状态/内联 blame/Git 面板：只提交后台任务，绝不在 UI 线程等待子进程。
+    fn invalidate_git_blame_cache(&mut self) {
+        g_linc_tasks.cancel_key(GIT_TASK_BLAME)
+        self.git_blame = empty_git_blame()
+        self.git_blame_base = Vec::new()
+        self.git_blame_path = ""
+        self.git_blame_window_start = 0usize
+        self.git_blame_window_end = 0usize
+    }
+
     fn refresh_git(&mut self) {
-        if git_repo_detect(self.workspace.root) {
-            self.git = git_status(self.workspace.root)
-        } else {
+        if !git_repo_detect(self.workspace.root) {
+            g_linc_tasks.cancel_key(GIT_TASK_REFRESH_STATUS)
+            self.git_status_loading = false
+            self.git_refresh_notify = false
             self.git = empty_git_status()
+            self.invalidate_git_blame_cache()
+            let _ = self.schedule_git_blame()
+            self.refresh_git_panels()
+            return
         }
-        self.refresh_git_blame()
+        if !self.sidebar_git {
+            self.schedule_git_status_refresh()
+        }
+        self.invalidate_git_blame_cache()
+        let _ = self.schedule_git_blame()
         self.refresh_git_panels()
+    }
+
+    /// 仅刷新工作区状态快照（非阻塞）；结果在 `on_git_refresh_status` 落地并处理 pending 意图。
+    fn schedule_git_status_refresh(&mut self) {
+        if !git_repo_detect(self.workspace.root) {
+            g_linc_tasks.cancel_key(GIT_TASK_REFRESH_STATUS)
+            self.git_status_loading = false
+            self.git_refresh_notify = false
+            self.git = empty_git_status()
+            return
+        }
+        g_linc_tasks.cancel_key(GIT_TASK_REFRESH_STATUS)
+        self.git_status_loading = true
+        let cmd = git_status_command(self.workspace.root)
+        let _ = spawn_process_task(&mut g_linc_tasks, cmd, Some(GIT_TASK_REFRESH_STATUS), 0i64, on_git_refresh_status)
     }
 
     /// 重新读取活动文档的逐行 blame；未命名/二进制/远端/非仓库安全跳过。
@@ -6668,6 +6896,25 @@ impl Editor {
         g_linc_tasks.cancel_key(GIT_TASK_WORKTREES)
         g_linc_tasks.cancel_key(GIT_TASK_STASHES)
         g_linc_tasks.cancel_key(GIT_TASK_LATEST)
+        g_linc_tasks.cancel_key(GIT_TASK_REFRESH_STATUS)
+        g_linc_tasks.cancel_key(GIT_TASK_STAGE)
+        g_linc_tasks.cancel_key(GIT_TASK_COMMIT)
+        g_linc_tasks.cancel_key(GIT_TASK_DIFF)
+        g_linc_tasks.cancel_key(GIT_TASK_HISTORY)
+        self.git_status_loading = false
+        self.git_refresh_notify = false
+        self.git_pending_commit_prompt = false
+        self.git_pending_scm_commit = false
+        self.git_pending_scm_push = false
+        self.git_commit_pending = false
+        self.git_commit_pending_msg = ""
+        self.git_commit_pending_from_palette = false
+        self.git_commit_pending_from_scm = false
+        self.git_commit_pending_push = false
+        self.git_stage_pending_rel = ""
+        self.git_stage_pending_stage = false
+        self.git_diff_pending = false
+        self.git_history_pending = false
         self.git_log_loading = false
         self.git_log_branches_loading = false
         self.git_log_load_error = ""
@@ -6872,12 +7119,38 @@ impl Editor {
         self.git_log_detail_loading = false
         self.git_log_detail_pending_hash = ""
         self.git_log_pending_open_hash = ""
+        self.git_status_loading = false
+        self.git_refresh_notify = false
+        self.git_pending_commit_prompt = false
+        self.git_pending_scm_commit = false
+        self.git_pending_scm_push = false
+        self.git_commit_pending = false
+        self.git_commit_pending_msg = ""
+        self.git_commit_pending_from_palette = false
+        self.git_commit_pending_from_scm = false
+        self.git_commit_pending_push = false
+        self.git_stage_pending_rel = ""
+        self.git_stage_pending_stage = false
+        self.git_diff_pending = false
+        self.git_history_pending = false
     }
 
     /// 事件循环每帧调用：非阻塞读完后台上台输出并在 UI 线程回调；返回是否有任务被处理。
     fn poll_async_jobs(&mut self): bool {
         let handled = g_linc_tasks.poll(self, 0i64)
         return handled > 0i64
+    }
+
+    /// 无头 CLI/测试专用：驱动任务队列直到全部完成或超时；GUI 事件循环只调用 `poll_async_jobs`。
+    fn wait_async_jobs(&mut self, timeout_ms: i64): bool {
+        let deadline = monotonic_ms() as i64 + timeout_ms
+        while self.has_pending_async_jobs() && (monotonic_ms() as i64) < deadline {
+            let _ = self.poll_async_jobs()
+            let wait_until = monotonic_ms() as i64 + 1i64
+            while (monotonic_ms() as i64) < wait_until {}
+        }
+        let _ = self.poll_async_jobs()
+        return !self.has_pending_async_jobs()
     }
 
     /// 选择 Git 日志分支筛选（空串=全部分支），重载提交列表并保留/重选提交。
@@ -7132,34 +7405,19 @@ impl Editor {
             self.status = "Commit message is empty"
             return true
         }
-        if !self.git.available {
-            self.refresh_git()
-        }
-        if !self.git.available {
+        if !git_repo_detect(self.workspace.root) {
             self.status = "Not a git repository"
             return true
         }
-        if @git::git_staged_count(&self.git) == 0i64 {
-            self.refresh_git()
-            if @git::git_staged_count(&self.git) == 0i64 {
-                self.status = "Nothing staged to commit"
-                return true
-            }
-        }
-        let root = self.workspace.root
-        git_commit(root, msg) or { {
-                self.status = "Commit failed: " + e
-                return true
-            } }
-        {
-            self.scm_commit.clear()
-            self.refresh_git()
-            self.status = "Committed: " + msg
-            if push {
-                let _ = self.schedule_global_project_push()
-            }
+        if self.git.available && @git::git_staged_count(&self.git) > 0i64 && !g_linc_tasks.slot_pending(GIT_TASK_REFRESH_STATUS) && !g_linc_tasks.slot_pending(GIT_TASK_STAGE) && !g_linc_tasks.slot_pending(GIT_TASK_COMMIT) {
+            self.start_git_commit(msg, false, true, push)
             return true
         }
+        self.git_pending_scm_commit = true
+        self.git_pending_scm_push = push
+        self.schedule_git_status_refresh()
+        self.status = "Source Control: 正在读取状态…"
+        return true
     }
 
     fn git_source_control_action(&mut self): bool {
@@ -7223,8 +7481,7 @@ impl Editor {
     }
 
     fn open_git_status(&mut self): bool {
-        self.refresh_git()
-        if !self.git.available {
+        if !git_repo_detect(self.workspace.root) {
             self.status = "Not a git repository"
             return false
         }
@@ -7239,21 +7496,21 @@ impl Editor {
         self.git_status_entries = Vec::new()
         self.search_hits = Vec::new()
         self.palette_refresh()
-        self.status = "Source Control: " + git_status_summary(&self.git)
+        self.status = "Source Control: 正在读取状态…"
+        self.refresh_git()
         return true
     }
 
     fn open_git_diff_for(&mut self, rel: str, staged: bool): bool {
-        let text = git_diff_text(self.workspace.root, rel, staged)
-        let lines = git_diff_lines(text)
-        if lines.len() == 0usize {
+        if !git_repo_detect(self.workspace.root) {
             self.status = "No diff for " + rel
             return true
         }
         let _ = self.lsp_close_completion()
         self.git_diff_path = rel
         self.git_diff_staged = staged
-        self.git_diff_lines = lines
+        self.git_diff_lines = Vec::new()
+        self.git_diff_pending = true
         self.palette_kind = PALETTE_GIT_DIFF
         self.palette_query = ""
         self.palette_caret = 0usize
@@ -7263,7 +7520,10 @@ impl Editor {
         self.palette_items = Vec::new()
         self.search_hits = Vec::new()
         self.palette_refresh()
-        self.status = "Diff: " + rel
+        self.status = "Diff: " + rel + " (加载中…)"
+        g_linc_tasks.cancel_key(GIT_TASK_DIFF)
+        let cmd = git_diff_command(self.workspace.root, rel, staged)
+        let _ = spawn_process_task(&mut g_linc_tasks, cmd, Some(GIT_TASK_DIFF), 0i64, on_git_diff)
         return true
     }
 
@@ -7288,17 +7548,8 @@ impl Editor {
         return self.open_git_diff_for(rel, staged)
     }
 
-    fn open_commit_prompt(&mut self): bool {
-        self.refresh_git()
-        if !self.git.available {
-            self.status = "Not a git repository"
-            return false
-        }
-        let staged = @git::git_staged_count(&self.git)
-        if staged == 0i64 {
-            self.status = "Nothing staged to commit"
-            return false
-        }
+    /// 打开提交信息输入框（仅在异步 status 已确认暂存区非空后调用）。
+    fn show_commit_palette(&mut self): bool {
         let _ = self.lsp_close_completion()
         self.palette_kind = PALETTE_COMMIT
         self.palette_query = ""
@@ -7313,32 +7564,88 @@ impl Editor {
         return true
     }
 
+    fn open_commit_prompt(&mut self): bool {
+        if !git_repo_detect(self.workspace.root) {
+            self.status = "Not a git repository"
+            return false
+        }
+        // 暂存区状态必须在后台确认，避免使用旧的同步快照。
+        self.git_pending_commit_prompt = true
+        self.schedule_git_status_refresh()
+        self.status = "Source Control: 正在读取状态…"
+        return true
+    }
+
+    fn start_git_commit(&mut self, message: str, from_palette: bool, from_scm: bool, push: bool) {
+        let msg = message.trim()
+        if msg.len() == 0usize {
+            self.status = "Commit message is empty"
+            return
+        }
+        self.git_commit_pending = true
+        self.git_commit_pending_msg = msg
+        self.git_commit_pending_from_palette = from_palette
+        self.git_commit_pending_from_scm = from_scm
+        self.git_commit_pending_push = push
+        g_linc_tasks.cancel_key(GIT_TASK_COMMIT)
+        let cmd = git_commit_command(self.workspace.root, msg)
+        let _ = spawn_process_task(&mut g_linc_tasks, cmd, Some(GIT_TASK_COMMIT), 0i64, on_git_commit)
+        self.status = "正在提交…"
+    }
+
+    /// 异步 status 落地后处理需要先看状态的 UI 意图（提交框 / SCM 提交）。
+    fn apply_git_status_pending_actions(&mut self) {
+        if self.git_pending_commit_prompt {
+            self.git_pending_commit_prompt = false
+            if !self.git.available {
+                self.status = "Not a git repository"
+            } else if @git::git_staged_count(&self.git) == 0i64 {
+                self.status = "Nothing staged to commit"
+            } else {
+                let _ = self.show_commit_palette()
+            }
+        }
+        if self.git_pending_scm_commit {
+            if g_linc_tasks.slot_pending(GIT_TASK_STAGE) || g_linc_tasks.slot_pending(GIT_TASK_COMMIT) {
+                // 等待暂存/前一提交完成后的 refresh_git 再检查提交条件。
+            } else {
+                self.git_pending_scm_commit = false
+                let push = self.git_pending_scm_push
+                self.git_pending_scm_push = false
+                if !self.git.available {
+                    self.status = "Not a git repository"
+                } else if @git::git_staged_count(&self.git) == 0i64 {
+                    self.status = "Nothing staged to commit"
+                } else {
+                    let msg = self.scm_commit.text
+                    self.start_git_commit(msg, false, true, push)
+                }
+            }
+        }
+    }
+
     fn git_commit_prompt_apply(&mut self): bool {
         let msg = self.palette_query.trim()
         if msg.len() == 0 {
             self.status = "Commit message is empty"
             return true
         }
-        let root = self.workspace.root
-        git_commit(root, msg) or { {
-                self.status = "Commit failed: " + e
-                return true
-            } }
-        {
-            let _ = self.close_palette()
-            self.refresh_git()
-            self.status = "Committed: " + msg
+        if !git_repo_detect(self.workspace.root) {
+            self.status = "Not a git repository"
             return true
         }
+        self.start_git_commit(msg, true, false, false)
+        return true
     }
 
     fn git_stage_selected(&mut self): bool {
-        if !self.git.available {
-            self.refresh_git()
-        }
-        if !self.git.available {
+        if !git_repo_detect(self.workspace.root) {
             self.status = "Not a git repository"
             return false
+        }
+        if self.git_status_loading && !self.git.available {
+            self.status = "Git: 正在读取状态…"
+            return true
         }
         let mut rel = ""
         let mut make_staged = true
@@ -7367,39 +7674,42 @@ impl Editor {
             self.status = "No changes for " + rel
             return true
         }
-        let root = self.workspace.root
-        if make_staged {
-            git_stage(root, rel) or { {
-                    self.status = "Stage failed: " + e
-                    return true
-                } }
-            {
-                self.refresh_git()
-                if self.palette_kind == PALETTE_GIT_STATUS {
-                    self.palette_refresh()
-                }
-                self.status = "Staged: " + rel
-                return true
-            }
+        self.git_stage_pending_rel = rel
+        self.git_stage_pending_stage = make_staged
+        g_linc_tasks.cancel_key(GIT_TASK_STAGE)
+        let cmd = if make_staged {
+            git_stage_command(self.workspace.root, rel)
         } else {
-            git_unstage(root, rel) or { {
-                    self.status = "Unstage failed: " + e
-                    return true
-                } }
-            {
-                self.refresh_git()
-                if self.palette_kind == PALETTE_GIT_STATUS {
-                    self.palette_refresh()
-                }
-                self.status = "Unstaged: " + rel
-                return true
-            }
+            git_unstage_command(self.workspace.root, rel)
         }
+        let _ = spawn_process_task(&mut g_linc_tasks, cmd, Some(GIT_TASK_STAGE), 0i64, on_git_stage)
+        self.status = (if make_staged { "Staging: " } else { "Unstaging: " }) + rel
+        return true
+    }
+
+    /// 异步文件历史结果落地后打开历史选择浮层。
+    fn show_git_history_palette(&mut self) {
+        let mut labels: Vec<str> = Vec::new()
+        let mut i = 0usize
+        while i < self.git_history.len() {
+            labels.push(git_commit_label(self.git_history[i]))
+            i = i + 1usize
+        }
+        let _ = self.lsp_close_completion();
+        self.palette_kind = PALETTE_GIT_HISTORY
+        self.palette_query = ""
+        self.palette_caret = 0usize
+        self.palette_sel_anchor = 0usize
+        self.palette_selected = 0usize
+        self.palette_all = labels
+        self.palette_items = Vec::new()
+        self.search_hits = Vec::new()
+        self.palette_refresh()
+        self.status = "History: " + to_string(self.git_history.len() as i64) + " commits"
     }
 
     fn open_git_history(&mut self): bool {
-        self.refresh_git()
-        if !self.git.available {
+        if !git_repo_detect(self.workspace.root) {
             self.status = "Not a git repository"
             return false
         }
@@ -7412,30 +7722,12 @@ impl Editor {
             }
             rel = rel_to_root(self.workspace.root, active_path)
         }
-        let commits = git_log(self.workspace.root, rel)
-        if commits.len() == 0usize {
-            self.status = "No history for " + rel
-            return true
-        }
-        let mut labels: Vec<str> = Vec::new()
-        let mut i = 0usize
-        while i < commits.len() {
-            labels.push(git_commit_label(commits[i]))
-            i = i + 1usize
-        }
-        let _ = self.lsp_close_completion();
-        self.git_history = commits
         self.git_history_path = rel
-        self.palette_kind = PALETTE_GIT_HISTORY
-        self.palette_query = ""
-        self.palette_caret = 0usize
-        self.palette_sel_anchor = 0usize
-        self.palette_selected = 0usize
-        self.palette_all = labels
-        self.palette_items = Vec::new()
-        self.search_hits = Vec::new()
-        self.palette_refresh()
-        self.status = "History: " + to_string(self.git_history.len() as i64) + " commits"
+        self.git_history_pending = true
+        g_linc_tasks.cancel_key(GIT_TASK_HISTORY)
+        let cmd = git_log_command(self.workspace.root, rel)
+        let _ = spawn_process_task(&mut g_linc_tasks, cmd, Some(GIT_TASK_HISTORY), 0i64, on_git_history)
+        self.status = "History: 正在加载…"
         return true
     }
 
@@ -7851,15 +8143,13 @@ impl Editor {
     }
 
     fn git_refresh_action(&mut self): bool {
-        self.refresh_git()
-        if !self.git.available {
+        if !git_repo_detect(self.workspace.root) {
             self.status = "Not a git repository"
             return false
         }
-        if self.palette_kind == PALETTE_GIT_STATUS {
-            self.palette_refresh()
-        }
-        self.status = "Git: " + git_status_summary(&self.git)
+        self.git_refresh_notify = true
+        self.refresh_git()
+        self.status = "Git: 正在刷新…"
         return true
     }
 
