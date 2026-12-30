@@ -65,8 +65,8 @@ pub extern fn window_width(window: Ptr<()>): i32;
 pub extern fn window_height(window: Ptr<()>): i32;
 
 /// 查询窗口是否正处于平台自跟踪的边缘缩放拖动中（macOS 返回 1，其余平台 0）。
-/// 宿主可在拖动期间暂停全量重绘，让 CoreAnimation 拉伸上一帧保持窗口跟手，
-/// 松手后再渲染一次最终清晰帧。
+/// 平台改 frame 前会把 layer 切到 `topLeft` 避免旧帧拉伸；默认运行时仍会逐帧按新尺寸
+/// 重排重绘（不暂停），宿主可据此做自己的拖动期节流策略。
 #[ffi(symbol = "lxpf_window_resize_dragging", borrow = ["window"])]
 pub extern fn window_resize_dragging(window: Ptr<()>): i32;
 

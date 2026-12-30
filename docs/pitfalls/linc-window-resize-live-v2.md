@@ -42,3 +42,10 @@ Linc 打开「在文件中查找（Find in Files）」悬浮窗后，拖动窗�
 2. 模糊阴影（`paint_shadow`）按精确几何缓存，动画/缩放场景每帧改尺寸就是每帧全量重算，浮层尽量不用 shadow。
 3. 任意复杂界面 resize 想稳 60fps：优先让平台层在拖动期间拉伸上一帧、松手补最终帧；逐帧全量重绘只适合单帧 <16ms 的界面。
 4. `linc-window-resize-live-v1.md` 的 `topLeft` 不再使用：它解决旧帧变形但会导致缩放期间内容停在旧尺寸/露底，v2 改用 `resize` 拉伸 + 延迟补帧。
+
+## 2026-12-30 回归修正：不再拉伸旧帧
+
+- **现象**：调整 Linc 窗口大小时整个界面（文字、图标、HUD）按新窗口比例被拉伸变形；根因是 `lxpf_resize_apply` 改用 `contentsGravity="resize"` 且 `app_runtime.lx` 在 `window_resize_dragging(window) != 0` 期间跳过全部重绘，拖动全程只呈现拉伸后的旧帧，直到松手才补清晰帧。该取舍虽然让窗口边框跟手 60fps，但任何窗口缩放都出现明显拉伸观感，属于视觉回归。
+- **修正**：`packages/lxpf/ffi/platform.c::lxpf_resize_apply` 改 frame 前恢复 `lxpf_layer_set_gravity(window, "topLeft")`（旧帧保持原像素尺寸，不缩放；`present_frame` 送新帧时再恢复 `resize`）；`packages/lxui/app_runtime.lx` 两处重绘条件去掉 `window_resize_dragging(window) == 0` 门控，拖动期间每个 `EVENT_RESIZE` 都按新尺寸重新 build/layout/paint 并送帧。保留本 v2 的 `stroke_rounded_rect` 圆角描边快路径与去阴影等真实性能优化。
+- **验证**：合成鼠标拖拽 gallery 窗口右缘并在按住未松手时截窗，界面文字/控件已按新宽度重新排列、比例正常无拉伸；`lx check packages/lxui` 229 passed、`gallery_demo -- --verify`、`lx fmt --check` 通过。
+- **教训**：窗口拖动期“拉伸旧帧换 60fps 边框”会让整个 UI 变形，不能作为默认行为；优先保证内容真实重排，性能不足时接受较低但清晰的重绘帧率，不要用变形过渡掩盖慢帧。

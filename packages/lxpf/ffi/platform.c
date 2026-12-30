@@ -2554,11 +2554,10 @@ static int32_t lxpf_resize_apply(void* window, id event) {
         fr.size.width == now2.size.width && fr.size.height == now2.size.height) {
         return 0;
     }
-    /* 缩放拖动期间宿主可能跳过逐帧全量重排/重绘，改为让 CoreAnimation 把上一帧
-     * 按新窗口尺寸拉伸呈现（contentsGravity="resize"）：setFrame 与窗口边框跟随
-     * 鼠标 60fps 更新，不会出现 topLeft 旧帧只占左上角导致右下露空白；松手后宿主
-     * 再补一帧清晰重绘。 */
-    lxpf_layer_set_gravity(window, "resize");
+    /* 先切到 topLeft 再改 frame：setFrame:display: 会立即用旧位图绘制一次，
+     * 用 resize 会把旧帧整体拉伸变形；topLeft 保持原像素尺寸不缩放，宿主随后
+     * 按新尺寸重绘一帧，present 时再恢复 resize 以匹配新 bounds。 */
+    lxpf_layer_set_gravity(window, "topLeft");
     ((void(*)(id, SEL, CGRect, BOOL))objc_msgSend)((id)window, sel_registerName("setFrame:display:"), fr, 1);
     lxpf_traffic_light_apply(window);
     g_resize_pending = 1;

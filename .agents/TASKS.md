@@ -15,6 +15,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| 修复 Linc 窗口缩放整个界面被拉伸：恢复缩放改 frame 前 topLeft 不缩放旧帧，移除运行时拖动期跳过重绘门控、逐帧实时重排重绘（保留圆角描边快路径）；拖拽截帧验证无拉伸，同步陷阱文档/lxpf README/设计稿 §7.214/PROGRESS 444 | wangmingfa | main | 12-30 | 本提交 |
 | Linc 提交区「提交」「提交并推送」按钮改为 lxui small default 按钮，固定宽度 84pt 左对齐（不再用 primary/平分拉伸），SCM_COMMIT_BUTTON_H=24、SCM_COMMIT_PANEL_H=108，补尺寸与命中断言；同步设计稿 §139、README、PROGRESS 440 | wangmingfa | main | 12-30 | 本提交 |
 | 选择控件选中态对齐 Naive UI（勾/圆点/开关拇指/滑块内圆改白色或 accent 环）+ 运行时最终树选区同步修复 gallery 代码块拖选；验证截帧、lxui 227/132 测试；同步设计稿 §7.213、PROGRESS 432 | wangmingfa | main | 12-30 | 本提交 |
 | 单选框/复选框对齐修复：Check/Radio/Switch intrinsic 尺寸补齐 (16,16)/(36,20)，gallery choice_label 中文标签下移 1px；验证截帧对齐与 lxui 227/132 测试；同步设计稿 §7.212、PROGRESS 429 | wangmingfa | main | 12-30 | 本提交 |

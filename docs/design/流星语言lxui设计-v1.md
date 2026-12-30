@@ -2658,3 +2658,9 @@ gallery 中单选框与复选框的文字与图标未对齐，原因有两层：
 - **根因与修复（`dispatch.lx` / `app_runtime.lx`）**：`render_slot_full` 先在首版值树/布局树上 `dispatch`（把选区范围写入首版节点的 `sel_start/sel_end` 并更新 `InputState.selection`），随后清空事件并重建最终值树/布局树用于渲染；新树节点的 `sel_start/sel_end` 默认归零，选区高亮在最终树上丢失。新增 `dispatch.lx::sync_selection_state(state, root, tree)`：按布局树节点 id 匹配 `InputState.selection.id`，只把 `anchor/caret` 夹紧并写回对应 `Text/RichText` 节点的 `sel_start/sel_end`，不消费事件、不推进 `InputState`；`app_runtime.lx` 在 `final_pair` 构建后、动画检测前调用它。
 - **回归**：`paint_demo` 与 `crates/lx/tests/lxui.rs` 更新 controls 像素断言（选中单选框中心为 accent 圆点）；`stage8_theme` 的 `switch_on` 采样更新为白色拇指；`gallery_demo -- --verify` 增加「选区经重建后的新树同步仍存在」自检。真实 2x gallery 窗口用 CGEvent 跨行拖选，代码块呈现选区高亮，`--shot` 确认单选/复选选中态配色；`lx check packages/lxui` 227 passed、`gallery_demo -- --verify`、`cargo test -p lx --test lxui`（132 passed）通过。
 
+### 7.214 窗口缩放不再拉伸旧帧（恢复 topLeft + 实时重排重绘）
+
+用户反馈调整 Linc 窗口时整个界面再次被拉伸变形。根因是 `perf(linc): smooth live resize with Find in Files open` 为追求边缘拖动 60fps，把平台改 frame 前的 layer `contentsGravity` 改为 `resize`，并在统一运行时 `run_window_loop` 两处重绘条件加上 `window_resize_dragging(window) == 0` 门控：拖动全程跳过 build/layout/paint，只由 CoreAnimation 把上一帧整体拉伸，松手后才补清晰帧。
+
+修复：`packages/lxpf/ffi/platform.c::lxpf_resize_apply` 恢复改 frame 前切 `topLeft`（旧帧保持原像素尺寸，不拉伸；`present_frame` 送新帧后恢复 `resize` 匹配新 bounds）；`packages/lxui/app_runtime.lx` 移除两处 `window_resize_dragging(window) == 0` 门控，保留拖动期每个 `EVENT_RESIZE` 的逐帧重排重绘；`lxpf::window::window_resize_dragging` 仅保留为状态查询接口，默认运行时不再据此暂停重绘。保留前提交的 `stroke_rounded_rect` 等圆角面板描边快路径。真实窗口拖动中截帧确认文字/控件按新宽度实时重排、比例正常无拉伸；`lx check packages/lxui` 229 passed、`gallery_demo -- --verify`、`lx fmt --check` 通过。
+
