@@ -20,6 +20,12 @@ pub extern fn font_load_weighted(path: str, weight: f32): Ptr<Font>;
 #[ffi(symbol = "lxpf_font_load_system_ui")]
 pub extern fn font_load_system_ui(): Ptr<Font>;
 
+/// 按系统字体 family / PostScript 名加载（macOS：CoreText，12pt 基准，默认 Regular face；
+/// 如 `"PingFang SC"` 或 `"PingFangSC-Regular"`）。名称未安装时返回 null，不做静默替换。
+/// 失败返回 null。
+#[ffi(symbol = "lxpf_font_load_system_family", borrow = ["family"])]
+pub extern fn font_load_system_family(family: str): Ptr<Font>;
+
 /// 销毁字体句柄（macOS CFRelease CTFont）。返回 0 成功。
 #[ffi(symbol = "lxpf_font_destroy", borrow = ["font"])]
 pub extern fn font_destroy(font: Ptr<Font>): i32;

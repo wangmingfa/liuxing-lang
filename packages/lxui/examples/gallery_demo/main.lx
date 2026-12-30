@@ -79,6 +79,7 @@ use lxui::widget::TextSpan
 use lxui::widget::Widget
 use lxpf::font::font_destroy
 use lxpf::font::font_load
+use lxpf::font::font_load_system_family
 use lxpf::font::font_load_system_ui
 use lxpf::font::font_load_weighted
 use lxpf::font::font_rasterize
@@ -2487,7 +2488,10 @@ fn setup_demo_fonts() {
             }
         }
     }
-    let mut cjk = font_load("/System/Library/Fonts/Hiragino Sans GB.ttc")
+    let mut cjk = font_load_system_family("PingFang SC")
+    if cjk == null {
+        cjk = font_load("/System/Library/Fonts/Hiragino Sans GB.ttc")
+    }
     if cjk == null {
         cjk = font_load("/System/Library/Fonts/STHeiti Light.ttc")
     }

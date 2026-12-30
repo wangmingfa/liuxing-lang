@@ -3534,6 +3534,34 @@ void* lxpf_font_load_system_ui(void) {
 #endif
 }
 
+/* 按系统字体 family / PostScript 名加载（CoreText，12pt 基准）。
+ * CTFontCreateWithName 对不存在的名字会静默回退到默认字体，因此校验解析出的
+ * family 或 PostScript 名与请求一致，否则返回 NULL 交给调用方走文件回退链。 */
+void* lxpf_font_load_system_family(const char* family, int64_t family_len) {
+#ifdef __APPLE__
+    if (!family || family_len <= 0) return NULL;
+    CFStringRef name = lxpf_cfstr(family, family_len);
+    if (!name) return NULL;
+    CTFontRef font = CTFontCreateWithName(name, 12.0, NULL);
+    if (!font) { CFRelease(name); return NULL; }
+    CFStringRef fam = CTFontCopyFamilyName(font);
+    CFStringRef ps = CTFontCopyPostScriptName(font);
+    bool matched = false;
+    if (fam && CFStringCompare(name, fam, kCFCompareCaseInsensitive) == kCFCompareEqualTo)
+        matched = true;
+    if (!matched && ps && CFStringCompare(name, ps, kCFCompareCaseInsensitive) == kCFCompareEqualTo)
+        matched = true;
+    CFRelease(name);
+    if (fam) CFRelease(fam);
+    if (ps) CFRelease(ps);
+    if (!matched) { CFRelease(font); return NULL; }
+    return (void*)font;
+#else
+    (void)family; (void)family_len;
+    return NULL;
+#endif
+}
+
 /* 按文件路径加载并把 wght 轴固定到指定设计值（如 SFNSMono.ttf 的 400 → Regular）。
  * weight <= 0 时等同 lxpf_font_load。 */
 void* lxpf_font_load_weighted(const char* path, int64_t path_len, double weight) {
