@@ -1,0 +1,151 @@
+// 公共分词搜索逻辑：按空白把搜索输入切成多个词（token），要求所有词都以
+// 大小写无关的连续子串出现在候选文本中（顺序无关），并返回每个命中在候选
+// 文本中的 UTF-8 字节区间供界面高亮。纯字符串处理，不依赖编辑器状态，
+// 可供分支菜单、快速打开、命令面板、设置搜索等场景复用。
+
+#[derive(Hot)]
+pub copy struct MatchSpan {
+    pub start: usize,
+    pub end: usize,
+}
+
+fn lower_byte(b: u8): u8 {
+    if b >= 65u8 && b <= 90u8 {
+        return b + 32u8
+    }
+    return b
+}
+
+/// 判断 `text[pos..pos+tok.len()]` 是否大小写无关地等于 `tok`（ASCII 折叠大小写）。
+fn token_at(text: str, tok: str, pos: usize): bool {
+    if pos + tok.len() > text.len() {
+        return false
+    }
+    let mut i = 0usize
+    while i < tok.len() {
+        if lower_byte(text[pos + i]) != lower_byte(tok[i]) {
+            return false
+        }
+        i = i + 1usize
+    }
+    return true
+}
+
+fn contains_token(text: str, tok: str): bool {
+    if tok.len() == 0usize || tok.len() > text.len() {
+        return false
+    }
+    let mut pos = 0usize
+    while pos + tok.len() <= text.len() {
+        if token_at(text, tok, pos) {
+            return true
+        }
+        pos = pos + 1usize
+    }
+    return false
+}
+
+/// 把搜索输入按空白切成词（支持空格、Tab、换行、CR 与全角空格），丢弃空词；
+/// 词内标点（`.`、`-`、`/` 等）保留，使 `5.3` 仍作为完整连续子串搜索与高亮。
+pub fn split_tokens(query: str): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    let len = query.len()
+    let mut i = 0usize
+    let mut start = 0usize
+    while i < len {
+        let b = query[i]
+        let mut sep_len = 0usize
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            sep_len = 1usize
+        } else if b == 227u8 && i + 2usize < len && query[i + 1usize] == 128u8 && query[i + 2usize] == 128u8 {
+            // U+3000 全角空格（UTF-8: E3 80 80）。
+            sep_len = 3usize
+        }
+        if sep_len > 0usize {
+            if i > start {
+                out.push(query[start..i])
+            }
+            i = i + sep_len
+            start = i
+        } else {
+            i = i + 1usize
+        }
+    }
+    if start < len {
+        out.push(query[start..])
+    }
+    return out
+}
+
+/// 所有非空搜索词都出现在 `text` 中（大小写无关、顺序无关）；空词表视为全匹配。
+pub fn tokens_all_match(tokens: &Vec<str>, text: str): bool {
+    let mut i = 0usize
+    while i < tokens.len() {
+        let tok = tokens[i]
+        if tok.len() > 0usize && !contains_token(text, tok) {
+            return false
+        }
+        i = i + 1usize
+    }
+    return true
+}
+
+/// 计算所有搜索词在 `text` 中的全部非重叠命中区间，按起点排序并合并重叠/相邻区间。
+/// 返回的字节区间可直接用于富文本分段渲染高亮；没有命中时返回空列表。
+pub fn token_match_spans(tokens: &Vec<str>, text: str): Vec<MatchSpan> {
+    let mut raw: Vec<MatchSpan> = Vec::new()
+    let mut ti = 0usize
+    while ti < tokens.len() {
+        let tok = tokens[ti]
+        if tok.len() > 0usize && tok.len() <= text.len() {
+            let mut pos = 0usize
+            while pos + tok.len() <= text.len() {
+                if token_at(text, tok, pos) {
+                    raw.push(MatchSpan { start: pos, end: pos + tok.len() })
+                    pos = pos + tok.len()
+                } else {
+                    pos = pos + 1usize
+                }
+            }
+        }
+        ti = ti + 1usize
+    }
+    let mut out: Vec<MatchSpan> = Vec::new()
+    if raw.len() == 0usize {
+        return out
+    }
+    raw.sort_by((a, b) => {
+        if a.start != b.start {
+            return a.start < b.start
+        }
+        return a.end < b.end
+    })
+    let mut cur = raw[0usize]
+    let mut ri = 1usize
+    while ri < raw.len() {
+        let nxt = raw[ri]
+        if nxt.start <= cur.end {
+            if nxt.end > cur.end {
+                cur.end = nxt.end
+            }
+        } else {
+            out.push(cur)
+            cur = nxt
+        }
+        ri = ri + 1usize
+    }
+    out.push(cur)
+    return out
+}
+
+/// 便捷入口：按空白分词后判断 `text` 是否命中全部搜索词。
+pub fn query_matches(query: str, text: str): bool {
+    let tokens = split_tokens(query)
+    return tokens_all_match(&tokens, text)
+}
+
+/// 便捷入口：按空白分词并返回 `text` 中的命中区间（用于高亮渲染）。
+pub fn query_match_spans(query: str, text: str): Vec<MatchSpan> {
+    let tokens = split_tokens(query)
+    return token_match_spans(&tokens, text)
+}

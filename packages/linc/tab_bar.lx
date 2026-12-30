@@ -29,6 +29,9 @@ use lxui::theme::Theme
 use lxui::widget::TextSpan
 use lxui::widget::Widget
 use @textfont::ui_text_size
+use @token_search::MatchSpan
+use @token_search::split_tokens
+use @token_search::token_match_spans
 
 pub const TAB_BAR_HEIGHT: f32 = 28.0f32
 pub const TAB_MIN_W: f32 = 96.0f32
@@ -952,6 +955,45 @@ fn tab_menu_span_widget(text: str, color: Color, size: f32): Widget {
     return single(ui`<rich-spans size="${fs}" wrap="false" style="${fit}">...${spans}</rich-spans>`)
 }
 
+/// 菜单行标签富文本：未搜索时走普通单色文本；搜索词命中时把命中区间用高亮色（warning）
+/// 加粗绘制，其余文字保持原色。命中区间来自公共分词搜索模块 `token_search`。
+fn tab_menu_label_widget(text: str, color: Color, match_color: Color, tokens: &Vec<str>, size: f32): Widget {
+    let matches: Vec<MatchSpan> = token_match_spans(tokens, text)
+    if matches.len() == 0usize {
+        return tab_menu_span_widget(text, color, size)
+    }
+    let mut spans: Vec<TextSpan> = Vec::new()
+    let mut cursor = 0usize
+    let mut i = 0usize
+    while i < matches.len() {
+        let m = matches[i]
+        if m.start > cursor {
+            let before = text[cursor..m.start]
+            let frag = ui`<span text="${before}" color="${color}"/>`
+            for sp in frag {
+                spans.push(sp)
+            }
+        }
+        let hit = text[m.start..m.end]
+        let frag = ui`<span text="${hit}" color="${match_color}" bold/>`
+        for sp in frag {
+            spans.push(sp)
+        }
+        cursor = m.end
+        i = i + 1usize
+    }
+    if cursor < text.len() {
+        let after = text[cursor..]
+        let frag = ui`<span text="${after}" color="${color}"/>`
+        for sp in frag {
+            spans.push(sp)
+        }
+    }
+    let fit = Style::default()
+    let fs = ui_text_size(size)
+    return single(ui`<rich-spans size="${fs}" wrap="false" style="${fit}">...${spans}</rich-spans>`)
+}
+
 /// 通用菜单浮层渲染：1px 描边 + 圆角面板 + 可选顶部搜索框 + 分组横线/折叠分组标题 +
 /// 悬停高亮 + 禁用降透明 + 右侧键帽；行列表超出面板高度时复用 lxui `<scroll>` 控件
 /// （由控件按 `scroll_y` 裁剪内容并绘制滚动条），不再手写偏移/滚动条。
@@ -964,6 +1006,7 @@ pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f3
     let rect = tab_menu_rect_w(menu.anchor_x, menu.anchor_y, width, height, items, menu.menu_w)
     let panel_bg = theme.surface.mix(&theme.foreground, 0.08f32)
     let start = tab_menu_first_row(items)
+    let highlight_tokens = split_tokens(menu.search)
     let mut clip_w = rect.w - TAB_MENU_PAD * 2.0f32
     if clip_w < 0.0f32 {
         clip_w = 0.0f32
@@ -1016,6 +1059,10 @@ pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f3
                 color = theme.muted_foreground.alpha(0.55f32)
             }
             let mut rk: Vec<Widget> = Vec::new()
+            let mut match_color = theme.warning
+            if !it.enabled {
+                match_color = theme.warning.alpha(0.55f32)
+            }
             if in_group {
                 // 分组展开后的子项：整行在普通操作行缩进基础上再右移 TAB_MENU_GROUP_INDENT，
                 // 勾选标记放在缩进留白内的固定 12pt 槽位，未勾选项保留同宽占位，保证所有文本左对齐。
@@ -1025,14 +1072,14 @@ pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f3
                 } else {
                     lk.push(single(ui`<boxed w="12" h="12"/>`))
                 }
-                lk.push(tab_menu_span_widget(it.label, color, 12.5f32))
+                lk.push(tab_menu_label_widget(it.label, color, match_color, &highlight_tokens, 12.5f32))
                 let left_style = Style::row().items_center().gap(4.0f32)
                 rk.push(single(ui`<container style="${left_style}">...${lk}</container>`))
                 if it.hint.len() > 0usize {
                     rk.push(tab_menu_span_widget(it.hint, theme.muted_foreground, 11.0f32))
                 }
             } else {
-                rk.push(tab_menu_span_widget(it.label, color, 12.5f32))
+                rk.push(tab_menu_label_widget(it.label, color, match_color, &highlight_tokens, 12.5f32))
                 if it.hint.len() > 0usize {
                     rk.push(tab_menu_span_widget(it.hint, theme.muted_foreground, 11.0f32))
                 }

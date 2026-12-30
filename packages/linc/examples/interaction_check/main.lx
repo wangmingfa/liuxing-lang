@@ -36,6 +36,11 @@ use linc::keys::is_known_action
 use linc::keys::parse_chord
 use linc::keys::KeyChord
 use linc::palette::fuzzy_score
+use linc::token_search::query_match_spans
+use linc::token_search::query_matches
+use linc::token_search::split_tokens
+use linc::token_search::token_match_spans
+use linc::token_search::tokens_all_match
 use linc::palette::join_path
 use linc::palette::rank_commands
 use linc::palette::rank_paths
@@ -7981,6 +7986,35 @@ fn check_editor_context_menu() {
     assert(!un_ed.editor_menu_execute(EDITOR_MENU_ACT_COPY_PATH))
 }
 
+fn check_token_search() {
+    // 空白分词：连续空白折叠、保留词内标点，全角空格也作为分隔符。
+    let ts = split_tokens("  feat   login　bug\t")
+    assert(ts.len() == 3usize && ts[0] == "feat" && ts[1] == "login" && ts[2] == "bug")
+    let dotted = split_tokens("5.3")
+    assert(dotted.len() == 1usize && dotted[0] == "5.3")
+    assert(split_tokens("   ").len() == 0usize)
+    // 多词 AND、顺序无关、大小写无关；缺任一词不命中，空查询全匹配。
+    let t_feat_sec = split_tokens("sec FEAT")
+    assert(tokens_all_match(&t_feat_sec, "feat/second"))
+    let t_rev = split_tokens("second feat")
+    assert(tokens_all_match(&t_rev, "feat/second"))
+    let t_miss = split_tokens("feat third")
+    assert(!tokens_all_match(&t_miss, "feat/second"))
+    assert(query_matches("", "anything") && query_matches("  ", "anything"))
+    assert(query_matches("feat sec", "feat/second") && !query_matches("feat sec", "side"))
+    // 命中区间：返回字节范围，排序合并重叠；连续片段可直接用于富文本高亮。
+    let sp1 = query_match_spans("5.3", "v5.3.9.3-integrate")
+    assert(sp1.len() == 1usize && sp1[0].start == 1usize && sp1[0].end == 4usize)
+    let sp2 = query_match_spans("integrate 5.3", "v5.3.9.3-integrate")
+    assert(sp2.len() == 2usize && sp2[0].start == 1usize && sp2[0].end == 4usize && sp2[1].start == 9usize && sp2[1].end == 18usize)
+    let sp_merge = query_match_spans("ab bc", "abc")
+    assert(sp_merge.len() == 1usize && sp_merge[0].start == 0usize && sp_merge[0].end == 3usize)
+    let sp_adj = query_match_spans("分支 a", "分支a")
+    assert(sp_adj.len() == 1usize && sp_adj[0].start == 0usize && sp_adj[0].end == 7usize)
+    let sp_all = token_match_spans(&split_tokens("a"), "banana")
+    assert(sp_all.len() == 3usize && sp_all[0].start == 1usize && sp_all[1].start == 3usize && sp_all[2].start == 5usize)
+}
+
 fn check_global_bar() {
     let w = 900.0f32
     let h = 600.0f32
@@ -8289,6 +8323,49 @@ fn check_global_bar() {
         si = si + 1usize
     }
     assert(!s_has_update && s_has_local_feat && s_has_remote_feat && !s_has_tag)
+    // 分词搜索：空格分隔的多词按 AND 匹配且顺序/大小写无关。
+    ged.global_menu.search = "SEC feat"
+    let tok_items = ged.global_menu_items(1usize)
+    let mut tok_local = false
+    let mut tok_remote = false
+    let mut tok_side = false
+    let mut tok_i = 1usize
+    while tok_i < tok_items.len() {
+        let it = &tok_items[tok_i]
+        if it.kind == TAB_MENU_KIND_ITEM && it.label == "feat/second" && it.action >= GLOBAL_MENU_ACT_BRANCH_BASE && it.action < GLOBAL_MENU_ACT_GROUP_BASE {
+            tok_local = true
+        }
+        if it.kind == TAB_MENU_KIND_ITEM && it.label == "origin/feat/second" && it.action >= GLOBAL_MENU_ACT_REMOTE_BASE && it.action < GLOBAL_MENU_ACT_TAG_BASE {
+            tok_remote = true
+        }
+        if it.kind == TAB_MENU_KIND_ITEM && it.label == "side" {
+            tok_side = true
+        }
+        tok_i = tok_i + 1usize
+    }
+    assert(tok_local && tok_remote && !tok_side)
+    // 搜索态命中文字高亮：菜单区域（搜索框下方）出现 warning 暖色字形像素。
+    ged.global_menu.search = "feat"
+    let hit_items = ged.global_menu_items(1usize)
+    let hit_rect = tab_menu_rect_w(gr.3, GLOBAL_BAR_H, w, h, &hit_items, ged.global_menu.menu_w)
+    let hit_bmp = render_frame(&ged, w, h, 1.0f32)
+    let mut warm_px = 0i64
+    let mut hy = (hit_rect.y + tab_menu_rows_top(&hit_items) + 1.0f32) as i64
+    while hy < (hit_rect.y + hit_rect.h - 1.0f32) as i64 {
+        let mut hx = (hit_rect.x + 1.0f32) as i64
+        while hx < (hit_rect.x + hit_rect.w - 1.0f32) as i64 {
+            let pi = ((hy * w as i64 + hx) * 4i64) as usize
+            let r = hit_bmp.pixels[pi] as i64
+            let g = hit_bmp.pixels[pi + 1usize] as i64
+            let b = hit_bmp.pixels[pi + 2usize] as i64
+            if r > 170i64 && g > 70i64 && g < 210i64 && b < 90i64 && r > g + 20i64 {
+                warm_px = warm_px + 1i64
+            }
+            hx = hx + 1i64
+        }
+        hy = hy + 1i64
+    }
+    assert(warm_px > 10i64)
     // 输入过滤后键盘可继续上下选择匹配项。
     assert(handle_key_event(&mut ged, 125, false, false, false, false, ""))
     assert(ged.global_menu.hover > 0i32 && ged.global_menu.hover_action(&sitems) != GLOBAL_MENU_ACT_NONE)
@@ -8718,6 +8795,7 @@ fn main() {
     check_text_render_pixels()
     check_mono_glyph_families()
     check_mono_stem_pixels()
+    check_token_search()
     check_global_bar()
     check_editor_context_menu()
     println("interaction_check=ok")

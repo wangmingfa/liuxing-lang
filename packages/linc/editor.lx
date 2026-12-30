@@ -87,6 +87,8 @@ use @search::ProjectHit
 use @search::replace_in_file_opts
 use @search::search_files_opts
 use @search::SearchOptions
+use @token_search::split_tokens
+use @token_search::tokens_all_match
 use @selection::Position
 use @selection::Selection
 use @plugin_state::plugin_host_new
@@ -376,7 +378,7 @@ fn global_menu_push_branch_group(
     group_action: i32,
     open: bool,
     searching: bool,
-    q_lower: str,
+    tokens: &Vec<str>,
     current_branch: str,
     mark_current: bool,
     hide_empty: bool,
@@ -386,7 +388,7 @@ fn global_menu_push_branch_group(
     let mut i = 0usize
     while i < entries.len() {
         let b = entries[i]
-        if q_lower.len() == 0usize || b.name.to_lower().contains(q_lower) {
+        if tokens.len() == 0usize || tokens_all_match(tokens, b.name) {
             matched.push(i)
         }
         i = i + 1usize
@@ -2534,9 +2536,8 @@ impl Editor {
                 out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_NONE, label: "当前目录不是 Git 仓库", hint: "", enabled: false, checked: false })
                 return out
             }
-            let query = self.global_menu.search.trim()
-            let searching = query.len() > 0usize
-            let q_lower = query.to_lower()
+            let tokens = split_tokens(self.global_menu.search)
+            let searching = tokens.len() > 0usize
             if !searching {
                 out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_UPDATE_PROJECT, label: "更新项目", hint: "", enabled: true, checked: false })
                 out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_COMMIT, label: "提交…", hint: "", enabled: true, checked: false })
@@ -2546,16 +2547,16 @@ impl Editor {
             }
             let current = self.git.branch
             let mut any = false
-            if global_menu_push_branch_group(&mut out, "最近", &self.global_menu_recent, GLOBAL_MENU_ACT_RECENT_BRANCH_BASE, GLOBAL_MENU_ACT_GROUP_BASE + 0i32, self.global_menu_recent_open, searching, q_lower, current, true, true, "") {
+            if global_menu_push_branch_group(&mut out, "最近", &self.global_menu_recent, GLOBAL_MENU_ACT_RECENT_BRANCH_BASE, GLOBAL_MENU_ACT_GROUP_BASE + 0i32, self.global_menu_recent_open, searching, &tokens, current, true, true, "") {
                 any = true
             }
-            if global_menu_push_branch_group(&mut out, "本地", &self.global_menu_branches, GLOBAL_MENU_ACT_BRANCH_BASE, GLOBAL_MENU_ACT_GROUP_BASE + 1i32, self.global_menu_local_open, searching, q_lower, current, true, false, "无本地分支") {
+            if global_menu_push_branch_group(&mut out, "本地", &self.global_menu_branches, GLOBAL_MENU_ACT_BRANCH_BASE, GLOBAL_MENU_ACT_GROUP_BASE + 1i32, self.global_menu_local_open, searching, &tokens, current, true, false, "无本地分支") {
                 any = true
             }
-            if global_menu_push_branch_group(&mut out, "远程", &self.global_menu_remotes, GLOBAL_MENU_ACT_REMOTE_BASE, GLOBAL_MENU_ACT_GROUP_BASE + 2i32, self.global_menu_remote_open, searching, q_lower, current, false, false, "无远程分支") {
+            if global_menu_push_branch_group(&mut out, "远程", &self.global_menu_remotes, GLOBAL_MENU_ACT_REMOTE_BASE, GLOBAL_MENU_ACT_GROUP_BASE + 2i32, self.global_menu_remote_open, searching, &tokens, current, false, false, "无远程分支") {
                 any = true
             }
-            if global_menu_push_branch_group(&mut out, "标签", &self.global_menu_tags, GLOBAL_MENU_ACT_TAG_BASE, GLOBAL_MENU_ACT_GROUP_BASE + 3i32, self.global_menu_tags_open, searching, q_lower, current, false, false, "无标签") {
+            if global_menu_push_branch_group(&mut out, "标签", &self.global_menu_tags, GLOBAL_MENU_ACT_TAG_BASE, GLOBAL_MENU_ACT_GROUP_BASE + 3i32, self.global_menu_tags_open, searching, &tokens, current, false, false, "无标签") {
                 any = true
             }
             if searching && !any {

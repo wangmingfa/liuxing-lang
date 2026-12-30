@@ -15,7 +15,7 @@ Linc 取自 lx + Winc（L + INC），是用 lx 实现的 Winc 复刻编辑器。
 Editor（editor.lx）───────────────┐
    │ 持有 Workspace / Vec<Document> / 视口 / 剪贴板 / 查找、命令面板与项目搜索/替换状态
    ├─ document.lx / text.lx / selection.lx / editing.lx
-   ├─ search.lx / syntax.lx / workspace.lx / palette.lx / keys.lx / config.lx / theme.lx / fileio.lx / watcher.lx / lsp.lx / git.lx / preview.lx / terminal.lx / session.lx
+   ├─ search.lx / token_search.lx / syntax.lx / workspace.lx / palette.lx / keys.lx / config.lx / theme.lx / fileio.lx / watcher.lx / lsp.lx / git.lx / preview.lx / terminal.lx / session.lx
    ├─ terminal_panel.lx（PTY 多标签面板）/ tab_bar.lx（公共标签栏控件）/ vim_state.lx+vim.lx（Vim 模式）/ plugin_state.lx+plugin.lx（插件宿主）/ remote.lx（SFTP/SSH 工作区）
    │
    ├─ 默认 GUI 模式：app.lx::run_window 迁入 lxui 统一运行时（run_app_window_custom + linc_render_custom），由 lxui 经 lxpf 驱动窗口事件循环与高 DPI 送帧
@@ -51,6 +51,7 @@ Editor（editor.lx）───────────────┐
 | `selection.lx` | 锚点/光标 `Selection` 与 `Position` |
 | `editing.lx` | `Change`/`Transaction`/`History`，连续同位置输入合并为一条撤销 |
 | `search.lx` | 非重叠子串查找、计数与区间；项目搜索 `ProjectHit`/`search_text`/`search_files`/`search_workspace`（行/码点列/预览）；项目替换 `replace_all_text`/`replace_in_file`；带选项版本 `*_opts`（大小写、整词、正则子集） |
+| `token_search.lx` | 公共分词搜索（供菜单/面板/设置等复用）：`split_tokens` 按空白（含全角空格）切词并保留词内标点，`tokens_all_match`/`query_matches` 做大小写无关、顺序无关的 AND 匹配，`token_match_spans`/`query_match_spans` 返回排序合并后的 UTF-8 字节命中区间 `MatchSpan` 供富文本高亮 |
 | `syntax.lx` | LX 完整语法高亮：跨行状态机（嵌套块注释 `/* */`、`"""` 三引号串、反引号模板串含 `${}` 插值、`#[...]`/`#![...]` 属性）、`///`/`//!` 文档注释、全量关键字、内建值（true/false/Some/None/Ok/Err/self/Self）、类型名（i8..usize/f32/f64/bool/char/str/Vec/Map/Set/Option/Result）、函数定义名/调用名（`Function`，`fn` 后的名字或后跟 `(` 的标识符）、花括号（`Brace`）、数字（含 0x/0b/0o 与后缀）；`tokenize_line_in` 按行推进 `SyntaxState` |
 | `session.lx` | 会话恢复与热退出备份（参照 Winc Hot Exit）：`session_data_dir`（`LINC_DATA_DIR` 覆盖，默认 macOS `~/Library/Application Support/linc`、其它 `~/.config/linc`）、`workspace_abs_root`、`session_flush`（为每个脏文档写 `LINC_BACKUP_V1` 魔数 + JSON 头 + 原文备份，写 `sessions/<workspace_hash>.json` 标签/活动/选区，清理已保存/已关闭文档的旧备份）、`session_restore`（按工作区恢复标签顺序/活动标签/选区：干净文件磁盘打开、备份文档恢复为脏缓冲、未命名文档连内容恢复）、`session_signature`（脏内容/选区/标签签名供 GUI 每秒增量刷新）、`session_quit_request`/`session_quit_allows_exit`（退出不再拦截，先写会话备份再放行）；数据目录不可用/远端连接时安全返回 |
 | `workspace.lx` | 工作区根、目录文件树 `tree`（扁平行含 `depth` 层级；`expanded` 记录展开目录，`flatten_dir` 递归展开已展开目录，目录在前按名排序）、`is_expanded`/`toggle_expanded`、活动文件列表 |
@@ -383,3 +384,5 @@ EAD
 - **全局下拉菜单外部点击透传（2026-12-30）**：分支/项目下拉面板打开时点击面板外部不再只吞掉关闭，而是关闭后把该次按下继续转发给正常命中层：分支面板打开时点项目胶囊直接切换打开项目菜单（反之亦然），点编辑区/侧栏/标签等外部区域立即生效；点击当前菜单对应的顶栏胶囊仍只关闭菜单（toggle）；`view::hit_test::global_menu_click_forwards` 封装转发判定，`interaction_check::check_global_bar` 覆盖跨胶囊切换、当前胶囊只关闭与外部区域转发。
 
 - **下拉菜单滚动条贴右缘且不压内容（2026-12-30）**：`tab_bar.lx::tab_menu_overlay` 的 `<scroll>` 视口从左侧内边距延伸到菜单右缘（`w=rect.w-TAB_MENU_PAD`），并以 `pr=TAB_MENU_PAD` 留出滑块槽位，使行内容宽度不变、滚动条贴菜单右缘 2px 且不压住分支名/hash；`tab_menu_scrollbar_geom_for` 同步同一视口矩形保证命中一致；`interaction_check::check_global_bar` 增加贴右 2px 断言，设计稿见 §122。
+
+- **分支菜单分词搜索与命中文字高亮（2026-12-30）**：新增公共模块 `token_search.lx`（`split_tokens`/`tokens_all_match`/`token_match_spans`/`query_matches`/`query_match_spans`），支持空白分词、多词顺序无关且大小写无关的 AND 连续子串匹配以及 UTF-8 字节命中区间返回；全局分支菜单过滤改用 `tokens_all_match`，`tab_bar.lx::tab_menu_overlay` 通过 `tab_menu_label_widget` 把命中片段用 `theme.warning` 加粗高亮，其余文字与右侧 hash 不变；`interaction_check::check_token_search` 与 `check_global_bar` 增加分词/高亮像素回归，设计稿见 §123。

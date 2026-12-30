@@ -1611,3 +1611,9 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **问题**：全局分支菜单/标签右键菜单等 `tab_menu_overlay` 复用的 `<scroll>` 视口左右各缩进 `TAB_MENU_PAD=6`，滑块再按 lxui 默认距视口右缘 2px，导致滑块实际距菜单右缘 8px，视觉上悬在列表内容右侧、像压着分支 hash。
 - **修复**：`packages/linc/tab_bar.lx` 的 `tab_menu_overlay` 将滚动视口从 `left=TAB_MENU_PAD` 延伸到菜单右缘（`w=rect.w - TAB_MENU_PAD`），同时在 `<scroll>` 上加 `pr=TAB_MENU_PAD` 作为滑块槽位，使行内容宽度与改前完全一致、滑块右缘贴菜单右缘仅留 2px；`tab_menu_scrollbar_geom_for` 的视口宽度/起点同步改成同一矩形，保证悬停/点击/拖拽命中与绘制一致。行文本与右侧 hash 保持原位置，滑块槽位位于内容右侧留白中不压字。
 - **回归**：`interaction_check::check_global_bar` 的滚动菜单用例断言 `sbg.track_x + sbg.track_w == rect.x + rect.w - 2`；验证：`lx check packages/linc` 77 passed、`interaction_check=ok`、`lx fmt --check` 干净。
+
+## 123. 2026-12-30 分支菜单分词搜索与命中文字高亮
+
+- **公共分词搜索模块**：新增 `packages/linc/token_search.lx`（纯字符串、无界面依赖）：`split_tokens(query)` 按空格/Tab/换行/CR/全角空格切词并保留词内 `.`、`-`、`/` 等标点；`tokens_all_match(tokens, text)` / `query_matches(query, text)` 实现大小写无关（ASCII 折叠）、顺序无关的多词 AND 连续子串匹配；`token_match_spans(tokens, text)` / `query_match_spans(query, text)` 返回按起点排序、合并重叠/相邻区间的 `MatchSpan { start, end }`（UTF-8 字节偏移）供高亮渲染复用。
+- **分支菜单接入（`editor.lx`/`tab_bar.lx`）**：`global_menu_push_branch_group` 改为接收 `tokens: &Vec<str>` 并用 `tokens_all_match` 过滤分支/远程/标签，支持如 `sec feat` 命中 `feat/second`；`tab_menu_overlay` 按 `menu.search` 切词后，对普通/分组子项标签调用 `tab_menu_label_widget`，把 `token_match_spans` 命中片段以 `theme.warning` 加粗绘制（禁用项降低透明度），其余文字保持原色，分组标题与右侧 hash 不参与高亮。
+- **回归**：`interaction_check::check_token_search` 覆盖切词（连续空白/全角空格/保留 `5.3`）、多词 AND 顺序无关、大小写无关、字节区间排序合并（含中文/重叠词）、多命中；`check_global_bar` 增加 `SEC feat` 过滤断言与搜索态菜单内容区 warning 暖色像素计数 >10 的高亮断言。验证：`lx check packages/linc` 78 passed、`interaction_check=ok`、`lx fmt --check` 干净。
