@@ -1017,6 +1017,9 @@ pub struct Checker {
     cur_self_param: Option<String>,
     /// 类型名 -> 该类型实现过的 trait
     trait_impls: HashMap<String, Vec<String>>,
+    /// 泛型 impl 头部的参数界限：`(impl_key, trait 名)` -> `(参数名, 界限名列表)`。
+    /// 判定具体实例 `Pair<X>` 是否满足 trait 时，把目标实参代回去逐条检查。
+    trait_impl_bounds: HashMap<(String, String), Vec<(String, Vec<String>)>>,
     /// 当前正在检查的函数/方法的泛型约束
     cur_bounds: Vec<(String, Vec<String>)>,
     /// 当前函数/方法可用的类型参数名（含 impl 目标带来的，如 `impl Vec<T>` 的 `T`）
@@ -1910,6 +1913,7 @@ impl Checker {
             cur_assoc: HashMap::new(),
             cur_self_param: None,
             trait_impls: HashMap::new(),
+            trait_impl_bounds: HashMap::new(),
             cur_bounds: Vec::new(),
             cur_generics: Vec::new(),
             drop_infos: HashMap::new(),
@@ -3552,7 +3556,7 @@ impl Checker {
                     }
                     if s.is_copy {
                         for (n, t) in &fields {
-                            if !self.class(t).is_copy() {
+                            if !self.copy_ty_with_params(t, &s.generics) {
                                 self.err_at(
                                     "LX0205",
                                     format!(
@@ -3615,10 +3619,12 @@ impl Checker {
                         for (vn, vf) in &variants {
                             let ok = match vf {
                                 VarFields::Unit => true,
-                                VarFields::Tuple(ts) => ts.iter().all(|t| self.class(t).is_copy()),
-                                VarFields::Struct(fs) => {
-                                    fs.iter().all(|(_, t)| self.class(t).is_copy())
+                                VarFields::Tuple(ts) => {
+                                    ts.iter().all(|t| self.copy_ty_with_params(t, &e.generics))
                                 }
+                                VarFields::Struct(fs) => fs
+                                    .iter()
+                                    .all(|(_, t)| self.copy_ty_with_params(t, &e.generics)),
                             };
                             if !ok {
                                 self.err_at(
@@ -3828,8 +3834,9 @@ impl Checker {
                         }
                     }
                     // impl 头上的约束：trait 名必须可用（内建界限或已声明的 trait）
-                    for (g, bs) in self.resolve_bounds(&b.generics, b.target_span()) {
-                        for tr in &bs {
+                    let impl_decl_bounds = self.resolve_bounds(&b.generics, b.target_span());
+                    for (g, bs) in &impl_decl_bounds {
+                        for tr in bs {
                             if !self.traits.contains_key(tr.as_str())
                                 && !matches!(
                                     tr.as_str(),
@@ -3852,6 +3859,12 @@ impl Checker {
                                     .entry(k.clone())
                                     .or_default()
                                     .push(tr_name.clone());
+                                if !tgens.is_empty() && !impl_decl_bounds.is_empty() {
+                                    self.trait_impl_bounds.insert(
+                                        (k.clone(), tr_name.clone()),
+                                        impl_decl_bounds.clone(),
+                                    );
+                                }
                                 if let Some(tr) = &b.trait_path {
                                     let base = self
                                         .trait_base_of
@@ -4435,6 +4448,8 @@ impl Checker {
     fn hash_derive_field_ok(&self, t: &Ty) -> bool {
         match t {
             Ty::Int(_) | Ty::Float(_) | Ty::Char | Ty::Bool | Ty::Str => true,
+            // 泛型字段：派生 impl 头部带上 `T: Hash`，具体实例由 impl 界限把关。
+            Ty::Param(_) => true,
             Ty::Named { name, args } if args.is_empty() => self
                 .trait_impls
                 .get(name)
@@ -4448,6 +4463,7 @@ impl Checker {
     fn eq_derive_field_ok(&self, t: &Ty) -> bool {
         match t {
             Ty::Int(_) | Ty::Float(_) | Ty::Char | Ty::Bool | Ty::Str => true,
+            Ty::Param(_) => true,
             Ty::Named { name, args } if args.is_empty() => self
                 .trait_impls
                 .get(name)
@@ -16753,6 +16769,91 @@ impl Checker {
                 };
             }
         }
+        // 元组结构体位置构造：`Pair(1, 2)`；带泛型参数时从实参 / 期望类型推断。
+        if let ExprKind::Path(p) = &callee.kind {
+            let key = self
+                .path_keys(p)
+                .into_iter()
+                .find(|k| self.structs.contains_key(k))
+                .or_else(|| p.last().and_then(|n| self.struct_key_of(n)));
+            if let Some(key) = key {
+                let info = self.structs.get(&key).cloned().unwrap();
+                let tuple = !info.fields.is_empty()
+                    && info
+                        .fields
+                        .iter()
+                        .enumerate()
+                        .all(|(i, (n, _))| *n == i.to_string());
+                if tuple {
+                    if !self.require_visible(&key, call_span, "类型") {
+                        for a in args {
+                            let _ = self.expr(a, None);
+                        }
+                        return Ty::Error;
+                    }
+                    if args.len() != info.fields.len() {
+                        self.err(
+                            "LX0210",
+                            format!(
+                                "元组结构体 `{key}` 需要 {} 个实参，实际给了 {} 个",
+                                info.fields.len(),
+                                args.len()
+                            ),
+                        );
+                        for a in args {
+                            let _ = self.expr(a, None);
+                        }
+                        return Ty::Error;
+                    }
+                    let expected_args: Option<Vec<Ty>> = match expected {
+                        Some(Ty::Named { name: en, args: ea })
+                            if *en == key && ea.len() == info.generics.len() =>
+                        {
+                            Some(ea.clone())
+                        }
+                        _ => None,
+                    };
+                    let mut inferred = HashMap::new();
+                    if let Some(ea) = &expected_args {
+                        for (gn, a) in info.generics.iter().zip(ea.iter()) {
+                            inferred.insert(gn.clone(), a.clone());
+                        }
+                    }
+                    let mut actual: Vec<(Ty, Ty)> = Vec::new();
+                    for (i, a) in args.iter().enumerate() {
+                        let fty = info.fields[i].1.clone();
+                        let want = match &expected_args {
+                            Some(ea) => substitute(&info.generics, ea, &fty),
+                            None => fty.clone(),
+                        };
+                        let at = self.expr(a, Some(&want));
+                        unify(&fty, &at, &mut inferred);
+                        actual.push((at, fty));
+                    }
+                    let mut type_args = Vec::new();
+                    for gn in &info.generics {
+                        match inferred.get(gn) {
+                            Some(t) => type_args.push(t.clone()),
+                            None => {
+                                self.err(
+                                    "LX0252",
+                                    format!("无法从字段初值推断 `{key}` 的泛型实参 `{gn}`"),
+                                );
+                                type_args.push(Ty::Error);
+                            }
+                        }
+                    }
+                    for (at, fty) in &actual {
+                        let want = substitute(&info.generics, &type_args, fty);
+                        self.eq_or_report(at, &want, "字段初值类型不匹配");
+                    }
+                    return Ty::Named {
+                        name: key,
+                        args: type_args,
+                    };
+                }
+            }
+        }
         // 泛型 enum 的变体构造：从实参推断类型实参
         if let ExprKind::Path(p) = &callee.kind {
             // 关联函数调用 `Type::func(...)`：类型路径按当前模块 / use 绑定解析成
@@ -21725,8 +21826,9 @@ impl Checker {
                 Ty::Array(e, _) => self.satisfies(e, "Eq"),
                 Ty::Tuple(items) => items.iter().all(|i| self.satisfies(i, "Eq")),
                 // 总序蕴含等价：`impl Ord for P {}` 时 `==` 走比较函数的三态结果
-                Ty::Named { name, .. } => {
-                    self.named_impls_trait(name, "Eq") || self.named_impls_trait(name, "Ord")
+                Ty::Named { name, args } => {
+                    self.named_ty_impls_trait(name, args, "Eq")
+                        || self.named_ty_impls_trait(name, args, "Ord")
                 }
                 Ty::Dyn { trait_name, .. } => self.trait_implies(trait_name, "Eq"),
                 Ty::Param(n) => self.param_has_bound(n, "Eq"),
@@ -21738,7 +21840,7 @@ impl Checker {
             "Hash" => match t {
                 Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str => true,
                 Ty::Ref { inner, .. } => self.satisfies(inner, "Hash"),
-                Ty::Named { name, .. } => self.named_impls_trait(name, "Hash"),
+                Ty::Named { name, args } => self.named_ty_impls_trait(name, args, "Hash"),
                 Ty::Dyn { trait_name, .. } => self.trait_implies(trait_name, "Hash"),
                 Ty::Error => true,
                 _ => false,
@@ -21750,7 +21852,7 @@ impl Checker {
             // C 的指针比较比的是地址）。
             "Ord" => match t {
                 Ty::Int(_) | Ty::Float(_) | Ty::Char | Ty::Bool | Ty::Str => true,
-                Ty::Named { name, .. } => self.named_impls_trait(name, "Ord"),
+                Ty::Named { name, args } => self.named_ty_impls_trait(name, args, "Ord"),
                 Ty::Dyn { trait_name, .. } => self.trait_implies(trait_name, "Ord"),
                 Ty::Ref { inner, .. } if matches!(**inner, Ty::Dyn { .. }) => {
                     self.satisfies(inner, "Ord")
@@ -21890,6 +21992,35 @@ impl Checker {
             }
         }
         if found.is_empty() {
+            // 内建 trait 的固定方法签名不进 trait_method_sigs（它们不是用户 trait），
+            // 泛型参数带对应约束时在这里按固定签名落类型：
+            // `T: Hash` → `x.hash(seed: u64): u64`；`T: Eq` → `x.eq(other: &T): bool`。
+            if name == "hash" && bounds.iter().any(|b| self.trait_implies(b, "Hash")) {
+                if args.len() != 1 {
+                    self.err("LX0210", "`hash` 需要 1 个 seed 实参");
+                }
+                for a in args {
+                    let _ = self.expr(a, Some(&Ty::Int(IntTy::U64)));
+                }
+                return Ty::Int(IntTy::U64);
+            }
+            if name == "eq"
+                && bounds
+                    .iter()
+                    .any(|b| self.trait_implies(b, "Eq") || self.trait_implies(b, "Ord"))
+            {
+                if args.len() != 1 {
+                    self.err("LX0210", "`eq` 需要 1 个比较对象实参");
+                }
+                let want = Ty::Ref {
+                    mutable: false,
+                    inner: Box::new(Ty::Param(param.to_string())),
+                };
+                for a in args {
+                    let _ = self.expr(a, Some(&want));
+                }
+                return Ty::Bool;
+            }
             let hint = if bounds.is_empty() {
                 format!("`{param}` 没有任何 trait 约束")
             } else {
@@ -22179,6 +22310,64 @@ impl Checker {
         self.trait_impls
             .get(name)
             .is_some_and(|v| v.iter().any(|x| self.trait_implies(x, tr)))
+    }
+
+    /// 具名类型（含泛型实参）是否实现了 tr。
+    /// 依次检查：泛型模板键（裸名，需把 impl 参数界限代回实参验证）、
+    /// 具体实例键（`impl Eq for Pair<i32>` 落在指纹键上）。
+    fn named_ty_impls_trait(&self, name: &str, args: &[Ty], tr: &str) -> bool {
+        let key_ok = |key: &str| -> bool {
+            self.trait_impls.get(key).is_some_and(|v| {
+                v.iter().any(|impl_tr| {
+                    self.trait_implies(impl_tr, tr)
+                        && self.impl_bounds_hold(key, impl_tr, name, args)
+                })
+            })
+        };
+        if key_ok(name) {
+            return true;
+        }
+        if !args.is_empty() {
+            if let Some(ikey) = impl_key(&Ty::Named {
+                name: name.to_string(),
+                args: args.to_vec(),
+            }) && ikey != name
+                && key_ok(&ikey)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 泛型 impl 头部的界限是否被实际类型实参满足；非泛型 impl 恒真。
+    fn impl_bounds_hold(&self, key: &str, impl_tr: &str, name: &str, args: &[Ty]) -> bool {
+        let Some(bounds) = self
+            .trait_impl_bounds
+            .get(&(key.to_string(), impl_tr.to_string()))
+        else {
+            return true;
+        };
+        let target_gens: Vec<String> = self
+            .structs
+            .get(name)
+            .map(|i| i.generics.clone())
+            .or_else(|| self.enums.get(name).map(|i| i.generics.clone()))
+            .unwrap_or_default();
+        for (param, bs) in bounds {
+            let Some(pos) = target_gens.iter().position(|g| g == param) else {
+                continue;
+            };
+            let Some(actual) = args.get(pos) else {
+                return false;
+            };
+            for b in bs {
+                if !self.satisfies(actual, b) {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     /// 任意类型是否实现 trait（用户 trait 含泛型实参模板与 trait 继承）。
@@ -23017,12 +23206,11 @@ impl Checker {
         }
         // 具名类型缺哪一条说哪一条（设计稿 §3 的三条件：Copy + Eq + Hash）。
         if let Ty::Named { name, args } = k
-            && args.is_empty()
-            && let Some(why) = self.named_key_reason(name)
+            && let Some(why) = self.named_key_reason(name, args)
         {
             self.err_at(
                 "LX0313",
-                format!("`Map`/`Set` 的键类型 `{name}` 不能作键：{why}"),
+                format!("`Map`/`Set` 的键类型 `{}` 不能作键：{why}", k.render()),
                 span,
             );
             return;
@@ -23030,7 +23218,7 @@ impl Checker {
         self.err_at(
             "LX0313",
             format!(
-                "`Map`/`Set` 的键类型 `{}` 不能作键：只支持整数 / `char` / `bool` / `str`，以及实现了 `Hash` + `Eq` 的 `copy` struct / enum（泛型 struct / enum 键 v1 不支持，见 Map/Set 键设计稿）",
+                "`Map`/`Set` 的键类型 `{}` 不能作键：只支持整数 / `char` / `bool` / `str`，以及实现了 `Copy` + `Eq` + `Hash` 的 `copy` struct / enum（泛型 struct / enum 需具体实例）",
                 k.render()
             ),
             span,
@@ -23040,43 +23228,72 @@ impl Checker {
     /// 键类型是否合格（Map/Set 键设计 v1 §3）。
     ///
     /// 标量（整数 / 浮点 / `char` / `bool` / `str`）直接合格；
-    /// 具名的 struct / enum 要三条件齐：Copy + Eq + Hash。
+    /// 具名的 struct / enum（含泛型具体实例）要三条件齐：Copy + Eq + Hash。
     /// 类型没解析出来（`Ty::Error`）或还是泛型参数时不叠加诊断。
     fn map_key_ty_ok(&self, k: &Ty) -> bool {
         match k {
             Ty::Int(_) | Ty::Float(_) | Ty::Char | Ty::Bool | Ty::Str => true,
             Ty::Error | Ty::Param(_) => true,
-            Ty::Named { name, args } if args.is_empty() => self.named_key_reason(name).is_none(),
+            Ty::Named { name, args } => self.named_key_reason(name, args).is_none(),
             _ => false,
         }
     }
 
-    /// 具名键类型不合格的原因（合格返回 None）。
+    /// 声明期 `copy struct/enum` 的字段检查：泛型参数视为可复制占位
+    /// （是否真的可复制留给具体实例检查，键资格用 `key_copy_ok` 逐实参核验），
+    /// 因此 `copy struct Pair<T> { ... }` 与 `copy struct Pair<T: Copy>` 都合法。
+    fn copy_ty_with_params(&self, t: &Ty, gs: &[GenericParam]) -> bool {
+        match t {
+            Ty::Param(p) => gs.iter().any(|g| g.name == *p),
+            Ty::Tuple(items) => items.iter().all(|i| self.copy_ty_with_params(i, gs)),
+            Ty::Array(e, _) => self.copy_ty_with_params(e, gs),
+            other => self.class(other).is_copy(),
+        }
+    }
+
+    /// 具名键类型（含泛型实参）不合格的原因（合格返回 None）。
     ///
-    /// 三条件：Copy（键按值存进表、插入序账本里再存一份，带 drop 会双重析构）、
-    /// Eq（相等语义——`==` 对结构体本就要求它）、Hash（哈希）。
-    fn named_key_reason(&self, name: &str) -> Option<String> {
-        if !self.structs.contains_key(name) && !self.enums.contains_key(name) {
+    /// 三条件：Copy（键按值存进表、插入序账本里再存一份，带 drop 会双重析构；
+    /// 泛型实例还要求每个类型实参自身可复制）、Eq（相等语义）、Hash（哈希）。
+    fn named_key_reason(&self, name: &str, args: &[Ty]) -> Option<String> {
+        let is_user = self.structs.contains_key(name) || self.enums.contains_key(name);
+        if !is_user {
             return Some("它不是用户定义的 `struct` / `enum`".to_string());
+        }
+        if args.iter().any(|a| matches!(a, Ty::Param(_) | Ty::Error)) {
+            return Some("泛型实参尚未具体化，当前只支持具体实例作键".to_string());
         }
         let t = Ty::Named {
             name: name.to_string(),
-            args: Vec::new(),
+            args: args.to_vec(),
         };
-        if !self.class(&t).is_copy() {
+        let shown = t.render();
+        if !self.key_copy_ok(&t) {
             return Some(format!(
-                "`{name}` 不是 `copy` 类型：键按值存进表、插入序账本里再存一份，带 `drop` 会双重析构"
+                "`{shown}` 不是 `copy` 类型：键按值存进表、插入序账本里再存一份，带 `drop` 会双重析构"
             ));
         }
         if !self.satisfies(&t, "Eq") {
-            return Some(format!("`{name}` 没有实现 `Eq`（相等语义）"));
+            return Some(format!("`{shown}` 没有实现 `Eq`（相等语义）"));
         }
         if !self.satisfies(&t, "Hash") {
             return Some(format!(
-                "`{name}` 没有实现 `Hash`（哈希）：写 `impl Hash for {name} {{ fn hash(&self, seed: u64): u64 {{ … }} }}`"
+                "`{shown}` 没有实现 `Hash`（哈希）：写 `impl Hash for {shown} {{ fn hash(&self, seed: u64): u64 {{ … }} }}`"
             ));
         }
         None
+    }
+
+    /// 键类型可复制性：具名声明须标 `copy`，且泛型实参逐个可复制。
+    fn key_copy_ok(&self, t: &Ty) -> bool {
+        match t {
+            Ty::Named { name, args } => {
+                let decl_copy = self.structs.get(name).is_some_and(|s| s.is_copy)
+                    || self.enums.get(name).is_some_and(|e| e.is_copy);
+                decl_copy && args.iter().all(|a| self.key_copy_ok(a))
+            }
+            other => self.class(other).is_copy(),
+        }
     }
 
     /// `m[k]` 的键类型：只有 `Map<K, V>` 的下标是键而不是序号。

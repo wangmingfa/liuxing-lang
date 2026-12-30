@@ -5,7 +5,7 @@
 //! - 跨模块 `pub` 类型派生后经 `@mod::` 使用；泛型 `T: Display` / `T: Eq` 约束调用
 //! - `#[derive]` 多行属性、`pub(all)`、浮点字段 Eq、零字段 struct/enum
 //! - 负向：未知/重复/空/缺括号派生 trait（LX0310）；derive 用在函数/类型别名/测试属性
-//!   用在 struct（LX0281）；泛型类型/元组结构体（LX0311）；enum 派生 Ord（LX0249）；
+//!   用在 struct（LX0281）；泛型/元组结构体的 Display/Ord/Json/Hot（LX0311）；enum 派生 Ord（LX0249）；
 //!   Eq 字段不支持（LX0244，数组/元组/引用/Vec，且不重复报两条）；Display/Ord 字段类型不支持
 //!   （LX0247/LX0249）；手工 impl 与派生同名方法冲突（LX0231）
 //! - `lx fmt` 保持 `#[derive(...)]` 规范且幂等
@@ -261,7 +261,7 @@ fn derive_rejects_generic_and_tuple_structs_with_lx0311() {
 
     let stderr = check_diag(
         "generic-enum",
-        "#[derive(Eq)]\nenum Maybe<T> { None, Some(T) }\nfn main() {}\n",
+        "#[derive(Display)]\nenum Maybe<T> { None, Some(T) }\nfn main() {}\n",
     );
     assert!(
         stderr.contains("LX0311") && stderr.contains("Maybe"),

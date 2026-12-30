@@ -3853,6 +3853,16 @@ fn builtin_timeout_error_enum() -> EnumDecl {
     }
 }
 
+/// C 结构体成员名：元组结构体的位置字段在 AST 里叫 `"0"`、`"1"`，
+/// C 标识符不能以数字开头，统一落成 `f0`、`f1`（与元组字段同一命名习惯）。
+fn c_struct_field(name: &str) -> String {
+    if !name.is_empty() && name.chars().all(|c| c.is_ascii_digit()) {
+        format!("f{name}")
+    } else {
+        name.to_string()
+    }
+}
+
 fn sanitize(s: &str) -> String {
     s.chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
@@ -23244,6 +23254,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                     chunk = self.box_forward_decls_for(&tys);
                     let _ = writeln!(chunk, "typedef struct {name} {{");
                     for (fname, fty) in fields {
+                        let fname = c_struct_field(&fname);
                         let _ = writeln!(chunk, "    {};", payload_field_decl(&fty, &fname));
                     }
                     let _ = writeln!(chunk, "}} {name};\n");
@@ -29535,7 +29546,16 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         // （`impl Hash` / `impl Eq`）。方法定义在后面的函数体段，这里先发原型——
         // C99 不允许隐式声明。
         if let CTy::Named(n) = k {
-            return self.emit_named_key_helpers(n, &mk, &kc);
+            let n = n.clone();
+            if !self.methods.contains_key(&(n.clone(), "hash".to_string())) {
+                let _ = self.instantiate_generic_method(&n, "hash", &[], Span::default());
+            }
+            if !self.methods.contains_key(&(n.clone(), "eq".to_string()))
+                && !self.ord_types.contains(&n)
+            {
+                let _ = self.instantiate_generic_method(&n, "eq", &[], Span::default());
+            }
+            return self.emit_named_key_helpers(&n, &mk, &kc);
         }
         let tpl: &str = if matches!(k, CTy::Str) {
             r#"
@@ -39592,6 +39612,62 @@ static void __N___clear(__N__ *m) {
         self.variant_def_in(&path[0], path)
     }
 
+    /// 泛型 enum 的具名字段变体构造：从期望类型或字段初值推断实参，实例化后再查具体变体。
+    fn generic_named_variant_def(
+        &mut self,
+        base: &str,
+        vname: &str,
+        fields: &[FieldInit],
+        expected: Option<&CTy>,
+    ) -> Option<(String, usize, VariantDef)> {
+        let ge = self.generic_enums.get(base)?.clone();
+        let vdecl = ge.variants.iter().find(|v| v.name == vname)?.clone();
+        let VariantFields::Struct(decls) = &vdecl.fields else {
+            return None;
+        };
+        if decls.is_empty() {
+            return None;
+        }
+        let expected_cn = match expected {
+            Some(CTy::Named(cn)) if self.inst_base.get(cn).map(|b| b == base).unwrap_or(false) => {
+                Some(cn.clone())
+            }
+            _ => None,
+        };
+        let cn = if let Some(cn) = expected_cn {
+            cn
+        } else {
+            let gens: Vec<String> = ge.generics.iter().map(|g| g.name.clone()).collect();
+            let mut map = HashMap::new();
+            for f in fields {
+                let Some(decl) = decls.iter().find(|d| d.name == f.name) else {
+                    continue;
+                };
+                if let Some(at) = f.value.as_ref().and_then(|v| self.peek_ty(v)) {
+                    self.unify_type(&decl.ty, &at, &gens, &mut map);
+                }
+            }
+            let mut targs = Vec::new();
+            for gn in &gens {
+                match map.get(gn) {
+                    Some(t) => targs.push(t.clone()),
+                    None => {
+                        self.err(
+                            "LX0250",
+                            format!("无法从字段初值推断 `{base}` 的泛型实参 `{gn}`"),
+                            Span::default(),
+                        );
+                        return None;
+                    }
+                }
+            }
+            self.instantiate_enum(base, &targs)?
+        };
+        let def = self.enums.get(&cn)?.clone();
+        let idx = def.variants.iter().position(|v| v.name == vname)?;
+        Some((cn, idx, def.variants[idx].clone()))
+    }
+
     fn variant_def_in(&self, ename: &str, path: &[String]) -> Option<(String, usize, VariantDef)> {
         // 枚举名由调用方从值的 C 类型给出，所以短写（`Row`，只有一段）和全名
         // （`Kind::Row`，两段）都能落到同一张变体表上；构造位置不带枚举名的
@@ -42671,6 +42747,7 @@ static void __N___clear(__N__ *m) {
         }
         let fname = match target {
             CTy::Tuple(_) => format!("f{name}"),
+            CTy::Named(_) => c_struct_field(name),
             _ => name.clone(),
         };
         (
@@ -42999,7 +43076,16 @@ static void __N___clear(__N__ *m) {
         // 先解一层引用，下面的分支才认得它是数组/切片/Vec/str
         let by_ref = matches!(&bt, Some(CTy::Ref(..)));
         let b = if by_ref { format!("(*{b})") } else { b };
-        let (i, ity) = self.expr(index);
+        // Map 下标的键先按 K 给期望类型：泛型键的元组结构体构造 `Boxed(7, 8)`
+        // 需要从 K 推断实参，否则整数字面量会先落成默认 i32。
+        let index_expected = match bt.as_ref().map(|t| t.deref()) {
+            Some(CTy::Map(k, _)) => Some(*k),
+            _ => None,
+        };
+        let (i, ity) = match index_expected {
+            Some(k) => self.expr_expect(index, Some(k)),
+            None => self.expr(index),
+        };
         let et = match bt.map(|t| t.deref()) {
             Some(CTy::Array(elem, _)) => Some(*elem),
             Some(CTy::Slice(elem)) => {
@@ -43218,7 +43304,10 @@ static void __N___clear(__N__ *m) {
         }
         // 枚举的具名字段变体构造：`Color::Rgb { r: 255, g: 0, b: 0 }`
         if path.len() == 2 {
-            if let Some((_, idx, vdef)) = self.variant_def_in(&path[0], path) {
+            let variant_info = self
+                .variant_def_in(&path[0], path)
+                .or_else(|| self.generic_named_variant_def(&path[0], &path[1], fields, expected));
+            if let Some((ename, idx, vdef)) = variant_info {
                 if !vdef.named.is_empty() {
                     let mut parts = Vec::new();
                     for (fname, fty) in &vdef.named {
@@ -43252,8 +43341,8 @@ static void __N___clear(__N__ *m) {
                             );
                         }
                     }
-                    let ctor = self.enum_ctor(&path[0], idx, &vdef.name, &parts);
-                    return (ctor, Some(CTy::Named(path[0].clone())));
+                    let ctor = self.enum_ctor(&ename, idx, &vdef.name, &parts);
+                    return (ctor, Some(CTy::Named(ename)));
                 }
             }
         }
@@ -43400,6 +43489,7 @@ static void __N___clear(__N__ *m) {
             let id = self.rest_seq;
             let mut src = format!("{cname} _r{id};");
             for (fname, v, is_arr) in &parts {
+                let cf = c_struct_field(fname);
                 if *is_arr {
                     let et = def
                         .iter()
@@ -43410,10 +43500,10 @@ static void __N___clear(__N__ *m) {
                         })
                         .unwrap_or_else(|| "int".to_string());
                     src.push_str(&format!(
-                        " {{ {et} _t{id}_{fname}[] = {v}; memcpy(_r{id}.{fname}, _t{id}_{fname}, sizeof(_r{id}.{fname})); }}"
+                        " {{ {et} _t{id}_{fname}[] = {v}; memcpy(_r{id}.{cf}, _t{id}_{fname}, sizeof(_r{id}.{cf})); }}"
                     ));
                 } else {
-                    src.push_str(&format!(" _r{id}.{fname} = {v};"));
+                    src.push_str(&format!(" _r{id}.{cf} = {v};"));
                 }
             }
             let (bx, _) = self.expr_expect(r, Some(CTy::Named(cname.clone())));
@@ -43422,12 +43512,13 @@ static void __N___clear(__N__ *m) {
                 if parts.iter().any(|(n, _, _)| n == fname) {
                     continue;
                 }
+                let cf = c_struct_field(fname);
                 if matches!(fty, CTy::Array(..)) {
                     src.push_str(&format!(
-                        " memcpy(_r{id}.{fname}, _b{id}.{fname}, sizeof(_r{id}.{fname}));"
+                        " memcpy(_r{id}.{cf}, _b{id}.{cf}, sizeof(_r{id}.{cf}));"
                     ));
                 } else {
-                    src.push_str(&format!(" _r{id}.{fname} = _b{id}.{fname};"));
+                    src.push_str(&format!(" _r{id}.{cf} = _b{id}.{cf};"));
                 }
             }
             src.push_str(&format!(" _r{id}; }})"));
@@ -43442,6 +43533,7 @@ static void __N___clear(__N__ *m) {
             let id = self.rest_seq;
             let mut src = format!("{cname} _r{id};");
             for (fname, v, is_arr) in &parts {
+                let cf = c_struct_field(fname);
                 if *is_arr {
                     let et = def
                         .iter()
@@ -43453,15 +43545,13 @@ static void __N___clear(__N__ *m) {
                         .unwrap_or_else(|| "int".to_string());
                     if v.trim_start().starts_with('{') {
                         src.push_str(&format!(
-                            " {{ {et} _t{id}_{fname}[] = {v}; memcpy(_r{id}.{fname}, _t{id}_{fname}, sizeof(_r{id}.{fname})); }}"
+                            " {{ {et} _t{id}_{fname}[] = {v}; memcpy(_r{id}.{cf}, _t{id}_{fname}, sizeof(_r{id}.{cf})); }}"
                         ));
                     } else {
-                        src.push_str(&format!(
-                            " memcpy(_r{id}.{fname}, {v}, sizeof(_r{id}.{fname}));"
-                        ));
+                        src.push_str(&format!(" memcpy(_r{id}.{cf}, {v}, sizeof(_r{id}.{cf}));"));
                     }
                 } else {
-                    src.push_str(&format!(" _r{id}.{fname} = {v};"));
+                    src.push_str(&format!(" _r{id}.{cf} = {v};"));
                 }
             }
             src.push_str(&format!(" _r{id}; }})"));
@@ -43472,7 +43562,7 @@ static void __N___clear(__N__ *m) {
                 "(({cname}){{{}}})",
                 parts
                     .iter()
-                    .map(|(n, v, _)| format!(".{n} = {v}"))
+                    .map(|(n, v, _)| format!(".{} = {v}", c_struct_field(n)))
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
@@ -44141,6 +44231,133 @@ static void __N___clear(__N__ *m) {
         (code, ty)
     }
 
+    /// 元组结构体位置构造 `Pair(1, 2)`：泛型实例从实参类型推断并单态化，
+    /// 非泛型用规范类型名直接发复合字面量。
+    fn tuple_struct_constructor(
+        &mut self,
+        callee: &Expr,
+        args: &[Expr],
+        span: Span,
+        expected: Option<CTy>,
+    ) -> Option<(String, Option<CTy>)> {
+        let ExprKind::Path(p) = &callee.kind else {
+            return None;
+        };
+        let name = p.last()?.clone();
+        let tuple_names = |fields: &[(String, CTy)]| {
+            !fields.is_empty()
+                && fields
+                    .iter()
+                    .enumerate()
+                    .all(|(i, (n, _))| *n == i.to_string())
+        };
+        let g = self.generic_structs.get(&name).cloned();
+        let g_fields: Option<Vec<(String, CTy)>> = g.as_ref().map(|gd| {
+            gd.fields
+                .iter()
+                .map(|f| (f.name.clone(), self.cty_of(&f.ty).unwrap_or(CTy::I32)))
+                .collect()
+        });
+        let resolved_non = self
+            .qualified_type_name(&name)
+            .and_then(|k| self.structs.get(&k).map(|f| (k, f.clone())));
+        let (cname, def): (String, Vec<(String, CTy)>) = if let Some(gd) = g {
+            let raw_fields = g_fields.unwrap_or_default();
+            if raw_fields
+                .iter()
+                .any(|(n, _)| !n.chars().all(|c| c.is_ascii_digit()))
+            {
+                return None;
+            }
+            if raw_fields.is_empty() || raw_fields.len() != args.len() {
+                return None;
+            }
+            let expected_cn = match &expected {
+                Some(CTy::Named(cn))
+                    if self.inst_base.get(cn).map(|b| b == &name).unwrap_or(false) =>
+                {
+                    Some(cn.clone())
+                }
+                _ => None,
+            };
+            let cn = if let Some(cn) = expected_cn {
+                cn
+            } else {
+                let gens: Vec<String> = gd.generics.iter().map(|x| x.name.clone()).collect();
+                let mut map = HashMap::new();
+                for (i, a) in args.iter().enumerate() {
+                    if let Some(at) = self.peek_ty(a) {
+                        self.unify_type(&gd.fields[i].ty, &at, &gens, &mut map);
+                    }
+                }
+                let mut targs = Vec::new();
+                for gn in &gens {
+                    match map.get(gn) {
+                        Some(t) => targs.push(t.clone()),
+                        None => {
+                            self.err(
+                                "LX0250",
+                                format!("无法从字段初值推断 `{name}` 的泛型实参 `{gn}`"),
+                                span,
+                            );
+                            return Some(("0".into(), Some(CTy::I32)));
+                        }
+                    }
+                }
+                self.instantiate_struct(&name, &targs)?
+            };
+            let d = self.structs.get(&cn).cloned().unwrap_or_default();
+            if !tuple_names(&d) {
+                return None;
+            }
+            (cn, d)
+        } else if let Some((k, fields)) = resolved_non {
+            if !tuple_names(&fields) {
+                return None;
+            }
+            if fields.len() != args.len() {
+                return None;
+            }
+            (k, fields)
+        } else {
+            return None;
+        };
+        let mut vals = Vec::new();
+        for (i, a) in args.iter().enumerate() {
+            let fty = def[i].1.clone();
+            let (x, at) = self.expr_expect(a, Some(fty.clone()));
+            vals.push(self.coerce(&at, &fty, x));
+        }
+        if def.iter().any(|(_, t)| matches!(t, CTy::Array(..))) {
+            self.rest_seq += 1;
+            let id = self.rest_seq;
+            let mut src = format!("{cname} _r{id};");
+            for (i, ((_, fty), v)) in def.iter().zip(vals.iter()).enumerate() {
+                if matches!(fty, CTy::Array(..)) {
+                    let et = match fty {
+                        CTy::Array(e, _) => e.c(),
+                        _ => "int".to_string(),
+                    };
+                    if v.trim_start().starts_with('{') {
+                        src.push_str(&format!(
+                            " {{ {et} _t{id}_{i}[] = {v}; memcpy(_r{id}.f{i}, _t{id}_{i}, sizeof(_r{id}.f{i})); }}"
+                        ));
+                    } else {
+                        src.push_str(&format!(" memcpy(_r{id}.f{i}, {v}, sizeof(_r{id}.f{i}));"));
+                    }
+                } else {
+                    src.push_str(&format!(" _r{id}.f{i} = {v};"));
+                }
+            }
+            src.push_str(&format!(" _r{id}; }})"));
+            return Some((format!("__extension__ ({{ {src}"), Some(CTy::Named(cname))));
+        }
+        Some((
+            format!("(({cname}){{{}}})", vals.join(", ")),
+            Some(CTy::Named(cname)),
+        ))
+    }
+
     fn call_inner(
         &mut self,
         callee: &Expr,
@@ -44154,6 +44371,9 @@ static void __N___clear(__N__ *m) {
         } = &callee.kind
         {
             return self.call_generic_path_builtin(path, ty_args, args, span);
+        }
+        if let Some(r) = self.tuple_struct_constructor(callee, args, span, expected.clone()) {
+            return r;
         }
         if let Some(r) = self.call_path_builtins(callee, args, span, expected.clone()) {
             return r;

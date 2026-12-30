@@ -1,5 +1,7 @@
 # Liuxing 核心语言规范：语法与类型系统
 
+v1.52（泛型 `struct`/`enum` 具体实例与元组结构体可作 `Map`/`Set` 键：`#[derive(Eq, Hash)]` 支持带泛型参数的类型与元组结构体，自动并入 `T: Eq` / `T: Hash` 界限；trait 满足判定按具体实例键与泛型 impl 参数界限核对，`hash`/`eq` 单态化按实例生成；元组结构体支持位置构造 `Pair(a, b)` 与合法 C 字段名 `f0`/`f1` 映射，泛型枚举具名字段变体构造支持从期望类型/字段初值推断；Copy 声明校验允许泛型参数字段（具体实例按实参可复制性校验键资格）；新增/更新 `map_hash`、`derive` 回归测试与教程 8/12/21、`22.reference.md` 同步）
+
 v1.51（新增 `pub use` 模块重导出：支持 `pub use path;` / `pub use path as Name;` 单项重导出函数/struct/enum/trait/常量/类型别名；目标必须 `pub`（否则 `LX0277`），同模块重名冲突报 `LX0231`，未解析或循环重导出报 `LX0272`；`as` 别名不泄漏原名，原定义路径仍可用且类型/符号身份一致，`pub use` 自身也在本模块绑定短名，modnames 按重导出表解析到规范键后改写；前端缓存识别并 bump MAGIC、`lx doc` 输出公开重导出条目；新增 `tests/core/pub_use*.lx`、`crates/lx/tests/pub_use.rs` 与前端缓存回归，教程 02、SPEC 与 `22.reference.md` 同步）+ 运行时 Windows 命令行参数 UTF-8 解码：`lx_args_capture` 在 Windows 用 `GetCommandLineW` + `CommandLineToArgvW` 取宽字符 argv，经 `WideCharToMultiByte(CP_UTF8, ...)` 转为 UTF-8 保存；POSIX 保持原 `argc/argv` 视图；Windows 链接补 `-lshell32`；新增 `args_cli.rs` 中文/空格/emoji 参数回归与 codegen 单测，教程 18.14 与系统接口分层 v2 同步）+ v1.49（新增 `core::net::SocketOptions`（`copy struct`，`new()` 默认 `reuse_addr=true`、`reuse_port=false`）与 `bind_with_options`：`TcpListener`/`AsyncTcpListener`/`UdpSocket`/`AsyncUdpSocket`/`TlsListener`/`AsyncTlsListener` 在 bind 前设置 `SO_REUSEADDR`/`SO_REUSEPORT`，绑定后不可修改；POSIX 缺 `SO_REUSEPORT` 或 Windows 上 `reuse_port=true` 返回 `reuse_port: 当前平台不支持`；旧 `bind` 行为不变；新增内建 `net_listen_options_fd`/`net_udp_bind_options_fd`/`net_async_udp_bind_options` 与双平台运行时/异步 UDP 状态机选项支持；新增集成测试 `crates/lx/tests/net_socket_options.rs`、TLS 用例，教程 17/19、设计稿与 22.reference 同步）+ v1.48（`core::time` 新增 `DateTime` 线性时间轴运算：`t.add(d)`/`t.sub(d)` 按 UTC 固定时长加减（纳秒进位/借位、跨 epoch 0 与负秒、支持 `Duration` 全范围且 `i64::MIN` 无乘法溢出），字段非法/超出 0000-9999 年域确定性 panic；`a.diff(b)` 返回有符号 `Duration` 差值，超出 Duration 范围 panic `DateTime::diff: 溢出`；不做日历月/本地时区/夏令时；新增 `time_core.lx` 与 `crates/lx/tests/time.rs` 边界/溢出用例，教程 18.13.1、时间设计稿与 22.reference 同步）+ v1.47（`RawBuf<T>::split_at_mut(mid)` 补齐：按给定中点拆成两段不重叠 `&mut [T]`，`mid` 为负或越界运行期 panic `rawbuf split_at_mut out of bounds`；两半引用绑定共同承载原 `RawBuf` 的借用区间，借用存续期间原缓冲禁止扩容/移动/读取（`LX0217`/`LX0216`），两半结束使用后按 NLL 恢复；新增 `tests/core/rawbuf.lx` 与 `crates/lx/tests/rawbuf.rs` 用例，教程 17.17、RawBuf 设计稿与 22.reference 同步）+ v1.46（泛型具名结构体模式：`match`/`let`/`if x is 模式` 支持对泛型结构体实例字段解构，按被匹配类型实参顺序替换泛型形参（含嵌套泛型字段，如 `Outer<i32>` 的 `inner: Boxed<T>` 得 `Boxed<i32>`），字段模式按替换后的类型做字面量/类型/借用检查；支持 `..`、嵌套模式与跨模块限定路径结构体解析；`let` 结构体/元组模式遇到 `&T`/`&mut T` 先解引用再读取字段，与 `match` 对齐；新增 `tests/core/generic_struct_pattern.lx` 与 `crates/lx/tests/generic_struct_pattern.rs`，教程 10 与 22.reference 同步）+ 补齐时间与数学延后标量方法：浮点新增 `tan`/`asin`/`acos`/`atan`/`atan2`/`log2`/`log10`/`is_finite`/`is_infinite`，整数新增 `trailing_zeros`/`rotate_left`/`rotate_right`；全部沿用内联 lowering，`f32` 走 `*f` 变体并复用 `-lm`，`is_finite`/`is_infinite` 走 `isfinite`/`isinf`，`trailing_zeros` 零输入返回位宽，`rotate_*` 旋转量按位宽掩码取模、有符号按补码位模式；同步教程 04、`tests/core/math_methods.lx` 与 22.reference 核对）+ 范围模式补全半开/开上界：新增整数与 `char` 的 `lo..hi`、`lo..`、`..hi`，与既有闭区间 `lo..=hi`/`..=hi` 共用边界校验、嵌套/`|`/守卫/`as` 与 codegen lowering；半开区间下界大于等于上界报错，开上界下界仍需在目标类型范围内，无符号负边界/后缀不匹配/越界/浮点边界诊断沿用；`Pat::Range` 增加可选上界与 `inclusive`，astcodec、`pat_text`、lower、modnames、codegen、liveness/覆盖路径同步；浮点范围继续暂不支持；教程 10.11/10.12 与 `crates/lx/tests/match_range.rs` 同步）+ v1.43（新增循环标签 `'outer:` / `break 'outer` / `continue 'outer`：`loop`/`while`/`for` 与作表达式的 `loop` 可写标签，`break`/`continue` 默认仍作用最内层，带标签解析到对应具名循环；`match` 臂内同样生效；未定义标签、同一嵌套循环链重复活跃标签报 `LX0240`；带值 `break 'label 值` 仅允许目标为 `loop` 表达式，结果类型可由嵌套循环内的带标签 `break` 推断；跨层跳转逐层执行中间块 `defer`、局部量 `drop`、GC 根/临时与 unwind 清理恰一次；字符字面量 `'x'` 与标签按是否紧跟闭引号消歧；新增 `tests/core/loop_labels.lx` 与 `crates/lx/tests/loop_labels.rs`，教程 7.5、SPEC §7.4/§17 与 22.reference 同步）+ v1.42（落地具体 `Box<T>` 字段访问与 `*b` 解引用：`*b` 支持 Copy 读与非 Copy 移出、`*b =` 赋值；`b.field` 自动解引用读/写与部分字段移动；`b.method()` 自动解引用（`&self`/`&mut self`/按值 `self`，按值消费从 Box 移出）；`&*b`/`&mut *b` 与 `&Box<T>`/`&mut Box<T>` 形参可用；递归类型 `Node { next: Box<Node>? }` 的 C 侧盒指针采用 `struct Tag *` 加前向声明，支持构造/按值/按引用遍历；部分移动与整体移出时 Box/内层析构跳过已移出值、用户 `drop` 恰一次；不可变 `b.field =` 报 `LX0204`，移动后复用报 `LX0201`；`Box<dyn Trait>` 仍只走 trait object 方法分派，普通解引用/字段访问报 `LX0228`；新增 `tests/core/box_owned.lx`、`crates/lx/tests/box_owned.rs`，教程 12/17、SPEC §4.1/§4.3 第 10 条/§5.2 与 22.reference 同步）
 
 v1.41（标准库新增 `core::sync` 同步并发原语：`Mutex<T>`（`new/lock/try_lock/is_locked`）、`RwLock<T>`（`new/read/write/try_read/try_write`）、`Condvar`（`new/wait/wait_until/wait_until_timeout/notify_one/notify_all`）、`Once`、`OnceLock<T>`（`with_or_init` 互斥门保证严格单次初始化，init panic 回滚可重试、access panic 不回滚）、`AtomicBool`/`AtomicI8..I64`/`AtomicU8..U64` 与 `MemOrder`；锁方法返回编译器识别的「作用域 Guard」并在离开 let/match 绑定作用域或 panic/return 展开时自动解锁，`try_*` 经 `match Some(g)`/`or` 解包同样清理；Guard 不能复制/移动/存储/返回/跨线程或被闭包捕获，报 `E0510`，只读 Guard 修改按 `LX0204`；§6.24、教程 13.5.2/19.10 与 22.reference 同步）+ v1.40（`match` 新增整数/字符闭区间范围模式 `lo..=hi` 与 `..=hi`：仅支持整数和 `char`，边界为编译期字面量，支持负数、`|` 组合、守卫、嵌套模式；不绑定变量，需引用值时沿用 `as`；仅允许出现在 `match` 分支中，下界大于上界/越界/无符号负边界报错；半开区间、开上界与浮点范围暂不支持；§9、教程 10.11 与 22.reference 同步）+ v1.39（`#[derive(Hot)]` 补充 `char`（u64 码点、缺失默认 `'\0'`）与 `Vec<u8>` 原生字节编码（走 `TAG_BYTES`/`as_bytes`，不再逐元素编码为 `seq<u64>`）；`Decoder::as_bytes` 校验 `TAG_BYTES` 并对类型不符/截断 `raise HotError`；§6.23 与 22.reference 同步）+ v1.38（`lx::hot` 新增 `HotState` trait：`hot_to_snapshot(&self): Vec<u8>` / `hot_restore(&mut self, &[u8]): bool`，`#[derive(Hot)]` 同时生成该 trait 实现供 lxui 等框架运行时泛型调用；并修复依赖包内 `use lx::hot::…` 与 `lx::hot::Type::assoc()` 的语义/改名路径解析）+ v1.37（新增 `#[export(symbol = "...")]` 顶层函数 C 符号导出属性：为共享库热模块等场景生成精确 C ABI 包装，只允许非 extern、非泛型、无 `raise` 的顶层函数，签名限标量/`bool`/`char`/`Ptr<T>` 与指向它们的引用，`symbol` 须为合法 C 标识符且不得与 `lx_<函数名>` 生成符号同名（`LX0320`））+ v1.36（新增 `#[derive(Hot)]` 自动快照编解码：为非泛型具名 struct/enum 生成 `lx_hot_encode`/`lx_hot_decode`/`lx_hot_to_bytes`/`lx_hot_from_bytes`，覆盖标量、`Option`、`Vec`、`Set`、`Map`、`ResourceId`、嵌套具名类型与枚举（unit/tuple/struct 变体）；解码按字段名读取、未知字段跳过、新增字段补零值/空容器/`None`，字段类型变化与未知变体报 `HotError`；§6.23 同步；并沿 v1.35 的 `lx::hot` 模块）
@@ -46,6 +48,7 @@ v1.20（v1.20 落地 TLS 服务端阶段 2a：`TlsServerConfig::set_alpn(protoco
 
 | 版本 | 内容 |
 |---|---|
+| v1.52 | 泛型 `struct`/`enum` 具体实例与元组结构体可作 `Map`/`Set` 键；`#[derive(Eq, Hash)]` 支持泛型与元组结构体并带上参数界限；元组结构体位置构造 `Pair(a, b)`；泛型枚举具名字段变体构造 |
 | v1.46 | 泛型具名结构体模式：按匹配实例类型实参替换字段类型（含嵌套泛型），支持 `match`/`let`/`if x is 模式`、`..`、嵌套模式与跨模块结构体路径；引用上的 `let` 元组/结构体解构先解引用字段 |
 | v1.45 | 补齐时间与数学延后标量方法：浮点 `tan`/`asin`/`acos`/`atan`/`atan2`/`log2`/`log10`/`is_finite`/`is_infinite`；整数 `trailing_zeros`/`rotate_left`/`rotate_right`（内联 lowering、`f32` 走 `*f`、`rotate` 按位宽掩码、`trailing_zeros` 零输入返回位宽） |
 | v1.44 | `match` 范围模式补全半开/开上界：新增整数与 `char` 的 `lo..hi`、`lo..`、`..hi`（与 `lo..=hi`/`..=hi` 共用边界校验与 lowering，半开下界须严格小于上界；浮点范围仍暂不支持） |
@@ -334,7 +337,10 @@ bound          = path ;
 `Display` 生成 `fn to_string(&self): str`，`Eq` 生成 `fn eq(&self, other: &T): bool`，`Ord` 生成空体 `impl Ord for T {}`
 （比较函数由代码生成按字段声明顺序产出），`Hash` 生成 `fn hash(&self, seed: u64): u64`
 （字段按声明顺序**链式混合**：`self.y.hash(self.x.hash(seed))`——链式而非异或，异或会把两个相等的字段抵消；
-枚举额外把变体序号混进 seed，保证不同变体的 seed 不同）。v1 只支持**非泛型、具名字段**的 `struct` / `enum`（泛型或元组结构体报 `LX0311`），
+枚举额外把变体序号混进 seed，保证不同变体的 seed 不同）。`Eq` 与 `Hash` 支持泛型 `struct` / `enum` 和元组结构体：
+派生 impl 的泛型参数自动并入 `T: Eq` / `T: Hash` 界限，字段类型为 `Ty::Param` 时允许派生，泛型 impl 的
+参数界限在判定具体实例（如 `Pair<X>`）是否满足 trait 时按目标实参逐条核验（`Pair<f32>` 不算实现 `Eq`）。
+`Display` / `Ord` / `Json` / `Hot` 仍只支持**非泛型、具名字段**的 `struct` / `enum`（泛型或元组结构体报 `LX0311`），
 `Ord` 只支持 `struct`（enum 报 `LX0249`）。默认 `Display` 格式：具名 struct 为 `Name { f: v, ... }`（零字段为 `Name`），
 枚举为 `E::V`、`E::V(a, b)`、`E::V { f: v }`（零字段变体不带括号）。`Eq` 逐字段/逐变体比较，字段限标量
 （整数/浮点/`bool`/`char`/`str`）或已实现 `Eq`/`Ord` 的具名类型，其它类型（数组/元组/引用/`Vec` 等）报 `LX0244`；
@@ -1168,11 +1174,12 @@ let one = m[1]            // i32：按值拷出，键不存在则 panic
 - `&mut [T]` 已支持：`let s = &mut a[..]` 后可 `s[i] = x`、作为 `&mut [T]` 形参传递、从函数返回；切片再切片同样可用。
 - `Map<K, V>` 也支持下标：`m[k]` 的下标是**键**（类型须是 K，键类型不符报 LX0211），取出来的是**值**（类型 V，按值拷出，与 `Vec` 下标同口径）。键不存在时 panic——走语言的 panic 通道（会照常跑 `defer`/`drop`，`catch` 落地后可接住），消息里指向 `get`（要 `(&V)?`）与 `get_or`（要默认值）两条正路。v1 只支持读：`m[k] = v` 报 LX0203，写入用 `insert`，就地改用 `get_or_insert` / `get_mut`。
 - `Map`/`Set` 的键类型资格：整数 / `char` / `bool` / `str` / 浮点直接可用；
-  具名的**非泛型** `copy struct` / `copy enum` 要同时满足三条——**Copy**（`copy struct` / `copy enum`：键按值存进表、
-  插入序账本里再存一份，带 `drop` 会双重析构）、**Eq**（相等语义，`==` 对结构体本就要求它）、
-  **Hash**（`impl Hash for T { fn hash(&self, seed: u64): u64 }`）。缺哪条报 `LX0313`。
-  边界：**泛型** `struct` / `enum` 键 v1 不支持（即便手写 `impl Eq` / `impl Hash` 也报 `LX0313`）；
-  **元组结构体**不能走 `#[derive(Eq/Hash)]`（`LX0311`，§3.1），手写 `impl Eq` + `impl Hash` 可作键；
+  具名的 `copy struct` / `copy enum`（含泛型具体实例与元组结构体）要同时满足三条——**Copy**（`copy struct` / `copy enum`：
+  键按值存进表、插入序账本里再存一份，带 `drop` 会双重析构；泛型声明可写 `copy struct Pair<T>`，但具体类型实参须逐个可复制）、
+  **Eq**（相等语义，`==` 对结构体本就要求它）、**Hash**（`impl Hash for T { fn hash(&self, seed: u64): u64 }`）。
+  缺哪条报 `LX0313`；泛型参数尚未具体化（如 `Pair<T>`）报 `LX0313`。
+  泛型类型支持**具体实例**作键（手写 `impl<T: Eq> Eq for Pair<T>` / `#[derive(Eq, Hash)]` 均可），trait 满足判定按具体实例 impl 键与泛型 impl 参数界限共同核验；
+  元组结构体支持 `#[derive(Eq, Hash)]` 与位置构造 `Pair(a, b)`（字段在 C 侧映射为 `f0`/`f1`）；
   不可变借用 / 切片 / 元组不作键。
   键的哈希转调 `T_hash`、相等转调 `T_eq`（只有 `impl Ord` 时相等走 `lx_ord_<T>` 判零）。
   标量与 `str` 自带内建 `hash` 方法（`fn hash(&self, seed: u64): u64`），写 `impl Hash` 时把
@@ -1191,7 +1198,8 @@ let o = Some(3)
 ```
 
 - `copy struct` 与普通 struct 构造语法相同。
-- 枚举变体用 `Type::Variant`。
+- 元组结构体（`struct Pair(i32, i32)`）用位置构造 `Pair(1, 2)`，字段访问写 `p.0`、`p.1`；泛型元组结构体从实参或期望类型推断类型实参。
+- 枚举变体用 `Type::Variant`；泛型枚举的具名字段变体从期望类型或字段初值推断类型实参。
 
 ## 8.6 运算符优先级（由低到高）
 
@@ -1569,7 +1577,7 @@ Source → Lexer → Parser → AST
 | LX0306 | `catch` 块的值类型与左侧表达式不一致 | §6.21 |
 | LX0307 | `errdefer` 用在块外 | §6.10/§7.2 |
 | LX0312 | `catch (e)` 的绑定名与外层已有变量重名 | §6.21 |
-| LX0311 | `#[derive(...)]` v1 不支持泛型类型或元组结构体 | §3.1 |
+| LX0311 | `#[derive(...)]` 对泛型类型或元组结构体仅支持 Eq/Hash，其余派生不支持 | §3.1 |
 | LX0313 | `Map`/`Set` 的键类型不合格（缺 Copy / Eq / Hash，或不是标量） | §8.4 |
 | LX0314 | `impl Hash` 的 `hash` 方法签名不对（要 `fn hash(&self, seed: u64): u64`） | §8.4 |
 | LX0315 | `#[derive(Hash)]` 的字段不支持派生哈希 | §3.1 |

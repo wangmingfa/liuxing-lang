@@ -282,28 +282,177 @@ fn main() {
 }
 
 #[test]
-fn derive_hash_on_generic_or_tuple_struct_reports_lx0311() {
+fn derive_hash_on_generic_and_tuple_struct_is_supported() {
     let generic = r#"#[derive(Hash)]
-struct Box<T> { v: T }
+struct Holder<T> { v: T }
 
 fn main() {
     let x = 1
 }
 "#;
     let (ok, err) = check("derive-hash-generic", generic);
-    assert!(!ok, "泛型结构体派生 Hash 应当报错：\n{err}");
-    assert!(err.contains("LX0311"), "应当报 LX0311：\n{err}");
+    assert!(ok, "泛型结构体派生 Hash 应当通过：\n{err}");
 
-    let tuple = r#"#[derive(Hash)]
-struct Pair(i32, i32)
+    let tuple = r#"#[derive(Eq, Hash)]
+copy struct Pair(i32, i32)
 
 fn main() {
-    let x = 1
+    let mut m: Map<Pair, i32> = Map::new()
+    m.insert(Pair(1, 2), 7)
+    println(m.get_or(Pair(1, 2), 0))
 }
 "#;
-    let (ok, err) = check("derive-hash-tuple", tuple);
-    assert!(!ok, "元组结构体派生 Hash 应当报错：\n{err}");
-    assert!(err.contains("LX0311"), "应当报 LX0311：\n{err}");
+    let (ok, stdout, err) = run("derive-hash-tuple", tuple);
+    assert!(ok, "元组结构体派生 Eq/Hash 应当可作键：\n{err}");
+    assert_eq!(stdout, "7\n");
+}
+
+#[test]
+fn generic_named_struct_key_derive_roundtrip() {
+    let src = r#"#[derive(Eq, Hash)]
+copy struct Pair<T> { a: T, b: T }
+
+fn main() {
+    let mut m: Map<Pair<i32>, i32> = Map::new()
+    m.insert(Pair { a: 1, b: 2 }, 10)
+    println(m.get_or(Pair { a: 1, b: 2 }, 0))
+    println(m.contains_key(Pair { a: 2, b: 1 }))
+    let mut m64: Map<Pair<i64>, str> = Map::new()
+    m64.insert(Pair { a: 1, b: 2 }, "ok")
+    println(m64.get_or(Pair { a: 1, b: 2 }, "no"))
+    println(m.len() + m64.len())
+}
+"#;
+    let (ok, stdout, stderr) = run("generic-named-key", src);
+    assert!(ok, "stderr:\n{stderr}");
+    assert_eq!(stdout, "10\nfalse\nok\n2\n");
+}
+
+#[test]
+fn generic_named_struct_key_manual_bounds_roundtrip() {
+    let src = r#"copy struct Wrap<T: Copy> { v: T }
+
+impl<T: Eq> Eq for Wrap<T> {
+    fn eq(&self, other: &Wrap<T>): bool {
+        self.v == other.v
+    }
+}
+
+impl<T: Hash> Hash for Wrap<T> {
+    fn hash(&self, seed: u64): u64 {
+        self.v.hash(seed)
+    }
+}
+
+copy struct OnlyI32<T: Copy> { v: T }
+
+impl Eq for OnlyI32<i32> {
+    fn eq(&self, other: &OnlyI32<i32>): bool {
+        self.v == other.v
+    }
+}
+
+impl Hash for OnlyI32<i32> {
+    fn hash(&self, seed: u64): u64 {
+        self.v.hash(seed)
+    }
+}
+
+fn main() {
+    let mut m: Map<Wrap<i64>, str> = Map::new()
+    m.insert(Wrap { v: 42 }, "manual")
+    println(m.get_or(Wrap { v: 42 }, "miss"))
+
+    let mut n: Map<OnlyI32<i32>, i32> = Map::new()
+    n.insert(OnlyI32 { v: 3 }, 9)
+    println(n[OnlyI32 { v: 3 }])
+
+}
+"#;
+    let (ok, stdout, stderr) = run("generic-manual-key", &src);
+    assert!(ok, "stderr:\n{stderr}");
+    assert_eq!(stdout, "manual\n9\n");
+}
+
+#[test]
+fn generic_enum_and_generic_tuple_struct_keys_roundtrip() {
+    let src = r#"#[derive(Eq, Hash)]
+copy struct Boxed<T: Copy>(T, T)
+
+#[derive(Eq, Hash)]
+copy enum Tag<T: Copy> {
+    A(T),
+    B { v: T, n: i32 },
+    C,
+}
+
+fn main() {
+    let mut s: Set<Tag<i32>> = Set::new()
+    s.insert(Tag::A(3))
+    s.insert(Tag::A(3))
+    s.insert(Tag::B { v: 4, n: 5 })
+    s.insert(Tag::C)
+    println(s.len())
+    println(s.contains(Tag::A(3)))
+    println(s.contains(Tag::B { v: 4, n: 5 }))
+    println(s.contains(Tag::B { v: 5, n: 4 }))
+
+    let mut m: Map<Boxed<i64>, i32> = Map::new()
+    m.insert(Boxed(7, 8), 11)
+    println(m[Boxed(7, 8)])
+    println(m.contains_key(Boxed(8, 7)))
+}
+"#;
+    let (ok, stdout, stderr) = run("generic-enum-tuple-key", src);
+    assert!(ok, "stderr:\n{stderr}");
+    assert_eq!(stdout, "3\ntrue\ntrue\nfalse\n11\nfalse\n");
+}
+
+#[test]
+fn generic_key_missing_capability_reports_lx0313() {
+    // 派生 impl 带 T: Eq / T: Hash 界限；Pair<f32> 的 f32 不满足 Eq，应明确报缺 Eq
+    let eq_src = r#"#[derive(Eq, Hash)]
+copy struct Pair<T: Copy> { a: T }
+fn main() {
+    let mut m: Map<Pair<f32>, str> = Map::new()
+    m.insert(Pair { a: 1.0 }, "x")
+}
+"#;
+    let (ok, err) = check("generic-missing-eq", eq_src);
+    assert!(!ok, "Pair<f32> 缺 Eq 应当报错：\n{err}");
+    assert!(
+        err.contains("LX0313") && err.contains("Eq"),
+        "stderr：{err}"
+    );
+
+    let hash_src = r#"#[derive(Eq)]
+copy struct Pair<T: Copy> { a: T }
+fn main() {
+    let mut m: Map<Pair<i32>, str> = Map::new()
+    m.insert(Pair { a: 1 }, "x")
+}
+"#;
+    let (ok, err) = check("generic-missing-hash", hash_src);
+    assert!(!ok, "缺 Hash 的泛型键应当报错：\n{err}");
+    assert!(
+        err.contains("LX0313") && err.contains("Hash"),
+        "stderr：{err}"
+    );
+
+    let copy_src = r#"#[derive(Eq, Hash)]
+copy struct Pair<T: Copy> { a: T }
+struct NotCopy { x: i32 }
+fn main() {
+    let mut m: Map<Pair<NotCopy>, str> = Map::new()
+    ()
+}
+"#;
+    let (ok, err) = check("generic-missing-copy", copy_src);
+    assert!(!ok, "类型实参不可复制的泛型键应当报错：\n{err}");
+    assert!(
+        err.contains("LX0313") && err.contains("copy"),
+        "stderr：{err}"
+    );
 }
 
 #[test]

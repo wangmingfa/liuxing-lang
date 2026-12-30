@@ -33,43 +33,43 @@ fn expand_items(items: Vec<Item>, diags: &mut Vec<Diag>) -> Vec<Item> {
                 let mut impls = Vec::new();
                 let derives = collect_derives(&s.attrs, diags);
                 if !derives.is_empty() {
-                    if !s.generics.is_empty() {
-                        diags.push(Diag::new(
-                            "LX0311",
-                            format!(
-                                "`#[derive(...)]` v1 暂不支持带泛型参数的类型 `{}`；请手写 impl",
-                                s.name
-                            ),
-                            s.span,
-                        ));
-                    } else if is_tuple_struct(&s.fields) {
-                        diags.push(Diag::new(
-                            "LX0311",
-                            format!(
-                                "`#[derive(...)]` v1 暂不支持元组结构体 `{}`；请改用具名字段或手写 impl",
-                                s.name
-                            ),
-                            s.span,
-                        ));
-                    } else {
-                        for tr in &derives {
-                            match tr.as_str() {
-                                "Display" => impls.push(display_impl_struct(&s)),
-                                "Eq" => impls.push(eq_impl_struct(&s)),
-                                "Ord" => impls.push(ord_impl(&s.name)),
-                                "Hash" => impls.push(hash_impl_struct(&s)),
-                                "Json" => {
-                                    if let Some(item) = json_impl_struct(&s, diags) {
-                                        impls.push(item);
-                                    }
-                                }
-                                "Hot" => {
-                                    if let Some(items) = hot_impl_struct(&s, diags) {
-                                        impls.extend(items);
-                                    }
-                                }
-                                _ => {}
+                    let generic = !s.generics.is_empty();
+                    let tuple = is_tuple_struct(&s.fields);
+                    for tr in &derives {
+                        // 泛型具名 / 元组结构体的 Eq、Hash 按字段递归生成并带出参数界限；
+                        // 其余派生（Display/Ord/Json/Hot）的 v1 边界保持不变。
+                        match tr.as_str() {
+                            "Eq" => impls.push(eq_impl_struct(&s)),
+                            "Hash" => impls.push(hash_impl_struct(&s)),
+                            "Display" if generic => {
+                                push_generic_derive_diag(diags, &s.name, tr, s.span)
                             }
+                            "Ord" if generic => {
+                                push_generic_derive_diag(diags, &s.name, tr, s.span)
+                            }
+                            "Json" if generic => {
+                                push_generic_derive_diag(diags, &s.name, tr, s.span)
+                            }
+                            "Hot" if generic => {
+                                push_generic_derive_diag(diags, &s.name, tr, s.span)
+                            }
+                            "Display" if tuple => push_tuple_derive_diag(diags, &s.name, s.span),
+                            "Ord" if tuple => push_tuple_derive_diag(diags, &s.name, s.span),
+                            "Json" if tuple => push_tuple_derive_diag(diags, &s.name, s.span),
+                            "Hot" if tuple => push_tuple_derive_diag(diags, &s.name, s.span),
+                            "Display" => impls.push(display_impl_struct(&s)),
+                            "Ord" => impls.push(ord_impl(&s.name)),
+                            "Json" => {
+                                if let Some(item) = json_impl_struct(&s, diags) {
+                                    impls.push(item);
+                                }
+                            }
+                            "Hot" => {
+                                if let Some(items) = hot_impl_struct(&s, diags) {
+                                    impls.extend(items);
+                                }
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -80,41 +80,43 @@ fn expand_items(items: Vec<Item>, diags: &mut Vec<Diag>) -> Vec<Item> {
                 let mut impls = Vec::new();
                 let derives = collect_derives(&e.attrs, diags);
                 if !derives.is_empty() {
-                    if !e.generics.is_empty() {
-                        diags.push(Diag::new(
-                            "LX0311",
-                            format!(
-                                "`#[derive(...)]` v1 暂不支持带泛型参数的类型 `{}`；请手写 impl",
-                                e.name
-                            ),
-                            e.span,
-                        ));
-                    } else {
-                        for tr in &derives {
-                            match tr.as_str() {
-                                "Display" => impls.push(display_impl_enum(&e)),
-                                "Eq" => impls.push(eq_impl_enum(&e)),
-                                "Hash" => impls.push(hash_impl_enum(&e)),
-                                "Json" => {
-                                    if let Some(item) = json_impl_enum(&e, diags) {
-                                        impls.push(item);
-                                    }
-                                }
-                                "Hot" => {
-                                    if let Some(items) = hot_impl_enum(&e, diags) {
-                                        impls.extend(items);
-                                    }
-                                }
-                                "Ord" => diags.push(Diag::new(
-                                    "LX0249",
-                                    format!(
-                                        "`#[derive(Ord)]` 只能用在 struct 上：enum `{}` 的序 v1 未定义",
-                                        e.name
-                                    ),
-                                    e.span,
-                                )),
-                                _ => {}
+                    let generic = !e.generics.is_empty();
+                    for tr in &derives {
+                        match tr.as_str() {
+                            "Eq" => impls.push(eq_impl_enum(&e)),
+                            "Hash" => impls.push(hash_impl_enum(&e)),
+                            "Display" if generic => {
+                                push_generic_derive_diag(diags, &e.name, tr, e.span)
                             }
+                            "Json" if generic => {
+                                push_generic_derive_diag(diags, &e.name, tr, e.span)
+                            }
+                            "Hot" if generic => {
+                                push_generic_derive_diag(diags, &e.name, tr, e.span)
+                            }
+                            "Ord" if generic => {
+                                push_generic_derive_diag(diags, &e.name, tr, e.span)
+                            }
+                            "Display" => impls.push(display_impl_enum(&e)),
+                            "Json" => {
+                                if let Some(item) = json_impl_enum(&e, diags) {
+                                    impls.push(item);
+                                }
+                            }
+                            "Hot" => {
+                                if let Some(items) = hot_impl_enum(&e, diags) {
+                                    impls.extend(items);
+                                }
+                            }
+                            "Ord" => diags.push(Diag::new(
+                                "LX0249",
+                                format!(
+                                    "`#[derive(Ord)]` 只能用在 struct 上：enum `{}` 的序 v1 未定义",
+                                    e.name
+                                ),
+                                e.span,
+                            )),
+                            _ => {}
                         }
                     }
                 }
@@ -133,6 +135,26 @@ fn expand_items(items: Vec<Item>, diags: &mut Vec<Diag>) -> Vec<Item> {
         }
     }
     out
+}
+
+fn push_generic_derive_diag(diags: &mut Vec<Diag>, name: &str, tr: &str, span: Span) {
+    diags.push(Diag::new(
+        "LX0311",
+        format!(
+            "`#[derive(...)]` v1 暂不支持带泛型参数的类型 `{name}` 派生 `{tr}`；请手写 impl（Eq / Hash 除外）"
+        ),
+        span,
+    ));
+}
+
+fn push_tuple_derive_diag(diags: &mut Vec<Diag>, name: &str, span: Span) {
+    diags.push(Diag::new(
+        "LX0311",
+        format!(
+            "`#[derive(...)]` v1 暂不支持元组结构体 `{name}` 派生该 trait；请改用具名字段或手写 impl（Eq / Hash 除外）"
+        ),
+        span,
+    ));
 }
 
 /// 收集 `#[derive(...)]` 里的 trait 名（保持书写顺序）。未知 / 重复的派生 trait
@@ -189,12 +211,43 @@ fn type_path(name: &str) -> Type {
     }
 }
 
+fn type_path_args(name: &str, generics: &[GenericParam]) -> Type {
+    Type::Path {
+        path: vec![name.to_string()],
+        args: generics.iter().map(|g| type_path(&g.name)).collect(),
+    }
+}
+
 fn impl_block(name: &str, trait_name: &str, methods: Vec<FnDecl>) -> Item {
+    impl_block_generic(name, &[], trait_name, methods)
+}
+
+/// 生成 `impl<...> Trait for Name<...>`；泛型参数的界限并入派生 trait 本身，
+/// 让逐字段递归调用（`==`、`.hash`）在泛型方法体里可解析。
+fn impl_block_generic(
+    name: &str,
+    generics: &[GenericParam],
+    trait_name: &str,
+    methods: Vec<FnDecl>,
+) -> Item {
+    let mut gs: Vec<GenericParam> = generics.to_vec();
+    for g in &mut gs {
+        let has = g
+            .bounds
+            .iter()
+            .any(|b| b.path.last().map(String::as_str) == Some(trait_name));
+        if !has {
+            g.bounds.push(TraitRef {
+                path: vec![trait_name.to_string()],
+                args: Vec::new(),
+            });
+        }
+    }
     Item::Impl(ImplBlock {
         span: Span::default(),
-        generics: Vec::new(),
-        target: type_path(name),
-        trait_path: Some(crate::ast::TraitRef {
+        generics: gs.clone(),
+        target: type_path_args(name, &gs),
+        trait_path: Some(TraitRef {
             path: vec![trait_name.to_string()],
             args: Vec::new(),
         }),
@@ -218,14 +271,14 @@ fn self_param() -> Param {
     }
 }
 
-fn other_param(type_name: &str) -> Param {
+fn other_param_ty(ty: Type) -> Param {
     Param {
         name: Some("other".to_string()),
         self_kind: None,
         is_mut: false,
         ty: Some(Type::Ref {
             mutable: false,
-            inner: Box::new(type_path(type_name)),
+            inner: Box::new(ty),
         }),
         ty_span: None,
         span: Span::default(),
@@ -233,6 +286,10 @@ fn other_param(type_name: &str) -> Param {
         optional: false,
         default: None,
     }
+}
+
+fn other_param(type_name: &str) -> Param {
+    other_param_ty(type_path(type_name))
 }
 
 fn method(name: &str, params: Vec<Param>, ret: Type, body: Expr, span: Span) -> FnDecl {
@@ -275,14 +332,15 @@ fn display_impl_struct(s: &StructDecl) -> Item {
 
 fn eq_impl_struct(s: &StructDecl) -> Item {
     let body = struct_eq_expr(&s.fields, s.span);
+    let target = type_path_args(&s.name, &s.generics);
     let m = method(
         "eq",
-        vec![self_param(), other_param(&s.name)],
+        vec![self_param(), other_param_ty(target)],
         type_path("bool"),
         body,
         s.span,
     );
-    impl_block(&s.name, "Eq", vec![m])
+    impl_block_generic(&s.name, &s.generics, "Eq", vec![m])
 }
 
 fn ord_impl(name: &str) -> Item {
@@ -303,14 +361,15 @@ fn display_impl_enum(e: &EnumDecl) -> Item {
 
 fn eq_impl_enum(e: &EnumDecl) -> Item {
     let body = enum_eq_expr(e);
+    let target = type_path_args(&e.name, &e.generics);
     let m = method(
         "eq",
-        vec![self_param(), other_param(&e.name)],
+        vec![self_param(), other_param_ty(target)],
         type_path("bool"),
         body,
         e.span,
     );
-    impl_block(&e.name, "Eq", vec![m])
+    impl_block_generic(&e.name, &e.generics, "Eq", vec![m])
 }
 
 // ---------------------------------------------------------------------------
@@ -383,7 +442,7 @@ fn hash_impl_struct(s: &StructDecl) -> Item {
         body,
         s.span,
     );
-    impl_block(&s.name, "Hash", vec![m])
+    impl_block_generic(&s.name, &s.generics, "Hash", vec![m])
 }
 
 fn hash_impl_enum(e: &EnumDecl) -> Item {
@@ -395,7 +454,7 @@ fn hash_impl_enum(e: &EnumDecl) -> Item {
         body,
         e.span,
     );
-    impl_block(&e.name, "Hash", vec![m])
+    impl_block_generic(&e.name, &e.generics, "Hash", vec![m])
 }
 
 /// struct 的哈希：字段按声明顺序链式混合；零字段就是 seed 本身。

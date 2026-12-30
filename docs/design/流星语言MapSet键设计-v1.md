@@ -98,9 +98,9 @@ Map 的键表 / 值表 / 状态表是托管对象，`lx_gc_scan` 逐字保守扫
 用户会拿到一个「能跑但 O(n)」的表，且没有任何提示；必需的话，能力边界是显式的，
 `#[derive(Hash)]`（§6）又把手写成本降到零。
 
-**v1 类型边界**：三条资格只套在**非泛型**的具名 `struct` / `enum` 上。
-- **泛型** `struct` / `enum` 键 v1 不支持——即便手写 `impl Eq` / `impl Hash`，键类型检查仍报 `LX0313`；
-- **元组结构体**不能走 `#[derive(Eq/Hash)]`（`LX0311`，§6），手写 `impl Eq` + `impl Hash` 可以作键；
+**v1 类型边界**：三条资格套在具名 `struct` / `enum` 的**具体实例**上（原 v1 草案只支持非泛型类型，现已扩展）。
+- **泛型** `struct` / `enum` 的具体实例可作键（如 `Pair<i32>`）：`copy` 声明可写 `copy struct Pair<T>`，但具体类型实参须逐个可复制；手写 `impl<T: Eq> Eq for Pair<T>` / `#[derive(Eq, Hash)]` 均可，类型实参不满足 impl 界限时报 `LX0313`；尚未具体化的 `Pair<T>` 不作键；
+- **元组结构体**支持 `#[derive(Eq, Hash)]` 与位置构造 `Pair(a, b)`（字段 C 侧映射 `f0`/`f1`），手写 `impl Eq` + `impl Hash` 也可作键；
 - 不可变借用、切片、元组不作键（§11）。
 
 ## 4. 哈希：`impl Hash` 的形状
@@ -179,7 +179,7 @@ impl Hash for Point {
 - **零字段**：哈希就是 seed 本身。
 
 字段限制照 `derive(Eq)` 的口径（标量 / `str` / 已实现 `Hash` 的具名类型），
-不合规的字段报 `LX0315`；泛型与元组结构体仍不支持（LX0311）；
+不合规的字段报 `LX0315`；泛型字段允许派生（impl 自动并入 `T: Hash` 界限），泛型与元组结构体已支持 `Hash` 派生（`Display`/`Ord`/`Json`/`Hot` 仍报 `LX0311`）；
 与手写 `impl Hash` 并存按重复定义报 LX0231。
 
 ## 7. 析构与所有权
@@ -267,3 +267,9 @@ fn main() {
     println(m.get_or(key_of(Point { x: 1, y: 2 }), 0)) // 10
 }
 ```
+
+## 14. 后续扩展（12-30 落地）
+
+泛型键与元组结构体派生已按§3 更新口径落地：trait 满足判定按具体实例 impl 键 + 泛型 impl 参数界限核验，
+key helper 对泛型实例按需单态化 `hash`/`eq` 方法；`#[derive(Eq, Hash)]` 支持泛型 `struct`/`enum` 与元组结构体
+（bound 自动补 `T: Eq` / `T: Hash`），元组结构体新增位置构造与 `f0`/`f1` 字段名映射；`#[derive(Json)]` 元组/泛型仍不支持。
