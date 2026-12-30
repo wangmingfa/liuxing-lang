@@ -293,14 +293,35 @@ fn file_highlight_spans(spans: &mut Vec<TextSpan>, text: str, query: str, base_c
     }
 }
 
+/// 文件行图标位：始终是 16x16 容器包裹单个子节点（缩写文本或矢量图标）。
+/// 固定外层节点数，使 Go to File 同一个行槽位在文件类型切换时不会改变后续节点的绘制索引。
+fn file_icon_slot_widget(mono: str, name: str, theme: &Theme): Widget {
+    let color = file_icon_color(name, theme)
+    let mut slot_kids: Vec<Widget> = Vec::new()
+    if mono.len() > 0usize {
+        let size = if mono.len() >= 3usize { 8.2f32 } else { 9.6f32 }
+        let mut spans: Vec<TextSpan> = Vec::new()
+        let frag = ui`<span text="${mono}" color="${color}"/>`
+        for sp in frag {
+            spans.push(sp)
+        }
+        slot_kids.push(single(ui`<rich-spans size="${size}" wrap="false" font_semibold>...${spans}</rich-spans>`))
+    } else {
+        slot_kids.push(single(ui`<icon src="${file_icon_name(name)}" size="16" text_color="${color}"/>`))
+    }
+    return single(ui`<container direction="row" w="16" h="16" justify_center items_center>...${slot_kids}</container>`)
+}
+
 /// Go to File 行：文件类型图标 + 文件名（高亮命中字符）+ 灰色相对目录（用选中底色而非 `>` 指示符）。
+/// 固定为「图标槽 + 文件名 rich-spans + 目录 rich-spans」三个子节点（无目录也保留空文本节点），
+/// 保证输入过滤/滚动换行时每行绘制记录数稳定。
 pub fn file_palette_row_widget(path: str, query: str, selected: bool, hovered: bool, theme: &Theme, max_w: f32): Widget {
     let fs = ui_text_size(13.0f32)
     let name = file_basename(path)
     let dir = file_dir(path)
     let icon_slot = 16.0f32
     let gap = 6.0f32
-    let mut total_room = max_w - icon_slot - gap * 3.0f32 - 2.0f32
+    let mut total_room = max_w - icon_slot - gap - 2.0f32
     if total_room < 24.0f32 {
         total_room = 24.0f32
     }
@@ -313,7 +334,7 @@ pub fn file_palette_row_widget(path: str, query: str, selected: bool, hovered: b
         if name_reserve > max_name_reserve {
             name_reserve = max_name_reserve
         }
-        dir_room = total_room - name_reserve - 8.0f32
+        dir_room = total_room - name_reserve - 14.0f32
         if dir_room > dir_w {
             dir_room = dir_w
         }
@@ -324,41 +345,29 @@ pub fn file_palette_row_widget(path: str, query: str, selected: bool, hovered: b
     }
     let mut name_room = total_room
     if dir_shown.len() > 0usize {
-        name_room = total_room - 8.0f32 - text_width(dir_shown, fs, 1.0f32)
+        name_room = total_room - 14.0f32 - text_width(dir_shown, fs, 1.0f32)
     }
     if name_room < 12.0f32 {
         name_room = 12.0f32
     }
     let name_shown = ellipsize_px(name, name_room, fs)
 
-    let mut name_spans: Vec<TextSpan> = Vec::new()
-    // 参考 WebStorm：命中字符不靠变色，而是加暖色背景块；选中/未选中行使用同一套高亮色，
-    // 非命中文件名在有查询时压到 72% 让命中背景更醒目。
+    let mut spans: Vec<TextSpan> = Vec::new()
     let mut base_color = theme.foreground
     if query.trim().len() > 0usize {
         base_color = theme.foreground.alpha(0.72f32)
     }
     let hl_color = theme.foreground
     let hl_bg = theme.warning.alpha(0.36f32)
-    file_highlight_spans(&mut name_spans, name_shown, query, base_color, hl_color, hl_bg)
-    let mut dir_spans: Vec<TextSpan> = Vec::new()
+    file_highlight_spans(&mut spans, name_shown, query, base_color, hl_color, hl_bg)
     if dir_shown.len() > 0usize {
-        push_span_text(&mut dir_spans, dir_shown, theme.muted_foreground)
+        push_span_text(&mut spans, "  ", theme.muted_foreground)
+        push_span_text(&mut spans, dir_shown, theme.muted_foreground)
     }
-
     let fit = Style::default()
     let mut row_kids: Vec<Widget> = Vec::new()
-    let mono = file_icon_monogram(name)
-    if mono.len() > 0usize {
-        row_kids.push(file_monogram_widget(mono, file_icon_color(name, theme)))
-    } else {
-        row_kids.push(single(ui`<icon src="${file_icon_name(name)}" size="16" text_color="${file_icon_color(name, theme)}"/>`))
-    }
-    row_kids.push(single(ui`<rich-spans size="${fs}" wrap="false" style="${fit}">...${name_spans}</rich-spans>`))
-    if dir_shown.len() > 0usize {
-        let fit_dir = Style::default()
-        row_kids.push(single(ui`<rich-spans size="${fs}" wrap="false" style="${fit_dir}">...${dir_spans}</rich-spans>`))
-    }
+    row_kids.push(file_icon_slot_widget(file_icon_monogram(name), name, theme))
+    row_kids.push(single(ui`<rich-spans size="${fs}" wrap="false" style="${fit}">...${spans}</rich-spans>`))
     let mut bg: Color? = None
     let mut rad = 0.0f32
     if selected {
@@ -369,6 +378,28 @@ pub fn file_palette_row_widget(path: str, query: str, selected: bool, hovered: b
         rad = 5.0f32
     }
     return single(ui`<container direction="row" w_fill h="22" p="3" pl="8" pr="8" gap="6" bg="${bg}" rounded="${rad}" items_center>...${row_kids}</container>`)
+}
+
+/// Go to File 空槽位/无结果占位行：与 `file_palette_row_widget` 节点结构一致
+/// （图标槽 + 单个 rich-spans），结果数增减时列表每行绘制记录数保持稳定。
+pub fn file_palette_placeholder_row_widget(label: str, theme: &Theme, max_w: f32): Widget {
+    let fs = ui_text_size(13.0f32)
+    let icon_slot = 16.0f32
+    let gap = 6.0f32
+    let mut total_room = max_w - icon_slot - gap - 2.0f32
+    if total_room < 24.0f32 {
+        total_room = 24.0f32
+    }
+    let shown = ellipsize_px(label, total_room, fs)
+    let mut spans: Vec<TextSpan> = Vec::new()
+    if shown.len() > 0usize {
+        push_span_text(&mut spans, shown, theme.muted_foreground)
+    }
+    let fit = Style::default()
+    let mut row_kids: Vec<Widget> = Vec::new()
+    row_kids.push(file_icon_slot_widget("", "", theme))
+    row_kids.push(single(ui`<rich-spans size="${fs}" wrap="false" style="${fit}">...${spans}</rich-spans>`))
+    return single(ui`<container direction="row" w_fill h="22" p="3" pl="8" pr="8" gap="6" items_center>...${row_kids}</container>`)
 }
 
 pub fn git_diff_row_widget(prefix: str, line: str, selected: bool, theme: &Theme, max_w: f32): Widget {

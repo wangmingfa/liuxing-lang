@@ -628,14 +628,7 @@ fn paint_gradient(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, g: &Gradient
 
 fn paint_box(bmp: &mut Bitmap, st: &Style, rect: &Rect, scale: f32) {
     let corners = scorners(&st.radius, scale)
-    match &st.background {
-        Some(c) => fill_box(&mut * bmp, rect, &corners, c),
-        None => {}
-    }
-    match &st.gradient {
-        Some(g) => paint_gradient(&mut * bmp, rect, &corners, &g),
-        None => {}
-    }
+    paint_box_fill(&mut * bmp, st, rect, scale)
     match &st.border {
         Some(b) => {
             let bw = b.width * scale
@@ -649,6 +642,46 @@ fn paint_box(bmp: &mut Bitmap, st: &Style, rect: &Rect, scale: f32) {
     }
 }
 
+fn paint_box_fill(bmp: &mut Bitmap, st: &Style, rect: &Rect, scale: f32) {
+    let corners = scorners(&st.radius, scale)
+    match &st.background {
+        Some(c) => fill_box(&mut * bmp, rect, &corners, c),
+        None => {}
+    }
+    match &st.gradient {
+        Some(g) => paint_gradient(&mut * bmp, rect, &corners, &g),
+        None => {}
+    }
+}
+
+/// 当前位图裁剪矩形是否完全落在圆角矩形内部（四角衰减区之外）。
+/// 命中时内部无阴影/描边/外环像素，且圆角裁剪等价于普通矩形裁剪。
+fn clip_inside_rounded(bmp: &Bitmap, rect: &Rect, cs: &Corners): bool {
+    if bmp.clip_x1 <= bmp.clip_x0 || bmp.clip_y1 <= bmp.clip_y0 {
+        return false
+    }
+    let cx0 = bmp.clip_x0 as f32
+    let cy0 = bmp.clip_y0 as f32
+    let cx1 = bmp.clip_x1 as f32
+    let cy1 = bmp.clip_y1 as f32
+    if cx0 < rect.x || cy0 < rect.y || cx1 > rect.right() || cy1 > rect.bottom() {
+        return false
+    }
+    let mut rm = cs.top_left
+    if cs.top_right > rm { rm = cs.top_right }
+    if cs.bottom_right > rm { rm = cs.bottom_right }
+    if cs.bottom_left > rm { rm = cs.bottom_left }
+    if rm <= 0.0f32 {
+        return true
+    }
+    if cx0 >= rect.x + rm && cx1 <= rect.right() - rm {
+        return true
+    }
+    if cy0 >= rect.y + rm && cy1 <= rect.bottom() - rm {
+        return true
+    }
+    return false
+}
 fn push_pt(pts: &mut Vec<Point>, p: Point) {
     let n = pts.len()
     if n > 0 {
@@ -2347,6 +2380,133 @@ pub fn rich_span_at(rect: &Rect, spans: &Vec<TextSpan>, size: f32, wrap: bool, c
     return None
 }
 
+/// 单行简单富文本快路径：ASCII 文本、无交互/无粗斜/无下划线删除线、无需省略或换行时，
+/// 顺序排版并直接绘制，避免慢路径逐字素创建多组 Vec 的分配与多轮遍历。
+/// 返回 true 表示已绘制完成；返回 false 时调用方走完整慢路径。
+fn try_paint_rich_ascii_line(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f32, clamp: u32, align: &Align, scale: f32, spacing: f32, lh: f32, glyph_dy: f32, hovered: bool, pressed: bool, focused: bool, span_hover: &usize?, span_pressed: &usize?, span_focus: &usize?, span_hover_vals: &Vec<f32>, disabled: bool, inh_weight: u16, inh_italic: bool, mono: bool): bool {
+    if hovered || pressed || focused || disabled || inh_italic {
+        return false
+    }
+    match span_hover {
+        Some(_) => { return false }
+        None => {}
+    }
+    match span_pressed {
+        Some(_) => { return false }
+        None => {}
+    }
+    match span_focus {
+        Some(_) => { return false }
+        None => {}
+    }
+    if span_hover_vals.len() > 0usize {
+        return false
+    }
+    if clamp > 1u32 {
+        return false
+    }
+    match align {
+        Align::Start => {}
+        Align::Center => {}
+        Align::End => {}
+        _ => { return false }
+    }
+    let mut cps: Vec<u32> = Vec::new()
+    let mut owners: Vec<usize> = Vec::new()
+    let mut si = 0usize
+    while si < spans.len() {
+        let sp = &spans[si]
+        match &sp.kind {
+            SpanKind::Text => {}
+            _ => { return false }
+        }
+        if sp.bold || sp.italic || sp.underline || sp.strike {
+            return false
+        }
+        for ch in sp.text.chars() {
+            let cp = ch as u32
+            if cp < 32u32 || cp >= 127u32 {
+                return false
+            }
+            cps.push(cp)
+            owners.push(si)
+        }
+        si = si + 1usize
+    }
+    let n = cps.len()
+    if n == 0usize {
+        return true
+    }
+    // 计算总宽并确认不触发单行省略。
+    let mut total_w = 0.0f32
+    let mut k = 0usize
+    while k < n {
+        total_w = total_w + codepoint_advance(cps[k], size, scale)
+        if k > 0usize {
+            total_w = total_w + spacing * scale + squeeze_between_cp(cps[k - 1usize], cps[k], size, scale)
+        }
+        k = k + 1usize
+    }
+    if total_w > rect.width + 0.01f32 {
+        return false
+    }
+    let start_x = line_x(rect, total_w, align, false)
+    // 按 span 合并绘制背景（简单富文本的 Text span 无圆角 pad）。
+    let mut pen = start_x
+    k = 0usize
+    while k < n {
+        let owner = owners[k]
+        let mut run_x0 = pen
+        let mut run_x1 = pen
+        let mut adv_first = true
+        while k < n && owners[k] == owner {
+            let cp = cps[k]
+            let adv = codepoint_advance(cp, size, scale)
+            if adv_first {
+                run_x0 = pen
+                adv_first = false
+            }
+            let mut next_cp = 0u32
+            if k + 1usize < n {
+                next_cp = cps[k + 1usize]
+            }
+            pen = pen + adv
+            run_x1 = pen
+            if k + 1usize < n {
+                pen = pen + spacing * scale + squeeze_between_cp(cp, next_cp, size, scale)
+            }
+            k = k + 1usize
+        }
+        match &spans[owner].background {
+            Some(c) => {
+                if run_x1 > run_x0 {
+                    fill_rect(&mut * bmp, &Rect::new(run_x0, rect.y, run_x1 - run_x0, lh), c)
+                }
+            }
+            None => {}
+        }
+    }
+    // 绘制字形。
+    let gy = rect.y + glyph_dy
+    let fs = size * scale
+    pen = start_x
+    k = 0usize
+    while k < n {
+        let cp = cps[k]
+        let owner = owners[k]
+        let color = spans[owner].color
+        let is_bold = spans[owner].bold || inh_weight >= 600u16
+        let adv = codepoint_advance(cp, size, scale)
+        paint_codepoint(&mut * bmp, pen, gy, adv, fs, cp, color, scale, false, is_bold, false, mono)
+        pen = pen + adv
+        if k + 1usize < n {
+            pen = pen + spacing * scale + squeeze_between_cp(cp, cps[k + 1usize], size, scale)
+        }
+        k = k + 1usize
+    }
+    return true
+}
+
 fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f32, wrap: bool, clamp: u32, align: &Align, theme: &Theme, scale: f32, spacing: f32, line_h: f32, hovered: bool, pressed: bool, focused: bool, span_hover: &usize?, span_pressed: &usize?, span_focus: &usize?, span_hover_vals: &Vec<f32>, disabled: bool, inh_weight: u16, inh_italic: bool, mono: bool) {
     let prev_mono = get_text_mono_metrics()
     set_text_mono_metrics(mono)
@@ -2361,6 +2521,11 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
     let mut glyph_dy = (lh - fs * 1.2f32) * 0.5f32
     if glyph_dy < 0.0f32 {
         glyph_dy = 0.0f32
+    }
+    if !wrap && clamp <= 1u32 {
+        if try_paint_rich_ascii_line(&mut * bmp, rect, spans, size, clamp, align, scale, spacing, lh, glyph_dy, hovered, pressed, focused, span_hover, span_pressed, span_focus, span_hover_vals, disabled, inh_weight, inh_italic, mono) {
+            return
+        }
     }
     let mut gs: Vec<str> = Vec::new()
     let mut colors: Vec<Color> = Vec::new()
@@ -5587,6 +5752,110 @@ fn layer_round_mask(layer: &mut Bitmap, lrect: &Rect, radii: &Corners, scale: f3
     }
 }
 
+fn node_content_paints(w: &Widget): bool {
+    match &w.content {
+        Content::Box => { return false }
+        Content::Scroll { .. } => { return false }
+        _ => { return true }
+    }
+}
+
+/// 矩形 `r` 是否与圆角裁剪矩形的四个角衰减区相交（物理像素坐标）。
+/// 只关心四角方形区域：其余区域矩形裁剪与圆角裁剪完全一致。
+fn rect_touches_rounded_corners(r: &Rect, clip: &Rect, corners: &Corners): bool {
+    if r.width <= 0.0f32 || r.height <= 0.0f32 {
+        return false
+    }
+    if corners.top_left > 0.0f32 {
+        let c = Rect::new(clip.x, clip.y, corners.top_left, corners.top_left)
+        if r.intersect(&c).width > 0.0f32 && r.intersect(&c).height > 0.0f32 { return true }
+    }
+    if corners.top_right > 0.0f32 {
+        let c = Rect::new(clip.right() - corners.top_right, clip.y, corners.top_right, corners.top_right)
+        if r.intersect(&c).width > 0.0f32 && r.intersect(&c).height > 0.0f32 { return true }
+    }
+    if corners.bottom_right > 0.0f32 {
+        let c = Rect::new(clip.right() - corners.bottom_right, clip.bottom() - corners.bottom_right, corners.bottom_right, corners.bottom_right)
+        if r.intersect(&c).width > 0.0f32 && r.intersect(&c).height > 0.0f32 { return true }
+    }
+    if corners.bottom_left > 0.0f32 {
+        let c = Rect::new(clip.x, clip.bottom() - corners.bottom_left, corners.bottom_left, corners.bottom_left)
+        if r.intersect(&c).width > 0.0f32 && r.intersect(&c).height > 0.0f32 { return true }
+    }
+    return false
+}
+
+/// 判断子树中所有实际落墨部分是否都避开圆角衰减区；满足时矩形直绘裁剪与
+/// 圆角裁剪像素等价，可免去离屏图层。滚动内容按可能绘制的滚动条带估算落墨范围。
+fn subtree_painted_inside_safe(w: &Widget, tree: &LayoutTree, cursor: &mut usize, clip: &Rect, corners: &Corners, scale: f32, ox: f32, oy: f32): bool {
+    let i = *cursor
+    *cursor = i + 1usize
+    if i >= tree.nodes.len() {
+        return false
+    }
+    let node = &tree.nodes[i]
+    let st = &node.style
+    if st.scale != 1.0f32 || st.translate_x != 0.0f32 || st.translate_y != 0.0f32 || st.opacity < 1.0f32 {
+        return false
+    }
+    match &st.shadow {
+        Some(_) => { return false }
+        None => {}
+    }
+    let mut style_paints = false
+    match &st.background { Some(_) => { style_paints = true } None => {} }
+    match &st.gradient { Some(_) => { style_paints = true } None => {} }
+    match &st.border { Some(_) => { style_paints = true } None => {} }
+    match &st.ring { Some(_) => { style_paints = true } None => {} }
+    if style_paints || node_content_paints(w) {
+        let lr = node_paint_bounds_logical(w, node, scale)
+        let r = Rect::new(lr.x * scale - ox, lr.y * scale - oy, lr.width * scale, lr.height * scale)
+        if rect_touches_rounded_corners(&r, clip, corners) {
+            return false
+        }
+    }
+    match &w.content {
+        Content::Scroll { both } => {
+            let nr = srect(&node.rect, scale, ox, oy)
+            let inset = 4.0f32 * scale
+            let thick = 10.0f32 * scale
+            if nr.height > inset * 2.0f32 {
+                let vs = Rect::new(nr.right() - thick, nr.y + inset, thick, nr.height - inset * 2.0f32)
+                if rect_touches_rounded_corners(&vs, clip, corners) {
+                    return false
+                }
+            }
+            let hb = both || w.both_axes
+            if hb && nr.width > inset * 2.0f32 {
+                let hs = Rect::new(nr.x + inset, nr.bottom() - thick, nr.width - inset * 2.0f32, thick)
+                if rect_touches_rounded_corners(&hs, clip, corners) {
+                    return false
+                }
+            }
+        }
+        _ => {}
+    }
+    let mut k = 0usize
+    while k < w.children.len() {
+        if !subtree_painted_inside_safe(&w.children[k], tree, &mut * cursor, clip, corners, scale, ox, oy) {
+            return false
+        }
+        k = k + 1usize
+    }
+    return true
+}
+
+fn descendants_painted_inside_safe(w: &Widget, tree: &LayoutTree, cursor: &mut usize, clip: &Rect, corners: &Corners, scale: f32, ox: f32, oy: f32): bool {
+    let mut k = 0usize
+    while k < w.children.len() {
+        if !subtree_painted_inside_safe(&w.children[k], tree, &mut * cursor, clip, corners, scale, ox, oy) {
+            return false
+        }
+        k = k + 1usize
+    }
+    return true
+}
+
 fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usize, theme: &Theme, scale: f32, ox: f32, oy: f32, field_invalid: bool, inh_weight: u16, inh_italic: i8, inh_family: i8, ps: f32, ptx: f32, pty: f32, inh_disabled: bool, bounds: &Vec<Rect>, use_bounds: bool) {
     let mut local_theme = *theme
     match &w.theme_override {
@@ -5701,11 +5970,14 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
     let eff_i = eff_i_code == 1i8
     let eff_f_code = if st.font_family != 0i8 { st.font_family } else { base_f }
     let eff_mono = eff_f_code == 1i8
-    match &st.shadow {
-        Some(sh) => {
-            paint_shadow(&mut * bmp, &rect, &corners, &sh, st.shadow_offset_x, st.shadow_spread, scale)
+    let clip_inside = clip_inside_rounded(&mut * bmp, &rect, &corners)
+    if !clip_inside {
+        match &st.shadow {
+            Some(sh) => {
+                paint_shadow(&mut * bmp, &rect, &corners, &sh, st.shadow_offset_x, st.shadow_spread, scale)
+            }
+            None => {}
         }
-        None => {}
     }
     let mut eff_opacity = st.opacity
     if dim_here {
@@ -5719,7 +5991,23 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
     no_radius = no_radius && st.radius.top_right <= 0.0f32
     no_radius = no_radius && st.radius.bottom_right <= 0.0f32
     no_radius = no_radius && st.radius.bottom_left <= 0.0f32
-    let clip_direct = st.clip && eff_opacity >= 1.0f32 && no_radius
+    // 圆角裁剪的局部脏区若完全落在圆角矩形内部（不触碰四角衰减区），圆角裁剪
+    // 对该脏区等价于普通矩形裁剪：直接收紧 bmp 裁剪矩形就地绘制，避免每帧为
+    // 整块面板分配/清零/合成离屏图层（Go to File 输入与滚动时尤为明显）。
+    let mut rounded_inner = false
+    if st.clip && !no_radius && eff_opacity >= 1.0f32 {
+        rounded_inner = clip_inside_rounded(&mut * bmp, &rect, &corners)
+        if !rounded_inner {
+            // 整块脏区覆盖圆角面板时：若所有落墨后代都避开四角圆角衰减区，
+            // 矩形裁剪直绘与圆角裁剪结果一致，可跳过整块离屏图层分配/合成
+            // （Go to File 输入/滚动整面板重绘时的主要开销）。
+            let mut hc = idx + 1usize
+            if descendants_painted_inside_safe(w, tree, &mut hc, &rect, &corners, scale, ox, oy) {
+                rounded_inner = true
+            }
+        }
+    }
+    let clip_direct = st.clip && eff_opacity >= 1.0f32 && (no_radius || rounded_inner)
     if clip_direct {
         let lx = (rect.x.floor() as i32).max(bmp.clip_x0)
         let ly = (rect.y.floor() as i32).max(bmp.clip_y0)
@@ -5738,7 +6026,12 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
         bmp.clip_y0 = ly
         bmp.clip_x1 = rx
         bmp.clip_y1 = ry
-        paint_box(&mut * bmp, st, &rect, scale)
+        let inner_only = clip_inside_rounded(&mut * bmp, &rect, &corners)
+        if inner_only {
+            paint_box_fill(&mut * bmp, st, &rect, scale)
+        } else {
+            paint_box(&mut * bmp, st, &rect, scale)
+        }
         paint_content(&mut * bmp, w, st, &rect, theme, scale, field_invalid, eff_w, eff_i, eff_mono, eff_disabled)
         let mut k: usize = 0
         let m = w.children.len()
@@ -5752,7 +6045,9 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
         bmp.clip_y0 = saved_y0
         bmp.clip_x1 = saved_x1
         bmp.clip_y1 = saved_y1
-        paint_ring(&mut * bmp, st, &rect, scale)
+        if !inner_only {
+            paint_ring(&mut * bmp, st, &rect, scale)
+        }
         return
     }
     if st.clip || eff_opacity < 1.0f32 {

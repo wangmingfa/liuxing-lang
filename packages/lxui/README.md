@@ -226,3 +226,5 @@ let tree = layout_widget(&page[0], 320.0f32, 200.0f32)
 - **动画帧低开销渲染（2026-12-30）**：统一运行时默认路径改为 damage 增量绘制；纯动画帧复用上一帧 Widget/布局树，只从动画字形底图缓存还原区域并叠加当前相位字形（30fps 按钮弧线/8 步 Spinner），不重建树/布局/哈希；macOS 下动画脏区小于窗口 1/4 时通过 `lxpf::present::present_region_rgba` 只上传字形覆盖区域，其余情况整帧提交并清理覆盖层。`gallery_on_tick` 空闲不再强制 60fps 重绘；真实窗口 1240×860@2x 稳定 CPU 约 5%–8%（原 50%–70%）。详见 `docs/pitfalls/lxui-animation-frame-perf-v1.md`。
 - **切换按钮（toggle）视觉区分（2026-12-30）**：选中态改为浅色强调填充 + 强调色边框/文字/`check` 标记，未选中态为透明底 + border + `muted_foreground` 文字 + `circle` 标记，并内建 hover/pressed/focus 状态；`Widget::toggle` 设 `focusable = true`，`toggle_group` 子项同步生效。详见设计稿 §7.211。
 
+- **圆角裁剪直绘与单行富文本快路径（2026-12-30）**：`paint.lx` 新增 `clip_inside_rounded`（脏区完全位于圆角内部时走矩形裁剪直绘）与 `descendants_painted_inside_safe`/`rect_touches_rounded_corners`（整块脏区覆盖圆角面板且所有落墨后代与滚动条带均避开四角衰减区时免离屏图层）；内部脏区跳过阴影/描边/外环并使用 `paint_box_fill`；新增 `try_paint_rich_ascii_line` 单行简单 ASCII `rich-spans` 快路径（支持粗体字重）；`raster.lx::fill_path` 覆盖率缓冲只按裁剪区与路径包围盒交集分配。`layers` 统计可从多帧 1 次（约 28ms）降为 0，Go to File 输入/滚动卡顿明显缓解。
+

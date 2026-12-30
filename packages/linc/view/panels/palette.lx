@@ -53,6 +53,7 @@ use lxui::scrollbar::scrollbar_interaction_release
 use @view::widgets::ellipsize_px
 use @view::widgets::git_diff_row_widget
 use @view::widgets::file_palette_row_widget
+use @view::widgets::file_palette_placeholder_row_widget
 use @view::widgets::palette_placeholder_row_widget
 use @view::widgets::palette_row_widget
 use @view::widgets::plain_span_widget
@@ -64,7 +65,6 @@ const PALETTE_INPUT_H: f32 = 30.0f32
 const PALETTE_INPUT_PAD_LEFT: f32 = 8.0f32
 const PALETTE_QUICK_ROW_H: f32 = 22.0f32
 const PALETTE_QUICK_ROW_SPAN: f32 = 28.0f32
-const PALETTE_QUICK_MIN_ROWS: usize = 8usize
 pub const PALETTE_QUICK_MAX_ROWS: usize = 14usize
 
 fn palette_utf8_next(s: str, pos: usize): usize {
@@ -212,15 +212,11 @@ fn palette_quick_list_h(rows: usize): f32 {
     return (rows as f32) * PALETTE_QUICK_ROW_SPAN - PALETTE_PANEL_GAP
 }
 
-/// Go to File 面板高度：按结果数在 8~14 行之间伸缩，仍受窗口高度限制。
+/// Go to File 面板高度固定为 14 行（仍受窗口高度限制）：输入导致结果数在 8~14/0 间
+/// 变化时面板几何保持稳定，避免高度变化触发面板阴影与整块重绘。
 fn palette_quick_panel_height_for(n: usize, height: f32): f32 {
-    let mut rows = PALETTE_QUICK_MIN_ROWS
-    if n > rows {
-        rows = n
-    }
-    if rows > PALETTE_QUICK_MAX_ROWS {
-        rows = PALETTE_QUICK_MAX_ROWS
-    }
+    let _ = n
+    let rows = PALETTE_QUICK_MAX_ROWS
     let mut ph = palette_rows_top_local() + palette_quick_list_h(rows) + PALETTE_PANEL_PAD
     if height - 96.0f32 < ph {
         ph = height - 96.0f32
@@ -231,12 +227,10 @@ fn palette_quick_panel_height_for(n: usize, height: f32): f32 {
     return ph
 }
 
-/// Go to File 当前窗口高度下可完整显示的列表行数（同时不超过结果数）。
+/// Go to File 固定行槽位数：只随窗口高度变化，不随结果数/查询变化，保证 UI 树节点数稳定。
 fn palette_quick_visible_rows_for(n: usize, height: f32): usize {
-    if n == 0usize {
-        return 0usize
-    }
-    let ph = palette_quick_panel_height_for(n, height)
+    let _ = n
+    let ph = palette_quick_panel_height_for(0usize, height)
     let avail = ph - palette_rows_top_local() - PALETTE_PANEL_PAD
     if avail <= 0.0f32 {
         return 1usize
@@ -247,9 +241,6 @@ fn palette_quick_visible_rows_for(n: usize, height: f32): usize {
     }
     if r > PALETTE_QUICK_MAX_ROWS {
         r = PALETTE_QUICK_MAX_ROWS
-    }
-    if r > n {
-        r = n
     }
     return r
 }
@@ -735,49 +726,44 @@ pub fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme, 
     }
     let mut overlay_kids: Vec<Widget> = Vec::new()
     if ed.palette_kind == PALETTE_QUICK_OPEN {
-        if n == 0usize {
-            kids.push(plain_span_widget("No matches", theme.muted_foreground, 13.0f32))
-        } else {
-            let row_w = pw - 42.0f32
-            let vis = palette_quick_visible_rows_for(n, height)
-            let start = palette_quick_scroll_start_fields(n, ed.palette_selected, ed.palette_scroll_row, height)
-            if vis < n {
-                // 结果超过可视行数：列表独立滚动，避免把选中项之外的候选也全部构建进 UI 树。
-                let mut sc_kids: Vec<Widget> = Vec::new()
-                if start > 0usize {
-                    let spacer_h = (start as f32) * PALETTE_QUICK_ROW_SPAN - PALETTE_PANEL_GAP
-                    sc_kids.push(single(ui`<boxed w="1" h="${spacer_h}"/>`))
-                }
-                let mut i = start
-                while i < n && i < start + vis {
-                    let item = ed.palette_items[i]
-                    let selected = i == ed.palette_selected
-                    let hovered = ed.palette_hover == i as i32
-                    sc_kids.push(file_palette_row_widget(item, ed.palette_query, selected, hovered, theme, row_w))
-                    i = i + 1usize
-                }
-                let mut sc_scale = scale
-                if !(sc_scale > 0.0f32) {
-                    sc_scale = 1.0f32
-                }
-                let view_h = palette_quick_list_h(vis)
-                let content_h = palette_quick_list_h(n)
-                let scroll_px = ((start as f32) * PALETTE_QUICK_ROW_SPAN * sc_scale + 0.5f32) as i32
-                let mut sc_widget = single(ui`<scroll absolute left="${PALETTE_PANEL_PAD}" top="${palette_rows_top_local()}" w="${pw - PALETTE_PANEL_PAD}" h="${view_h}" pr="${PALETTE_PANEL_PAD}" gap="${PALETTE_PANEL_GAP}" overflow_hidden scroll_both="false" scroll_x="0" scroll_y="${scroll_px}">...${sc_kids}</scroll>`)
-                sc_widget = sc_widget.scroll_extent(0.0f32, content_h)
-                sc_widget.scrollbar_hot = ed.palette_scroll_hot || ed.palette_scroll_dragging
-                overlay_kids.push(sc_widget)
+        // 固定渲染 vis 个行槽位 + 常驻顶部 spacer（高度随滚动变化，不增删节点）：
+        // 输入过滤、结果数跨 14/0 或上下键滚动时节点序稳定，lxui 增量脏区只覆盖真正变化的行。
+        let row_w = pw - 42.0f32
+        let vis = palette_quick_visible_rows_for(n, height)
+        let start = palette_quick_scroll_start_fields(n, ed.palette_selected, ed.palette_scroll_row, height)
+        let mut sc_kids: Vec<Widget> = Vec::new()
+        let spacer_h = (start as f32) * PALETTE_QUICK_ROW_SPAN
+        sc_kids.push(single(ui`<boxed w="1" h="${spacer_h}"/>`))
+        let mut slot = 0usize
+        while slot < vis {
+            let idx = start + slot
+            let mut slot_kids: Vec<Widget> = Vec::new()
+            if idx < n {
+                let item = ed.palette_items[idx]
+                let selected = idx == ed.palette_selected
+                let hovered = ed.palette_hover == idx as i32
+                slot_kids.push(file_palette_row_widget(item, ed.palette_query, selected, hovered, theme, row_w))
             } else {
-                let mut i = 0usize
-                while i < n {
-                    let item = ed.palette_items[i]
-                    let selected = i == ed.palette_selected
-                    let hovered = ed.palette_hover == i as i32
-                    kids.push(file_palette_row_widget(item, ed.palette_query, selected, hovered, theme, row_w))
-                    i = i + 1usize
+                let mut empty_label = ""
+                if n == 0usize && slot == 0usize {
+                    empty_label = "No matches"
                 }
+                slot_kids.push(file_palette_placeholder_row_widget(empty_label, theme, row_w))
             }
+            sc_kids.push(single(ui`<container direction="column" w_fill h="${PALETTE_QUICK_ROW_SPAN}" p="0" gap="0">...${slot_kids}</container>`))
+            slot = slot + 1usize
         }
+        let mut sc_scale = scale
+        if !(sc_scale > 0.0f32) {
+            sc_scale = 1.0f32
+        }
+        let view_h = palette_quick_list_h(vis)
+        let content_h = palette_quick_list_h(n)
+        let scroll_px = ((start as f32) * PALETTE_QUICK_ROW_SPAN * sc_scale + 0.5f32) as i32
+        let mut sc_widget = single(ui`<scroll absolute left="${PALETTE_PANEL_PAD}" top="${palette_rows_top_local()}" w="${pw - PALETTE_PANEL_PAD}" h="${view_h}" pr="${PALETTE_PANEL_PAD}" gap="0" overflow_hidden scroll_both="false" scroll_x="0" scroll_y="${scroll_px}">...${sc_kids}</scroll>`)
+        sc_widget = sc_widget.scroll_extent(0.0f32, content_h)
+        sc_widget.scrollbar_hot = ed.palette_scroll_hot || ed.palette_scroll_dragging
+        overlay_kids.push(sc_widget)
     } else if ed.palette_kind == PALETTE_RENAME || ed.palette_kind == PALETTE_COMMIT || ed.palette_kind == PALETTE_NEW_BRANCH {
         // 输入型浮层不显示候选列表
     } else {
