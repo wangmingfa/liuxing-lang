@@ -1,0 +1,109 @@
+// Linc 视图模块 @view::panels::open_project_dialog：打开项目确认框（参照 WebStorm，去掉「附加」）。
+// 按钮/复选框复用 lxui Widget::button / Widget::checkbox，卡片几何与命中由 @open_project 提供。
+
+use @editor::Editor
+use @open_project::open_project_cancel_rect
+use @open_project::open_project_dialog_rect
+use @open_project::open_project_new_window_rect
+use @open_project::open_project_remember_rect
+use @open_project::open_project_this_window_rect
+use @open_project::OPEN_PROJECT_BUTTON_H
+use @open_project::OPEN_PROJECT_DIALOG_RADIUS
+use @open_project::OPEN_PROJECT_HIT_CANCEL
+use @open_project::OPEN_PROJECT_HIT_NEW_WINDOW
+use @open_project::OPEN_PROJECT_HIT_REMEMBER
+use @open_project::OPEN_PROJECT_HIT_THIS_WINDOW
+use @open_project::OPEN_PROJECT_PAD
+use @open_project::OPEN_PROJECT_REMEMBER_H
+use @open_project::OPEN_PROJECT_REMEMBER_W
+use @theme::panel_background
+use @view::widgets::status_span_widget
+use lxui::color::Color
+use lxui::dsl::boxed
+use lxui::dsl::container
+use lxui::dsl::single
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+
+fn project_dialog_button(label: str, variant: str, hovered: bool, focused: bool, w: f32, h: f32): Widget {
+    let mut btn = Widget::button(label, variant)
+    btn.style = Style::row().w(w).h(h).justify_center().items_center()
+    btn.hovered = hovered
+    btn.focused = focused
+    return btn
+}
+
+pub fn build_open_project_dialog(ed: &Editor, width: f32, height: f32, theme: &Theme): Widget {
+    let card = open_project_dialog_rect(width, height)
+    let card_bg = panel_background(theme)
+    let text_color = theme.foreground
+    let body_color = theme.foreground.mix(&theme.muted_foreground, 0.18f32)
+
+    let mut kids: Vec<Widget> = Vec::new()
+    // 标题
+    let title = status_span_widget("打开项目", text_color, 15.0f32)
+    let title_bg = Style::stack().absolute().left(OPEN_PROJECT_PAD).top(18.0f32).w(card.w - OPEN_PROJECT_PAD * 2.0f32).h(22.0f32)
+    let mut title_kids: Vec<Widget> = Vec::new()
+    title_kids.push(title)
+    kids.push(Widget::container(title_bg, title_kids))
+
+    // 正文两行（去掉「附加」后按 WebStorm 文案重新组织）
+    let line1 = status_span_widget("可以在新窗口中打开项目，或替换当前窗口中的项目。", body_color, 13.0f32)
+    let line1_bg = Style::stack().absolute().left(OPEN_PROJECT_PAD).top(52.0f32).w(card.w - OPEN_PROJECT_PAD * 2.0f32).h(20.0f32)
+    let mut line1_kids: Vec<Widget> = Vec::new()
+    line1_kids.push(line1)
+    kids.push(Widget::container(line1_bg, line1_kids))
+    let line2 = status_span_widget("您想如何打开项目？", body_color, 13.0f32)
+    let line2_bg = Style::stack().absolute().left(OPEN_PROJECT_PAD).top(74.0f32).w(card.w - OPEN_PROJECT_PAD * 2.0f32).h(20.0f32)
+    let mut line2_kids: Vec<Widget> = Vec::new()
+    line2_kids.push(line2)
+    kids.push(Widget::container(line2_bg, line2_kids))
+
+    // 「不再询问(D)」：lxui checkbox + 整行悬停底色。
+    let rr = open_project_remember_rect(width, height)
+    let row_hover = ed.open_project_dialog_hover == OPEN_PROJECT_HIT_REMEMBER
+    let mut row_bg = theme.foreground.alpha(0.0f32)
+    if row_hover {
+        row_bg = theme.foreground.alpha(0.06f32)
+    }
+    let mut cb = Widget::checkbox(ed.open_project_dialog_remember)
+    cb.style = Style::default().w(16.0f32).h(16.0f32)
+    let cb_label_color = if row_hover { theme.foreground } else { theme.muted_foreground }
+    let cb_label = status_span_widget("不再询问(D)", cb_label_color, 13.0f32)
+    let mut row_kids: Vec<Widget> = Vec::new()
+    row_kids.push(cb)
+    row_kids.push(cb_label)
+    let row_widget = Widget::container(
+        Style::row().absolute().left(rr.x - card.x).top(rr.y - card.y).w(OPEN_PROJECT_REMEMBER_W).h(OPEN_PROJECT_REMEMBER_H).pl(4.0f32).gap(7.0f32).items_center().rounded(4.0f32).bg(row_bg),
+        row_kids
+    )
+    kids.push(row_widget)
+
+    // 按钮：取消 / 新窗口(W) / 此窗口(T)。此窗口为 primary；新窗口带默认焦点环。
+    let c = open_project_cancel_rect(width, height)
+    let n = open_project_new_window_rect(width, height)
+    let t = open_project_this_window_rect(width, height)
+    let cancel_btn = project_dialog_button("取消", "default", ed.open_project_dialog_hover == OPEN_PROJECT_HIT_CANCEL, false, c.w, OPEN_PROJECT_BUTTON_H)
+    let new_btn = project_dialog_button("新窗口(W)", "default", ed.open_project_dialog_hover == OPEN_PROJECT_HIT_NEW_WINDOW, true, n.w, OPEN_PROJECT_BUTTON_H)
+    let this_btn = project_dialog_button("此窗口(T)", "primary", ed.open_project_dialog_hover == OPEN_PROJECT_HIT_THIS_WINDOW, false, t.w, OPEN_PROJECT_BUTTON_H)
+    let cancel_style = Style::stack().absolute().left(c.x - card.x).top(c.y - card.y).w(c.w).h(OPEN_PROJECT_BUTTON_H)
+    let new_style = Style::stack().absolute().left(n.x - card.x).top(n.y - card.y).w(n.w).h(OPEN_PROJECT_BUTTON_H)
+    let this_style = Style::stack().absolute().left(t.x - card.x).top(t.y - card.y).w(t.w).h(OPEN_PROJECT_BUTTON_H)
+    let mut ck: Vec<Widget> = Vec::new()
+    ck.push(cancel_btn)
+    kids.push(Widget::container(cancel_style, ck))
+    let mut nk: Vec<Widget> = Vec::new()
+    nk.push(new_btn)
+    kids.push(Widget::container(new_style, nk))
+    let mut tk: Vec<Widget> = Vec::new()
+    tk.push(this_btn)
+    kids.push(Widget::container(this_style, tk))
+
+    let card_style = Style::stack().absolute().left(card.x).top(card.y).w(card.w).h(card.h).bg(card_bg).rounded(OPEN_PROJECT_DIALOG_RADIUS).border(1.0f32, theme.border_strong).shadow(28.0f32, 8.0f32, Color::hex(0x000000).alpha(0.35f32))
+    let card_widget = Widget::container(card_style, kids)
+    let mut modal_kids: Vec<Widget> = Vec::new()
+    modal_kids.push(single(ui`<boxed absolute left="0" top="0" w="${width}" h="${height}" bg="${Color::hex(0x000000).alpha(0.32f32)}"/>`))
+    modal_kids.push(card_widget)
+    return single(ui`<container direction="stack" w="${width}" h="${height}">...${modal_kids}</container>`)
+}

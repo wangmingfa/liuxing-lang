@@ -15,7 +15,18 @@ use @config::config_path
 use @config::save_keymap_config
 use @config::save_theme_config
 use @config::save_welcome_version_config
+use @config::save_open_project_mode_config
 use @cli_install::install_linc_cli
+use @open_project::normalize_open_project_mode
+use @open_project::OPEN_PROJECT_HIT_CANCEL
+use @open_project::OPEN_PROJECT_HIT_NEW_WINDOW
+use @open_project::OPEN_PROJECT_HIT_THIS_WINDOW
+use @open_project::OPEN_PROJECT_HIT_REMEMBER
+use @open_project::OPEN_PROJECT_HIT_CARD
+use @open_project::OPEN_PROJECT_HIT_NONE
+use @open_project::OPEN_PROJECT_MODE_ASK
+use @open_project::OPEN_PROJECT_MODE_NEW_WINDOW
+use @open_project::OPEN_PROJECT_MODE_THIS_WINDOW
 use @welcome::WELCOME_ACTION_THEME_DARK
 use @welcome::WELCOME_ACTION_THEME_LIGHT
 use @welcome::WELCOME_ACTION_THEME_CONTRAST
@@ -993,6 +1004,15 @@ pub struct Editor {
     pub welcome_hover: str,
     /// 已展示过的欢迎页版本（来自配置 welcome_version，用于首次启动引导与配置写回）。
     pub welcome_version: i32,
+    /// 打开项目默认模式（配置 open_project_mode）：ask 询问 / new_window 新窗口 / this_window 当前窗口。
+    pub open_project_mode: str,
+    /// 打开项目确认框状态（仿 WebStorm：取消 / 新窗口 / 此窗口 / 不再询问）。
+    pub open_project_dialog_open: bool,
+    pub open_project_dialog_root: str,
+    pub open_project_dialog_remember: bool,
+    pub open_project_dialog_hover: i32,
+    /// 「此窗口打开」待窗口层执行同窗口项目替换的目标根路径（取用后清零）。
+    pub open_project_pending_this: str,
     /// 当前键位方案、显式覆盖表与配置文件路径（改绑/还原/切方案时写回）。
     pub keymap_scheme: str,
     pub keymap_overrides: Vec<(str, str)>,
@@ -1741,6 +1761,12 @@ impl Editor {
             settings_notice: "",
             welcome_hover: "",
             welcome_version: 0i32,
+            open_project_mode: "ask",
+            open_project_dialog_open: false,
+            open_project_dialog_root: "",
+            open_project_dialog_remember: false,
+            open_project_dialog_hover: 0i32,
+            open_project_pending_this: "",
             keymap_scheme: "jetbrains",
             keymap_overrides: Vec::new(),
             config_file: config_path(),
@@ -2435,7 +2461,109 @@ impl Editor {
         if picked.len() == 0usize {
             return false
         }
-        return self.open_project_in_new_window(picked)
+        return self.request_open_project(picked)
+    }
+
+    /// 打开项目统一入口：按默认模式直接执行，或弹出确认框（取消 / 新窗口 / 此窗口 / 不再询问）。
+    fn request_open_project(&mut self, root: str): bool {
+        if root.len() == 0usize {
+            return false
+        }
+        let abs = recent_workspace_abs_root(root)
+        if abs == recent_workspace_abs_root(self.workspace.root) {
+            return false
+        }
+        if self.open_project_mode == OPEN_PROJECT_MODE_NEW_WINDOW {
+            return self.open_project_in_new_window(abs)
+        }
+        if self.open_project_mode == OPEN_PROJECT_MODE_THIS_WINDOW {
+            self.open_project_pending_this = abs
+            self.status = "正在此窗口打开 " + @workspace::short_name(abs)
+            return true
+        }
+        self.open_project_dialog_open = true
+        self.open_project_dialog_root = abs
+        self.open_project_dialog_remember = false
+        self.open_project_dialog_hover = 0i32
+        return true
+    }
+
+    fn close_open_project_dialog(&mut self): bool {
+        if !self.open_project_dialog_open {
+            return false
+        }
+        self.open_project_dialog_open = false
+        self.open_project_dialog_root = ""
+        self.open_project_dialog_remember = false
+        self.open_project_dialog_hover = 0i32
+        return true
+    }
+
+    fn set_open_project_dialog_hover(&mut self, hit: i32): bool {
+        if !self.open_project_dialog_open {
+            return false
+        }
+        let mut next = 0i32
+        if hit == OPEN_PROJECT_HIT_CANCEL || hit == OPEN_PROJECT_HIT_NEW_WINDOW || hit == OPEN_PROJECT_HIT_THIS_WINDOW || hit == OPEN_PROJECT_HIT_REMEMBER {
+            next = hit
+        }
+        if self.open_project_dialog_hover == next {
+            return false
+        }
+        self.open_project_dialog_hover = next
+        return true
+    }
+
+    fn remember_open_project_mode(&mut self, mode: str) {
+        let m = normalize_open_project_mode(mode)
+        self.open_project_mode = m
+        if self.config_file.len() > 0usize {
+            let _ = save_open_project_mode_config(self.config_file, m) or {
+                self.status = "Config save failed: " + e
+                false
+            }
+        }
+    }
+
+    /// 确认框点击/按钮动作（由窗口层鼠标与快捷键路由调用）。动作码复用 OPEN_PROJECT_HIT_*。
+    fn open_project_dialog_click(&mut self, hit: i32): bool {
+        if !self.open_project_dialog_open {
+            return false
+        }
+        if hit == OPEN_PROJECT_HIT_REMEMBER {
+            self.open_project_dialog_remember = !self.open_project_dialog_remember
+            return true
+        }
+        if hit == OPEN_PROJECT_HIT_CANCEL {
+            return self.close_open_project_dialog()
+        }
+        if hit == OPEN_PROJECT_HIT_NEW_WINDOW {
+            let root = self.open_project_dialog_root
+            let remember = self.open_project_dialog_remember
+            let _ = self.close_open_project_dialog()
+            if remember {
+                self.remember_open_project_mode(OPEN_PROJECT_MODE_NEW_WINDOW)
+            }
+            return self.open_project_in_new_window(root)
+        }
+        if hit == OPEN_PROJECT_HIT_THIS_WINDOW {
+            let root = self.open_project_dialog_root
+            let remember = self.open_project_dialog_remember
+            let _ = self.close_open_project_dialog()
+            if remember {
+                self.remember_open_project_mode(OPEN_PROJECT_MODE_THIS_WINDOW)
+            }
+            self.open_project_pending_this = root
+            self.status = "正在此窗口打开 " + @workspace::short_name(root)
+            return true
+        }
+        return false
+    }
+
+    fn take_open_project_pending_this(&mut self): str {
+        let root = self.open_project_pending_this
+        self.open_project_pending_this = ""
+        return root
     }
 
     /// 欢迎页可点击动作分发（主题卡、快捷入口、安装 linc 命令、关闭欢迎页）。
@@ -3783,16 +3911,12 @@ impl Editor {
                 if root == recent_workspace_abs_root(self.workspace.root) {
                     return true
                 }
-                return self.open_project_in_new_window(root)
+                return self.request_open_project(root)
             }
             return false
         }
         if action == GLOBAL_MENU_ACT_OPEN_FOLDER {
-            let picked = folder_dialog_open()
-            if picked.len() == 0usize {
-                return false
-            }
-            return self.open_project_in_new_window(picked)
+            return self.open_folder_action()
         }
         if action == GLOBAL_MENU_ACT_UPDATE_PROJECT {
             return self.schedule_global_project_update()
@@ -3872,6 +3996,7 @@ impl Editor {
     /// 应用配置：侧栏立即生效；主题与键位表非法时保留旧值并写入错误状态，返回是否全部合法。
     fn apply_config(&mut self, cfg: &Config): bool {
         self.welcome_version = cfg.welcome_version
+        self.open_project_mode = normalize_open_project_mode(cfg.open_project_mode)
         self.show_sidebar = cfg.show_sidebar
         self.sidebar_anim_active = false
         self.sidebar_t = if self.show_sidebar { 1.0f32 } else { 0.0f32 }

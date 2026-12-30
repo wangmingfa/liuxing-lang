@@ -48,6 +48,8 @@ pub copy enum HitTarget {
     SettingsScrollbar,
     SettingsPanel,
     SettingsScrim,
+    /// 打开项目确认框动作（值为 @open_project::OPEN_PROJECT_HIT_*）。
+    OpenProject(i32),
     /// 欢迎页可点击动作（空串表示欢迎页卡片空白区域）。
     Welcome(str),
 }

@@ -54,6 +54,8 @@ pub struct Config {
     pub remote_hosts: Vec<str>,
     /// 已展示过的欢迎页版本；0/缺省表示尚未完成首次欢迎引导。
     pub welcome_version: i32,
+    /// 打开项目询问模式：ask（默认询问）/new_window（直接新窗口）/this_window（直接替换当前窗口）。
+    pub open_project_mode: str,
 }
 
 /// 用户配置加载结果：保留是否找到文件、实际路径与错误信息。
@@ -67,7 +69,7 @@ pub struct ConfigRead {
 
 pub fn default_config(): Config {
     let mut km: Vec<(str, str)> = Vec::new()
-    return Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap_scheme: "jetbrains", keymap: km, vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32 }
+    return Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap_scheme: "jetbrains", keymap: km, vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32, open_project_mode: "ask" }
 }
 
 /// 用户主目录下的配置文件路径（`$HOME/.linc/config.json`）；HOME 不可用时返回空串。
@@ -187,6 +189,16 @@ fn parse_object(items: &Vec<(str, Json)>): Config raise str {
                     }
                 },
                 _ => { raise "remote must be an object" },
+            }
+        } else if key == "open_project_mode" {
+            match val {
+                Json::Str(s) => {
+                    if s != "ask" && s != "new_window" && s != "this_window" {
+                        raise "open_project_mode must be ask, new_window or this_window"
+                    }
+                    cfg.open_project_mode = s
+                },
+                _ => { raise "open_project_mode must be a string" },
             }
         } else if key == "welcome_version" {
             match val {
@@ -379,5 +391,15 @@ pub fn save_theme_config(path: str, theme: str): bool raise str {
 pub fn save_welcome_version_config(path: str, version: i32): bool raise str {
     let mut updates: Vec<(str, Json)> = Vec::new()
     updates.push(("welcome_version", Json::Number(version as f64, to_string(version as i64))))
+    return write_config_fields(path, &updates)
+}
+
+/// 持久化「打开项目」默认模式（勾选「不再询问」后记住所选按钮）。
+pub fn save_open_project_mode_config(path: str, mode: str): bool raise str {
+    if mode != "ask" && mode != "new_window" && mode != "this_window" {
+        raise "unknown open_project_mode: " + mode
+    }
+    let mut updates: Vec<(str, Json)> = Vec::new()
+    updates.push(("open_project_mode", Json::Str(mode)))
     return write_config_fields(path, &updates)
 }

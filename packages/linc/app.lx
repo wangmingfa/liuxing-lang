@@ -10,6 +10,14 @@
 //   `lxui::damage` 帧缓存：无变化不重绘/不送帧，相关变化才重绘并送帧。
 
 use @editor::Editor
+use @config::load_config_file
+use @config::load_user_config
+use @open_project::open_project_dialog_hit_at
+use @open_project::OPEN_PROJECT_HIT_CANCEL
+use @open_project::OPEN_PROJECT_HIT_NEW_WINDOW
+use @open_project::OPEN_PROJECT_HIT_THIS_WINDOW
+use @open_project::OPEN_PROJECT_HIT_REMEMBER
+use core::file::is_file
 use @editor::next_click_count
 use @keymap::clipboard_action_for
 use @keymap::handle_key_event
@@ -75,6 +83,7 @@ use @selection::Position
 use @recent::recent_workspaces_touch
 use @session::session_data_dir
 use @session::session_flush
+use @session::session_restore
 use @session::session_quit_request
 use @session::session_signature
 use @view::layout::chrome_center_y
@@ -708,6 +717,59 @@ fn linc_shutdown(st: &mut LincState) {
     }
 }
 
+/// 「此窗口打开」：原地替换当前窗口的工作区，保留窗口/运行时，切换前先写入旧工作区会话。
+fn linc_switch_project_window(st: &mut LincState, root: str): bool {
+    if root.len() == 0usize {
+        return false
+    }
+    let data_dir = session_data_dir()
+    if data_dir.len() > 0usize {
+        let _ = session_flush(&st.ed, data_dir)
+    }
+    let config_file = st.ed.config_file
+    linc_shutdown(&mut * st)
+    let mut ed = Editor::new(root)
+    if config_file.len() > 0usize {
+        ed.config_file = config_file
+    }
+    let mut cfg_note = ""
+    let mut cfg = load_user_config().config
+    if ed.config_file.len() > 0usize && is_file(ed.config_file) {
+        cfg = load_config_file(ed.config_file) or {
+            cfg_note = e
+            load_user_config().config
+        }
+    }
+    let _ = ed.apply_config(&cfg)
+    ed.refresh_tree()
+    let mut restored = false
+    if data_dir.len() > 0usize {
+        restored = session_restore(&mut ed, data_dir)
+    }
+    if !restored {
+        let _ = ed.new_untitled()
+    }
+    ed.init_watcher()
+    if cfg_note.len() > 0usize {
+        ed.status = "Config error: " + cfg_note
+    }
+    ed.recent_workspaces = recent_workspaces_touch(ed.workspace.root)
+    st.ed = ed
+    plugin_load_all(&mut st.ed)
+    if st.boot_lsp.len() > 0usize {
+        let _ = st.ed.lsp_start(st.boot_lsp)
+    }
+    st.ed.settings_view_h = st.cur_h as f32
+    let _ = st.ed.set_viewport_lines(viewport_lines_for_ed(&st.ed, st.cur_h as f32))
+    st.dragging = false
+    st.hud_dragging = false
+    st.drag_select_mode = 0i32
+    st.scroll_drag_mode = 0i32
+    st.island_resize_mode = 0i32
+    st.wheel_glide.active = false
+    return true
+}
+
 fn linc_finish_quit(st: &mut LincState): bool {
     let mut ok = false
     ok = handle_quit_request(&mut g_quit_state, &mut st.ed)
@@ -1165,6 +1227,8 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         } else if closed_menu {
             render_needed = true
         }
+    } else if kind == EVENT_IME && st.ed.open_project_dialog_open {
+        // 打开项目确认框为模态：吞掉输入法事件，不落到底层编辑区。
     } else if kind == EVENT_IME {
         let preedit = ev.preedit
         let commit = ev.commit
@@ -1176,10 +1240,10 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         }
         let find_input_focused = st.ed.find.open && st.ed.find.focus != FIND_FOCUS_NONE && !st.ed.is_palette_open()
         let scm_commit_focused = st.ed.sidebar_git && st.ed.scm_commit.focused
-        if !ime_term_focused && !st.ed.is_palette_open() && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !st.ed.git_log_filter_focus && !st.ed.scm_commit.focused && !find_input_focused && !st.ed.find_files.open {
+        if !ime_term_focused && !st.ed.is_palette_open() && !st.ed.settings_open && !st.ed.open_project_dialog_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !st.ed.git_log_filter_focus && !st.ed.scm_commit.focused && !find_input_focused && !st.ed.find_files.open {
             st.ed.editor_focused = true
         }
-        let ime_changed = if st.ed.settings_open || st.ed.tab_menu.open || st.ed.editor_menu.open {
+        let ime_changed = if st.ed.open_project_dialog_open || st.ed.settings_open || st.ed.tab_menu.open || st.ed.editor_menu.open {
             false
         } else if st.ed.find_files.open {
             let mut did = false
@@ -1221,6 +1285,26 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             st.ed.apply_ime(preedit, commit, cursor)
         }
         if ime_changed {
+            render_needed = true
+        }
+    } else if kind == EVENT_KEY && st.ed.open_project_dialog_open {
+        let code = ev.key
+        let mods = ev.modifiers
+        let plain = (mods & (MOD_CMD | MOD_CTRL | MOD_ALT)) == 0
+        let low = ev.text.to_lower()
+        let mut changed = false
+        if code == 53 {
+            changed = st.ed.open_project_dialog_click(OPEN_PROJECT_HIT_CANCEL)
+        } else if plain && (code == 36 || code == 13) {
+            changed = st.ed.open_project_dialog_click(OPEN_PROJECT_HIT_NEW_WINDOW)
+        } else if plain && low == "w" {
+            changed = st.ed.open_project_dialog_click(OPEN_PROJECT_HIT_NEW_WINDOW)
+        } else if plain && low == "t" {
+            changed = st.ed.open_project_dialog_click(OPEN_PROJECT_HIT_THIS_WINDOW)
+        } else if plain && low == "d" {
+            changed = st.ed.open_project_dialog_click(OPEN_PROJECT_HIT_REMEMBER)
+        }
+        if changed {
             render_needed = true
         }
     } else if kind == EVENT_KEY {
@@ -1338,6 +1422,27 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             st.hud_dragging = false
         }
         if hud_changed {
+            render_needed = true
+        }
+    } else if kind == EVENT_MOUSE && st.ed.open_project_dialog_open {
+        let mkind = ev.mouse_kind
+        let button = ev.mouse_button
+        let mx = ev.mouse_x
+        let my = ev.mouse_y
+        let ww = st.cur_w as f32
+        let wh = st.cur_h as f32
+        let hit = open_project_dialog_hit_at(ww, wh, mx, my)
+        let mut changed = false
+        if mkind == MOUSE_MOVE {
+            if st.ed.set_open_project_dialog_hover(hit) {
+                changed = true
+            }
+        } else if mkind == MOUSE_DOWN && button == MOUSE_BUTTON_LEFT {
+            if st.ed.open_project_dialog_click(hit) {
+                changed = true
+            }
+        }
+        if changed {
             render_needed = true
         }
     } else if kind == EVENT_MOUSE && st.ed.global_menu.open {
@@ -2898,6 +3003,8 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 render_needed = true
             }
         }
+    } else if kind == EVENT_SCROLL && st.ed.open_project_dialog_open {
+        // 打开项目确认框为模态：吞掉滚轮事件。
     } else if kind == EVENT_SCROLL && st.ed.settings_open {
         let precise = ev.scroll_precise
         let raw_dy = ev.scroll_dy
@@ -3112,6 +3219,12 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
     }
     if glide_deferred {
         render_needed = false
+    }
+    if st.ed.open_project_pending_this.len() > 0usize && !quit_now {
+        let target_root = st.ed.take_open_project_pending_this()
+        if linc_switch_project_window(&mut * st, target_root) {
+            render_needed = true
+        }
     }
     if render_needed {
         st.last_frame_ms = now

@@ -455,3 +455,6 @@ EAD
 
 
 - **最近项目支持删除（2026-12-30）**：顶栏项目菜单的最近工作区行悬停时右侧显示 × 删除按钮（指针悬停按钮呈危险色反馈），点击后仅移除该历史记录并持久化到 `recent_workspaces.json`、不打开项目且保持菜单打开。`TabMenuItem` 新增 `delete_action`、`TabMenuState` 新增 `remove_hover` 与行尾删除热区命中，`recent.lx` 新增 `recent_workspaces_without` 纯函数；`interaction_check::check_global_bar` 增加删除纯函数、热区/动作码与危险色像素断言，设计稿见 §148。
+
+
+- **打开项目确认框（2026-12-30）**：最近项目或「打开文件夹」选中非当前项目时，参照 WebStorm 弹出居中确认框（取消 / 新窗口(W) / 此窗口(T)，去掉「附加」），支持「不再询问(D)」记住 `open_project_mode` 与按钮悬停反馈；「此窗口」原地保存旧会话并重建新工作区，`interaction_check::check_open_project_dialog` 覆盖配置、命中、hover 像素和状态机，设计稿见 §149。

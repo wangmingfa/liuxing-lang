@@ -13,6 +13,7 @@ use linc::config::parse_config
 use linc::config::Config
 use linc::config::CONFIG_REL_PATH
 use linc::config::save_theme_config
+use linc::config::save_open_project_mode_config
 use linc::config::save_welcome_version_config
 use linc::cli_install::install_cli_rc_path
 use linc::cli_install::install_cli_script
@@ -341,6 +342,21 @@ use linc::tab_bar::TAB_MENU_ROW_H
 use linc::tab_bar::TAB_MENU_SEP_H
 use linc::recent::recent_workspace_abs_root
 use linc::recent::recent_workspaces_without
+use linc::open_project::open_project_dialog_rect
+use linc::open_project::open_project_cancel_rect
+use linc::open_project::open_project_new_window_rect
+use linc::open_project::open_project_this_window_rect
+use linc::open_project::open_project_remember_rect
+use linc::open_project::open_project_dialog_hit_at
+use linc::open_project::OPEN_PROJECT_HIT_NONE
+use linc::open_project::OPEN_PROJECT_HIT_CANCEL
+use linc::open_project::OPEN_PROJECT_HIT_NEW_WINDOW
+use linc::open_project::OPEN_PROJECT_HIT_THIS_WINDOW
+use linc::open_project::OPEN_PROJECT_HIT_REMEMBER
+use linc::open_project::OPEN_PROJECT_HIT_CARD
+use linc::open_project::OPEN_PROJECT_MODE_ASK
+use linc::open_project::OPEN_PROJECT_MODE_NEW_WINDOW
+use linc::open_project::OPEN_PROJECT_MODE_THIS_WINDOW
 use linc::editor::GLOBAL_MENU_ACT_BRANCH_BASE
 use linc::editor::GLOBAL_MENU_ACT_COMMIT
 use linc::editor::GLOBAL_MENU_ACT_GIT_LOG
@@ -3258,7 +3274,7 @@ fn check_theme_config() {
 
     // Editor：应用配置、主题命令、快捷键循环与非法主题不改状态。
     let mut ed = Editor::new(".")
-    let cfg = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", format_on_save: true, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32 }
+    let cfg = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", format_on_save: true, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32, open_project_mode: "ask" }
     assert(ed.apply_config(&cfg))
     assert(ed.theme_name == THEME_LIGHT && !ed.show_sidebar && ed.format_on_save)
     assert(ed.cycle_theme())
@@ -3274,7 +3290,7 @@ fn check_theme_config() {
     assert(handle_key_event(&mut ed, 17, false, false, true, true, ""))
     assert(ed.theme_name == THEME_DARK)
     // 非法配置：应用侧栏但主题保持旧值，并记录错误。
-    let bad_cfg = Config { theme: "bogus", show_sidebar: true, lsp: "", format_on_save: false, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32 }
+    let bad_cfg = Config { theme: "bogus", show_sidebar: true, lsp: "", format_on_save: false, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32, open_project_mode: "ask" }
     assert(!ed.apply_config(&bad_cfg))
     assert(ed.theme_name == THEME_DARK && ed.show_sidebar && ed.status.contains("Unknown theme"))
 
@@ -3288,7 +3304,7 @@ fn check_theme_config() {
     // 视图：隐藏侧栏后编辑区原点左移，命中测试与坐标换算跟随。
     let mut ed2 = Editor::new(".")
     let _ = ed2.open_text("/tmp/theme_view.lx", "abcdef")
-    let cfg2 = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", format_on_save: false, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32 }
+    let cfg2 = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", format_on_save: false, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32, open_project_mode: "ask" }
     assert(ed2.apply_config(&cfg2))
     let line_y = lines_top() + LINE_HEIGHT * 0.5f32
     let line_x = editor_origin_x(&ed2) + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 2.0f32 + 1.0f32
@@ -3473,7 +3489,7 @@ fn check_keymap_table() {
     ov_ed.push(("close", "none"))
     ov_ed.push(("copy", "mod+shift+c"))
     ov_ed.push(("theme_light", "mod+1"))
-    let kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap_scheme: "linc", keymap: ov_ed, vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32 }
+    let kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap_scheme: "linc", keymap: ov_ed, vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32, open_project_mode: "ask" }
     assert(ed.apply_config(&kcfg))
     assert(ed.action_hint("save") == "⌥⌘S" && ed.action_hint("close").len() == 0)
     assert(ed.action_hint("copy") == "⇧⌘C" && ed.action_hint("theme_light") == "⌘1")
@@ -3489,7 +3505,7 @@ fn check_keymap_table() {
     assert(handle_key_event(&mut ed, 18, false, false, false, true, "1"))
     assert(ed.theme_name == THEME_LIGHT)
     // 非法覆盖不修改已有键位表。
-    let mut bad_kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32 }
+    let mut bad_kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32, open_project_mode: "ask" }
     bad_kcfg.keymap.push(("save", "mod+p"))
     assert(!ed.apply_config(&bad_kcfg))
     assert(ed.status.contains("Keymap error"))
@@ -10241,6 +10257,111 @@ fn check_welcome_page() {
     let _ = run_shell("rm -rf '" + itmp + "'") or { let _ = e; panic("unexpected error") }
 }
 
+fn check_open_project_dialog() {
+    // 配置解析与持久化：open_project_mode 默认 ask，合法值保留，非法值报错；写回不丢其它字段。
+    let pdef = default_config()
+    assert(pdef.open_project_mode == OPEN_PROJECT_MODE_ASK)
+    let pcfg = parse_config("{\"open_project_mode\":\"this_window\",\"theme\":\"light\"}") or { let _ = e; panic("unexpected error") }
+    { assert(pcfg.open_project_mode == OPEN_PROJECT_MODE_THIS_WINDOW && pcfg.theme == THEME_LIGHT) }
+    let _ = parse_config("{\"open_project_mode\":\"attach\"}") or { assert(e.contains("open_project_mode must be")); return }
+    assert(false)
+    let _ = parse_config("{\"open_project_mode\":1}") or { assert(e.contains("open_project_mode must be a string")); return }
+    assert(false)
+    let pcfg_path = "/tmp/linc_open_project_cfg_test.json"
+    let _ = write_text(pcfg_path, "{\"future_key\":7,\"theme\":\"dark\"}") or { let _ = e; panic("unexpected error") }
+    assert(save_open_project_mode_config(pcfg_path, OPEN_PROJECT_MODE_THIS_WINDOW) or { let _ = e; false })
+    let pcfg_after = load_config_file(pcfg_path) or { let _ = e; panic("unexpected error") }
+    { assert(pcfg_after.open_project_mode == OPEN_PROJECT_MODE_THIS_WINDOW && pcfg_after.theme == THEME_DARK) }
+    let raw_pcfg = read_text(pcfg_path) or { let _ = e; panic("unexpected error") }
+    assert(raw_pcfg.contains("future_key"))
+
+    // 几何与命中：卡片居中、按钮从左到右为取消/新窗口/此窗口、互不重叠；遮罩点击按取消处理。
+    let ww = 960.0f32
+    let wh = 600.0f32
+    let card = open_project_dialog_rect(ww, wh)
+    assert(card.w == 460.0f32 && card.h == 192.0f32)
+    assert(card.x == (ww - card.w) * 0.5f32 && card.y == (wh - card.h) * 0.5f32)
+    let c_rect = open_project_cancel_rect(ww, wh)
+    let n_rect = open_project_new_window_rect(ww, wh)
+    let t_rect = open_project_this_window_rect(ww, wh)
+    let r_rect = open_project_remember_rect(ww, wh)
+    assert(c_rect.x < n_rect.x && n_rect.x + n_rect.w < t_rect.x)
+    assert(t_rect.x + t_rect.w <= card.x + card.w - 22.0f32 + 0.01f32)
+    assert(r_rect.x >= card.x + 22.0f32 - 0.01f32 && r_rect.y > card.y + 90.0f32 && r_rect.y + r_rect.h < c_rect.y)
+    assert(open_project_dialog_hit_at(ww, wh, c_rect.x + c_rect.w * 0.5f32, c_rect.y + c_rect.h * 0.5f32) == OPEN_PROJECT_HIT_CANCEL)
+    assert(open_project_dialog_hit_at(ww, wh, n_rect.x + n_rect.w * 0.5f32, n_rect.y + n_rect.h * 0.5f32) == OPEN_PROJECT_HIT_NEW_WINDOW)
+    assert(open_project_dialog_hit_at(ww, wh, t_rect.x + t_rect.w * 0.5f32, t_rect.y + t_rect.h * 0.5f32) == OPEN_PROJECT_HIT_THIS_WINDOW)
+    assert(open_project_dialog_hit_at(ww, wh, r_rect.x + 8.0f32, r_rect.y + r_rect.h * 0.5f32) == OPEN_PROJECT_HIT_REMEMBER)
+    assert(open_project_dialog_hit_at(ww, wh, card.x + 8.0f32, card.y + 8.0f32) == OPEN_PROJECT_HIT_CARD)
+    assert(open_project_dialog_hit_at(ww, wh, 8.0f32, 8.0f32) == OPEN_PROJECT_HIT_CANCEL)
+    assert(open_project_dialog_hit_at(ww, wh, card.x + 30.0f32, card.y + 60.0f32) == OPEN_PROJECT_HIT_CARD)
+    assert(OPEN_PROJECT_HIT_NONE == 0i32 && OPEN_PROJECT_MODE_NEW_WINDOW == "new_window")
+
+    // Editor 状态机：从最近项目点击非当前项目先弹确认框；悬停有反馈；取消/勾选/此窗口分别生效。
+    let root_a = "/tmp/linc_open_project_a"
+    let root_b = "/tmp/linc_open_project_b"
+    let _ = run_shell("mkdir -p '" + root_a + "' '" + root_b + "'; echo __LINC_EXIT__$?") or { let _ = e; panic("unexpected error") }
+    let mut ed = Editor::new(root_a)
+    ed.config_file = pcfg_path
+    ed.open_project_mode = OPEN_PROJECT_MODE_ASK
+    ed.recent_workspaces = Vec::new()
+    ed.recent_workspaces.push(recent_workspace_abs_root(root_a))
+    ed.recent_workspaces.push(recent_workspace_abs_root(root_b))
+    assert(ed.open_global_menu(0i32, 100.0f32, 40.0f32))
+    assert(ed.global_menu_execute(GLOBAL_MENU_ACT_RECENT_BASE + 1i32))
+    assert(ed.open_project_dialog_open && !ed.global_menu.open)
+    assert(ed.open_project_dialog_root == recent_workspace_abs_root(root_b))
+    assert(ed.open_project_pending_this.len() == 0usize)
+    assert(ed.set_open_project_dialog_hover(OPEN_PROJECT_HIT_THIS_WINDOW))
+    assert(ed.open_project_dialog_hover == OPEN_PROJECT_HIT_THIS_WINDOW)
+    assert(!ed.set_open_project_dialog_hover(OPEN_PROJECT_HIT_THIS_WINDOW))
+    assert(ed.set_open_project_dialog_hover(OPEN_PROJECT_HIT_CARD))
+    assert(ed.open_project_dialog_hover == 0i32)
+    assert(ed.open_project_dialog_click(OPEN_PROJECT_HIT_REMEMBER))
+    assert(ed.open_project_dialog_remember)
+    assert(ed.open_project_dialog_click(OPEN_PROJECT_HIT_REMEMBER))
+    assert(!ed.open_project_dialog_remember)
+    assert(ed.open_project_dialog_click(OPEN_PROJECT_HIT_REMEMBER))
+    // 模态命中：hit_test 优先把整个窗口交给确认框。
+    match hit_test_in_height(&ed, 8.0f32, 8.0f32, ww, wh) {
+        HitTarget::OpenProject(h) => { assert(h == OPEN_PROJECT_HIT_CANCEL) },
+        _ => { assert(false) },
+    }
+    // 渲染：确认框盖住背景、按钮悬停改变像素、checkbox 勾选状态可见。
+    let base_frame = render_frame(&ed, ww, wh, 1.0f32)
+    let corner_i = ((8usize * 960usize) + 8usize) * 4usize
+    let card_i = (((card.y as i64 as usize) + 30usize) * 960usize + (card.x as i64 as usize) + 30usize) * 4usize
+    assert(!(base_frame.pixels[corner_i] == base_frame.pixels[card_i] && base_frame.pixels[corner_i + 1usize] == base_frame.pixels[card_i + 1usize] && base_frame.pixels[corner_i + 2usize] == base_frame.pixels[card_i + 2usize]))
+    assert(ed.set_open_project_dialog_hover(OPEN_PROJECT_HIT_THIS_WINDOW))
+    let hover_frame = render_frame(&ed, ww, wh, 1.0f32)
+    let hb_i = (((t_rect.y as i64 + 5i64) as usize * 960usize + (t_rect.x as i64 + 5i64) as usize) * 4usize)
+    assert(!(hover_frame.pixels[hb_i] == base_frame.pixels[hb_i] && hover_frame.pixels[hb_i + 1usize] == base_frame.pixels[hb_i + 1usize] && hover_frame.pixels[hb_i + 2usize] == base_frame.pixels[hb_i + 2usize]))
+    assert(ed.open_project_dialog_click(OPEN_PROJECT_HIT_THIS_WINDOW))
+    assert(!ed.open_project_dialog_open && ed.open_project_dialog_root == "" && ed.open_project_dialog_hover == 0i32)
+    assert(ed.take_open_project_pending_this() == recent_workspace_abs_root(root_b))
+    assert(ed.open_project_mode == OPEN_PROJECT_MODE_THIS_WINDOW)
+    let pcfg_remembered = load_config_file(pcfg_path) or { let _ = e; panic("unexpected error") }
+    { assert(pcfg_remembered.open_project_mode == OPEN_PROJECT_MODE_THIS_WINDOW) }
+    // 已记住「此窗口」：再次打开直接进入同窗口替换，不再弹确认框。
+    assert(ed.open_global_menu(0i32, 100.0f32, 40.0f32))
+    assert(ed.global_menu_execute(GLOBAL_MENU_ACT_RECENT_BASE + 1i32))
+    assert(!ed.open_project_dialog_open && ed.open_project_pending_this == recent_workspace_abs_root(root_b))
+    assert(ed.take_open_project_pending_this() == recent_workspace_abs_root(root_b))
+    // 取消：不写入 pending、不改默认模式。
+    ed.open_project_mode = OPEN_PROJECT_MODE_ASK
+    assert(ed.open_global_menu(0i32, 100.0f32, 40.0f32))
+    assert(ed.global_menu_execute(GLOBAL_MENU_ACT_RECENT_BASE + 1i32))
+    assert(ed.open_project_dialog_open)
+    assert(ed.open_project_dialog_click(OPEN_PROJECT_HIT_CANCEL))
+    assert(!ed.open_project_dialog_open && ed.open_project_pending_this.len() == 0usize)
+    assert(ed.open_project_mode == OPEN_PROJECT_MODE_ASK)
+    // 当前项目行仍只关闭菜单，不弹确认框、不触发替换。
+    assert(ed.open_global_menu(0i32, 100.0f32, 40.0f32))
+    assert(ed.global_menu_execute(GLOBAL_MENU_ACT_RECENT_BASE))
+    assert(!ed.open_project_dialog_open && ed.open_project_pending_this.len() == 0usize)
+    let _ = run_shell("rm -f '" + pcfg_path + "'; rmdir '" + root_a + "' '" + root_b + "' 2>/dev/null; echo __LINC_EXIT__$?") or { let _ = e; panic("unexpected error") }
+}
+
 fn main() {
     check_horizontal_scroll()
     check_dynamic_gutter_and_hscrollbar()
@@ -10307,5 +10428,6 @@ fn main() {
     check_global_bar()
     check_editor_context_menu()
     check_welcome_page()
+    check_open_project_dialog()
     println("interaction_check=ok")
 }

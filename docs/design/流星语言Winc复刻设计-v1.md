@@ -1787,3 +1787,10 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **通用菜单能力**：`packages/linc/tab_bar.lx::TabMenuItem` 新增 `delete_action: i32`（默认 0），`TabMenuState` 新增 `remove_hover` 状态；`tab_menu_delete_zone` 统一绘制热区（行右缘 pr10 内的 20pt 区域）与命中逻辑，`update_hover` 更新 `remove_hover` 反馈，`action_at` 命中删除热区时返回 `delete_action` 而非整行 `action`。
 - **数据与动作**：`packages/linc/recent.lx` 新增纯函数 `recent_workspaces_without(list, root)`；`packages/linc/editor.lx` 新增 `GLOBAL_MENU_ACT_RECENT_DELETE_BASE = 20000`，项目菜单最近项携带该动作码，`global_menu_execute` 移除内存项并调用 `recent_workspaces_save` 持久化，同时更新状态栏提示并保持菜单打开。
 - **回归**：`interaction_check::check_global_bar` 增加 `recent_workspaces_without` 纯函数断言、最近项 `delete_action` 断言、行尾 × 热区 hover/动作码断言（左侧仍返回打开动作）及危险色像素断言；`lx check packages/linc --verify-output` 86 passed、`interaction_check=ok`、`lx fmt --check` 通过。
+
+
+## 149. 2026-12-30 打开项目确认框（参考 WebStorm，去掉「附加」）
+
+- **交互**：点击非当前最近项目或菜单「打开文件夹」选择目录后，默认弹出居中模态确认框「打开项目」，文案为「可以在新窗口中打开项目，或替换当前窗口中的项目。您想如何打开项目？」。底部按钮为「取消 / 新窗口(W) / 此窗口(T)」，「此窗口(T)」为蓝色主按钮，「新窗口(W)」带默认焦点环；不提供「附加」按钮。左侧「不再询问(D)」勾选后记住本次选的模式到配置 `open_project_mode`（`ask` / `new_window` / `this_window`，默认 `ask`）；之后直接按记住的模式打开。支持鼠标悬停反馈，快捷键 `Esc` 取消、`W`/`Enter` 新窗口、`T` 此窗口、`D` 切换不再询问；模态期间屏蔽底层鼠标、滚轮与 IME 输入。
+- **实现**：新增 `packages/linc/open_project.lx`（模式常量、确认框几何、`open_project_dialog_hit_at` 命中、按钮/复选框/卡片/遮罩动作码）；`packages/linc/view/panels/open_project_dialog.lx` 用 lxui `Widget::button` / `Widget::checkbox` 渲染确认框，遮罩压暗背景；`config.lx` 增加 `open_project_mode` 解析与 `save_open_project_mode_config`；`editor.lx` 增加确认框状态、`request_open_project` 统一入口、`open_project_dialog_click` 与已记住模式下的直接打开；`app.lx` 增加模态事件路由与 `linc_switch_project_window` 同窗口原地替换（先 `session_flush` 保存旧项目会话，再 `linc_shutdown` 清理旧插件/终端/LSP，重新 `Editor::new(root)`、加载配置与会话、重启 watcher/插件/LSP）。`view/shell.lx`、`view/hit_test.lx` 新增 `HitTarget::OpenProject(i32)` 模态保护。
+- **回归**：`interaction_check::check_open_project_dialog` 断言配置解析/持久化、卡片与按钮几何/命中、最近项目/打开文件夹进入确认框、hover 像素变化、取消/勾选/此窗口动作与不弹框直接替换、当前项目行保持只关菜单；`lx check packages/linc --verify-output` 88 passed、`interaction_check=ok`、`lx fmt --check` 通过。

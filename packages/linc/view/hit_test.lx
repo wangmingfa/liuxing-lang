@@ -1,6 +1,7 @@
 // Linc 视图模块 @view::hit_test：命中测试分发：HitTarget 与应用壳各区域 hit_* 总装。
 
 use @editor::Editor
+use @open_project::open_project_dialog_hit_at
 use @settings::SETTINGS_PAGE_KEYS
 use @view::chrome::global_bar::global_bar_chip_hit
 use @view::chrome::controls::chrome_toggle_hit
@@ -162,6 +163,11 @@ pub fn hit_test_in(ed: &Editor, x: f32, y: f32, window_width: f32): HitTarget {
 
 /// 带窗口高度的统一命中测试：设置弹窗 > 状态栏 > 右上角运行/设置按钮 > 全局胶囊 > 顶栏标签 > 侧栏 > 编辑区。
 pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window_height: f32): HitTarget {
+    if ed.open_project_dialog_open {
+        let ww = if window_width > 0.0f32 { window_width } else { 1200.0f32 }
+        let hh = if window_height > 0.0f32 { window_height } else { 800.0f32 }
+        return HitTarget::OpenProject(open_project_dialog_hit_at(ww, hh, x, y))
+    }
     if ed.settings_open {
         let ww = if window_width > 0.0f32 { window_width } else { 1200.0f32 }
         let hh = if window_height > 0.0f32 { window_height } else { 800.0f32 }
