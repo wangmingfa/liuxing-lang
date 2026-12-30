@@ -23,9 +23,9 @@ use @event::InputState
 use @event::Key
 use @event::MouseButton
 use @hud::HudState
-use @hud::HUD_DEFAULT_RIGHT
+use @hud::HUD_DEFAULT_LEFT
 use @hud::HUD_DEFAULT_TOP
-use @hud::hud_overlay_state
+use @hud::hud_overlay_left_state
 use @hud::hud_state_new
 use @hud::hud_tick
 use @layout::BuildCtx
@@ -35,6 +35,7 @@ use @transition::TransitionState
 use @transition::transition_state_dup
 use @transition::transition_state_new
 use @layout::build_frame_themed
+use @layout::layout_widget_themed
 use @paint::render_widget
 use @paint::set_paint_time_ms
 use @theme::Theme
@@ -192,6 +193,9 @@ struct RuntimeSnapshot {
     input: InputPersist,
     hud: HudState,
     hud_enabled: bool,
+    hud_x: f32,
+    hud_y: f32,
+    hud_custom_pos: bool,
     transition: TransitionState,
 }
 
@@ -325,6 +329,14 @@ struct RuntimeSlot {
     prev_view: Widget?,
     frame_bmp: Bitmap,
     animating: bool,
+    hud_x: f32,
+    hud_y: f32,
+    hud_w: f32,
+    hud_h: f32,
+    hud_custom_pos: bool,
+    hud_dragging: bool,
+    hud_drag_dx: f32,
+    hud_drag_dy: f32,
     window_title: str,
     window_width: i32,
     window_height: i32,
@@ -401,6 +413,14 @@ fn register_app<S: HotState>(
         prev_view: None,
         frame_bmp: Bitmap::new(0, 0),
         animating: false,
+        hud_x: HUD_DEFAULT_LEFT,
+        hud_y: HUD_DEFAULT_TOP,
+        hud_w: 0.0f32,
+        hud_h: 0.0f32,
+        hud_custom_pos: false,
+        hud_dragging: false,
+        hud_drag_dx: 0.0f32,
+        hud_drag_dy: 0.0f32,
         window_title: title,
         window_width: cfg_w,
         window_height: cfg_h,
@@ -528,6 +548,43 @@ fn widget_has_spinner_animation(w: &Widget): bool {
     return false
 }
 
+/// 将 HUD 胶囊位置夹在当前窗口内；未手动拖动时始终回到默认左侧位置（交通灯右侧）。
+fn clamp_hud_slot_pos(slot: &mut RuntimeSlot) {
+    let mut x = slot.hud_x
+    let mut y = slot.hud_y
+    if !slot.hud_custom_pos {
+        x = HUD_DEFAULT_LEFT
+        y = HUD_DEFAULT_TOP
+    }
+    let mut max_x = slot.width - slot.hud_w
+    if max_x < 0.0f32 {
+        max_x = 0.0f32
+    }
+    let mut max_y = slot.height - slot.hud_h
+    if max_y < 0.0f32 {
+        max_y = 0.0f32
+    }
+    if x < 0.0f32 {
+        x = 0.0f32
+    } else if x > max_x {
+        x = max_x
+    }
+    if y < 0.0f32 {
+        y = 0.0f32
+    } else if y > max_y {
+        y = max_y
+    }
+    slot.hud_x = x
+    slot.hud_y = y
+}
+
+fn hud_slot_hit(slot: &RuntimeSlot, x: f32, y: f32): bool {
+    if !slot.hud_enabled || slot.hud_w <= 0.0f32 || slot.hud_h <= 0.0f32 {
+        return false
+    }
+    return x >= slot.hud_x && x <= slot.hud_x + slot.hud_w && y >= slot.hud_y && y <= slot.hud_y + slot.hud_h
+}
+
 /// 运行一帧：构建 → 派发 → 稳定重建 → 绘制为预乘 RGBA8 位图。
 /// `now_ms` 驱动框架 HUD 的 FPS 采样；开启 HUD 时在右上角叠加不挤压布局的浮层。
 fn render_slot_into(slot: &mut RuntimeSlot, now_ms: i64) {
@@ -583,9 +640,17 @@ fn render_slot_into(slot: &mut RuntimeSlot, now_ms: i64) {
     let _ = apply_transitions(&mut slot.transition, &mut prev, &mut final_root, now_ms, true)
     slot.animating = animating
     if slot.hud_enabled {
+        // 先单独测出胶囊当前尺寸（FPS 文本变化会改变宽度），再夹紧位置并叠加到窗口。
+        let hud_pre = hud_overlay_left_state(&slot.hud, &theme, 0.0f32, 0.0f32)
+        let hud_tree = layout_widget_themed(&hud_pre, 400.0f32, 60.0f32, sc, &theme)
+        if hud_tree.nodes.len() > 0usize {
+            slot.hud_w = hud_tree.nodes[0].rect.width
+            slot.hud_h = hud_tree.nodes[0].rect.height
+        }
+        clamp_hud_slot_pos(&mut * slot)
         let mut kids: Vec<Widget> = Vec::new()
         kids.push(final_root)
-        kids.push(hud_overlay_state(&slot.hud, &theme, HUD_DEFAULT_RIGHT, HUD_DEFAULT_TOP))
+        kids.push(hud_overlay_left_state(&slot.hud, &theme, slot.hud_x, slot.hud_y))
         let stacked = Widget::stack(kids)
         slot.frame_bmp = render_widget(&stacked, slot.width, slot.height, bg, &theme, sc)
         slot.prev_view = Some(stacked)
@@ -672,6 +737,9 @@ fn slot_snapshot(slot: &RuntimeSlot): Vec<u8> {
         input: input,
         hud: slot.hud,
         hud_enabled: slot.hud_enabled,
+        hud_x: slot.hud_x,
+        hud_y: slot.hud_y,
+        hud_custom_pos: slot.hud_custom_pos,
         transition: transition_state_dup(&slot.transition),
     }
     return snap.hot_to_snapshot()
@@ -710,6 +778,10 @@ fn slot_restore(slot: &mut RuntimeSlot, bytes: &[u8]): bool {
     slot.input.replay_frame = snap.input.replay_frame
     slot.hud = snap.hud
     slot.hud_enabled = snap.hud_enabled
+    slot.hud_x = snap.hud_x
+    slot.hud_y = snap.hud_y
+    slot.hud_custom_pos = snap.hud_custom_pos
+    slot.hud_dragging = false
     slot.transition = snap.transition
     slot.prev_view = None
     return true
@@ -883,23 +955,56 @@ fn run_window_loop(cfg: WindowConfig) {
             } else if ev == EVENT_FOCUS {
                 he.focus = window_is_active(window) != 0
             }
-            let outcome = g_slots[0].app.on_host_event(&he)
-            if !g_slots[0].events.is_empty() {
-                // 应用层即使未消费（如可选中文本拖选），排队给 lxui dispatch 的事件仍会改变
-                // hover/pressed/focus/selection，必须重绘使状态与选区高亮生效。
-                render_needed = true
+            // HUD 拖动优先于应用事件：命中 HUD 胶囊后吞掉本轮鼠标事件，避免点穿到底层控件。
+            let mut hud_consumed = false
+            if ev == EVENT_MOUSE && g_slots[0].hud_enabled {
+                let mk = he.mouse_kind
+                if mk == MOUSE_DOWN && he.mouse_button == MOUSE_BUTTON_LEFT && hud_slot_hit(&g_slots[0], he.mouse_x, he.mouse_y) {
+                    g_slots[0].hud_dragging = true
+                    g_slots[0].hud_drag_dx = he.mouse_x - g_slots[0].hud_x
+                    g_slots[0].hud_drag_dy = he.mouse_y - g_slots[0].hud_y
+                    g_slots[0].events.clear()
+                    render_needed = true
+                    hud_consumed = true
+                } else if g_slots[0].hud_dragging {
+                    if mk == MOUSE_DRAG || mk == MOUSE_MOVE {
+                        g_slots[0].hud_custom_pos = true
+                        g_slots[0].hud_x = he.mouse_x - g_slots[0].hud_drag_dx
+                        g_slots[0].hud_y = he.mouse_y - g_slots[0].hud_drag_dy
+                        clamp_hud_slot_pos(&mut g_slots[0])
+                        g_slots[0].events.clear()
+                        render_needed = true
+                        hud_consumed = true
+                    } else if mk == MOUSE_UP {
+                        g_slots[0].hud_dragging = false
+                        g_slots[0].events.clear()
+                        render_needed = true
+                        hud_consumed = true
+                    }
+                }
+            }
+            if ev == EVENT_FOCUS && !he.focus {
+                g_slots[0].hud_dragging = false
+            }
+            if !hud_consumed {
+                let outcome = g_slots[0].app.on_host_event(&he)
+                if !g_slots[0].events.is_empty() {
+                    // 应用层即使未消费（如可选中文本拖选），排队给 lxui dispatch 的事件仍会改变
+                    // hover/pressed/focus/selection，必须重绘使状态与选区高亮生效。
+                    render_needed = true
+                }
+                if outcome.redraw {
+                    render_needed = true
+                }
+                if outcome.quit || g_slots[0].quit_requested {
+                    running = false
+                }
             }
             if take_ime_cancel_request() {
                 let _ = ime_cancel(window)
             }
             if take_window_drag_request() {
                 let _ = window_begin_drag(window)
-            }
-            if outcome.redraw {
-                render_needed = true
-            }
-            if outcome.quit || g_slots[0].quit_requested {
-                running = false
             }
         }
         if running && render_needed {

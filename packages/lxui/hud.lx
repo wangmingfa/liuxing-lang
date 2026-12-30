@@ -221,6 +221,20 @@ pub fn hud_overlay_state(state: &HudState, theme: &Theme, right: f32, top: f32):
     return hud_overlay(hud_label(state), theme, right, top)
 }
 
+/// 左上角悬浮式 HUD 胶囊：按距父容器左/上边缘 `left`/`top` 定位（同忽略指针）。
+pub fn hud_overlay_left(label: str, theme: &Theme, left: f32, top: f32): Widget {
+    let style = hud_style(theme).absolute().left(left).top(top)
+    return hud_pill(label, theme, style).ignores_pointer(true)
+}
+
+/// 左上角悬浮式 HUD 胶囊（读取 `HudState` 当前文本）。
+pub fn hud_overlay_left_state(state: &HudState, theme: &Theme, left: f32, top: f32): Widget {
+    return hud_overlay_left(hud_label(state), theme, left, top)
+}
+
+/// 默认左上角悬浮 HUD（交通灯右侧，`HUD_DEFAULT_LEFT` / `HUD_DEFAULT_TOP`，统一运行时使用）。
+pub const HUD_DEFAULT_LEFT: f32 = 96.0f32
+
 /// 默认右上角悬浮 HUD（`HUD_DEFAULT_RIGHT` / `HUD_DEFAULT_TOP`）。
 pub fn hud_overlay_top_right(state: &HudState, theme: &Theme): Widget {
     return hud_overlay(hud_label(state), theme, HUD_DEFAULT_RIGHT, HUD_DEFAULT_TOP)

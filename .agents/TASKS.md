@@ -15,6 +15,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| HUD 默认左上定位并支持拖动：`hud.lx` 增 `hud_overlay_left(_state)` 与 `HUD_DEFAULT_LEFT=96`；`app_runtime.lx` 测宽夹紧、拦截鼠标拖动 HUD 并清事件防点穿、快照保存自定义位置；`hud_demo` 增左上定位断言；同步设计稿 §7.209、PROGRESS 418 | wangmingfa | main | 12-30 | 本提交 |
 | gallery_demo HUD 常显：`gallery_on_tick` 每帧 `set_hud_enabled(true)` 并持续 `redraw=true, wait_ms=16` 驱动 FPS 采样刷新；复制提示按剩余毫秒等待；同步设计稿 §7.209、PROGRESS 417 | wangmingfa | main | 12-30 | 本提交 |
 | Spinner 自动轮转：`paint_spinner` 对 frame==0 按绘制时钟 900ms/圈轮转 8 点（frame>0 保留显式帧兼容旧断言）；`app_runtime.lx` 检测自动 Spinner 与 loading 按钮共用 `animating` 持续重绘；`gallery_demo -- --verify` 增三相位像素差异自检；同步设计稿 §7.209、PROGRESS 416 | wangmingfa | main | 12-30 | 本提交 |
 | gallery 示例代码块拖选：行号列+单个可选中多行代码文本（跨行拖选/双击选词/三击全选）；`app_runtime.lx` 应用事件后若 `slot.events` 非空强制 `render_needed=true` 保证 dispatch 选区重绘；`--verify` 增加跨行拖选自检；同步设计稿 §7.209、PROGRESS 415 | wangmingfa | main | 12-30 | 本提交 |

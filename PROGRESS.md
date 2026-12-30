@@ -1298,3 +1298,5 @@ env.sh                非交互 shell 的工具链路径
 
 
 418. **Go to File 去掉输入框与选中行的 `>` 前缀**：用户反馈 Go to File 面板中 `> ` 输入前缀与选中行 `>` 指示符冗余。`packages/linc/view/panels/palette.lx::palette_query_prefix` 对 `PALETTE_QUICK_OPEN` 返回空串，输入框与光标/点击列换算自动从 0 起排；`view/widgets.lx::file_palette_row_widget` 删除 `prefix` 参数与固定指示槽，文件名左移到图标之后，选中态仅保留选中底色；`palette.lx` 列表调用同步调整，其它 palette 行保持原 `>` 指示。`interaction_check` 新增 `PALETTE_QUICK_OPEN` 前缀为空断言。验证：`lx check packages/linc --verify-output` 81 passed、`interaction_check=ok`、改过的 `.lx` 的 `lx fmt --check` 干净。同步 Linc README、Winc 复刻设计稿 §138。
+
+418. **HUD 默认左上定位并支持拖动**：按用户要求把运行时 HUD 从右上移到窗口左上角交通灯右侧（`HUD_DEFAULT_LEFT=96` / `HUD_DEFAULT_TOP=7`），并支持鼠标按住 HUD 胶囊自由拖动。`hud.lx` 增加 `hud_overlay_left`/`hud_overlay_left_state`；`app_runtime.lx` 渲染前测量胶囊尺寸、夹紧位置（自定义位置随 `RuntimeSnapshot` 跨热重载保留），事件循环优先拦截 HUD 的鼠标按下/拖动/抬起并清空本轮排队事件防止点穿，窗口失焦结束拖动；`hud_demo` 增加左上定位断言。验证：`hud_demo=ok`、`gallery_demo -- --verify`、`lx check packages/lxui`（227 passed）、`cargo test -p lx --test lxui hud_demo`；同步设计稿 §7.209 与 README。

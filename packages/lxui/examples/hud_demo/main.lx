@@ -9,11 +9,13 @@ use lxui::hud::hud_frame_count
 use lxui::hud::hud_fps
 use lxui::hud::hud_label
 use lxui::hud::hud_measured
+use lxui::hud::hud_overlay_left_state
 use lxui::hud::hud_overlay_state
 use lxui::hud::hud_state_new
 use lxui::hud::hud_state_with
 use lxui::hud::hud_tick
 use lxui::hud::HUD_DEFAULT_MIN_FRAME_MS
+use lxui::hud::HUD_DEFAULT_LEFT
 use lxui::hud::HUD_DEFAULT_RIGHT
 use lxui::hud::HUD_DEFAULT_TOP
 use lxui::hud::HUD_DEFAULT_WINDOW_MS
@@ -164,5 +166,16 @@ fn main() {
     check(dsl_hud.height == HUD_HEIGHT && dsl_hud.width > 0.0f32, "dsl overlay size")
     check(dsl_tree.nodes[2].ignores_pointer, "dsl overlay ignores pointer")
 
+    // 10. 左上角悬浮（运行时 HUD 默认位）：距左 96 / 上 7，即 macOS 交通灯右侧。
+    let mut left_kids: Vec<Widget> = Vec::new()
+    left_kids.push(Widget::boxed(Style::default().w_fill().h_fill()))
+    left_kids.push(hud_overlay_left_state(&s50, &theme, HUD_DEFAULT_LEFT, HUD_DEFAULT_TOP))
+    let left_root = Widget::stack(left_kids)
+    let left_tree = layout_widget(&left_root, 320.0f32, 200.0f32)
+    let left_r = left_tree.rect_of(2)
+    check(left_r.x == HUD_DEFAULT_LEFT, "left overlay x")
+    check(left_r.y == HUD_DEFAULT_TOP, "left overlay y")
+    check(left_r.width > 0.0f32 && left_r.height == HUD_HEIGHT, "left overlay size")
+    check(left_tree.nodes[2].ignores_pointer, "left overlay ignores pointer")
     println("hud_demo=ok")
 }
