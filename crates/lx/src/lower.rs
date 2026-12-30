@@ -1824,7 +1824,9 @@ fn lower_pat(
             if let Some(x) = lo {
                 lower_expr(x, table, let_types, raise_sites);
             }
-            lower_expr(hi, table, let_types, raise_sites);
+            if let Some(x) = hi {
+                lower_expr(x, table, let_types, raise_sites);
+            }
         }
         Pat::Tuple(ps) | Pat::Or(ps) => {
             for x in ps {

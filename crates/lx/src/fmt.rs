@@ -234,6 +234,10 @@ enum Kind {
     /// `::`
     PathSep,
     Dot,
+    /// `..` / `..=`：范围运算符，两侧贴住边界（`0..4`、`..-3`、`4..`）
+    RangeDots,
+    /// 字面量边界：范围符后贴住（`0..4`、`'a'..'z'`）
+    Literal,
     Question,
     /// `~`：命名参数标签，贴住前面的标识符（`gap~: i32`）
     Tilde,
@@ -277,6 +281,7 @@ fn unary_context(p: Kind) -> bool {
             | Kind::Op
             | Kind::Arrow
             | Kind::Keyword
+            | Kind::RangeDots
     )
 }
 
@@ -291,6 +296,8 @@ fn kind_of(t: &Tok) -> Kind {
         Tok::Colon => Kind::Colon,
         Tok::ColonColon => Kind::PathSep,
         Tok::Dot => Kind::Dot,
+        Tok::DotDot | Tok::DotDotEq => Kind::RangeDots,
+        Tok::Int { .. } | Tok::Float { .. } | Tok::Char(_) => Kind::Literal,
         Tok::Question => Kind::Question,
         Tok::Tilde => Kind::Tilde,
         Tok::Pub => Kind::Pub,
@@ -438,6 +445,18 @@ fn space_between(prev: &Atom, cur: &Atom) -> bool {
     }
     match prev.kind {
         Kind::Open | Kind::PathSep | Kind::Dot => return false,
+        Kind::RangeDots => {
+            if cur.kind == Kind::Literal {
+                return false;
+            }
+            if cur.kind == Kind::Op {
+                return cur.attach != Some(true);
+            }
+            if matches!(cur.kind, Kind::Arrow | Kind::Keyword) {
+                return true;
+            }
+            return cur.start > prev.end;
+        }
         // `gap~: i32`：`~` 后接冒号已由上面的 cur 规则吃掉，其余情形留空格
         Kind::Tilde => return true,
         Kind::BraceOpen => return cur.kind != Kind::BraceClose,
@@ -454,6 +473,12 @@ fn space_between(prev: &Atom, cur: &Atom) -> bool {
     }
     // 后缀关键字（`or`）与前置表达式之间必须有空格：`f() or { … }`，
     // 不能落成 `f()or`（`else` / `match` 等接在 `}` 后同理）。
+    if cur.kind == Kind::RangeDots {
+        if prev.kind == Kind::Literal {
+            return false;
+        }
+        return cur.start > prev.end;
+    }
     if cur.kind == Kind::Keyword {
         return true;
     }
@@ -519,6 +544,14 @@ mod tests {
                     pub(all) enum E { A { y: i32 } }\n\
                     fn main() {}\n";
         assert_eq!(f(src), want);
+    }
+
+    #[test]
+    fn range_pattern_dots_and_negative_bounds_stay_attached() {
+        let src = "fn f(n: i32): str {\n    match n {\n        .. - 3 => \"a\",\n        -3 .. - 1 => \"b\",\n        0 .. 4 => \"c\",\n        4 .. => \"d\",\n        _ => \"e\",\n    }\n}\n";
+        let want = "fn f(n: i32): str {\n    match n {\n        ..-3 => \"a\",\n        -3..-1 => \"b\",\n        0..4 => \"c\",\n        4.. => \"d\",\n        _ => \"e\",\n    }\n}\n";
+        assert_eq!(f(src), want);
+        assert_eq!(f(want), want);
     }
 
     #[test]

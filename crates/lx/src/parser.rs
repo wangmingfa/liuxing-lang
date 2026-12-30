@@ -4116,6 +4116,18 @@ impl Parser<'_, '_> {
         }
     }
 
+    /// 半开范围模式 `lo..` / `lo..hi` 的可选上界：只有下一个记号能作为边界字面量时才消费。
+    fn pat_range_upper_opt(&mut self, side: &str) -> PResult<Option<Box<Expr>>> {
+        if matches!(
+            self.tok(),
+            Tok::Int { .. } | Tok::Float { .. } | Tok::Char(_) | Tok::Minus
+        ) {
+            Ok(Some(Box::new(self.pat_range_bound(side)?)))
+        } else {
+            Ok(None)
+        }
+    }
+
     fn pat_atom(&mut self) -> PResult<Pat> {
         match self.tok().clone() {
             Tok::Ident(s) if s == "null" => {
@@ -4193,7 +4205,19 @@ impl Parser<'_, '_> {
                 let hi = self.pat_range_bound("上")?;
                 Ok(Pat::Range {
                     lo: None,
-                    hi: Box::new(hi),
+                    hi: Some(Box::new(hi)),
+                    inclusive: true,
+                    span: start.merge(self.prev_span()),
+                })
+            }
+            Tok::DotDot => {
+                let start = self.span();
+                self.bump();
+                let hi = self.pat_range_bound("上")?;
+                Ok(Pat::Range {
+                    lo: None,
+                    hi: Some(Box::new(hi)),
+                    inclusive: false,
                     span: start.merge(self.prev_span()),
                 })
             }
@@ -4204,7 +4228,16 @@ impl Parser<'_, '_> {
                     let hi = self.pat_range_bound("上")?;
                     Ok(Pat::Range {
                         lo: Some(Box::new(e)),
-                        hi: Box::new(hi),
+                        hi: Some(Box::new(hi)),
+                        inclusive: true,
+                        span: start.merge(self.prev_span()),
+                    })
+                } else if self.eat(&Tok::DotDot) {
+                    let hi = self.pat_range_upper_opt("上")?;
+                    Ok(Pat::Range {
+                        lo: Some(Box::new(e)),
+                        hi,
+                        inclusive: false,
                         span: start.merge(self.prev_span()),
                     })
                 } else {
@@ -4231,7 +4264,16 @@ impl Parser<'_, '_> {
                     let hi = self.pat_range_bound("上")?;
                     Ok(Pat::Range {
                         lo: Some(Box::new(lit)),
-                        hi: Box::new(hi),
+                        hi: Some(Box::new(hi)),
+                        inclusive: true,
+                        span: start.merge(self.prev_span()),
+                    })
+                } else if self.eat(&Tok::DotDot) {
+                    let hi = self.pat_range_upper_opt("上")?;
+                    Ok(Pat::Range {
+                        lo: Some(Box::new(lit)),
+                        hi,
+                        inclusive: false,
                         span: start.merge(self.prev_span()),
                     })
                 } else {

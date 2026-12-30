@@ -1856,7 +1856,9 @@ fn liveness_pat(pat: &Pat, idx: usize, live: &mut GcLiveness) {
             if let Some(e) = lo {
                 liveness_expr(e, idx, live);
             }
-            liveness_expr(hi, idx, live);
+            if let Some(e) = hi {
+                liveness_expr(e, idx, live);
+            }
         }
         Pat::Tuple(ps) | Pat::Or(ps) => {
             for p in ps {
@@ -2224,7 +2226,9 @@ fn collect_pat_names(pat: &Pat, out: &mut Vec<String>) {
             if let Some(e) = lo {
                 collect_expr_names(e, out);
             }
-            collect_expr_names(hi, out);
+            if let Some(e) = hi {
+                collect_expr_names(e, out);
+            }
         }
         Pat::Tuple(ps) | Pat::Or(ps) => {
             for p in ps {
@@ -41047,7 +41051,9 @@ static void __N___clear(__N__ *m) {
                 }
                 (conds, binds)
             }
-            Pat::Range { lo, hi, .. } => {
+            Pat::Range {
+                lo, hi, inclusive, ..
+            } => {
                 let dty = ty.deref();
                 if !matches!(
                     dty,
@@ -41075,8 +41081,11 @@ static void __N___clear(__N__ *m) {
                     let (x, _) = self.expr_expect(l, Some(dty.clone()));
                     conds.push(format!("({value}) >= ({x})"));
                 }
-                let (y, _) = self.expr_expect(hi, Some(dty.clone()));
-                conds.push(format!("({value}) <= ({y})"));
+                if let Some(h) = hi {
+                    let (y, _) = self.expr_expect(h, Some(dty.clone()));
+                    let op = if *inclusive { "<=" } else { "<" };
+                    conds.push(format!("({value}) {op} ({y})"));
+                }
                 (conds, String::new())
             }
             Pat::Literal(e) => {

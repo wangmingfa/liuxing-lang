@@ -394,10 +394,16 @@ impl<'a> Enc<'a> {
                 self.u8(2);
                 self.expr(x);
             }
-            Pat::Range { lo, hi, span } => {
+            Pat::Range {
+                lo,
+                hi,
+                inclusive,
+                span,
+            } => {
                 self.u8(11);
                 self.opt(lo, |e, x| e.expr(x));
-                self.expr(hi);
+                self.opt(hi, |e, x| e.expr(x));
+                self.u8(if *inclusive { 1 } else { 0 });
                 self.span(*span);
             }
             Pat::Tuple(ps) => {
@@ -1331,7 +1337,8 @@ impl<'a> Dec<'a> {
             },
             11 => Pat::Range {
                 lo: self.opt(|d| Some(Box::new(d.expr()?)))?,
-                hi: Box::new(self.expr()?),
+                hi: self.opt(|d| Some(Box::new(d.expr()?)))?,
+                inclusive: self.u8()? != 0,
                 span: self.span()?,
             },
             _ => return None,

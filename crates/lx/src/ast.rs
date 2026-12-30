@@ -789,10 +789,12 @@ pub enum Pat {
     Wild,
     Binding(String, Span),
     Literal(Box<Expr>),
-    /// 闭区间范围模式：`1..=4`、`..=4`。`lo == None` 表示无下界。
+    /// 范围模式：`1..=4`、`1..4`、`1..`、`..4`、`..=4`。
+    /// `lo == None` 表示无下界，`hi == None` 表示开上界；`inclusive` 仅影响上界。
     Range {
         lo: Option<Box<Expr>>,
-        hi: Box<Expr>,
+        hi: Option<Box<Expr>>,
+        inclusive: bool,
         span: Span,
     },
     Tuple(Vec<Pat>),
@@ -1640,10 +1642,17 @@ pub fn pat_text(p: &Pat) -> String {
     match p {
         Pat::Wild => "_".to_string(),
         Pat::Binding(n, _) => n.clone(),
-        Pat::Range { lo, hi, .. } => match lo {
-            Some(l) => format!("{}..={}", expr_text(l), expr_text(hi)),
-            None => format!("..={}", expr_text(hi)),
-        },
+        Pat::Range {
+            lo, hi, inclusive, ..
+        } => {
+            let dots = if *inclusive { "..=" } else { ".." };
+            match (lo, hi) {
+                (Some(l), Some(h)) => format!("{}{}{}", expr_text(l), dots, expr_text(h)),
+                (Some(l), None) => format!("{}..", expr_text(l)),
+                (None, Some(h)) => format!("{}{}", dots, expr_text(h)),
+                (None, None) => "..".to_string(),
+            }
+        }
         Pat::Literal(e) => match &e.kind {
             ExprKind::Int { raw, .. } => raw.clone(),
             ExprKind::Float { raw, suffix } => match suffix {

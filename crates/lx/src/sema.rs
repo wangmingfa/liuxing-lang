@@ -10202,7 +10202,12 @@ impl Checker {
                     self.eq_or_report(&lt, ty, "字面量模式类型不匹配");
                 }
             }
-            Pat::Range { lo, hi, span } => {
+            Pat::Range {
+                lo,
+                hi,
+                inclusive,
+                span,
+            } => {
                 if !self.allow_range_pat {
                     self.err_at(
                         "LX0241",
@@ -10211,13 +10216,17 @@ impl Checker {
                     );
                     return;
                 }
+                if lo.is_none() && hi.is_none() {
+                    self.err_at("LX0241", "范围模式至少需要一个边界", *span);
+                    return;
+                }
                 let base = strip_ref(ty);
                 match base {
                     Ty::Error => {}
                     Ty::Int(it) => {
                         let (min, max) = it.range();
                         let mut vals: Vec<Option<i128>> = Vec::new();
-                        let bounds: [Option<&Expr>; 2] = [lo.as_deref(), Some(hi.as_ref())];
+                        let bounds: [Option<&Expr>; 2] = [lo.as_deref(), hi.as_deref()];
                         for b in bounds.into_iter().flatten() {
                             let Some((v, suffix, bspan)) = range_int_bound(b) else {
                                 self.err_at(
@@ -10277,12 +10286,30 @@ impl Checker {
                             }
                             vals.push(if bad { None } else { Some(v) });
                         }
-                        // vals 至少有一项（hi 必填）；lo 存在时比较上下界
-                        if let [Some(l), Some(h)] = vals.as_slice() {
-                            if l > h {
+                        let lv = if lo.is_some() {
+                            vals.first().copied().flatten()
+                        } else {
+                            None
+                        };
+                        let hv = if hi.is_some() {
+                            let idx = if lo.is_some() { 1 } else { 0 };
+                            vals.get(idx).copied().flatten()
+                        } else {
+                            None
+                        };
+                        if let (Some(l), Some(h)) = (lv, hv) {
+                            if *inclusive {
+                                if l > h {
+                                    self.err_at(
+                                        "LX0241",
+                                        format!("范围模式下界 `{l}` 不能大于上界 `{h}`"),
+                                        *span,
+                                    );
+                                }
+                            } else if l >= h {
                                 self.err_at(
                                     "LX0241",
-                                    format!("范围模式下界 `{l}` 不能大于上界 `{h}`"),
+                                    format!("范围模式下界 `{l}` 必须小于上界 `{h}`"),
                                     *span,
                                 );
                             }
@@ -10290,7 +10317,7 @@ impl Checker {
                     }
                     Ty::Char => {
                         let mut vals: Vec<Option<char>> = Vec::new();
-                        let bounds: [Option<&Expr>; 2] = [lo.as_deref(), Some(hi.as_ref())];
+                        let bounds: [Option<&Expr>; 2] = [lo.as_deref(), hi.as_deref()];
                         for b in bounds.into_iter().flatten() {
                             match range_char_bound(b) {
                                 Some(c) => vals.push(Some(c)),
@@ -10304,11 +10331,30 @@ impl Checker {
                                 }
                             }
                         }
-                        if let [Some(l), Some(h)] = vals.as_slice() {
-                            if l > h {
+                        let lv = if lo.is_some() {
+                            vals.first().copied().flatten()
+                        } else {
+                            None
+                        };
+                        let hv = if hi.is_some() {
+                            let idx = if lo.is_some() { 1 } else { 0 };
+                            vals.get(idx).copied().flatten()
+                        } else {
+                            None
+                        };
+                        if let (Some(l), Some(h)) = (lv, hv) {
+                            if *inclusive {
+                                if l > h {
+                                    self.err_at(
+                                        "LX0241",
+                                        format!("范围模式下界 `{l}` 不能大于上界 `{h}`"),
+                                        *span,
+                                    );
+                                }
+                            } else if l >= h {
                                 self.err_at(
                                     "LX0241",
-                                    format!("范围模式下界 `{l}` 不能大于上界 `{h}`"),
+                                    format!("范围模式下界 `{l}` 必须小于上界 `{h}`"),
                                     *span,
                                 );
                             }

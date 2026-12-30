@@ -909,7 +909,9 @@ impl Renamer {
                 if let Some(x) = lo {
                     self.rewrite_expr(x, base, scopes);
                 }
-                self.rewrite_expr(hi, base, scopes);
+                if let Some(x) = hi {
+                    self.rewrite_expr(x, base, scopes);
+                }
             }
             Pat::Tuple(ps) | Pat::Or(ps) => {
                 for x in ps {
