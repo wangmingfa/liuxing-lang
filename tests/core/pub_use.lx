@@ -1,0 +1,65 @@
+// `pub use` 模块重导出端到端用例：跨文件门面、链式重导出、全部项种类、
+// 类型/trait 身份一致，以及重导出模块内短名绑定。
+use @pub_use_facade::Pt
+use @pub_use_facade::Hue
+use @pub_use_facade::build
+use @pub_use_facade::Named
+use @pub_use_facade::STEP
+use @pub_use_facade::Num
+use @pub_use_facade::Check
+use @pub_use_facade::check
+
+mod chain {
+    pub use @pub_use_facade::build as create
+    pub use @pub_use_facade::Pt as Q
+    pub use self::create as remake
+
+    pub fn quad(): i32 {
+        let a = create(1, 1)
+        let b = remake(1, 1)
+        a.x + b.x
+    }
+}
+
+fn accept(c: Check, x: i32): bool {
+    c(x)
+}
+
+fn label_of<T: Named>(v: &T): str {
+    v.label()
+}
+
+fn via_dyn(v: &dyn Named): str {
+    v.label()
+}
+
+fn main() {
+    let p: Pt = build(2, 3)
+    println(p.x)
+    println(p.y)
+    // 重导出别名与原定义路径是同一类型
+    let same: @pub_use_inner::Point = p
+    println(same.x + same.y)
+    // enum 重导出别名与变体
+    let color: Hue = Hue::Blue
+    match color {
+        Hue::Red => println("red"),
+        Hue::Blue => println("blue"),
+    }
+    // trait 重导出别名可用于泛型约束与 dyn trait
+    println(label_of(&p))
+    println(via_dyn(&p))
+    // 常量与类型别名
+    let step: Num = STEP * 2
+    println(step)
+    let raw_num: @pub_use_inner::Coord = step
+    println(raw_num)
+    // 函数类型别名
+    let positive: Check = (x: i32): bool => x > 0
+    println(accept(positive, 5))
+    println(check(-1, positive))
+    // 二级链式重导出与模块内短名
+    let q: @chain::Q = @chain::remake(4, 0)
+    println(q.x)
+    println(@chain::quad())
+}

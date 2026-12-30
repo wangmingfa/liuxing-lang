@@ -789,3 +789,61 @@ fn frontend_cache_root_diagnostic_span_tracks_line_shift() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn frontend_cache_pub_use_change_invalidates_consumer() {
+    let dir = temp_root("pub-use");
+    let proj = dir.join("proj");
+    std::fs::create_dir_all(&proj).expect("建工程目录失败");
+    let main = proj.join("main.lx");
+    std::fs::write(
+        &main,
+        "use @api::val\n\nfn main() {\n    println(val())\n}\n",
+    )
+    .expect("写 main.lx 失败");
+    std::fs::write(&proj.join("api.lx"), "pub use @inner::val\n").expect("写 api.lx 失败");
+    std::fs::write(
+        &proj.join("inner.lx"),
+        "pub fn val(): i32 { 1 }\n\npub fn other(): i32 { 2 }\n\nfn hidden(): i32 { 3 }\n",
+    )
+    .expect("写 inner.lx 失败");
+
+    let mut c1 = build_cmd(&main);
+    with_fe_env(&mut c1, &dir);
+    emit_c(&mut c1, "首次 build");
+    let first_c = read_c(&main);
+
+    let mut c2 = build_cmd(&main);
+    with_fe_env(&mut c2, &dir);
+    let out2 = emit_c(&mut c2, "热 build");
+    let (_h2, m2) = fe_stats(&out2.stderr);
+    assert_eq!(m2, 0, "未改源码不应有 miss：{out2:?}");
+    assert_eq!(read_c(&main), first_c, "热构建产物应与首次一致");
+
+    // 改重导出目标（名字不变），消费方必须失效并重新生成代码。
+    std::fs::write(&proj.join("api.lx"), "pub use @inner::other as val\n")
+        .expect("改写 api.lx 失败");
+    let mut c3 = build_cmd(&main);
+    with_fe_env(&mut c3, &dir);
+    let out3 = emit_c(&mut c3, "改重导出 build");
+    let (_h3, m3) = fe_stats(&out3.stderr);
+    assert!(m3 > 0, "重导出目标变化应有模块/根项 miss：{out3:?}");
+    assert_ne!(
+        read_c(&main),
+        first_c,
+        "重导出目标变化后生成 C 应更新（val 从 1 变 2）"
+    );
+
+    // 改成跨模块重导出私有项：缓存命中也不能掩盖 LX0277。
+    std::fs::write(&proj.join("api.lx"), "pub use @inner::hidden\n").expect("改写 api.lx 失败");
+    let mut c4 = build_cmd(&main);
+    with_fe_env(&mut c4, &dir);
+    let out4 = c4.output().expect("启动 lx 失败");
+    let stderr = String::from_utf8_lossy(&out4.stderr);
+    assert_eq!(
+        out4.status.code(),
+        Some(1),
+        "私有目标应构建失败：\n{stderr}"
+    );
+    assert!(stderr.contains("LX0277"), "应报 LX0277：\n{stderr}");
+}

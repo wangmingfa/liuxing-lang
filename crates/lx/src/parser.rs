@@ -878,7 +878,7 @@ impl Parser<'_, '_> {
             Tok::Trait => self.trait_decl(is_pub),
             Tok::Impl => self.impl_block(),
             Tok::Mod => self.mod_decl(),
-            Tok::Use => self.use_decl(),
+            Tok::Use => self.use_decl(is_pub),
             Tok::Const => self.const_decl(is_pub),
             Tok::Let => {
                 let g = self.global_let(is_pub)?;
@@ -1975,7 +1975,7 @@ impl Parser<'_, '_> {
         }))
     }
 
-    fn use_decl(&mut self) -> PResult<Item> {
+    fn use_decl(&mut self, is_pub: bool) -> PResult<Item> {
         let start = self.span();
         self.expect(Tok::Use, "`use`")?;
         let path = self.path()?;
@@ -1994,7 +1994,12 @@ impl Parser<'_, '_> {
         };
         self.eat(&Tok::Semi);
         let span = start.merge(self.prev_span());
-        Ok(Item::Use(UseDecl { path, alias, span }))
+        Ok(Item::Use(UseDecl {
+            is_pub,
+            path,
+            alias,
+            span,
+        }))
     }
 
     fn const_decl(&mut self, is_pub: bool) -> PResult<Item> {

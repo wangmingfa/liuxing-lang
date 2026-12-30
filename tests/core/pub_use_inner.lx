@@ -1,0 +1,34 @@
+// `pub use` 重导出回归：定义模块提供函数/struct/enum/trait/常量/类型别名。
+pub struct Point {
+    pub x: i32,
+    pub y: i32,
+}
+
+pub enum Color {
+    Red,
+    Blue,
+}
+
+pub trait Label {
+    fn label(&self): str
+}
+
+pub const SCALE: i32 = 3
+
+pub type Coord = i32
+
+pub type Pred = fn(i32): bool
+
+impl Label for Point {
+    fn label(&self): str {
+        "point"
+    }
+}
+
+pub fn make(x: i32, y: i32): Point {
+    Point { x: x, y: y }
+}
+
+pub fn keep(x: i32, p: Pred): bool {
+    p(x)
+}

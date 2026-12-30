@@ -283,6 +283,8 @@ pub struct ModDecl {
 
 #[derive(Debug, Clone)]
 pub struct UseDecl {
+    /// `pub use ...`：把导入的名字以当前模块的公开路径重导出（单项重导出，非 glob）
+    pub is_pub: bool,
     pub path: Path,
     pub alias: Option<String>,
     /// 整条 `use` 语句的位置，供 `use` 校验诊断定位
@@ -1203,7 +1205,11 @@ fn dump_item(d: &mut Dumper, depth: usize, item: &Item) {
             }
         }
         Item::Use(u) => {
-            let mut s = format!("Use {}", u.path.join("::"));
+            let mut s = format!(
+                "Use {}{}",
+                if u.is_pub { "pub " } else { "" },
+                u.path.join("::")
+            );
             if let Some(a) = &u.alias {
                 s.push_str(&format!(" as {a}"));
             }

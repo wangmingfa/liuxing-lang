@@ -1,0 +1,9 @@
+// 门面模块：把定义模块的公开项全部用 `pub use ... as ...` 重导出。
+pub use @pub_use_inner::Point as Pt
+pub use @pub_use_inner::Color as Hue
+pub use @pub_use_inner::Label as Named
+pub use @pub_use_inner::SCALE as STEP
+pub use @pub_use_inner::Coord as Num
+pub use @pub_use_inner::Pred as Check
+pub use @pub_use_inner::make as build
+pub use @pub_use_inner::keep as check

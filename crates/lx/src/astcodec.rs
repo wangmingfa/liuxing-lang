@@ -969,6 +969,7 @@ impl<'a> Enc<'a> {
             Item::Use(u) => {
                 self.u8(6);
                 self.span(u.span);
+                self.bool(u.is_pub);
                 self.path(&u.path);
                 self.opt_str(&u.alias);
             }
@@ -1745,6 +1746,7 @@ impl<'a> Dec<'a> {
             }),
             6 => Item::Use(UseDecl {
                 span: self.span()?,
+                is_pub: self.bool()?,
                 path: self.path()?,
                 alias: self.opt_str()?,
             }),

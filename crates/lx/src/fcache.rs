@@ -19,8 +19,8 @@ use crate::lexer::{Tok, lex};
 use crate::lower::Lowered;
 use crate::module::SourceMap;
 
-const MAGIC: &[u8; 8] = b"LXFEC010";
-const MAGIC_Z: &[u8; 8] = b"LXFEZ010";
+const MAGIC: &[u8; 8] = b"LXFEC011";
+const MAGIC_Z: &[u8; 8] = b"LXFEZ011";
 
 struct Fnv64(u64);
 
@@ -1207,6 +1207,7 @@ fn enc_item(enc: &mut Enc<'_>, item: &Item) {
         }
         Item::Use(u) => {
             enc.u8(6);
+            enc.bool(u.is_pub);
             enc.path(&u.path);
             enc.opt_str(&u.alias);
         }

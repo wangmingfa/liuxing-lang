@@ -857,6 +857,8 @@ pub struct Checker {
     /// 每个模块作用域的 `use` 绑定：模块前缀（包根为 ""）→ 绑定名 → 绝对键。
     /// 在 `declare` 之后预收集，让签名阶段（impl / 约束 / `dyn`）也能按 `use` 解析。
     module_uses: HashMap<String, HashMap<String, String>>,
+    /// `pub use` 重导出别名键 -> 目标规范键（只存单项公开重导出；别名不复制类型/符号身份）
+    reexports: HashMap<String, String>,
     /// 标了 `pub` 的项的全路径键（跨模块可见；没标只在本模块及子模块可见）
     pub_keys: std::collections::HashSet<String>,
     /// 已登记的 FFI 符号：符号名 -> (形参 ABI 列表, 形参类型, 返回类型, 是否变参, 声明位置, lx 函数键)。
@@ -1803,6 +1805,16 @@ fn fill_global_types(items: &mut [crate::ast::Item], types: &HashMap<usize, Type
     }
 }
 
+#[derive(Clone)]
+struct PendingExport {
+    alias_key: String,
+    bind: String,
+    path: Vec<String>,
+    span: Span,
+    module: Vec<String>,
+    module_key: String,
+}
+
 impl Checker {
     /// 出厂默认的 `Checker`：全局表全空，只有内建 trait 种子。
     /// 这是全部字段初值的**唯一**来源；`reset_program_state` 的程序态字段清单
@@ -1818,6 +1830,7 @@ impl Checker {
             force_std: false,
             use_bindings: HashMap::new(),
             module_uses: HashMap::new(),
+            reexports: HashMap::new(),
             pub_keys: std::collections::HashSet::new(),
             pkg_deps: Vec::new(),
             pkg_prefixes: Vec::new(),
@@ -2332,6 +2345,46 @@ impl Checker {
         let Some(head) = segs.first() else {
             return Vec::new();
         };
+        // 单段路径也可能是 `use` / `pub use` 绑定的短别名（例如
+        // `use @facade::Hue; Hue::Blue` 里的前缀 `Hue`），要连同模块作用域
+        // 的 use 绑定一起解析，不能只按当前模块路径拼键。
+        if segs.len() == 1 && !matches!(head.as_str(), "@" | "self" | "super" | "core" | "lx") {
+            return self.name_keys(head);
+        }
+        self.canonical_keys(self.raw_path_keys(segs))
+    }
+
+    /// 把重导出别名链解析到最终规范键；检测到环返回 None。
+    fn map_reexport(&self, key: &str) -> Option<String> {
+        let mut cur = key.to_string();
+        let mut seen = HashSet::new();
+        loop {
+            if !seen.insert(cur.clone()) {
+                return None;
+            }
+            match self.reexports.get(&cur) {
+                Some(t) => cur = t.clone(),
+                None => return Some(cur),
+            }
+        }
+    }
+
+    fn canonical_keys(&self, keys: Vec<String>) -> Vec<String> {
+        let mut out = Vec::new();
+        for k in keys {
+            if let Some(c) = self.map_reexport(&k) {
+                if !out.contains(&c) {
+                    out.push(c);
+                }
+            }
+        }
+        out
+    }
+
+    fn raw_path_keys(&self, segs: &[String]) -> Vec<String> {
+        let Some(head) = segs.first() else {
+            return Vec::new();
+        };
         let floor = self.pkg_root_len();
         match head.as_str() {
             "@" => {
@@ -2380,23 +2433,30 @@ impl Checker {
         for i in (floor..=self.mod_path.len()).rev() {
             let mut v = self.mod_path[..i].to_vec();
             v.push(name.to_string());
-            out.push(v.join("::"));
+            if let Some(k) = self.map_reexport(&v.join("::")) {
+                if !out.contains(&k) {
+                    out.push(k);
+                }
+            }
         }
         // 模块作用域的 `use` 绑定（由内向外）
         for i in (floor..=self.mod_path.len()).rev() {
             let mk = self.mod_path[..i].join("::");
             if let Some(m) = self.module_uses.get(&mk) {
                 if let Some(k) = m.get(name) {
-                    if !out.contains(k) {
-                        out.push(k.clone());
+                    if let Some(c) = self.map_reexport(k) {
+                        if !out.contains(&c) {
+                            out.push(c);
+                        }
                     }
                 }
             }
         }
         if let Some(p) = self.use_bindings.get(name) {
-            let k = p.join("::");
-            if !out.contains(&k) {
-                out.push(k);
+            if let Some(k) = self.map_reexport(&p.join("::")) {
+                if !out.contains(&k) {
+                    out.push(k);
+                }
             }
         }
         if floor > 0 && matches!(name, "Result" | "Option") {
@@ -2405,11 +2465,235 @@ impl Checker {
         out
     }
 
-    /// 预收集所有模块作用域的 `use` 绑定（`declare` 之后、`signatures` 之前）。
+    /// 预收集所有模块作用域的 `pub use` 重导出与普通 `use` 绑定
+    /// （`declare` 之后、`signatures` 之前）。
     fn collect_module_uses(&mut self, prog: &Program) {
+        let mut exports = Vec::new();
+        let mut seen = HashMap::new();
+        self.gather_pub_uses(prog, &mut exports, &mut seen);
+        self.resolve_pub_uses(exports);
+        self.collect_private_uses(prog);
+    }
+
+    fn item_key_exists(&self, key: &str) -> bool {
+        self.fns.contains_key(key)
+            || self.consts.contains_key(key)
+            || self.globals.contains_key(key)
+            || self.structs.contains_key(key)
+            || self.enums.contains_key(key)
+            || self.traits.contains_key(key)
+            || self.type_aliases.contains_key(key)
+            || self.extern_types.contains(key)
+    }
+
+    fn reexportable_key_exists(&self, key: &str) -> bool {
+        self.fns.contains_key(key)
+            || self.consts.contains_key(key)
+            || self.structs.contains_key(key)
+            || self.enums.contains_key(key)
+            || self.traits.contains_key(key)
+            || self.type_aliases.contains_key(key)
+    }
+
+    fn gather_pub_uses(
+        &mut self,
+        prog: &Program,
+        out: &mut Vec<PendingExport>,
+        seen: &mut HashMap<String, Span>,
+    ) {
         for item in &prog.items {
             match item {
-                Item::Use(u) => {
+                Item::Use(u) if u.is_pub => {
+                    let Some(last) = u.path.last().cloned() else {
+                        continue;
+                    };
+                    let bind = u.alias.clone().unwrap_or(last);
+                    let alias_key = self.key_of(&bind);
+                    if self.item_key_exists(&alias_key) {
+                        self.err_at(
+                            "LX0231",
+                            format!("`pub use` 导出名 `{bind}` 与同模块已有项重名"),
+                            u.span,
+                        );
+                        continue;
+                    }
+                    if seen.contains_key(&alias_key) {
+                        self.err_at(
+                            "LX0231",
+                            format!("`pub use` 导出名 `{bind}` 在同模块重复定义"),
+                            u.span,
+                        );
+                        continue;
+                    }
+                    seen.insert(alias_key.clone(), u.span);
+                    out.push(PendingExport {
+                        alias_key,
+                        bind,
+                        path: u.path.clone(),
+                        span: u.span,
+                        module: self.mod_path.clone(),
+                        module_key: self.mod_path.join("::"),
+                    });
+                }
+                Item::Mod(m) => {
+                    if let Some(inner) = &m.items {
+                        let dummy = Program {
+                            items: inner.clone(),
+                            pkg_deps: Vec::new(),
+                            pkg_prefixes: Vec::new(),
+                        };
+                        self.mod_path.push(m.name.clone());
+                        self.gather_pub_uses(&dummy, out, seen);
+                        self.mod_path.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn resolve_pub_uses(&mut self, pending: Vec<PendingExport>) {
+        let mut pending = pending;
+        loop {
+            let mut progress = false;
+            let mut next = Vec::new();
+            for e in pending {
+                let saved = std::mem::replace(&mut self.mod_path, e.module.clone());
+                let cands = self.path_keys(&e.path);
+                self.mod_path = saved;
+                let target = cands.into_iter().find(|k| self.reexportable_key_exists(k));
+                match target {
+                    Some(target) => {
+                        if !self.pub_keys.contains(&target) {
+                            let shown = e
+                                .path
+                                .iter()
+                                .filter(|s| s.as_str() != "@" && s.as_str() != "self")
+                                .cloned()
+                                .collect::<Vec<_>>()
+                                .join("::");
+                            self.err_at(
+                                "LX0277",
+                                format!(
+                                    "`pub use {shown}` 的目标 `{target}` 是私有项，跨模块重导出需要在定义处写 `pub`"
+                                ),
+                                e.span,
+                            );
+                            progress = true;
+                            continue;
+                        }
+                        self.reexports.insert(e.alias_key.clone(), target.clone());
+                        self.pub_keys.insert(e.alias_key.clone());
+                        self.module_uses
+                            .entry(e.module_key.clone())
+                            .or_default()
+                            .insert(e.bind.clone(), target.clone());
+                        let segs: Vec<String> = target.split("::").map(|s| s.to_string()).collect();
+                        self.const_inits.use_bindings.insert(e.bind.clone(), segs);
+                        progress = true;
+                    }
+                    None => next.push(e),
+                }
+            }
+            pending = next;
+            if pending.is_empty() || !progress {
+                break;
+            }
+        }
+        if pending.is_empty() {
+            return;
+        }
+        // 仍未解析的条目：在未解析导出之间检测循环重导出，其余报 LX0272。
+        let pending_keys: HashMap<String, usize> = pending
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.alias_key.clone(), i))
+            .collect();
+        let mut deps: Vec<Vec<usize>> = Vec::with_capacity(pending.len());
+        for e in &pending {
+            let saved = std::mem::replace(&mut self.mod_path, e.module.clone());
+            let raw = self.raw_path_keys(&e.path);
+            self.mod_path = saved;
+            let mut ds = Vec::new();
+            for k in raw {
+                if let Some(&j) = pending_keys.get(&k) {
+                    ds.push(j);
+                }
+            }
+            deps.push(ds);
+        }
+        fn dfs(
+            i: usize,
+            deps: &[Vec<usize>],
+            color: &mut [u8],
+            stack: &mut Vec<usize>,
+            cycle: &mut Option<Vec<usize>>,
+        ) {
+            color[i] = 1;
+            stack.push(i);
+            for &j in &deps[i] {
+                if color[j] == 1 && cycle.is_none() {
+                    let pos = stack.iter().position(|&x| x == j).unwrap_or(0);
+                    let mut c = stack[pos..].to_vec();
+                    c.push(j);
+                    *cycle = Some(c);
+                } else if color[j] == 0 {
+                    dfs(j, deps, color, stack, cycle);
+                }
+            }
+            stack.pop();
+            color[i] = 2;
+        }
+        let n = pending.len();
+        let mut color = vec![0u8; n];
+        let mut stack = Vec::new();
+        let mut cycle: Option<Vec<usize>> = None;
+        for i in 0..n {
+            if color[i] == 0 && cycle.is_none() {
+                dfs(i, &deps, &mut color, &mut stack, &mut cycle);
+            }
+        }
+        let in_cycle: HashSet<usize> = cycle
+            .as_ref()
+            .map(|c| c.iter().copied().collect())
+            .unwrap_or_default();
+        if let Some(c) = &cycle {
+            let chain = c
+                .iter()
+                .map(|&i| pending[i].alias_key.clone())
+                .collect::<Vec<_>>()
+                .join(" -> ");
+            self.err_at(
+                "LX0272",
+                format!("`pub use` 形成循环重导出：{chain}"),
+                pending[c[0]].span,
+            );
+        }
+        for (i, e) in pending.iter().enumerate() {
+            if in_cycle.contains(&i) {
+                continue;
+            }
+            let shown = e
+                .path
+                .iter()
+                .filter(|s| s.as_str() != "@" && s.as_str() != "self")
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("::");
+            self.err_at(
+                "LX0272",
+                format!(
+                    "`pub use {shown}` 无法解析：没有同名的公开函数、类型、trait、常量或类型别名"
+                ),
+                e.span,
+            );
+        }
+    }
+
+    fn collect_private_uses(&mut self, prog: &Program) {
+        for item in &prog.items {
+            match item {
+                Item::Use(u) if !u.is_pub => {
                     let Some(last) = u.path.last().cloned() else {
                         continue;
                     };
@@ -2421,6 +2705,19 @@ impl Checker {
                     });
                     if let Some(k) = resolved {
                         let mk = self.mod_path.join("::");
+                        if self.reexports.contains_key(&self.key_of(&bind))
+                            && self
+                                .module_uses
+                                .get(&mk)
+                                .is_some_and(|m| m.contains_key(&bind))
+                        {
+                            self.err_at(
+                                "LX0231",
+                                format!("`use` 绑定名 `{bind}` 与同模块的 `pub use` 导出名冲突"),
+                                u.span,
+                            );
+                            continue;
+                        }
                         self.module_uses
                             .entry(mk)
                             .or_default()
@@ -2437,7 +2734,7 @@ impl Checker {
                             pkg_prefixes: Vec::new(),
                         };
                         self.mod_path.push(m.name.clone());
-                        self.collect_module_uses(&dummy);
+                        self.collect_private_uses(&dummy);
                         self.mod_path.pop();
                     }
                 }
@@ -2506,7 +2803,7 @@ impl Checker {
     /// 名字可能已经是全路径键（`a::b`），也可能只是裸名字
     fn keys_for(&self, name: &str) -> Vec<String> {
         if name.contains("::") {
-            vec![name.to_string()]
+            self.map_reexport(name).into_iter().collect()
         } else {
             self.name_keys(name)
         }
@@ -4178,6 +4475,21 @@ impl Checker {
     /// v1 是**扁平命名空间**：`mod` 里的项本来就会注册到全局表（见 A3），所以 `use`
     /// 只做存在性校验、不做名字绑定；别名需要 codegen 侧的名字映射，尚未实现。
     fn check_use(&mut self, u: &UseDecl) {
+        if u.is_pub {
+            // `pub use` 的解析/可见性/冲突诊断已在 collect_module_uses 做掉；
+            // 这里只把本模块短名和 const 求值视角同步到同一目标键。
+            let Some(last) = u.path.last().cloned() else {
+                return;
+            };
+            let bind_name = u.alias.clone().unwrap_or(last);
+            let alias_key = self.key_of(&bind_name);
+            if let Some(target) = self.reexports.get(&alias_key).cloned() {
+                let segs: Vec<String> = target.split("::").map(|s| s.to_string()).collect();
+                self.use_bindings.insert(bind_name.clone(), segs.clone());
+                self.const_inits.use_bindings.insert(bind_name, segs);
+            }
+            return;
+        }
         let saved = self.cur_span;
         self.cur_span = u.span;
         let Some(last) = u.path.last().cloned() else {

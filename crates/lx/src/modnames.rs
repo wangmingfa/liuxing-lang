@@ -49,6 +49,8 @@ pub struct Renamer {
     alias_active: HashSet<String>,
     /// 模块前缀（"" = 包根）→ use 绑定：名字 → 绝对键
     uses: HashMap<String, HashMap<String, String>>,
+    /// `pub use` 重导出别名键 → 目标规范键（供路径解析穿透 facet 到真实定义）
+    reexports: HashMap<String, String>,
     /// 依赖别名：这些名字是别的包的根，`@`/裸名查找在包边界停住
     pkg_deps: Vec<String>,
     /// C15：所有依赖包的键前缀，用来算当前模块的包边界
@@ -73,6 +75,7 @@ pub fn rename_program(prog: &Program) -> Program {
         alias_bodies: HashMap::new(),
         alias_active: HashSet::new(),
         uses: HashMap::new(),
+        reexports: HashMap::new(),
         pkg_deps: prog.pkg_deps.clone(),
         pkg_prefixes: prog.pkg_prefixes.clone(),
         const_defs: HashMap::new(),
@@ -80,6 +83,7 @@ pub fn rename_program(prog: &Program) -> Program {
     };
     let mut base = Vec::new();
     r.collect(&prog.items, &mut base);
+    r.collect_reexports(&prog.items, &mut base);
     r.collect_uses(&prog.items, &mut base);
     r.collect_alias_defs(&prog.items, &mut base);
     r.resolve_const_strs();
@@ -131,6 +135,53 @@ impl Renamer {
                     }
                 }
                 _ => {}
+            }
+        }
+    }
+
+    fn collect_reexports(&mut self, items: &[Item], base: &mut Vec<String>) {
+        fn gather(
+            items: &[Item],
+            base: &mut Vec<String>,
+            out: &mut Vec<(Vec<String>, String, Path)>,
+        ) {
+            for it in items {
+                match it {
+                    Item::Use(u) if u.is_pub => {
+                        let Some(last) = u.path.last().cloned() else {
+                            continue;
+                        };
+                        let bind = u.alias.clone().unwrap_or(last);
+                        out.push((base.clone(), bind, u.path.clone()));
+                    }
+                    Item::Mod(m) => {
+                        if let Some(inner) = &m.items {
+                            base.push(m.name.clone());
+                            gather(inner, base, out);
+                            base.pop();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut pending = Vec::new();
+        gather(items, base, &mut pending);
+        loop {
+            let mut progress = false;
+            let mut next = Vec::new();
+            for (b, bind, path) in pending {
+                if let Some(target) = self.resolve(&b, &path) {
+                    let alias = key(&b, &bind);
+                    self.reexports.insert(alias, target);
+                    progress = true;
+                } else {
+                    next.push((b, bind, path));
+                }
+            }
+            pending = next;
+            if pending.is_empty() || !progress {
+                break;
             }
         }
     }
@@ -390,10 +441,29 @@ impl Renamer {
         }
     }
 
+    fn canonical_key(&self, key: &str) -> Option<String> {
+        let mut cur = key.to_string();
+        let mut seen = HashSet::new();
+        loop {
+            if !seen.insert(cur.clone()) {
+                return None;
+            }
+            match self.reexports.get(&cur) {
+                Some(t) => cur = t.clone(),
+                None => return Some(cur),
+            }
+        }
+    }
+
+    fn item_key(&self, raw: &str) -> Option<String> {
+        let c = self.canonical_key(raw)?;
+        if self.is_item(&c) { Some(c) } else { None }
+    }
+
     fn resolve(&self, base: &[String], segs: &[String]) -> Option<String> {
         self.candidates(base, segs)
             .into_iter()
-            .find(|k| self.is_item(k))
+            .find_map(|k| self.item_key(&k))
             .or_else(|| self.resolve_alias_path(base, segs))
     }
 
@@ -410,8 +480,8 @@ impl Renamer {
                         k.push_str("::");
                         k.push_str(s);
                     }
-                    if self.is_item(&k) {
-                        return Some(k);
+                    if let Some(c) = self.item_key(&k) {
+                        return Some(c);
                     }
                 }
             }
@@ -429,7 +499,8 @@ impl Renamer {
         if segs.len() != 1 {
             return None;
         }
-        self.unique_suffix(self.structs.iter().chain(self.enums.iter()), &segs[0])
+        let k = self.unique_suffix(self.structs.iter().chain(self.enums.iter()), &segs[0])?;
+        self.item_key(&k)
     }
 
     fn is_item(&self, k: &str) -> bool {
@@ -449,14 +520,16 @@ impl Renamer {
             let mut v = base[..i].to_vec();
             v.push(name.to_string());
             let k = v.join("::");
-            if self.is_item(&k) {
-                return Some(k);
+            if let Some(c) = self.item_key(&k) {
+                return Some(c);
             }
         }
         for i in (floor..=base.len()).rev() {
             if let Some(m) = self.uses.get(&base[..i].join("::")) {
                 if let Some(k) = m.get(name) {
-                    return Some(k.clone());
+                    if let Some(c) = self.item_key(k) {
+                        return Some(c);
+                    }
                 }
             }
         }
@@ -476,7 +549,8 @@ impl Renamer {
         }
         self.candidates(base, segs)
             .into_iter()
-            .find(|k| self.enums.contains(k))
+            .find_map(|k| self.item_key(&k))
+            .filter(|k| self.enums.contains(k))
             .or_else(|| {
                 self.resolve_alias_path(base, segs)
                     .filter(|k| self.enums.contains(k))
@@ -500,7 +574,8 @@ impl Renamer {
         }
         self.candidates(base, segs)
             .into_iter()
-            .find(|k| self.structs.contains(k))
+            .find_map(|k| self.item_key(&k))
+            .filter(|k| self.structs.contains(k))
             .or_else(|| {
                 self.resolve_alias_path(base, segs)
                     .filter(|k| self.structs.contains(k))
@@ -540,7 +615,8 @@ impl Renamer {
         }
         self.candidates(base, segs)
             .into_iter()
-            .find(|k| self.traits.contains(k))
+            .find_map(|k| self.item_key(&k))
+            .filter(|k| self.traits.contains(k))
             .or_else(|| {
                 self.resolve_alias_path(base, segs)
                     .filter(|k| self.traits.contains(k))

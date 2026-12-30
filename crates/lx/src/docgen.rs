@@ -389,6 +389,19 @@ fn emit_items(items: &[Item], lines: &[&str], level: usize, out: &mut String) {
                     emit_items(inner, lines, level + 1, out);
                 }
             }
+            Item::Use(u) if u.is_pub => {
+                let shown = if u.path.first().map(String::as_str) == Some("@") {
+                    format!("@{}", u.path[1..].join("::"))
+                } else {
+                    u.path.join("::")
+                };
+                let mut sig = format!("pub use {shown}");
+                if let Some(a) = &u.alias {
+                    sig.push_str(&format!(" as {a}"));
+                }
+                sig.push(';');
+                section(out, level, &sig, doc_above(lines, u.span.start));
+            }
             Item::Use(_) => {}
         }
     }
