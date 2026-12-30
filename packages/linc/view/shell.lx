@@ -99,6 +99,7 @@ use @view::layout::workspace_height
 use @view::panels::lsp::build_lsp_panel
 use @view::panels::lsp::build_mouse_hover_tip
 use @view::panels::palette::build_palette_panel
+use @view::panels::find_files::build_find_files_panel
 use @view::panels::preview::build_preview_panel
 use @view::panels::settings::build_settings_modal
 use @view::panels::terminal::build_terminal_panel
@@ -338,6 +339,8 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
     if include_chrome {
         if ed.settings_open {
             root_kids.push(build_settings_modal(ed, width, height, &theme, scale))
+        } else if ed.find_files.open {
+            root_kids.push(build_find_files_panel(ed, width, height, &theme, scale))
         } else if ed.global_menu.open {
             root_kids.push(build_global_menu(ed, width, height, &theme, scale))
         } else if ed.tab_menu.open {

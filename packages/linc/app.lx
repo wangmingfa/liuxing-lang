@@ -61,6 +61,7 @@ use @scroll::GLIDE_TARGET_SIDEBAR
 use @scroll::GLIDE_TARGET_EDITOR
 use @scroll::GLIDE_TARGET_EDITOR_H
 use @scroll::ScrollAccumulator
+use @find_files::FF_ROW_H
 use @tab_bar::TAB_MENU_ROW_H
 use @settings::SETTINGS_ROW_H
 use @settings::settings_search_clear_hit
@@ -627,6 +628,7 @@ struct LincState {
     settings_scroll_dragging: bool,
     settings_drag_grab: f32,
     settings_scroll_acc: ScrollAccumulator,
+    find_files_scroll_acc: ScrollAccumulator,
     last_frame_ms: i64,
     last_watch_ms: i64,
     session_dir: str,
@@ -891,6 +893,10 @@ fn linc_on_tick(st: &mut LincState, now_ms: i64): TickResult {
             st.ed.find.caret_on = !st.ed.find.caret_on
             render_needed = true
         }
+        if st.ed.find_files.open {
+            st.ed.find_files.caret_on = !st.ed.find_files.caret_on
+            render_needed = true
+        }
         if st.ed.git_log_visible && st.ed.git_log_filter_focus {
             let next_git_log_caret = !st.ed.git_log_caret_on
             st.ed.git_log_caret_on = next_git_log_caret
@@ -1071,6 +1077,10 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             st.ed.find.caret_on = true
             blink_redraw_needed = true
         }
+        if st.ed.find_files.open && !st.ed.find_files.caret_on {
+            st.ed.find_files.caret_on = true
+            blink_redraw_needed = true
+        }
     }
     let mut hud_pointer_capture = st.ed.hud_visible && st.hud_dragging
     if !hud_pointer_capture && st.ed.hud_visible && kind == EVENT_MOUSE && ev.mouse_kind == MOUSE_DOWN {
@@ -1155,11 +1165,17 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         }
         let find_input_focused = st.ed.find.open && st.ed.find.focus != FIND_FOCUS_NONE && !st.ed.is_palette_open()
         let scm_commit_focused = st.ed.sidebar_git && st.ed.scm_commit.focused
-        if !ime_term_focused && !st.ed.is_palette_open() && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !st.ed.git_log_filter_focus && !st.ed.scm_commit.focused && !find_input_focused {
+        if !ime_term_focused && !st.ed.is_palette_open() && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !st.ed.git_log_filter_focus && !st.ed.scm_commit.focused && !find_input_focused && !st.ed.find_files.open {
             st.ed.editor_focused = true
         }
         let ime_changed = if st.ed.settings_open || st.ed.tab_menu.open || st.ed.editor_menu.open {
             false
+        } else if st.ed.find_files.open {
+            let mut did = false
+            if commit.len() > 0usize && st.ed.find_files_ime_commit(commit) {
+                did = true
+            }
+            did
         } else if st.ed.global_menu.open {
             if st.ed.global_menu_ime_commit(commit) {
                 render_needed = true
@@ -1205,7 +1221,8 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         let cmd = (mods & MOD_CMD) != 0
         let text = ev.text
         let find_input_focused = st.ed.find.open && st.ed.find.focus != FIND_FOCUS_NONE && !st.ed.is_palette_open()
-        if !cmd && !st.ed.is_palette_open() && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !st.ed.git_log_filter_focus && !st.ed.scm_commit.focused && !(st.ed.git_log_visible && !st.ed.editor_focused) && !find_input_focused {
+        let find_files_was_open = st.ed.find_files.open
+        if !cmd && !st.ed.is_palette_open() && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !st.ed.git_log_filter_focus && !st.ed.scm_commit.focused && !(st.ed.git_log_visible && !st.ed.editor_focused) && !find_input_focused && !find_files_was_open {
             st.ed.editor_focused = true
         }
         let tab_menu_was_open = st.ed.tab_menu.open
@@ -1219,7 +1236,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         let mut key_changed = st.ed.clear_mouse_hover()
         let kti = st.ed.terminal_active
         let mut term_active = false
-        if !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !st.ed.git_log_filter_focus && !st.ed.scm_commit.focused && kti < st.ed.terminals.len() && st.ed.terminals[kti].visible && st.ed.terminals[kti].focused {
+        if !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !st.ed.git_log_filter_focus && !st.ed.scm_commit.focused && !st.ed.find_files.open && kti < st.ed.terminals.len() && st.ed.terminals[kti].visible && st.ed.terminals[kti].focused {
             term_active = true
         }
         if term_active {
@@ -1251,7 +1268,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             }
         } else {
             let mut vim_owned = false
-            if st.ed.vim_enabled && !cmd && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !st.ed.git_log_filter_focus && !st.ed.scm_commit.focused && !find_input_focused {
+            if st.ed.vim_enabled && !cmd && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !st.ed.git_log_filter_focus && !st.ed.scm_commit.focused && !find_input_focused && !find_files_was_open {
                 let token = vim_key_token(code, text)
                 if st.ed.vim.mode == VIM_INSERT {
                     if code == 53 {
@@ -1267,7 +1284,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 key_changed = handle_key_event(&mut st.ed, code, shift, ctrl, alt, cmd, text)
             }
         }
-        if !term_active && !tab_menu_was_open && !global_menu_was_open && !editor_menu_was_open && (clip == CLIPBOARD_COPY || clip == CLIPBOARD_CUT) && (cmd || ctrl) && key_changed && st.ed.clipboard.len() > 0 {
+        if !term_active && !tab_menu_was_open && !global_menu_was_open && !editor_menu_was_open && !find_files_was_open && (clip == CLIPBOARD_COPY || clip == CLIPBOARD_CUT) && (cmd || ctrl) && key_changed && st.ed.clipboard.len() > 0 {
             let _ = clipboard_write(st.ed.clipboard)
         }
         let editor_menu_sync_clip = st.ed.editor_menu_take_clipboard_pending()
@@ -1676,6 +1693,36 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             }
         }
         if menu_changed {
+            render_needed = true
+        }
+    } else if kind == EVENT_MOUSE && st.ed.find_files.open {
+        let mkind = ev.mouse_kind
+        let mx = ev.mouse_x
+        let my = ev.mouse_y
+        let ww = st.cur_w as f32
+        let wh = st.cur_h as f32
+        let mut changed = false
+        if mkind == MOUSE_MOVE {
+            if st.ed.find_files_mouse_move(ww, wh, mx, my) {
+                changed = true
+            }
+        } else if mkind == MOUSE_DOWN {
+            if ev.mouse_button == MOUSE_BUTTON_LEFT {
+                let click_now = monotonic_ms()
+                let click_count = next_click_count(st.click_prev_ms, st.click_prev_x, st.click_prev_y, st.click_prev_count, click_now, mx, my)
+                st.click_prev_ms = click_now
+                st.click_prev_x = mx
+                st.click_prev_y = my
+                st.click_prev_count = click_count
+                let shift_down = (ev.modifiers & MOD_SHIFT) != 0
+                if st.ed.find_files_mouse_down(ww, wh, mx, my, click_count, shift_down) {
+                    changed = true
+                }
+            } else if st.ed.find_files_mouse_down(ww, wh, mx, my, 1i32, false) {
+                changed = true
+            }
+        }
+        if changed {
             render_needed = true
         }
     } else if kind == EVENT_MOUSE && find_mouse_should_capture(& * st, ev) {
@@ -2799,6 +2846,18 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         if changed {
             render_needed = true
         }
+    } else if kind == EVENT_SCROLL && st.ed.find_files.open {
+        let precise = ev.scroll_precise
+        let raw_dy = ev.scroll_dy
+        let alt_wheel = (ev.modifiers & MOD_ALT) != 0
+        let rows_f = wheel_scroll_rows(raw_dy, precise, FF_ROW_H, FF_ROW_H, alt_wheel)
+        let step = st.find_files_scroll_acc.push_px(rows_f)
+        if step != 0i32 {
+            let scrolled = st.ed.find_files_scroll_rows(step)
+            if scrolled {
+                render_needed = true
+            }
+        }
     } else if kind == EVENT_SCROLL && (st.ed.tab_menu.open || st.ed.global_menu.open || st.ed.editor_menu.open) {
         // 菜单打开时模态吞掉滚轮：指针在菜单面板内则滚动菜单内容（限高溢出时），不穿透下方区域。
         let precise = ev.scroll_precise
@@ -3114,6 +3173,7 @@ pub fn run_window(ed: Editor, width: i32, height: i32, x: i32?, y: i32?, boot_ls
         settings_scroll_dragging: false,
         settings_drag_grab: 0.0f32,
         settings_scroll_acc: ScrollAccumulator::new(),
+        find_files_scroll_acc: ScrollAccumulator::new(),
         last_frame_ms: now,
         last_watch_ms: now,
         session_dir: session_data_dir(),

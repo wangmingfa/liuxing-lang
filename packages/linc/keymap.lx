@@ -3,6 +3,9 @@
 
 use @editor::Editor
 use @find_bar::FIND_FOCUS_NONE
+use @find_files::FF_SCOPE_PROJECT
+use @find_files::FF_SCOPE_DIR
+use @find_files::FF_SCOPE_OPEN
 use @keys::chord_from_shortcut
 use @keys::chord_text
 use @keys::find_action
@@ -318,6 +321,127 @@ fn handle_global_menu_key(ed: &mut Editor, code: i32, ctrl: bool, alt: bool, cmd
     return true
 }
 
+fn handle_find_files_key(
+    ed: &mut Editor,
+    code: i32,
+    shift: bool,
+    ctrl: bool,
+    alt: bool,
+    cmd: bool,
+    text: str,
+): bool {
+    if cmd || ctrl {
+        if code == 3 {
+            return ed.open_find_files(false)
+        }
+        if shift && (code == 15 || code == 4) {
+            return ed.open_find_files(true)
+        }
+        if code == 0 {
+            return ed.find_files_select_all()
+        }
+        if code == 51 {
+            return ed.find_files_delete_all()
+        }
+        if code == 9 {
+            return ed.find_files_paste()
+        }
+        if code == 13 {
+            return ed.close_find_files()
+        }
+        return true
+    }
+    if alt {
+        if code == 0 {
+            return ed.find_files_toggle_mask_enabled()
+        }
+        if code == 8 {
+            return ed.find_files_toggle_case()
+        }
+        if code == 13 {
+            return ed.find_files_toggle_word()
+        }
+        if code == 15 {
+            return ed.find_files_toggle_regex()
+        }
+        if code == 35 {
+            return ed.find_files_set_scope(FF_SCOPE_PROJECT)
+        }
+        if code == 2 {
+            return ed.find_files_set_scope(FF_SCOPE_DIR)
+        }
+        if code == 31 {
+            return ed.find_files_set_scope(FF_SCOPE_OPEN)
+        }
+        if code == 11 {
+            ed.find_files.new_tab = !ed.find_files.new_tab
+            return true
+        }
+        return true
+    }
+    if code == 53 {
+        return ed.close_find_files()
+    }
+    if code == 48 {
+        return ed.find_files_focus_next(if shift { -1i32 } else { 1i32 })
+    }
+    if code == 36 || code == 76 {
+        return ed.find_files_open_selected()
+    }
+    if code == 125 {
+        let _ = ed.find_files_move_selection(1i32)
+        return true
+    }
+    if code == 126 {
+        let _ = ed.find_files_move_selection(-1i32)
+        return true
+    }
+    if code == 116 {
+        let _ = ed.find_files_scroll_rows(-8i32)
+        return true
+    }
+    if code == 121 {
+        let _ = ed.find_files_scroll_rows(8i32)
+        return true
+    }
+    if code == 51 {
+        let _ = ed.find_files_backspace()
+        return true
+    }
+    if code == 117 {
+        let _ = ed.find_files_delete_forward()
+        return true
+    }
+    if code == 123 {
+        let _ = ed.find_files_move_caret(-1i64, shift)
+        return true
+    }
+    if code == 124 {
+        let _ = ed.find_files_move_caret(1i64, shift)
+        return true
+    }
+    if code == 115 || code == 119 {
+        let field = ed.find_files.focused_field
+        let cur = if field == 1i32 {
+            ed.find_files.replace_text
+        } else if field == 2i32 {
+            ed.find_files.mask_text
+        } else {
+            ed.find_files.query
+        }
+        let target = if code == 119 { cur.len() } else { 0usize }
+        let _ = ed.find_files_caret_to(target, shift)
+        return true
+    }
+    if !cmd && !ctrl && !alt && code != 48 {
+        if text.len() > 0usize {
+            let _ = ed.find_files_type_text(text)
+        }
+        return true
+    }
+    return true
+}
+
 /// 编辑区查找/替换栏聚焦时的键盘路由：输入框编辑、导航、选项与开关快捷键都在这里消费，
 /// 不落到底层编辑区的字符输入/全选/Cmd+R 等动作。
 fn handle_find_bar_key(
@@ -526,6 +650,10 @@ pub fn handle_key_event(
     }
     if ed.editor_menu.open {
         return handle_editor_menu_key(ed, code)
+    }
+    // Find in Files 悬浮窗口是模态：键盘优先交给窗口，不落到查找栏/palette/编辑区。
+    if ed.find_files.open {
+        return handle_find_files_key(ed, code, shift, ctrl, alt, cmd, text)
     }
     // 编辑区查找/替换栏打开且聚焦输入框：完整接管键盘；焦点回到正文（FIND_FOCUS_NONE）时
     // 保留 Esc 关闭浮层，其余按键继续走快捷键/编辑区输入，浮层保持可见。

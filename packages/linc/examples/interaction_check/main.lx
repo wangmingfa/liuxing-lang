@@ -118,6 +118,11 @@ use linc::search::replace_all_text_opts
 use linc::search::search_text
 use linc::search::search_text_opts
 use linc::search::SearchOptions
+use linc::search::search_text_find
+use linc::find_files::find_files_layout
+use linc::find_files::FF_FIELD_QUERY
+use linc::find_files::FF_FIELD_REPLACE
+use linc::find_files::FF_SCOPE_OPEN
 use linc::selection::Position
 use linc::selection::Selection
 use linc::session::session_data_dir
@@ -2212,17 +2217,28 @@ fn check_palette() {
     let hits2 = search_text(text, "search_workspace", "demo.lx", 10usize)
     assert(hits2.len() == 1usize && hits2[0].line == 1usize && hits2[0].col == 3usize)
 
-    // 项目搜索面板：Cmd/Ctrl+Shift+F 打开、输入查询、回车跳转并选中命中。
+    // Find in Files 悬浮窗口：Cmd/Ctrl+Shift+F 打开、输入查询、防抖后异步搜索，回车跳转并选中命中。
     let mut ped = Editor::new("packages/linc")
+    ped.window_w = 960.0f32
+    ped.window_h = 640.0f32
     assert(ped.shortcut_ex(true, false, false, true, 'f'))
-    assert(ped.palette_kind == PALETTE_PROJECT_SEARCH && ped.palette_items.len() == 0usize)
+    assert(ped.find_files.open && !ped.find_files.replace_visible && ped.find_files.focused_field == FF_FIELD_QUERY)
     let pq = "pub fn search_" + "workspace("
-    assert(ped.palette_type_text(pq))
-    assert(ped.search_hits.len() == 1usize && ped.palette_items.len() == 1usize)
-    let hit0 = ped.search_hits[0]
-    assert(hit0.path == "search.lx" && hit0.line > 0usize)
-    assert(ped.key_enter())
-    assert(ped.palette_kind == PALETTE_NONE && ped.has_active())
+    assert(ped.find_files_type_text(pq))
+    assert(ped.find_files.query == pq && ped.find_files.pending)
+    ped.find_files.pending_since_ms = 0i64
+    let _ = ped.poll_async_jobs()
+    let _ = ped.wait_async_jobs(10000i64)
+    assert(!ped.find_files.searching && ped.find_files.hits.len() >= 1usize)
+    let hit0 = ped.find_files.hits[0]
+    assert(hit0.path == "search.lx" && hit0.line > 0usize && hit0.preview_len == pq.len())
+    assert(ped.find_files.preview_lines.len() > 0usize && ped.find_files.preview_hit_index >= 0i32)
+    // 预览裁剪函数保留围绕命中的窗口与命中列/长度。
+    let preview_text = "012345678901234567890123456789 alpha 012345678901234567890123456789"
+    let phits = search_text_find(preview_text, "alpha", "p.lx", 10usize, SearchOptions { case_sensitive: false, whole_word: false, regex: false })
+    assert(phits.len() == 1usize && phits[0].preview_col == 31usize && phits[0].preview_len == 5usize)
+    assert(handle_key_event(&mut ped, 36, false, false, false, false, ""))
+    assert(!ped.find_files.open && ped.has_active())
     assert(ped.docs[0].path == "packages/linc/search.lx")
     assert(ped.docs[0].selected_text() == pq)
     assert(ped.docs[0].selection.cursor.line == hit0.line)
@@ -2246,7 +2262,7 @@ fn check_palette() {
     {}
     let mut red2 = Editor::new(".")
     let _ = red2.open_text(fa, old_a)
-    assert(red2.shortcut_ex(true, false, false, true, 'r'))
+    assert(red2.open_project_replace())
     assert(red2.palette_kind == PALETTE_PROJECT_REPLACE && red2.palette_items.len() == 0usize)
     let mut pfiles: Vec<str> = Vec::new()
     pfiles.push(fa)
@@ -2300,6 +2316,74 @@ fn check_palette() {
         } }
     {
         assert(t == "beta baz\n")
+    }
+
+    // Find in Files 替换：Cmd/Ctrl+Shift+R 展开替换行、Tab 切字段、按钮二次确认后全部替换。
+    let ffd = "/tmp/linc_find_files_replace_test"
+    let _ = run_shell("rm -rf '" + ffd + "' && mkdir -p '" + ffd + "/src'") or { let _ = e; panic("unexpected error") }
+    let fa2 = ffd + "/a.lx"
+    let fb2 = ffd + "/src/b.lx"
+    let _ = write_text(fa2, "alpha beta\nalpha\n") or { let _ = e; panic("unexpected error") }
+    let _ = write_text(fb2, "beta alpha\n") or { let _ = e; panic("unexpected error") }
+    let mut ffe = Editor::new(ffd)
+    ffe.window_w = 800.0f32
+    ffe.window_h = 600.0f32
+    assert(ffe.shortcut_ex(true, false, false, true, 'r'))
+    assert(ffe.find_files.open && ffe.find_files.replace_visible)
+    assert(ffe.find_files_type_text("alpha"))
+    ffe.find_files.pending_since_ms = 0i64
+    let _ = ffe.poll_async_jobs()
+    let _ = ffe.wait_async_jobs(10000i64)
+    assert(ffe.find_files.hits.len() == 3usize && ffe.find_files.file_count == 2usize)
+    assert(handle_key_event(&mut ffe, 48, false, false, false, false, ""))
+    assert(ffe.find_files.focused_field == FF_FIELD_REPLACE)
+    assert(ffe.find_files_type_text("bar"))
+    assert(ffe.find_files.replace_text == "bar")
+    let fl = find_files_layout(&ffe.find_files, 800.0f32, 600.0f32)
+    let fx = fl.replace_all.x + fl.replace_all.w * 0.5f32
+    let fy = fl.replace_all.y + fl.replace_all.h * 0.5f32
+    assert(ffe.find_files_mouse_down(800.0f32, 600.0f32, fx, fy, 1, false))
+    assert(ffe.find_files.confirm_replace && ffe.find_files.hits.len() == 3usize)
+    assert(ffe.find_files_mouse_down(800.0f32, 600.0f32, fx, fy, 1, false))
+    assert(ffe.find_files.status.contains("已替换 3 处") && ffe.find_files.status.contains("2 个文件"))
+    let ra_opt: str? = read_text(fa2) or { let _ = e; None }
+    let rb_opt: str? = read_text(fb2) or { let _ = e; None }
+    match ra_opt {
+        Some(ra) => { assert(ra == "bar beta\nbar\n") },
+        None => { assert(false) },
+    }
+    match rb_opt {
+        Some(rb) => { assert(rb == "beta bar\n") },
+        None => { assert(false) },
+    }
+    // 已打开标签替换只改内存缓冲并标脏，不直接写盘。
+    let fc2 = ffd + "/c.lx"
+    let _ = write_text(fc2, "foo foo\n") or { let _ = e; panic("unexpected error") }
+    let mut ffo = Editor::new(ffd)
+    ffo.window_w = 800.0f32
+    ffo.window_h = 600.0f32
+    assert(ffo.open_text(fc2, "foo foo\n") == 0usize)
+    assert(ffo.shortcut_ex(true, false, false, true, 'f'))
+    assert(ffo.find_files_set_scope(FF_SCOPE_OPEN))
+    assert(ffo.find_files_type_text("foo"))
+    ffo.find_files.pending_since_ms = 0i64
+    let _ = ffo.poll_async_jobs()
+    let _ = ffo.wait_async_jobs(10000i64)
+    assert(ffo.find_files.hits.len() == 2usize && ffo.find_files.file_count == 1usize)
+    assert(ffo.find_files_toggle_replace())
+    assert(handle_key_event(&mut ffo, 48, false, false, false, false, ""))
+    assert(ffo.find_files.focused_field == FF_FIELD_REPLACE)
+    assert(ffo.find_files_type_text("zz"))
+    let fl2 = find_files_layout(&ffo.find_files, 800.0f32, 600.0f32)
+    let fx2 = fl2.replace_all.x + fl2.replace_all.w * 0.5f32
+    let fy2 = fl2.replace_all.y + fl2.replace_all.h * 0.5f32
+    assert(ffo.find_files_mouse_down(800.0f32, 600.0f32, fx2, fy2, 1, false))
+    assert(ffo.find_files_mouse_down(800.0f32, 600.0f32, fx2, fy2, 1, false))
+    assert(ffo.docs[0].text() == "zz zz\n" && ffo.docs[0].is_dirty())
+    let rc_opt: str? = read_text(fc2) or { let _ = e; None }
+    match rc_opt {
+        Some(rc2) => { assert(rc2 == "foo foo\n") },
+        None => { assert(false) },
     }
 
     // 搜索/替换选项：大小写、整词。
@@ -2375,7 +2459,7 @@ fn check_palette() {
     {}
     let mut red3 = Editor::new(".")
     let _ = red3.open_text(fd, "foo1 foo2 bar\n")
-    assert(red3.shortcut_ex(true, false, false, true, 'r'))
+    assert(red3.open_project_replace())
     let mut rfiles: Vec<str> = Vec::new()
     rfiles.push(fd)
     red3.palette_all = rfiles
@@ -8763,9 +8847,9 @@ fn check_editor_context_menu() {
     assert(search_i > 0i32 && sel_items[search_i as usize].label == "搜索所选内容" && sel_items[search_i as usize].enabled)
     assert(ed.editor_menu_execute(EDITOR_MENU_ACT_SEARCH_SELECTION))
     assert(!ed.editor_menu.open)
-    assert(ed.palette_kind == PALETTE_PROJECT_SEARCH && ed.palette_query == "foo")
-    assert(ed.status == "Project Search: foo")
-    assert(ed.close_palette())
+    assert(ed.find_files.open && ed.find_files.query == "foo")
+    assert(ed.status == "Find in Files: foo")
+    assert(ed.close_find_files())
 
     // 折叠/展开当前区域：文案随折叠态切换，执行按右键命中的行切换折叠。
     assert(ed.open_editor_menu(0usize, 0usize, 120.0f32, 80.0f32))

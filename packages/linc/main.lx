@@ -238,6 +238,19 @@ fn run_script_step(ed: &mut Editor, k: str) {
         "ProjectReplace" => {
             let _ = ed.open_project_replace()
         },
+        "FindInFiles" => {
+            let _ = ed.open_find_files(false)
+        },
+        "FindInFilesReplace" => {
+            let _ = ed.open_find_files(true)
+        },
+        "FindFilesWait" => {
+            if ed.find_files.pending {
+                ed.find_files.pending_since_ms = ed.find_files.pending_since_ms - 1000i64
+            }
+            let _ = ed.poll_async_jobs()
+            let _ = ed.wait_async_jobs(10000i64)
+        },
         "ThemeDark" => {
             let _ = ed.set_theme(THEME_DARK)
         },
@@ -466,7 +479,11 @@ fn run_script_step(ed: &mut Editor, k: str) {
         },
         _ if k.starts_with("Char:") => {
             let rest = k[5..]
-            let _ = ed.insert_text(rest)
+            if ed.find_files.open {
+                let _ = ed.find_files_type_text(rest)
+            } else {
+                let _ = ed.insert_text(rest)
+            }
         },
         _ => {},
     }

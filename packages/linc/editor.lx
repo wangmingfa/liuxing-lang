@@ -34,6 +34,7 @@ use lxpf::dialog::file_dialog_save
 use lxpf::dialog::folder_dialog_open
 use lxpf::process::proc_current_exe
 use lxpf::process::proc_last_error
+use lxpf::watch::file_size
 use lxpf::process::proc_spawn_argv
 use @document::Document
 use @document::WordBounds
@@ -116,6 +117,54 @@ use @find_bar::FIND_FOCUS_SEARCH
 use @find_bar::FIND_FOCUS_REPLACE
 use @find_bar::FIND_FOCUS_NONE
 use @find_bar::FIND_MATCH_LIMIT
+use @find_files::FindFilesState
+use @find_files::FindFilesOutcome
+use @find_files::find_files_new
+use @find_files::find_files_layout
+use @find_files::find_files_hit_test
+use @find_files::find_files_field_input_rect
+use @find_files::find_files_field_text
+use @find_files::find_files_caret_at_x
+use @find_files::find_files_clear_results
+use @find_files::find_files_search_options
+use @find_files::find_files_filter_files
+use @find_files::find_files_search_open
+use @find_files::find_files_abs_path
+use @find_files::find_files_rel_path
+use @find_files::find_files_basename
+use @find_files::find_files_parent_dir
+use @find_files::FF_FIELD_QUERY
+use @find_files::FF_FIELD_REPLACE
+use @find_files::FF_FIELD_MASK
+use @find_files::FF_SCOPE_PROJECT
+use @find_files::FF_SCOPE_DIR
+use @find_files::FF_SCOPE_OPEN
+use @find_files::FF_HIT_OUTSIDE
+use @find_files::FF_HIT_PANEL
+use @find_files::FF_HIT_CLOSE
+use @find_files::FF_HIT_MASK_CHECK
+use @find_files::FF_HIT_MASK_INPUT
+use @find_files::FF_HIT_QUERY_INPUT
+use @find_files::FF_HIT_QUERY_CLEAR
+use @find_files::FF_HIT_REPLACE_TOGGLE
+use @find_files::FF_HIT_CASE
+use @find_files::FF_HIT_WORD
+use @find_files::FF_HIT_REGEX
+use @find_files::FF_HIT_REPLACE_INPUT
+use @find_files::FF_HIT_REPLACE_CLEAR
+use @find_files::FF_HIT_REPLACE_ALL
+use @find_files::FF_HIT_SCOPE_BASE
+use @find_files::FF_HIT_NEW_TAB
+use @find_files::FF_HIT_PREVIEW
+use @find_files::FF_HIT_RESULT_BASE
+use @find_files::FF_ROW_H
+use @find_files::FF_MAX_HITS
+use @find_files::FF_MAX_SCAN_FILES
+use @find_files::FF_MAX_FILE_BYTES
+use @find_files::FF_SEARCH_DEBOUNCE_MS
+use @find_files::FF_PREVIEW_CONTEXT
+use @find_files::FF_TASK_SEARCH
+use @find_files::FindFilesPreviewLine
 use @token_search::split_tokens
 use @token_search::tokens_all_match
 use @selection::Position
@@ -299,6 +348,7 @@ use lxui::task::TaskOutcome
 use lxui::task::UiTasks
 use lxui::task::new_ui_tasks_empty
 use lxui::task::spawn_process_task
+use lxui::task::watch
 use lxui::text_area_control::TextAreaControl
 use lxui::text_area_control::text_area_control_new
 use lxui::event::Key
@@ -1014,6 +1064,8 @@ pub struct Editor {
     pub search_regex: bool,
     /// 编辑区查找/替换浮层（Cmd+F 折叠态 / Cmd+R 展开态共用）。
     pub find: FindBarState,
+    /// Find in Files（Cmd/Ctrl+Shift+F）居中悬浮查找/替换窗口状态。
+    pub find_files: FindFilesState,
     /// 当前主题名（`@theme` 的 `THEME_*`；由配置 / 命令 / 快捷键切换）。
     pub theme_name: str,
     /// 当前键位表（默认表 + 配置覆盖）。
@@ -1163,6 +1215,27 @@ pub struct Editor {
 
 /// Linc 的全局耗时任务队列：任务在后台执行，结果在主线程 `poll_async_jobs` 回调中落地。
 let mut g_linc_tasks: UiTasks<Editor> = new_ui_tasks_empty()
+
+fn on_find_files_search(ed: &mut Editor, out: lxui::task::TaskOutcome<FindFilesOutcome>) {
+    match out {
+        TaskOutcome::Ok(o) => { ed.find_files_apply_outcome(o) },
+        TaskOutcome::Failed(_) => {
+            if ed.find_files.open && ed.find_files.searching {
+                ed.find_files.searching = false
+                ed.find_files.pending = false
+                ed.find_files.status = "搜索失败"
+            }
+        },
+        TaskOutcome::Cancelled => {},
+        TaskOutcome::TimedOut => {
+            if ed.find_files.open && ed.find_files.searching {
+                ed.find_files.searching = false
+                ed.find_files.pending = false
+                ed.find_files.status = "搜索超时"
+            }
+        },
+    }
+}
 
 fn on_git_branches(ed: &mut Editor, out: lxui::task::TaskOutcome<lxui::task::ProcessOutput>) {
     ed.git_log_branches_loading = false
@@ -1711,6 +1784,7 @@ impl Editor {
             search_whole_word: false,
             search_regex: false,
             find: find_bar_new(),
+            find_files: find_files_new(),
             theme_name: THEME_DARK,
             keymap: default_keymap(),
             format_on_save: false,
@@ -3068,13 +3142,14 @@ impl Editor {
             if q.len() == 0usize {
                 return false
             }
-            let _ = self.open_project_search()
-            self.palette_query = q
-            self.palette_caret = q.len()
-            self.palette_sel_anchor = q.len()
-            self.palette_selected = 0usize
-            self.palette_refresh()
-            self.status = "Project Search: " + q
+            let _ = self.open_find_files(false)
+            self.find_files.query = q
+            self.find_files.query_caret = q.len()
+            self.find_files.query_anchor = q.len()
+            self.find_files.focused_field = FF_FIELD_QUERY
+            self.find_files.field_focused = true
+            self.find_files_schedule_search()
+            self.status = "Find in Files: " + q
             return true
         }
         if action == EDITOR_MENU_ACT_GIT_DIFF {
@@ -6421,6 +6496,1015 @@ impl Editor {
         return true
     }
 
+    // ===================== Find in Files（Cmd/Ctrl+Shift+F 悬浮窗口） =====================
+
+    fn find_files_scope_dir_prefix(&self): str {
+        if !self.has_active() || self.active_welcome() {
+            return "\n"
+        }
+        let p = self.docs[self.workspace.active].path
+        if p.len() == 0usize {
+            return "\n"
+        }
+        let rel = find_files_rel_path(self.workspace.root, p)
+        return find_files_parent_dir(rel)
+    }
+
+    fn find_files_open_paths_and_texts(&self): (Vec<str>, Vec<str>) {
+        let mut paths: Vec<str> = Vec::new()
+        let mut texts: Vec<str> = Vec::new()
+        let root = self.workspace.root
+        let mut i = 0usize
+        while i < self.docs.len() {
+            let p = self.docs[i].path
+            if p.len() > 0usize && !self.docs[i].welcome_page {
+                let rel = find_files_rel_path(root, p)
+                paths.push(rel)
+                texts.push(self.docs[i].text())
+            }
+            i = i + 1usize
+        }
+        return (paths, texts)
+    }
+
+    fn open_find_files(&mut self, with_replace: bool): bool {
+        let _ = self.close_find_bar()
+        let _ = self.close_palette()
+        let was_open = self.find_files.open
+        if !was_open {
+            let mut prefill = false
+            if self.has_active() && !self.active_welcome() {
+                let didx = self.workspace.active
+                if !self.docs[didx].selection.is_empty() {
+                    let s = self.docs[didx].selection.start()
+                    let e = self.docs[didx].selection.end()
+                    if s.line == e.line {
+                        let txt = self.docs[didx].selected_text()
+                        if txt.len() > 0usize && txt.len() <= 400usize && !txt.contains("\n") {
+                            self.find_files.query = txt
+                            self.find_files.query_caret = txt.len()
+                            self.find_files.query_anchor = 0usize
+                            prefill = true
+                        }
+                    }
+                }
+            }
+            let _ = prefill
+            self.find_files.open = true
+            self.find_files.replace_visible = with_replace
+            self.find_files.focused_field = if with_replace && self.find_files.query.len() > 0usize { FF_FIELD_REPLACE } else { FF_FIELD_QUERY }
+            self.find_files.field_focused = true
+            self.find_files.caret_on = true
+            self.find_files.hover_code = FF_HIT_OUTSIDE
+            self.find_files.hover_row = -1i32
+            self.find_files.confirm_replace = false
+            self.find_files.status = ""
+            if with_replace {
+                self.find_files.replace_caret = self.find_files.replace_text.len()
+                self.find_files.replace_anchor = self.find_files.replace_caret
+            } else {
+                self.find_files.query_caret = self.find_files.query.len()
+                self.find_files.query_anchor = 0usize
+            }
+            if !self.find_files.files_loaded {
+                self.find_files.files = collect_files(self.workspace.root, FF_MAX_SCAN_FILES)
+                self.find_files.files_loaded = true
+            }
+            if self.find_files.query.len() > 0usize {
+                self.find_files_schedule_search()
+            } else {
+                find_files_clear_results(&mut self.find_files)
+            }
+        } else {
+            if with_replace {
+                self.find_files.replace_visible = true
+                if self.find_files.query.len() > 0usize {
+                    self.find_files.focused_field = FF_FIELD_REPLACE
+                    self.find_files.replace_caret = self.find_files.replace_text.len()
+                    self.find_files.replace_anchor = self.find_files.replace_caret
+                } else {
+                    self.find_files.focused_field = FF_FIELD_QUERY
+                }
+            } else {
+                self.find_files.focused_field = FF_FIELD_QUERY
+                self.find_files.query_caret = self.find_files.query.len()
+                self.find_files.query_anchor = 0usize
+            }
+            self.find_files.field_focused = true
+            self.find_files.caret_on = true
+            if self.find_files.query.len() > 0usize && self.find_files.hits.len() == 0usize && !self.find_files.searching {
+                self.find_files_schedule_search()
+            }
+        }
+        self.editor_focused = false
+        let _ = self.clear_ime()
+        return true
+    }
+
+    fn close_find_files(&mut self): bool {
+        if !self.find_files.open {
+            return false
+        }
+        g_linc_tasks.cancel_key(FF_TASK_SEARCH)
+        self.find_files.open = false
+        self.find_files.pending = false
+        self.find_files.searching = false
+        self.find_files.field_focused = false
+        self.find_files.hover_code = FF_HIT_OUTSIDE
+        self.find_files.hover_row = -1i32
+        self.find_files.confirm_replace = false
+        self.find_files.caret_on = true
+        self.editor_focused = self.has_active() && !self.active_welcome()
+        let _ = self.clear_ime()
+        return true
+    }
+
+    fn find_files_schedule_search(&mut self) {
+        if !self.find_files.open {
+            return
+        }
+        let has_q = self.find_files.query.len() > 0usize
+        if !has_q {
+            g_linc_tasks.cancel_key(FF_TASK_SEARCH)
+            self.find_files.pending = false
+            self.find_files.searching = false
+            self.find_files.status = ""
+            find_files_clear_results(&mut self.find_files)
+            return
+        }
+        self.find_files.generation = self.find_files.generation + 1usize
+        g_linc_tasks.cancel_key(FF_TASK_SEARCH)
+        find_files_clear_results(&mut self.find_files)
+        self.find_files.status = ""
+        self.find_files.searching = true
+        self.find_files.pending = true
+        self.find_files.pending_since_ms = monotonic_ms() as i64
+        self.find_files.caret_on = true
+    }
+
+    fn poll_find_files_debounce(&mut self): bool {
+        if !self.find_files.open || !self.find_files.pending {
+            return false
+        }
+        let now = monotonic_ms() as i64
+        if now - self.find_files.pending_since_ms < FF_SEARCH_DEBOUNCE_MS {
+            return false
+        }
+        self.find_files.pending = false
+        self.start_find_files_search()
+        return true
+    }
+
+    fn start_find_files_search(&mut self) {
+        if !self.find_files.open || self.find_files.query.len() == 0usize {
+            return
+        }
+        let root = self.workspace.root
+        if !self.find_files.files_loaded {
+            self.find_files.files = collect_files(root, FF_MAX_SCAN_FILES)
+            self.find_files.files_loaded = true
+        }
+        let (open_paths, open_texts) = self.find_files_open_paths_and_texts()
+        let mut files: Vec<str> = Vec::new()
+        if self.find_files.scope == FF_SCOPE_OPEN {
+            let mut i = 0usize
+            while i < open_paths.len() {
+                let rel = open_paths[i] + ""
+                let mut ok = true
+                if self.find_files.mask_enabled && self.find_files.mask_text.trim().len() > 0usize {
+                    if !@find_files::find_files_mask_match(self.find_files.mask_text, rel) {
+                        ok = false
+                    }
+                }
+                if ok {
+                    files.push(rel)
+                }
+                i = i + 1usize
+            }
+        } else {
+            let mut dir_prefix = ""
+            if self.find_files.scope == FF_SCOPE_DIR {
+                dir_prefix = self.find_files_scope_dir_prefix()
+            }
+            files = find_files_filter_files(&self.find_files, &self.find_files.files, dir_prefix)
+        }
+        let query = self.find_files.query
+        let opts = find_files_search_options(&self.find_files)
+        let generation = self.find_files.generation
+        self.find_files.searching = true
+        let h = spawn_blocking {
+            find_files_search_open(root, files, open_paths, open_texts, query, opts, generation)
+        }
+        let _ = watch(&mut g_linc_tasks, h, Some(FF_TASK_SEARCH), 0i64, on_find_files_search)
+    }
+
+    fn find_files_apply_outcome(&mut self, o: FindFilesOutcome) {
+        if !self.find_files.open || o.generation != self.find_files.generation {
+            return
+        }
+        self.find_files.hits = o.hits
+        self.find_files.hit_count = o.hit_count
+        self.find_files.file_count = o.file_count
+        self.find_files.truncated = o.truncated
+        self.find_files.searching = false
+        self.find_files.pending = false
+        self.find_files.selected = 0usize
+        self.find_files.scroll_row = 0usize
+        self.find_files.hover_row = -1i32
+        self.find_files.confirm_replace = false
+        self.find_files.preview_cache_path = ""
+        self.find_files.preview_cache_text = ""
+        let _ = self.find_files_refresh_preview()
+    }
+
+    fn find_files_ensure_selection_visible(&mut self) {
+        let layout = find_files_layout(&self.find_files, self.window_w, self.window_h)
+        let vis = layout.vis_rows
+        let n = self.find_files.hits.len()
+        let max_scroll = if n > vis { n - vis } else { 0usize }
+        if self.find_files.selected < self.find_files.scroll_row {
+            self.find_files.scroll_row = self.find_files.selected
+        } else if self.find_files.selected >= self.find_files.scroll_row + vis {
+            self.find_files.scroll_row = self.find_files.selected + 1usize - vis
+        }
+        if self.find_files.scroll_row > max_scroll {
+            self.find_files.scroll_row = max_scroll
+        }
+    }
+
+    fn find_files_refresh_preview(&mut self): bool {
+        self.find_files.preview_lines = Vec::new()
+        self.find_files.preview_title = ""
+        self.find_files.preview_dir = ""
+        self.find_files.preview_hit_index = -1i32
+        self.find_files.preview_error = ""
+        let n = self.find_files.hits.len()
+        if n == 0usize {
+            return true
+        }
+        let sel = if self.find_files.selected >= n { n - 1usize } else { self.find_files.selected }
+        let hit = self.find_files.hits[sel]
+        self.find_files.preview_title = find_files_basename(hit.path)
+        self.find_files.preview_dir = find_files_parent_dir(hit.path)
+        let root = self.workspace.root
+        let full = find_files_abs_path(root, hit.path)
+        let existing = self.find_tab(full)
+        let mut text: str = ""
+        let mut got = false
+        if self.find_files.preview_cache_path == hit.path {
+            text = self.find_files.preview_cache_text
+            got = true
+        } else if existing >= 0i64 {
+            text = self.docs[existing as usize].text()
+            got = true
+        } else {
+            let rd: str? = read_text(full) or { let _ = e; None }
+            match rd {
+                Some(t) => {
+                    text = t
+                    got = true
+                },
+                None => {},
+            }
+        }
+        if !got {
+            self.find_files.preview_error = "无法读取文件内容"
+            return true
+        }
+        self.find_files.preview_cache_path = hit.path
+        self.find_files.preview_cache_text = text
+        let lines: Vec<str> = text.split("\n").collect()
+        if lines.len() == 0usize {
+            return true
+        }
+        let hit_line = if hit.line < lines.len() { hit.line } else { lines.len() - 1usize }
+        let start = if hit_line > FF_PREVIEW_CONTEXT { hit_line - FF_PREVIEW_CONTEXT } else { 0usize }
+        let mut end = hit_line + FF_PREVIEW_CONTEXT + 1usize
+        if end > lines.len() {
+            end = lines.len()
+        }
+        let mut i = start
+        while i < end {
+            let mut hc = -1i32
+            let mut hl = 0usize
+            if i == hit.line {
+                hc = hit.col as i32
+                hl = hit.length
+            }
+            self.find_files.preview_lines.push(FindFilesPreviewLine {
+                line_no: i + 1usize,
+                text: lines[i],
+                hit_col: hc,
+                hit_len: hl,
+            })
+            i = i + 1usize
+        }
+        self.find_files.preview_hit_index = (hit_line - start) as i32
+        return true
+    }
+
+    fn find_files_move_selection(&mut self, delta: i32): bool {
+        if !self.find_files.open || self.find_files.hits.len() == 0usize {
+            return false
+        }
+        let n = self.find_files.hits.len() as i32
+        let mut sel = self.find_files.selected as i32 + delta
+        if sel < 0i32 {
+            sel = 0i32
+        }
+        if sel >= n {
+            sel = n - 1i32
+        }
+        self.find_files.selected = sel as usize
+        self.find_files.confirm_replace = false
+        self.find_files_ensure_selection_visible()
+        let _ = self.find_files_refresh_preview()
+        return true
+    }
+
+    fn find_files_select_index(&mut self, idx: usize): bool {
+        if !self.find_files.open || idx >= self.find_files.hits.len() {
+            return false
+        }
+        self.find_files.selected = idx
+        self.find_files.confirm_replace = false
+        self.find_files_ensure_selection_visible()
+        let _ = self.find_files_refresh_preview()
+        return true
+    }
+
+    fn find_files_scroll_rows(&mut self, delta: i32): bool {
+        if !self.find_files.open || self.find_files.hits.len() == 0usize {
+            return false
+        }
+        let layout = find_files_layout(&self.find_files, self.window_w, self.window_h)
+        let vis = layout.vis_rows
+        let n = self.find_files.hits.len()
+        let max_scroll = if n > vis { n - vis } else { 0usize }
+        let mut next = self.find_files.scroll_row as i32 + delta
+        if next < 0i32 {
+            next = 0i32
+        }
+        if next > max_scroll as i32 {
+            next = max_scroll as i32
+        }
+        if next as usize == self.find_files.scroll_row {
+            return false
+        }
+        self.find_files.scroll_row = next as usize
+        let mut sel_changed = false
+        if self.find_files.selected < self.find_files.scroll_row {
+            self.find_files.selected = self.find_files.scroll_row
+            sel_changed = true
+        } else if self.find_files.selected >= self.find_files.scroll_row + vis {
+            self.find_files.selected = self.find_files.scroll_row + vis - 1usize
+            sel_changed = true
+        }
+        if sel_changed {
+            self.find_files.confirm_replace = false
+            let _ = self.find_files_refresh_preview()
+        }
+        return true
+    }
+
+    fn find_files_toggle_replace(&mut self): bool {
+        if !self.find_files.open {
+            return false
+        }
+        self.find_files.replace_visible = !self.find_files.replace_visible
+        self.find_files.confirm_replace = false
+        if !self.find_files.replace_visible && self.find_files.focused_field == FF_FIELD_REPLACE {
+            self.find_files.focused_field = FF_FIELD_QUERY
+            self.find_files.query_caret = self.find_files.query.len()
+            self.find_files.query_anchor = self.find_files.query_caret
+        }
+        self.find_files.caret_on = true
+        self.find_files_ensure_selection_visible()
+        return true
+    }
+
+    fn find_files_toggle_case(&mut self): bool {
+        if !self.find_files.open {
+            return false
+        }
+        self.find_files.case_sensitive = !self.find_files.case_sensitive
+        self.find_files_schedule_search()
+        return true
+    }
+
+    fn find_files_toggle_word(&mut self): bool {
+        if !self.find_files.open {
+            return false
+        }
+        self.find_files.whole_word = !self.find_files.whole_word
+        self.find_files_schedule_search()
+        return true
+    }
+
+    fn find_files_toggle_regex(&mut self): bool {
+        if !self.find_files.open {
+            return false
+        }
+        self.find_files.regex = !self.find_files.regex
+        self.find_files_schedule_search()
+        return true
+    }
+
+    fn find_files_set_scope(&mut self, scope: i32): bool {
+        if !self.find_files.open || self.find_files.scope == scope {
+            return false
+        }
+        if scope != FF_SCOPE_PROJECT && scope != FF_SCOPE_DIR && scope != FF_SCOPE_OPEN {
+            return false
+        }
+        self.find_files.scope = scope
+        self.find_files_schedule_search()
+        return true
+    }
+
+    fn find_files_toggle_mask_enabled(&mut self): bool {
+        if !self.find_files.open {
+            return false
+        }
+        self.find_files.mask_enabled = !self.find_files.mask_enabled
+        if !self.find_files.mask_enabled && self.find_files.focused_field == FF_FIELD_MASK {
+            self.find_files.focused_field = FF_FIELD_QUERY
+            self.find_files.query_caret = self.find_files.query.len()
+            self.find_files.query_anchor = self.find_files.query_caret
+        }
+        self.find_files_schedule_search()
+        return true
+    }
+
+    fn find_files_focus_next(&mut self, dir: i32): bool {
+        if !self.find_files.open {
+            return false
+        }
+        let mut order: Vec<i32> = Vec::new()
+        order.push(FF_FIELD_QUERY)
+        if self.find_files.replace_visible {
+            order.push(FF_FIELD_REPLACE)
+        }
+        if self.find_files.mask_enabled {
+            order.push(FF_FIELD_MASK)
+        }
+        let mut cur = 0usize
+        let mut i = 0usize
+        while i < order.len() {
+            if order[i] == self.find_files.focused_field {
+                cur = i
+                break
+            }
+            i = i + 1usize
+        }
+        let k = order.len() as i32
+        let mut next = cur as i32 + dir
+        while next < 0i32 {
+            next = next + k
+        }
+        next = next % k
+        let field = order[next as usize]
+        self.find_files.focused_field = field
+        self.find_files.field_focused = true
+        self.find_files.caret_on = true
+        if field == FF_FIELD_QUERY {
+            self.find_files.query_caret = self.find_files.query.len()
+            self.find_files.query_anchor = self.find_files.query_caret
+        } else if field == FF_FIELD_REPLACE {
+            self.find_files.replace_caret = self.find_files.replace_text.len()
+            self.find_files.replace_anchor = self.find_files.replace_caret
+        } else {
+            self.find_files.mask_caret = self.find_files.mask_text.len()
+            self.find_files.mask_anchor = self.find_files.mask_caret
+        }
+        return true
+    }
+
+    fn find_files_after_text_edit(&mut self, field: i32) {
+        self.find_files.field_focused = true
+        self.find_files.caret_on = true
+        self.find_files.confirm_replace = false
+        if field == FF_FIELD_QUERY || (field == FF_FIELD_MASK && self.find_files.mask_enabled) {
+            self.find_files_schedule_search()
+        }
+    }
+
+    fn find_files_type_text(&mut self, text: str): bool {
+        if !self.find_files.open || text.len() == 0usize || !self.find_files.field_focused {
+            return false
+        }
+        let field = self.find_files.focused_field
+        let cur = find_files_field_text(&self.find_files, field)
+        let mut caret = self.find_files.query_caret
+        let mut anchor = self.find_files.query_anchor
+        if field == FF_FIELD_REPLACE {
+            caret = self.find_files.replace_caret
+            anchor = self.find_files.replace_anchor
+        } else if field == FF_FIELD_MASK {
+            caret = self.find_files.mask_caret
+            anchor = self.find_files.mask_anchor
+            self.find_files.mask_enabled = true
+        }
+        let (next, c, a) = find_edit_insert(cur, caret, anchor, text)
+        if field == FF_FIELD_REPLACE {
+            self.find_files.replace_text = next
+            self.find_files.replace_caret = c
+            self.find_files.replace_anchor = a
+        } else if field == FF_FIELD_MASK {
+            self.find_files.mask_text = next
+            self.find_files.mask_caret = c
+            self.find_files.mask_anchor = a
+        } else {
+            self.find_files.query = next
+            self.find_files.query_caret = c
+            self.find_files.query_anchor = a
+        }
+        self.find_files_after_text_edit(field)
+        return true
+    }
+
+    fn find_files_backspace(&mut self): bool {
+        if !self.find_files.open || !self.find_files.field_focused {
+            return false
+        }
+        let field = self.find_files.focused_field
+        let cur = find_files_field_text(&self.find_files, field)
+        let mut caret = self.find_files.query_caret
+        let mut anchor = self.find_files.query_anchor
+        if field == FF_FIELD_REPLACE {
+            caret = self.find_files.replace_caret
+            anchor = self.find_files.replace_anchor
+        } else if field == FF_FIELD_MASK {
+            caret = self.find_files.mask_caret
+            anchor = self.find_files.mask_anchor
+        }
+        let (next, c, a, changed) = find_edit_backspace(cur, caret, anchor)
+        if !changed {
+            return false
+        }
+        if field == FF_FIELD_REPLACE {
+            self.find_files.replace_text = next
+            self.find_files.replace_caret = c
+            self.find_files.replace_anchor = a
+        } else if field == FF_FIELD_MASK {
+            self.find_files.mask_text = next
+            self.find_files.mask_caret = c
+            self.find_files.mask_anchor = a
+        } else {
+            self.find_files.query = next
+            self.find_files.query_caret = c
+            self.find_files.query_anchor = a
+        }
+        self.find_files_after_text_edit(field)
+        return true
+    }
+
+    fn find_files_delete_forward(&mut self): bool {
+        if !self.find_files.open || !self.find_files.field_focused {
+            return false
+        }
+        let field = self.find_files.focused_field
+        let cur = find_files_field_text(&self.find_files, field)
+        let mut caret = self.find_files.query_caret
+        let mut anchor = self.find_files.query_anchor
+        if field == FF_FIELD_REPLACE {
+            caret = self.find_files.replace_caret
+            anchor = self.find_files.replace_anchor
+        } else if field == FF_FIELD_MASK {
+            caret = self.find_files.mask_caret
+            anchor = self.find_files.mask_anchor
+        }
+        let (next, c, a, changed) = find_edit_delete(cur, caret, anchor)
+        if !changed {
+            return false
+        }
+        if field == FF_FIELD_REPLACE {
+            self.find_files.replace_text = next
+            self.find_files.replace_caret = c
+            self.find_files.replace_anchor = a
+        } else if field == FF_FIELD_MASK {
+            self.find_files.mask_text = next
+            self.find_files.mask_caret = c
+            self.find_files.mask_anchor = a
+        } else {
+            self.find_files.query = next
+            self.find_files.query_caret = c
+            self.find_files.query_anchor = a
+        }
+        self.find_files_after_text_edit(field)
+        return true
+    }
+
+    fn find_files_clear_field(&mut self, field: i32): bool {
+        if !self.find_files.open {
+            return false
+        }
+        self.find_files.focused_field = field
+        self.find_files.field_focused = true
+        self.find_files.caret_on = true
+        self.find_files.confirm_replace = false
+        if field == FF_FIELD_REPLACE {
+            self.find_files.replace_text = ""
+            self.find_files.replace_caret = 0usize
+            self.find_files.replace_anchor = 0usize
+            return true
+        }
+        if field == FF_FIELD_MASK {
+            self.find_files.mask_text = ""
+            self.find_files.mask_caret = 0usize
+            self.find_files.mask_anchor = 0usize
+            if self.find_files.mask_enabled {
+                self.find_files_schedule_search()
+            }
+            return true
+        }
+        self.find_files.query = ""
+        self.find_files.query_caret = 0usize
+        self.find_files.query_anchor = 0usize
+        self.find_files_schedule_search()
+        return true
+    }
+
+    fn find_files_delete_all(&mut self): bool {
+        if !self.find_files.open || !self.find_files.field_focused {
+            return false
+        }
+        let field = self.find_files.focused_field
+        return self.find_files_clear_field(field)
+    }
+
+    fn find_files_select_all(&mut self): bool {
+        if !self.find_files.open || !self.find_files.field_focused {
+            return false
+        }
+        let field = self.find_files.focused_field
+        self.find_files.caret_on = true
+        if field == FF_FIELD_REPLACE {
+            self.find_files.replace_anchor = 0usize
+            self.find_files.replace_caret = self.find_files.replace_text.len()
+        } else if field == FF_FIELD_MASK {
+            self.find_files.mask_anchor = 0usize
+            self.find_files.mask_caret = self.find_files.mask_text.len()
+        } else {
+            self.find_files.query_anchor = 0usize
+            self.find_files.query_caret = self.find_files.query.len()
+        }
+        return true
+    }
+
+    fn find_files_paste(&mut self): bool {
+        let text = self.clipboard
+        if text.len() == 0usize {
+            return false
+        }
+        return self.find_files_type_text(text)
+    }
+
+    fn find_files_move_caret(&mut self, delta: i64, extend: bool): bool {
+        if !self.find_files.open || !self.find_files.field_focused {
+            return false
+        }
+        let field = self.find_files.focused_field
+        self.find_files.caret_on = true
+        let cur = find_files_field_text(&self.find_files, field)
+        let mut caret = self.find_files.query_caret
+        let mut anchor = self.find_files.query_anchor
+        if field == FF_FIELD_REPLACE {
+            caret = self.find_files.replace_caret
+            anchor = self.find_files.replace_anchor
+        } else if field == FF_FIELD_MASK {
+            caret = self.find_files.mask_caret
+            anchor = self.find_files.mask_anchor
+        }
+        let (c, a) = find_edit_move(cur, caret, anchor, delta, extend)
+        if field == FF_FIELD_REPLACE {
+            self.find_files.replace_caret = c
+            self.find_files.replace_anchor = a
+        } else if field == FF_FIELD_MASK {
+            self.find_files.mask_caret = c
+            self.find_files.mask_anchor = a
+        } else {
+            self.find_files.query_caret = c
+            self.find_files.query_anchor = a
+        }
+        return true
+    }
+
+    fn find_files_caret_to(&mut self, target: usize, extend: bool): bool {
+        if !self.find_files.open || !self.find_files.field_focused {
+            return false
+        }
+        let field = self.find_files.focused_field
+        let cur = find_files_field_text(&self.find_files, field)
+        let t = palette_clamp_byte(cur, target)
+        self.find_files.caret_on = true
+        if field == FF_FIELD_REPLACE {
+            if extend {
+                if self.find_files.replace_anchor == self.find_files.replace_caret {
+                    self.find_files.replace_anchor = self.find_files.replace_caret
+                }
+            } else {
+                self.find_files.replace_anchor = t
+            }
+            self.find_files.replace_caret = t
+        } else if field == FF_FIELD_MASK {
+            if extend {
+                if self.find_files.mask_anchor == self.find_files.mask_caret {
+                    self.find_files.mask_anchor = self.find_files.mask_caret
+                }
+            } else {
+                self.find_files.mask_anchor = t
+            }
+            self.find_files.mask_caret = t
+        } else {
+            if extend {
+                if self.find_files.query_anchor == self.find_files.query_caret {
+                    self.find_files.query_anchor = self.find_files.query_caret
+                }
+            } else {
+                self.find_files.query_anchor = t
+            }
+            self.find_files.query_caret = t
+        }
+        return true
+    }
+
+    fn find_files_ime_commit(&mut self, commit: str): bool {
+        if !self.find_files.open || !self.find_files.field_focused {
+            return false
+        }
+        return self.find_files_type_text(commit)
+    }
+
+    fn find_files_open_selected(&mut self): bool {
+        if !self.find_files.open || self.find_files.hits.len() == 0usize {
+            return false
+        }
+        let sel = if self.find_files.selected >= self.find_files.hits.len() { 0usize } else { self.find_files.selected }
+        let hit = self.find_files.hits[sel]
+        let root = self.workspace.root
+        let full = find_files_abs_path(root, hit.path)
+        let new_tab = self.find_files.new_tab
+        let _ = self.close_find_files()
+        let existing = self.find_tab(full)
+        let mut opened = false
+        if existing >= 0i64 && !new_tab {
+            let _ = self.switch_to(existing as usize)
+            opened = true
+        } else if existing >= 0i64 && new_tab {
+            let old_text = self.docs[existing as usize].text()
+            let doc = Document::new(full, old_text)
+            let _ = self.add_loaded(doc)
+            opened = true
+        } else {
+            let doc_opt: Document? = Document::from_file(full) or { let _ = e; None }
+            match doc_opt {
+                Some(doc) => {
+                    let _ = self.add_loaded(doc)
+                    opened = true
+                },
+                None => {
+                    self.status = "Open failed: " + full
+                },
+            }
+        }
+        if opened && self.has_active() {
+            let didx = self.workspace.active
+            let start = Position::new(hit.line, hit.col)
+            let end = Position::new(hit.line, hit.col + hit.length)
+            let _ = self.docs[didx].select_range(start, end)
+            self.ensure_cursor_visible()
+            self.editor_focused = true
+            self.status = "Match at " + hit.path + ":" + to_string(hit.line as i64 + 1i64) + ":" + to_string(hit.col as i64 + 1i64)
+        }
+        return true
+    }
+
+    fn find_files_do_replace_all(&mut self): bool {
+        if !self.find_files.open || self.find_files.query.len() == 0usize {
+            return false
+        }
+        let query = self.find_files.query
+        let repl = self.find_files.replace_text
+        let opts = find_files_search_options(&self.find_files)
+        let root = self.workspace.root
+        let (open_paths, _open_texts) = self.find_files_open_paths_and_texts()
+        let mut files: Vec<str> = Vec::new()
+        if self.find_files.scope == FF_SCOPE_OPEN {
+            let mut i = 0usize
+            while i < open_paths.len() {
+                let rel = open_paths[i] + ""
+                let mut ok = true
+                if self.find_files.mask_enabled && self.find_files.mask_text.trim().len() > 0usize {
+                    if !@find_files::find_files_mask_match(self.find_files.mask_text, rel) {
+                        ok = false
+                    }
+                }
+                if ok {
+                    files.push(rel)
+                }
+                i = i + 1usize
+            }
+        } else {
+            let mut dir_prefix = ""
+            if self.find_files.scope == FF_SCOPE_DIR {
+                dir_prefix = self.find_files_scope_dir_prefix()
+            }
+            files = find_files_filter_files(&self.find_files, &self.find_files.files, dir_prefix)
+        }
+        let mut total = 0usize
+        let mut changed_files = 0usize
+        let mut errors = 0usize
+        let mut fi = 0usize
+        while fi < files.len() {
+            let rel = files[fi] + ""
+            let full = find_files_abs_path(root, rel)
+            let existing = self.find_tab(full)
+            if existing >= 0i64 {
+                let didx = existing as usize
+                let old = self.docs[didx].text()
+                let (next, count) = replace_all_text_opts(old, query, repl, opts)
+                if count > 0usize {
+                    let before = self.docs[didx].selection
+                    let after = Selection::caret(Position::zero())
+                    let did = self.docs[didx].apply_text_edit(next, before, after)
+                    if did {
+                        total = total + count
+                        changed_files = changed_files + 1usize
+                    }
+                }
+            } else {
+                let sz = file_size(full)
+                if sz >= 0i64 && sz <= FF_MAX_FILE_BYTES {
+                    let mut failed = false
+                    let count = replace_in_file_opts(full, query, repl, opts) or { let _ = e; failed = true; 0usize }
+                    if failed {
+                        errors = errors + 1usize
+                    } else if count > 0usize {
+                        total = total + count
+                        changed_files = changed_files + 1usize
+                    }
+                }
+            }
+            fi = fi + 1usize
+        }
+        self.find_files.preview_cache_path = ""
+        self.find_files.preview_cache_text = ""
+        self.find_files.confirm_replace = false
+        let mut msg = "已替换 " + to_string(total as i64) + " 处（" + to_string(changed_files as i64) + " 个文件）"
+        if errors > 0usize {
+            msg = msg + "，" + to_string(errors as i64) + " 个文件失败"
+        }
+        self.status = msg
+        self.find_files_schedule_search()
+        if self.find_files.pending {
+            self.find_files.pending = false
+            self.start_find_files_search()
+        }
+        // schedule_search 会清空 status；替换结果提示在重新调度之后写入。
+        self.find_files.status = msg
+        return true
+    }
+
+    fn find_files_mouse_move(&mut self, width: f32, height: f32, x: f32, y: f32): bool {
+        if !self.find_files.open {
+            return false
+        }
+        let layout = find_files_layout(&self.find_files, width, height)
+        let code = find_files_hit_test(&self.find_files, &layout, x, y)
+        let mut row = -1i32
+        if code >= FF_HIT_RESULT_BASE {
+            row = code - FF_HIT_RESULT_BASE
+        }
+        if self.find_files.hover_code == code && self.find_files.hover_row == row {
+            return false
+        }
+        self.find_files.hover_code = code
+        self.find_files.hover_row = row
+        return true
+    }
+
+    fn find_files_mouse_down(&mut self, width: f32, height: f32, x: f32, y: f32, click_count: i32, shift: bool): bool {
+        if !self.find_files.open {
+            return false
+        }
+        let layout = find_files_layout(&self.find_files, width, height)
+        let code = find_files_hit_test(&self.find_files, &layout, x, y)
+        if code == FF_HIT_OUTSIDE {
+            return self.close_find_files()
+        }
+        if code == FF_HIT_CLOSE {
+            return self.close_find_files()
+        }
+        if code == FF_HIT_QUERY_INPUT {
+            let field = FF_FIELD_QUERY
+            let same = self.find_files.field_focused && self.find_files.focused_field == field
+            let pos = find_files_caret_at_x(&layout.query_input, self.find_files.query, x)
+            self.find_files.focused_field = field
+            self.find_files.field_focused = true
+            self.find_files.caret_on = true
+            if click_count >= 2i32 {
+                self.find_files.query_anchor = 0usize
+                self.find_files.query_caret = self.find_files.query.len()
+            } else if shift && same {
+                self.find_files.query_caret = pos
+            } else {
+                self.find_files.query_caret = pos
+                self.find_files.query_anchor = pos
+            }
+            return true
+        }
+        if code == FF_HIT_QUERY_CLEAR {
+            return self.find_files_clear_field(FF_FIELD_QUERY)
+        }
+        if code == FF_HIT_REPLACE_INPUT {
+            let field = FF_FIELD_REPLACE
+            let same = self.find_files.field_focused && self.find_files.focused_field == field
+            let pos = find_files_caret_at_x(&layout.replace_input, self.find_files.replace_text, x)
+            self.find_files.focused_field = field
+            self.find_files.field_focused = true
+            self.find_files.caret_on = true
+            if click_count >= 2i32 {
+                self.find_files.replace_anchor = 0usize
+                self.find_files.replace_caret = self.find_files.replace_text.len()
+            } else if shift && same {
+                self.find_files.replace_caret = pos
+            } else {
+                self.find_files.replace_caret = pos
+                self.find_files.replace_anchor = pos
+            }
+            return true
+        }
+        if code == FF_HIT_REPLACE_CLEAR {
+            return self.find_files_clear_field(FF_FIELD_REPLACE)
+        }
+        if code == FF_HIT_MASK_INPUT {
+            let field = FF_FIELD_MASK
+            let same = self.find_files.field_focused && self.find_files.focused_field == field
+            let pos = find_files_caret_at_x(&layout.mask_input, self.find_files.mask_text, x)
+            let was_enabled = self.find_files.mask_enabled
+            self.find_files.focused_field = field
+            self.find_files.field_focused = true
+            self.find_files.caret_on = true
+            self.find_files.mask_enabled = true
+            if click_count >= 2i32 {
+                self.find_files.mask_anchor = 0usize
+                self.find_files.mask_caret = self.find_files.mask_text.len()
+            } else if shift && same {
+                self.find_files.mask_caret = pos
+            } else {
+                self.find_files.mask_caret = pos
+                self.find_files.mask_anchor = pos
+            }
+            if !was_enabled && self.find_files.mask_text.len() > 0usize {
+                self.find_files_schedule_search()
+            }
+            return true
+        }
+        if code == FF_HIT_MASK_CHECK {
+            return self.find_files_toggle_mask_enabled()
+        }
+        if code == FF_HIT_REPLACE_TOGGLE {
+            return self.find_files_toggle_replace()
+        }
+        if code == FF_HIT_CASE {
+            return self.find_files_toggle_case()
+        }
+        if code == FF_HIT_WORD {
+            return self.find_files_toggle_word()
+        }
+        if code == FF_HIT_REGEX {
+            return self.find_files_toggle_regex()
+        }
+        if code == FF_HIT_REPLACE_ALL {
+            if self.find_files.hits.len() == 0usize {
+                return false
+            }
+            if !self.find_files.confirm_replace {
+                self.find_files.confirm_replace = true
+                self.find_files.status = ""
+                return true
+            }
+            return self.find_files_do_replace_all()
+        }
+        if code >= FF_HIT_SCOPE_BASE && code <= FF_HIT_SCOPE_BASE + 2i32 {
+            return self.find_files_set_scope(code - FF_HIT_SCOPE_BASE)
+        }
+        if code == FF_HIT_NEW_TAB {
+            self.find_files.new_tab = !self.find_files.new_tab
+            return true
+        }
+        if code >= FF_HIT_RESULT_BASE {
+            let idx = (code - FF_HIT_RESULT_BASE) as usize
+            let _ = self.find_files_select_index(idx)
+            if click_count >= 2i32 {
+                return self.find_files_open_selected()
+            }
+            return true
+        }
+        return false
+    }
+
     fn ensure_cursor_visible(&mut self) {
         if !self.has_active() {
             self.viewport_top = 0usize
@@ -7529,8 +8613,9 @@ impl Editor {
 
     /// 事件循环每帧调用：非阻塞读完后台上台输出并在 UI 线程回调；返回是否有任务被处理。
     fn poll_async_jobs(&mut self): bool {
+        let debounce = self.poll_find_files_debounce()
         let handled = g_linc_tasks.poll(self, 0i64)
-        return handled > 0i64
+        return handled > 0i64 || debounce
     }
 
     /// 无头 CLI/测试专用：驱动任务队列直到全部完成或超时；GUI 事件循环只调用 `poll_async_jobs`。
@@ -8678,10 +9763,10 @@ impl Editor {
             return self.open_command_palette()
         }
         if action == "project_search" {
-            return self.open_project_search()
+            return self.open_find_files(false)
         }
         if action == "project_replace" {
-            return self.open_project_replace()
+            return self.open_find_files(true)
         }
         if action == "theme_dark" {
             return self.set_theme(THEME_DARK)

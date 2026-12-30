@@ -654,6 +654,138 @@ pub fn search_text_opts(text: str, query: str, path: str, limit: usize, opts: Se
     return out
 }
 
+/// Find in Files 悬浮窗口使用的命中记录：`preview` 已围绕命中位置裁剪，
+/// `preview_col/preview_len` 是命中在 `preview` 中的码点列与长度（非 trim 后的原始列）。
+#[derive(Hot)]
+pub copy struct FindHit {
+    pub path: str,
+    pub line: usize,
+    pub col: usize,
+    pub length: usize,
+    pub preview: str,
+    pub preview_col: usize,
+    pub preview_len: usize,
+}
+
+fn find_preview_for_hit(line_chars: &Vec<char>, col: usize, length: usize): (str, usize, usize) {
+    let mut left = 0usize
+    while left < line_chars.len() {
+        let c = line_chars[left]
+        if c == ' ' || c == '\t' || c == '\r' {
+            left = left + 1usize
+        } else {
+            break
+        }
+    }
+    let mut right = line_chars.len()
+    while right > left {
+        let c = line_chars[right - 1usize]
+        if c == ' ' || c == '\t' || c == '\r' {
+            right = right - 1usize
+        } else {
+            break
+        }
+    }
+    let mut trimmed: Vec<char> = Vec::new()
+    let mut ti = left
+    while ti < right {
+        trimmed.push(line_chars[ti])
+        ti = ti + 1usize
+    }
+    let n = trimmed.len()
+    if n == 0usize {
+        return ("", 0usize, length)
+    }
+    let lc: usize = if col >= left { col - left } else { 0usize }
+    let lc: usize = if lc > n { n } else { lc }
+    let max_chars = 120usize
+    if n <= max_chars {
+        return (str::from_chars(trimmed), lc, length)
+    }
+    let mut start = 0usize
+    if lc > 24usize {
+        start = lc - 24usize
+    }
+    let mut end = start + max_chars
+    if end > n {
+        end = n
+        if end > max_chars {
+            start = end - max_chars
+        }
+    }
+    let hit_end = lc + length
+    if hit_end > end {
+        end = if hit_end + 8usize < n { hit_end + 8usize } else { n }
+        if end - start > max_chars {
+            end = start + max_chars
+        }
+        if hit_end > end {
+            start = lc
+            end = if lc + max_chars < n { lc + max_chars } else { n }
+        }
+    }
+    let mut out: Vec<char> = Vec::new()
+    let mut prefix = 0usize
+    if start > 0usize {
+        out.push('.')
+        out.push('.')
+        out.push('.')
+        prefix = 3usize
+    }
+    let mut ci = start
+    while ci < end {
+        out.push(trimmed[ci])
+        ci = ci + 1usize
+    }
+    if end < n {
+        out.push('.')
+        out.push('.')
+        out.push('.')
+    }
+    let pcol: usize = if lc >= start { lc - start + prefix } else { prefix }
+    let plen: usize = if length <= end - start { length } else { end - start }
+    return (str::from_chars(out), pcol, plen)
+}
+
+/// 带选项的单段文本搜索（Find in Files 版本）：保留围绕命中裁剪的预览，
+/// 保证列表行的高亮能准确落在命中字符上。
+pub fn search_text_find(text: str, query: str, path: str, limit: usize, opts: SearchOptions): Vec<FindHit> {
+    let mut out: Vec<FindHit> = Vec::new()
+    if query.len() == 0 || limit == 0usize {
+        return out
+    }
+    let qchars: Vec<char> = query.chars().collect()
+    let mut toks: Vec<ReTok> = Vec::new()
+    if opts.regex {
+        toks = parse_regex(query)
+    }
+    let lines: Vec<str> = text.split("\n").collect()
+    let mut li = 0usize
+    while li < lines.len() && out.len() < limit {
+        let line = lines[li]
+        let line_chars: Vec<char> = line.chars().collect()
+        let ranges = line_matches(&line_chars, &qchars, &toks, &opts)
+        let mut ri = 0usize
+        while ri < ranges.len() && out.len() < limit {
+            let r = ranges[ri]
+            let len = r.end - r.start
+            let (preview, pcol, plen) = find_preview_for_hit(&line_chars, r.start, len)
+            out.push(FindHit {
+                path: path,
+                line: li,
+                col: r.start,
+                length: len,
+                preview: preview,
+                preview_col: pcol,
+                preview_len: plen,
+            })
+            ri = ri + 1usize
+        }
+        li = li + 1usize
+    }
+    return out
+}
+
 /// 带选项的工作区文件列表搜索。
 pub fn search_files_opts(root: str, files: &Vec<str>, query: str, max_hits: usize, opts: SearchOptions): Vec<ProjectHit> {
     let mut out: Vec<ProjectHit> = Vec::new()
