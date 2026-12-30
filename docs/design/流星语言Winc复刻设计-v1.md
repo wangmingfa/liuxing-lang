@@ -1605,3 +1605,9 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **选中行样式（`view/widgets.lx`/`view/panels/palette.lx`/`view/panels/lsp.lx`）**：`palette_row_widget`/`git_diff_row_widget` 将选中背景从文字 span 移到整行容器：`p=3 pl=8 pr=8`，选中时 `rounded=5` + `bg=theme.selection`，未选中透明但保留相同水平内边距保证文字对齐；行内可用宽度同步按 `pw - 42` 省略，避免内边距增加后长文本溢出。
 - **lxui text-input 对拍与补齐**：核查 `lxui/dispatch.lx`/`selection.lx`：`text-input` 原本已支持 Cmd/Ctrl+A 全选、单击定位、Shift+单击/拖拽选区、双击选词（`state.clicks==2` 调 `word_range`）、三击全选；缺少 Cmd/Ctrl+Backspace。现 `Shortcut` 新增 `backspace` 字段与 `Shortcut::command_backspace()`，`dispatch.lx::handle_text_editing` 在非预编辑/非只读时按选区删除，单行无选区删到 0（多行删到行首或上一词），`actions.lx::text_input_handles` 将 Cmd/Ctrl+Backspace 归为文本输入消费。
 - **回归**：`interaction_check::check_palette` 新增选区背景像素断言、选中行圆角角落退回面板底色/左边中段与内边距为选中底色的像素断言、全选替换/清空、双击选词/拖拽退格、快捷键路由与点击反算坐标断言；`packages/lxui/examples/stage8_text_input_more` 新增 `cmd_backspace=true` 并同步 `crates/lx/tests/lxui.rs` 预期。验证：`lx check packages/linc packages/lxui`、`interaction_check=ok`、`model_check=ok`、`stage8_selection_remaining` 全行通过。
+
+## 122. 2026-12-30 下拉菜单滚动条贴右缘 2px 且不压内容
+
+- **问题**：全局分支菜单/标签右键菜单等 `tab_menu_overlay` 复用的 `<scroll>` 视口左右各缩进 `TAB_MENU_PAD=6`，滑块再按 lxui 默认距视口右缘 2px，导致滑块实际距菜单右缘 8px，视觉上悬在列表内容右侧、像压着分支 hash。
+- **修复**：`packages/linc/tab_bar.lx` 的 `tab_menu_overlay` 将滚动视口从 `left=TAB_MENU_PAD` 延伸到菜单右缘（`w=rect.w - TAB_MENU_PAD`），同时在 `<scroll>` 上加 `pr=TAB_MENU_PAD` 作为滑块槽位，使行内容宽度与改前完全一致、滑块右缘贴菜单右缘仅留 2px；`tab_menu_scrollbar_geom_for` 的视口宽度/起点同步改成同一矩形，保证悬停/点击/拖拽命中与绘制一致。行文本与右侧 hash 保持原位置，滑块槽位位于内容右侧留白中不压字。
+- **回归**：`interaction_check::check_global_bar` 的滚动菜单用例断言 `sbg.track_x + sbg.track_w == rect.x + rect.w - 2`；验证：`lx check packages/linc` 77 passed、`interaction_check=ok`、`lx fmt --check` 干净。

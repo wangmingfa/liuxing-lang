@@ -379,4 +379,7 @@ M7（终端、Vim、插件、SSH remote）设计稿见 [`docs/design/流星语�
 
 - **分支菜单展开缩进与搜索框 Cmd+A 全选（2026-12-29）**：全局分支菜单展开分组后的子项整行再右移 `TAB_MENU_GROUP_INDENT=16`，勾选槽位仍落在左侧留白中并保持所有分支文本左对齐；搜索框补充选区状态与 Cmd/Ctrl+A 全选、Cmd/Ctrl+Backspace 清空，选区底色使用 `theme.selection`，全选后输入按选区替换、退格删除选区、方向键折叠选区，修复按 Cmd+A 误关闭菜单的问题；`interaction_check::check_global_bar` 覆盖选区高亮像素与全选/替换/清空/方向键回归。
 
+EAD
 - **全局下拉菜单外部点击透传（2026-12-30）**：分支/项目下拉面板打开时点击面板外部不再只吞掉关闭，而是关闭后把该次按下继续转发给正常命中层：分支面板打开时点项目胶囊直接切换打开项目菜单（反之亦然），点编辑区/侧栏/标签等外部区域立即生效；点击当前菜单对应的顶栏胶囊仍只关闭菜单（toggle）；`view::hit_test::global_menu_click_forwards` 封装转发判定，`interaction_check::check_global_bar` 覆盖跨胶囊切换、当前胶囊只关闭与外部区域转发。
+
+- **下拉菜单滚动条贴右缘且不压内容（2026-12-30）**：`tab_bar.lx::tab_menu_overlay` 的 `<scroll>` 视口从左侧内边距延伸到菜单右缘（`w=rect.w-TAB_MENU_PAD`），并以 `pr=TAB_MENU_PAD` 留出滑块槽位，使行内容宽度不变、滚动条贴菜单右缘 2px 且不压住分支名/hash；`tab_menu_scrollbar_geom_for` 同步同一视口矩形保证命中一致；`interaction_check::check_global_bar` 增加贴右 2px 断言，设计稿见 §122。

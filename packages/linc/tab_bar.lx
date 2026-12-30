@@ -510,13 +510,15 @@ pub fn tab_menu_effective_scroll(menu: &TabMenuState, items: &Vec<TabMenuItem>, 
 fn tab_menu_scrollbar_geom_for(anchor_x: f32, anchor_y: f32, menu_w: f32, open: bool, scroll: f32, items: &Vec<TabMenuItem>, window_w: f32, window_h: f32): ScrollbarGeometry {
     let rect = tab_menu_rect_w(anchor_x, anchor_y, window_w, window_h, items, menu_w)
     let inner_h = tab_menu_rows_viewport_h(items, rect.h)
-    let mut clip_w = rect.w - TAB_MENU_PAD * 2.0f32
-    if clip_w < 0.0f32 {
-        clip_w = 0.0f32
+    // 滚动视口从左侧内边距一直延伸到面板右缘，使滑块右缘贴菜单右边留 2px；
+    // 内容通过右侧 padding 留出滑块槽位，保持原有行宽与文本留白，不被滑块压住。
+    let mut view_w = rect.w - TAB_MENU_PAD
+    if view_w < 0.0f32 {
+        view_w = 0.0f32
     }
     let content_h = tab_menu_content_h(items)
     let clamped = tab_menu_clamped_scroll(open, scroll, anchor_x, anchor_y, items, window_w, window_h, menu_w)
-    return scrollbar_geom_vertical(rect.x + TAB_MENU_PAD, rect.y + tab_menu_rows_top(items), clip_w, inner_h, content_h, clamped)
+    return scrollbar_geom_vertical(rect.x + TAB_MENU_PAD, rect.y + tab_menu_rows_top(items), view_w, inner_h, content_h, clamped)
 }
 
 /// 菜单滚动条几何（与 lxui `<scroll>` 绘制的滚动条同一套几何；内容未溢出时 max_scroll=0）。
@@ -966,6 +968,10 @@ pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f3
     if clip_w < 0.0f32 {
         clip_w = 0.0f32
     }
+    let mut view_w = rect.w - TAB_MENU_PAD
+    if view_w < 0.0f32 {
+        view_w = 0.0f32
+    }
     let inner_h = tab_menu_rows_viewport_h(items, rect.h)
     let max_scroll = tab_menu_max_scroll(items, rect.h)
     let scroll = tab_menu_effective_scroll(menu, items, width, height)
@@ -1109,7 +1115,7 @@ pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f3
         }
         // lxui 的 `scroll_y` 与编辑区/设置页同口径为物理像素，逻辑滚动量需乘窗口 scale。
         let scroll_px = (scroll * sc_scale + 0.5f32) as i32
-        let mut sc_widget = single(ui`<scroll absolute left="${TAB_MENU_PAD}" top="${rows_top}" w="${clip_w}" h="${inner_h}" gap="0" overflow_hidden scroll_both="false" scroll_x="0" scroll_y="${scroll_px}">...${rows}</scroll>`)
+        let mut sc_widget = single(ui`<scroll absolute left="${TAB_MENU_PAD}" top="${rows_top}" w="${view_w}" h="${inner_h}" pr="${TAB_MENU_PAD}" gap="0" overflow_hidden scroll_both="false" scroll_x="0" scroll_y="${scroll_px}">...${rows}</scroll>`)
         sc_widget.scrollbar_hot = scrollbar_interaction_active(&menu.scrollbar)
         panel_kids.push(sc_widget)
     } else {

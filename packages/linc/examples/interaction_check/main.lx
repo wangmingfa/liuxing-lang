@@ -8458,6 +8458,8 @@ fn check_global_bar() {
     ged.global_menu.hover = -1i32
     let sbg = tab_menu_scrollbar_geom(&tall_branch_items, &ged.global_menu, 900.0f32, 320.0f32)
     assert(sbg.max_scroll > 0.0f32 && sbg.thumb_h > 0.0f32 && sbg.thumb_h < sbg.track_h)
+    // 滑块贴菜单右缘留 2px，不随菜单内边距缩进到更靠左；右侧 padding 槽位保证不压住行内容。
+    assert(sbg.track_x + sbg.track_w == tall_branch_rect.x + tall_branch_rect.w - 2.0f32)
     let sb_x = sbg.track_x + 3.0f32
     let sb_y = sbg.thumb_y + sbg.thumb_h * 0.5f32
     assert(ged.global_menu_update_hover(sb_x, sb_y, 900.0f32, 320.0f32))
