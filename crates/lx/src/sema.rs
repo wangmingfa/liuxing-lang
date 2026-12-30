@@ -282,6 +282,7 @@ pub(crate) fn is_suspend_origin(name: &str) -> bool {
             | "net_async_h2_request"
             | "net_async_h2_request_unix"
             | "net_async_udp_bind"
+            | "net_async_udp_bind_options"
             | "net_async_udp_connect"
             | "net_async_udp_send"
             | "net_async_udp_send_to"
@@ -14165,6 +14166,22 @@ impl Checker {
                         err: Eff::Pure,
                     };
                 }
+                "net_async_udp_bind_options" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Str,
+                            Ty::Int(IntTy::I32),
+                            Ty::Int(IntTy::I32),
+                            Ty::Int(IntTy::I32),
+                        ],
+                        ret: Box::new(Ty::Future(Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Int(IntTy::I64), Ty::Str],
+                        }))),
+                        err: Eff::Pure,
+                    };
+                }
                 "net_async_udp_send" => {
                     return Ty::Fn {
                         is_mut: false,
@@ -14384,6 +14401,22 @@ impl Checker {
                     return Ty::Fn {
                         is_mut: false,
                         params: vec![Ty::Str, Ty::Int(IntTy::I32)],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Int(IntTy::I64), Ty::Str],
+                        }),
+                        err: Eff::Pure,
+                    };
+                }
+                "net_listen_options_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Str,
+                            Ty::Int(IntTy::I32),
+                            Ty::Int(IntTy::I32),
+                            Ty::Int(IntTy::I32),
+                        ],
                         ret: Box::new(Ty::Named {
                             name: "Result".into(),
                             args: vec![Ty::Int(IntTy::I64), Ty::Str],
@@ -14967,6 +15000,22 @@ impl Checker {
                     return Ty::Fn {
                         is_mut: false,
                         params: vec![Ty::Str, Ty::Int(IntTy::I32)],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Int(IntTy::I64), Ty::Str],
+                        }),
+                        err: Eff::Pure,
+                    };
+                }
+                "net_udp_bind_options_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Str,
+                            Ty::Int(IntTy::I32),
+                            Ty::Int(IntTy::I32),
+                            Ty::Int(IntTy::I32),
+                        ],
                         ret: Box::new(Ty::Named {
                             name: "Result".into(),
                             args: vec![Ty::Int(IntTy::I64), Ty::Str],

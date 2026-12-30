@@ -37,7 +37,7 @@ socket 选项小项。仍缺：
 
 **明确不做（留待后续）：**
 
-- UDP 组播（`IP_ADD_MEMBERSHIP` / IPv6 multicast）与广播开关（`SO_BROADCAST`）已由后续《流星语言 UDP 组播与广播设计 v1》落地；`SO_REUSEADDR`/`SO_REUSEPORT` 可配仍留后续；
+- UDP 组播（`IP_ADD_MEMBERSHIP` / IPv6 multicast）与广播开关（`SO_BROADCAST`）已由后续《流星语言 UDP 组播与广播设计 v1》落地；`SO_REUSEADDR`/`SO_REUSEPORT` 已由 `SocketOptions` + `bind_with_options` 落地（TCP/UDP/TLS 同步与异步监听，Windows `reuse_port` 明确报错）；
 - UDP 的 `quiesce` 概念（数据报由内核立即排队发送，无应用层缓冲/半关闭）；
 - `SOCK_DGRAM` 版 Unix 数据报已在阶段 3 落地，同步/异步消息凭据见 §4.10，同步/异步 `SCM_RIGHTS` 见 §4.11；
 - Unix socket 在 Windows 的 `AF_UNIX` 首版实现（见 §3.4）；

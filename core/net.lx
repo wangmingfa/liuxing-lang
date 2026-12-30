@@ -11,6 +11,24 @@
 
 use core::file::File
 
+// 监听/绑定 socket 的复用选项（仅能在 bind 前通过 bind_with_options 传入，绑定后不可修改）。
+// new() 默认 reuse_addr=true（与既有 TcpListener::bind 的 SO_REUSEADDR 行为一致）、reuse_port=false。
+pub copy struct SocketOptions {
+    pub reuse_addr: bool,
+    pub reuse_port: bool,
+}
+
+impl SocketOptions {
+    fn new(): SocketOptions {
+        SocketOptions { reuse_addr: true, reuse_port: false }
+    }
+}
+
+fn socket_opt_flag(v: bool): i32 {
+    if v { return 1 }
+    return 0
+}
+
 pub struct TcpStream {
     fd: i64,
     tls: i64,
@@ -232,6 +250,18 @@ impl TcpListener {
         TcpListener { fd: fd, closed: false }
     }
 
+    // 绑定 host:port 并监听，bind 前设置 SO_REUSEADDR/SO_REUSEPORT（见 SocketOptions）；
+    // 选项仅在本次 bind 生效，绑定后不可更改；Windows 上 reuse_port=true 返回明确错误
+    fn bind_with_options(host: str, port: i32, options: SocketOptions): TcpListener raise str {
+        let fd = net_listen_options_fd(
+            host,
+            port,
+            socket_opt_flag(options.reuse_addr),
+            socket_opt_flag(options.reuse_port),
+        )
+        TcpListener { fd: fd, closed: false }
+    }
+
     // 阻塞等待一个新连接；返回的 TcpStream 需要显式 close（或 defer）
     fn accept(&mut self): TcpStream raise str {
         if self.closed {
@@ -294,6 +324,18 @@ impl AsyncTcpListener {
     // 地址解析沿用同步 bind 路径（IP 字面量无 DNS 延迟）。
     async fn bind(host: str, port: i32): AsyncTcpListener raise str {
         let r = net_listen_fd(host, port)
+        let fd = r
+        AsyncTcpListener { fd: fd, closed: false }
+    }
+
+    // 绑定 host:port 并监听，bind 前设置 SO_REUSEADDR/SO_REUSEPORT（见 SocketOptions）
+    async fn bind_with_options(host: str, port: i32, options: SocketOptions): AsyncTcpListener raise str {
+        let r = net_listen_options_fd(
+            host,
+            port,
+            socket_opt_flag(options.reuse_addr),
+            socket_opt_flag(options.reuse_port),
+        )
         let fd = r
         AsyncTcpListener { fd: fd, closed: false }
     }
@@ -581,6 +623,21 @@ impl UdpSocket {
         UdpSocket { fd: fd, closed: false, connected: false }
     }
 
+    // 绑定 host:port，bind 前设置 SO_REUSEADDR/SO_REUSEPORT（见 SocketOptions）
+    fn bind_with_options(host: str, port: i32, options: SocketOptions): UdpSocket raise str {
+        if port < 0 || port > 65535 {
+            raise "UdpSocket: 端口超出范围"
+        }
+        let r = net_udp_bind_options_fd(
+            host,
+            port,
+            socket_opt_flag(options.reuse_addr),
+            socket_opt_flag(options.reuse_port),
+        )
+        let fd = r
+        UdpSocket { fd: fd, closed: false, connected: false }
+    }
+
     fn connect(host: str, port: i32): UdpSocket raise str {
         if port <= 0 || port > 65535 {
             raise "UdpSocket: 端口超出范围"
@@ -782,6 +839,18 @@ impl AsyncUdpSocket {
             raise "AsyncUdpSocket: 端口超出范围"
         }
         let r = net_async_udp_bind(host, port).await
+        let fd = r
+        AsyncUdpSocket { fd: fd, closed: false, connected: false }
+    }
+
+    // 绑定 host:port，bind 前设置 SO_REUSEADDR/SO_REUSEPORT（见 SocketOptions）
+    async fn bind_with_options(host: str, port: i32, options: SocketOptions): AsyncUdpSocket raise str {
+        if port < 0 || port > 65535 {
+            raise "AsyncUdpSocket: 端口超出范围"
+        }
+        let ra = socket_opt_flag(options.reuse_addr)
+        let rp = socket_opt_flag(options.reuse_port)
+        let r = net_async_udp_bind_options(host, port, ra, rp).await
         let fd = r
         AsyncUdpSocket { fd: fd, closed: false, connected: false }
     }
@@ -2133,6 +2202,21 @@ impl TlsListener {
         TlsListener { fd: fd, ctx: ctx, closed: false, timeout_ms: 0 }
     }
 
+    // bind 前设置 SO_REUSEADDR/SO_REUSEPORT（见 SocketOptions）
+    fn bind_with_options(config: &TlsServerConfig, host: str, port: i32, options: SocketOptions): TlsListener raise str {
+        let ctx = tlsServerCtxCreate(config)
+        let fd: i64 = net_listen_options_fd(
+            host,
+            port,
+            socket_opt_flag(options.reuse_addr),
+            socket_opt_flag(options.reuse_port),
+        ) or { {
+                let _ = net_tls_ctx_close(ctx)
+                raise e
+            } }
+        TlsListener { fd: fd, ctx: ctx, closed: false, timeout_ms: 0 }
+    }
+
     // 阻塞等待一个连接并完成 TLS 握手；失败时关闭本次连接，监听器保持可用
     fn accept(&mut self): TcpStream raise str {
         if self.closed {
@@ -2205,6 +2289,21 @@ impl AsyncTlsListener {
     async fn bind(config: &TlsServerConfig, host: str, port: i32): AsyncTlsListener raise str {
         let ctx = tlsServerCtxCreate(config)
         let fd: i64 = net_listen_fd(host, port) or { {
+                let _ = net_tls_ctx_close(ctx)
+                raise e
+            } }
+        AsyncTlsListener { fd: fd, ctx: ctx, closed: false }
+    }
+
+    // bind 前设置 SO_REUSEADDR/SO_REUSEPORT（见 SocketOptions）
+    async fn bind_with_options(config: &TlsServerConfig, host: str, port: i32, options: SocketOptions): AsyncTlsListener raise str {
+        let ctx = tlsServerCtxCreate(config)
+        let fd: i64 = net_listen_options_fd(
+            host,
+            port,
+            socket_opt_flag(options.reuse_addr),
+            socket_opt_flag(options.reuse_port),
+        ) or { {
                 let _ = net_tls_ctx_close(ctx)
                 raise e
             } }

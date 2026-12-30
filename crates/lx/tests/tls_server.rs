@@ -1411,3 +1411,40 @@ async fn main(): () raise str {{
     assert_eq!(out, "status=200 body=secure!!\n");
     let _ = std::fs::remove_file(&pa);
 }
+
+#[test]
+fn tls_listener_bind_with_options_sync_and_async() {
+    let dir = std::env::temp_dir().join(format!("lx-tls-srv-opts-{}", std::process::id()));
+    setup_certs(&dir);
+    let cert = lx_path(&dir.join("srv.pem"));
+    let key = lx_path(&dir.join("srv.key"));
+    let script = format!(
+        r#"use core::net::AsyncTlsListener
+use core::net::SocketOptions
+use core::net::TlsListener
+use core::net::TlsServerConfig
+
+async fn main(): () raise str {{
+    let opts = SocketOptions::new()
+    let cfg = TlsServerConfig::new("{cert}", "{key}")
+    let l = TlsListener::bind_with_options(&cfg, "127.0.0.1", 0, opts)
+    let mut listener = l
+    let p = listener.local_port()
+    println("sync_tls " + to_string(p > 0))
+    listener.close()
+    let a = AsyncTlsListener::bind_with_options(&cfg, "127.0.0.1", 0, opts).await
+    let mut alistener = a
+    let ap = alistener.local_port()
+    println("async_tls " + to_string(ap > 0))
+    alistener.close()
+    ()
+}}
+"#
+    );
+    let Some((out, err, rc)) = run_script(&dir, "tls_options.lx", &script, &[]) else {
+        return;
+    };
+    assert_eq!(rc, 0, "stdout: {out}\nstderr: {err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert_eq!(out, "sync_tls true\nasync_tls true\n");
+}

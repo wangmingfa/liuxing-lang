@@ -74,8 +74,8 @@ UDP 基础集（bind/connect/send/recv/send_to/recv_from/close）已落地；实
 
 ## 5. 非目标
 
-- 不提供 `SO_REUSEADDR` / `SO_REUSEPORT`（需要在 bind 前设置，涉及 bind 选项或 builder 设计，
-  另立条目）。
+- `SO_REUSEADDR` / `SO_REUSEPORT` 已由后续 `SocketOptions` + `bind_with_options`
+  落地（`core::net` 的 TCP/UDP/TLS 同步与异步监听；Windows 上 `reuse_port` 明确报错）；
 - 不提供 `IP_MULTICAST_IF` / `IPV6_MULTICAST_IF` 指定发送出口接口（按系统路由表默认出口）。
 - 不做组播源过滤（`IP_MSFILTER` / `MCAST_JOIN_SOURCE_GROUP`）。
 - 不改 Unix domain socket 剩余边界（抽象命名空间、`SOCK_DGRAM`、`SCM_RIGHTS`、Windows AF_UNIX）。

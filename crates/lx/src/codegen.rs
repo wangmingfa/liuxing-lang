@@ -76,6 +76,7 @@ fn is_suspend_origin(name: &str) -> bool {
             | "net_async_h2_request"
             | "net_async_h2_request_unix"
             | "net_async_udp_bind"
+            | "net_async_udp_bind_options"
             | "net_async_udp_connect"
             | "net_async_udp_send"
             | "net_async_udp_send_to"
@@ -10513,8 +10514,20 @@ static int32_t lx_net_set_timeout(int64_t fd, int64_t ms, lx_str *msg) {
     }
     return 0;
 }
-static int32_t lx_net_listen(lx_str host, int32_t port, int64_t *out_fd, lx_str *msg) {
+static int lx_net_apply_reuse_opts(int64_t fd, int32_t reuse_addr, int32_t reuse_port, lx_str *msg) {
+    if (reuse_port) { *msg = lx_net_lit("reuse_port: 当前平台不支持"); return 0; }
+    if (reuse_addr) {
+        int one = 1;
+        if (setsockopt((SOCKET)(uintptr_t)fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, (int)sizeof one) != 0) {
+            *msg = lx_net_err_win("socket option", WSAGetLastError());
+            return 0;
+        }
+    }
+    return 1;
+}
+static int32_t lx_net_listen_options(lx_str host, int32_t port, int32_t reuse_addr, int32_t reuse_port, int64_t *out_fd, lx_str *msg) {
     if (lx_net_wsa() != 0) { *msg = lx_net_lit("listen: 网络初始化失败"); return 2; }
+    if (reuse_port) { *msg = lx_net_lit("reuse_port: 当前平台不支持"); return 2; }
     if (port < 0 || port > 65535) { *msg = lx_net_lit("listen: 端口必须在 0..65535"); return 1; }
     if (host.len <= 0) { *msg = lx_net_lit("listen: 主机为空"); return 1; }
     char *h = (char *)malloc((size_t)host.len + 1);
@@ -10540,6 +10553,13 @@ static int32_t lx_net_listen(lx_str host, int32_t port, int64_t *out_fd, lx_str 
     for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
         SOCKET s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (s == INVALID_SOCKET) { last = WSAGetLastError(); continue; }
+        lx_str omsg = (lx_str){ NULL, 0 };
+        if (!lx_net_apply_reuse_opts((int64_t)(uintptr_t)s, reuse_addr, reuse_port, &omsg)) {
+            *msg = omsg;
+            closesocket(s);
+            freeaddrinfo(res);
+            return 2;
+        }
         int r = bind(s, ai->ai_addr, (int)ai->ai_addrlen);
         if (r == 0) { r = listen(s, SOMAXCONN); }
         if (r == 0) { got = (int64_t)(uintptr_t)s; break; }
@@ -10550,6 +10570,9 @@ static int32_t lx_net_listen(lx_str host, int32_t port, int64_t *out_fd, lx_str 
     if (got < 0) { *msg = lx_net_err_win("listen", last ? last : WSAEADDRINUSE); return 2; }
     *out_fd = got;
     return 0;
+}
+static int32_t lx_net_listen(lx_str host, int32_t port, int64_t *out_fd, lx_str *msg) {
+    return lx_net_listen_options(host, port, 0, 0, out_fd, msg);
 }
 static int32_t lx_net_accept(int64_t fd, int64_t *out_fd, lx_str *msg) {
     if (lx_net_wsa() != 0) { *msg = lx_net_lit("accept: 网络初始化失败"); return 2; }
@@ -10756,8 +10779,9 @@ static int32_t lx_net_sock_read_wait(SOCKET s, lx_str *msg) {
         return 2;
     }
 }
-static int32_t lx_net_udp_bind(lx_str host, int32_t port, int64_t *out_fd, lx_str *msg) {
+static int32_t lx_net_udp_bind_options(lx_str host, int32_t port, int32_t reuse_addr, int32_t reuse_port, int64_t *out_fd, lx_str *msg) {
     if (lx_net_wsa() != 0) { *msg = lx_net_lit("udp_bind: 网络初始化失败"); return 2; }
+    if (reuse_port) { *msg = lx_net_lit("reuse_port: 当前平台不支持"); return 2; }
     if (port < 0 || port > 65535) { *msg = lx_net_lit("udp_bind: 端口必须在 0..65535"); return 1; }
     const char *h = "0.0.0.0";
     char *hb = NULL;
@@ -10785,6 +10809,13 @@ static int32_t lx_net_udp_bind(lx_str host, int32_t port, int64_t *out_fd, lx_st
     for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
         SOCKET s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (s == INVALID_SOCKET) { last = WSAGetLastError(); continue; }
+        lx_str omsg = (lx_str){ NULL, 0 };
+        if (!lx_net_apply_reuse_opts((int64_t)(uintptr_t)s, reuse_addr, reuse_port, &omsg)) {
+            *msg = omsg;
+            closesocket(s);
+            freeaddrinfo(res);
+            return 2;
+        }
         if (bind(s, ai->ai_addr, (int)ai->ai_addrlen) == 0) { got = (int64_t)(uintptr_t)s; break; }
         last = WSAGetLastError();
         closesocket(s);
@@ -10793,6 +10824,9 @@ static int32_t lx_net_udp_bind(lx_str host, int32_t port, int64_t *out_fd, lx_st
     if (got < 0) { *msg = lx_net_err_win("udp_bind", last ? last : WSAEADDRINUSE); return 2; }
     *out_fd = got;
     return 0;
+}
+static int32_t lx_net_udp_bind(lx_str host, int32_t port, int64_t *out_fd, lx_str *msg) {
+    return lx_net_udp_bind_options(host, port, 0, 0, out_fd, msg);
 }
 static int32_t lx_net_udp_connect(lx_str host, int32_t port, int64_t *out_fd, lx_str *msg) {
     if (lx_net_wsa() != 0) { *msg = lx_net_lit("udp_connect: 网络初始化失败"); return 2; }
@@ -11362,8 +11396,35 @@ static int32_t lx_net_set_timeout(int64_t fd, int64_t ms, lx_str *msg) {
     }
     return 0;
 }
-static int32_t lx_net_listen(lx_str host, int32_t port, int64_t *out_fd, lx_str *msg) {
+static int lx_net_apply_reuse_opts(int64_t fd, int32_t reuse_addr, int32_t reuse_port, lx_str *msg) {
+    if (reuse_addr) {
+        int one = 1;
+        if (setsockopt((int)fd, SOL_SOCKET, SO_REUSEADDR, &one, (socklen_t)sizeof one) != 0) {
+            *msg = lx_net_err("socket option", errno);
+            return 0;
+        }
+    }
+    if (reuse_port) {
+#ifdef SO_REUSEPORT
+        int one = 1;
+        if (setsockopt((int)fd, SOL_SOCKET, SO_REUSEPORT, &one, (socklen_t)sizeof one) != 0) {
+            *msg = lx_net_err("socket option", errno);
+            return 0;
+        }
+#else
+        *msg = lx_net_lit("reuse_port: 当前平台不支持");
+        return 0;
+#endif
+    }
+    return 1;
+}
+static int32_t lx_net_listen_options(lx_str host, int32_t port, int32_t reuse_addr, int32_t reuse_port, int64_t *out_fd, lx_str *msg) {
     if (port < 0 || port > 65535) { *msg = lx_net_lit("listen: 端口必须在 0..65535"); return 1; }
+#ifdef SO_REUSEPORT
+    (void)reuse_port;
+#else
+    if (reuse_port) { *msg = lx_net_lit("reuse_port: 当前平台不支持"); return 2; }
+#endif
     if (host.len <= 0) { *msg = lx_net_lit("listen: 主机为空"); return 1; }
     char *h = (char *)malloc((size_t)host.len + 1);
     if (!h) { *msg = lx_net_lit("listen: 内存不足"); return 3; }
@@ -11388,7 +11449,13 @@ static int32_t lx_net_listen(lx_str host, int32_t port, int64_t *out_fd, lx_str 
     for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
         int s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (s < 0) { last = errno; continue; }
-        { int _one = 1; (void)setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &_one, (socklen_t)sizeof _one); }
+        lx_str omsg = (lx_str){ NULL, 0 };
+        if (!lx_net_apply_reuse_opts((int64_t)s, reuse_addr, reuse_port, &omsg)) {
+            *msg = omsg;
+            close(s);
+            freeaddrinfo(res);
+            return 2;
+        }
         int r = bind(s, ai->ai_addr, ai->ai_addrlen);
         if (r == 0) { r = listen(s, 128); }
         if (r == 0) { got = (int64_t)s; break; }
@@ -11399,6 +11466,9 @@ static int32_t lx_net_listen(lx_str host, int32_t port, int64_t *out_fd, lx_str 
     if (got < 0) { *msg = lx_net_err("listen", last ? last : EADDRINUSE); return 2; }
     *out_fd = got;
     return 0;
+}
+static int32_t lx_net_listen(lx_str host, int32_t port, int64_t *out_fd, lx_str *msg) {
+    return lx_net_listen_options(host, port, 1, 0, out_fd, msg);
 }
 static int32_t lx_net_accept(int64_t fd, int64_t *out_fd, lx_str *msg) {
     if (fd < 0) { *msg = lx_net_lit("accept: 无效句柄"); return 1; }
@@ -11612,8 +11682,13 @@ static int32_t lx_net_sock_read_wait(int fd, lx_str *msg) {
         if (remain <= 0) { *msg = lx_net_lit("timeout"); return 4; }
     }
 }
-static int32_t lx_net_udp_bind(lx_str host, int32_t port, int64_t *out_fd, lx_str *msg) {
+static int32_t lx_net_udp_bind_options(lx_str host, int32_t port, int32_t reuse_addr, int32_t reuse_port, int64_t *out_fd, lx_str *msg) {
     if (port < 0 || port > 65535) { *msg = lx_net_lit("udp_bind: 端口必须在 0..65535"); return 1; }
+#ifdef SO_REUSEPORT
+    (void)reuse_port;
+#else
+    if (reuse_port) { *msg = lx_net_lit("reuse_port: 当前平台不支持"); return 2; }
+#endif
     const char *h = "0.0.0.0";
     char *hb = NULL;
     if (host.len > 0) {
@@ -11640,6 +11715,13 @@ static int32_t lx_net_udp_bind(lx_str host, int32_t port, int64_t *out_fd, lx_st
     for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
         int s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (s < 0) { last = errno; continue; }
+        lx_str omsg = (lx_str){ NULL, 0 };
+        if (!lx_net_apply_reuse_opts((int64_t)s, reuse_addr, reuse_port, &omsg)) {
+            *msg = omsg;
+            close(s);
+            freeaddrinfo(res);
+            return 2;
+        }
         if (bind(s, ai->ai_addr, ai->ai_addrlen) == 0) { got = (int64_t)s; break; }
         last = errno;
         close(s);
@@ -11648,6 +11730,9 @@ static int32_t lx_net_udp_bind(lx_str host, int32_t port, int64_t *out_fd, lx_st
     if (got < 0) { *msg = lx_net_err("udp_bind", last ? last : EADDRINUSE); return 2; }
     *out_fd = got;
     return 0;
+}
+static int32_t lx_net_udp_bind(lx_str host, int32_t port, int64_t *out_fd, lx_str *msg) {
+    return lx_net_udp_bind_options(host, port, 0, 0, out_fd, msg);
 }
 static int32_t lx_net_udp_connect(lx_str host, int32_t port, int64_t *out_fd, lx_str *msg) {
     if (port <= 0 || port > 65535) { *msg = lx_net_lit("udp_connect: 端口必须在 1..65535"); return 1; }
@@ -19274,10 +19359,45 @@ static void lx_anet_udp_fill_recv_err(void *ret, int32_t with_from, lx_str msg) 
         if (r) { r->tag = 1; r->u.Err.f0 = msg; lx_gc_wb_region(r, sizeof(*r)); }
     }
 }
+static int lx_anet_apply_reuse_opts(int64_t fd, int32_t reuse_addr, int32_t reuse_port, lx_str *msg) {
+#ifdef _WIN32
+    if (reuse_port) { *msg = lx_net_lit("reuse_port: 当前平台不支持"); return 0; }
+    if (reuse_addr) {
+        int one = 1;
+        if (setsockopt((SOCKET)(uintptr_t)fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, (int)sizeof one) != 0) {
+            *msg = lx_net_err_win("socket option", WSAGetLastError());
+            return 0;
+        }
+    }
+#else
+    if (reuse_addr) {
+        int one = 1;
+        if (setsockopt((int)fd, SOL_SOCKET, SO_REUSEADDR, &one, (socklen_t)sizeof one) != 0) {
+            *msg = lx_net_err("socket option", errno);
+            return 0;
+        }
+    }
+    if (reuse_port) {
+#ifdef SO_REUSEPORT
+        int one = 1;
+        if (setsockopt((int)fd, SOL_SOCKET, SO_REUSEPORT, &one, (socklen_t)sizeof one) != 0) {
+            *msg = lx_net_err("socket option", errno);
+            return 0;
+        }
+#else
+        *msg = lx_net_lit("reuse_port: 当前平台不支持");
+        return 0;
+#endif
+    }
+#endif
+    return 1;
+}
 typedef struct lx_anet_udp_bind_env {
     lx_anet_res_env res;
     int32_t st; /* 0=进行中 2=完成/取消 */
     int32_t have_result;
+    int32_t reuse_addr;
+    int32_t reuse_port;
 } lx_anet_udp_bind_env;
 static void lx_anet_udp_bind_cancel(void *envv) {
     lx_anet_udp_bind_env *e = (lx_anet_udp_bind_env *)envv;
@@ -19323,6 +19443,12 @@ static int lx_anet_udp_bind_poll(void *envv, void *ret, void *w) {
         int64_t fd = -1;
         lx_str msg = (lx_str){ NULL, 0 };
         if (lx_anet_udp_socket(a, &fd, &msg) != 0) { last = msg; continue; }
+        lx_str omsg = (lx_str){ NULL, 0 };
+        if (!lx_anet_apply_reuse_opts(fd, e->reuse_addr, e->reuse_port, &omsg)) {
+            last = omsg;
+            lx_anet_udp_close_fd(fd);
+            break;
+        }
         int br;
 #ifdef _WIN32
         br = bind((SOCKET)(uintptr_t)fd, (struct sockaddr *)&a->ss, (int)a->len);
@@ -27104,7 +27230,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                 );
                 (code, Some(CTy::Future(Box::new(CTy::Named(rname)))))
             }
-            "net_async_udp_bind" | "net_async_udp_connect" => {
+            "net_async_udp_bind" | "net_async_udp_bind_options" | "net_async_udp_connect" => {
                 let Some(rname) = self.instantiate_enum("Result", &[CTy::I64, CTy::Str]) else {
                     self.err("LX0250", "内建 `Result<i64, str>` 实例化失败", span);
                     return ("0".into(), None);
@@ -27119,14 +27245,36 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                     None => ("0".to_string(), Some(CTy::I32)),
                 };
                 let p = self.coerce(&pt, &CTy::I32, p);
+                let is_bind_opts = name == "net_async_udp_bind_options";
+                let (ra, rp) = if is_bind_opts {
+                    let (ra, rat) = match args.get(2) {
+                        Some(a) => self.expr_expect(a, Some(CTy::I32)),
+                        None => ("0".to_string(), Some(CTy::I32)),
+                    };
+                    let ra = self.coerce(&rat, &CTy::I32, ra);
+                    let (rp, rpt) = match args.get(3) {
+                        Some(a) => self.expr_expect(a, Some(CTy::I32)),
+                        None => ("0".to_string(), Some(CTy::I32)),
+                    };
+                    let rp = self.coerce(&rpt, &CTy::I32, rp);
+                    (ra, rp)
+                } else {
+                    ("0".to_string(), "0".to_string())
+                };
                 let id = self.block_id;
                 self.block_id += 1;
-                let (envty, pollf, cancelf, extra) = if name == "net_async_udp_bind" {
+                let (envty, pollf, cancelf, extra) = if name == "net_async_udp_bind" || is_bind_opts
+                {
+                    let extra = if is_bind_opts {
+                        " _ae{id}->reuse_addr = _ara{id}; _ae{id}->reuse_port = _arp{id};"
+                    } else {
+                        " _ae{id}->reuse_addr = 0; _ae{id}->reuse_port = 0;"
+                    };
                     (
                         "lx_anet_udp_bind_env",
                         "lx_anet_udp_bind_poll",
                         "lx_anet_udp_bind_cancel",
-                        "",
+                        extra,
                     )
                 } else {
                     (
@@ -27139,6 +27287,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                 let extra = extra.replace("{id}", &id.to_string());
                 let code = format!(
                     "__extension__ ({{ lx_str _ah{id} = {h}; int32_t _ap{id} = {p}; \
+                     int32_t _ara{id} = {ra}; int32_t _arp{id} = {rp}; \
                      {envty} *_ae{id} = ({envty} *)lx_gc_alloc(sizeof({envty})); \
                      lx_gc_keep((void *)_ae{id}); _ae{id}->res.host = _ah{id}; _ae{id}->res.port = _ap{id}; \
                      _ae{id}->res.resolved = 0; _ae{id}->res.err = (lx_str){{ NULL, 0 }}; \
@@ -27639,6 +27788,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                 | "net_async_h2_request"
                 | "net_async_h2_request_unix"
                 | "net_async_udp_bind"
+                | "net_async_udp_bind_options"
                 | "net_async_udp_connect"
                 | "net_async_udp_send"
                 | "net_async_udp_send_to"
@@ -38551,6 +38701,7 @@ static void __N___clear(__N__ *m) {
                         // 同步 TCP 底层原语（core::net 包装）：固定结果类型
                         "net_connect_fd"
                         | "net_listen_fd"
+                        | "net_listen_options_fd"
                         | "net_accept_fd"
                         | "net_unix_connect_fd"
                         | "net_unix_listen_fd"
@@ -38648,9 +38799,10 @@ static void __N___clear(__N__ *m) {
                         "net_local_port_fd" | "net_peer_port_fd" => self
                             .instantiate_enum("Result", &[CTy::I32, CTy::Str])
                             .map(CTy::Named),
-                        "net_udp_bind_fd" | "net_udp_connect_fd" => self
-                            .instantiate_enum("Result", &[CTy::I64, CTy::Str])
-                            .map(CTy::Named),
+                        "net_udp_bind_fd" | "net_udp_bind_options_fd" | "net_udp_connect_fd" => {
+                            self.instantiate_enum("Result", &[CTy::I64, CTy::Str])
+                                .map(CTy::Named)
+                        }
                         "net_udp_option_fd" | "net_udp_send_fd" | "net_udp_send_to_fd" => self
                             .instantiate_enum("Result", &[CTy::Unit, CTy::Str])
                             .map(CTy::Named),
@@ -38721,7 +38873,9 @@ static void __N___clear(__N__ *m) {
                         | "net_async_h2_request_unix" => self
                             .instantiate_enum("Result", &[CTy::Vec(Box::new(CTy::U8)), CTy::Str])
                             .map(|n| CTy::Future(Box::new(CTy::Named(n)))),
-                        "net_async_udp_bind" | "net_async_udp_connect" => self
+                        "net_async_udp_bind"
+                        | "net_async_udp_bind_options"
+                        | "net_async_udp_connect" => self
                             .instantiate_enum("Result", &[CTy::I64, CTy::Str])
                             .map(|n| CTy::Future(Box::new(CTy::Named(n)))),
                         "net_async_udp_send" | "net_async_udp_send_to" => self
@@ -44286,6 +44440,7 @@ static void __N___clear(__N__ *m) {
             | "net_async_h2_request"
             | "net_async_h2_request_unix"
             | "net_async_udp_bind"
+            | "net_async_udp_bind_options"
             | "net_async_udp_connect"
             | "net_async_udp_send"
             | "net_async_udp_send_to"
@@ -44307,7 +44462,7 @@ static void __N___clear(__N__ *m) {
                 return self.async_net_future_expr(&name, args, span);
             }
             // 同步 TCP 底层原语（core::net::TcpStream 包装）
-            "net_connect_fd" | "net_listen_fd" => {
+            "net_connect_fd" | "net_listen_fd" | "net_listen_options_fd" => {
                 return self.gen_net_connect_listen_builtin(&name, args, span);
             }
             "net_accept_fd" => {
@@ -44490,7 +44645,7 @@ static void __N___clear(__N__ *m) {
                 )
             }
             "net_udp_option_fd" => return self.gen_net_udp_option_builtin(args, span),
-            "net_udp_bind_fd" | "net_udp_connect_fd" => {
+            "net_udp_bind_fd" | "net_udp_bind_options_fd" | "net_udp_connect_fd" => {
                 let Some(rname) = self.instantiate_enum("Result", &[CTy::I64, CTy::Str]) else {
                     self.err("LX0250", "内建 `Result<i64, str>` 实例化失败", span);
                     return ("0".to_string(), Some(CTy::Unit));
@@ -44505,6 +44660,28 @@ static void __N___clear(__N__ *m) {
                     None => ("0".to_string(), Some(CTy::I32)),
                 };
                 let p = self.coerce(&pt, &CTy::I32, p);
+                if name == "net_udp_bind_options_fd" {
+                    let (ra, rat) = match args.get(2) {
+                        Some(a) => self.expr_expect(a, Some(CTy::I32)),
+                        None => ("0".to_string(), Some(CTy::I32)),
+                    };
+                    let ra = self.coerce(&rat, &CTy::I32, ra);
+                    let (rp, rpt) = match args.get(3) {
+                        Some(a) => self.expr_expect(a, Some(CTy::I32)),
+                        None => ("0".to_string(), Some(CTy::I32)),
+                    };
+                    let rp = self.coerce(&rpt, &CTy::I32, rp);
+                    return (
+                        format!(
+                            "__extension__ ({{ lx_str _nh = {h}; int32_t _np = {p}; int32_t _nra = {ra}; int32_t _nrp = {rp}; \
+                             int64_t _nfd = -1; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                             int32_t _nc = lx_net_udp_bind_options(_nh, _np, _nra, _nrp, &_nfd, &_nm); {rname} _nr; \
+                             if (_nc == 0) {{ _nr.tag = 0; _nr.u.Ok.f0 = _nfd; }} \
+                             else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                        ),
+                        Some(CTy::Named(rname)),
+                    );
+                }
                 let call = if name == "net_udp_bind_fd" {
                     "lx_net_udp_bind"
                 } else {
@@ -45841,15 +46018,34 @@ static void __N___clear(__N__ *m) {
             None => ("0".to_string(), Some(CTy::I32)),
         };
         let p = self.coerce(&pt, &CTy::I32, p);
-        let call = if name == "net_connect_fd" {
-            "lx_net_connect"
+        let is_listen_opts = name == "net_listen_options_fd";
+        let (opts_decl, call) = if is_listen_opts {
+            let (ra, rat) = match args.get(2) {
+                Some(a) => self.expr_expect(a, Some(CTy::I32)),
+                None => ("0".to_string(), Some(CTy::I32)),
+            };
+            let ra = self.coerce(&rat, &CTy::I32, ra);
+            let (rp, rpt) = match args.get(3) {
+                Some(a) => self.expr_expect(a, Some(CTy::I32)),
+                None => ("0".to_string(), Some(CTy::I32)),
+            };
+            let rp = self.coerce(&rpt, &CTy::I32, rp);
+            (
+                format!(" int32_t _nra = {ra}; int32_t _nrp = {rp};"),
+                "lx_net_listen_options(_nh, _np, _nra, _nrp, &_nfd, &_nm)".to_string(),
+            )
         } else {
-            "lx_net_listen"
+            let call = if name == "net_connect_fd" {
+                "lx_net_connect"
+            } else {
+                "lx_net_listen"
+            };
+            (String::new(), format!("{call}(_nh, _np, &_nfd, &_nm)"))
         };
         (
             format!(
-                "__extension__ ({{ lx_str _nh = {h}; int32_t _np = {p}; int64_t _nfd = -1; lx_str _nm = (lx_str){{ NULL, 0 }}; \
-                 int32_t _nc = {call}(_nh, _np, &_nfd, &_nm); {rname} _nr; \
+                "__extension__ ({{ lx_str _nh = {h}; int32_t _np = {p};{opts_decl} int64_t _nfd = -1; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                 int32_t _nc = {call}; {rname} _nr; \
                  if (_nc == 0) {{ _nr.tag = 0; _nr.u.Ok.f0 = _nfd; }} \
                  else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
             ),
