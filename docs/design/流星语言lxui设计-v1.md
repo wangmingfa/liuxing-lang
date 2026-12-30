@@ -2632,3 +2632,13 @@ PROGRESS 293 引入 `glyph_scaled_cache` 时键只有（码点, 目标字号桶�
 - **gallery_demo 调度**：`gallery_on_tick` 空闲返回 `redraw=false, wait_ms=250`，仅复制提示状态变化时重绘；其余动画由运行时按相位驱动。
 - **验证**：真实窗口 gallery 按钮页（1240×860@2x，HUD 常显 + 30fps loading 弧线）稳定 CPU 约 5%–8%（原约 50%–70%），Spinner 页约 6%–8%；连续 `screencapture -l` 截帧确认弧线持续旋转、Spinner 高亮点轮转且位置/底图无残影；`gallery_demo -- --verify`、`lx check packages/lxui packages/lxpf`（244 passed）、`cargo test -p lx --test lxui --test platform_ffi`（132+1 passed）通过。踩坑记录见 `docs/pitfalls/lxui-animation-frame-perf-v1.md`。
 
+### 7.211 切换按钮（toggle）视觉与普通按钮区分：筛选芯片样式 + 选中标记 + 状态反馈
+
+用户反馈 gallery 的「切换按钮」与普通按钮看起来没区别（选中态 accent 实心、未选中 muted 实心底，仅颜色不同，且一样是 6px 圆角实心块）。现调整为筛选芯片/切换按钮样式：
+
+- **配色与形状**：选中态改为浅色强调填充（`theme.accent.alpha(0.16)`）+ 1px 强调色半透明边框（`accent.alpha(0.45)`）+ 强调色文字；未选中态改为透明底 + `theme.border` 描边 + `muted_foreground` 文字，不再使用 muted 实心底，和实心主按钮/灰底默认按钮明显区分。
+- **状态标记**：`paint_toggle` 接收 `&Widget`，在文字左侧固定绘制状态图标（选中为 `check`、未选中为 `circle`），`paint_icon` 与文字整体水平居中；选中态文字字重 600、未选中 400。
+- **交互状态**：内建 hover（选中加深填充/边框、未选中前景色提亮并加淡底）、pressed（进一步加深）、focus（外扩 2px `accent.alpha(0.55)` 焦点环）与 disabled（沿用运行时子树透明度）；`Widget::toggle` 补 `focusable = true`，使键盘 Tab/Space/Enter 路径可用。
+- **兼容**：`toggle_group` 内子 toggle 自动复用同一绘制，选中项以浅色填充+勾选标记高亮，外框与竖分隔线保持不变。
+- **验证**：gallery `--shot ... toggle` / `toggle_group` 截帧确认选中/未选中与分组视觉区分明显；`paint_demo` 更新像素断言（`toggle=220,230,252,255|255,255,255,255|230,230,233,255`）；`lx check packages/lxui` 227 passed、`gallery_demo -- --verify`、`cargo test -p lx --test lxui` 132 passed。
+
