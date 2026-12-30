@@ -494,6 +494,16 @@ pub fn viewport_lines_for_ed_expanded(ed: &Editor, height: f32): usize {
     return (avail / LINE_HEIGHT) as usize
 }
 
+/// 终端面板展开动画期间的编辑器行数：按「未扣终端独立岛占位」的编辑区高度计算，
+/// 保证打开过渡中底部行在收缩/裁剪前仍已渲染、关闭过渡中新增行随高度增长逐步露出。
+pub fn viewport_lines_for_ed_terminal_expanded(ed: &Editor, height: f32): usize {
+    let mut avail = base_content_height(height) - git_log_reserve(ed, height) - EDITOR_PAD * 2.0f32
+    if avail <= LINE_HEIGHT {
+        return 1usize
+    }
+    return (avail / LINE_HEIGHT) as usize
+}
+
 /// Git 日志在当前窗口高度下的最大可拖高度：给上方主编辑区保留 `MAIN_EDITOR_MIN_H`。
 pub fn git_log_resize_max(ed: &Editor, height: f32): f32 {
     let mut max_h = workspace_height(height) - terminal_reserve(ed) - ISLAND_GAP - MAIN_EDITOR_MIN_H

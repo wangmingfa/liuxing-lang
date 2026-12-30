@@ -171,6 +171,7 @@ use @view::sidebar::anim::sidebar_anim_fast_eligible
 use @view::layout::viewport_lines_for
 use @view::layout::viewport_lines_for_ed
 use @view::layout::viewport_lines_for_ed_expanded
+use @view::layout::viewport_lines_for_ed_terminal_expanded
 use @view::editor::input::inline_blame_hit_at
 use @view::editor::input::inline_blame_gesture_is_click
 use @view::layout::git_log_panel_hit
@@ -724,6 +725,7 @@ fn linc_render_custom_into(st: &mut LincState, width: f32, height: f32, scale: f
     let cur_scale = st.cur_scale
     let mut render_needed = false
     let term_visible_now = terminal_is_visible(&st.ed)
+    let term_visible_prev = st.last_term_visible
     if term_visible_now != st.last_term_visible {
         st.last_term_visible = term_visible_now
         render_needed = true
@@ -732,11 +734,16 @@ fn linc_render_custom_into(st: &mut LincState, width: f32, height: f32, scale: f
     let git_visible_now = st.ed.git_log_visible
     let git_visible_prev = st.last_git_log_visible
     let git_log_opening = git_visible_now && (linc_motion_active() || git_visible_now != git_visible_prev)
-    // 展开/收起 Git 日志面板只改变可见行数，保持代码滚动位置不动（动画期间与收起后都不主动拉回光标）。
+    let term_opening = term_visible_now && (linc_motion_active() || term_visible_now != term_visible_prev)
+    // 展开/收起终端岛与 Git 日志面板只改变可见行数，保持代码滚动位置不动
+    //（动画期间与收起后都不主动拉回光标；展开期间按未占位高度多渲染底部行，随高度收缩裁剪）。
     if git_log_opening {
         let next_lines = viewport_lines_for_ed_expanded(&st.ed, cur_h as f32)
         let _ = st.ed.set_viewport_lines_keep_scroll(next_lines)
-    } else if git_visible_now || git_visible_prev {
+    } else if term_opening {
+        let next_lines = viewport_lines_for_ed_terminal_expanded(&st.ed, cur_h as f32)
+        let _ = st.ed.set_viewport_lines_keep_scroll(next_lines)
+    } else if git_visible_now || git_visible_prev || term_visible_now || term_visible_prev {
         let next_lines = viewport_lines_for_ed(&st.ed, cur_h as f32)
         let _ = st.ed.set_viewport_lines_keep_scroll(next_lines)
     } else {
@@ -765,7 +772,7 @@ fn linc_render_custom_into(st: &mut LincState, width: f32, height: f32, scale: f
     let out = render_frame_motion_cached_hud(&st.ed, cur_w as f32, cur_h as f32, cur_scale, now_ms, &mut g_motion, &mut g_fstate, &mut * out, &hud_in)
     let _ = out
     st.sidebar_anim_finishing = false
-    if motion_before && !linc_motion_active() && st.ed.git_log_visible {
+    if motion_before && !linc_motion_active() && (st.ed.git_log_visible || terminal_is_visible(&st.ed)) {
         let final_lines = viewport_lines_for_ed(&st.ed, cur_h as f32)
         let changed = st.ed.set_viewport_lines_keep_scroll(final_lines)
         if changed {

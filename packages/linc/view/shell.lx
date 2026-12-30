@@ -217,10 +217,16 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
         let tw = main_island_width(ed, width)
         let term_bg = panel_background(&theme)
         // 整个终端岛（标签栏 + 内边距 + 正文画布）统一使用公共面板底色，与编辑区/侧栏一致。
-        ws_kids.push(single(ui`<boxed absolute left="${tx}" top="${tt}" w="${tw}" h="${term_h}" bg="${term_bg}" rounded="${ISLAND_RADIUS}"/>`))
+        // 打开/关闭与 Git 日志面板一样走声明式底边锚定高度展开：圆角岛背景放在
+        // 绝对定位子节点随当前高度 h_fill 伸缩，根容器无圆角 + overflow_hidden，
+        // 落稳后仍走 clip_direct 快路径；`island_dur` 在拖拽岛间隙时为 0ms 保持跟手。
         let mut term_kids: Vec<Widget> = Vec::new()
+        term_kids.push(single(ui`<boxed absolute left="0" top="0" w_fill="true" h_fill="true" bg="${term_bg}" rounded="${ISLAND_RADIUS}"/>`))
         term_kids.push(build_terminal_panel(ed, width, &theme))
-        ws_kids.push(single(ui`<container absolute left="${tx}" top="${tt}" w="${tw}" h="${term_h}">...${term_kids}</container>`))
+        let pb = tt + term_h
+        ws_kids.push(single(ui`<transition prop="height, top" duration="${island_dur}" enter="height=0 top=${pb}" enter_duration="170ms" exit="height=0 top=${pb}" exit_duration="170ms" easing="ease-out" key="906">
+            <container direction="column" absolute left="${tx}" top="${tt}" w="${tw}" h="${term_h}" p="0" gap="0" overflow_hidden="true">...${term_kids}</container>
+        </transition>`))
         let tsg = terminal_scrollbar_geom(ed, width, height)
         if tsg.max_scroll > 0i32 && (ed.scroll_hover == SCROLL_HOVER_TERMINAL || ed.scrollbar_hover == SCROLL_HOVER_TERMINAL) {
             let mut tsw = SCROLLBAR_W

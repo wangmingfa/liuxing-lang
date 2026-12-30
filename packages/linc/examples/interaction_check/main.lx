@@ -482,6 +482,7 @@ use linc::view::layout::SIDEBAR_MIN_W
 use linc::view::layout::terminal_island_body_height_for
 use linc::view::layout::terminal_panel_height
 use linc::view::layout::terminal_top_for
+use linc::view::layout::terminal_is_visible
 use linc::view::layout::main_content_height
 use linc::view::scroll::editor_scroll_height
 use linc::view::chrome::status::STATUS_SIDE_PAD
@@ -6121,6 +6122,72 @@ fn check_git_log_open_animation() {
     ed.cancel_async_jobs()
 }
 
+/// 终端独立岛开合动画回归：首次打开终端岛时同样走底边锚定的 `<transition>` 高度展开
+///（height 0→th、top pb→tt，170ms 落稳），上方编辑区同步压缩；关闭时退场幽灵向下收拢。
+fn check_terminal_open_animation() {
+    let w = 900.0f32
+    let h = 600.0f32
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/terminal-anim.lx", "one\ntwo\n")
+    assert(!terminal_is_visible(&ed))
+    let mut ms = view_motion_state_new()
+    let mut fs = frame_state_new()
+    let mut bmp = frame_bitmap_new()
+    let base = render_frame_motion_cached(&ed, w, h, 1.0f32, 1000i64, &mut ms, &mut fs, &mut bmp)
+    assert(base.redrawn && !view_motion_active(&ms))
+    let px = 750i64
+    let mx = 3i64
+    let theme = theme_for(ed.theme_name)
+    let pbg = panel_background(&theme)
+    let pbg_rgb = ((pbg.r * 255.0f32 + 0.5f32) as i64) * 65536i64 + ((pbg.g * 255.0f32 + 0.5f32) as i64) * 256i64 + (pbg.b * 255.0f32 + 0.5f32) as i64
+    let tt = terminal_top_for(&ed, h)
+    let th = terminal_panel_height(&ed)
+    let ws_h = workspace_height(h)
+    assert(tt + th == ws_h)
+    // 首次打开：第一帧必须进入在途动画（旧实现直接出现无过渡）。
+    ed.terminals[ed.terminal_active].visible = true
+    let enter0 = render_frame_motion_cached(&ed, w, h, 1.0f32, 1000i64, &mut ms, &mut fs, &mut bmp)
+    assert(enter0.redrawn && view_motion_active(&ms))
+    let early30 = render_frame_motion_cached(&ed, w, h, 1.0f32, 1030i64, &mut ms, &mut fs, &mut bmp)
+    assert(early30.redrawn && view_motion_active(&ms))
+    // 85ms：ease-out 进度 0.875；上方底边与终端岛顶边之间应保留缩小中的窗口底色间隙。
+    let p85 = 0.875f32
+    let upper85 = ws_h - p85 * (th + ISLAND_GAP)
+    let panel85 = ws_h - p85 * th
+    let y_mid = ((upper85 + panel85) * 0.5f32) as i64
+    let mid = render_frame_motion_cached(&ed, w, h, 1.0f32, 1085i64, &mut ms, &mut fs, &mut bmp)
+    assert(mid.redrawn && view_motion_active(&ms))
+    let bg_mid = frame_pixel_rgb(&bmp, mx, y_mid)
+    assert(frame_pixel_rgb(&bmp, px, y_mid) == bg_mid)
+    assert(bg_mid != pbg_rgb)
+    // 底边锚定：动画中途终端岛底部已在最终位置显示面板底色。
+    assert(frame_pixel_rgb(&bmp, px, (ws_h - 4.0f32) as i64) == pbg_rgb)
+    // 170ms 落稳：间隙回到最终位置，中途探针已被终端岛面板覆盖，静止帧不重绘。
+    let endf = render_frame_motion_cached(&ed, w, h, 1.0f32, 1200i64, &mut ms, &mut fs, &mut bmp)
+    assert(endf.redrawn && !view_motion_active(&ms))
+    let y_final_gap = (tt - ISLAND_GAP * 0.5f32) as i64
+    assert(frame_pixel_rgb(&bmp, px, y_final_gap) == frame_pixel_rgb(&bmp, mx, y_final_gap))
+    assert(frame_pixel_rgb(&bmp, px, y_mid) != bg_mid)
+    let idle = render_frame_motion_cached(&ed, w, h, 1.0f32, 1216i64, &mut ms, &mut fs, &mut bmp)
+    assert(!view_motion_active(&ms) && !idle.redrawn && idle.damaged == 0.0f32)
+    // 关闭：退场幽灵向下收拢，上方编辑区同步回弹。
+    ed.terminals[ed.terminal_active].visible = false
+    let close0 = render_frame_motion_cached(&ed, w, h, 1.0f32, 1232i64, &mut ms, &mut fs, &mut bmp)
+    assert(close0.redrawn && view_motion_active(&ms))
+    let p30 = 1.0f32 - (1.0f32 - 30.0f32 / 170.0f32) * (1.0f32 - 30.0f32 / 170.0f32) * (1.0f32 - 30.0f32 / 170.0f32)
+    let upper30 = ws_h - (1.0f32 - p30) * (th + ISLAND_GAP)
+    let panel30 = ws_h - (1.0f32 - p30) * th
+    let y_close = ((upper30 + panel30) * 0.5f32) as i64
+    let close30 = render_frame_motion_cached(&ed, w, h, 1.0f32, 1262i64, &mut ms, &mut fs, &mut bmp)
+    assert(close30.redrawn && view_motion_active(&ms))
+    assert(frame_pixel_rgb(&bmp, px, y_close) == frame_pixel_rgb(&bmp, mx, y_close))
+    let close_end = render_frame_motion_cached(&ed, w, h, 1.0f32, 1402i64, &mut ms, &mut fs, &mut bmp)
+    assert(close_end.redrawn && !view_motion_active(&ms))
+    assert(frame_pixel_rgb(&bmp, px, y_close) != frame_pixel_rgb(&bmp, mx, y_close))
+    let idle2 = render_frame_motion_cached(&ed, w, h, 1.0f32, 1418i64, &mut ms, &mut fs, &mut bmp)
+    assert(!view_motion_active(&ms) && !idle2.redrawn && idle2.damaged == 0.0f32)
+}
+
 fn check_git_log_status_button() {
     let w = 900.0f32
     let h = 600.0f32
@@ -8855,6 +8922,7 @@ fn main() {
     check_git_panels()
     check_async_blame_on_tab_close()
     check_git_log_open_animation()
+    check_terminal_open_animation()
     check_preview_integration()
     check_color_emoji_glyph()
     check_text_render_pixels()

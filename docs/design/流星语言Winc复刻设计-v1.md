@@ -1624,3 +1624,11 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **匹配优先级**：`tokens_all_match` 对每个非空搜索词依次尝试：① 大小写无关连续子串；② 词段首字母缩写——按文本开头、分隔符（`-`/`_`/`/`/`.`/空格/`:`/`@`/`+`）之后、camelCase 小写转大写边界取词首，例 `flt` 命中 `fix-last-time`、`fb` 命中 `fixBug`；③ 一般子序列逐字符匹配，例 `fx` 命中 `fix-last-time`。多词之间仍是顺序无关的 AND。
 - **高亮区间**：连续子串命中整段；缩写命中返回实际匹配到的词首字符区间（`fix-last-time` 的 `f`/`l`/`t` 三处）；一般子序列返回匹配到的逐字符区间；所有区间仍按起点排序并合并重叠/相邻区间。`token_match_spans` 优先检测子串，避免同时出现缩写高亮。
 - **回归**：`interaction_check::check_token_search` 增加 `flt`/`FLT`/`fx`/`fb`/`fltx`/`time flt` 及精确字节区间断言；`check_global_bar` 临时注入 `fix-last-time` 分支，断言 `flt` 搜索能列出该分支且菜单内容区出现 warning 暖色高亮像素。验证：`lx check packages/linc` 78 passed、`interaction_check=ok`、`lx fmt --check` 干净。
+
+## 125. 2026-12-30 终端独立岛首次打开过渡动画
+
+- **问题**：用户反馈 Linc 中首次打开终端没有过渡动画；终端独立岛在 `shell.lx` 里直接以最终 `top/height` 瞬时出现，与 Git 日志面板的底边锚定展开不一致，且主编辑岛背景/右列编辑区在终端打开时已经带 `height` 过渡，二者不同步。
+- **修复**：`view/shell.lx` 终端可见分支改为与 Git 日志同款声明式 `<transition prop="height, top" duration="${island_dur}" enter="height=0 top=${pb}" enter_duration="170ms" exit="height=0 top=${pb}" exit_duration="170ms" easing="ease-out" key="906">`，其中 `pb = tt + term_h = workspace_height(height)` 为底边；圆角岛背景移到内层 `overflow_hidden` 容器里的绝对定位 `<boxed w_fill h_fill rounded="${ISLAND_RADIUS}"/>` 子节点随高度伸缩（根无圆角，落稳仍走 `clip_direct` 快路径）；终端滚轮滚动条仍在壳层叠加。`island_dur` 在拖拽岛间隙时为 `0ms`，调整终端高度继续跟手。
+- **编辑区联动**：`view/layout.lx` 新增 `viewport_lines_for_ed_terminal_expanded(ed, height)`（按未扣终端占位计算行数，保留 Git 日志占位扣减）；`app.lx` 在 `linc_render_custom_into` 中终端展开期间按该函数多渲染底部行并保持滚动位置，动画落稳后（`motion_before && !linc_motion_active()`）与 Git 日志统一回填最终 `viewport_lines_for_ed` 行数并补一帧。
+- **回归**：`interaction_check::check_terminal_open_animation` 以 `render_frame_motion_cached` 断言首次打开第一帧 `view_motion_active` 为真；85ms 时上方底边与终端顶边间隙探针为窗口底色、底边已覆盖面板底色；170ms 落稳后间隙闭合、中途探针被面板覆盖、静止帧 `damaged==0`；关闭首帧 active、30ms 间隙探针为窗口底色、170ms 收拢且静止不重绘。
+- **验证**：`lx check packages/linc` 78 passed、`interaction_check=ok`、`lx fmt --check` 干净。
