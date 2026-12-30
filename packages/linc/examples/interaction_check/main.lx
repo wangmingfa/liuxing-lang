@@ -1688,6 +1688,29 @@ fn check_palette() {
     assert(palette_input_clear_kind_at(&ied, 900.0f32, 600.0f32, 100.0f32, 110.0f32) == 0i32)
     ied.palette_query = ""
     assert(palette_input_clear_kind_at(&ied, 900.0f32, 600.0f32, 682.0f32, 110.0f32) == 0i32)
+    // 清空按钮 hover 反馈：悬停态在按钮区域画出圆形底色并提亮图标。
+    ied.palette_query = "fix env"
+    ied.palette_caret = 7usize
+    ied.palette_sel_anchor = 7usize
+    ied.palette_clear_hover = 0i32
+    let pclear_off = render_frame(&ied, 900.0f32, 600.0f32, 1.0f32)
+    ied.palette_clear_hover = 1i32
+    let pclear_on = render_frame(&ied, 900.0f32, 600.0f32, 1.0f32)
+    let mut pclear_diff = 0i64
+    let mut pcdy = 96i64
+    while pcdy <= 124i64 {
+        let mut pcdx = 668i64
+        while pcdx <= 698i64 {
+            let ppi = ((pcdy * 900i64 + pcdx) * 4i64) as usize
+            if pclear_on.pixels[ppi] != pclear_off.pixels[ppi] || pclear_on.pixels[ppi + 1usize] != pclear_off.pixels[ppi + 1usize] || pclear_on.pixels[ppi + 2usize] != pclear_off.pixels[ppi + 2usize] {
+                pclear_diff = pclear_diff + 1i64
+            }
+            pcdx = pcdx + 1i64
+        }
+        pcdy = pcdy + 1i64
+    }
+    assert(pclear_diff > 20i64)
+    ied.palette_clear_hover = 0i32
     ied.palette_query = "fix env bug"
     ied.palette_caret = 11usize
     ied.palette_sel_anchor = 11usize
@@ -7505,6 +7528,28 @@ fn check_settings_dialog() {
     // 关闭下拉菜单，准备行内编辑测试。
     assert(ed.settings_select_scheme("linc"))
     let _ = ed.settings_search_set("保存")
+    // 设置搜索框清空按钮 hover 反馈：悬停态在按钮区域画出圆形底色并提亮图标。
+    ed.settings_search_clear_hover = false
+    let ss_clear_off = render_frame(&ed, 960.0f32, 640.0f32, 1.0f32)
+    ed.settings_search_clear_hover = true
+    let ss_clear_on = render_frame(&ed, 960.0f32, 640.0f32, 1.0f32)
+    let ss_cx = (sr.x + sr.w - 15.5f32) as i64
+    let ss_cy = (sr.y + sr.h * 0.5f32) as i64
+    let mut ss_diff = 0i64
+    let mut ssdy = ss_cy - 12i64
+    while ssdy <= ss_cy + 12i64 {
+        let mut ssdx = ss_cx - 12i64
+        while ssdx <= ss_cx + 12i64 {
+            let ssi = ((ssdy * 960i64 + ssdx) * 4i64) as usize
+            if ss_clear_on.pixels[ssi] != ss_clear_off.pixels[ssi] || ss_clear_on.pixels[ssi + 1usize] != ss_clear_off.pixels[ssi + 1usize] || ss_clear_on.pixels[ssi + 2usize] != ss_clear_off.pixels[ssi + 2usize] {
+                ss_diff = ss_diff + 1i64
+            }
+            ssdx = ssdx + 1i64
+        }
+        ssdy = ssdy + 1i64
+    }
+    assert(ss_diff > 20i64)
+    ed.settings_search_clear_hover = false
     let list_r = settings_list_rect(w, h)
     let row_x = list_r.x + SETTINGS_PAD
     let row_w = list_r.w - SETTINGS_PAD * 2.0f32
@@ -8443,6 +8488,27 @@ fn check_global_bar() {
         cdy = cdy + 1i64
     }
     assert(clear_diff > 5i64)
+    // 清空按钮 hover 反馈：指针移到清空按钮时置悬停态并画出圆形底色，移回文本区后清除。
+    assert(ged.global_menu_type_text("发"))
+    assert(ged.global_menu_update_hover(clr_x, click_cy, w, h))
+    assert(ged.global_menu.search_clear_hover && ged.global_menu.hover == -1i32)
+    let clear_hover_bmp = render_frame(&ged, w, h, 1.0f32)
+    let mut clear_hover_diff = 0i64
+    let mut chdy = (click_cy - 8.0f32) as i64
+    while chdy <= (click_cy + 8.0f32) as i64 {
+        let mut chdx = (clr_right - 14.0f32) as i64
+        while chdx <= (clr_right + 2.0f32) as i64 {
+            let chi = ((chdy * w as i64 + chdx) * 4i64) as usize
+            if clear_hover_bmp.pixels[chi] != clear_on_bmp.pixels[chi] || clear_hover_bmp.pixels[chi + 1usize] != clear_on_bmp.pixels[chi + 1usize] || clear_hover_bmp.pixels[chi + 2usize] != clear_on_bmp.pixels[chi + 2usize] {
+                clear_hover_diff = clear_hover_diff + 1i64
+            }
+            chdx = chdx + 1i64
+        }
+        chdy = chdy + 1i64
+    }
+    assert(clear_hover_diff > 5i64)
+    let _ = ged.global_menu_update_hover(click_x0 + 4.0f32, click_cy, w, h)
+    assert(!ged.global_menu.search_clear_hover)
     ged.global_menu.search_caret_on = true
     // 输入文字后光标像素落在文本末尾（不再是图标右侧固定位置）。
 

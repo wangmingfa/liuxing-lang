@@ -1314,6 +1314,11 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 st.ed.settings_close_hover = close_hover
                 changed = true
             }
+            let search_clear_hover = st.ed.settings_search.len() > 0usize && settings_search_clear_hit(ww, wh, mx, my)
+            if st.ed.settings_search_clear_hover != search_clear_hover {
+                st.ed.settings_search_clear_hover = search_clear_hover
+                changed = true
+            }
             let bar_hover = settings_scrollbar_hit_at(&st.ed, mx, my, ww, wh)
             if !st.settings_scroll_dragging && st.ed.settings_scrollbar_hover != bar_hover {
                 st.ed.settings_scrollbar_hover = bar_hover
@@ -1379,6 +1384,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                             if st.ed.settings_search_set("") {
                                 changed = true
                             }
+                            st.ed.settings_search_clear_hover = false
                         } else if st.ed.settings_focus_search() {
                             changed = true
                         }
@@ -1747,11 +1753,13 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                         if st.ed.palette_delete_all() {
                             changed = true
                         }
+                        st.ed.palette_clear_hover = 0i32
                     } else if clear_kind == 2i32 {
                         if st.ed.replace_text.len() > 0usize {
                             st.ed.replace_text = ""
                             changed = true
                         }
+                        st.ed.palette_clear_hover = 0i32
                     } else if input_kind == 1i32 {
                         if st.ed.palette_kind == PALETTE_PROJECT_REPLACE && st.ed.replace_field {
                             st.ed.replace_field = false
@@ -2222,6 +2230,14 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             }
             let move_chrome = chrome_hover_at_window(&st.ed, mx, my, cur_w as f32)
             if st.ed.set_chrome_hover(move_chrome) {
+                changed = true
+            }
+            let mut move_palette_clear = 0i32
+            if st.ed.is_palette_open() {
+                move_palette_clear = palette_input_clear_kind_at(&st.ed, cur_w as f32, cur_h as f32, mx, my)
+            }
+            if st.ed.palette_clear_hover != move_palette_clear {
+                st.ed.palette_clear_hover = move_palette_clear
                 changed = true
             }
             let move_tab = tab_hover_at(&st.ed, mx, my)

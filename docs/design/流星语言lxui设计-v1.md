@@ -2586,3 +2586,10 @@ PROGRESS 293 引入 `glyph_scaled_cache` 时键只有（码点, 目标字号桶�
 - **渲染**：`input_box_selected` 在文本/占位符 child 之后，当 `text.len() > 0 && config.clearable` 时追加一个 `w_fill` 弹性空白容器与 `close` 图标（尺寸 `config.icon_size`、颜色 `config.icon_color`），把清空按钮推到输入框右侧；组件只负责视觉，点击热区由宿主按同一几何接入。
 - **Linc 接入**：分支菜单搜索框（`tab_bar.lx::tab_menu_overlay` / `tab_menu_search_clear_hit`）在搜索非空时于文本右侧显示 16×16 圆角 `close` 按钮，点击走 `Editor::global_menu_search_click` → `global_menu_delete_all`；命令面板/项目替换（`palette.lx::palette_input_clear_kind_at`）按主/第二输入框右侧 24pt 热区清空对应查询；设置页搜索框（`settings.lx::settings_search_clear_hit`）命中右侧图标热区调用 `settings_search_set("")`并保持聚焦。
 - **回归**：`examples/form_control_demo` 增加默认 `clearable`、非空文本子节点数（4）与 `clearable=false` 不显示按钮断言；`interaction_check` 增加分支菜单清空按钮热区/点击/图标像素、palette 主输入框清空热区、设置搜索清空热区断言。验证：`lx check packages/lxui packages/linc` 302 passed、`form_control_demo=ok`、`interaction_check=ok`、`lx fmt --check` 干净。
+
+### 7.206 输入框清空按钮悬停反馈
+
+- **配置**：`form_control.lx::InputConfig` 新增 `clear_hover_bg: Color`（默认 `theme.foreground.alpha(0.18f32)`），0.18 不透明度保证深色背景上悬停圆形底色清晰可辨（原 0.10 太淡）与 `clear_hover_color: Color`（默认 `theme.foreground`），宿主可逐字段覆盖悬停底色与图标提亮色。
+- **渲染**：`input_box_selected` 签名在末尾新增 `clear_hovered: bool`；清空按钮改为 `clear_side = config.icon_size + 4.0f32` 的正方形圆角容器（`rounded(clear_side * 0.5f32)` 即圆形底），非悬停保持透明底与原 `icon_color`，悬停时设置背景 `clear_hover_bg`、`close` 图标改用 `clear_hover_color`。`dsl.lx` 的 `input_box(...)` 增加可选参数 `clear_hovered~: bool = false`，为真时委托 `input_box_selected`，保持旧调用兼容。
+- **Linc 接入**：分支菜单 `TabMenuState.search_clear_hover` 在 `update_hover` 中按 `tab_menu_search_clear_hit` 更新并驱动 16×16 圆角按钮背景/图标色（打开、关闭、输入/退格/全删时复位）；命令面板/项目替换 `Editor.palette_clear_hover`（0/1/2）由 `app.lx` 的普通 `MOUSE_MOVE` 按 `palette_input_clear_kind_at` 更新，清空或关闭时复位；设置页 `Editor.settings_search_clear_hover` 由设置弹窗 `MOUSE_MOVE` 按 `settings_search_clear_hit` 更新（仅搜索非空时生效），清空/关闭时复位。
+- **回归**：`examples/form_control_demo` 增加清空悬停默认色与 `input_box_selected(..., true)` 的容器底色/图标色断言（非悬停无底色）；`interaction_check` 增加分支菜单、palette 主输入框与设置搜索框在悬停前后的帧像素差异断言。验证：`lx check packages/lxui packages/linc` 302 passed、`form_control_demo=ok`、`interaction_check=ok`、`lx fmt --check` 干净。

@@ -26,6 +26,7 @@ use @color::Color
 use @form_control::InputConfig
 use @form_control::SelectConfig
 use @form_control::input_box as form_input_box
+use @form_control::input_box_selected as form_input_box_selected
 use @form_control::input_config_theme
 use @form_control::select_config_theme
 use @form_control::select_field as form_select_field
@@ -831,6 +832,7 @@ pub fn input_box(
     icon~: str = "",
     hovered~: bool = false,
     focused~: bool = false,
+    clear_hovered~: bool = false,
     config?: InputConfig,
     style?: Style,
 ): Widget {
@@ -838,7 +840,12 @@ pub fn input_box(
         Some(c) => c,
         None => input_config_theme(&Theme::dark()),
     }
-    return with_style(w = form_input_box(&cfg, text, placeholder, icon, hovered, focused), style = style)
+    let body = if clear_hovered {
+        form_input_box_selected(&cfg, text, placeholder, icon, hovered, focused, 0usize, 0usize, true)
+    } else {
+        form_input_box(&cfg, text, placeholder, icon, hovered, focused)
+    }
+    return with_style(w = body, style = style)
 }
 
 /// 配置化选择器字段（`select-field`）：自定义尺寸/对齐/底色/悬停/展开/焦点/箭头/禁用态样式。

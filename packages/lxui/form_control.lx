@@ -40,6 +40,9 @@ pub copy struct InputConfig {
     pub icon_color: Color,
     /// 内容非空时在输入框右侧显示清空按钮；默认 true，宿主可关闭。
     pub clearable: bool,
+    /// 清空按钮悬停背景与图标色（`clear_hovered` 为真时生效）。
+    pub clear_hover_bg: Color,
+    pub clear_hover_color: Color,
 }
 
 /// 按主题生成输入框默认配置（贴主题 token 的中性样式，宿主可逐字段覆盖）。
@@ -65,6 +68,8 @@ pub fn input_config_theme(theme: &Theme): InputConfig {
         selection_bg: theme.selection,
         icon_color: theme.muted_foreground,
         clearable: true,
+        clear_hover_bg: theme.foreground.alpha(0.18f32),
+        clear_hover_color: theme.foreground,
     }
 }
 
@@ -78,7 +83,7 @@ pub fn input_box(
     hovered: bool,
     focused: bool,
 ): Widget {
-    return input_box_selected(config, text, placeholder, icon, hovered, focused, 0usize, 0usize)
+    return input_box_selected(config, text, placeholder, icon, hovered, focused, 0usize, 0usize, false)
 }
 
 /// 带选区高亮的输入框皮肤：`sel_start..sel_end` 为 `text` 的 UTF-8 字节区间，
@@ -92,6 +97,7 @@ pub fn input_box_selected(
     focused: bool,
     sel_start: usize,
     sel_end: usize,
+    clear_hovered: bool,
 ): Widget {
     let mut bg = config.bg
     let mut border = config.border
@@ -148,9 +154,18 @@ pub fn input_box_selected(
         kids.push(Widget::text(Style::default().h(config.font_size), shown, config.font_size, color))
     }
     if text.len() > 0usize && config.clearable {
-        // 弹性占位把清空按钮推到输入框右侧；按钮只负责视觉，点击清空由宿主按同一几何接入。
+        // 弹性占位把清空按钮推到输入框右侧；按钮只负责视觉，点击清空与 hover 状态由宿主按同一几何接入。
         kids.push(Widget::container(Style::default().w_fill(), Vec::new()))
-        kids.push(Widget::icon("close", config.icon_size).text_color(config.icon_color))
+        let clear_side = config.icon_size + 4.0f32
+        let mut clear_style = Style::row().w(clear_side).h(clear_side).items_center().justify_center().rounded(clear_side * 0.5f32)
+        let mut clear_color = config.icon_color
+        if clear_hovered {
+            clear_style.background = Some(config.clear_hover_bg)
+            clear_color = config.clear_hover_color
+        }
+        let mut clear_kids: Vec<Widget> = Vec::new()
+        clear_kids.push(Widget::icon("close", config.icon_size).text_color(clear_color))
+        kids.push(Widget::container(clear_style, clear_kids))
     }
     return Widget::container(style, kids)
 }

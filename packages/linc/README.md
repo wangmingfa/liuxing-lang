@@ -405,3 +405,5 @@ EAD
 - **修复悬停内联 blame 提示导致终端抖动（2026-12-30）**：`view/shell.lx::build_shell_with_chrome` 改为始终返回固定形状根 stack（第 0 子节点为基础壳，设置/菜单/inline blame 提示/插件提示/palette/LSP 等覆盖层按原优先级追加为兄弟、互斥最多一个），不再在覆盖层激活时临时包新 root；避免 lxui `<transition>` 按节点路径派生的轨道身份因根路径变化而重建、使终端岛 `<transition key="906">` 在 git blame 悬停提示出现/消失时反复播放入场展开。`interaction_check::check_terminal_open_animation` 新增提示出现/移动/消失期间 `view_motion_active` 为假与终端顶边像素不变的回归。
 
 - **输入框清空按钮（clearable，2026-12-30）**：lxui `InputConfig.clearable` 默认开启；分支菜单搜索框（`tab_bar.lx::tab_menu_search_clear_hit` + `editor.lx::global_menu_search_click`）、命令面板/项目替换（`palette.lx::palette_input_clear_kind_at` + `app.lx`）、设置页搜索框（`settings.lx::settings_search_clear_hit` + `app.lx`）在内容非空时于输入框右侧显示 close 图标，点击清空并保持聚焦/搜索框状态；`interaction_check` 增加三处热区/点击/图标像素回归，设计稿见 §128。
+
+- **输入框清空按钮悬停反馈（2026-12-30）**：分支菜单 `TabMenuState.search_clear_hover`（`update_hover` 经 `tab_menu_search_clear_hit` 更新）、命令面板/项目替换 `Editor.palette_clear_hover`（`app.lx` 鼠标移动经 `palette_input_clear_kind_at` 更新）、设置搜索框 `Editor.settings_search_clear_hover`（设置弹窗鼠标移动经 `settings_search_clear_hit` 更新）共同驱动 lxui 输入框清空按钮的圆形悬停底色与图标提亮；清空/关闭/编辑查询时复位，设计稿见 §129。

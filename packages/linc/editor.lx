@@ -799,6 +799,8 @@ pub struct Editor {
     pub settings_scroll: f32,
     pub settings_view_h: f32,
     pub settings_close_hover: bool,
+    /// 设置搜索框右侧清空按钮悬停态。
+    pub settings_search_clear_hover: bool,
     pub settings_scrollbar_hover: bool,
     /// 设置弹窗导航/控件 hover 与字体下拉菜单状态。
     pub settings_nav_hover: i32,
@@ -862,6 +864,8 @@ pub struct Editor {
     pub palette_all: Vec<str>,
     pub palette_items: Vec<str>,
     pub palette_selected: usize,
+    /// 指针悬停的 palette 输入框清空按钮：0=无，1=主输入框，2=项目替换第二输入框。
+    pub palette_clear_hover: i32,
     /// 项目搜索命中（与 `palette_items` 等长并行）。
     pub search_hits: Vec<ProjectHit>,
     /// 项目替换的替换文本与焦点（false=查询框，true=替换框）。
@@ -1336,6 +1340,7 @@ impl Editor {
             settings_scroll: 0.0f32,
             settings_view_h: 800.0f32,
             settings_close_hover: false,
+            settings_search_clear_hover: false,
             settings_scrollbar_hover: false,
             settings_nav_hover: -1i32,
             settings_hover_control: 0i32,
@@ -1380,6 +1385,7 @@ impl Editor {
             palette_all: Vec::new(),
             palette_items: Vec::new(),
             palette_selected: 0usize,
+            palette_clear_hover: 0i32,
             search_hits: Vec::new(),
             replace_text: "",
             replace_field: false,
@@ -2802,6 +2808,7 @@ impl Editor {
         self.global_menu.search_selecting = false
         self.global_menu.search_caret_on = true
         self.global_menu.hover = -1i32
+        self.global_menu.search_clear_hover = false
         self.global_menu.scroll = 0.0f32
         return true
     }
@@ -2843,6 +2850,7 @@ impl Editor {
         self.global_menu.search_selecting = false
         self.global_menu.search_caret_on = true
         self.global_menu.hover = -1i32
+        self.global_menu.search_clear_hover = false
         self.global_menu.scroll = 0.0f32
         return true
     }
@@ -2872,6 +2880,7 @@ impl Editor {
         self.global_menu.search_selecting = false
         self.global_menu.search_caret_on = true
         self.global_menu.hover = -1i32
+        self.global_menu.search_clear_hover = false
         self.global_menu.scroll = 0.0f32
         return had
     }
@@ -3294,6 +3303,7 @@ impl Editor {
         let _ = self.close_tab_menu()
         self.settings_scroll = 0.0f32
         self.settings_close_hover = false
+        self.settings_search_clear_hover = false
         self.settings_scrollbar_hover = false
         self.settings_nav_hover = -1i32
         self.settings_font_menu_open = false
@@ -3315,6 +3325,7 @@ impl Editor {
         }
         self.settings_open = false
         self.settings_close_hover = false
+        self.settings_search_clear_hover = false
         self.settings_scrollbar_hover = false
         self.settings_nav_hover = -1i32
         self.settings_font_menu_open = false
@@ -4057,6 +4068,7 @@ impl Editor {
         self.palette_items = Vec::new()
         self.search_hits = Vec::new()
         self.palette_selected = 0usize
+        self.palette_clear_hover = 0i32
         return true
     }
 

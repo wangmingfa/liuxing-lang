@@ -268,6 +268,7 @@ fn palette_input_widget(
     sel_start: usize,
     sel_end: usize,
     has_content: bool,
+    clear_hovered: bool,
     theme: &Theme,
 ): Widget {
     let qfs = ui_text_size(14.0f32)
@@ -289,7 +290,7 @@ fn palette_input_widget(
     cfg.focus_border = theme.accent
     cfg.text_color = theme.foreground
     cfg.placeholder_color = theme.muted_foreground.alpha(0.70f32)
-    let box_w = input_box_selected(&cfg, text, placeholder, "", false, focused, sel_start, sel_end)
+    let box_w = input_box_selected(&cfg, text, placeholder, "", false, focused, sel_start, sel_end, clear_hovered)
     if !show_caret {
         return box_w
     }
@@ -402,12 +403,12 @@ pub fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme):
         sel_start = qprefix.len() + a
         sel_end = qprefix.len() + b
     }
-    kids.push(palette_input_widget(ed, qtext, qph, primary_focus, primary_focus, qprefix.len() + qcaret, sel_start, sel_end, ed.palette_query.len() > 0usize, theme))
+    kids.push(palette_input_widget(ed, qtext, qph, primary_focus, primary_focus, qprefix.len() + qcaret, sel_start, sel_end, ed.palette_query.len() > 0usize, ed.palette_clear_hover == 1i32, theme))
     if ed.palette_kind == PALETTE_PROJECT_REPLACE {
         let rprefix = if ed.replace_field { "> " } else { "  " }
         let rtext = rprefix + ed.replace_text
         let primary_focus = !ed.replace_field
-        kids.push(palette_input_widget(ed, rtext, "", !primary_focus, !primary_focus, rtext.len(), 0usize, 0usize, ed.replace_text.len() > 0usize, theme))
+        kids.push(palette_input_widget(ed, rtext, "", !primary_focus, !primary_focus, rtext.len(), 0usize, 0usize, ed.replace_text.len() > 0usize, ed.palette_clear_hover == 2i32, theme))
     }
     if ed.palette_kind == PALETTE_PROJECT_SEARCH || ed.palette_kind == PALETTE_PROJECT_REPLACE {
         let cs = if ed.search_case_sensitive { "ON" } else { "off" }

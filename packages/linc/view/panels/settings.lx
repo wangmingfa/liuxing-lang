@@ -113,7 +113,7 @@ use lxui::dsl::tabs
 use lxui::dsl::text
 use lxui::dsl::transition
 use lxui::font::text_width
-use lxui::form_control::input_box
+use lxui::form_control::input_box_selected
 use lxui::form_control::input_config_theme
 use lxui::form_control::select_config_theme
 use lxui::form_control::select_field
@@ -622,7 +622,7 @@ fn settings_push_search_box(card_kids: &mut Vec<Widget>, ed: &Editor, card: &Set
     cfg.text_color = theme.foreground
     cfg.placeholder_color = theme.muted_foreground.alpha(0.70f32)
     cfg.icon_color = theme.muted_foreground
-    let box_w = input_box(&cfg, ed.settings_search, "搜索命令", "search", false, ed.settings_search_focus)
+    let box_w = input_box_selected(&cfg, ed.settings_search, "搜索命令", "search", false, ed.settings_search_focus, 0usize, 0usize, ed.settings_search_clear_hover)
     card_kids.push(settings_box_at(sx, sy, sr.w, sr.h, box_w))
 }
 

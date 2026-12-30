@@ -8,6 +8,7 @@ use lxui::dsl::select_field
 use lxui::dsl::select_menu
 use lxui::dsl::single
 use lxui::form_control::input_box as form_input_box
+use lxui::form_control::input_box_selected as form_input_box_selected
 use lxui::form_control::input_config_theme
 use lxui::form_control::select_config_theme
 use lxui::form_control::select_field as form_select_field
@@ -39,6 +40,7 @@ fn main() {
     check(ic0.h == theme.control_height && ic0.radius == theme.radius && ic0.font_size == theme.font_size, "input defaults")
     check(ic0.border_w == 1.0f32 && same_color(ic0.border, theme.border) && same_color(ic0.focus_border, theme.accent), "input theme colors")
     check(ic0.clearable, "input clearable default true")
+    check(ic0.clear_hover_bg.a >= 0.15f32 && same_color(ic0.clear_hover_color, theme.foreground), "input clear hover defaults")
     let mut ic = ic0
     ic.w = 240.0f32
     ic.h = 36.0f32
@@ -64,6 +66,27 @@ fn main() {
     let hovered = form_input_box(&ic, "", "搜索命令", "search", true, false)
     let focused = form_input_box(&ic, "main.lx", "搜索命令", "search", false, true)
     check(normal.children.len() == 2usize && focused.children.len() == 4usize, "input children with clear")
+    // 清空按钮 hover 态：容器显示悬停底色，图标改用提亮前景色；非悬停态无底色。
+    let mut has_idle_bg = false
+    match &focused.children[3usize].style.background {
+        Some(_) => { has_idle_bg = true },
+        None => {},
+    }
+    check(!has_idle_bg && focused.children[3usize].children.len() == 1usize, "input clear idle style")
+    match &focused.children[3usize].children[0usize].text_color {
+        Some(c) => check(same_color(c, ic.icon_color), "input clear idle icon color"),
+        None => check(false, "input clear idle icon color missing"),
+    }
+    let hover_clear = form_input_box_selected(&ic, "main.lx", "搜索命令", "search", false, true, 0usize, 0usize, true)
+    check(hover_clear.children.len() == 4usize, "input clear hover children")
+    match &hover_clear.children[3usize].style.background {
+        Some(c) => check(same_color(c, ic.clear_hover_bg), "input clear hover bg"),
+        None => check(false, "input clear hover bg missing"),
+    }
+    match &hover_clear.children[3usize].children[0usize].text_color {
+        Some(c) => check(same_color(c, ic.clear_hover_color), "input clear hover icon color"),
+        None => check(false, "input clear hover icon color missing"),
+    }
     match &normal.style.width {
         Sizing::Fixed(v) => check(v == 240.0f32, "input fixed width"),
         _ => check(false, "input width kind"),

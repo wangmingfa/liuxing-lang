@@ -293,6 +293,8 @@ pub struct TabMenuState {
     pub search_selecting: bool,
     /// 搜索框光标当前亮显（每 CURSOR_BLINK_MS 翻转；输入/打开时重置为亮）。
     pub search_caret_on: bool,
+    /// 指针是否悬停在搜索框右侧清空按钮上（渲染悬停底色并提亮图标）。
+    pub search_clear_hover: bool,
     /// 菜单滚动条交互状态（悬停高亮 / 拖拽抓取，由 lxui 滚动条状态机维护，paint 按 active 加宽提亮）。
     pub scrollbar: ScrollbarInteraction,
 }
@@ -311,6 +313,7 @@ pub fn tab_menu_state_new(): TabMenuState {
         search_sel_anchor: 0usize,
         search_selecting: false,
         search_caret_on: true,
+        search_clear_hover: false,
         scrollbar: scrollbar_interaction_new(),
     }
 }
@@ -706,6 +709,7 @@ impl TabMenuState {
         self.search_sel_anchor = 0usize
         self.search_selecting = false
         self.search_caret_on = true
+        self.search_clear_hover = false
         self.scrollbar = scrollbar_interaction_new()
     }
 
@@ -723,6 +727,7 @@ impl TabMenuState {
         self.search_sel_anchor = 0usize
         self.search_selecting = false
         self.search_caret_on = true
+        self.search_clear_hover = false
         self.scrollbar = scrollbar_interaction_new()
         return true
     }
@@ -737,6 +742,11 @@ impl TabMenuState {
         let hg: ScrollbarGeometry? = None
         let over_track = scrollbar_interaction_track_hit(&vg, &hg, x, y)
         let mut changed = scrollbar_interaction_hover(&mut self.scrollbar, &vg, &hg, x, y)
+        let clear_hover = tab_menu_search_clear_hit(self.anchor_x, self.anchor_y, window_w, window_h, items, self.menu_w, self.search, x, y)
+        if clear_hover != self.search_clear_hover {
+            self.search_clear_hover = clear_hover
+            changed = true
+        }
         let mut hover = -1i32
         if !over_track && !self.scrollbar.dragging {
             let rect = tab_menu_rect_w(self.anchor_x, self.anchor_y, window_w, window_h, items, self.menu_w)
@@ -1169,8 +1179,14 @@ pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f3
         tk.push(single(ui`<boxed absolute left="${caret_x}" top="${caret_top}" w="1" h="14" bg="${caret_bg}"/>`))
         sk.push(single(ui`<container direction="stack" w_fill h="${fs}" gap="0">...${tk}</container>`))
         if menu.search.len() > 0usize {
-            // 有内容时在输入框右侧显示清空按钮（点击由 global_menu_search_click 命中清空）。
-            sk.push(single(ui`<container direction="row" w="16" h="16" items_center justify_center rounded="8"><icon src="close" size="12" text_color="${theme.muted_foreground}"/></container>`))
+            // 有内容时在输入框右侧显示清空按钮（点击由 global_menu_search_click 命中清空；悬停显示圆形底色并提亮图标）。
+            let mut clear_bg = theme.foreground.alpha(0.0f32)
+            let mut clear_color = theme.muted_foreground
+            if menu.search_clear_hover {
+                clear_bg = theme.foreground.alpha(0.18f32)
+                clear_color = theme.foreground
+            }
+            sk.push(single(ui`<container direction="row" w="16" h="16" items_center justify_center rounded="8" bg="${clear_bg}"><icon src="close" size="12" text_color="${clear_color}"/></container>`))
         }
         panel_kids.push(single(ui`<container direction="row" absolute left="${TAB_MENU_PAD}" top="${TAB_MENU_PAD}" w="${clip_w}" h="${TAB_MENU_SEARCH_BOX_H}" bg="${theme.accent.alpha(0.55f32)}" rounded="7" p="1">
             <container direction="row" w_fill h_fill pl="8" pr="8" gap="6" items_center rounded="6" bg="${theme.background}">...${sk}</container>

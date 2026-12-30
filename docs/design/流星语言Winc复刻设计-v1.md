@@ -1546,7 +1546,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 ## 114. 2026-12-29 命令面板/文件历史浮层层次感修复（阴影、描边与抬升底色）
 
 - **问题**：右键菜单「查看文件历史」以及其它复用 `build_palette_panel` 的浮层直接使用与编辑岛相同的 `panel_background` 底色，且无描边/阴影，浮在编辑器上方时与背景融为一体、缺少层次。
-- **修复**：`packages/linc/view/panels/palette.lx::build_palette_panel` 面板改用 `Style::column().bg(...).rounded(8).border(1, ...).shadow(24, 8, ...)`：暗色主题面板底色改为 `theme.surface.mix(&theme.foreground, 0.075f32)`（比编辑岛底色亮一档），1px 描边为 `theme.foreground.alpha(0.14f32)`，外阴影 `rgba(0,0,0,0.45)` 模糊 24、下移 8；亮色主题保持 `theme.surface` 白底、`alpha(0.10)` 描边与 `rgba(0,0,0,0.20)` 柔和阴影。修复覆盖命令面板、快速打开、项目搜索/替换、Git 差异/历史/状态等所有 palette 浮层。
+- **修复**：`packages/linc/view/panels/palette.lx::build_palette_panel` 面板改用 `Style::column().bg(...).rounded(8).border(1, ...).shadow(24, 8, ...)`：暗色主题面板底色改为 `theme.surface.mix(&theme.foreground, 0.075f32)`（比编辑岛底色亮一档），1px 描边为 `theme.foreground.alpha(0.14f32)`，外阴影 `rgba(0,0,0,0.45)` 模糊 24、下移 8；亮色主题保持 `theme.surface` 白底、`alpha(0.18)` 描边与 `rgba(0,0,0,0.20)` 柔和阴影。修复覆盖命令面板、快速打开、项目搜索/替换、Git 差异/历史/状态等所有 palette 浮层。
 - **回归**：`interaction_check::check_palette` 新增像素断言：暗色主题下历史面板内部底色比编辑岛亮、右缘 1px 描边比面板底色亮、紧邻外侧投影比原底色暗且向外衰减、底部投影同样可见。验证：`lx check packages/linc` 77 passed、`interaction_check=ok`、`model_check=ok`、`lx fmt --check` 干净。
 
 ## 115. 2026-12-29 命令面板/文件历史长文本按面板宽度省略防溢出
@@ -1653,3 +1653,9 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **lxui 配置**：`packages/lxui/form_control.lx::InputConfig` 新增 `clearable: bool`（默认 `true`）；`input_box_selected` 在文本非空且 `clearable` 为真时，在文本后追加 `w_fill` 弹性占位与右侧 `close` 图标，组件只负责视觉，点击由宿主接入。`packages/lxui/examples/form_control_demo` 增加默认值、非空子节点数与 `clearable=false` 断言。
 - **Linc 三个输入框接入**：① 分支菜单搜索框 `tab_bar.lx::tab_menu_overlay` 在 `menu.search.len()>0` 时于文本 stack 后显示 16×16 圆角 close 按钮，新增 `tab_menu_search_clear_hit` 按同一右侧内边距算热区；`editor.lx::global_menu_search_click` 优先判定清空热区并调用 `global_menu_delete_all`。② 命令面板/项目替换在 `palette.lx::palette_input_clear_kind_at` 中按主/第二输入框右侧 24pt 热区返回 1/2，`palette_input_widget` 依据实际查询/替换文本非空设置 `cfg.clearable`，`app.lx` 命中热区清空主查询（退出替换字段聚焦）或第二输入框。③ 设置页搜索框复用 `input_box`，`settings.lx::settings_search_clear_hit` 按 `pad_right=9`、`icon_size=13` 推导热区，`app.lx` 命中时调用 `settings_search_set("")` 并保持聚焦。
 - **回归**：`interaction_check::check_global_bar` 增加分支清空按钮热区、点击后 search/caret/选区复位与图标像素断言；`check_palette` 增加主输入框清空热区（有内容命中、空内容不命中、中间/左侧不命中）；`check_settings_dialog` 增加设置搜索清空热区断言。验证：`lx check packages/lxui packages/linc` 302 passed、`form_control_demo=ok`、`interaction_check=ok`。
+
+## 129. 2026-12-30 输入框清空按钮悬停反馈
+
+- **lxui 基础**：`InputConfig` 增加 `clear_hover_bg`（默认 `theme.foreground.alpha(0.18f32)`），0.18 不透明度保证深色背景上悬停圆形底色清晰可辨（原 0.10 太淡）与 `clear_hover_color`（默认 `theme.foreground`）；`input_box_selected` 新增 `clear_hovered: bool` 末尾参数，把 `close` 图标包进 `icon_size+4` 的圆形圆角容器，悬停时显示底色并提亮图标色；DSL `input_box(...clear_hovered~: bool=false)` 保持兼容。
+- **Linc 三处输入框**：① 分支菜单 `TabMenuState.search_clear_hover` 由 `update_hover` 用 `tab_menu_search_clear_hit` 计算（悬停清空按钮时行 hover 保持 `-1`），`tab_menu_overlay` 按状态切换 16×16 容器背景 `alpha(0.18)` 与图标色 `muted_foreground→foreground`，打开/关闭/编辑查询时复位；② 命令面板/项目替换新增 `Editor.palette_clear_hover`（0/1/2），`app.lx` 普通 `MOUSE_MOVE` 在 palette 打开时按 `palette_input_clear_kind_at` 更新，主/第二输入框清空及 `close_palette` 时复位；③ 设置页新增 `Editor.settings_search_clear_hover`，设置弹窗 `MOUSE_MOVE` 在搜索非空时按 `settings_search_clear_hit` 更新，点击清空或关闭设置时复位。
+- **回归**：`form_control_demo` 校验清空 hover 默认配置与三态渲染样式；`interaction_check::check_global_bar` 断言 `global_menu_update_hover` 命中清空按钮时置位且行 hover 为 `-1`、悬停帧在清空区像素变化、移回文本区清除；`check_palette`/`check_settings_dialog` 对比 `clear_hover` 开关前后的清空按钮区域帧像素差异。验证：`lx check packages/lxui packages/linc` 302 passed、`form_control_demo=ok`、`interaction_check=ok`、`lx fmt --check` 干净。
