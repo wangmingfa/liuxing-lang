@@ -64,6 +64,12 @@ pub extern fn window_width(window: Ptr<()>): i32;
 #[ffi(symbol = "lxpf_window_height", borrow = ["window"])]
 pub extern fn window_height(window: Ptr<()>): i32;
 
+/// 查询窗口是否正处于平台自跟踪的边缘缩放拖动中（macOS 返回 1，其余平台 0）。
+/// 宿主可在拖动期间暂停全量重绘，让 CoreAnimation 拉伸上一帧保持窗口跟手，
+/// 松手后再渲染一次最终清晰帧。
+#[ffi(symbol = "lxpf_window_resize_dragging", borrow = ["window"])]
+pub extern fn window_resize_dragging(window: Ptr<()>): i32;
+
 /// 动态移动窗口到屏幕坐标 `(x, y)`（窗口外框左上角，原点为主屏左上角，y 向下）。
 /// 返回 0 成功，-1 失败或非 macOS。
 #[ffi(symbol = "lxpf_window_set_position", borrow = ["window"])]

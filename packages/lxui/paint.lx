@@ -55,6 +55,7 @@ use @raster::fill_circle
 use @raster::fill_path
 use @raster::fill_rect
 use @raster::fill_rounded_rect
+use @raster::stroke_rounded_rect
 use @raster::stroke_line
 use @scrollbar::SCROLLBAR_HOVER_WIDTH
 use @scrollbar::SCROLLBAR_WIDTH
@@ -326,6 +327,11 @@ fn stroke_box(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, width: f32, colo
         fill_rect(&mut * bmp, &bot, color)
         fill_rect(&mut * bmp, &left, color)
         fill_rect(&mut * bmp, &right, color)
+        return
+    }
+    if corners_uniform(corners) && corners.top_left > 0.0f32 && width <= corners.top_left {
+        // 等圆角矩形描边：四直段 + 四角块 SDF，避免 fill_path 对整块面板包围盒做路径扫描。
+        stroke_rounded_rect(&mut * bmp, rect, corners.top_left, width, color)
         return
     }
     let mut p = Path::new()

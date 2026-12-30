@@ -220,6 +220,132 @@ pub fn fill_rounded_rect(bmp: &mut Bitmap, rect: &Rect, radius: f32, color: Colo
     }
 }
 
+fn rounded_rect_cov(px: f32, py: f32, rect: &Rect, r0: f32): f32 {
+    let max_r = (if rect.width < rect.height { rect.width } else { rect.height }) / 2.0f32
+    let mut r = r0
+    if r < 0.0f32 { r = 0.0f32 }
+    if r > max_r { r = max_r }
+    let hx = rect.width / 2.0f32
+    let hy = rect.height / 2.0f32
+    let cx = rect.x + hx
+    let cy = rect.y + hy
+    let qx = (px - cx).abs() - (hx - r)
+    let qy = (py - cy).abs() - (hy - r)
+    let ax = if qx > 0.0f32 { qx } else { 0.0f32 }
+    let ay = if qy > 0.0f32 { qy } else { 0.0f32 }
+    let outside = (ax * ax + ay * ay).sqrt()
+    let m = if qx > qy { qx } else { qy }
+    let inside = if m < 0.0f32 { m } else { 0.0f32 }
+    return clamp01(0.5f32 - (outside + inside - r))
+}
+
+/// 抗锯齿圆角描边快速路径：四边直段走整块矩形填充，仅四个 r×r 角块做 SDF。
+/// 取代通用路径填充（stroke_box 的环形 path 会按整个面板包围盒分配覆盖率并逐行扫全部边，
+/// 大面板 1px 圆角边框也能耗掉上百毫秒）。
+pub fn stroke_rounded_rect(bmp: &mut Bitmap, rect: &Rect, radius: f32, width: f32, color: Color) {
+    if rect.is_empty() || width <= 0.0f32 || color.a <= 0.0f32 {
+        return
+    }
+    let bw = bmp.width
+    let bh = bmp.height
+    let max_r = (if rect.width < rect.height { rect.width } else { rect.height }) / 2.0f32
+    let mut r = radius
+    if r < 0.0f32 { r = 0.0f32 }
+    if r > max_r { r = max_r }
+    if r <= 0.0f32 {
+        let w = if width > max_r { max_r } else { width }
+        fill_rect(&mut * bmp, &Rect::new(rect.x, rect.y, rect.width, w), color)
+        fill_rect(&mut * bmp, &Rect::new(rect.x, rect.bottom() - w, rect.width, w), color)
+        fill_rect(&mut * bmp, &Rect::new(rect.x, rect.y, w, rect.height), color)
+        fill_rect(&mut * bmp, &Rect::new(rect.right() - w, rect.y, w, rect.height), color)
+        return
+    }
+    if width > r {
+        // 粗边框（width > 半径）：四角直段快路径不再完整，按整个包围盒做双重 SDF。
+        // 正常 stroke_box 只在 width <= r 时走本函数，该分支仅保证独立调用正确。
+        let inner = rect.inset(width, width)
+        let inner_r = r - width
+        let has_inner = inner.width > 0.0f32 && inner.height > 0.0f32
+        let mut x0 = imax(0, rect.x.floor() as i32)
+        let mut y0 = imax(0, rect.y.floor() as i32)
+        let mut x1 = imin(bw, rect.right().ceil() as i32)
+        let mut y1 = imin(bh, rect.bottom().ceil() as i32)
+        if x0 < bmp.clip_x0 { x0 = bmp.clip_x0 }
+        if y0 < bmp.clip_y0 { y0 = bmp.clip_y0 }
+        if x1 > bmp.clip_x1 { x1 = bmp.clip_x1 }
+        if y1 > bmp.clip_y1 { y1 = bmp.clip_y1 }
+        let mut py = y0
+        while py < y1 {
+            let fy = py as f32 + 0.5f32
+            let mut px = x0
+            while px < x1 {
+                let fx = px as f32 + 0.5f32
+                let oc = rounded_rect_cov(fx, fy, rect, r)
+                let ic = if has_inner { rounded_rect_cov(fx, fy, &inner, inner_r) } else { 0.0f32 }
+                let cov = clamp01(oc - ic)
+                if cov > 0.0f32 {
+                    bmp.blend_pixel(px, py, color, cov)
+                }
+                px = px + 1
+            }
+            py = py + 1
+        }
+        return
+    }
+    let w = width
+    // 四条直边：避开四角 r×r 区域，与角块不重叠。
+    let mid_w = rect.width - 2.0f32 * r
+    let mid_h = rect.height - 2.0f32 * r
+    if mid_w > 0.0f32 {
+        fill_rect(&mut * bmp, &Rect::new(rect.x + r, rect.y, mid_w, w), color)
+        fill_rect(&mut * bmp, &Rect::new(rect.x + r, rect.bottom() - w, mid_w, w), color)
+    }
+    if mid_h > 0.0f32 {
+        fill_rect(&mut * bmp, &Rect::new(rect.x, rect.y + r, w, mid_h), color)
+        fill_rect(&mut * bmp, &Rect::new(rect.right() - w, rect.y + r, w, mid_h), color)
+    }
+    let inner = rect.inset(w, w)
+    let inner_r = r - w
+    let has_inner = inner.width > 0.0f32 && inner.height > 0.0f32
+    // 四个角块仅 r×r 面积做双重 SDF 覆盖率（通常 24×24 物理像素）。
+    let mut ci = 0usize
+    while ci < 4usize {
+        let mut bx = rect.x
+        let mut by = rect.y
+        if ci == 1usize || ci == 3usize {
+            bx = rect.right() - r
+        }
+        if ci == 2usize || ci == 3usize {
+            by = rect.bottom() - r
+        }
+        let mut x0 = imax(0, bx.floor() as i32)
+        let mut y0 = imax(0, by.floor() as i32)
+        let mut x1 = imin(bw, (bx + r).ceil() as i32)
+        let mut y1 = imin(bh, (by + r).ceil() as i32)
+        if x0 < bmp.clip_x0 { x0 = bmp.clip_x0 }
+        if y0 < bmp.clip_y0 { y0 = bmp.clip_y0 }
+        if x1 > bmp.clip_x1 { x1 = bmp.clip_x1 }
+        if y1 > bmp.clip_y1 { y1 = bmp.clip_y1 }
+        let mut py = y0
+        while py < y1 {
+            let fy = py as f32 + 0.5f32
+            let mut px = x0
+            while px < x1 {
+                let fx = px as f32 + 0.5f32
+                let oc = rounded_rect_cov(fx, fy, rect, r)
+                let ic = if has_inner { rounded_rect_cov(fx, fy, &inner, inner_r) } else { 0.0f32 }
+                let cov = clamp01(oc - ic)
+                if cov > 0.0f32 {
+                    bmp.blend_pixel(px, py, color, cov)
+                }
+                px = px + 1
+            }
+            py = py + 1
+        }
+        ci = ci + 1usize
+    }
+}
+
 /// 抗锯齿填充圆（SDF 近似覆盖）。
 pub fn fill_circle(bmp: &mut Bitmap, center: &Point, radius: f32, color: Color) {
     if radius <= 0.0f32 {

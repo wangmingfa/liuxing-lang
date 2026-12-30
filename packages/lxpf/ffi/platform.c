@@ -2347,6 +2347,16 @@ int32_t lxpf_window_width(void* window) {
 #endif
 }
 
+int32_t lxpf_window_resize_dragging(void* window) {
+#ifdef __APPLE__
+    (void)window;
+    return g_resize_edge != 0 ? 1 : 0;
+#else
+    (void)window;
+    return 0;
+#endif
+}
+
 int32_t lxpf_window_height(void* window) {
 #ifdef __APPLE__
     int32_t h = lxpf_content_dim(window, 0);
@@ -2544,9 +2554,11 @@ static int32_t lxpf_resize_apply(void* window, id event) {
         fr.size.width == now2.size.width && fr.size.height == now2.size.height) {
         return 0;
     }
-    /* 先切到 topLeft 再改 frame：setFrame:display: 会立即用旧位图绘制一次，
-     * 用 resize 会把旧帧拉伸一瞬；topLeft 保持原尺寸、不缩放。 */
-    lxpf_layer_set_gravity(window, "topLeft");
+    /* 缩放拖动期间宿主可能跳过逐帧全量重排/重绘，改为让 CoreAnimation 把上一帧
+     * 按新窗口尺寸拉伸呈现（contentsGravity="resize"）：setFrame 与窗口边框跟随
+     * 鼠标 60fps 更新，不会出现 topLeft 旧帧只占左上角导致右下露空白；松手后宿主
+     * 再补一帧清晰重绘。 */
+    lxpf_layer_set_gravity(window, "resize");
     ((void(*)(id, SEL, CGRect, BOOL))objc_msgSend)((id)window, sel_registerName("setFrame:display:"), fr, 1);
     lxpf_traffic_light_apply(window);
     g_resize_pending = 1;

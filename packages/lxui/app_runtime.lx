@@ -99,6 +99,7 @@ use lxpf::window::window_create
 use lxpf::window::window_destroy
 use lxpf::window::window_height
 use lxpf::window::window_is_active
+use lxpf::window::window_resize_dragging
 use lxpf::window::window_scale
 use lxpf::window::window_width
 
@@ -1166,7 +1167,7 @@ fn run_window_loop(cfg: WindowConfig) {
         if g_slots[0].animating && wait_ms > 16 {
             wait_ms = 16
         }
-        if running && (state_dirty || g_slots[0].animating) {
+        if running && (state_dirty || g_slots[0].animating) && window_resize_dragging(window) == 0 {
             let redrawn = if state_dirty {
                 render_slot_into(&mut g_slots[0], monotonic_ms())
             } else {
@@ -1346,7 +1347,7 @@ fn run_window_loop(cfg: WindowConfig) {
                 let _ = window_begin_drag(window)
             }
         }
-        if running && state_dirty {
+        if running && state_dirty && window_resize_dragging(window) == 0 {
             let redrawn = render_slot_into(&mut g_slots[0], monotonic_ms())
             if redrawn {
                 let mut partial_done = false

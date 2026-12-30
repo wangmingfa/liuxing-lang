@@ -501,7 +501,7 @@ pub fn build_find_files_panel(ed: &Editor, width: f32, height: f32, theme: &Them
     // 与编辑区 find_bar 同口径：不使用 .shadow()。模糊阴影的覆盖率蒙版按精确几何缓存，
     // 调整窗口尺寸时面板宽高每帧变化都会缓存未命中，逐像素重算 4 层圆角 SDF 造成数百毫秒慢帧；
     // 用 1px 边框 + 更亮的表面色区分浮层即可。
-    let panel_style = Style::stack().bg(panel_bg).rounded(12.0f32).border(1.0f32, border_color).overflow_hidden()
+    let panel_style = Style::stack().bg(panel_bg).rounded(12.0f32).border(1.0f32, border_color)
     let mut kids: Vec<Widget> = Vec::new()
     let px = panel.x
     let py = panel.y
