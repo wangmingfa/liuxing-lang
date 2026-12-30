@@ -1727,11 +1727,11 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **高度与滚动条**：Go to File 面板高度按结果数在 8~14 行之间伸缩（上限受 `height - 96` 与最小 140 约束）；结果超过可视行时列表改用 `lxui::dsl::scroll` 承载，`scroll_y` 传独立滚动偏移并显式 `scroll_extent` 指定完整内容高度，滚动条贴面板右缘 2pt、常态宽 6pt；`Editor` 新增 `palette_scroll_row` 与 `palette_scroll_hot`/`palette_scroll_dragging`/`palette_scroll_grab`，`view/panels/palette.lx` 新增 `palette_quick_scrollbar_geom/hover/press/drag/release` 复用 lxui `scrollbar_geom_vertical` 与 `ScrollbarInteraction` 状态机；`app.lx` palette 分支接入滚动条 hover、轨道按下/拖拽（`scroll_drag_mode=8`）与松开，滚动后选中项夹到可视范围，键盘 ↑↓ 仍自动调整滚动行；`palette_quick_open_row_at(_fields)` 与动态面板高度/行命中共用独立滚动几何。
 - **回归**：`interaction_check` 更新为 JetBrains 默认键位与双方案（命令面板 `⇧⌘A`、侧栏 `⌥B`、项目替换 `⇧⌘R`、快捷键 51 项），新增 `parse_file_query`/`file_basename`/`file_dir`/`file_match_flags`/文件名优先排序/多词过滤/空查询 MRU 顺序/`palette.lx:2:1` 打开已有标签并定位到 `cursor(line=1,col=0)`/Go to File 可见行命中（含 gap、越界、输入区）与 hover 渲染像素差异/点击第 2 行打开文件/`rank_paths_indexed` 大小写无关索引排序与缓存一致性断言；验证 `lx check packages/linc` 84 passed、`interaction_check=ok`、`lx fmt --check` 干净。同步 `packages/linc/README.md`、`.agents/TASKS.md`、`PROGRESS.md` 421。
 
-## 139. 2026-12-30 Source Control 提交区按钮缩小一档
+## 139. 2026-12-30 Source Control 提交区按钮缩小一档并改为固定宽度默认按钮
 
-- **按钮档位**：`view/sidebar/scm.lx::scm_commit_button_widget` 的「提交」「提交并推送」按钮从 lxui 默认 medium 档改为 `.small()` 小号档位（高度取主题 `control_height_sm=24`、12pt 字号、4px 圆角），与侧栏紧凑布局一致；不再使用默认 32pt 大按钮。
-- **几何同步**：`view/layout.lx` 将 `SCM_COMMIT_BUTTON_H` 26→24、`SCM_COMMIT_PANEL_H` 110→108，使按钮绘制高度、行容器高度、命中矩形与提交区占位一致。
-- **回归**：`interaction_check::check_scm_commit_panel` 增加 `SCM_COMMIT_BUTTON_H == 24` 及两按钮命中高度断言；`lx check packages/linc` 86 passed、`interaction_check=ok`、`lx fmt --check` 干净。
+- **按钮档位与类型**：`view/sidebar/scm.lx::scm_commit_button_widget` 的「提交」「提交并推送」按钮改用 lxui `.small()` 小号 **default** 按钮（不再是 primary 主按钮；高度取主题 `control_height_sm=24`、12pt 字号、4px 圆角），与侧栏紧凑布局一致。
+- **固定尺寸与几何同步**：`view/layout.lx` 新增 `SCM_COMMIT_BTN_W = 84`（侧栏过窄时等比收缩避免溢出），`scm_commit_button_rects` 改为固定宽度左对齐排布，不再按输入框宽度平分拉伸；同步 `SCM_COMMIT_BUTTON_H` 26→24、`SCM_COMMIT_PANEL_H` 110→108，使按钮绘制尺寸、行容器、命中矩形与提交区占位一致。
+- **回归**：`interaction_check::check_scm_commit_panel` 增加 `SCM_COMMIT_BUTTON_H == 24`、`SCM_COMMIT_BTN_W == 84`、固定宽度与左对齐起始位置断言；`lx check packages/linc` 86 passed、`interaction_check=ok`、`lx fmt --check` 干净。
 
 
 ## 140. 2026-12-30 暗色主题主色改为晴空蓝

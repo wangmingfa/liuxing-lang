@@ -28,6 +28,7 @@ use lxui::widget::Widget
 use @view::layout::SIDEBAR_ITEM_H
 use @view::layout::SCM_COMMIT_PANEL_H
 use @view::layout::SCM_COMMIT_INPUT_H
+use @view::layout::SCM_COMMIT_BTN_W
 use @view::layout::SCM_COMMIT_BUTTON_H
 use @view::layout::SCM_COMMIT_BTN_GAP
 use @view::layout::scm_commit_panel_top
@@ -216,8 +217,8 @@ pub fn scm_commit_byte_at(ed: &Editor, mx: f32, my: f32, height: f32): usize {
 }
 
 fn scm_commit_button_widget(label: str, w: f32, hovered: bool): Widget {
-    // 使用 lxui 小号按钮档位（24pt / 12pt 字号），比默认 medium 缩一档，避免侧栏底部按钮过大。
-    let mut btn = Widget::button(label, "primary").small()
+    // 使用 lxui 小号默认按钮档位（24pt / 12pt 字号），固定宽度不随侧栏拉伸。
+    let mut btn = Widget::button(label, "default").small()
     btn.style = Style::row().w(w).h(SCM_COMMIT_BUTTON_H).justify_center().items_center()
     // 悬停反馈由 lxui 按钮控件按 `hovered` 状态内置绘制，不再手写蒙层容器。
     btn.hovered = hovered

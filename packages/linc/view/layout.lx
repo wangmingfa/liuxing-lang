@@ -486,6 +486,7 @@ pub fn sidebar_items_top(): f32 {
 pub const SCM_COMMIT_PANEL_H: f32 = 108.0f32
 pub const SCM_COMMIT_INPUT_H: f32 = 60.0f32
 pub const SCM_COMMIT_BUTTON_H: f32 = 24.0f32
+pub const SCM_COMMIT_BTN_W: f32 = 84.0f32
 pub const SCM_COMMIT_PAD_X: f32 = 8.0f32
 pub const SCM_COMMIT_GAP: f32 = 6.0f32
 pub const SCM_COMMIT_BTN_GAP: f32 = 4.0f32
@@ -527,12 +528,15 @@ pub fn scm_commit_input_rect(ed: &Editor, height: f32): (f32, f32, f32, f32) {
     return (x, y, w, SCM_COMMIT_INPUT_H)
 }
 
-/// 提交 / 提交并推送按钮矩形 (x, y, w, h)，按输入框同宽平分。
+/// 提交 / 提交并推送按钮矩形 (x, y, w, h)，固定宽度左对齐排布（侧栏过窄时等比收缩避免溢出）。
 pub fn scm_commit_button_rects(ed: &Editor, height: f32): ((f32, f32, f32, f32), (f32, f32, f32, f32)) {
     let (ix, iy, iw, ih) = scm_commit_input_rect(ed, height)
-    let mut bw = (iw - SCM_COMMIT_BTN_GAP) * 0.5f32
-    if bw < 0.0f32 {
+    let mut bw = SCM_COMMIT_BTN_W
+    let max_bw = (iw - SCM_COMMIT_BTN_GAP) * 0.5f32
+    if max_bw < 0.0f32 {
         bw = 0.0f32
+    } else if bw > max_bw {
+        bw = max_bw
     }
     let by = iy + ih + SCM_COMMIT_GAP
     return ((ix, by, bw, SCM_COMMIT_BUTTON_H), (ix + bw + SCM_COMMIT_BTN_GAP, by, bw, SCM_COMMIT_BUTTON_H))

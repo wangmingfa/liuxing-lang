@@ -15,7 +15,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| Linc 提交区「提交」「提交并推送」按钮改用 lxui small 档位（24pt/12pt），SCM_COMMIT_BUTTON_H=24、SCM_COMMIT_PANEL_H=108，补命中高度断言；同步设计稿 §139、README、PROGRESS 440 | wangmingfa | main | 12-30 | 本提交 |
+| Linc 提交区「提交」「提交并推送」按钮改为 lxui small default 按钮，固定宽度 84pt 左对齐（不再用 primary/平分拉伸），SCM_COMMIT_BUTTON_H=24、SCM_COMMIT_PANEL_H=108，补尺寸与命中断言；同步设计稿 §139、README、PROGRESS 440 | wangmingfa | main | 12-30 | 本提交 |
 | 选择控件选中态对齐 Naive UI（勾/圆点/开关拇指/滑块内圆改白色或 accent 环）+ 运行时最终树选区同步修复 gallery 代码块拖选；验证截帧、lxui 227/132 测试；同步设计稿 §7.213、PROGRESS 432 | wangmingfa | main | 12-30 | 本提交 |
 | 单选框/复选框对齐修复：Check/Radio/Switch intrinsic 尺寸补齐 (16,16)/(36,20)，gallery choice_label 中文标签下移 1px；验证截帧对齐与 lxui 227/132 测试；同步设计稿 §7.212、PROGRESS 429 | wangmingfa | main | 12-30 | 本提交 |
 | toggle 切换按钮视觉区分：浅色强调填充/透明描边 + check/circle 状态标记 + hover/pressed/focus，Widget::toggle 可聚焦；更新 paint_demo/lxui 断言；同步设计稿 §7.211、README、PROGRESS 428 | wangmingfa | main | 12-30 | 本提交 |
