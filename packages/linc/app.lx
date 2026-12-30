@@ -200,6 +200,7 @@ use @view::layout::git_log_panel_hit
 use @git::git_abs_path
 use @view::hit_target::HitTarget
 use @palette::PALETTE_PROJECT_REPLACE
+use @palette::PALETTE_QUICK_OPEN
 use @view::panels::palette::palette_input_clear_kind_at
 use @view::panels::palette::palette_input_kind_at
 use @view::panels::palette::palette_panel_contains
@@ -1144,6 +1145,11 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             // 关掉后每帧缩放可保持实时重排且不拉伸旧帧；需要查找时重新按快捷键打开。
             if st.ed.find_files.open {
                 let _ = st.ed.close_find_files()
+            }
+            // Go to File 浮窗同样在窗口尺寸变化时立即关闭：列表滚动/圆角裁剪/输入框重排，
+            // 拖动缩放期间关掉可明显降低每帧绘制负担；需要时重新按快捷键打开。
+            if st.ed.palette_kind == PALETTE_QUICK_OPEN {
+                let _ = st.ed.close_palette()
             }
             render_needed = true
         }

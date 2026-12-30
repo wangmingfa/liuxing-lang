@@ -2668,3 +2668,7 @@ gallery 中单选框与复选框的文字与图标未对齐，原因有两层：
 
 为避免缩放拖动期间同时绘制「在文件中查找」悬浮窗（18 行结果列表 + 富文本预览）造成的重排绘制负担，`packages/linc/app.lx::linc_on_event` 在 `EVENT_RESIZE` 且 `cur_w/cur_h/cur_scale` 确实变化时调用 `st.ed.close_find_files()`（取消 `FF_TASK_SEARCH` 后台任务并清理 hover/confirm/IME 状态）；随后该帧只渲染常规主界面，保持实时重排且不拉伸旧帧。需要查找时重新按快捷键打开即可。验证：`lx check packages/linc` 86 passed、`interaction_check=ok`、`lx fmt --check` 通过。
 
+### 7.216 Go to File 缩放关闭、空槽位不画图标与去阴影
+
+按用户反馈修复 Go to File 三处问题：① `app.lx::linc_on_event` 的 `EVENT_RESIZE` 尺寸变化分支在关闭 Find in Files 之后，同样检测 `st.ed.palette_kind == PALETTE_QUICK_OPEN` 并调用 `close_palette()`，拖动窗口缩放期间立即关闭 Go to File 浮窗，避免列表滚动/圆角裁剪/输入框重排带来的卡顿；需要时重新按快捷键打开。② `view/widgets.lx::file_icon_slot_widget` 此前占位行传入空名仍进入 `else` 分支渲染 `file_icon_name("")` 的默认文件图标，导致空槽位出现一排只有图标没有文件名的行；现对 `mono/name` 均为空返回仅含不可见 `boxed 1×1` 子节点的 16×16 槽位（保持节点结构稳定但不落墨），空行不再有图标。③ `view/panels/palette.lx` 的 Go to File 面板不再应用 `.shadow(...)`，仅保留 1px 描边与圆角背景，去掉外层模糊阴影；其他 palette 类型不变。回归：`interaction_check` 新增空槽位图标槽像素等于面板背景的断言；无头 900×600 `--keys QuickOpen` 截图确认无占位图标、无外阴影；`lx check packages/linc` 86 passed、`interaction_check=ok`、`lx fmt --check` 通过。
+

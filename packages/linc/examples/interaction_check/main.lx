@@ -2132,6 +2132,9 @@ fn check_palette() {
         hy = hy + 1i64
     }
     assert(hover_diff > 1000i64)
+    // 空槽位/占位行不渲染任何文件图标：空行图标槽中心应等于面板背景色。
+    let empty_row_y = (rows_top + 3.0f32 * 28.0f32 + 14.0f32) as i64
+    assert(frame_pixel_rgb(&no_hover_frame, 218i64, empty_row_y) == frame_pixel_rgb(&no_hover_frame, 640i64, empty_row_y))
     assert(!mouse_ed.palette_click_quick_open(-1i32))
     assert(mouse_ed.palette_click_quick_open(1i32))
     assert(mouse_ed.palette_kind == PALETTE_NONE)

@@ -1759,3 +1759,11 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 - **调整**：`packages/linc/view/chrome/controls.lx::CHROME_TOGGLE_ICON_SIZE` 从 15.0f32 调整为 18.0f32。虽然与左侧「文件 / Git」分段滑块图标物理尺寸同为 15pt，但 `sidebar` 折线图标内部留白更多，视觉上仍偏小；放大到 18pt 后与左侧图标视觉体量接近。按钮容器仍为 `CHROME_TOGGLE_SIZE = 24`，命中与定位不变。
 - **回归**：`interaction_check::check_immersive_chrome` 断言 `CHROME_TOGGLE_ICON_SIZE == 18`。
+
+## 145. 2026-12-30 Go to File 缩放关闭、空行图标与阴影修复
+
+- **缩放关闭**：`app.lx::linc_on_event` 在 `EVENT_RESIZE` 且尺寸确实变化时，除关闭 Find in Files 外，若 `palette_kind == PALETTE_QUICK_OPEN` 则调用 `close_palette()` 立即关闭 Go to File 浮窗，降低拖动缩放绘制负担。
+- **空槽位图标**：`view/widgets.lx::file_icon_slot_widget` 对空槽位（`mono/name` 均为空）输出不可见占位子节点，不再渲染默认文件图标，消除「只有图标没有文件名」的空行。
+- **去阴影**：`view/panels/palette.lx` 仅 Go to File 面板去掉 `.shadow(24, 8, ...)`，保留描边/圆角/背景；其他命令面板保持原样。
+- **回归**：`interaction_check` 增加空槽位背景色断言；无头 `--keys QuickOpen` 截图核对；`lx check packages/linc`、`lx fmt --check` 通过。
+

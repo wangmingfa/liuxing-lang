@@ -1360,3 +1360,5 @@ env.sh                非交互 shell 的工具链路径
 
 445. **Linc 窗口缩放时自动关闭 Find in Files**：用户提出缩放窗口时关闭 Find in Files 以降低重绘负担；`packages/linc/app.lx::linc_on_event` 的 `EVENT_RESIZE` 分支在窗口宽/高/scale 发生变化时调用 `st.ed.close_find_files()`（取消 `FF_TASK_SEARCH` 后台任务并清理面板状态），使缩放拖动期间只绘制常规主界面，配合上一条恢复的 `topLeft` 不拉伸 + 逐帧重排重绘，避免查找结果列表与预览的昂贵重排；需要查找时重新按快捷键打开。验证：`lx check packages/linc` 86 passed、`interaction_check=ok`、`lx fmt --check` 通过；同步设计稿 §7.215、陷阱文档与 TASKS。
 
+446. **Go to File 缩放关闭 / 空行无图标 / 去阴影**：`app.lx` 的 `EVENT_RESIZE` 分支对 `PALETTE_QUICK_OPEN` 自动 `close_palette()` 防拖动缩放卡顿；`view/widgets.lx::file_icon_slot_widget` 对空槽位返回不可见占位，修复 Go to File 占位行显示默认图标的问题；`view/panels/palette.lx` 仅 Go to File 去除外阴影。`interaction_check` 新增空槽位像素断言，无头 QuickOpen 截图核对；验证 linc 86 / interaction_check / fmt；同步设计稿 §7.216、Winc §145、README、陷阱文档。
+

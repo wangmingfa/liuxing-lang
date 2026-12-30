@@ -15,6 +15,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| Go to File：EVENT_RESIZE 尺寸变化时自动 close_palette()；占位空槽位不再渲染默认文件图标；仅 Go to File 面板去掉外阴影；interaction_check 空槽位像素断言 + QuickOpen 无头截图；同步设计稿 §7.216 / Winc §145 / README / PROGRESS 446 | wangmingfa | main | 12-30 | 本提交 |
 | Linc 窗口尺寸变化（EVENT_RESIZE 尺寸确实变化）时自动 close_find_files() 取消搜索并关闭 Find in Files，降低缩放拖动绘制负担；验证 linc 86 / interaction_check；同步设计稿 §7.215、陷阱文档、PROGRESS 445 | wangmingfa | main | 12-30 | 本提交 |
 | 修复 Linc 窗口缩放整个界面被拉伸：恢复缩放改 frame 前 topLeft 不缩放旧帧，移除运行时拖动期跳过重绘门控、逐帧实时重排重绘（保留圆角描边快路径）；拖拽截帧验证无拉伸，同步陷阱文档/lxpf README/设计稿 §7.214/PROGRESS 444 | wangmingfa | main | 12-30 | 本提交 |
 | Linc 提交区「提交」「提交并推送」按钮改为 lxui small default 按钮，固定宽度 84pt 左对齐（不再用 primary/平分拉伸），SCM_COMMIT_BUTTON_H=24、SCM_COMMIT_PANEL_H=108，补尺寸与命中断言；同步设计稿 §139、README、PROGRESS 440 | wangmingfa | main | 12-30 | 本提交 |

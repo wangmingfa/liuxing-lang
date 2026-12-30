@@ -296,8 +296,13 @@ fn file_highlight_spans(spans: &mut Vec<TextSpan>, text: str, query: str, base_c
 /// 文件行图标位：始终是 16x16 容器包裹单个子节点（缩写文本或矢量图标）。
 /// 固定外层节点数，使 Go to File 同一个行槽位在文件类型切换时不会改变后续节点的绘制索引。
 fn file_icon_slot_widget(mono: str, name: str, theme: &Theme): Widget {
-    let color = file_icon_color(name, theme)
     let mut slot_kids: Vec<Widget> = Vec::new()
+    if mono.len() == 0usize && name.len() == 0usize {
+        // 空槽位/占位行：保留一个不可见子节点维持节点结构稳定，但不渲染任何文件图标。
+        slot_kids.push(single(ui`<boxed w="1" h="1"/>`))
+        return single(ui`<container direction="row" w="16" h="16" justify_center items_center>...${slot_kids}</container>`)
+    }
+    let color = file_icon_color(name, theme)
     if mono.len() > 0usize {
         let size = if mono.len() >= 3usize { 8.2f32 } else { 9.6f32 }
         let mut spans: Vec<TextSpan> = Vec::new()
