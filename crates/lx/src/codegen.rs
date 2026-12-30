@@ -48329,7 +48329,10 @@ static void __N___clear(__N__ *m) {
                     ));
                 }
                 // P1：浮点取整/三角/对数/指数与 NaN 判定。
-                "round" | "trunc" | "sin" | "cos" | "log" | "exp" if is_float => {
+                "round" | "trunc" | "sin" | "cos" | "log" | "exp" | "tan" | "asin" | "acos"
+                | "atan" | "log2" | "log10"
+                    if is_float =>
+                {
                     if !args.is_empty() {
                         self.err("LX0251", format!("`{name}` 不接受参数"), span);
                         return Some((arg, Some(recv)));
@@ -48340,6 +48343,12 @@ static void __N___clear(__N__ *m) {
                         "sin" => "sin",
                         "cos" => "cos",
                         "log" => "log",
+                        "tan" => "tan",
+                        "asin" => "asin",
+                        "acos" => "acos",
+                        "atan" => "atan",
+                        "log2" => "log2",
+                        "log10" => "log10",
                         _ => "exp",
                     };
                     let cfun = if recv == CTy::F32 {
@@ -48360,6 +48369,36 @@ static void __N___clear(__N__ *m) {
                     return Some((
                         format!("__extension__ ({{ {ct} _v = {arg}; (bool)(isnan(_v) != 0); }})"),
                         Some(CTy::Bool),
+                    ));
+                }
+                "is_finite" | "is_infinite" if is_float => {
+                    if !args.is_empty() {
+                        self.err("LX0251", format!("`{name}` 不接受参数"), span);
+                        return Some((arg, Some(recv)));
+                    }
+                    let cfun = if name == "is_finite" {
+                        "isfinite"
+                    } else {
+                        "isinf"
+                    };
+                    return Some((
+                        format!("__extension__ ({{ {ct} _v = {arg}; (bool)({cfun}(_v) != 0); }})"),
+                        Some(CTy::Bool),
+                    ));
+                }
+                "atan2" if is_float => {
+                    if args.len() != 1 {
+                        self.err("LX0251", "`atan2` 需要 1 个参数", span);
+                        return Some((arg, Some(recv)));
+                    }
+                    let (o, ot) = self.expr_expect(&args[0], Some(recv.clone()));
+                    let o = self.coerce(&ot, &recv, o);
+                    let cfun = if recv == CTy::F32 { "atan2f" } else { "atan2" };
+                    return Some((
+                        format!(
+                            "__extension__ ({{ {ct} _v = {arg}; {ct} _w = {o}; {cfun}(_v, _w); }})"
+                        ),
+                        Some(recv),
                     ));
                 }
                 "abs" => {
@@ -48671,7 +48710,7 @@ static void __N___clear(__N__ *m) {
                         Some(recv),
                     ));
                 }
-                "count_ones" | "leading_zeros" => {
+                "count_ones" | "leading_zeros" | "trailing_zeros" => {
                     if !args.is_empty() {
                         self.err("LX0251", format!("`{name}` 不接受参数"), span);
                         return Some((arg, Some(recv)));
@@ -48679,19 +48718,57 @@ static void __N___clear(__N__ *m) {
                     let ct = recv.c();
                     let uct = int_uc_type(&recv);
                     let bits = int_bits(&recv);
-                    let body = if name == "count_ones" {
-                        format!("(uint32_t)__builtin_popcountll((uint64_t)({uct})_v)")
-                    } else {
-                        format!(
-                            "uint64_t _u = (uint64_t)({uct})_v; \
-                             (uint32_t)((_u == 0) ? {bits}u \
-                             : (uint32_t)(__builtin_clzll(_u) - {}))",
-                            64 - bits
-                        )
+                    let body = match name.as_str() {
+                        "count_ones" => {
+                            format!("(uint32_t)__builtin_popcountll((uint64_t)({uct})_v)")
+                        }
+                        "leading_zeros" => {
+                            format!(
+                                "uint64_t _u = (uint64_t)({uct})_v; \
+                                 (uint32_t)((_u == 0) ? {bits}u \
+                                 : (uint32_t)(__builtin_clzll(_u) - {}))",
+                                64 - bits
+                            )
+                        }
+                        _ => {
+                            format!(
+                                "uint64_t _u = (uint64_t)({uct})_v; \
+                                 (uint32_t)((_u == 0) ? {bits}u : (uint32_t)__builtin_ctzll(_u))"
+                            )
+                        }
                     };
                     return Some((
                         format!("__extension__ ({{ {ct} _v = {arg}; {body}; }})"),
                         Some(CTy::U32),
+                    ));
+                }
+                "rotate_left" | "rotate_right" => {
+                    if args.len() != 1 {
+                        self.err("LX0251", format!("`{name}` 需要 1 个旋转量参数"), span);
+                        return Some((arg, Some(recv)));
+                    }
+                    let (o, ot) = self.expr_expect(&args[0], Some(CTy::U32));
+                    let o = self.coerce(&ot, &CTy::U32, o);
+                    let ct = recv.c();
+                    let uct = int_uc_type(&recv);
+                    let bits = int_bits(&recv);
+                    let mask = bits - 1;
+                    let body = if name == "rotate_left" {
+                        format!(
+                            "uint32_t _b = (uint32_t)({o}) & {mask}u; {uct} _u = ({uct})_v; \
+                             (_b == 0) ? _v \
+                             : ({ct})({uct})((_u << _b) | (_u >> ({bits}u - _b)))"
+                        )
+                    } else {
+                        format!(
+                            "uint32_t _b = (uint32_t)({o}) & {mask}u; {uct} _u = ({uct})_v; \
+                             (_b == 0) ? _v \
+                             : ({ct})({uct})((_u >> _b) | (_u << ({bits}u - _b)))"
+                        )
+                    };
+                    return Some((
+                        format!("__extension__ ({{ {ct} _v = {arg}; {body}; }})"),
+                        Some(recv),
                     ));
                 }
                 // 浮点幂：pow 指数 u32，powf 指数同型；f64 走 pow(double,double)，

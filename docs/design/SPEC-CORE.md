@@ -1,6 +1,6 @@
 # Liuxing 核心语言规范：语法与类型系统
 
-v1.44（范围模式补全半开/开上界：新增整数与 `char` 的 `lo..hi`、`lo..`、`..hi`，与既有闭区间 `lo..=hi`/`..=hi` 共用边界校验、嵌套/`|`/守卫/`as` 与 codegen lowering；半开区间下界大于等于上界报错，开上界下界仍需在目标类型范围内，无符号负边界/后缀不匹配/越界/浮点边界诊断沿用；`Pat::Range` 增加可选上界与 `inclusive`，astcodec、`pat_text`、lower、modnames、codegen、liveness/覆盖路径同步；浮点范围继续暂不支持；教程 10.11/10.12 与 `crates/lx/tests/match_range.rs` 同步）+ v1.43（新增循环标签 `'outer:` / `break 'outer` / `continue 'outer`：`loop`/`while`/`for` 与作表达式的 `loop` 可写标签，`break`/`continue` 默认仍作用最内层，带标签解析到对应具名循环；`match` 臂内同样生效；未定义标签、同一嵌套循环链重复活跃标签报 `LX0240`；带值 `break 'label 值` 仅允许目标为 `loop` 表达式，结果类型可由嵌套循环内的带标签 `break` 推断；跨层跳转逐层执行中间块 `defer`、局部量 `drop`、GC 根/临时与 unwind 清理恰一次；字符字面量 `'x'` 与标签按是否紧跟闭引号消歧；新增 `tests/core/loop_labels.lx` 与 `crates/lx/tests/loop_labels.rs`，教程 7.5、SPEC §7.4/§17 与 22.reference 同步）+ v1.42（落地具体 `Box<T>` 字段访问与 `*b` 解引用：`*b` 支持 Copy 读与非 Copy 移出、`*b =` 赋值；`b.field` 自动解引用读/写与部分字段移动；`b.method()` 自动解引用（`&self`/`&mut self`/按值 `self`，按值消费从 Box 移出）；`&*b`/`&mut *b` 与 `&Box<T>`/`&mut Box<T>` 形参可用；递归类型 `Node { next: Box<Node>? }` 的 C 侧盒指针采用 `struct Tag *` 加前向声明，支持构造/按值/按引用遍历；部分移动与整体移出时 Box/内层析构跳过已移出值、用户 `drop` 恰一次；不可变 `b.field =` 报 `LX0204`，移动后复用报 `LX0201`；`Box<dyn Trait>` 仍只走 trait object 方法分派，普通解引用/字段访问报 `LX0228`；新增 `tests/core/box_owned.lx`、`crates/lx/tests/box_owned.rs`，教程 12/17、SPEC §4.1/§4.3 第 10 条/§5.2 与 22.reference 同步）
+v1.45（补齐时间与数学延后标量方法：浮点新增 `tan`/`asin`/`acos`/`atan`/`atan2`/`log2`/`log10`/`is_finite`/`is_infinite`，整数新增 `trailing_zeros`/`rotate_left`/`rotate_right`；全部沿用内联 lowering，`f32` 走 `*f` 变体并复用 `-lm`，`is_finite`/`is_infinite` 走 `isfinite`/`isinf`，`trailing_zeros` 零输入返回位宽，`rotate_*` 旋转量按位宽掩码取模、有符号按补码位模式；同步教程 04、`tests/core/math_methods.lx` 与 22.reference 核对）+ 范围模式补全半开/开上界：新增整数与 `char` 的 `lo..hi`、`lo..`、`..hi`，与既有闭区间 `lo..=hi`/`..=hi` 共用边界校验、嵌套/`|`/守卫/`as` 与 codegen lowering；半开区间下界大于等于上界报错，开上界下界仍需在目标类型范围内，无符号负边界/后缀不匹配/越界/浮点边界诊断沿用；`Pat::Range` 增加可选上界与 `inclusive`，astcodec、`pat_text`、lower、modnames、codegen、liveness/覆盖路径同步；浮点范围继续暂不支持；教程 10.11/10.12 与 `crates/lx/tests/match_range.rs` 同步）+ v1.43（新增循环标签 `'outer:` / `break 'outer` / `continue 'outer`：`loop`/`while`/`for` 与作表达式的 `loop` 可写标签，`break`/`continue` 默认仍作用最内层，带标签解析到对应具名循环；`match` 臂内同样生效；未定义标签、同一嵌套循环链重复活跃标签报 `LX0240`；带值 `break 'label 值` 仅允许目标为 `loop` 表达式，结果类型可由嵌套循环内的带标签 `break` 推断；跨层跳转逐层执行中间块 `defer`、局部量 `drop`、GC 根/临时与 unwind 清理恰一次；字符字面量 `'x'` 与标签按是否紧跟闭引号消歧；新增 `tests/core/loop_labels.lx` 与 `crates/lx/tests/loop_labels.rs`，教程 7.5、SPEC §7.4/§17 与 22.reference 同步）+ v1.42（落地具体 `Box<T>` 字段访问与 `*b` 解引用：`*b` 支持 Copy 读与非 Copy 移出、`*b =` 赋值；`b.field` 自动解引用读/写与部分字段移动；`b.method()` 自动解引用（`&self`/`&mut self`/按值 `self`，按值消费从 Box 移出）；`&*b`/`&mut *b` 与 `&Box<T>`/`&mut Box<T>` 形参可用；递归类型 `Node { next: Box<Node>? }` 的 C 侧盒指针采用 `struct Tag *` 加前向声明，支持构造/按值/按引用遍历；部分移动与整体移出时 Box/内层析构跳过已移出值、用户 `drop` 恰一次；不可变 `b.field =` 报 `LX0204`，移动后复用报 `LX0201`；`Box<dyn Trait>` 仍只走 trait object 方法分派，普通解引用/字段访问报 `LX0228`；新增 `tests/core/box_owned.lx`、`crates/lx/tests/box_owned.rs`，教程 12/17、SPEC §4.1/§4.3 第 10 条/§5.2 与 22.reference 同步）
 
 v1.41（标准库新增 `core::sync` 同步并发原语：`Mutex<T>`（`new/lock/try_lock/is_locked`）、`RwLock<T>`（`new/read/write/try_read/try_write`）、`Condvar`（`new/wait/wait_until/wait_until_timeout/notify_one/notify_all`）、`Once`、`OnceLock<T>`（`with_or_init` 互斥门保证严格单次初始化，init panic 回滚可重试、access panic 不回滚）、`AtomicBool`/`AtomicI8..I64`/`AtomicU8..U64` 与 `MemOrder`；锁方法返回编译器识别的「作用域 Guard」并在离开 let/match 绑定作用域或 panic/return 展开时自动解锁，`try_*` 经 `match Some(g)`/`or` 解包同样清理；Guard 不能复制/移动/存储/返回/跨线程或被闭包捕获，报 `E0510`，只读 Guard 修改按 `LX0204`；§6.24、教程 13.5.2/19.10 与 22.reference 同步）+ v1.40（`match` 新增整数/字符闭区间范围模式 `lo..=hi` 与 `..=hi`：仅支持整数和 `char`，边界为编译期字面量，支持负数、`|` 组合、守卫、嵌套模式；不绑定变量，需引用值时沿用 `as`；仅允许出现在 `match` 分支中，下界大于上界/越界/无符号负边界报错；半开区间、开上界与浮点范围暂不支持；§9、教程 10.11 与 22.reference 同步）+ v1.39（`#[derive(Hot)]` 补充 `char`（u64 码点、缺失默认 `'\0'`）与 `Vec<u8>` 原生字节编码（走 `TAG_BYTES`/`as_bytes`，不再逐元素编码为 `seq<u64>`）；`Decoder::as_bytes` 校验 `TAG_BYTES` 并对类型不符/截断 `raise HotError`；§6.23 与 22.reference 同步）+ v1.38（`lx::hot` 新增 `HotState` trait：`hot_to_snapshot(&self): Vec<u8>` / `hot_restore(&mut self, &[u8]): bool`，`#[derive(Hot)]` 同时生成该 trait 实现供 lxui 等框架运行时泛型调用；并修复依赖包内 `use lx::hot::…` 与 `lx::hot::Type::assoc()` 的语义/改名路径解析）+ v1.37（新增 `#[export(symbol = "...")]` 顶层函数 C 符号导出属性：为共享库热模块等场景生成精确 C ABI 包装，只允许非 extern、非泛型、无 `raise` 的顶层函数，签名限标量/`bool`/`char`/`Ptr<T>` 与指向它们的引用，`symbol` 须为合法 C 标识符且不得与 `lx_<函数名>` 生成符号同名（`LX0320`））+ v1.36（新增 `#[derive(Hot)]` 自动快照编解码：为非泛型具名 struct/enum 生成 `lx_hot_encode`/`lx_hot_decode`/`lx_hot_to_bytes`/`lx_hot_from_bytes`，覆盖标量、`Option`、`Vec`、`Set`、`Map`、`ResourceId`、嵌套具名类型与枚举（unit/tuple/struct 变体）；解码按字段名读取、未知字段跳过、新增字段补零值/空容器/`None`，字段类型变化与未知变体报 `HotError`；§6.23 同步；并沿 v1.35 的 `lx::hot` 模块）
 
@@ -46,6 +46,7 @@ v1.20（v1.20 落地 TLS 服务端阶段 2a：`TlsServerConfig::set_alpn(protoco
 
 | 版本 | 内容 |
 |---|---|
+| v1.45 | 补齐时间与数学延后标量方法：浮点 `tan`/`asin`/`acos`/`atan`/`atan2`/`log2`/`log10`/`is_finite`/`is_infinite`；整数 `trailing_zeros`/`rotate_left`/`rotate_right`（内联 lowering、`f32` 走 `*f`、`rotate` 按位宽掩码、`trailing_zeros` 零输入返回位宽） |
 | v1.44 | `match` 范围模式补全半开/开上界：新增整数与 `char` 的 `lo..hi`、`lo..`、`..hi`（与 `lo..=hi`/`..=hi` 共用边界校验与 lowering，半开下界须严格小于上界；浮点范围仍暂不支持） |
 | v1.40 | `match` 新增整数/字符闭区间范围模式 `lo..=hi`、`..=hi`（仅 `match` 分支，边界限字面量，不绑定变量，越界/空范围报错；暂不支持半开/开上界/浮点） |
 | v1.39 | `#[derive(Hot)]` 支持 `char` 与 `Vec<u8>` 原生 `TAG_BYTES` 字节编码；`Decoder::as_bytes` 改为 `raise HotError` 并校验 `TAG_BYTES` |
@@ -863,9 +864,11 @@ typedef struct lx_str { const char *data; int64_t len; } lx_str;
 | `x.sqrt()` / `x.floor()` / `x.ceil()` | **仅浮点** | 同类型 | 平方根 / 向下取整 / 向上取整；`f32` 走 `sqrtf`/`floorf`/`ceilf`，`f64` 走 libm 双精度版 |
 | `x.powf(e)` | **仅浮点** | 同类型 | 浮点幂；`e` 必须与接收者同型（`f32` 配 `f32`、`f64` 配 `f64`），`f32` 走 `powf`、`f64` 走 `pow` |
 | `x.round()` / `x.trunc()` | **仅浮点** | 同类型 | 四舍五入（半值远离零，`roundf`/`round`）/ 向零截断（`truncf`/`trunc`） |
-| `x.is_nan()` | **仅浮点** | `bool` | `isnan`；`NaN` 为 `true`，`inf` 与普通数为 `false` |
-| `x.sin()` / `x.cos()` | **仅浮点** | 同类型 | 正弦 / 余弦（弧度），`sinf`/`sin`、`cosf`/`cos` |
-| `x.log()` / `x.exp()` | **仅浮点** | 同类型 | 自然对数 / 自然指数，`logf`/`log`、`expf`/`exp`；负数 `log` 得 `NaN` |
+| `x.is_nan()` / `x.is_finite()` / `x.is_infinite()` | **仅浮点** | `bool` | `isnan` / `isfinite` / `isinf`；`NaN` 非有限也不是无穷，`±inf` 有限为 `false` 且无穷为 `true`，`±0` 为有限 |
+| `x.sin()` / `x.cos()` / `x.tan()` | **仅浮点** | 同类型 | 正弦 / 余弦 / 正切（弧度），`sinf`/`sin`、`cosf`/`cos`、`tanf`/`tan` |
+| `x.asin()` / `x.acos()` / `x.atan()` | **仅浮点** | 同类型 | 反正弦 / 反余弦 / 反正切（弧度），`asinf`/`asin`、`acosf`/`acos`、`atanf`/`atan` |
+| `x.atan2(y)` | **仅浮点** | 同类型 | 两参数反正切 `atan2(x, y)`；`y` 必须与 `x` 同型（`f32` 配 `f32`、`f64` 配 `f64`），`f32` 走 `atan2f` |
+| `x.log()` / `x.log2()` / `x.log10()` / `x.exp()` | **仅浮点** | 同类型 | 自然对数 / 以 2 为底 / 以 10 为底 / 自然指数，`f32` 走 `*f`；负数对数得 `NaN` |
 | `x.checked_add(y)` / `checked_sub` / `checked_mul` | 全部整数 | `T?` | 溢出返回 `None`，不 panic；`y` 同类型 |
 | `x.checked_div(y)` / `checked_rem(y)` | 全部整数 | `T?` | `y == 0` 或 `MIN` 与 `-1` 运算返回 `None` |
 | `x.checked_neg()` | 有符号整数 | `T?` | `MIN` 返回 `None`；无符号调用报 `LX0251` |
@@ -874,7 +877,8 @@ typedef struct lx_str { const char *data; int64_t len; } lx_str;
 | `x.wrapping_neg()` | 有符号整数 | 同类型 | 补码取负，`MIN` 仍得 `MIN`；无符号调用报 `LX0251` |
 | `x.wrapping_shl(n)` / `wrapping_shr(n)` | 全部整数 | 同类型 | `n` 为 `u32`，取 `n & (位宽-1)`；有符号右移算术右移 |
 | `x.div_ceil(y)` | 全部整数 | 同类型 | 向上取整除法；`y == 0` panic（`div_ceil: 除数为零`），有符号结果越界 panic（`div_ceil: 结果溢出`） |
-| `x.count_ones()` / `x.leading_zeros()` | 全部整数 | `u32` | 按本类型位宽统计 1 的个数 / 前导零个数 |
+| `x.count_ones()` / `x.leading_zeros()` / `x.trailing_zeros()` | 全部整数 | `u32` | 按本类型位宽统计 1 的个数 / 前导零个数 / 尾随零个数；`x == 0` 时前导、尾随零均为位宽 |
+| `x.rotate_left(n)` / `x.rotate_right(n)` | 全部整数 | 同类型 | 按本类型位宽循环左移 / 右移；`n` 必须是 `u32`，按无符号位模式旋转并取 `n & (位宽 - 1)`，位宽倍数回绕为原值 |
 
 1. 方法对接收者只做一次求值：代码生成把接收者绑进语句表达式的临时变量，`f().abs()` 不会调用 `f` 两次。
 2. 不修改接收者，也不涉及所有权/借用规则（标量都是 Copy）。

@@ -18069,7 +18069,7 @@ impl Checker {
                     }
                     return deref.clone();
                 }
-                "count_ones" | "leading_zeros" => {
+                "count_ones" | "leading_zeros" | "trailing_zeros" => {
                     if !args.is_empty() {
                         self.err("LX0210", format!("`{name}` 不接受参数"));
                     }
@@ -18077,6 +18077,20 @@ impl Checker {
                         self.access(local, path, AccessKind::Read);
                     }
                     return Ty::Int(IntTy::U32);
+                }
+                "rotate_left" | "rotate_right" => {
+                    if args.len() != 1 {
+                        self.err("LX0210", format!("`{name}` 需要 1 个旋转量参数"));
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    if let Some(a) = args.first() {
+                        let want = Ty::Int(IntTy::U32);
+                        let at = self.expr(a, Some(&want));
+                        self.eq_or_report(&at, &want, &format!("`{name}` 的旋转量必须是 `u32`"));
+                    }
+                    return deref.clone();
                 }
                 "pow" => {
                     if args.len() != 1 {
@@ -18147,8 +18161,9 @@ impl Checker {
                     }
                     return deref.clone();
                 }
-                // 标准库（P1）：浮点取整 / 三角 / 对数 / 指数与 NaN 判定。
-                "round" | "trunc" | "sin" | "cos" | "log" | "exp" => {
+                // 标准库（P1/P2）：浮点取整 / 三角 / 反三角 / 对数 / 指数与分类判定。
+                "round" | "trunc" | "sin" | "cos" | "log" | "exp" | "tan" | "asin" | "acos"
+                | "atan" | "log2" | "log10" => {
                     if !args.is_empty() {
                         self.err("LX0210", format!("`{name}` 不接受参数"));
                     }
@@ -18157,14 +18172,27 @@ impl Checker {
                     }
                     return deref.clone();
                 }
-                "is_nan" => {
+                "is_nan" | "is_finite" | "is_infinite" => {
                     if !args.is_empty() {
-                        self.err("LX0210", "`is_nan` 不接受参数");
+                        self.err("LX0210", format!("`{name}` 不接受参数"));
                     }
                     if let Some((local, path)) = self.place_path(base) {
                         self.access(local, path, AccessKind::Read);
                     }
                     return Ty::Bool;
+                }
+                "atan2" => {
+                    if args.len() != 1 {
+                        self.err("LX0210", "`atan2` 需要 1 个参数");
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    if let Some(a) = args.first() {
+                        let at = self.expr(a, Some(&deref));
+                        self.eq_or_report(&at, &deref, "`atan2` 的参数类型不匹配");
+                    }
+                    return deref.clone();
                 }
                 "min" | "max" => {
                     if args.len() != 1 {
