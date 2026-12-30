@@ -19,6 +19,11 @@ use lxui::app_runtime::TickResult
 use lxui::app_runtime::WindowConfig
 use lxui::app_runtime::run_app_window
 use lxui::color::Color
+use lxui::dispatch::dispatch
+use lxui::event::Event
+use lxui::event::InputState
+use lxui::event::MouseButton
+use lxui::geom::Rect
 use lxui::dsl::custom as dsl_custom
 use lxui::dsl::single as dsl_single
 use lxui::dsl::transition as dsl_transition
@@ -481,6 +486,29 @@ fn collect_btn_hits(w: &Widget, tree: &LayoutTree, cursor: &mut usize, out: &mut
     let mut i: usize = 0usize
     while i < n {
         collect_btn_hits(&w.children[i], tree, &mut * cursor, &mut * out)
+        i = i + 1usize
+    }
+}
+
+/// 在并行遍历中查找目标可选文本的布局矩形（用于 --verify 的代码块拖选自检）。
+fn find_selectable_rect(w: &Widget, tree: &LayoutTree, cursor: &mut usize, target: str, found: &mut bool, out: &mut Rect) {
+    let idx = *cursor
+    *cursor = idx + 1usize
+    if ! * found && w.selectable && idx < tree.nodes.len() {
+        match &w.content {
+            Content::Text { text, .. } => {
+                if text == target {
+                    *out = tree.nodes[idx].rect
+                    *found = true
+                }
+            },
+            _ => {}
+        }
+    }
+    let n = w.children.len()
+    let mut i: usize = 0usize
+    while i < n {
+        find_selectable_rect(&w.children[i], tree, &mut * cursor, target, &mut * found, &mut * out)
         i = i + 1usize
     }
 }
@@ -1344,16 +1372,20 @@ fn build_code_block(item: &GalleryItem, s: &GalleryState): Widget {
             Widget::text(Style::default(), "示例代码", 12.0f32, c_muted()).font_semibold(),
             header_right
         ))
-    let mut code_kids: Vec<Widget> = Vec::new()
+    // 行号与代码分成两列：代码用单个可选中多行文本承载，拖选可跨行并支持双击选词/三击全选。
+    let mut nums_text = ""
     let mut i: usize = 0usize
     while i < lines.len() {
-        let num = Widget::text(Style::default().w(22.0f32), `${i + 1usize}`, 11.5f32, Color::hex(0x9ca3af)).mono()
-        let txt = Widget::text(Style::default(), lines[i], 12.5f32, c_code()).mono()
-        let row = Widget::row(12.0f32, 0.0f32, v2(num, txt))
-        code_kids.push(row)
+        if i > 0usize {
+            nums_text = nums_text + "\n"
+        }
+        nums_text = nums_text + `${i + 1usize}`
         i = i + 1
     }
-    let code_box = Widget::container(Style::column().w_fill().gap(5.0f32).p(14.0f32).bg(c_code_bg()).rounded(10.0f32).border(1.0f32, c_line()), code_kids)
+    let nums = Widget::text(Style::default().w(22.0f32), nums_text, 12.5f32, Color::hex(0x9ca3af)).mono().line_height(20.0f32)
+    let code_text = Widget::text(Style::default().w_fill(), item.code, 12.5f32, c_code()).mono().line_height(20.0f32).selectable()
+    let code_row = Widget::row(12.0f32, 0.0f32, v2(nums, code_text))
+    let code_box = Widget::container(Style::column().w_fill().p(14.0f32).bg(c_code_bg()).rounded(10.0f32).border(1.0f32, c_line()), v1(code_row))
     return Widget::container(Style::column().w_fill().gap(8.0f32), v2(header_row, code_box))
 }
 
@@ -1827,6 +1859,35 @@ fn main() {
             let _ = render_widget(&root_pv, 460.0f32, 280.0f32, c_white(), &t, 1.0f32)
             rendered = rendered + 1i64
             i = i + 1usize
+        }
+        // 示例代码块拖选自检：代码为单个可选中多行文本，跨行拖选应产生非空多行选区。
+        let sel_item = item_at(item_index_of("button"))
+        let mut sel_root = build_code_block(&sel_item, &state)
+        let sel_tree = layout_widget_themed(&sel_root, 760.0f32, 400.0f32, 1.0f32, &t)
+        let mut sel_cursor: usize = 0usize
+        let mut sel_found = false
+        let mut sel_rect = Rect::zero()
+        find_selectable_rect(&sel_root, &sel_tree, &mut sel_cursor, sel_item.code, &mut sel_found, &mut sel_rect)
+        assert(sel_found)
+        assert(sel_rect.width > 30.0f32 && sel_rect.height > 30.0f32)
+        let mut sel_st = InputState::new()
+        let mut ev_press: Vec<Event> = Vec::new()
+        ev_press.push(Event::Press { button: MouseButton::Left, x: sel_rect.x + 4.0f32, y: sel_rect.y + 9.0f32, time: 0.0 })
+        let _ = dispatch(&mut sel_st, &mut sel_root, &sel_tree, &ev_press)
+        let mut ev_move: Vec<Event> = Vec::new()
+        ev_move.push(Event::Move { x: sel_rect.x + 120.0f32, y: sel_rect.y + 29.0f32, time: 0.0 })
+        let _ = dispatch(&mut sel_st, &mut sel_root, &sel_tree, &ev_move)
+        let mut ev_up: Vec<Event> = Vec::new()
+        ev_up.push(Event::Release { button: MouseButton::Left, x: sel_rect.x + 120.0f32, y: sel_rect.y + 29.0f32, time: 0.0 })
+        let _ = dispatch(&mut sel_st, &mut sel_root, &sel_tree, &ev_up)
+        let first_line_len = sel_item.code.split("\n").collect()[0usize].len()
+        match &sel_st.selection {
+            Some(sel) => {
+                let lo = if sel.anchor < sel.caret { sel.anchor } else { sel.caret }
+                let hi = if sel.anchor < sel.caret { sel.caret } else { sel.anchor }
+                assert(hi > lo && hi > first_line_len)
+            },
+            None => { assert(false) }
         }
         println(`gallery_demo=ok|count=${flat.len()}|categories=${cats.len()}|rendered=${rendered}`)
         return

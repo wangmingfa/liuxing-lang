@@ -879,6 +879,11 @@ fn run_window_loop(cfg: WindowConfig) {
                 he.focus = window_is_active(window) != 0
             }
             let outcome = g_slots[0].app.on_host_event(&he)
+            if !g_slots[0].events.is_empty() {
+                // 应用层即使未消费（如可选中文本拖选），排队给 lxui dispatch 的事件仍会改变
+                // hover/pressed/focus/selection，必须重绘使状态与选区高亮生效。
+                render_needed = true
+            }
             if take_ime_cancel_request() {
                 let _ = ime_cancel(window)
             }
