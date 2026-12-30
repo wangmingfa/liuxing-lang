@@ -1656,6 +1656,69 @@ fn check_palette() {
     assert(row_corner == row_panel_bg)
     assert(row_edge_mid != row_corner)
     assert(row_inside_pad == row_edge_mid)
+    // 选中指示符 `>` 使用固定宽度预留槽：两行相同文本在选中/未选中时标签首字起始 x 一致，
+    // 切换选中不会让整行文字左右跳动。
+    let mut pid = Editor::new(".")
+    let _ = pid.open_text("/tmp/palette_prefix_align.lx", "")
+    pid.palette_kind = PALETTE_GIT_HISTORY
+    pid.git_history_path = "env.sh"
+    pid.palette_items.push("858762b3 2026-12-14 same label")
+    pid.palette_items.push("858762b3 2026-12-14 same label")
+    pid.palette_selected = 0usize
+    pid.palette_caret_on = false
+    let pframe = render_frame(&pid, 900.0f32, 600.0f32, 1.0f32)
+    let mut prow_top = 999i64
+    let mut py0 = 130i64
+    while py0 < 260 {
+        let mut px0 = 195i64
+        while px0 < 705 {
+            let pp = frame_pixel_rgb(&pframe, px0, py0)
+            let pr = (pp / 65536i64) % 256i64
+            let pb = pp % 256i64
+            if pb - pr > 20i64 && pb > 40i64 && py0 < prow_top {
+                prow_top = py0
+            }
+            px0 = px0 + 1i64
+        }
+        py0 = py0 + 1i64
+    }
+    assert(prow_top > 140i64)
+    // 跳过行左缘与 `>` 指示符槽位，按列统计前景亮度增量，比较标签首字墨迹起点。
+    let probe_x0 = 220i64
+    let row1_top = prow_top + 28i64
+    let mut base0 = 0i64
+    let mut base1 = 0i64
+    let mut by = 3i64
+    while by < 19i64 {
+        let b0 = frame_pixel_rgb(&pframe, 206i64, prow_top + by)
+        base0 = base0 + (b0 / 65536i64) % 256i64 + (b0 / 256i64) % 256i64 + b0 % 256i64
+        let b1 = frame_pixel_rgb(&pframe, 206i64, row1_top + by)
+        base1 = base1 + (b1 / 65536i64) % 256i64 + (b1 / 256i64) % 256i64 + b1 % 256i64
+        by = by + 1i64
+    }
+    let mut found0 = -1i64
+    let mut found1 = -1i64
+    let mut px = probe_x0
+    while px < probe_x0 + 80i64 {
+        let mut c0 = 0i64
+        let mut c1 = 0i64
+        let mut cy = 3i64
+        while cy < 19i64 {
+            let p0 = frame_pixel_rgb(&pframe, px, prow_top + cy)
+            c0 = c0 + (p0 / 65536i64) % 256i64 + (p0 / 256i64) % 256i64 + p0 % 256i64
+            let p1 = frame_pixel_rgb(&pframe, px, row1_top + cy)
+            c1 = c1 + (p1 / 65536i64) % 256i64 + (p1 / 256i64) % 256i64 + p1 % 256i64
+            cy = cy + 1i64
+        }
+        if found0 < 0i64 && c0 - base0 > 1500i64 {
+            found0 = px
+        }
+        if found1 < 0i64 && c1 - base1 > 1500i64 {
+            found1 = px
+        }
+        px = px + 1i64
+    }
+    assert(found0 >= probe_x0 && found1 >= probe_x0 && found0 == found1)
     ied.palette_sel_anchor = 0usize
     ied.palette_caret = 7usize
     assert(ied.palette_type_text("ab"))

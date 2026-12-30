@@ -407,3 +407,5 @@ EAD
 - **输入框清空按钮（clearable，2026-12-30）**：lxui `InputConfig.clearable` 默认开启；分支菜单搜索框（`tab_bar.lx::tab_menu_search_clear_hit` + `editor.lx::global_menu_search_click`）、命令面板/项目替换（`palette.lx::palette_input_clear_kind_at` + `app.lx`）、设置页搜索框（`settings.lx::settings_search_clear_hit` + `app.lx`）在内容非空时于输入框右侧显示 close 图标，点击清空并保持聚焦/搜索框状态；`interaction_check` 增加三处热区/点击/图标像素回归，设计稿见 §128。
 
 - **输入框清空按钮悬停反馈（2026-12-30）**：分支菜单 `TabMenuState.search_clear_hover`（`update_hover` 经 `tab_menu_search_clear_hit` 更新）、命令面板/项目替换 `Editor.palette_clear_hover`（`app.lx` 鼠标移动经 `palette_input_clear_kind_at` 更新）、设置搜索框 `Editor.settings_search_clear_hover`（设置弹窗鼠标移动经 `settings_search_clear_hit` 更新）共同驱动 lxui 输入框清空按钮的圆形悬停底色与图标提亮；清空/关闭/编辑查询时复位，设计稿见 §129。
+
+- **palette 行首选中指示符预留固定槽位（2026-12-30）**：`view/widgets.lx::palette_row_widget`/`git_diff_row_widget` 不再把 `"> "`/`"  "` 拼进行文本，而是用按 `text_width("> ", fs, 1.0f32)` 计算的固定宽度前缀槽（选中画 `>`、未选中留空），标签与提示在后独立排布并扣除槽宽；切换选中时文件历史/命令面板/项目搜索/Git Diff/LSP 列表文字不再左右移动，设计稿见 §130。

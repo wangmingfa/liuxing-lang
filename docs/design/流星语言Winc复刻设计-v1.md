@@ -1659,3 +1659,9 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **lxui 基础**：`InputConfig` 增加 `clear_hover_bg`（默认 `theme.foreground.alpha(0.18f32)`），0.18 不透明度保证深色背景上悬停圆形底色清晰可辨（原 0.10 太淡）与 `clear_hover_color`（默认 `theme.foreground`）；`input_box_selected` 新增 `clear_hovered: bool` 末尾参数，把 `close` 图标包进 `icon_size+4` 的圆形圆角容器，悬停时显示底色并提亮图标色；DSL `input_box(...clear_hovered~: bool=false)` 保持兼容。
 - **Linc 三处输入框**：① 分支菜单 `TabMenuState.search_clear_hover` 由 `update_hover` 用 `tab_menu_search_clear_hit` 计算（悬停清空按钮时行 hover 保持 `-1`），`tab_menu_overlay` 按状态切换 16×16 容器背景 `alpha(0.18)` 与图标色 `muted_foreground→foreground`，打开/关闭/编辑查询时复位；② 命令面板/项目替换新增 `Editor.palette_clear_hover`（0/1/2），`app.lx` 普通 `MOUSE_MOVE` 在 palette 打开时按 `palette_input_clear_kind_at` 更新，主/第二输入框清空及 `close_palette` 时复位；③ 设置页新增 `Editor.settings_search_clear_hover`，设置弹窗 `MOUSE_MOVE` 在搜索非空时按 `settings_search_clear_hit` 更新，点击清空或关闭设置时复位。
 - **回归**：`form_control_demo` 校验清空 hover 默认配置与三态渲染样式；`interaction_check::check_global_bar` 断言 `global_menu_update_hover` 命中清空按钮时置位且行 hover 为 `-1`、悬停帧在清空区像素变化、移回文本区清除；`check_palette`/`check_settings_dialog` 对比 `clear_hover` 开关前后的清空按钮区域帧像素差异。验证：`lx check packages/lxui packages/linc` 302 passed、`form_control_demo=ok`、`interaction_check=ok`、`lx fmt --check` 干净。
+
+## 130. 2026-12-30 命令面板/文件历史行首选中指示符预留固定槽位
+
+- **问题**：文件历史/命令面板等 palette 列表行原先通过拼接文本前缀 `"> "`（选中）与 `"  "`（未选中）绘制选中指示符；比例字体中 `>` 与空格/字符宽度不同，↑↓ 切换选中时整行文字会左右轻微移动。
+- **修复**：`view/widgets.lx::palette_row_widget` 与 `git_diff_row_widget` 将前缀拆成固定宽度槽位容器（宽度按 `text_width("> ", fs, 1.0f32)` 计算，选中画 `>`、未选中留空），标签与右侧提示作为独立 `rich-spans` 放在槽位之后；省略宽度同步扣除槽位宽度。覆盖文件历史、命令面板、快速打开、项目搜索、Git Diff 与 LSP 符号列表，切换选中时标签横坐标保持不变。
+- **回归**：`interaction_check::check_palette` 用两行相同提交文本（一行选中、一行未选中）渲染，按列统计前景亮度增量断言两行标签首字起始 x 完全一致；原有省略、选中胶囊与溢出裁剪断言保持通过。验证：`lx check packages/linc --verify-output` 78 passed、`interaction_check=ok`、`lx fmt --check` 干净。

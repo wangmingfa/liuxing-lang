@@ -157,6 +157,13 @@ pub fn file_monogram_widget(text: str, color: Color): Widget {
 pub fn palette_row_widget(prefix: str, label: str, hint: str, selected: bool, theme: &Theme, max_w: f32): Widget {
     let mut spans: Vec<TextSpan> = Vec::new()
     let fs = ui_text_size(13.0f32)
+    // 选中指示符使用固定宽度槽位：无论是否选中，标签始终从同一横坐标开始，切换选中时不会左右跳动。
+    let prefix_w = text_width("> ", fs, 1.0f32)
+    let mut prefix_spans: Vec<TextSpan> = Vec::new()
+    let pfrag = ui`<span text="${prefix}" color="${theme.foreground}"/>`
+    for sp in pfrag {
+        prefix_spans.push(sp)
+    }
     let mut hint_part = ""
     if hint.len() > 0 {
         hint_part = "  " + hint
@@ -165,8 +172,8 @@ pub fn palette_row_widget(prefix: str, label: str, hint: str, selected: bool, th
     if hint_part.len() > 0 && max_w - hint_w < 24.0f32 {
         hint_part = ""
     }
-    let label_room = max_w - text_width(hint_part, fs, 1.0f32)
-    let shown = ellipsize_px(prefix + label, label_room, fs)
+    let label_room = max_w - text_width(hint_part, fs, 1.0f32) - prefix_w
+    let shown = ellipsize_px(label, label_room, fs)
     let frag = ui`<span text="${shown}" color="${theme.foreground}"/>`
     for sp in frag {
         spans.push(sp)
@@ -182,9 +189,12 @@ pub fn palette_row_widget(prefix: str, label: str, hint: str, selected: bool, th
     if selected {
         rad = 5.0f32
     }
-    return single(ui`<container direction="row" w_fill h="22" p="3" pl="8" pr="8" bg="${bg}" rounded="${rad}">
-        <rich-spans size="${fs}" wrap="false">...${spans}</rich-spans>
-    </container>`)
+    let mut row_kids: Vec<Widget> = Vec::new()
+    let mut prefix_kids: Vec<Widget> = Vec::new()
+    prefix_kids.push(single(ui`<rich-spans size="${fs}" wrap="false">...${prefix_spans}</rich-spans>`))
+    row_kids.push(single(ui`<container direction="row" w="${prefix_w}" h="16" items_center>...${prefix_kids}</container>`))
+    row_kids.push(single(ui`<rich-spans size="${fs}" wrap="false">...${spans}</rich-spans>`))
+    return single(ui`<container direction="row" w_fill h="22" p="3" pl="8" pr="8" bg="${bg}" rounded="${rad}" items_center>...${row_kids}</container>`)
 }
 
 pub fn git_diff_row_widget(prefix: str, line: str, selected: bool, theme: &Theme, max_w: f32): Widget {
@@ -198,7 +208,13 @@ pub fn git_diff_row_widget(prefix: str, line: str, selected: bool, theme: &Theme
     }
     let mut spans: Vec<TextSpan> = Vec::new()
     let fs = ui_text_size(12.0f32)
-    let shown = ellipsize_px(prefix + line, max_w, fs)
+    let prefix_w = text_width("> ", fs, 1.0f32)
+    let mut prefix_spans: Vec<TextSpan> = Vec::new()
+    let pfrag = ui`<span text="${prefix}" color="${color}"/>`
+    for sp in pfrag {
+        prefix_spans.push(sp)
+    }
+    let shown = ellipsize_px(line, max_w - prefix_w, fs)
     let frag = ui`<span text="${shown}" color="${color}"/>`
     for sp in frag {
         spans.push(sp)
@@ -208,9 +224,12 @@ pub fn git_diff_row_widget(prefix: str, line: str, selected: bool, theme: &Theme
     if selected {
         rad = 5.0f32
     }
-    return single(ui`<container direction="row" w_fill h="20" p="3" pl="8" pr="8" bg="${bg}" rounded="${rad}">
-        <rich-spans size="${fs}" wrap="false">...${spans}</rich-spans>
-    </container>`)
+    let mut row_kids: Vec<Widget> = Vec::new()
+    let mut prefix_kids: Vec<Widget> = Vec::new()
+    prefix_kids.push(single(ui`<rich-spans size="${fs}" wrap="false">...${prefix_spans}</rich-spans>`))
+    row_kids.push(single(ui`<container direction="row" w="${prefix_w}" h="14" items_center>...${prefix_kids}</container>`))
+    row_kids.push(single(ui`<rich-spans size="${fs}" wrap="false">...${spans}</rich-spans>`))
+    return single(ui`<container direction="row" w_fill h="20" p="3" pl="8" pr="8" bg="${bg}" rounded="${rad}" items_center>...${row_kids}</container>`)
 }
 
 pub fn ellipsize_chars(s: str, max_chars: usize): str {
