@@ -995,6 +995,12 @@ pub struct Editor {
     pub palette_selected: usize,
     /// Go to File 列表当前鼠标悬停的可见行号（-1 表示无）。
     pub palette_hover: i32,
+    /// Go to File 列表独立滚动偏移（顶部可见行；仅 PALETTE_QUICK_OPEN 使用）。
+    pub palette_scroll_row: usize,
+    /// Go to File 列表滚动条悬停/拖拽高亮状态（由视图侧组合成 lxui ScrollbarInteraction）。
+    pub palette_scroll_hot: bool,
+    pub palette_scroll_dragging: bool,
+    pub palette_scroll_grab: f32,
     /// 指针悬停的 palette 输入框清空按钮：0=无，1=主输入框，2=项目替换第二输入框。
     pub palette_clear_hover: i32,
     /// 项目搜索命中（与 `palette_items` 等长并行）。
@@ -1693,6 +1699,10 @@ impl Editor {
             palette_items: Vec::new(),
             palette_selected: 0usize,
             palette_hover: -1i32,
+            palette_scroll_row: 0usize,
+            palette_scroll_hot: false,
+            palette_scroll_dragging: false,
+            palette_scroll_grab: 0.0f32,
             palette_clear_hover: 0i32,
             search_hits: Vec::new(),
             replace_text: "",
@@ -4477,6 +4487,7 @@ impl Editor {
             self.search_hits = Vec::new()
         }
         self.palette_items = items
+        self.palette_scroll_row = 0usize
         let n = self.palette_items.len()
         if n == 0usize {
             self.palette_selected = 0usize
@@ -4505,6 +4516,10 @@ impl Editor {
         self.palette_sel_anchor = 0usize
         self.palette_selected = 0usize
         self.palette_hover = -1i32
+        self.palette_scroll_row = 0usize
+        self.palette_scroll_hot = false
+        self.palette_scroll_dragging = false
+        self.palette_scroll_grab = 0.0f32
         self.palette_all = collect_files(self.workspace.root, 1000usize)
         self.palette_rebuild_file_index()
         self.palette_refresh()
@@ -4708,6 +4723,10 @@ impl Editor {
         self.search_hits = Vec::new()
         self.palette_selected = 0usize
         self.palette_hover = -1i32
+        self.palette_scroll_row = 0usize
+        self.palette_scroll_hot = false
+        self.palette_scroll_dragging = false
+        self.palette_scroll_grab = 0.0f32
         self.palette_clear_hover = 0i32
         return true
     }
@@ -4985,6 +5004,14 @@ impl Editor {
             return false
         }
         self.palette_selected = ni
+        if self.palette_kind == PALETTE_QUICK_OPEN {
+            let vis = 14usize
+            if ni < self.palette_scroll_row {
+                self.palette_scroll_row = ni
+            } else if ni >= self.palette_scroll_row + vis {
+                self.palette_scroll_row = ni + 1usize - vis
+            }
+        }
         return true
     }
 

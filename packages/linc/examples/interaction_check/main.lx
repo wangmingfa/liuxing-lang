@@ -213,6 +213,10 @@ use linc::view::panels::palette::palette_input_caret_x
 use linc::view::panels::palette::palette_input_text_left_x
 use linc::view::panels::palette::palette_query_prefix
 use linc::view::panels::palette::palette_quick_open_row_at
+use linc::view::panels::palette::palette_quick_scrollbar_geom
+use linc::view::panels::palette::palette_quick_scrollbar_press
+use linc::view::panels::palette::palette_quick_scrollbar_drag
+use linc::view::panels::palette::palette_quick_scrollbar_release
 use linc::view::layout::HUD_RIGHT
 use linc::view::layout::HUD_TOP
 use linc::view::chrome::status::status_cursor_text
@@ -2121,6 +2125,52 @@ fn check_palette() {
     assert(mouse_ed.palette_click_quick_open(1i32))
     assert(mouse_ed.palette_kind == PALETTE_NONE)
     assert(mouse_ed.has_active() && mouse_ed.docs[mouse_ed.workspace.active].path.ends_with("packages/linc/palette.lx"))
+
+    // Go to File 高度与滚动条：91 条结果时面板增高到 14 行，可视行超出后可用滚动条跳转/拖拽。
+    let mut scroll_ed = Editor::new(".")
+    scroll_ed.palette_kind = PALETTE_QUICK_OPEN
+    let mut sfi = 0usize
+    while sfi < 30usize {
+        scroll_ed.palette_items.push("file" + to_string(sfi as i64) + ".lx")
+        sfi = sfi + 1usize
+    }
+    assert(palette_panel_contains(&scroll_ed, 900.0f32, 600.0f32, 450.0f32, 64.0f32 + 400.0f32))
+    let g0 = palette_quick_scrollbar_geom(&scroll_ed, 900.0f32, 600.0f32)
+    assert(g0.max_scroll == 448.0f32 && g0.thumb_h > 0.0f32)
+    let track_x = g0.track_x + 3.0f32
+    let bottom_y = g0.track_y + g0.track_h - 1.0f32
+    assert(palette_quick_scrollbar_press(&mut scroll_ed, 900.0f32, 600.0f32, track_x, bottom_y))
+    assert(scroll_ed.palette_scroll_row == 16usize && scroll_ed.palette_selected == 16usize)
+    assert(palette_quick_open_row_at(&scroll_ed, 900.0f32, 600.0f32, 300.0f32, rows_top + 4.0f32) == 16i32)
+    let g1 = palette_quick_scrollbar_geom(&scroll_ed, 900.0f32, 600.0f32)
+    assert(g1.thumb_y > g0.thumb_y)
+    let _ = palette_quick_scrollbar_release(&mut scroll_ed, 900.0f32, 600.0f32, track_x, bottom_y)
+    assert(!scroll_ed.palette_scroll_dragging)
+    // 拖动滑块从顶部到底部。
+    scroll_ed.palette_scroll_row = 0usize
+    scroll_ed.palette_selected = 0usize
+    scroll_ed.palette_scroll_hot = false
+    scroll_ed.palette_scroll_dragging = false
+    scroll_ed.palette_scroll_grab = 0.0f32
+    let g2 = palette_quick_scrollbar_geom(&scroll_ed, 900.0f32, 600.0f32)
+    let thumb_x = g2.track_x + 3.0f32
+    let thumb_y = g2.thumb_y + 4.0f32
+    assert(palette_quick_scrollbar_press(&mut scroll_ed, 900.0f32, 600.0f32, thumb_x, thumb_y))
+    assert(scroll_ed.palette_scroll_dragging)
+    let drag_y = g2.track_y + g2.track_h - 1.0f32
+    let _ = palette_quick_scrollbar_drag(&mut scroll_ed, 900.0f32, 600.0f32, thumb_x, drag_y)
+    assert(scroll_ed.palette_scroll_row == 16usize && scroll_ed.palette_selected == 16usize)
+    let _ = palette_quick_scrollbar_release(&mut scroll_ed, 900.0f32, 600.0f32, thumb_x, drag_y)
+    assert(!scroll_ed.palette_scroll_dragging)
+    // 回落顶部后渲染一帧，滚动条滑块像素应与轨道背景不同。
+    scroll_ed.palette_scroll_row = 0usize
+    scroll_ed.palette_selected = 0usize
+    scroll_ed.palette_scroll_hot = false
+    let scroll_frame = render_frame(&scroll_ed, 900.0f32, 600.0f32, 1.0f32)
+    let g3 = palette_quick_scrollbar_geom(&scroll_ed, 900.0f32, 600.0f32)
+    let scroll_thumb_rgb = frame_pixel_rgb(&scroll_frame, (g3.track_x + 3.0f32) as i64, (g3.thumb_y + 8.0f32) as i64)
+    let scroll_track_rgb = frame_pixel_rgb(&scroll_frame, (g3.track_x + 3.0f32) as i64, (g3.thumb_y + 260.0f32) as i64)
+    assert(scroll_thumb_rgb != scroll_track_rgb)
 
     // 面板浮层渲染与 damage：打开/输入/关闭都会重绘，静止不重绘。
     let mut red = Editor::new(".")

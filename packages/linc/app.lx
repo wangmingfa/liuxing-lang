@@ -204,6 +204,10 @@ use @view::panels::palette::palette_input_kind_at
 use @view::panels::palette::palette_panel_contains
 use @view::panels::palette::palette_query_caret_at_x
 use @view::panels::palette::palette_quick_open_row_at_fields
+use @view::panels::palette::palette_quick_scrollbar_press
+use @view::panels::palette::palette_quick_scrollbar_hover
+use @view::panels::palette::palette_quick_scrollbar_drag
+use @view::panels::palette::palette_quick_scrollbar_release
 use @view::panels::settings::settings_close_hit
 use @view::panels::settings::settings_font_control_at
 use @view::panels::settings::settings_row_probe
@@ -1913,9 +1917,10 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                     changed = true
                 }
             } else if st.ed.is_palette_open() {
-                // 点击面板内部（过滤输入框/列表/空白）保持面板打开；只有点面板外侧才关闭。
+                // 点击面板内部（过滤输入框/列表/空白/滚动条）保持面板打开；只有点面板外侧才关闭。
                 st.dragging = false
                 st.drag_select_mode = 0i32
+                st.scroll_drag_mode = 0i32
                 let in_palette_panel = palette_panel_contains(&st.ed, cur_w as f32, cur_h as f32, mx, my)
                 if !in_palette_panel {
                     let _ = st.ed.close_palette()
@@ -1923,11 +1928,20 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 } else {
                     let clear_kind = palette_input_clear_kind_at(&st.ed, cur_w as f32, cur_h as f32, mx, my)
                     let input_kind = palette_input_kind_at(&st.ed, cur_w as f32, cur_h as f32, mx, my)
-                    let quick_row = palette_quick_open_row_at_fields(st.ed.palette_kind, st.ed.palette_items.len(), st.ed.palette_selected, cur_w as f32, cur_h as f32, mx, my)
+                    let quick_scroll_row = st.ed.palette_scroll_row
+                    let quick_row = palette_quick_open_row_at_fields(st.ed.palette_kind, st.ed.palette_items.len(), st.ed.palette_selected, quick_scroll_row, cur_w as f32, cur_h as f32, mx, my)
+                    let mut quick_scroll_hit = false
+                    if quick_row < 0i32 {
+                        quick_scroll_hit = palette_quick_scrollbar_press(&mut st.ed, cur_w as f32, cur_h as f32, mx, my)
+                    }
                     if quick_row >= 0i32 {
                         if st.ed.palette_click_quick_open(quick_row) {
                             changed = true
                         }
+                    } else if quick_scroll_hit {
+                        st.scroll_drag_mode = 8i32
+                        st.dragging = false
+                        changed = true
                     } else if clear_kind == 1i32 {
                         if st.ed.replace_field {
                             st.ed.replace_field = false
@@ -2477,7 +2491,11 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             let mut move_palette_row = -1i32
             if st.ed.is_palette_open() {
                 move_palette_clear = palette_input_clear_kind_at(&st.ed, cur_w as f32, cur_h as f32, mx, my)
-                move_palette_row = palette_quick_open_row_at_fields(st.ed.palette_kind, st.ed.palette_items.len(), st.ed.palette_selected, cur_w as f32, cur_h as f32, mx, my)
+                let move_scroll_row = st.ed.palette_scroll_row
+                move_palette_row = palette_quick_open_row_at_fields(st.ed.palette_kind, st.ed.palette_items.len(), st.ed.palette_selected, move_scroll_row, cur_w as f32, cur_h as f32, mx, my)
+                if palette_quick_scrollbar_hover(&mut st.ed, cur_w as f32, cur_h as f32, mx, my) {
+                    changed = true
+                }
             }
             if st.ed.palette_clear_hover != move_palette_clear {
                 st.ed.palette_clear_hover = move_palette_clear
@@ -2653,6 +2671,10 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                         changed = true
                     }
                 }
+            } else if st.scroll_drag_mode == 8i32 {
+                if palette_quick_scrollbar_drag(&mut st.ed, cur_w as f32, cur_h as f32, mx, my) {
+                    changed = true
+                }
             } else {
                 if st.ed.set_scroll_hover(SCROLL_HOVER_EDITOR) {
                     changed = true
@@ -2711,6 +2733,11 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 None => {}
             }
         } else if mkind == MOUSE_UP {
+            if st.ed.is_palette_open() {
+                if palette_quick_scrollbar_release(&mut st.ed, cur_w as f32, cur_h as f32, mx, my) {
+                    changed = true
+                }
+            }
             st.dragging = false
             st.scroll_drag_mode = 0i32
             if st.drag_select_mode == 9i32 {
