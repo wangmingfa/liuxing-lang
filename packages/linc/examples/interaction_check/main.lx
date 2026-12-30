@@ -6209,6 +6209,34 @@ fn check_terminal_open_animation() {
     assert(frame_pixel_rgb(&bmp, px, y_mid) != bg_mid)
     let idle = render_frame_motion_cached(&ed, w, h, 1.0f32, 1216i64, &mut ms, &mut fs, &mut bmp)
     assert(!view_motion_active(&ms) && !idle.redrawn && idle.damaged == 0.0f32)
+    // 悬停内联 blame 提示：覆盖层出现/移动/消失时根节点形状保持稳定，终端岛过渡轨道
+    // 不得被当成新节点重建而重新播放展开动画（否则鼠标扫过 git blame 时终端抖动）。
+    let term_top_probe_y = (tt + 8.0f32) as i64
+    assert(frame_pixel_rgb(&bmp, px, term_top_probe_y) == pbg_rgb)
+    ed.inline_blame_hover_hash = "0123456789012345678901234567890123456789"
+    ed.inline_blame_hover_text = "summary\nAlice · 2026-12-30 · abcdef0"
+    ed.inline_blame_hover_x = 300.0f32
+    ed.inline_blame_hover_y = 120.0f32
+    let tip0 = render_frame_motion_cached(&ed, w, h, 1.0f32, 1220i64, &mut ms, &mut fs, &mut bmp)
+    assert(!view_motion_active(&ms))
+    let _ = tip0
+    assert(frame_pixel_rgb(&bmp, px, term_top_probe_y) == pbg_rgb)
+    ed.inline_blame_hover_x = 320.0f32
+    ed.inline_blame_hover_y = 126.0f32
+    let tip1 = render_frame_motion_cached(&ed, w, h, 1.0f32, 1224i64, &mut ms, &mut fs, &mut bmp)
+    assert(!view_motion_active(&ms))
+    let _ = tip1
+    assert(frame_pixel_rgb(&bmp, px, term_top_probe_y) == pbg_rgb)
+    ed.inline_blame_hover_hash = ""
+    ed.inline_blame_hover_text = ""
+    ed.inline_blame_hover_x = 0.0f32
+    ed.inline_blame_hover_y = 0.0f32
+    let tip2 = render_frame_motion_cached(&ed, w, h, 1.0f32, 1228i64, &mut ms, &mut fs, &mut bmp)
+    assert(!view_motion_active(&ms))
+    let _ = tip2
+    assert(frame_pixel_rgb(&bmp, px, term_top_probe_y) == pbg_rgb)
+    let idle_h = render_frame_motion_cached(&ed, w, h, 1.0f32, 1230i64, &mut ms, &mut fs, &mut bmp)
+    assert(!view_motion_active(&ms) && !idle_h.redrawn && idle_h.damaged == 0.0f32)
     // 关闭：退场幽灵向下收拢，上方编辑区同步回弹。
     ed.terminals[ed.terminal_active].visible = false
     let close0 = render_frame_motion_cached(&ed, w, h, 1.0f32, 1232i64, &mut ms, &mut fs, &mut bmp)
@@ -8193,7 +8221,7 @@ fn check_global_bar() {
     assert(ed.open_global_menu(0i32, r.0, GLOBAL_BAR_H))
     assert(ed.global_menu_update_hover(r.0 + 20.0f32, first_y, w, h))
     assert(handle_key_event(&mut ed, 125, false, false, false, false, ""))
-    // ↓ 跳过分隔线与禁用项，落到最后一个可执行项「打开文件夹…」。
+    // ↓ 跳过分隔线与禁用项，落到最后一个可执行项「打开文件夹...」。
     assert(ed.global_menu.open && ed.global_menu.hover == (pitems.len() as i32 - 1i32))
     assert(handle_key_event(&mut ed, 53, false, false, false, false, ""))
     assert(!ed.global_menu.open)
@@ -8268,9 +8296,9 @@ fn check_global_bar() {
     let bitems = ged.global_menu_items(1usize)
     assert(bitems[0].kind == TAB_MENU_KIND_SEARCH && bitems[0].label == "")
     assert(bitems[1].action == GLOBAL_MENU_ACT_UPDATE_PROJECT && bitems[1].label == "更新项目" && bitems[1].enabled)
-    assert(bitems[2].action == GLOBAL_MENU_ACT_COMMIT && bitems[2].label == "提交…" && bitems[2].enabled)
-    assert(bitems[3].action == GLOBAL_MENU_ACT_PUSH && bitems[3].label == "推送…" && bitems[3].enabled)
-    assert(bitems[4].action == GLOBAL_MENU_ACT_NEW_BRANCH && bitems[4].label == "新建分支…" && bitems[4].enabled)
+    assert(bitems[2].action == GLOBAL_MENU_ACT_COMMIT && bitems[2].label == "提交..." && bitems[2].enabled)
+    assert(bitems[3].action == GLOBAL_MENU_ACT_PUSH && bitems[3].label == "推送..." && bitems[3].enabled)
+    assert(bitems[4].action == GLOBAL_MENU_ACT_NEW_BRANCH && bitems[4].label == "新建分支..." && bitems[4].enabled)
     assert(bitems[5].kind == TAB_MENU_KIND_SEP)
     // 展开分组里的当前分支：名称不带「✓ 」前缀，勾选由 checked 渲染到缩进槽位，避免文本起点右移。
     let mut bitems_side_checked = false

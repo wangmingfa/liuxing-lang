@@ -368,7 +368,7 @@ pub const GLOBAL_MENU_W: f32 = 360.0f32
 
 /// 向全局分支菜单追加一个分组（分组标题 + 展开时的分支项）。
 /// - 搜索态：仅保留有匹配的分组，分组强制展开且标题不可点击；
-/// - 普通态：最近分组为空时整组隐藏；本地/远程/标签始终展示标题，展开后为空显示空态提示。
+/// - 普通态：最近分组为空时整组隐藏；本地/标签始终展示标题，远程分组仅在仓库配置了远端时展示；展开后为空显示空态提示。
 /// 返回是否至少命中一个分支项（供搜索无结果判断）。
 fn global_menu_push_branch_group(
     out: &mut Vec<TabMenuItem>,
@@ -832,6 +832,8 @@ pub struct Editor {
     /// 本地分支（含当前分支标记）、远程分支（`origin/...`）、标签、最近使用的分支。
     pub global_menu_branches: Vec<GitBranchInfo>,
     pub global_menu_remotes: Vec<GitBranchInfo>,
+    /// 仓库是否配置了远端；无远端时分支菜单隐藏「远程」分组，有远端但无远程引用时展开显示提示。
+    pub global_menu_has_remote: bool,
     pub global_menu_tags: Vec<GitBranchInfo>,
     pub global_menu_recent: Vec<GitBranchInfo>,
     /// 分支菜单折叠分组展开态（仅「最近」默认展开，本地/远程/标签默认折叠；搜索时自动展开全部匹配分组）。
@@ -1033,6 +1035,7 @@ fn on_global_menu_branches(ed: &mut Editor, out: lxui::task::TaskOutcome<lxui::t
                 let refs = parse_git_branch_menu_refs_shell(o.stdout)
                 ed.global_menu_branches = refs.local
                 ed.global_menu_remotes = refs.remote
+                ed.global_menu_has_remote = refs.has_remote
                 ed.global_menu_tags = refs.tags
                 ed.global_menu_recent = refs.recent
                 if ed.global_menu_branches.len() == 0usize && ed.git.branch.len() > 0usize {
@@ -1355,6 +1358,7 @@ impl Editor {
             editor_menu_copy_pending: false,
             global_menu_branches: Vec::new(),
             global_menu_remotes: Vec::new(),
+            global_menu_has_remote: false,
             global_menu_tags: Vec::new(),
             global_menu_recent: Vec::new(),
             global_menu_recent_open: true,
@@ -2526,7 +2530,7 @@ impl Editor {
                 ri = ri + 1usize
             }
             out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: GLOBAL_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false })
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_OPEN_FOLDER, label: "打开文件夹…", hint: "", enabled: true, checked: false })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_OPEN_FOLDER, label: "打开文件夹...", hint: "", enabled: true, checked: false })
             return out
         }
         if kind == 1usize {
@@ -2540,9 +2544,9 @@ impl Editor {
             let searching = tokens.len() > 0usize
             if !searching {
                 out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_UPDATE_PROJECT, label: "更新项目", hint: "", enabled: true, checked: false })
-                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_COMMIT, label: "提交…", hint: "", enabled: true, checked: false })
-                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_PUSH, label: "推送…", hint: "", enabled: true, checked: false })
-                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_NEW_BRANCH, label: "新建分支…", hint: "", enabled: true, checked: false })
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_COMMIT, label: "提交...", hint: "", enabled: true, checked: false })
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_PUSH, label: "推送...", hint: "", enabled: true, checked: false })
+                out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: GLOBAL_MENU_ACT_NEW_BRANCH, label: "新建分支...", hint: "", enabled: true, checked: false })
                 out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: GLOBAL_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false })
             }
             let current = self.git.branch
@@ -2553,7 +2557,7 @@ impl Editor {
             if global_menu_push_branch_group(&mut out, "本地", &self.global_menu_branches, GLOBAL_MENU_ACT_BRANCH_BASE, GLOBAL_MENU_ACT_GROUP_BASE + 1i32, self.global_menu_local_open, searching, &tokens, current, true, false, "无本地分支") {
                 any = true
             }
-            if global_menu_push_branch_group(&mut out, "远程", &self.global_menu_remotes, GLOBAL_MENU_ACT_REMOTE_BASE, GLOBAL_MENU_ACT_GROUP_BASE + 2i32, self.global_menu_remote_open, searching, &tokens, current, false, false, "无远程分支") {
+            if self.global_menu_has_remote && global_menu_push_branch_group(&mut out, "远程", &self.global_menu_remotes, GLOBAL_MENU_ACT_REMOTE_BASE, GLOBAL_MENU_ACT_GROUP_BASE + 2i32, self.global_menu_remote_open, searching, &tokens, current, false, false, "尚未拉取远程分支") {
                 any = true
             }
             if global_menu_push_branch_group(&mut out, "标签", &self.global_menu_tags, GLOBAL_MENU_ACT_TAG_BASE, GLOBAL_MENU_ACT_GROUP_BASE + 3i32, self.global_menu_tags_open, searching, &tokens, current, false, false, "无标签") {
@@ -2877,6 +2881,7 @@ impl Editor {
         if !git_repo_detect(self.workspace.root) {
             self.global_menu_branches = Vec::new()
             self.global_menu_remotes = Vec::new()
+            self.global_menu_has_remote = false
             self.global_menu_tags = Vec::new()
             self.global_menu_recent = Vec::new()
             return false
