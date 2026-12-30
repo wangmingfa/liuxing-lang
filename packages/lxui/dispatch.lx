@@ -37,6 +37,8 @@ use @event::call
 use @event::key_equals
 use @event::keys_contain
 use @event::take
+use @font::get_text_mono_metrics
+use @font::set_text_mono_metrics
 use @font::text_width
 use @geom::Point
 use @geom::Rect
@@ -1038,7 +1040,7 @@ pub fn dispatch(state: &mut InputState, root: &mut Widget, tree: &LayoutTree, ev
     let mut sort_changed = false
     let mut sort_changed_table: u64? = None
     let mut sc = SelCtx { text: "", copyable: false, seen: false, touched: false }
-    walk_dispatch(&mut * state, &mut * root, tree, &mut cursor, &mut out, &mut fired, wt, &root_sw, 0usize, &mut sort_changed, &mut sort_changed_table, &mut sc, false)
+    walk_dispatch(&mut * state, &mut * root, tree, &mut cursor, &mut out, &mut fired, wt, &root_sw, 0usize, &mut sort_changed, &mut sort_changed_table, &mut sc, false, false)
     // 选区目标节点已不在树里则清除；本帧按在非可选区域则清除旧选区。
     let mut sel_keep = true
     match &state.selection {
@@ -1459,9 +1461,14 @@ fn fire(slot: &mut (fn())?, on: bool, fired: &mut bool) {
     call(take(slot))
 }
 
-fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, cursor: &mut u32, out: &mut Vec<Response>, fired: &mut bool, wt: u64?, sw: &SortWalk, col: usize, sort_changed: &mut bool, sort_changed_table: &mut u64?, sc: &mut SelCtx, inh_disabled: bool) {
+fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, cursor: &mut u32, out: &mut Vec<Response>, fired: &mut bool, wt: u64?, sw: &SortWalk, col: usize, sort_changed: &mut bool, sort_changed_table: &mut u64?, sc: &mut SelCtx, inh_disabled: bool, inh_mono: bool) {
     let i = *cursor
     let disabled = inh_disabled || w.disabled || w.ghost || w.loading
+    let eff_mono = match w.style.font_family {
+        0i8 => inh_mono,
+        1i8 => true,
+        _ => false,
+    }
     *cursor = i + 1u32
     let id = tree.nodes[i as usize].id.raw
     let rect = tree.nodes[i as usize].rect
@@ -1806,7 +1813,16 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
             _ => 0u8,
         }
         let cr = content_box(&rect, &w.style)
-        update_selection(&mut * state, &mut * w, id, text, &cr, size, wrap, acode, &mut * sc, w.letter_spacing, w.line_height, clamp, false, 0.0f32)
+        // 等宽普通文本在 paint_text_styled 中额外叠加 1px 字距，命中映射与高亮须使用同一有效字距。
+        let mut sel_spacing = w.letter_spacing
+        match &w.content {
+            Content::Text { .. } => if eff_mono { sel_spacing = sel_spacing + 1.0f32 },
+            _ => {}
+        }
+        let prev_sel_mono = get_text_mono_metrics()
+        if eff_mono { set_text_mono_metrics(true) }
+        update_selection(&mut * state, &mut * w, id, text, &cr, size, wrap, acode, &mut * sc, sel_spacing, w.line_height, clamp, false, 0.0f32)
+        if eff_mono { set_text_mono_metrics(prev_sel_mono) }
     } else if is_text_editing(& * w) && !disabled {
         let mut text = ""
         let mut wrap = false
@@ -2152,7 +2168,7 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
             Content::TableColumn { .. } => true,
             _ => false,
         }
-        walk_dispatch(&mut * state, &mut w.children[k], tree, &mut * cursor, &mut * out, &mut * fired, wt, &sw_local, child_col, &mut * sort_changed, &mut * sort_changed_table, &mut * sc, disabled)
+        walk_dispatch(&mut * state, &mut w.children[k], tree, &mut * cursor, &mut * out, &mut * fired, wt, &sw_local, child_col, &mut * sort_changed, &mut * sort_changed_table, &mut * sc, disabled, eff_mono)
         if is_table && is_col {
             next_col = next_col + 1usize
         }

@@ -232,3 +232,4 @@ let tree = layout_widget(&page[0], 320.0f32, 200.0f32)
 - **修复运行时鼠标事件时间恒为 0（2026-12-30）**：`app_runtime.lx` 新增 `event_time_seconds()`，把宿主 Move/Press/Release 注入为 lxui `Event` 时使用真实单调时钟秒数，修复因 `Event.time` 恒为 0 导致同一文本节点重复单击被误判为双击/三击而选中多字符的问题；补充 `gallery_demo -- --verify` 独立单击折叠选区断言。
 - **gallery 全量控件交互化（2026-12-30）**：`examples/gallery_demo/main.lx` 的表单/选择/日期/导航/折叠/列表/表格/树/分页/弹层/菜单/自绘/进度等预览全部接入 `GalleryState` 状态驱动与显式 key 命中（滑块拖动、日历网格点击、弹窗关闭/重开、文本输入键盘编辑等），预览卡展示交互反馈；`item_at` 通过 `interactive_lx_code` 为各交互控件追加 LX 状态与事件片段，代码展示与复制内容同步包含。
 - **按钮组选中态样式修复（2026-12-30）**：`toggle_group` 子项清零自身圆角并由 `paint_toggle` 的组内分支绘制为外框内整段平铺浅色高亮（inset 2px、圆角 4px），不再叠加独立胶囊描边与外扩焦点环；独立 toggle 样式不变。
+- **等宽文本选区修复（2026-12-30）**：`paint_text_selection` 与 `dispatch::update_selection` 对 `.mono()` 普通文本统一采用“等宽字形度量 + `letter_spacing + 1px`”口径，修复代码块等多行等宽文本拖选时尾部文字高亮不全、鼠标落点偏移的问题；`gallery_demo -- --verify` 增加对应回归断言。

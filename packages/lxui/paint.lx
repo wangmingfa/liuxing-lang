@@ -5263,16 +5263,24 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
     match &w.content {
         Content::Box => {}
         Content::Text { text, size, color, wrap, line_clamp } => {
+            // 与 paint_text_styled 口径一致：等宽文本会额外叠加 1px 字距，选区高亮与命中映射必须同用该字距。
+            let sel_spacing = if f_mono { w.letter_spacing + 1.0f32 } else { w.letter_spacing }
+            let prev_sel_mono = get_text_mono_metrics()
+            if f_mono { set_text_mono_metrics(true) }
             if w.sel_start < w.sel_end {
-                paint_text_selection(&mut * bmp, &content, text, size, wrap, line_clamp, &st.text_align, scale, w.sel_start, w.sel_end, theme.selection, w.letter_spacing, w.line_height)
+                paint_text_selection(&mut * bmp, &content, text, size, wrap, line_clamp, &st.text_align, scale, w.sel_start, w.sel_end, theme.selection, sel_spacing, w.line_height)
             }
+            if f_mono { set_text_mono_metrics(prev_sel_mono) }
             paint_text_styled(&mut * bmp, &content, text, size, color, wrap, line_clamp, &st.text_align, scale, w.letter_spacing, w.line_height, f_weight, f_italic, f_mono)
         }
         Content::RichText { spans, size, wrap, line_clamp } => {
+            let prev_sel_mono = get_text_mono_metrics()
+            if f_mono { set_text_mono_metrics(true) }
             if w.sel_start < w.sel_end {
                 let plain = spans_text(&spans)
                 paint_text_selection(&mut * bmp, &content, plain, size, wrap, line_clamp, &st.text_align, scale, w.sel_start, w.sel_end, theme.selection, w.letter_spacing, w.line_height)
             }
+            if f_mono { set_text_mono_metrics(prev_sel_mono) }
             paint_rich_text(&mut * bmp, &content, &spans, size, wrap, line_clamp, &st.text_align, theme, scale, w.letter_spacing, w.line_height, w.hovered, w.pressed, w.focused, &w.span_hover, &w.span_pressed, &w.span_focus, &w.span_hover_vals, disabled, f_weight, f_italic, f_mono)
         }
         Content::Rule { color, thickness } => {

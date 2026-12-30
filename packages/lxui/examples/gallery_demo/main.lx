@@ -64,6 +64,8 @@ use lxui::theme::ThemeRuntime
 use lxui::widget::Content
 use lxui::widget::SpanKind
 use lxui::text::graphemes
+use lxui::font::grapheme_advance
+use lxui::font::set_text_mono_metrics
 use lxui::widget::TextSpan
 use lxui::widget::Widget
 use lxpf::font::font_destroy
@@ -2635,6 +2637,40 @@ fn main() {
         let sel_tree2 = layout_widget_themed(&sel_root2, 760.0f32, 400.0f32, 1.0f32, &t)
         sync_selection_state(&sel_st, &mut sel_root2, &sel_tree2)
         assert(has_text_selection(&sel_root2))
+        // 等宽文本选区口径回归：paint_text_styled 对 mono 额外叠加 1px 字距，
+        // 鼠标命中映射与选区高亮必须使用同一有效字距，否则末字选中会错位/提前截断。
+        let mono_code = "abcdefghij"
+        set_text_mono_metrics(true)
+        let mono_adv = grapheme_advance("a", 12.5f32, 1.0f32)
+        set_text_mono_metrics(false)
+        let mut mono_root = Widget::container(Style::default().w(200.0f32).h(40.0f32).p(10.0f32), v1(Widget::text(Style::default().w(180.0f32), mono_code, 12.5f32, Color::black()).mono().selectable()))
+        let mono_tree = layout_widget_themed(&mono_root, 200.0f32, 40.0f32, 1.0f32, &t)
+        let mut mono_st = InputState::new()
+        let mcx = 10.0f32 + 8.0f32 * (mono_adv + 1.0f32) + mono_adv * 0.3f32
+        let mcy = 16.0f32
+        let mut mev: Vec<Event> = Vec::new()
+        mev.push(Event::Press { button: MouseButton::Left, x: mcx, y: mcy, time: 0.0 })
+        let _ = dispatch(&mut mono_st, &mut mono_root, &mono_tree, &mev)
+        let mut mmv: Vec<Event> = Vec::new()
+        mmv.push(Event::Move { x: mcx, y: mcy, time: 0.02 })
+        let _ = dispatch(&mut mono_st, &mut mono_root, &mono_tree, &mmv)
+        let mut mup: Vec<Event> = Vec::new()
+        mup.push(Event::Release { button: MouseButton::Left, x: mcx, y: mcy, time: 0.05 })
+        let _ = dispatch(&mut mono_st, &mut mono_root, &mono_tree, &mup)
+        match &mono_st.selection {
+            Some(sel) => { assert(sel.caret == 8usize) },
+            None => { assert(false) }
+        }
+        let mut mono_sel = Widget::container(Style::default().w(200.0f32).h(40.0f32).p(10.0f32), v1(Widget::text(Style::default().w(180.0f32), mono_code, 12.5f32, Color::black()).mono().selectable()))
+        mono_sel.children[0].sel_start = 0usize
+        mono_sel.children[0].sel_end = mono_code.len()
+        let mut mono_plain = Widget::container(Style::default().w(200.0f32).h(40.0f32).p(10.0f32), v1(Widget::text(Style::default().w(180.0f32), mono_code, 12.5f32, Color::black()).mono().selectable()))
+        let mb_sel = render_widget(&mono_sel, 200.0f32, 40.0f32, c_white(), &t, 1.0f32)
+        let mb_plain = render_widget(&mono_plain, 200.0f32, 40.0f32, c_white(), &t, 1.0f32)
+        let mpx = (10.0f32 + 9.0f32 * (mono_adv + 1.0f32) + 1.0f32) as i32
+        let mp0 = mb_plain.get_raw(mpx, 11i32)
+        let mp1 = mb_sel.get_raw(mpx, 11i32)
+        assert(mp0.0 != mp1.0 || mp0.1 != mp1.1 || mp0.2 != mp1.2 || mp0.3 != mp1.3)
         // Spinner 自动轮转自检：frame=0 的 spinner 随绘制时钟切换高亮点。
         let mut sp_kids: Vec<Widget> = Vec::new()
         sp_kids.push(Widget::spinner(24.0f32))
