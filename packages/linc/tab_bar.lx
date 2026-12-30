@@ -1047,8 +1047,9 @@ pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f3
             // 分组标题箭头与右侧标题字号一致（12pt），并留 8pt 间距避免贴字。
             rk.push(single(ui`<icon src="${chev}" size="12" text_color="${color}"/>`))
             rk.push(tab_menu_span_widget(it.label, color, 11.5f32))
-            let row_style = Style::row().items_center().pl(10.0f32).pr(10.0f32).gap(8.0f32)
-            rows.push(single(ui`<container w_fill h="${TAB_MENU_ROW_H}" style="${row_style}" rounded="6" bg="${bg}">...${rk}</container>`))
+            // 注意：DSL container 的 gap 默认值 0 会覆盖 style 上的 gap，间距必须显式写在 gap 属性上。
+            let row_style = Style::row().items_center().pl(10.0f32).pr(10.0f32)
+            rows.push(single(ui`<container w_fill h="${TAB_MENU_ROW_H}" style="${row_style}" gap="8" rounded="6" bg="${bg}">...${rk}</container>`))
         } else {
             let hovered = menu.hover >= 0i32 && i == (menu.hover as usize)
             let mut bg: Color? = None
@@ -1074,8 +1075,9 @@ pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f3
                     lk.push(single(ui`<boxed w="12" h="12"/>`))
                 }
                 lk.push(tab_menu_label_widget(it.label, color, match_color, &highlight_tokens, 12.5f32))
-                let left_style = Style::row().items_center().gap(4.0f32)
-                rk.push(single(ui`<container style="${left_style}">...${lk}</container>`))
+                // 显式 gap 属性同上，避免被 container 默认 gap=0 覆盖。
+                let left_style = Style::row().items_center()
+                rk.push(single(ui`<container style="${left_style}" gap="4">...${lk}</container>`))
                 if it.hint.len() > 0usize {
                     rk.push(tab_menu_span_widget(it.hint, theme.muted_foreground, 11.0f32))
                 }
