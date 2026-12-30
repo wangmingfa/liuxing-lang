@@ -85,9 +85,18 @@ use @palette::PALETTE_QUICK_OPEN
 use @palette::PALETTE_RENAME
 use @palette::PALETTE_SYMBOLS
 use @search::ProjectHit
+use @search::LineMatch
+use @search::find_line_matches
+use @search::replace_all_text_opts
 use @search::replace_in_file_opts
 use @search::search_files_opts
 use @search::SearchOptions
+use @find_bar::FindBarState
+use @find_bar::find_bar_new
+use @find_bar::FIND_FOCUS_SEARCH
+use @find_bar::FIND_FOCUS_REPLACE
+use @find_bar::FIND_FOCUS_NONE
+use @find_bar::FIND_MATCH_LIMIT
 use @token_search::split_tokens
 use @token_search::tokens_all_match
 use @selection::Position
@@ -606,6 +615,81 @@ fn palette_word_bounds(q: str, pos: usize): (usize, usize) {
     return (ws, we)
 }
 
+fn find_clamp_anchor(s: str, pos: usize): usize {
+    return palette_clamp_byte(s, pos)
+}
+
+/// 查找/替换输入框单行文本编辑：在选区处插入文本并返回 (新文本, 光标, 锚点)。
+fn find_edit_insert(s: str, caret: usize, anchor: usize, text: str): (str, usize, usize) {
+    let c = palette_clamp_byte(s, caret)
+    let a = palette_clamp_byte(s, anchor)
+    let mut from = c
+    let mut to = a
+    if from > to {
+        from = a
+        to = c
+    }
+    let next = s[..from] + text + s[to..]
+    let pos = from + text.len()
+    return (next, pos, pos)
+}
+
+fn find_edit_backspace(s: str, caret: usize, anchor: usize): (str, usize, usize, bool) {
+    let c = palette_clamp_byte(s, caret)
+    let a = palette_clamp_byte(s, anchor)
+    let mut from = c
+    let mut to = a
+    if from > to {
+        from = a
+        to = c
+    }
+    if from == to {
+        if to == 0usize {
+            return (s, c, a, false)
+        }
+        from = palette_utf8_prev(s, to)
+    }
+    let next = s[..from] + s[to..]
+    return (next, from, from, true)
+}
+
+fn find_edit_delete(s: str, caret: usize, anchor: usize): (str, usize, usize, bool) {
+    let c = palette_clamp_byte(s, caret)
+    let a = palette_clamp_byte(s, anchor)
+    let mut from = c
+    let mut to = a
+    if from > to {
+        from = a
+        to = c
+    }
+    if from == to {
+        if to >= s.len() {
+            return (s, c, a, false)
+        }
+        to = palette_utf8_next(s, from)
+    }
+    let next = s[..from] + s[to..]
+    return (next, from, from, true)
+}
+
+fn find_edit_move(s: str, caret: usize, anchor: usize, delta: i64, extend: bool): (usize, usize) {
+    let c = palette_clamp_byte(s, caret)
+    let a = palette_clamp_byte(s, anchor)
+    let mut next = c
+    if delta < 0i64 {
+        next = palette_utf8_prev(s, c)
+    } else if delta > 0i64 {
+        next = palette_utf8_next(s, c)
+    }
+    if extend {
+        if a == c {
+            return (next, c)
+        }
+        return (next, a)
+    }
+    return (next, next)
+}
+
 fn lsp_diagnostic_tag(severity: i64): str {
     if severity == 1i64 {
         return "E"
@@ -875,6 +959,8 @@ pub struct Editor {
     pub search_case_sensitive: bool,
     pub search_whole_word: bool,
     pub search_regex: bool,
+    /// 编辑区查找/替换浮层（Cmd+F 折叠态 / Cmd+R 展开态共用）。
+    pub find: FindBarState,
     /// 当前主题名（`@theme` 的 `THEME_*`；由配置 / 命令 / 快捷键切换）。
     pub theme_name: str,
     /// 当前键位表（默认表 + 配置覆盖）。
@@ -1392,6 +1478,7 @@ impl Editor {
             search_case_sensitive: false,
             search_whole_word: false,
             search_regex: false,
+            find: find_bar_new(),
             theme_name: THEME_DARK,
             keymap: default_keymap(),
             format_on_save: false,
@@ -1871,6 +1958,11 @@ impl Editor {
         self.h_scroll_x = 0i32
         self.ensure_cursor_visible()
         self.status = "Tab " + self.docs[index].display_name()
+        if self.find.open {
+            self.find.cache_valid = false
+            let find_select = self.find.focus != FIND_FOCUS_NONE
+            let _ = self.find_bar_sync(false, find_select)
+        }
         if self.preview_visible {
             self.refresh_preview()
         }
@@ -3261,6 +3353,9 @@ impl Editor {
         if self.settings_open {
             return false
         }
+        if self.find.open && self.find.focus != FIND_FOCUS_NONE {
+            return false
+        }
         return self.palette_kind == PALETTE_NONE
     }
 
@@ -3311,6 +3406,7 @@ impl Editor {
         self.settings_search = ""
         self.settings_clear_transient()
         let _ = self.close_palette()
+        let _ = self.close_find_bar()
         self.git_log_filter_focus = false
         let _ = self.lsp_close_completion()
         self.terminal_blur()
@@ -3865,6 +3961,7 @@ impl Editor {
     }
 
     fn open_quick_open(&mut self): bool {
+        let _ = self.close_find_bar()
         self.palette_kind = PALETTE_QUICK_OPEN
         self.palette_query = ""
         self.palette_caret = 0usize
@@ -3947,6 +4044,7 @@ impl Editor {
     }
 
     fn open_command_palette(&mut self): bool {
+        let _ = self.close_find_bar()
         self.palette_kind = PALETTE_COMMANDS
         self.palette_query = ""
         self.palette_caret = 0usize
@@ -4024,6 +4122,7 @@ impl Editor {
     }
 
     fn open_project_search(&mut self): bool {
+        let _ = self.close_find_bar()
         self.palette_kind = PALETTE_PROJECT_SEARCH
         self.palette_query = ""
         self.palette_caret = 0usize
@@ -4038,6 +4137,7 @@ impl Editor {
     }
 
     fn open_project_replace(&mut self): bool {
+        let _ = self.close_find_bar()
         self.palette_kind = PALETTE_PROJECT_REPLACE
         self.palette_query = ""
         self.palette_caret = 0usize
@@ -5068,6 +5168,655 @@ impl Editor {
             self.ensure_cursor_visible()
         }
         return count
+    }
+
+    /// 同步编辑区查找栏的匹配缓存：查询词、选项、活动文档或其修订号变化才重算。
+    /// `preserve_index` 尽量保留当前命中下标；`select_current` 为真时把当前命中写回编辑区选区并滚动可见。
+    fn find_bar_sync(&mut self, preserve_index: bool, select_current: bool): bool {
+        if !self.find.open {
+            return false
+        }
+        if !self.has_active() {
+            if self.find.matches.len() > 0usize || self.find.index != -1i32 {
+                self.find.matches = Vec::new()
+                self.find.index = -1i32
+                self.find.cache_valid = false
+                return true
+            }
+            return false
+        }
+        let didx = self.workspace.active
+        let rev = self.docs[didx].content_revision()
+        let q = self.find.query
+        let cs = self.find.case_sensitive
+        let ww = self.find.whole_word
+        let rx = self.find.regex
+        if self.find.cache_valid && self.find.cache_doc == didx as i32 && self.find.cache_rev == rev && self.find.cache_query == q && self.find.cache_case == cs && self.find.cache_word == ww && self.find.cache_regex == rx {
+            return false
+        }
+        let text = self.docs[didx].text()
+        let opts = SearchOptions { case_sensitive: cs, whole_word: ww, regex: rx }
+        let matches = find_line_matches(text, q, FIND_MATCH_LIMIT, opts)
+        self.find.matches = matches
+        self.find.cache_valid = true
+        self.find.cache_doc = didx as i32
+        self.find.cache_rev = rev
+        self.find.cache_query = q
+        self.find.cache_case = cs
+        self.find.cache_word = ww
+        self.find.cache_regex = rx
+        let n = self.find.matches.len()
+        if n == 0usize {
+            self.find.index = -1i32
+        } else if !preserve_index || self.find.index < 0i32 || (self.find.index as usize) >= n {
+            self.find.index = 0i32
+        }
+        if select_current {
+            let _ = self.find_bar_select_current()
+        }
+        return true
+    }
+
+    /// 把当前命中写回文档选区并滚动到可见位置。
+    fn find_bar_select_current(&mut self): bool {
+        if !self.has_active() {
+            return false
+        }
+        let n = self.find.matches.len()
+        let cur = self.find.index
+        if n == 0usize || cur < 0i32 || (cur as usize) >= n {
+            return false
+        }
+        let m = self.find.matches[cur as usize]
+        if m.end_col <= m.start_col {
+            return false
+        }
+        let didx = self.workspace.active
+        self.docs[didx].select_range(Position::new(m.line, m.start_col), Position::new(m.line, m.end_col))
+        self.docs[didx].clear_preferred()
+        self.ensure_cursor_visible()
+        return true
+    }
+
+    /// 打开查找/替换栏：`expanded=false` 为 Cmd+F 折叠态，`expanded=true` 为 Cmd+R 展开态。
+    fn open_find_bar(&mut self, expanded: bool): bool {
+        if self.is_palette_open() {
+            let _ = self.close_palette()
+        }
+        let was_open = self.find.open
+        let mut prefill = false
+        let mut pline = 0usize
+        let mut pcol = 0usize
+        if !was_open && self.has_active() {
+            let didx = self.workspace.active
+            if !self.docs[didx].selection.is_empty() {
+                let st = self.docs[didx].selection.start()
+                let en = self.docs[didx].selection.end()
+                if st.line == en.line {
+                    let txt = self.docs[didx].selected_text()
+                    if txt.len() > 0usize && txt.len() <= 400usize && !txt.contains("\n") {
+                        self.find.query = txt
+                        self.find.query_caret = txt.len()
+                        self.find.query_anchor = 0usize
+                        prefill = true
+                        pline = st.line
+                        pcol = st.col
+                    }
+                }
+            }
+        }
+        self.find.open = true
+        self.find.expanded = expanded
+        self.find.hover = 0i32
+        self.find.caret_on = true
+        self.find.cache_valid = false
+        if expanded && self.find.query.len() > 0usize {
+            self.find.focus = FIND_FOCUS_REPLACE
+            self.find.replace_caret = self.find.replacement.len()
+            self.find.replace_anchor = self.find.replace_caret
+        } else {
+            self.find.focus = FIND_FOCUS_SEARCH
+            if !prefill {
+                self.find.query_anchor = 0usize
+                self.find.query_caret = self.find.query.len()
+            }
+        }
+        self.editor_focused = false
+        let _ = self.clear_ime()
+        let _ = self.find_bar_sync(!prefill, false)
+        if prefill {
+            let mut mi = 0usize
+            while mi < self.find.matches.len() {
+                let m = self.find.matches[mi]
+                if m.line == pline && m.start_col == pcol {
+                    self.find.index = mi as i32
+                    break
+                }
+                mi = mi + 1usize
+            }
+        }
+        let _ = self.find_bar_select_current()
+        return true
+    }
+
+    /// 关闭查找/替换栏（保留查询词、替换文本和选项）；焦点交还编辑区。
+    fn close_find_bar(&mut self): bool {
+        if !self.find.open {
+            return false
+        }
+        self.find.open = false
+        self.find.expanded = false
+        self.find.focus = FIND_FOCUS_NONE
+        self.find.hover = 0i32
+        self.find.matches = Vec::new()
+        self.find.index = -1i32
+        self.find.cache_valid = false
+        self.find.caret_on = true
+        self.editor_focused = true
+        return true
+    }
+
+    fn find_bar_toggle_expanded(&mut self): bool {
+        if !self.find.open {
+            return false
+        }
+        self.find.expanded = !self.find.expanded
+        if !self.find.expanded && self.find.focus == FIND_FOCUS_REPLACE {
+            self.find.focus = FIND_FOCUS_SEARCH
+        } else if self.find.expanded && self.find.focus == FIND_FOCUS_NONE {
+            self.find.focus = FIND_FOCUS_SEARCH
+        }
+        self.find.caret_on = true
+        return true
+    }
+
+    fn find_bar_focus(&mut self, field: i32): bool {
+        if !self.find.open {
+            return false
+        }
+        if field != FIND_FOCUS_SEARCH && field != FIND_FOCUS_REPLACE {
+            return false
+        }
+        let mut changed = false
+        if self.find.focus != field {
+            self.find.focus = field
+            changed = true
+        }
+        self.find.caret_on = true
+        return changed
+    }
+
+    fn find_bar_toggle_focus_field(&mut self): bool {
+        if !self.find.open || !self.find.expanded {
+            return false
+        }
+        if self.find.focus == FIND_FOCUS_SEARCH {
+            self.find.focus = FIND_FOCUS_REPLACE
+            self.find.replace_caret = self.find.replacement.len()
+            self.find.replace_anchor = self.find.replace_caret
+        } else {
+            self.find.focus = FIND_FOCUS_SEARCH
+            self.find.query_caret = self.find.query.len()
+            self.find.query_anchor = self.find.query_caret
+        }
+        self.find.caret_on = true
+        return true
+    }
+
+    fn find_bar_toggle_case(&mut self): bool {
+        if !self.find.open {
+            return false
+        }
+        self.find.case_sensitive = !self.find.case_sensitive
+        self.find.cache_valid = false
+        self.find.caret_on = true
+        let _ = self.find_bar_sync(false, true)
+        return true
+    }
+
+    fn find_bar_toggle_word(&mut self): bool {
+        if !self.find.open {
+            return false
+        }
+        self.find.whole_word = !self.find.whole_word
+        self.find.cache_valid = false
+        self.find.caret_on = true
+        let _ = self.find_bar_sync(false, true)
+        return true
+    }
+
+    fn find_bar_toggle_regex(&mut self): bool {
+        if !self.find.open {
+            return false
+        }
+        self.find.regex = !self.find.regex
+        self.find.cache_valid = false
+        self.find.caret_on = true
+        let _ = self.find_bar_sync(false, true)
+        return true
+    }
+
+    fn find_bar_type_text(&mut self, text: str): bool {
+        if !self.find.open || text.len() == 0usize {
+            return false
+        }
+        self.find.caret_on = true
+        if self.find.focus == FIND_FOCUS_REPLACE {
+            let (next, caret, anchor) = find_edit_insert(self.find.replacement, self.find.replace_caret, self.find.replace_anchor, text)
+            self.find.replacement = next
+            self.find.replace_caret = caret
+            self.find.replace_anchor = anchor
+            return true
+        }
+        if self.find.focus != FIND_FOCUS_SEARCH {
+            return false
+        }
+        let (next, caret, anchor) = find_edit_insert(self.find.query, self.find.query_caret, self.find.query_anchor, text)
+        self.find.query = next
+        self.find.query_caret = caret
+        self.find.query_anchor = anchor
+        self.find.cache_valid = false
+        let _ = self.find_bar_sync(false, true)
+        return true
+    }
+
+    fn find_bar_backspace(&mut self): bool {
+        if !self.find.open {
+            return false
+        }
+        self.find.caret_on = true
+        if self.find.focus == FIND_FOCUS_REPLACE {
+            let (next, caret, anchor, did) = find_edit_backspace(self.find.replacement, self.find.replace_caret, self.find.replace_anchor)
+            if !did {
+                return false
+            }
+            self.find.replacement = next
+            self.find.replace_caret = caret
+            self.find.replace_anchor = anchor
+            return true
+        }
+        if self.find.focus != FIND_FOCUS_SEARCH {
+            return false
+        }
+        let (next, caret, anchor, did) = find_edit_backspace(self.find.query, self.find.query_caret, self.find.query_anchor)
+        if !did {
+            return false
+        }
+        self.find.query = next
+        self.find.query_caret = caret
+        self.find.query_anchor = anchor
+        self.find.cache_valid = false
+        let _ = self.find_bar_sync(false, true)
+        return true
+    }
+
+    fn find_bar_delete_forward(&mut self): bool {
+        if !self.find.open {
+            return false
+        }
+        self.find.caret_on = true
+        if self.find.focus == FIND_FOCUS_REPLACE {
+            let (next, caret, anchor, did) = find_edit_delete(self.find.replacement, self.find.replace_caret, self.find.replace_anchor)
+            if !did {
+                return false
+            }
+            self.find.replacement = next
+            self.find.replace_caret = caret
+            self.find.replace_anchor = anchor
+            return true
+        }
+        if self.find.focus != FIND_FOCUS_SEARCH {
+            return false
+        }
+        let (next, caret, anchor, did) = find_edit_delete(self.find.query, self.find.query_caret, self.find.query_anchor)
+        if !did {
+            return false
+        }
+        self.find.query = next
+        self.find.query_caret = caret
+        self.find.query_anchor = anchor
+        self.find.cache_valid = false
+        let _ = self.find_bar_sync(false, true)
+        return true
+    }
+
+    fn find_bar_select_all(&mut self): bool {
+        if !self.find.open {
+            return false
+        }
+        if self.find.focus == FIND_FOCUS_REPLACE {
+            self.find.replace_anchor = 0usize
+            self.find.replace_caret = self.find.replacement.len()
+        } else if self.find.focus == FIND_FOCUS_SEARCH {
+            self.find.query_anchor = 0usize
+            self.find.query_caret = self.find.query.len()
+        } else {
+            return false
+        }
+        self.find.caret_on = true
+        return true
+    }
+
+    fn find_bar_delete_all(&mut self): bool {
+        if !self.find.open {
+            return false
+        }
+        self.find.caret_on = true
+        if self.find.focus == FIND_FOCUS_REPLACE {
+            let had = self.find.replacement.len() > 0usize || self.find.replace_anchor != self.find.replace_caret
+            self.find.replacement = ""
+            self.find.replace_caret = 0usize
+            self.find.replace_anchor = 0usize
+            return had
+        }
+        if self.find.focus != FIND_FOCUS_SEARCH {
+            return false
+        }
+        let had = self.find.query.len() > 0usize || self.find.query_anchor != self.find.query_caret
+        self.find.query = ""
+        self.find.query_caret = 0usize
+        self.find.query_anchor = 0usize
+        self.find.cache_valid = false
+        let _ = self.find_bar_sync(false, true)
+        return had
+    }
+
+    fn find_bar_copy(&mut self, cut: bool): bool {
+        if !self.find.open || self.find.focus == FIND_FOCUS_NONE {
+            return false
+        }
+        let mut text = self.find.query
+        let mut caret = self.find.query_caret
+        let mut anchor = self.find.query_anchor
+        if self.find.focus == FIND_FOCUS_REPLACE {
+            text = self.find.replacement
+            caret = self.find.replace_caret
+            anchor = self.find.replace_anchor
+        }
+        let c = palette_clamp_byte(text, caret)
+        let a = palette_clamp_byte(text, anchor)
+        let mut from = c
+        let mut to = a
+        if from > to {
+            from = a
+            to = c
+        }
+        if from == to {
+            return false
+        }
+        self.clipboard = text[from..to]
+        self.status = "Copied " + to_string(self.clipboard.len() as i64) + " bytes"
+        if !cut {
+            return true
+        }
+        let (next, nc, na) = find_edit_insert(text, c, a, "")
+        if self.find.focus == FIND_FOCUS_REPLACE {
+            self.find.replacement = next
+            self.find.replace_caret = nc
+            self.find.replace_anchor = na
+            return true
+        }
+        self.find.query = next
+        self.find.query_caret = nc
+        self.find.query_anchor = na
+        self.find.cache_valid = false
+        let _ = self.find_bar_sync(false, true)
+        return true
+    }
+
+    fn find_bar_paste(&mut self): bool {
+        let text = self.clipboard
+        if text.len() == 0usize {
+            return false
+        }
+        return self.find_bar_type_text(text)
+    }
+
+    fn find_bar_move_caret(&mut self, delta: i64, extend: bool): bool {
+        if !self.find.open {
+            return false
+        }
+        self.find.caret_on = true
+        if self.find.focus == FIND_FOCUS_REPLACE {
+            let (c, a) = find_edit_move(self.find.replacement, self.find.replace_caret, self.find.replace_anchor, delta, extend)
+            let changed = c != self.find.replace_caret || a != self.find.replace_anchor
+            self.find.replace_caret = c
+            self.find.replace_anchor = a
+            return changed
+        }
+        if self.find.focus != FIND_FOCUS_SEARCH {
+            return false
+        }
+        let (c, a) = find_edit_move(self.find.query, self.find.query_caret, self.find.query_anchor, delta, extend)
+        let changed = c != self.find.query_caret || a != self.find.query_anchor
+        self.find.query_caret = c
+        self.find.query_anchor = a
+        return changed
+    }
+
+    fn find_bar_caret_to(&mut self, target: usize, extend: bool): bool {
+        if !self.find.open {
+            return false
+        }
+        self.find.caret_on = true
+        if self.find.focus == FIND_FOCUS_REPLACE {
+            let t = palette_clamp_byte(self.find.replacement, target)
+            let oldc = self.find.replace_caret
+            let olda = self.find.replace_anchor
+            if extend {
+                if olda == oldc {
+                    self.find.replace_anchor = oldc
+                }
+            } else {
+                self.find.replace_anchor = t
+            }
+            self.find.replace_caret = t
+            return t != oldc || self.find.replace_anchor != olda
+        }
+        if self.find.focus != FIND_FOCUS_SEARCH {
+            return false
+        }
+        let t = palette_clamp_byte(self.find.query, target)
+        let oldc = self.find.query_caret
+        let olda = self.find.query_anchor
+        if extend {
+            if olda == oldc {
+                self.find.query_anchor = oldc
+            }
+        } else {
+            self.find.query_anchor = t
+        }
+        self.find.query_caret = t
+        return t != oldc || self.find.query_anchor != olda
+    }
+
+    fn find_bar_mouse_down(&mut self, field: i32, pos: usize, shift: bool, click_count: i32): bool {
+        if !self.find.open {
+            return false
+        }
+        if field != FIND_FOCUS_SEARCH && field != FIND_FOCUS_REPLACE {
+            return false
+        }
+        self.find.focus = field
+        self.find.caret_on = true
+        let mut text = self.find.query
+        if field == FIND_FOCUS_REPLACE {
+            text = self.find.replacement
+        }
+        let p = palette_clamp_byte(text, pos)
+        let mut caret = p
+        let mut anchor = p
+        if click_count >= 3i32 {
+            anchor = 0usize
+            caret = text.len()
+        } else if click_count == 2i32 {
+            let (ws, we) = palette_word_bounds(text, p)
+            anchor = ws
+            caret = we
+        } else if shift {
+            if field == FIND_FOCUS_REPLACE {
+                anchor = self.find.replace_anchor
+            } else {
+                anchor = self.find.query_anchor
+            }
+            caret = p
+        }
+        if field == FIND_FOCUS_REPLACE {
+            self.find.replace_caret = caret
+            self.find.replace_anchor = anchor
+        } else {
+            self.find.query_caret = caret
+            self.find.query_anchor = anchor
+        }
+        return true
+    }
+
+    fn find_bar_drag_to(&mut self, field: i32, pos: usize): bool {
+        if !self.find.open {
+            return false
+        }
+        self.find.caret_on = true
+        if field == FIND_FOCUS_REPLACE {
+            let p = palette_clamp_byte(self.find.replacement, pos)
+            if p == self.find.replace_caret {
+                return false
+            }
+            self.find.replace_caret = p
+            return true
+        }
+        let p = palette_clamp_byte(self.find.query, pos)
+        if p == self.find.query_caret {
+            return false
+        }
+        self.find.query_caret = p
+        return true
+    }
+
+    fn find_bar_next(&mut self, delta: i64): bool {
+        if !self.find.open {
+            return false
+        }
+        let _ = self.find_bar_sync(true, false)
+        let n = self.find.matches.len()
+        if n == 0usize {
+            self.status = "No matches"
+            return false
+        }
+        let ni64 = n as i64
+        let mut next = 0i64
+        if self.find.index < 0i32 {
+            if delta < 0i64 {
+                next = ni64 - 1i64
+            }
+        } else {
+            next = ((self.find.index as i64) + delta) % ni64
+            if next < 0i64 {
+                next = next + ni64
+            }
+        }
+        self.find.index = next as i32
+        self.find.caret_on = true
+        return self.find_bar_select_current()
+    }
+
+    /// 替换当前命中：写入文档并跳到下一个；之后保持索引指向下一个匹配（到末尾回绕）。
+    fn find_bar_replace_current(&mut self): bool {
+        if !self.find.open {
+            return false
+        }
+        let _ = self.find_bar_sync(true, false)
+        let n = self.find.matches.len()
+        if n == 0usize {
+            return false
+        }
+        if self.find.index < 0i32 || (self.find.index as usize) >= n {
+            self.find.index = 0i32
+        }
+        let cur = self.find.index
+        let m = self.find.matches[cur as usize]
+        let repl = self.find.replacement
+        let didx = self.workspace.active
+        let ok = self.docs[didx].replace_range_edit(Position::new(m.line, m.start_col), Position::new(m.line, m.end_col), repl)
+        if !ok {
+            return false
+        }
+        self.find.cache_valid = false
+        let _ = self.find_bar_sync(true, false)
+        let n2 = self.find.matches.len()
+        if n2 == 0usize {
+            self.find.index = -1i32
+        } else {
+            if self.find.index < 0i32 || (self.find.index as usize) >= n2 {
+                self.find.index = 0i32
+            }
+            let _ = self.find_bar_select_current()
+        }
+        self.status = "Replaced 1"
+        return true
+    }
+
+    /// 全部替换：一次整段文本编辑写入单条撤销记录，随后刷新计数与高亮。
+    fn find_bar_replace_all(&mut self): bool {
+        if !self.find.open || !self.has_active() {
+            return false
+        }
+        let _ = self.find_bar_sync(true, false)
+        if self.find.matches.len() == 0usize {
+            return false
+        }
+        let q = self.find.query
+        if q.len() == 0usize {
+            return false
+        }
+        let repl = self.find.replacement
+        let opts = SearchOptions {
+            case_sensitive: self.find.case_sensitive,
+            whole_word: self.find.whole_word,
+            regex: self.find.regex,
+        }
+        let didx = self.workspace.active
+        let text = self.docs[didx].text()
+        let (next, count) = replace_all_text_opts(text, q, repl, opts)
+        if count == 0usize {
+            return false
+        }
+        let before = self.docs[didx].selection
+        let after = Selection::caret(Position::zero())
+        let did = self.docs[didx].apply_text_edit(next, before, after)
+        if !did {
+            return false
+        }
+        self.find.cache_valid = false
+        let _ = self.find_bar_sync(false, false)
+        if self.find.matches.len() > 0usize {
+            self.find.index = 0i32
+            let _ = self.find_bar_select_current()
+        }
+        self.status = "Replaced " + to_string(count as i64)
+        return true
+    }
+
+    /// IME 提交文本写入当前查找/替换输入框。
+    fn find_bar_ime_commit(&mut self, commit: str): bool {
+        if !self.find.open || self.find.focus == FIND_FOCUS_NONE {
+            return false
+        }
+        return self.find_bar_type_text(commit)
+    }
+
+    fn find_bar_set_hover(&mut self, code: i32): bool {
+        if !self.find.open {
+            if self.find.hover != 0i32 {
+                self.find.hover = 0i32
+                return true
+            }
+            return false
+        }
+        if self.find.hover == code {
+            return false
+        }
+        self.find.hover = code
+        return true
     }
 
     fn ensure_cursor_visible(&mut self) {
@@ -7044,6 +7793,28 @@ impl Editor {
         if action == "settings" {
             return self.open_settings()
         }
+        // 查找/替换栏输入框聚焦时，原生菜单（Cmd+A/C/X/V 等）直接分发动作也要路由到输入框，
+        // 不能落到编辑区全选/复制/粘贴或文档撤销。
+        if self.find.open && self.find.focus != FIND_FOCUS_NONE && self.palette_kind == PALETTE_NONE && !self.settings_open {
+            if action == "select_all" {
+                return self.find_bar_select_all()
+            }
+            if action == "copy" {
+                return self.find_bar_copy(false)
+            }
+            if action == "cut" {
+                return self.find_bar_copy(true)
+            }
+            if action == "paste" {
+                return self.find_bar_paste()
+            }
+            if action == "find" {
+                return self.open_find_bar(false)
+            }
+            if action == "replace" {
+                return self.open_find_bar(true)
+            }
+        }
         if self.palette_kind != PALETTE_NONE {
             if action == "quick_open" || action == "command_palette" {
                 return self.close_palette()
@@ -7069,6 +7840,14 @@ impl Editor {
             if action == "panel_regex" {
                 return self.toggle_regex()
             }
+            if action == "find" {
+                let _ = self.close_palette()
+                return self.open_find_bar(false)
+            }
+            if action == "replace" {
+                let _ = self.close_palette()
+                return self.open_find_bar(true)
+            }
             return false
         }
         if action == "save" {
@@ -7086,8 +7865,17 @@ impl Editor {
         if action == "redo" {
             return self.redo()
         }
+        if action == "find" {
+            return self.open_find_bar(false)
+        }
+        if action == "replace" {
+            return self.open_find_bar(true)
+        }
         if action == "find_next" {
-            return self.find_next()
+            if self.find.open {
+                return self.find_bar_next(1i64)
+            }
+            return self.open_find_bar(false)
         }
         if action == "toggle_sidebar" {
             self.toggle_sidebar()
@@ -7206,7 +7994,10 @@ impl Editor {
             return self.cycle_theme()
         }
         if action == "replace_all" {
-            return self.replace_all("") > 0
+            if self.find.open {
+                return self.find_bar_replace_all()
+            }
+            return self.open_find_bar(true)
         }
         if action == "lsp_completion" {
             return self.lsp_request_completion()

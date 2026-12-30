@@ -13,7 +13,7 @@ use @view::layout::EDITOR_PAD
 use @view::layout::LINE_HEIGHT
 use @view::layout::editor_origin_x
 use @view::layout::line_text_x
-use @view::layout::lines_top
+use @view::layout::lines_top_for
 use @view::layout::preview_pane_left
 use @view::layout::preview_pane_width
 use @view::scroll::editor_view_offset_px
@@ -22,7 +22,7 @@ use @view::scroll::editor_visible_h_scroll
 /// 坐标换算：编辑区文本位置（视口内行 + 按字形宽度换算列；Document 会再钳制）。
 /// `window_width > 0` 时排除右侧预览分栏，避免点击预览误移动光标。
 pub fn editor_pos_at_in(ed: &Editor, x: f32, y: f32, window_width: f32): Position? {
-    if !ed.has_active() || x < editor_origin_x(ed) + EDITOR_PAD || y < lines_top() {
+    if !ed.has_active() || x < editor_origin_x(ed) + EDITOR_PAD || y < lines_top_for(ed) {
         return None
     }
     if window_width > 0.0f32 {
@@ -33,7 +33,7 @@ pub fn editor_pos_at_in(ed: &Editor, x: f32, y: f32, window_width: f32): Positio
     }
     let view_off = editor_view_offset_px(ed)
     let extra = if view_off > 0.01f32 { 1i64 } else { 0i64 }
-    let row = ((y - lines_top() + view_off) / LINE_HEIGHT) as i64
+    let row = ((y - lines_top_for(ed) + view_off) / LINE_HEIGHT) as i64
     if row < 0i64 || row >= (ed.viewport_lines as i64) + extra {
         return None
     }
@@ -58,7 +58,7 @@ pub fn editor_pos_at_in(ed: &Editor, x: f32, y: f32, window_width: f32): Positio
 
 /// 鼠标悬停命中：仅当指针落在正文文本区内、且位于某个实际字符上时返回该字符的 Position。
 pub fn editor_hover_pos_at_in(ed: &Editor, x: f32, y: f32, window_width: f32): Position? {
-    if !ed.has_active() || x < line_text_x(ed) || y < lines_top() {
+    if !ed.has_active() || x < line_text_x(ed) || y < lines_top_for(ed) {
         return None
     }
     let pos_opt = editor_pos_at_in(ed, x, y, window_width)
@@ -108,7 +108,7 @@ pub fn editor_drag_pos_at_in(ed: &Editor, x: f32, y: f32, window_width: f32): Po
     let view_off = editor_view_offset_px(ed)
     let extra = if view_off > 0.01f32 { 1i64 } else { 0i64 }
     let max_row = (ed.viewport_lines as i64) - 1i64 + extra
-    let mut row = if y < lines_top() { 0i64 } else { ((y - lines_top() + view_off) / LINE_HEIGHT) as i64 }
+    let mut row = if y < lines_top_for(ed) { 0i64 } else { ((y - lines_top_for(ed) + view_off) / LINE_HEIGHT) as i64 }
     if row > max_row {
         row = max_row
     }
@@ -164,7 +164,7 @@ pub fn inline_blame_hit_at(ed: &Editor, x: f32, y: f32, window_width: f32): bool
     if row_i < 0i64 || row_i >= (ed.viewport_lines as i64) + 1i64 {
         return false
     }
-    let row_top = lines_top() + (row_i as f32) * LINE_HEIGHT - editor_view_offset_px(ed)
+    let row_top = lines_top_for(ed) + (row_i as f32) * LINE_HEIGHT - editor_view_offset_px(ed)
     if y < row_top || y >= row_top + LINE_HEIGHT {
         return false
     }

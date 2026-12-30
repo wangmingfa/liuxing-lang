@@ -15,6 +15,23 @@ use @keymap::clipboard_action_for
 use @keymap::handle_key_event
 use @plugin::plugin_execute_command_with
 use @plugin_state::plugin_quote
+use @view::editor::find_bar::find_bar_caret_at_x
+use @view::editor::find_bar::find_bar_hit_at
+use @view::editor::find_bar::FIND_HIT_CASE
+use @view::editor::find_bar::FIND_HIT_CLOSE
+use @view::editor::find_bar::FIND_HIT_NEXT
+use @view::editor::find_bar::FIND_HIT_NONE
+use @view::editor::find_bar::FIND_HIT_PREV
+use @view::editor::find_bar::FIND_HIT_REGEX
+use @view::editor::find_bar::FIND_HIT_REPLACE
+use @view::editor::find_bar::FIND_HIT_REPLACE_ALL
+use @view::editor::find_bar::FIND_HIT_REPLACE_INPUT
+use @view::editor::find_bar::FIND_HIT_SEARCH_INPUT
+use @view::editor::find_bar::FIND_HIT_TOGGLE
+use @view::editor::find_bar::FIND_HIT_WORD
+use @find_bar::FIND_FOCUS_NONE
+use @find_bar::FIND_FOCUS_SEARCH
+use @find_bar::FIND_FOCUS_REPLACE
 use @view::editor::actions::gutter_action_hit_at
 use @plugin::plugin_load_all
 use @plugin::plugin_shutdown_all
@@ -79,7 +96,7 @@ use @view::layout::island_gap_kind
 use @view::layout::resize_island_from_drag
 use @view::layout::sidebar_width
 use @view::layout::terminal_panel_height
-use @view::layout::lines_top
+use @view::layout::lines_top_for
 use @view::layout::LINE_HEIGHT
 use @view::editor::metrics::CHAR_WIDTH
 use @view::scroll::editor_scrollbar_hit
@@ -302,7 +319,7 @@ const MENU_ID_CUT: i32 = 6
 const MENU_ID_COPY: i32 = 7
 const MENU_ID_PASTE: i32 = 8
 const MENU_ID_SELECT_ALL: i32 = 9
-const MENU_ID_FIND_NEXT: i32 = 10
+const MENU_ID_FIND_NEXT: i32 = 23
 const MENU_ID_PROJECT_SEARCH: i32 = 11
 const MENU_ID_PROJECT_REPLACE: i32 = 12
 const MENU_ID_COMMAND_PALETTE: i32 = 13
@@ -314,6 +331,8 @@ const MENU_ID_TERMINAL_NEW: i32 = 18
 const MENU_ID_VIM_TOGGLE: i32 = 19
 const MENU_ID_REMOTE_RECONNECT: i32 = 20
 const MENU_ID_SETTINGS: i32 = 21
+const MENU_ID_FIND: i32 = 10
+const MENU_ID_REPLACE: i32 = 22
 /// 插入符闪烁半周期（毫秒）：显示 530ms、隐藏 530ms；输入/点击后立即重置为显示。
 const CURSOR_BLINK_MS: i64 = 530i64
 
@@ -347,7 +366,7 @@ fn menu_action_name(id: i32): str {
         7 => "copy",
         8 => "paste",
         9 => "select_all",
-        10 => "find_next",
+        10 => "find",
         11 => "project_search",
         12 => "project_replace",
         13 => "command_palette",
@@ -359,6 +378,8 @@ fn menu_action_name(id: i32): str {
         19 => "vim_toggle",
         20 => "remote_reconnect",
         21 => "settings",
+        22 => "replace",
+        23 => "find_next",
         _ => "",
     }
 }
@@ -405,7 +426,9 @@ fn install_app_menu() {
     menu_add_item("Select All", "a", MENU_MOD_CMD, MENU_ID_SELECT_ALL)
 
     menu_add_submenu("Find")
-    menu_add_item("Find Next", "f", MENU_MOD_CMD, MENU_ID_FIND_NEXT)
+    menu_add_item("Find...", "f", MENU_MOD_CMD, MENU_ID_FIND)
+    menu_add_item("Replace...", "r", MENU_MOD_CMD, MENU_ID_REPLACE)
+    menu_add_item("Find Next", "g", MENU_MOD_CMD, MENU_ID_FIND_NEXT)
     menu_add_item("Project Search...", "f", MENU_MOD_CMD | MENU_MOD_SHIFT, MENU_ID_PROJECT_SEARCH)
     menu_add_item("Project Replace...", "h", MENU_MOD_CMD | MENU_MOD_SHIFT, MENU_ID_PROJECT_REPLACE)
 
@@ -798,6 +821,9 @@ fn linc_on_tick(st: &mut LincState, now_ms: i64): TickResult {
     if sync_terminal_island(&mut st.ed, st.cur_w as f32, st.cur_h as f32) {
         render_needed = true
     }
+    if st.ed.find.open && st.ed.find_bar_sync(true, false) {
+        render_needed = true
+    }
     // lxui 异步任务标准：每帧非阻塞 poll 后台子进程，完成事件在这里落到编辑器状态。
     if st.ed.poll_async_jobs() {
         render_needed = true
@@ -845,6 +871,10 @@ fn linc_on_tick(st: &mut LincState, now_ms: i64): TickResult {
         if st.ed.is_palette_open() {
             let next_palette_caret = !st.ed.palette_caret_on
             st.ed.palette_caret_on = next_palette_caret
+            render_needed = true
+        }
+        if st.ed.find.open && st.ed.find.focus != FIND_FOCUS_NONE {
+            st.ed.find.caret_on = !st.ed.find.caret_on
             render_needed = true
         }
     }
@@ -950,6 +980,20 @@ fn linc_sync_cursor(st: &mut LincState, mx: f32, my: f32) {
     let _ = window_set_cursor_current(want)
 }
 
+fn find_mouse_should_capture(st: &LincState, ev: &HostEvent): bool {
+    if !st.ed.find.open || st.ed.is_palette_open() {
+        return false
+    }
+    if st.drag_select_mode == 7i32 || st.drag_select_mode == 8i32 {
+        return true
+    }
+    let hit = find_bar_hit_at(&st.ed, st.cur_w as f32, ev.mouse_x, ev.mouse_y)
+    if ev.mouse_kind == MOUSE_MOVE {
+        return hit != FIND_HIT_NONE || st.ed.find.hover != 0i32
+    }
+    return hit != FIND_HIT_NONE
+}
+
 fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
     let now = monotonic_ms()
     let kind = ev.kind
@@ -998,6 +1042,10 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         }
         if st.ed.is_palette_open() && !st.ed.palette_caret_on {
             st.ed.palette_caret_on = true
+            blink_redraw_needed = true
+        }
+        if st.ed.find.open && st.ed.find.focus != FIND_FOCUS_NONE && !st.ed.find.caret_on {
+            st.ed.find.caret_on = true
             blink_redraw_needed = true
         }
     }
@@ -1082,7 +1130,8 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         if iti < st.ed.terminals.len() && st.ed.terminals[iti].visible && st.ed.terminals[iti].focused {
             ime_term_focused = true
         }
-        if !ime_term_focused && !st.ed.is_palette_open() && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open {
+        let find_input_focused = st.ed.find.open && st.ed.find.focus != FIND_FOCUS_NONE && !st.ed.is_palette_open()
+        if !ime_term_focused && !st.ed.is_palette_open() && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !find_input_focused {
             st.ed.editor_focused = true
         }
         let ime_changed = if st.ed.settings_open || st.ed.tab_menu.open || st.ed.editor_menu.open {
@@ -1092,6 +1141,14 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 render_needed = true
             }
             false
+        } else if find_input_focused {
+            let mut did = false
+            if commit.len() > 0usize {
+                if st.ed.find_bar_ime_commit(commit) {
+                    did = true
+                }
+            }
+            did
         } else if ime_term_focused {
             let mut did = false
             let mut wrote = false
@@ -1118,7 +1175,8 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         let alt = (mods & MOD_ALT) != 0
         let cmd = (mods & MOD_CMD) != 0
         let text = ev.text
-        if !cmd && !st.ed.is_palette_open() && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !st.ed.git_log_filter_focus && !(st.ed.git_log_visible && !st.ed.editor_focused) {
+        let find_input_focused = st.ed.find.open && st.ed.find.focus != FIND_FOCUS_NONE && !st.ed.is_palette_open()
+        if !cmd && !st.ed.is_palette_open() && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !st.ed.git_log_filter_focus && !(st.ed.git_log_visible && !st.ed.editor_focused) && !find_input_focused {
             st.ed.editor_focused = true
         }
         let tab_menu_was_open = st.ed.tab_menu.open
@@ -1164,7 +1222,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             }
         } else {
             let mut vim_owned = false
-            if st.ed.vim_enabled && !cmd && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open {
+            if st.ed.vim_enabled && !cmd && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !find_input_focused {
                 let token = vim_key_token(code, text)
                 if st.ed.vim.mode == VIM_INSERT {
                     if code == 53 {
@@ -1591,6 +1649,94 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         if menu_changed {
             render_needed = true
         }
+    } else if kind == EVENT_MOUSE && find_mouse_should_capture(& * st, ev) {
+        let mkind = ev.mouse_kind
+        let mx = ev.mouse_x
+        let my = ev.mouse_y
+        let cur_w = st.cur_w as f32
+        let mut changed = false
+        if mkind == MOUSE_MOVE {
+            if st.ed.find_bar_set_hover(find_bar_hit_at(&st.ed, cur_w, mx, my)) {
+                changed = true
+            }
+        } else if mkind == MOUSE_DOWN {
+            if ev.mouse_button == MOUSE_BUTTON_LEFT {
+                let hit = find_bar_hit_at(&st.ed, cur_w, mx, my)
+                if hit == FIND_HIT_TOGGLE {
+                    if st.ed.find_bar_toggle_expanded() {
+                        changed = true
+                    }
+                } else if hit == FIND_HIT_CLOSE {
+                    if st.ed.close_find_bar() {
+                        changed = true
+                    }
+                } else if hit == FIND_HIT_CASE {
+                    if st.ed.find_bar_toggle_case() {
+                        changed = true
+                    }
+                } else if hit == FIND_HIT_WORD {
+                    if st.ed.find_bar_toggle_word() {
+                        changed = true
+                    }
+                } else if hit == FIND_HIT_REGEX {
+                    if st.ed.find_bar_toggle_regex() {
+                        changed = true
+                    }
+                } else if hit == FIND_HIT_PREV {
+                    if st.ed.find_bar_next(-1i64) {
+                        changed = true
+                    }
+                } else if hit == FIND_HIT_NEXT {
+                    if st.ed.find_bar_next(1i64) {
+                        changed = true
+                    }
+                } else if hit == FIND_HIT_REPLACE {
+                    if st.ed.find_bar_replace_current() {
+                        changed = true
+                    }
+                } else if hit == FIND_HIT_REPLACE_ALL {
+                    if st.ed.find_bar_replace_all() {
+                        changed = true
+                    }
+                } else if hit == FIND_HIT_SEARCH_INPUT || hit == FIND_HIT_REPLACE_INPUT {
+                    let field = if hit == FIND_HIT_SEARCH_INPUT { FIND_FOCUS_SEARCH } else { FIND_FOCUS_REPLACE }
+                    let pos = find_bar_caret_at_x(&st.ed, cur_w, field, mx)
+                    let click_now = monotonic_ms()
+                    let click_count = next_click_count(st.click_prev_ms, st.click_prev_x, st.click_prev_y, st.click_prev_count, click_now, mx, my)
+                    st.click_prev_ms = click_now
+                    st.click_prev_x = mx
+                    st.click_prev_y = my
+                    st.click_prev_count = click_count
+                    let shift_down = (ev.modifiers & MOD_SHIFT) != 0
+                    if st.ed.find_bar_mouse_down(field, pos, shift_down, click_count) {
+                        changed = true
+                    }
+                    st.dragging = true
+                    st.drag_select_mode = if field == FIND_FOCUS_SEARCH { 7i32 } else { 8i32 }
+                    st.ed.editor_focused = false
+                }
+                if hit == FIND_HIT_NONE {
+                    st.dragging = false
+                }
+            }
+        } else if mkind == MOUSE_DRAG {
+            if st.dragging && (st.drag_select_mode == 7i32 || st.drag_select_mode == 8i32) {
+                let field = if st.drag_select_mode == 7i32 { FIND_FOCUS_SEARCH } else { FIND_FOCUS_REPLACE }
+                let pos = find_bar_caret_at_x(&st.ed, cur_w, field, mx)
+                if st.ed.find_bar_drag_to(field, pos) {
+                    changed = true
+                }
+            }
+        } else if mkind == MOUSE_UP {
+            st.dragging = false
+            st.drag_select_mode = 0i32
+            if st.ed.find_bar_set_hover(find_bar_hit_at(&st.ed, cur_w, mx, my)) {
+                changed = true
+            }
+        }
+        if changed {
+            render_needed = true
+        }
     } else if kind == EVENT_MOUSE {
         let mkind = ev.mouse_kind
         let button = ev.mouse_button
@@ -1629,6 +1775,12 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         if mkind == MOUSE_DOWN && button == MOUSE_BUTTON_LEFT {
             st.inline_blame_press = false
             st.inline_blame_press_hash = ""
+            // 点击查找栏外侧（编辑区/顶栏等）把焦点交回原处，但保留查找栏可见。
+            if st.ed.find.open && st.ed.find.focus != FIND_FOCUS_NONE {
+                st.ed.find.focus = FIND_FOCUS_NONE
+                st.ed.editor_focused = true
+                changed = true
+            }
             if st.ed.clear_mouse_hover() {
                 changed = true
             }
@@ -2422,7 +2574,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             if st.inline_blame_press && !inline_blame_gesture_is_click(st.inline_blame_press_x, st.inline_blame_press_y, mx, my) {
                 st.inline_blame_press = false
             }
-            let top_y = lines_top()
+            let top_y = lines_top_for(&st.ed)
             let bottom_y = top_y + (st.ed.viewport_lines as f32) * LINE_HEIGHT
             if my > bottom_y {
                 if st.ed.scroll_by(1i64) {

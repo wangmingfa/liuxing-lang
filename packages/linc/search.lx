@@ -13,6 +13,14 @@ pub copy struct MatchRange {
     pub end: usize,
 }
 
+/// 单文档内的一处匹配（0 起始行号与码点列，`end_col` 不含）。
+#[derive(Hot)]
+pub copy struct LineMatch {
+    pub line: usize,
+    pub start_col: usize,
+    pub end_col: usize,
+}
+
 #[derive(Hot)]
 pub copy struct ProjectHit {
     pub path: str,
@@ -581,6 +589,35 @@ fn line_matches(line: &Vec<char>, q: &Vec<char>, toks: &Vec<ReTok>, opts: &Searc
         return regex_matches_line(toks, line, opts)
     }
     return literal_matches_line(line, q, opts)
+}
+
+/// 带选项的单文档匹配区间（供编辑区查找栏计数/高亮/上下跳转/替换共用）。
+/// 复用 `search_text_opts` 相同的逐行与非重叠规则，只返回紧凑的行/列区间，不携带预览文本。
+pub fn find_line_matches(text: str, query: str, limit: usize, opts: SearchOptions): Vec<LineMatch> {
+    let mut out: Vec<LineMatch> = Vec::new()
+    if query.len() == 0 || limit == 0usize {
+        return out
+    }
+    let qchars: Vec<char> = query.chars().collect()
+    let mut toks: Vec<ReTok> = Vec::new()
+    if opts.regex {
+        toks = parse_regex(query)
+    }
+    let lines: Vec<str> = text.split("\n").collect()
+    let mut li = 0usize
+    while li < lines.len() && out.len() < limit {
+        let line = lines[li]
+        let line_chars: Vec<char> = line.chars().collect()
+        let ranges = line_matches(&line_chars, &qchars, &toks, &opts)
+        let mut ri = 0usize
+        while ri < ranges.len() && out.len() < limit {
+            let r = ranges[ri]
+            out.push(LineMatch { line: li, start_col: r.start, end_col: r.end })
+            ri = ri + 1usize
+        }
+        li = li + 1usize
+    }
+    return out
 }
 
 /// 带选项的单段文本搜索（大小写/整词/正则）。

@@ -26,6 +26,8 @@ pub const CMD_CLOSE: str = "close"
 pub const CMD_REOPEN: str = "reopen"
 pub const CMD_UNDO: str = "undo"
 pub const CMD_REDO: str = "redo"
+pub const CMD_FIND: str = "find"
+pub const CMD_REPLACE: str = "replace"
 pub const CMD_FIND_NEXT: str = "find_next"
 pub const CMD_TOGGLE_SIDEBAR: str = "toggle_sidebar"
 pub const CMD_QUICK_OPEN: str = "quick_open"
@@ -77,6 +79,8 @@ pub fn command_ids(): Vec<str> {
     out.push(CMD_REOPEN)
     out.push(CMD_UNDO)
     out.push(CMD_REDO)
+    out.push(CMD_FIND)
+    out.push(CMD_REPLACE)
     out.push(CMD_FIND_NEXT)
     out.push(CMD_TOGGLE_SIDEBAR)
     out.push(CMD_QUICK_OPEN)
@@ -134,6 +138,8 @@ pub fn command_title(id: str): str {
         "reopen" => "Reopen Closed Tab",
         "undo" => "Undo",
         "redo" => "Redo",
+        "find" => "Find...",
+        "replace" => "Replace...",
         "find_next" => "Find Next",
         "toggle_sidebar" => "Toggle Sidebar",
         "quick_open" => "Quick Open...",
@@ -187,7 +193,9 @@ pub fn command_hint(id: str): str {
         "close" => "⌘W",
         "undo" => "⌘Z",
         "redo" => "⇧⌘Z",
-        "find_next" => "⌘F",
+        "find" => "⌘F",
+        "replace" => "⌘R",
+        "find_next" => "⌘G",
         "toggle_sidebar" => "⌘B",
         "quick_open" => "⌘P",
         "command_palette" => "⇧⌘P",

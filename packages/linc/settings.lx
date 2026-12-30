@@ -204,6 +204,8 @@ pub fn shortcut_groups(): Vec<ShortcutGroup> {
     out.push(ShortcutGroup { title: "编辑", actions: edit })
 
     let mut find: Vec<str> = Vec::new()
+    find.push("find")
+    find.push("replace")
     find.push("find_next")
     find.push("project_search")
     find.push("project_replace")
@@ -731,6 +733,8 @@ pub fn settings_action_title(action: str): str {
         "select_all" => "全选",
         "replace_all" => "全部替换",
         "vim_toggle" => "切换 Vim 模式",
+        "find" => "查找...",
+        "replace" => "替换...",
         "find_next" => "查找下一个",
         "project_search" => "在项目中搜索...",
         "project_replace" => "在项目中替换...",

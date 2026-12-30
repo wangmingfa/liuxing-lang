@@ -207,7 +207,7 @@ fn run_script_step(ed: &mut Editor, k: str) {
             let _ = ed.paste_clipboard()
         },
         "Find" => {
-            let _ = ed.find_next()
+            let _ = ed.open_find_bar(false)
         },
         "ScrollDown" => {
             let _ = ed.scroll_by(3i64)

@@ -11,7 +11,7 @@ use @view::layout::editor_gutter_width
 use @view::layout::gutter_action_slot_width
 use @view::layout::editor_origin_x
 use @view::layout::line_text_x
-use @view::layout::lines_top
+use @view::layout::lines_top_for
 use @view::layout::preview_pane_left
 use @view::layout::preview_pane_width
 use @view::scroll::editor_view_offset_px
@@ -120,7 +120,7 @@ pub fn editor_visual_row(ed: &Editor, line: usize): i64 {
 
 /// 行号栏折叠按钮命中：位于可见行 gutter 最右折叠列（图标视觉区域）且该行可折叠时返回行号，否则 -1。
 pub fn fold_toggle_hit_at(ed: &Editor, x: f32, y: f32, window_width: f32): i64 {
-    if !ed.has_active() || y < lines_top() {
+    if !ed.has_active() || y < lines_top_for(ed) {
         return -1i64
     }
     if window_width > 0.0f32 {
@@ -140,7 +140,7 @@ pub fn fold_toggle_hit_at(ed: &Editor, x: f32, y: f32, window_width: f32): i64 {
     }
     let view_off = editor_view_offset_px(ed)
     let extra = if view_off > 0.01f32 { 1i64 } else { 0i64 }
-    let row = ((y - lines_top() + view_off) / LINE_HEIGHT) as i64
+    let row = ((y - lines_top_for(ed) + view_off) / LINE_HEIGHT) as i64
     if row < 0i64 || row >= (ed.viewport_lines as i64) + extra {
         return -1i64
     }
@@ -159,7 +159,7 @@ pub fn fold_toggle_hit_at(ed: &Editor, x: f32, y: f32, window_width: f32): i64 {
 
 /// 折叠省略号命中：折叠行正文末尾的灰色 “...” 胶囊，点击展开该折叠段。
 pub fn fold_ellipsis_hit_at(ed: &Editor, x: f32, y: f32, window_width: f32): i64 {
-    if !ed.has_active() || y < lines_top() {
+    if !ed.has_active() || y < lines_top_for(ed) {
         return -1i64
     }
     if window_width > 0.0f32 {
@@ -170,7 +170,7 @@ pub fn fold_ellipsis_hit_at(ed: &Editor, x: f32, y: f32, window_width: f32): i64
     }
     let view_off = editor_view_offset_px(ed)
     let extra = if view_off > 0.01f32 { 1i64 } else { 0i64 }
-    let row = ((y - lines_top() + view_off) / LINE_HEIGHT) as i64
+    let row = ((y - lines_top_for(ed) + view_off) / LINE_HEIGHT) as i64
     if row < 0i64 || row >= (ed.viewport_lines as i64) + extra {
         return -1i64
     }

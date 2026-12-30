@@ -32,7 +32,7 @@ use @view::layout::editor_pane_right
 use @view::layout::git_log_panel_hit
 use @view::layout::in_sidebar_x
 use @view::layout::island_gap_kind
-use @view::layout::lines_top
+use @view::layout::lines_top_for
 use @view::layout::preview_pane_left
 use @view::layout::preview_pane_width
 use @view::layout::sidebar_items_top
@@ -97,7 +97,7 @@ pub fn scroll_hover_region_at(ed: &Editor, x: f32, y: f32, width: f32, height: f
     }
     let left = editor_origin_x(ed) + EDITOR_PAD
     let right = editor_pane_right(ed, width)
-    if x >= left && x < right && y >= lines_top() && y < lines_top() + editor_scroll_height(ed, height) {
+    if x >= left && x < right && y >= lines_top_for(ed) && y < lines_top_for(ed) + editor_scroll_height(ed, height) {
         let eg = editor_scrollbar_geom(ed, width, height)
         let ehg = editor_hscrollbar_geom(ed, width, height)
         if eg.max_scroll > 0i32 || ehg.max_scroll > 0i32 {

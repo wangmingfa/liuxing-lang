@@ -31,6 +31,7 @@ use @view::editor::metrics::sel_span_covers
 use @view::editor::metrics::selection_line_span
 use @view::editor::metrics::text_advance_width
 use @view::layout::EDITOR_PAD
+use @view::layout::editor_find_reserve
 use @view::layout::LINE_HEIGHT
 use @view::layout::editor_gutter_digits
 use @view::layout::editor_gutter_width
@@ -81,6 +82,10 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
     let mut gutter_nodes: Vec<Widget> = Vec::new()
     let mut guide_nodes: Vec<Widget> = Vec::new()
     let mut sel_bg_nodes: Vec<Widget> = Vec::new()
+    let mut match_nodes: Vec<Widget> = Vec::new()
+    let match_bg = theme.warning.alpha(0.16f32)
+    let match_bg_current = theme.warning.alpha(0.32f32)
+    let mut match_i = 0usize
     let view_off = editor_view_offset_px(ed)
     let v_px = (view_off * scale + 0.5f32) as i32
     // 行号栏动态宽度（默认三位数行号，随文档总行数位数增长），行号栏列宽与文本列起点共用。
@@ -339,6 +344,25 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
                 }
             }
             sel_bg_nodes.push(single(ui`<boxed style="${sel_bg_style}"/>`))
+            // 查找匹配高亮：仅绘制当前可见行的命中，跳过折叠隐藏行；当前命中比其余命中更醒目。
+            if ed.find.open {
+                while match_i < ed.find.matches.len() && ed.find.matches[match_i].line < li {
+                    match_i = match_i + 1usize
+                }
+                while match_i < ed.find.matches.len() && ed.find.matches[match_i].line == li {
+                    let fm = ed.find.matches[match_i]
+                    let fb0 = byte_index_of_col(src, fm.start_col)
+                    let fb1 = byte_index_of_col(src, fm.end_col)
+                    let mut fx0 = text_advance_width(src[..fb0])
+                    let mut fx1 = text_advance_width(src[..fb1])
+                    if fx1 <= fx0 {
+                        fx1 = fx0 + CHAR_WIDTH
+                    }
+                    let fbg = if ed.find.index == match_i as i32 { match_bg_current } else { match_bg }
+                    match_nodes.push(single(ui`<boxed absolute left="${fx0}" top="${(row_i as f32) * LINE_HEIGHT}" w="${fx1 - fx0}" h="${LINE_HEIGHT}" bg="${fbg}" rounded="2"/>`))
+                    match_i = match_i + 1usize
+                }
+            }
             if doc.is_folded(li) && !is_conflict_marker_line(src.trim_end()) {
                 // 折叠省略号：灰色圆角小胶囊，点击整段可展开（命中见 fold_ellipsis_hit_at）。
                 let lead = ui`<span text="  " color="${theme.muted_foreground}"/>`
@@ -426,6 +450,10 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
     if guide_nodes.len() > 0usize {
         right_stack.push(single(ui`<container absolute left="0" top="0" right="0" h_fill overflow_hidden scroll_both="true" scroll_x="${h_px}" scroll_y="${v_px}">...${guide_nodes}</container>`))
     }
+    // 查找匹配高亮底层：置于选区底层之下，当前命中被选区颜色覆盖时仍保持选区可见。
+    if ed.find.open {
+        right_stack.push(single(ui`<container absolute left="0" top="0" right="0" h_fill overflow_hidden scroll_both="true" scroll_x="${h_px}" scroll_y="${v_px}">...${match_nodes}</container>`))
+    }
     // 选区底层：与正文同一滚动容器几何，置于文本下方；每行圆角矩形按 Winc 规则处理外露角。
     // 选区底层容器始终占位（子节点数量按可见行固定），避免选区开始/结束时结构变化打乱 damage 列表。
     right_stack.push(single(ui`<container absolute left="0" top="0" right="0" h_fill overflow_hidden scroll_both="true" scroll_x="${h_px}" scroll_y="${v_px}">...${sel_bg_nodes}</container>`))
@@ -450,7 +478,14 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
     let editor_row = single(ui`<container direction="row" gap="0" items_start="true" w_fill h_fill>...${row_kids}</container>`)
     ed_stack.push(editor_row)
     editor_children.push(single(ui`<container direction="stack" w_fill h_fill>...${ed_stack}</container>`))
-    let editor = single(ui`<container gap="0" p="${EDITOR_PAD}" w_fill="true" h_fill>...${editor_children}</container>`)
+    // 查找/替换栏打开时在正文顶部留出与浮层等高的占位，避免首行代码被面板遮住（参照 WebStorm）。
+    let find_reserve = editor_find_reserve(ed)
+    let mut pane_children: Vec<Widget> = Vec::new()
+    if find_reserve > 0.0f32 {
+        pane_children.push(single(ui`<container w_fill h="${find_reserve}"/>`))
+    }
+    pane_children.push(single(ui`<container direction="stack" gap="0" w_fill h_fill>...${editor_children}</container>`))
+    let editor = single(ui`<container direction="column" gap="0" p="${EDITOR_PAD}" w_fill="true" h_fill>...${pane_children}</container>`)
 
     return editor
 }

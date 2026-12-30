@@ -11,12 +11,13 @@ use @view::layout::SIDEBAR_ITEM_H
 use @view::layout::SIDEBAR_PAD
 use @view::layout::sidebar_width
 use @view::layout::TAB_BAR_HEIGHT
+use @view::layout::editor_find_reserve
 use @view::layout::editor_origin_x
 use @view::layout::editor_pane_right
 use @view::layout::git_log_panel_hit
 use @view::layout::git_log_reserve
 use @view::layout::in_sidebar_x
-use @view::layout::lines_top
+use @view::layout::lines_top_for
 use @view::layout::main_content_height
 use @view::layout::main_island_width
 use @view::layout::sidebar_items_top
@@ -105,7 +106,7 @@ pub fn sidebar_max_scroll(ed: &Editor, height: f32): i32 {
 /// 编辑区行视口高度（扣掉顶栏、岛内边距、状态栏与终端独立岛占用）。
 pub fn editor_scroll_height(ed: &Editor, height: f32): f32 {
     let main_h = main_content_height(ed, height)
-    let inner = main_h - EDITOR_PAD * 2.0f32
+    let inner = main_h - EDITOR_PAD * 2.0f32 - editor_find_reserve(ed)
     if inner < 0.0f32 {
         return 0.0f32
     }
@@ -376,7 +377,7 @@ pub fn editor_scrollbar_geom(ed: &Editor, width: f32, height: f32): ScrollbarGeo
     if rw < 0.0f32 {
         rw = 0.0f32
     }
-    return make_scrollbar_geom(editor_origin_x(ed), lines_top(), rw, rh, total, viewport, offset, max_scroll, off_frac)
+    return make_scrollbar_geom(editor_origin_x(ed), lines_top_for(ed), rw, rh, total, viewport, offset, max_scroll, off_frac)
 }
 
 /// 编辑区底部横向滚动条几何（轨道与拇指，窗口逻辑坐标）。
@@ -410,7 +411,7 @@ pub fn editor_hscrollbar_geom(ed: &Editor, width: f32, height: f32): HScrollbarG
     }
     // 轨道只铺在正文视口（行号栏右侧编辑列）底部，不进入行号栏：
     // 起点 = 编辑列左缘 + 内缩，宽度 = 视口宽 - 两侧内缩；拇指按同一视口比例映射。
-    let rect_y = lines_top()
+    let rect_y = lines_top_for(ed)
     let rect_h = editor_scroll_height(ed, height)
     let track_x = editor_text_viewport_x(ed) + SCROLLBAR_INSET
     let mut track_w = viewport - SCROLLBAR_INSET * 2.0f32

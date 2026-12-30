@@ -37,6 +37,8 @@ pub fn action_ids(): Vec<str> {
     out.push("reopen")
     out.push("undo")
     out.push("redo")
+    out.push("find")
+    out.push("replace")
     out.push("find_next")
     out.push("toggle_sidebar")
     out.push("quick_open")
@@ -93,7 +95,7 @@ pub fn action_ids(): Vec<str> {
 
 pub fn is_known_action(action: str): bool {
     return match action {
-        "settings" | "save" | "close" | "reopen" | "undo" | "redo" | "find_next" | "toggle_sidebar" | "quick_open" | "command_palette" | "project_search" | "project_replace" | "theme_dark" | "theme_light" | "theme_contrast" | "copy" | "cut" | "paste" | "select_all" | "cycle_theme" | "replace_all" | "panel_case" | "panel_word" | "panel_regex" | "lsp_completion" | "lsp_hover" | "lsp_definition" | "lsp_rename" | "lsp_format" | "lsp_code_action" | "lsp_cancel" | "lsp_next_diagnostic" | "lsp_prev_diagnostic" | "lsp_diagnostics" | "lsp_signature" | "lsp_document_symbols" | "lsp_workspace_symbols" | "lsp_inlay_hints" | "git_status" | "git_diff" | "git_stage" | "git_commit" | "git_history" | "git_log_toggle" | "git_source_control" | "preview_toggle" | "preview_refresh" | "terminal_toggle" | "terminal_new" | "terminal_close" | "terminal_clear" | "vim_toggle" | "remote_disconnect" | "remote_reconnect" | "git_refresh" | "lx_run" | "lx_check" => true,
+        "settings" | "save" | "close" | "reopen" | "undo" | "redo" | "find" | "replace" | "find_next" | "toggle_sidebar" | "quick_open" | "command_palette" | "project_search" | "project_replace" | "theme_dark" | "theme_light" | "theme_contrast" | "copy" | "cut" | "paste" | "select_all" | "cycle_theme" | "replace_all" | "panel_case" | "panel_word" | "panel_regex" | "lsp_completion" | "lsp_hover" | "lsp_definition" | "lsp_rename" | "lsp_format" | "lsp_code_action" | "lsp_cancel" | "lsp_next_diagnostic" | "lsp_prev_diagnostic" | "lsp_diagnostics" | "lsp_signature" | "lsp_document_symbols" | "lsp_workspace_symbols" | "lsp_inlay_hints" | "git_status" | "git_diff" | "git_stage" | "git_commit" | "git_history" | "git_log_toggle" | "git_source_control" | "preview_toggle" | "preview_refresh" | "terminal_toggle" | "terminal_new" | "terminal_close" | "terminal_clear" | "vim_toggle" | "remote_disconnect" | "remote_reconnect" | "git_refresh" | "lx_run" | "lx_check" => true,
         _ => false,
     }
 }
@@ -124,7 +126,9 @@ pub fn default_keymap(): Keymap {
     b.push(mk("undo", true, false, false, "z"))
     b.push(mk("redo", true, false, true, "z"))
     b.push(mk("redo", true, false, false, "y"))
-    b.push(mk("find_next", true, false, false, "f"))
+    b.push(mk("find", true, false, false, "f"))
+    b.push(mk("replace", true, false, false, "r"))
+    b.push(mk("find_next", true, false, false, "g"))
     b.push(mk("toggle_sidebar", true, false, false, "b"))
     b.push(mk("quick_open", true, false, false, "p"))
     b.push(mk("command_palette", true, false, true, "p"))

@@ -972,6 +972,21 @@ impl Document {
         }
     }
 
+    /// 替换文档内任意区间（编辑区查找栏单次替换）：替换为空时删除选区；
+    /// 记录一条可撤销编辑并把光标落在替换文本末尾。
+    fn replace_range_edit(&mut self, start: Position, end: Position, replacement: str): bool {
+        if self.binary_preview {
+            return false
+        }
+        self.selection = Selection::between(start, end)
+        let ok = if replacement.len() == 0usize {
+            self.delete_selection()
+        } else {
+            self.insert_text(replacement)
+        }
+        return ok
+    }
+
     fn find_next(&self, query: str, from: Position): Selection? {
         if query.len() == 0 {
             return None

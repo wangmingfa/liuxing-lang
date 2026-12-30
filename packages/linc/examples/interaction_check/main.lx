@@ -359,6 +359,21 @@ use linc::lxui::hud::hud_state_with
 use linc::lxui::hud::hud_tick
 use linc::view::editor::metrics::CHAR_WIDTH
 use linc::view::editor::metrics::EDITOR_FONT_SIZE
+use linc::view::editor::find_bar::find_bar_geom
+use linc::view::editor::find_bar::find_bar_hit_at
+use linc::view::editor::find_bar::find_bar_caret_at_x
+use linc::view::editor::find_bar::FIND_HIT_TOGGLE
+use linc::view::editor::find_bar::FIND_HIT_SEARCH_INPUT
+use linc::view::editor::find_bar::FIND_HIT_CLOSE
+use linc::view::editor::find_bar::FIND_HIT_REPLACE_INPUT
+use linc::view::editor::find_bar::FIND_HIT_REPLACE_ALL
+use linc::view::editor::find_bar::FIND_HIT_CASE
+use linc::view::editor::find_bar::FIND_HIT_PANEL
+use linc::find_bar::FIND_FOCUS_SEARCH
+use linc::find_bar::FIND_FOCUS_REPLACE
+use linc::find_bar::FIND_FOCUS_NONE
+use linc::find_bar::FIND_BAR_CONTENT_GAP
+use linc::view::layout::lines_top_for
 use linc::view::layout::EDITOR_GAP
 use linc::view::layout::EDITOR_PAD
 use linc::view::layout::LINE_HEIGHT
@@ -769,6 +784,154 @@ fn check_find_scroll_sidebar() {
     let before = ed.show_sidebar
     assert(ed.shortcut(true, false, 'b'))
     assert(ed.show_sidebar != before)
+}
+
+fn check_editor_find_bar() {
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/find_bar.txt", "alpha fn one\nbeta fn two\nfn fn end\n")
+    ed.window_active = true
+    ed.editor_focused = true
+    ed.viewport_lines = 12usize
+
+    // Cmd+F 打开折叠态查找栏并聚焦搜索框；替换行不可见、点击折叠箭头/替换输入框不命中。
+    assert(handle_key_event(&mut ed, 3, false, false, false, true, "f"))
+    assert(ed.find.open && !ed.find.expanded && ed.find.focus == FIND_FOCUS_SEARCH)
+    let g0 = find_bar_geom(&ed, 900.0f32)
+    assert(g0.h < 50.0f32 && g0.w > 300.0f32)
+    // 查找栏在正文上方占位：首行坐标 = 面板底边 + 留白，不再覆盖前几行代码。
+    assert(g0.y == lines_top())
+    assert(lines_top_for(&ed) == g0.y + g0.h + FIND_BAR_CONTENT_GAP)
+    assert(find_bar_hit_at(&ed, 900.0f32, g0.x + g0.replace_x + 4.0f32, g0.y + g0.row2_y + 4.0f32) == 0i32)
+    assert(find_bar_hit_at(&ed, 900.0f32, g0.x + g0.search_x + 10.0f32, g0.y + g0.row1_y + 10.0f32) == FIND_HIT_SEARCH_INPUT)
+    assert(find_bar_hit_at(&ed, 900.0f32, g0.x + g0.toggle_x + 4.0f32, g0.y + g0.row1_y + 10.0f32) == FIND_HIT_TOGGLE)
+    assert(find_bar_hit_at(&ed, 900.0f32, g0.x + g0.close_x + 4.0f32, g0.y + g0.arrow_y + 8.0f32) == FIND_HIT_CLOSE)
+
+    // 搜索框输入（逐字符）实时匹配并选中首个命中。
+    assert(handle_key_event(&mut ed, 3, false, false, false, false, "f"))
+    assert(handle_key_event(&mut ed, 0, false, false, false, false, "n"))
+    assert(ed.find.query == "fn" && ed.find.matches.len() == 4usize && ed.find.index == 0i32)
+    assert(ed.docs[0].selection.start().line == 0usize && ed.docs[0].selection.start().col == 6usize)
+    assert(ed.docs[0].selection.end().col == 8usize)
+
+    // Cmd+A 只全选查找输入，不关闭面板、不移动编辑区选区。
+    assert(handle_key_event(&mut ed, 0, false, false, false, true, "a"))
+    assert(ed.find.open && ed.find.query_anchor == 0usize && ed.find.query_caret == 2usize)
+    assert(ed.docs[0].selection.start().line == 0usize && ed.docs[0].selection.start().col == 6usize)
+    // 原生菜单路径（dispatch_action）同样把全选/复制/粘贴路由到查找输入框。
+    assert(ed.dispatch_action("select_all"))
+    assert(ed.find.open && ed.find.query_anchor == 0usize && ed.find.query_caret == 2usize)
+    // 输入框内按下并拖拽选区，复制只取查询文本。
+    assert(ed.find_bar_mouse_down(FIND_FOCUS_SEARCH, 1usize, false, 1i32))
+    assert(ed.find_bar_drag_to(FIND_FOCUS_SEARCH, 2usize))
+    assert(ed.find_bar_copy(false))
+    assert(ed.clipboard == "n" && ed.find.open)
+    assert(ed.find_bar_select_all())
+
+    // Enter / Shift+Enter 上下跳转并回绕；方向键按钮命中。
+    assert(handle_key_event(&mut ed, 36, false, false, false, false, ""))
+    assert(ed.find.index == 1i32 && ed.docs[0].selection.start().line == 1usize)
+    assert(handle_key_event(&mut ed, 36, true, false, false, false, ""))
+    assert(ed.find.index == 0i32)
+    assert(handle_key_event(&mut ed, 36, true, false, false, false, ""))
+    assert(ed.find.index == 3i32 && ed.docs[0].selection.start().line == 2usize)
+
+    // 选项：Cc 大小写敏感、W 全词、.* 正则；切换后计数实时更新，关闭前恢复关闭态。
+    assert(ed.find_bar_toggle_case())
+    assert(ed.find.matches.len() == 4usize)
+    assert(handle_key_event(&mut ed, 0, false, false, false, true, "a"))
+    assert(handle_key_event(&mut ed, 3, false, false, false, false, "F"))
+    assert(handle_key_event(&mut ed, 0, false, false, false, false, "n"))
+    assert(ed.find.query == "Fn" && ed.find.matches.len() == 0usize && ed.find.index == -1i32)
+    assert(handle_key_event(&mut ed, 8, false, false, true, false, "c"))
+    assert(!ed.find.case_sensitive && ed.find.matches.len() == 4usize)
+    assert(handle_key_event(&mut ed, 8, false, false, true, false, "c"))
+    assert(ed.find.case_sensitive && ed.find.matches.len() == 0usize)
+    assert(handle_key_event(&mut ed, 8, false, false, true, false, "c"))
+    assert(!ed.find.case_sensitive && ed.find.matches.len() == 4usize)
+    // 恢复小写查询并验证 W（全词）与 .* 正则开关不会改变此处的 fn 命中数。
+    assert(handle_key_event(&mut ed, 0, false, false, false, true, "a"))
+    assert(handle_key_event(&mut ed, 3, false, false, false, false, "f"))
+    assert(handle_key_event(&mut ed, 0, false, false, false, false, "n"))
+    assert(handle_key_event(&mut ed, 13, false, false, true, false, "w"))
+    assert(ed.find.whole_word && ed.find.matches.len() == 4usize)
+    assert(handle_key_event(&mut ed, 13, false, false, true, false, "w"))
+    assert(!ed.find.whole_word && ed.find.matches.len() == 4usize)
+    assert(handle_key_event(&mut ed, 15, false, false, true, false, "r"))
+    assert(ed.find.regex && ed.find.matches.len() == 4usize)
+    assert(handle_key_event(&mut ed, 15, false, false, true, false, "r"))
+    assert(!ed.find.regex && ed.find.matches.len() == 4usize)
+
+    // Cmd+R 展开替换行并聚焦替换框；输入替换文本，替换当前命中后跳到下一个。
+    assert(handle_key_event(&mut ed, 15, false, false, false, true, "r"))
+    assert(ed.find.open && ed.find.expanded && ed.find.focus == FIND_FOCUS_REPLACE)
+    let g1 = find_bar_geom(&ed, 900.0f32)
+    assert(g1.h > g0.h && find_bar_hit_at(&ed, 900.0f32, g1.x + g1.replace_x + 8.0f32, g1.y + g1.row2_y + 8.0f32) == FIND_HIT_REPLACE_INPUT)
+    assert(lines_top_for(&ed) == g1.y + g1.h + FIND_BAR_CONTENT_GAP)
+    assert(find_bar_hit_at(&ed, 900.0f32, g1.x + g1.replace_all_x + 8.0f32, g1.y + g1.btn_y + 8.0f32) == FIND_HIT_REPLACE_ALL)
+    assert(handle_key_event(&mut ed, 3, false, false, false, false, "F"))
+    assert(handle_key_event(&mut ed, 0, false, false, false, false, "X"))
+    assert(ed.find.replacement == "FX")
+    assert(ed.find_bar_replace_current())
+    assert(ed.docs[0].text().starts_with("alpha FX one"))
+    assert(ed.docs[0].selection.start().line == 1usize && ed.docs[0].selection.start().col == 5usize)
+
+    // Cmd+F 在已展开时折叠替换行并聚焦搜索框；Cmd+R 再次展开（保留替换文本与选项）。
+    assert(handle_key_event(&mut ed, 3, false, false, false, true, "f"))
+    assert(ed.find.open && !ed.find.expanded && ed.find.focus == FIND_FOCUS_SEARCH)
+    assert(handle_key_event(&mut ed, 15, false, false, false, true, "r"))
+    assert(ed.find.open && ed.find.expanded && ed.find.focus == FIND_FOCUS_REPLACE && ed.find.replacement == "FX")
+
+    // 全部替换一次写入并作为单次可撤销编辑；撤销恢复替换前文本。
+    let before_all = ed.docs[0].text()
+    assert(ed.find_bar_replace_all())
+    assert(ed.docs[0].text() == "alpha FX one\nbeta FX two\nFX FX end\n")
+    assert(ed.undo())
+    assert(ed.docs[0].text() == before_all)
+
+    // 折叠箭头展开/收起；点击关闭按钮关闭后保留查询词与选项；搜索框横坐标换算。
+    assert(handle_key_event(&mut ed, 48, false, false, false, false, ""))
+    assert(ed.find.expanded && ed.find.focus == FIND_FOCUS_SEARCH)
+    assert(handle_key_event(&mut ed, 48, true, false, false, false, ""))
+    assert(ed.find.focus == FIND_FOCUS_REPLACE)
+    let caret0 = find_bar_caret_at_x(&ed, 900.0f32, FIND_FOCUS_SEARCH, g1.x + g1.search_x - 20.0f32)
+    assert(caret0 == 0usize)
+    assert(ed.find_bar_toggle_expanded())
+    assert(!ed.find.expanded)
+    assert(handle_key_event(&mut ed, 53, false, false, false, false, ""))
+    assert(!ed.find.open && ed.find.focus == FIND_FOCUS_NONE && ed.find.query == "fn" && ed.editor_focused)
+    assert(lines_top_for(&ed) == lines_top())
+    // 点击编辑区后焦点回到正文但浮层保留，再按 Esc（无焦点态）关闭浮层。
+    assert(handle_key_event(&mut ed, 3, false, false, false, true, "f"))
+    ed.find.focus = FIND_FOCUS_NONE
+    ed.editor_focused = true
+    assert(ed.find.open && ed.caret_focused())
+    assert(handle_key_event(&mut ed, 53, false, false, false, false, ""))
+    assert(!ed.find.open)
+
+    // 重新打开保留查询词并全选；编辑区单行选区可作为新查询预填并定位当前命中。
+    assert(handle_key_event(&mut ed, 3, false, false, false, true, "f"))
+    assert(ed.find.open && ed.find.query == "fn" && ed.find.query_anchor == 0usize && ed.find.query_caret == 2usize)
+    assert(handle_key_event(&mut ed, 53, false, false, false, false, ""))
+    ed.docs[0].select_range(Position::new(1usize, 0usize), Position::new(1usize, 4usize))
+    ed.editor_focused = true
+    assert(handle_key_event(&mut ed, 3, false, false, false, true, "f"))
+    assert(ed.find.query == "beta" && ed.find.matches.len() == 1usize && ed.find.index == 0i32)
+    assert(ed.docs[0].selection.start().line == 1usize && ed.docs[0].selection.start().col == 0usize)
+
+    // 鼠标命中：点击替换行输入框/选项/关闭等控件码正确；折叠态不绘制替换行。
+    let g2 = find_bar_geom(&ed, 900.0f32)
+    assert(find_bar_hit_at(&ed, 900.0f32, g2.x + g2.case_x + 4.0f32, g2.y + g2.opt_y + 4.0f32) == FIND_HIT_CASE)
+    assert(find_bar_hit_at(&ed, 900.0f32, g2.x + g2.w + 4.0f32, g2.y + 4.0f32) == 0i32)
+
+    // 渲染：折叠/展开高度与绘制不同，且关闭后可正常渲染。
+    let bm_closed_prev = render_frame(&ed, 900.0f32, 500.0f32, 1.0f32)
+    let _ = bm_closed_prev
+    assert(ed.find_bar_toggle_expanded())
+    let bm_open = render_frame(&ed, 900.0f32, 500.0f32, 1.0f32)
+    assert(bm_open.pixels.len() > 100000usize)
+    assert(ed.close_find_bar())
+    let bm_after = render_frame(&ed, 900.0f32, 500.0f32, 1.0f32)
+    assert(bm_after.pixels.len() == bm_open.pixels.len())
 }
 
 fn check_click_and_scroll_edges() {
@@ -1469,7 +1632,7 @@ fn check_palette() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/cmd_a.lx", "abc")
     assert(ed.shortcut(true, true, 'p'))
-    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 48usize)
+    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 50usize)
     assert(ed.palette_type_text("sidebar"))
     assert(ed.palette_items.len() == 1usize && ed.palette_items[0] == "toggle_sidebar")
     let before_side = ed.show_sidebar
@@ -2870,7 +3033,7 @@ fn check_keymap_table() {
     assert(false)
 
     // 默认键位表：action 列表、提示与面板上下文。
-    assert(action_ids().len() == 57usize)
+    assert(action_ids().len() == 59usize)
     assert(is_known_action("terminal_toggle") && is_known_action("terminal_new") && is_known_action("terminal_close") && is_known_action("terminal_clear"))
     assert(is_known_action("vim_toggle") && is_known_action("remote_disconnect") && is_known_action("remote_reconnect"))
     assert(is_known_action("save") && is_known_action("panel_regex") && !is_known_action("bogus"))
@@ -7188,8 +7351,8 @@ fn check_settings_dialog() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/settings_a.lx", "fn main() {\n    let x = 1\n}\n")
     let km = default_keymap()
-    assert(km.bindings.len() == 48usize)
-    assert(action_ids().len() == 57usize)
+    assert(km.bindings.len() == 50usize)
+    assert(action_ids().len() == 59usize)
     assert(action_ids()[0] == "settings" && is_known_action("settings"))
     assert(action_hint(&km, "settings") == "⌘,")
     assert(settings_key_labels(&km, "settings").len() == 1usize && settings_key_labels(&km, "settings")[0] == "⌘,")
@@ -7213,12 +7376,12 @@ fn check_settings_dialog() {
         }
         gi = gi + 1usize
     }
-    assert(rows == 57usize && settings_row_count() == 57usize)
+    assert(rows == 59usize && settings_row_count() == 59usize)
     assert(settings_content_height() > 2000.0f32)
 
     // 命令面板：设置命令加入后总数 48，且命令面板能过滤到 settings。
     assert(ed.shortcut(true, true, 'p'))
-    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 48usize)
+    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 50usize)
     assert(ed.palette_type_text("settings"))
     assert(ed.palette_items.len() >= 1usize && ed.palette_items[0] == "settings")
     assert(ed.key_escape())
@@ -7237,7 +7400,7 @@ fn check_settings_dialog() {
     assert(!handle_key_event(&mut ed, 0, false, false, false, false, "zzz"))
     assert(!handle_key_event(&mut ed, 1, false, false, false, true, "s"))
     assert(ed.docs[0].text() == doc_before)
-    assert(ed.keymap.bindings.len() == 48usize)
+    assert(ed.keymap.bindings.len() == 50usize)
     // 设置打开时除 close 外的动作不执行（只读，不能触发快捷键修改/页面操作）。
     assert(!ed.dispatch_action("save"))
     assert(!ed.dispatch_action("command_palette"))
@@ -9240,6 +9403,7 @@ fn main() {
     check_syntax_colors()
     check_editing_selection_clipboard()
     check_find_scroll_sidebar()
+    check_editor_find_bar()
     check_click_and_scroll_edges()
     check_no_overflow_scroll_is_noop()
     check_editor_smooth_wheel_scroll()
