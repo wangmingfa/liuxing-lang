@@ -15,6 +15,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| lxui 动画帧性能优化：damage 增量绘制 + 动画字形底图缓存 + 纯动画帧不建树/布局 + macOS `present_region_rgba` 局部覆盖层送帧；gallery_on_tick 空闲不再 60fps 强制重绘；真实窗口 CPU 50%–70%→5%–8%；同步 README、设计稿 §7.210、PROGRESS 426、踩坑 | wangmingfa | main | 12-30 | 本提交 |
 | HUD 默认左上定位并支持拖动：`hud.lx` 增 `hud_overlay_left(_state)` 与 `HUD_DEFAULT_LEFT=96`；`app_runtime.lx` 测宽夹紧、拦截鼠标拖动 HUD 并清事件防点穿、快照保存自定义位置；`hud_demo` 增左上定位断言；同步设计稿 §7.209、PROGRESS 418 | wangmingfa | main | 12-30 | 本提交 |
 | gallery_demo HUD 常显：`gallery_on_tick` 每帧 `set_hud_enabled(true)` 并持续 `redraw=true, wait_ms=16` 驱动 FPS 采样刷新；复制提示按剩余毫秒等待；同步设计稿 §7.209、PROGRESS 417 | wangmingfa | main | 12-30 | 本提交 |
 | Spinner 自动轮转：`paint_spinner` 对 frame==0 按绘制时钟 900ms/圈轮转 8 点（frame>0 保留显式帧兼容旧断言）；`app_runtime.lx` 检测自动 Spinner 与 loading 按钮共用 `animating` 持续重绘；`gallery_demo -- --verify` 增三相位像素差异自检；同步设计稿 §7.209、PROGRESS 416 | wangmingfa | main | 12-30 | 本提交 |

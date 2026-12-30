@@ -3585,6 +3585,9 @@ fn paint_spinner(bmp: &mut Bitmap, rect: &Rect, frame: u32, theme: &Theme, scale
     if rect.is_empty() {
         return
     }
+    if frame == 0u32 && g_paint_skip_anim {
+        return
+    }
     let side = if rect.width < rect.height { rect.width } else { rect.height }
     if side <= 0.0f32 {
         return
@@ -3597,12 +3600,7 @@ fn paint_spinner(bmp: &mut Bitmap, rect: &Rect, frame: u32, theme: &Theme, scale
     // 显式 spinner_frame(size, frame>0) 保持手工逐帧控制（兼容既有像素断言）。
     let mut f = frame
     if f == 0u32 {
-        let cycle = 900i64
-        let mut phase_ms = g_paint_time_ms % cycle
-        if phase_ms < 0i64 {
-            phase_ms = phase_ms + cycle
-        }
-        f = ((phase_ms as f32 / cycle as f32) * 8.0f32) as u32
+        f = spinner_phase_token() as u32
     }
     let active = f % 8u32
     let mut i: u32 = 0u32
@@ -3891,6 +3889,17 @@ fn paint_time_input(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str, 
 
 /// 绘制时钟（毫秒）：由统一运行时每帧写入，用于 loading 按钮等自带动画的控件。
 let mut g_paint_time_ms: i64 = 0i64
+/// 仅绘制动画底图时跳过动画字形（loading 弧线 / 自动轮转 Spinner），
+/// 供运行时缓存干净底图后单独叠加当前动画相位。
+let mut g_paint_skip_anim: bool = false
+
+pub fn set_paint_skip_anim(skip: bool) {
+    g_paint_skip_anim = skip
+}
+
+pub fn paint_skip_anim(): bool {
+    return g_paint_skip_anim
+}
 
 /// 设置当前绘制时间（毫秒），供 `paint_button` loading 旋转动画取相位。
 pub fn set_paint_time_ms(ms: i64) {
@@ -3900,6 +3909,26 @@ pub fn set_paint_time_ms(ms: i64) {
 /// 当前绘制时间（毫秒）。
 pub fn paint_time_ms(): i64 {
     return g_paint_time_ms
+}
+
+/// 自动轮转 Spinner 的当前相位（0..7，900ms 一圈），供 damage 哈希判断是否需要局部重绘。
+pub fn spinner_phase_token(): u64 {
+    let cycle = 900i64
+    let mut phase_ms = g_paint_time_ms % cycle
+    if phase_ms < 0i64 {
+        phase_ms = phase_ms + cycle
+    }
+    return ((phase_ms as f32 / cycle as f32) * 8.0f32) as u64
+}
+
+/// 按钮 loading 旋转弧线的当前相位（900ms 一圈按 30fps 量化），供 damage 哈希使用。
+pub fn button_loading_phase_token(): u64 {
+    let cycle = 900i64
+    let mut phase_ms = g_paint_time_ms % cycle
+    if phase_ms < 0i64 {
+        phase_ms = phase_ms + cycle
+    }
+    return ((phase_ms * 30i64) / cycle) as u64
 }
 
 fn paint_button_spinner(bmp: &mut Bitmap, rect: &Rect, color: Color, scale: f32) {
@@ -4217,7 +4246,9 @@ fn paint_button(bmp: &mut Bitmap, rect: &Rect, label: str, variant: str, icon: s
         let iy = rect.y + (rect.height - side) / 2.0f32
         let ir = Rect::new(ix, iy, side, side)
         if w.loading {
-            paint_button_spinner(&mut * bmp, &ir, look.fg, scale)
+            if !g_paint_skip_anim {
+                paint_button_spinner(&mut * bmp, &ir, look.fg, scale)
+            }
         } else {
             let _ = paint_icon(&mut * bmp, &ir, glyph, look.fg)
         }
@@ -4243,7 +4274,9 @@ fn paint_button(bmp: &mut Bitmap, rect: &Rect, label: str, variant: str, icon: s
         let iy = rect.y + (rect.height - side) / 2.0f32
         let ir = Rect::new(start, iy, side, side)
         if w.loading {
-            paint_button_spinner(&mut * bmp, &ir, look.fg, scale)
+            if !g_paint_skip_anim {
+                paint_button_spinner(&mut * bmp, &ir, look.fg, scale)
+            }
         } else {
             let _ = paint_icon(&mut * bmp, &ir, glyph, look.fg)
         }
@@ -4253,6 +4286,88 @@ fn paint_button(bmp: &mut Bitmap, rect: &Rect, label: str, variant: str, icon: s
     }
     let tr = Rect::new(rect.x, ty, rect.width, text_h)
     paint_text_styled(&mut * bmp, &tr, label, fsize, look.fg, false, 0u32, &Align::Center, scale, 0.0f32, 0.0f32, weight, false, false)
+}
+
+/// 单个动画字形（loading 按钮旋转弧线 / 自动轮转 Spinner）的绘制信息。
+pub copy struct AnimGlyph {
+    pub kind: u8,
+    pub rect: Rect,
+    pub color: Color,
+}
+
+fn collect_anim_glyphs_walk(w: &Widget, tree: &LayoutTree, cursor: &mut usize, theme: &Theme, scale: f32, out: &mut Vec<AnimGlyph>) {
+    let idx = *cursor
+    *cursor = idx + 1usize
+    if idx < tree.nodes.len() {
+        // 布局树矩形是逻辑坐标，动画字形几何与 paint_node 一样需要换算到物理像素。
+        let rect = srect(&tree.nodes[idx].rect, scale, 0.0f32, 0.0f32)
+        match &w.content {
+            Content::Button { label, variant } => {
+                if w.loading && !rect.is_empty() {
+                    let look = button_look(w, variant, theme)
+                    let fsize = if w.control_size == 1u8 {
+                        12.0f32
+                    } else if w.control_size == 3u8 {
+                        16.0f32
+                    } else {
+                        14.0f32
+                    }
+                    let side = (fsize + 2.0f32) * scale
+                    let text_h = fsize * scale
+                    if w.icon_only {
+                        let ix = rect.x + (rect.width - side) / 2.0f32
+                        let iy = rect.y + (rect.height - side) / 2.0f32
+                        out.push(AnimGlyph { kind: 0u8, rect: Rect::new(ix, iy, side, side), color: look.fg })
+                    } else {
+                        let gap = 6.0f32 * scale
+                        let tw = text_width(label, fsize, scale)
+                        let total = side + gap + tw
+                        let mut start = rect.x + (rect.width - total) / 2.0f32
+                        let min_pad = if w.control_size == 1u8 {
+                            10.0f32
+                        } else if w.control_size == 3u8 {
+                            18.0f32
+                        } else {
+                            14.0f32
+                        }
+                        let min_start = rect.x + min_pad * scale
+                        if start < min_start {
+                            start = min_start
+                        }
+                        let iy = rect.y + (rect.height - side) / 2.0f32
+                        out.push(AnimGlyph { kind: 0u8, rect: Rect::new(start, iy, side, side), color: look.fg })
+                    }
+                }
+            }
+            Content::Spinner { frame, .. } => {
+                if frame == 0u32 && !rect.is_empty() {
+                    out.push(AnimGlyph { kind: 1u8, rect: rect, color: theme.accent })
+                }
+            }
+            _ => {}
+        }
+    }
+    let n = w.children.len()
+    let mut i: usize = 0usize
+    while i < n {
+        collect_anim_glyphs_walk(&w.children[i], tree, &mut * cursor, theme, scale, &mut * out)
+        i = i + 1usize
+    }
+}
+
+/// 收集当前树中所有会随绘制时钟变化的动画字形（需先完成布局）。
+pub fn collect_anim_glyphs(root: &Widget, tree: &LayoutTree, theme: &Theme, scale: f32, out: &mut Vec<AnimGlyph>) {
+    let mut cursor: usize = 0usize
+    collect_anim_glyphs_walk(root, tree, &mut cursor, theme, scale, &mut * out)
+}
+
+/// 仅叠加动画字形本身，不重绘背景/边框/文本（配合底图像素缓存实现低开销动画帧）。
+pub fn paint_anim_glyph(bmp: &mut Bitmap, glyph: &AnimGlyph, theme: &Theme, scale: f32) {
+    if glyph.kind == 0u8 {
+        paint_button_spinner(bmp, &glyph.rect, glyph.color, scale)
+    } else if glyph.kind == 1u8 {
+        paint_spinner(bmp, &glyph.rect, 0u32, theme, scale)
+    }
 }
 
 fn paint_toggle(bmp: &mut Bitmap, rect: &Rect, on: bool, label: str, theme: &Theme, scale: f32) {

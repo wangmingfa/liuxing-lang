@@ -22,3 +22,12 @@ pub extern fn clear_frame(window: Ptr<()>, r: i32, g: i32, b: i32): i32;
 /// TODO(windows): StretchDIBits
 #[ffi(symbol = "lxpf_present_frame_rgba", borrow = ["window", "data"])]
 pub extern fn present_frame_rgba(window: Ptr<()>, data: &[u8], width: i32, height: i32, stride: i32): i32;
+
+/// 局部送帧：只把 `[x, x+rw) × [y, y+rh)` 区域（左上角像素坐标）上传到窗口覆盖子层。
+/// `data` 仍是整帧 RGBA8 像素（按 `stride` 步进），C 侧只复制该子区域。
+/// 任意一次全帧 `present_frame_rgba` 会清掉局部覆盖层；失败/不支持返回 -1。
+#[ffi(symbol = "lxpf_present_region_rgba", borrow = ["window", "data"])]
+pub extern fn present_region_rgba(
+    window: Ptr<()>, data: &[u8], width: i32, height: i32, stride: i32,
+    x: i32, y: i32, rw: i32, rh: i32
+): i32;

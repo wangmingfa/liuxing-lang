@@ -15,6 +15,10 @@
 
 use @bitmap::Bitmap
 use @bitmap::bitmap_clone
+use @color::Color
+use @damage::FrameState
+use @damage::frame_state as new_frame_state
+use @damage::render_frame
 use @dispatch::dispatch
 use @event::Event
 use @event::copy_ids
@@ -22,6 +26,7 @@ use @event::copy_opt
 use @event::InputState
 use @event::Key
 use @event::MouseButton
+use @geom::Rect
 use @hud::HudState
 use @hud::HUD_DEFAULT_LEFT
 use @hud::HUD_DEFAULT_TOP
@@ -29,6 +34,7 @@ use @hud::hud_overlay_left_state
 use @hud::hud_state_new
 use @hud::hud_tick
 use @layout::BuildCtx
+use @layout::LayoutTree
 use @motion::apply_transitions
 use @style::Style
 use @transition::TransitionState
@@ -37,7 +43,14 @@ use @transition::transition_state_new
 use @layout::build_frame_themed
 use @layout::layout_widget_themed
 use @paint::render_widget
+use @paint::paint_widget_clipped
+use @paint::AnimGlyph
+use @paint::collect_anim_glyphs
+use @paint::paint_anim_glyph
+use @paint::set_paint_skip_anim
 use @paint::set_paint_time_ms
+use @paint::spinner_phase_token
+use @paint::button_loading_phase_token
 use @theme::Theme
 use @theme::ThemeRuntime
 use @widget::Content
@@ -78,6 +91,7 @@ use lxpf::window::window_begin_drag
 use @resource::take_ime_cancel_request
 use @resource::take_window_drag_request
 use lxpf::present::present_frame_rgba
+use lxpf::present::present_region_rgba
 use lxpf::window::MENU_ACTION_QUIT
 use lxpf::window::event_menu_action
 use lxpf::window::window_create
@@ -314,6 +328,15 @@ impl AppSlot {
     }
 }
 
+/// 单个动画字形区域的无字形底图像素缓存（逻辑区域对应的物理像素）。
+struct AnimBase {
+    x0: i32,
+    y0: i32,
+    w: i32,
+    h: i32,
+    pixels: Vec<u8>,
+}
+
 struct RuntimeSlot {
     app: AppSlot,
     input: InputState,
@@ -327,7 +350,18 @@ struct RuntimeSlot {
     hud_enabled: bool,
     transition: TransitionState,
     prev_view: Widget?,
+    last_tree: LayoutTree?,
     frame_bmp: Bitmap,
+    frame_state: FrameState,
+    anim_glyphs: Vec<AnimGlyph>,
+    anim_base: Vec<AnimBase>,
+    anim_bg: Color,
+    anim_surface: Color,
+    anim_fg: Color,
+    anim_accent: Color,
+    anim_spin_token: u64,
+    anim_btn_token: u64,
+    anim_partial: bool,
     animating: bool,
     hud_x: f32,
     hud_y: f32,
@@ -411,7 +445,18 @@ fn register_app<S: HotState>(
         hud_enabled: false,
         transition: transition_state_new(),
         prev_view: None,
+        last_tree: None,
         frame_bmp: Bitmap::new(0, 0),
+        frame_state: new_frame_state(),
+        anim_glyphs: Vec::new(),
+        anim_base: Vec::new(),
+        anim_bg: Color::transparent(),
+        anim_surface: Color::transparent(),
+        anim_fg: Color::transparent(),
+        anim_accent: Color::transparent(),
+        anim_spin_token: 0u64,
+        anim_btn_token: 0u64,
+        anim_partial: false,
         animating: false,
         hud_x: HUD_DEFAULT_LEFT,
         hud_y: HUD_DEFAULT_TOP,
@@ -587,8 +632,96 @@ fn hud_slot_hit(slot: &RuntimeSlot, x: f32, y: f32): bool {
 
 /// 运行一帧：构建 → 派发 → 稳定重建 → 绘制为预乘 RGBA8 位图。
 /// `now_ms` 驱动框架 HUD 的 FPS 采样；开启 HUD 时在右上角叠加不挤压布局的浮层。
-fn render_slot_into(slot: &mut RuntimeSlot, now_ms: i64) {
+fn crop_bmp_rect(bmp: &Bitmap, x0: i32, y0: i32, x1: i32, y1: i32): AnimBase {
+    let w = x1 - x0
+    let h = y1 - y0
+    let mut data: Vec<u8> = Vec::filled((w * h * 4) as usize, 0u8)
+    let mut row = 0i32
+    while row < h {
+        let mut col = 0i32
+        while col < w * 4 {
+            let si = (((y0 + row) * bmp.width + x0) * 4 + col) as usize
+            let di = ((row * w * 4) + col) as usize
+            data[di] = bmp.pixels[si]
+            col = col + 1i32
+        }
+        row = row + 1i32
+    }
+    return AnimBase { x0: x0, y0: y0, w: w, h: h, pixels: data }
+}
+
+fn restore_anim_base(bmp: &mut Bitmap, base: &AnimBase) {
+    if base.w <= 0 || base.h <= 0 {
+        return
+    }
+    if base.x0 < 0 || base.y0 < 0 || base.x0 + base.w > bmp.width || base.y0 + base.h > bmp.height {
+        return
+    }
+    let mut row = 0i32
+    while row < base.h {
+        let mut col = 0i32
+        while col < base.w * 4 {
+            let di = (((base.y0 + row) * bmp.width + base.x0) * 4 + col) as usize
+            let si = ((row * base.w * 4) + col) as usize
+            bmp.pixels[di] = base.pixels[si]
+            col = col + 1i32
+        }
+        row = row + 1i32
+    }
+}
+
+fn same_anim_glyphs(a: &Vec<AnimGlyph>, b: &Vec<AnimGlyph>): bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let mut i: usize = 0usize
+    while i < a.len() {
+        let x = a[i]
+        let y = b[i]
+        if x.kind != y.kind {
+            return false
+        }
+        if x.rect.x != y.rect.x || x.rect.y != y.rect.y || x.rect.width != y.rect.width || x.rect.height != y.rect.height {
+            return false
+        }
+        if x.color.r != y.color.r || x.color.g != y.color.g || x.color.b != y.color.b || x.color.a != y.color.a {
+            return false
+        }
+        i = i + 1usize
+    }
+    return true
+}
+
+fn color_eq(a: &Color, b: &Color): bool {
+    if a.r != b.r || a.g != b.g || a.b != b.b || a.a != b.a {
+        return false
+    }
+    return true
+}
+
+fn same_anim_theme(slot: &RuntimeSlot, theme: &Theme): bool {
+    if !color_eq(&slot.anim_bg, &theme.background) {
+        return false
+    }
+    if !color_eq(&slot.anim_surface, &theme.surface) {
+        return false
+    }
+    if !color_eq(&slot.anim_fg, &theme.foreground) {
+        return false
+    }
+    if !color_eq(&slot.anim_accent, &theme.accent) {
+        return false
+    }
+    return true
+}
+
+fn render_slot_into(slot: &mut RuntimeSlot, now_ms: i64): bool {
     let _ = hud_tick(&mut slot.hud, now_ms)
+    return render_slot_full(slot, now_ms)
+}
+
+fn render_slot_full(slot: &mut RuntimeSlot, now_ms: i64): bool {
+    slot.anim_partial = false
     let mut sc_custom = slot.scale
     if !(sc_custom > 0.0f32) {
         sc_custom = 1.0f32
@@ -599,7 +732,7 @@ fn render_slot_into(slot: &mut RuntimeSlot, now_ms: i64) {
     let custom = slot.app.render_custom_into(slot.width, slot.height, sc_custom, now_ms, theme_custom, hud_custom, hud_on, &mut slot.frame_bmp)
     if custom {
         g_slots[0].animating = false
-        return
+        return true
     }
     let mut ctx = BuildCtx::new(slot.width, slot.height)
     if slot.scale > 0.0f32 {
@@ -625,7 +758,6 @@ fn render_slot_into(slot: &mut RuntimeSlot, now_ms: i64) {
     let animating = widget_has_spinner_animation(&final_root)
     set_paint_time_ms(now_ms)
     let theme = slot.theme.theme()
-    let bg = theme.background
     let mut sc = slot.scale
     if !(sc > 0.0f32) {
         sc = 1.0f32
@@ -639,6 +771,7 @@ fn render_slot_into(slot: &mut RuntimeSlot, now_ms: i64) {
     }
     let _ = apply_transitions(&mut slot.transition, &mut prev, &mut final_root, now_ms, true)
     slot.animating = animating
+    let mut render_root = final_root
     if slot.hud_enabled {
         // 先单独测出胶囊当前尺寸（FPS 文本变化会改变宽度），再夹紧位置并叠加到窗口。
         let hud_pre = hud_overlay_left_state(&slot.hud, &theme, 0.0f32, 0.0f32)
@@ -649,20 +782,148 @@ fn render_slot_into(slot: &mut RuntimeSlot, now_ms: i64) {
         }
         clamp_hud_slot_pos(&mut * slot)
         let mut kids: Vec<Widget> = Vec::new()
-        kids.push(final_root)
+        kids.push(render_root)
         kids.push(hud_overlay_left_state(&slot.hud, &theme, slot.hud_x, slot.hud_y))
-        let stacked = Widget::stack(kids)
-        slot.frame_bmp = render_widget(&stacked, slot.width, slot.height, bg, &theme, sc)
-        slot.prev_view = Some(stacked)
-        return
+        render_root = Widget::stack(kids)
     }
-    slot.frame_bmp = render_widget(&final_root, slot.width, slot.height, bg, &theme, sc)
-    slot.prev_view = Some(final_root)
+    // 默认渲染路径走 damage 增量重绘：只重画脏节点区域并复用持久位图；
+    // 无脏区时返回 false，窗口循环跳过整帧 RGBA 拷贝送屏。
+    let tree = layout_widget_themed(&render_root, slot.width, slot.height, sc, &theme)
+    let mut glyphs: Vec<AnimGlyph> = Vec::new()
+    if animating {
+        collect_anim_glyphs(&render_root, &tree, &theme, sc, &mut glyphs)
+    }
+    let pw = (slot.width * sc).ceil() as i32
+    let ph = (slot.height * sc).ceil() as i32
+    if slot.frame_bmp.width != pw || slot.frame_bmp.height != ph {
+        slot.frame_bmp = Bitmap::filled(pw, ph, theme.background)
+    }
+    // 先画无动画字形的干净底图，缓存每个动画字形区域的底图像素；
+    // 动画帧只需还原底图并叠加当前相位字形，避免重复走整树/圆角路径绘制。
+    let reuse_base = same_anim_glyphs(&slot.anim_glyphs, &glyphs) && slot.anim_base.len() == glyphs.len() && same_anim_theme(& * slot, &theme)
+    set_paint_skip_anim(true)
+    let out = render_frame(&mut slot.frame_state, &mut slot.frame_bmp, &render_root, &tree, slot.width, slot.height, &theme, sc)
+    let gn = glyphs.len()
+    if !reuse_base {
+        let mut bases: Vec<AnimBase> = Vec::new()
+        let mut gi = 0usize
+        while gi < gn {
+            let g = glyphs[gi]
+            let r = g.rect
+            // 字形矩形已是物理像素（collect_anim_glyphs 内已按 scale 换算），这里只加物理留边。
+            let pad = 2.0f32 * sc
+            let mut x0 = (r.x - pad).floor() as i32
+            let mut y0 = (r.y - pad).floor() as i32
+            let mut x1 = (r.right() + pad).ceil() as i32
+            let mut y1 = (r.bottom() + pad).ceil() as i32
+            if x0 < 0 { x0 = 0 }
+            if y0 < 0 { y0 = 0 }
+            if x1 > slot.frame_bmp.width { x1 = slot.frame_bmp.width }
+            if y1 > slot.frame_bmp.height { y1 = slot.frame_bmp.height }
+            if x1 > x0 && y1 > y0 {
+                slot.frame_bmp.reset_clip()
+                slot.frame_bmp.fill_solid_rect(x0, y0, x1, y1, theme.background)
+                paint_widget_clipped(&mut slot.frame_bmp, &render_root, &tree, &theme, sc, x0, y0, x1, y1)
+                bases.push(crop_bmp_rect(&slot.frame_bmp, x0, y0, x1, y1))
+            }
+            gi = gi + 1usize
+        }
+        slot.anim_base = bases
+        slot.anim_bg = theme.background
+        slot.anim_surface = theme.surface
+        slot.anim_fg = theme.foreground
+        slot.anim_accent = theme.accent
+    } else {
+        // 底图缓存仍有效：先把上一帧动画字形区域还原为底图，再叠加当前相位。
+        let bn = slot.anim_base.len()
+        let mut bi = 0usize
+        while bi < bn {
+            restore_anim_base(&mut slot.frame_bmp, &slot.anim_base[bi])
+            bi = bi + 1usize
+        }
+    }
+    set_paint_skip_anim(false)
+    let mut gi = 0usize
+    while gi < gn {
+        let g = glyphs[gi]
+        paint_anim_glyph(&mut slot.frame_bmp, &g, &theme, sc)
+        gi = gi + 1usize
+    }
+    slot.anim_glyphs = glyphs
+    slot.anim_spin_token = spinner_phase_token()
+    slot.anim_btn_token = button_loading_phase_token()
+    slot.prev_view = Some(render_root)
+    slot.last_tree = Some(tree)
+    return out.redrawn || animating
+}
+
+/// 仅推进动画的轻量渲染帧：应用状态未变时复用上一帧 Widget 树与布局，
+/// 只更新绘制时钟并用 damage 重画 Spinner/loading 按钮/HUD 等变化节点。
+/// HUD 文本变化或缺少缓存时回退到完整重建渲染。
+fn render_slot_animation(slot: &mut RuntimeSlot, now_ms: i64): bool {
+    let mut hud_changed = false
+    if slot.hud_enabled {
+        hud_changed = hud_tick(&mut slot.hud, now_ms)
+    } else {
+        let _ = hud_tick(&mut slot.hud, now_ms)
+    }
+    if hud_changed {
+        return render_slot_full(slot, now_ms)
+    }
+    let mut have_view = false
+    match slot.prev_view {
+        Some(_) => { have_view = true }
+        None => {}
+    }
+    let mut have_tree = false
+    match slot.last_tree {
+        Some(_) => { have_tree = true }
+        None => {}
+    }
+    if !have_view || !have_tree {
+        return render_slot_full(slot, now_ms)
+    }
+    if slot.anim_glyphs.len() == 0 || slot.anim_base.len() != slot.anim_glyphs.len() {
+        return render_slot_full(slot, now_ms)
+    }
+    set_paint_time_ms(now_ms)
+    let spin_tok = spinner_phase_token()
+    let btn_tok = button_loading_phase_token()
+    if spin_tok == slot.anim_spin_token && btn_tok == slot.anim_btn_token {
+        return false
+    }
+    let theme = slot.theme.theme()
+    let mut sc = slot.scale
+    if !(sc > 0.0f32) {
+        sc = 1.0f32
+    }
+    let pw = (slot.width * sc).ceil() as i32
+    let ph = (slot.height * sc).ceil() as i32
+    if slot.frame_bmp.width != pw || slot.frame_bmp.height != ph {
+        return render_slot_full(slot, now_ms)
+    }
+    slot.anim_spin_token = spin_tok
+    slot.anim_btn_token = btn_tok
+    let bn = slot.anim_base.len()
+    let mut i: usize = 0usize
+    while i < bn {
+        restore_anim_base(&mut slot.frame_bmp, &slot.anim_base[i])
+        i = i + 1usize
+    }
+    let gn = slot.anim_glyphs.len()
+    i = 0usize
+    while i < gn {
+        let g = slot.anim_glyphs[i]
+        paint_anim_glyph(&mut slot.frame_bmp, &g, &theme, sc)
+        i = i + 1usize
+    }
+    slot.anim_partial = true
+    return true
 }
 
 /// 兼容旧调用方：渲染一帧并返回独立位图副本（窗口循环与热帧走 `render_slot_into` 不 clone）。
 fn render_slot(slot: &mut RuntimeSlot, now_ms: i64): Bitmap {
-    render_slot_into(slot, now_ms)
+    let _ = render_slot_into(slot, now_ms)
     return bitmap_clone(&slot.frame_bmp)
 }
 
@@ -784,6 +1045,15 @@ fn slot_restore(slot: &mut RuntimeSlot, bytes: &[u8]): bool {
     slot.hud_dragging = false
     slot.transition = snap.transition
     slot.prev_view = None
+    slot.last_tree = None
+    slot.frame_state = new_frame_state()
+    slot.anim_glyphs = Vec::new()
+    slot.anim_base = Vec::new()
+    slot.anim_partial = false
+    slot.anim_bg = Color::transparent()
+    slot.anim_surface = Color::transparent()
+    slot.anim_fg = Color::transparent()
+    slot.anim_accent = Color::transparent()
     return true
 }
 
@@ -795,6 +1065,47 @@ fn map_mouse_button(button: i32): MouseButton {
         return MouseButton::Middle
     }
     return MouseButton::Left
+}
+
+struct AnimRegion {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    ok: bool,
+}
+
+/// 纯动画帧的局部脏区（所有动画字形底图矩形的并集）；区域过大或无缓存时 ok=false。
+fn slot_anim_region(slot: &RuntimeSlot): AnimRegion {
+    let bw = slot.frame_bmp.width
+    let bh = slot.frame_bmp.height
+    if bw <= 0 || bh <= 0 || !slot.anim_partial || slot.anim_base.len() == 0usize {
+        return AnimRegion { x: 0, y: 0, w: 0, h: 0, ok: false }
+    }
+    let mut x0 = bw
+    let mut y0 = bh
+    let mut x1 = 0i32
+    let mut y1 = 0i32
+    let mut i = 0usize
+    while i < slot.anim_base.len() {
+        let b = &slot.anim_base[i]
+        if b.w > 0 && b.h > 0 {
+            if b.x0 < x0 { x0 = b.x0 }
+            if b.y0 < y0 { y0 = b.y0 }
+            if b.x0 + b.w > x1 { x1 = b.x0 + b.w }
+            if b.y0 + b.h > y1 { y1 = b.y0 + b.h }
+        }
+        i = i + 1usize
+    }
+    let rw = x1 - x0
+    let rh = y1 - y0
+    if rw <= 0 || rh <= 0 || x0 < 0 || y0 < 0 || x1 > bw || y1 > bh {
+        return AnimRegion { x: 0, y: 0, w: 0, h: 0, ok: false }
+    }
+    if (rw as i64) * (rh as i64) * 4i64 >= (bw as i64) * (bh as i64) {
+        return AnimRegion { x: 0, y: 0, w: 0, h: 0, ok: false }
+    }
+    return AnimRegion { x: x0, y: y0, w: rw, h: rh, ok: true }
 }
 
 /// 统一窗口循环：lxpf 创建窗口并等待事件，应用回调处理原生事件，运行时负责
@@ -826,13 +1137,13 @@ fn run_window_loop(cfg: WindowConfig) {
     g_slots[0].width = cur_w as f32
     g_slots[0].height = cur_h as f32
     g_slots[0].scale = cur_scale
-    let mut render_needed = true
+    let mut state_dirty = true
     let mut running = true
     while running {
         let now = monotonic_ms()
         let tick_res = g_slots[0].app.on_tick(now)
-        if tick_res.redraw || g_slots[0].animating {
-            render_needed = true
+        if tick_res.redraw {
+            state_dirty = true
         }
         if tick_res.quit {
             running = false
@@ -847,12 +1158,32 @@ fn run_window_loop(cfg: WindowConfig) {
         if g_slots[0].animating && wait_ms > 16 {
             wait_ms = 16
         }
-        if running && render_needed {
-            render_slot_into(&mut g_slots[0], monotonic_ms())
-            let bw = g_slots[0].frame_bmp.width
-            let bh = g_slots[0].frame_bmp.height
-            let _ = present_frame_rgba(window, &g_slots[0].frame_bmp.pixels[..], bw, bh, bw * 4)
-            render_needed = false
+        if running && (state_dirty || g_slots[0].animating) {
+            let redrawn = if state_dirty {
+                render_slot_into(&mut g_slots[0], monotonic_ms())
+            } else {
+                render_slot_animation(&mut g_slots[0], monotonic_ms())
+            }
+            if redrawn {
+                let mut partial_done = false
+                if g_slots[0].anim_partial {
+                    let rg = slot_anim_region(&g_slots[0])
+                    if rg.ok {
+                        let bw = g_slots[0].frame_bmp.width
+                        let bh = g_slots[0].frame_bmp.height
+                        let rc = present_region_rgba(window, &g_slots[0].frame_bmp.pixels[..], bw, bh, bw * 4, rg.x, rg.y, rg.w, rg.h)
+                        if rc == 0 {
+                            partial_done = true
+                        }
+                    }
+                }
+                if !partial_done {
+                    let bw = g_slots[0].frame_bmp.width
+                    let bh = g_slots[0].frame_bmp.height
+                    let _ = present_frame_rgba(window, &g_slots[0].frame_bmp.pixels[..], bw, bh, bw * 4)
+                }
+            }
+            state_dirty = false
             if g_slots[0].animating && wait_ms > 16 {
                 wait_ms = 16
             }
@@ -882,7 +1213,7 @@ fn run_window_loop(cfg: WindowConfig) {
                 g_slots[0].width = cur_w as f32
                 g_slots[0].height = cur_h as f32
                 g_slots[0].scale = cur_scale
-                render_needed = true
+                state_dirty = true
             }
             let mut he = HostEvent {
                 kind: ev,
@@ -964,7 +1295,7 @@ fn run_window_loop(cfg: WindowConfig) {
                     g_slots[0].hud_drag_dx = he.mouse_x - g_slots[0].hud_x
                     g_slots[0].hud_drag_dy = he.mouse_y - g_slots[0].hud_y
                     g_slots[0].events.clear()
-                    render_needed = true
+                    state_dirty = true
                     hud_consumed = true
                 } else if g_slots[0].hud_dragging {
                     if mk == MOUSE_DRAG || mk == MOUSE_MOVE {
@@ -973,12 +1304,12 @@ fn run_window_loop(cfg: WindowConfig) {
                         g_slots[0].hud_y = he.mouse_y - g_slots[0].hud_drag_dy
                         clamp_hud_slot_pos(&mut g_slots[0])
                         g_slots[0].events.clear()
-                        render_needed = true
+                        state_dirty = true
                         hud_consumed = true
                     } else if mk == MOUSE_UP {
                         g_slots[0].hud_dragging = false
                         g_slots[0].events.clear()
-                        render_needed = true
+                        state_dirty = true
                         hud_consumed = true
                     }
                 }
@@ -991,10 +1322,10 @@ fn run_window_loop(cfg: WindowConfig) {
                 if !g_slots[0].events.is_empty() {
                     // 应用层即使未消费（如可选中文本拖选），排队给 lxui dispatch 的事件仍会改变
                     // hover/pressed/focus/selection，必须重绘使状态与选区高亮生效。
-                    render_needed = true
+                    state_dirty = true
                 }
                 if outcome.redraw {
-                    render_needed = true
+                    state_dirty = true
                 }
                 if outcome.quit || g_slots[0].quit_requested {
                     running = false
@@ -1007,12 +1338,28 @@ fn run_window_loop(cfg: WindowConfig) {
                 let _ = window_begin_drag(window)
             }
         }
-        if running && render_needed {
-            render_slot_into(&mut g_slots[0], monotonic_ms())
-            let bw = g_slots[0].frame_bmp.width
-            let bh = g_slots[0].frame_bmp.height
-            let _ = present_frame_rgba(window, &g_slots[0].frame_bmp.pixels[..], bw, bh, bw * 4)
-            render_needed = false
+        if running && state_dirty {
+            let redrawn = render_slot_into(&mut g_slots[0], monotonic_ms())
+            if redrawn {
+                let mut partial_done = false
+                if g_slots[0].anim_partial {
+                    let rg = slot_anim_region(&g_slots[0])
+                    if rg.ok {
+                        let bw = g_slots[0].frame_bmp.width
+                        let bh = g_slots[0].frame_bmp.height
+                        let rc = present_region_rgba(window, &g_slots[0].frame_bmp.pixels[..], bw, bh, bw * 4, rg.x, rg.y, rg.w, rg.h)
+                        if rc == 0 {
+                            partial_done = true
+                        }
+                    }
+                }
+                if !partial_done {
+                    let bw = g_slots[0].frame_bmp.width
+                    let bh = g_slots[0].frame_bmp.height
+                    let _ = present_frame_rgba(window, &g_slots[0].frame_bmp.pixels[..], bw, bh, bw * 4)
+                }
+            }
+            state_dirty = false
         }
     }
     let _ = window_destroy(window)
@@ -1382,7 +1729,7 @@ pub fn lxui_hot_frame_impl(desc: Ptr<()>, rgba: Ptr<()>, bytes: u64, out: Ptr<()
     if tick.quit {
         g_slots[0].quit_requested = true
     }
-    render_slot_into(&mut g_slots[0], now_ms as i64)
+    let _ = render_slot_into(&mut g_slots[0], now_ms as i64)
     let rc = blit_rgba(rgba, bytes, &g_slots[0].frame_bmp.pixels[..])
     if rc != 0 {
         return 3

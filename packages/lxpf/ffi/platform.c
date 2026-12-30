@@ -3224,6 +3224,37 @@ int32_t lxpf_event_scroll_precise(void* window) {
 
 /* ========== 呈现 ========== */
 
+#ifdef __APPLE__
+/* 全帧提交时移除上一帧留下的局部动画覆盖层，避免旧局部图压在整帧上面。 */
+static void lxpf_clear_region_layers(id layer) {
+    if (!layer) return;
+    SEL sel_sublayers = sel_registerName("sublayers");
+    id sublayers = ((id(*)(id, SEL))objc_msgSend)(layer, sel_sublayers);
+    if (!sublayers) return;
+    SEL sel_count = sel_registerName("count");
+    SEL sel_objectAtIndex = sel_registerName("objectAtIndex:");
+    SEL sel_name = sel_registerName("name");
+    SEL sel_remove = sel_registerName("removeFromSuperlayer");
+    Class strClass = objc_getClass("NSString");
+    id overlayName = ((id(*)(Class, SEL, const char*))objc_msgSend)(
+        strClass, sel_registerName("stringWithUTF8String:"), "lxpf_region_overlay");
+    NSUInteger n = ((NSUInteger(*)(id, SEL))objc_msgSend)(sublayers, sel_count);
+    NSUInteger i = 0;
+    while (i < n) {
+        id sub = ((id(*)(id, SEL, NSUInteger))objc_msgSend)(sublayers, sel_objectAtIndex, i);
+        id nm = ((id(*)(id, SEL))objc_msgSend)(sub, sel_name);
+        if (nm) {
+            SEL sel_eq = sel_registerName("isEqualToString:");
+            BOOL eq = ((BOOL(*)(id, SEL, id))objc_msgSend)(nm, sel_eq, overlayName);
+            if (eq) {
+                ((void(*)(id, SEL))objc_msgSend)(sub, sel_remove);
+            }
+        }
+        i++;
+    }
+}
+#endif
+
 int32_t lxpf_present_frame(void* window, const uint8_t* data,
                           int32_t width, int32_t height, int32_t stride) {
 #ifdef __APPLE__
@@ -3261,6 +3292,7 @@ int32_t lxpf_present_frame(void* window, const uint8_t* data,
     SEL sel_layer = sel_registerName("layer");
     id layer = ((id(*)(id, SEL))objc_msgSend)(contentView, sel_layer);
     if (layer) {
+        lxpf_clear_region_layers(layer);
         double scale = ((double(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("backingScaleFactor"));
         if (scale <= 0.0) scale = 1.0;
         ((void(*)(id, SEL, double))objc_msgSend)(layer, sel_registerName("setContentsScale:"), scale);
@@ -3284,6 +3316,107 @@ int32_t lxpf_present_frame_rgba(void* window, const uint8_t* data, int64_t data_
     if (!data || width <= 0 || height <= 0 || stride < width * 4) return -1;
     if (data_len < (int64_t)stride * (int64_t)height) return -1;
     return lxpf_present_frame(window, data, width, height, stride);
+}
+
+/* 局部送帧：只复制并上传 (x,y,rw,rh) 像素区域到覆盖子层，避免动画帧整窗 CGImage 拷贝。
+ * 之后任意一次全帧 present 会移除覆盖子层；坐标原点为左上角像素。 */
+int32_t lxpf_present_region_rgba(void* window, const uint8_t* data, int64_t data_len,
+                                 int32_t width, int32_t height, int32_t stride,
+                                 int32_t x, int32_t y, int32_t rw, int32_t rh) {
+#ifdef __APPLE__
+    if (!window || !data || width <= 0 || height <= 0 || stride < width * 4) return -1;
+    if (data_len < (int64_t)stride * (int64_t)height) return -1;
+    if (x < 0 || y < 0 || rw <= 0 || rh <= 0 || x + rw > width || y + rh > height) return -1;
+    const uint8_t* sub = data + (int64_t)y * (int64_t)stride + (int64_t)x * 4;
+    CGColorSpaceRef colorSpace = NULL;
+    int32_t color_owned = 0;
+    id nsSpace = ((id(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("colorSpace"));
+    if (nsSpace) {
+        colorSpace = ((CGColorSpaceRef(*)(id, SEL))objc_msgSend)(nsSpace, sel_registerName("CGColorSpace"));
+    }
+    if (!colorSpace) {
+        colorSpace = CGColorSpaceCreateDeviceRGB();
+        color_owned = 1;
+    }
+    CGContextRef ctx = CGBitmapContextCreate(
+        (void*)sub, rw, rh, 8, stride, colorSpace,
+        kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    if (!ctx) {
+        if (color_owned) CGColorSpaceRelease(colorSpace);
+        return -1;
+    }
+    CGImageRef image = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    if (!image) {
+        if (color_owned) CGColorSpaceRelease(colorSpace);
+        return -1;
+    }
+    SEL sel_contentView = sel_registerName("contentView");
+    id contentView = ((id(*)(id, SEL))objc_msgSend)((id)window, sel_contentView);
+    ((void(*)(id, SEL, BOOL))objc_msgSend)(contentView, sel_registerName("setWantsLayer:"), 1);
+    id layer = ((id(*)(id, SEL))objc_msgSend)(contentView, sel_registerName("layer"));
+    if (!layer) {
+        CGImageRelease(image);
+        if (color_owned) CGColorSpaceRelease(colorSpace);
+        return -1;
+    }
+    Class strClass = objc_getClass("NSString");
+    id overlayName = ((id(*)(Class, SEL, const char*))objc_msgSend)(
+        strClass, sel_registerName("stringWithUTF8String:"), "lxpf_region_overlay");
+    id sublayers = ((id(*)(id, SEL))objc_msgSend)(layer, sel_registerName("sublayers"));
+    id overlay = NULL;
+    if (sublayers) {
+        NSUInteger n = ((NSUInteger(*)(id, SEL))objc_msgSend)(sublayers, sel_registerName("count"));
+        NSUInteger i = 0;
+        while (i < n) {
+            id sub = ((id(*)(id, SEL, NSUInteger))objc_msgSend)(
+                sublayers, sel_registerName("objectAtIndex:"), i);
+            id nm = ((id(*)(id, SEL))objc_msgSend)(sub, sel_registerName("name"));
+            if (nm && ((BOOL(*)(id, SEL, id))objc_msgSend)(nm, sel_registerName("isEqualToString:"), overlayName)) {
+                overlay = sub;
+                break;
+            }
+            i++;
+        }
+    }
+    if (!overlay) {
+        Class layerClass = objc_getClass("CALayer");
+        id alloced = ((id(*)(id, SEL))objc_msgSend)(layerClass, sel_registerName("alloc"));
+        overlay = ((id(*)(id, SEL))objc_msgSend)(alloced, sel_registerName("init"));
+        if (!overlay) {
+            CGImageRelease(image);
+            if (color_owned) CGColorSpaceRelease(colorSpace);
+            return -1;
+        }
+        ((void(*)(id, SEL, id))objc_msgSend)(overlay, sel_registerName("setName:"), overlayName);
+        id gravity = ((id(*)(Class, SEL, const char*))objc_msgSend)(
+            strClass, sel_registerName("stringWithUTF8String:"), "resize");
+        ((void(*)(id, SEL, id))objc_msgSend)(overlay, sel_registerName("setContentsGravity:"), gravity);
+        ((void(*)(id, SEL, double))objc_msgSend)(overlay, sel_registerName("setContentsScale:"),
+            ((double(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("backingScaleFactor")));
+        ((void(*)(id, SEL, id))objc_msgSend)(layer, sel_registerName("addSublayer:"), overlay);
+        ((void(*)(id, SEL))objc_msgSend)(overlay, sel_registerName("release"));
+    }
+    // 坐标换算：CALayer 原点在左下角（未翻转），用比例映射兼容 1x/2x 与任意 bounds 尺寸。
+    CGRect bounds = ((CGRect(*)(id, SEL))objc_msgSend)(layer, sel_registerName("bounds"));
+    double bw = bounds.size.width > 0.0 ? bounds.size.width : (double)width;
+    double bh = bounds.size.height > 0.0 ? bounds.size.height : (double)height;
+    CGRect fr;
+    fr.origin.x = bw * ((double)x / (double)width);
+    fr.origin.y = bh * ((double)(height - y - rh) / (double)height);
+    fr.size.width = bw * ((double)rw / (double)width);
+    fr.size.height = bh * ((double)rh / (double)height);
+    ((void(*)(id, SEL, CGRect))objc_msgSend)(overlay, sel_registerName("setFrame:"), fr);
+    ((void(*)(id, SEL, CGImageRef))objc_msgSend)(overlay, sel_registerName("setContents:"), image);
+    ((void(*)(id, SEL, BOOL))objc_msgSend)(overlay, sel_registerName("setHidden:"), 0);
+    CGImageRelease(image);
+    if (color_owned) CGColorSpaceRelease(colorSpace);
+    return 0;
+#else
+    (void)window; (void)data; (void)data_len; (void)width; (void)height; (void)stride;
+    (void)x; (void)y; (void)rw; (void)rh;
+    return -1;
+#endif
 }
 
 

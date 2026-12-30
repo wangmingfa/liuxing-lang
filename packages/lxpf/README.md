@@ -27,7 +27,7 @@ packages/lxpf（平台薄层：FFI 声明 + C shim）
 | --- | --- |
 | `window.lx` | 创建/销毁窗口（`window_create` 命名参数带默认值：title/width/height/x/y，x/y 成对可选，不传默认居中；`window_set_position`/`window_x`/`window_y`/`window_center` 动态设置与查询位置；`window_begin_drag` 用最近一次鼠标按下事件启动 macOS 原生窗口拖动（`performWindowDragWithEvent:`，供宿主自绘沉浸式顶栏空白处使用，非 macOS 返回 -1）；`window_set_cursor(window, cursor)` / `window_set_cursor_current(cursor)` 设置系统鼠标指针样式（`CURSOR_DEFAULT`/`CURSOR_POINTER`/`CURSOR_TEXT`/`CURSOR_RESIZE_HORIZONTAL`/`CURSOR_RESIZE_VERTICAL`，macOS 通过 `NSCursor` 切换，非 macOS 返回 -1）；`window_set_traffic_lights(window, x, y, spacing)` / `window_set_traffic_lights_current(x, y, spacing)` 设置 macOS 交通灯位置（x/y 为关闭按钮外框左上角、内容区坐标 y 向下，默认 7/6、spacing 20；布局会被记住并在窗口缩放/退出全屏/激活/移动后自动重应用；current 作用于当前主窗口，无主窗口或非 macOS 返回 -1）），查询内容区宽高与 `window_scale`（Retina backingScaleFactor）、窗口激活查询 `window_is_active(window)`（NSApp `isActive` 且窗口 `isKeyWindow` 返回 1，失活/失焦/空窗口返回 0；非 macOS 非空返回 1）；`app_set_icon(path)` 设置 macOS Dock 图标（`.icns`/`.png`）；构建 macOS 原生顶栏菜单（`menu_begin`/`menu_add_submenu`/`menu_add_item`/`menu_add_separator`/`menu_end`、`event_menu_action`、`MENU_ACTION_*`/`MENU_MOD_*`） |
 | `input.lx` | 事件轮询与等待；键盘键码、UTF-8 文本、修饰键位图、鼠标按下/抬起/拖动/移动、滚轮、窗口 resize、IME 预编辑/提交、原生菜单触发（`EVENT_MENU`）、退出请求（`EVENT_QUIT`：Cmd+Q、关闭按钮、系统退出）；`EVENT_*`、`MOD_*`、`MOUSE_*` 常量 |
-| `present.lx` | 把 RGBA8 帧送到窗口（`present_frame` / `present_frame_rgba`），清屏 |
+| `present.lx` | 把 RGBA8 帧送到窗口（`present_frame` / `present_frame_rgba`），支持只上传动画脏区的 `present_region_rgba`（macOS 覆盖子层，下一次全帧提交自动移除），清屏 |
 | `font.lx` | 加载字体、文本宽高、字形数量与字形信息、字形光栅化成 alpha 位图或 RGBA 预乘彩色位图（`font_rasterize_rgba`，用于彩色 emoji） |
 | `clipboard.lx` | 剪贴板读写（macOS 为 `public.utf8-plain-text`） |
 | `dialog.lx` | 文件打开/保存对话框 |

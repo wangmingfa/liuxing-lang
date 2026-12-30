@@ -14,6 +14,9 @@ use @layout::layout_widget_themed
 use @log::log
 use @paint::paint_widget
 use @paint::paint_widget_clipped
+use @paint::spinner_phase_token
+use @paint::button_loading_phase_token
+use @paint::paint_skip_anim
 use @response::FrameOutput
 use @sort::Sort
 use @sort::SortDirection
@@ -474,7 +477,17 @@ fn hash_content(h0: u64, c: &Content): u64 {
         }
         Content::Spinner { size, frame } => {
             let h1 = hash_f32(h, size)
-            mix(h1, frame as u64)
+            if frame == 0u32 {
+                // 自动轮转 Spinner 的绘制相位随绘制时钟变化，纳入哈希以触发精确脏区重绘；
+                // 运行时缓存底图模式下跳过相位，由运行时单独叠加字形。
+                if paint_skip_anim() {
+                    mix(h1, 0u64)
+                } else {
+                    mix(h1, spinner_phase_token())
+                }
+            } else {
+                mix(h1, frame as u64)
+            }
         }
         Content::Skeleton { width, height, shimmer } => {
             let h1 = hash_f32(h, width)
@@ -774,6 +787,15 @@ fn hash_widget_look(h0: u64, w: &Widget): u64 {
     }
     h = hash_bool(h, w.disabled)
     h = hash_bool(h, w.loading)
+    if w.loading {
+        // 按钮 loading 弧线按绘制时钟旋转，相位变化时只需重绘按钮自身；
+        // 运行时缓存底图模式下跳过相位，由运行时单独叠加字形。
+        if paint_skip_anim() {
+            h = mix(h, 0u64)
+        } else {
+            h = mix(h, button_loading_phase_token())
+        }
+    }
     h = hash_bool(h, w.button_secondary)
     h = hash_bool(h, w.button_tertiary)
     h = hash_bool(h, w.button_quaternary)
