@@ -5,10 +5,16 @@
 // 行高、缩放倍率与额外字距，不写死 13pt / scale=1；文本绘制与命中测试必须共用
 // 同一套度量，避免 Linc 与 lxui 控件各维护一份导致选区偏移或字距错位。
 
+use @color::Color
 use @font::get_text_mono_metrics
 use @font::grapheme_advance
 use @font::set_text_mono_metrics
 use @font::squeeze_between
+use @style::Style
+use @theme::Theme
+use @widget::SpanKind
+use @widget::TextSpan
+use @widget::Widget
 
 /// 代码编辑器度量：逻辑字号、行高、缩放倍率与等宽度量开关。
 pub copy struct CodeEditorMetrics {
@@ -22,6 +28,8 @@ pub copy struct CodeEditorMetrics {
     pub letter_spacing: f32,
     /// 是否按等宽前进宽度口径推进行宽（代码编辑器默认为 true）。
     pub mono: bool,
+    /// 制表符列宽（供宿主展开 tab 与缩进引导线使用，默认 4）。
+    pub tab_width: usize,
 }
 
 impl CodeEditorMetrics {
@@ -33,6 +41,7 @@ impl CodeEditorMetrics {
             scale: scale,
             letter_spacing: 0.0f32,
             mono: true,
+            tab_width: 4usize,
         }
     }
 
@@ -386,4 +395,813 @@ pub fn code_editor_hit_empty(): CodeEditorHit {
         visible_row: 0usize,
         x_in_line: 0.0f32,
     }
+}
+
+// ============================================================================
+// 阶段 2：CodeEditorProps + 受控视图构建（组合式 Widget，宿主持有真值）
+// ============================================================================
+
+/// 代码编辑器配色（全部由宿主从主题映射或显式覆盖）。
+pub copy struct CodeEditorColors {
+    pub background: Color,
+    pub foreground: Color,
+    pub muted_foreground: Color,
+    pub selection: Color,
+    pub current_line: Color,
+    pub caret: Color,
+    pub gutter_text: Color,
+    pub gutter_current: Color,
+    pub guide: Color,
+    pub border: Color,
+    pub preedit: Color,
+}
+
+/// 从 lxui 主题生成默认编辑器配色。
+pub fn code_editor_colors_theme(theme: &Theme): CodeEditorColors {
+    return CodeEditorColors {
+        background: theme.background,
+        foreground: theme.foreground,
+        muted_foreground: theme.muted_foreground,
+        selection: theme.selection,
+        current_line: theme.foreground.alpha(0.045f32),
+        caret: theme.foreground,
+        gutter_text: theme.muted_foreground,
+        gutter_current: theme.foreground,
+        guide: theme.foreground.alpha(0.14f32),
+        border: theme.border,
+        preedit: theme.accent,
+    }
+}
+
+/// 行号栏一行数据（gutter 诊断/折叠/插件 action 槽）。
+pub copy struct CodeGutterRow {
+    /// 显示的行号文本；为空时控件回退到 `line + 1`。
+    pub line_number: str,
+    /// 0 无 / 1 error / 2 warning / 3 info。
+    pub diagnostic: u8,
+    /// 0 无 / 1 可折叠（展开态） / 2 已折叠。
+    pub fold: u8,
+    /// 插件 action 图标名；空表示无 action。
+    pub action_icon: str,
+    pub action_hover: bool,
+    pub fold_hover: bool,
+}
+
+pub fn code_editor_gutter_row_default(): CodeGutterRow {
+    return CodeGutterRow { line_number: "", diagnostic: 0u8, fold: 0u8, action_icon: "", action_hover: false, fold_hover: false }
+}
+
+/// 行选区覆盖（宿主自定义换行符/折叠等场景；`provided=false` 时回退全局 selection）。
+pub copy struct CodeRowSelection {
+    pub provided: bool,
+    pub has: bool,
+    pub x0: f32,
+    pub x1: f32,
+}
+
+pub fn code_editor_row_selection_none(): CodeRowSelection {
+    return CodeRowSelection { provided: false, has: false, x0: 0.0f32, x1: 0.0f32 }
+}
+
+/// IME 预编辑渲染数据：宿主持有输入语义，控件只负责把预编辑文本拼到行尾并绘制。
+pub copy struct CodePreedit {
+    pub active: bool,
+    pub text: str,
+    /// 预编辑文本内的字节偏移（光标左侧带选区底色，右侧仅下划线）。
+    pub cursor: usize,
+}
+
+pub fn code_editor_preedit_none(): CodePreedit {
+    return CodePreedit { active: false, text: "", cursor: 0usize }
+}
+
+/// 可见行输入：宿主只传视口内可见行窗口。
+pub struct CodeLineView {
+    /// 文档逻辑行号。
+    pub line: usize,
+    /// 视口内可见行序（0-based，须与 `rows` 顺序连续）。
+    pub visible_row: usize,
+    /// 该行纯文本（宽度/命中/选区计算的唯一文本来源）。
+    pub text: str,
+    /// 语法高亮片段；为空时回退 `text` + `colors.foreground`。
+    pub spans: Vec<TextSpan>,
+    /// 行号/诊断/折叠/action 槽数据。
+    pub gutter: CodeGutterRow,
+    /// 是否当前行（绘制当前行淡背景）。
+    pub current: bool,
+    /// 可选宿主行选区覆盖。
+    pub selection: CodeRowSelection,
+    /// IME 预编辑片段。
+    pub preedit: CodePreedit,
+    /// 行尾/行内附加装饰片段（预留，阶段 2 暂与 spans 同层追加）。
+    pub inline_spans: Vec<TextSpan>,
+    /// 行顶部内缩（预留）。
+    pub top_inset: f32,
+}
+
+/// 构造一行可见行（默认无选区/无 preedit/无诊断）。
+pub fn code_editor_line_view(line: usize, visible_row: usize, text: str, spans: Vec<TextSpan>): CodeLineView {
+    return CodeLineView {
+        line: line,
+        visible_row: visible_row,
+        text: text,
+        spans: spans,
+        gutter: code_editor_gutter_row_default(),
+        current: false,
+        selection: code_editor_row_selection_none(),
+        preedit: code_editor_preedit_none(),
+        inline_spans: Vec::new(),
+        top_inset: 0.0f32,
+    }
+}
+
+/// 插入符状态。
+pub copy struct CodeCaret {
+    pub line: usize,
+    pub col: usize,
+    pub visible: bool,
+}
+
+/// 行号栏配置与槽位尺寸。
+pub copy struct CodeEditorGutterConfig {
+    pub visible: bool,
+    pub width: f32,
+    pub text_align_right: bool,
+    pub show_line_numbers: bool,
+    pub show_fold_slot: bool,
+    pub show_action_slot: bool,
+    pub pad_left: f32,
+    pub pad_right: f32,
+}
+
+pub fn code_editor_gutter_default(width: f32): CodeEditorGutterConfig {
+    return CodeEditorGutterConfig {
+        visible: true,
+        width: width,
+        text_align_right: true,
+        show_line_numbers: true,
+        show_fold_slot: true,
+        show_action_slot: false,
+        pad_left: 4.0f32,
+        pad_right: 4.0f32,
+    }
+}
+
+pub fn code_editor_gutter_hidden(): CodeEditorGutterConfig {
+    return CodeEditorGutterConfig {
+        visible: false,
+        width: 0.0f32,
+        text_align_right: true,
+        show_line_numbers: false,
+        show_fold_slot: false,
+        show_action_slot: false,
+        pad_left: 0.0f32,
+        pad_right: 0.0f32,
+    }
+}
+
+/// 查找/装饰高亮范围（逻辑行列；每个命中渲染为一个底部背景块，位于文本层下方）。
+pub copy struct CodeEditorHighlight {
+    pub line: usize,
+    pub start_col: usize,
+    pub end_col: usize,
+    pub background: Color,
+    /// 透明（alpha <= 0）表示不画描边。
+    pub border: Color,
+    /// 0 普通命中 1 当前命中 2 装饰/冲突等。
+    pub kind: u8,
+}
+
+/// 缩进引导线：按可见行定位一条竖线（逻辑 x，宽 0 归一化为 1）。
+pub copy struct CodeEditorGuide {
+    pub line: usize,
+    pub x: f32,
+    pub width: f32,
+    pub color: Color,
+}
+
+/// 受控代码编辑器 props：所有状态由宿主传入，控件不持有文档/选区/滚动真值。
+pub struct CodeEditorProps {
+    pub metrics: CodeEditorMetrics,
+    pub colors: CodeEditorColors,
+    pub width: f32,
+    pub height: f32,
+    /// 逻辑像素滚动偏移（控件内换算为容器物理 scroll_x/y，`metrics.scale` 为窗口倍率）。
+    pub scroll_x: f32,
+    pub scroll_y: f32,
+    pub rows: Vec<CodeLineView>,
+    pub total_lines: usize,
+    pub selection: CodeSelection,
+    pub selection_active: bool,
+    pub caret: CodeCaret,
+    pub gutter: CodeEditorGutterConfig,
+    pub highlights: Vec<CodeEditorHighlight>,
+    pub guides: Vec<CodeEditorGuide>,
+    pub focused: bool,
+    pub selection_radius: f32,
+}
+
+/// 默认 props（空行、无选区、无焦点）。
+pub fn code_editor_props_new(metrics: CodeEditorMetrics, colors: CodeEditorColors, width: f32, height: f32): CodeEditorProps {
+    return CodeEditorProps {
+        metrics: metrics,
+        colors: colors,
+        width: width,
+        height: height,
+        scroll_x: 0.0f32,
+        scroll_y: 0.0f32,
+        rows: Vec::new(),
+        total_lines: 0usize,
+        selection: CodeSelection::empty(),
+        selection_active: false,
+        caret: CodeCaret { line: 0usize, col: 0usize, visible: false },
+        gutter: code_editor_gutter_hidden(),
+        highlights: Vec::new(),
+        guides: Vec::new(),
+        focused: false,
+        selection_radius: 4.0f32,
+    }
+}
+
+/// 逻辑坐标度量（Widget 布局/绘制使用逻辑像素，渲染倍率由 lxui paint 统一乘）。
+fn code_editor_logical_metrics(metrics: &CodeEditorMetrics): CodeEditorMetrics {
+    let mut m = *metrics
+    m.scale = 1.0f32
+    return m
+}
+
+/// 有效行高：显式 `line_height > 0` 优先，否则按字号 1.4 倍回退。
+pub fn code_editor_line_height(metrics: &CodeEditorMetrics): f32 {
+    if metrics.line_height > 0.0f32 {
+        return metrics.line_height
+    }
+    if metrics.font_size > 0.0f32 {
+        return metrics.font_size * 1.4f32
+    }
+    return 20.0f32
+}
+
+/// 行号栏需要展示的十进制位数（最少 3 位，避免初始几行时行号栏抖动）。
+pub fn code_editor_gutter_digits(total_lines: usize): usize {
+    let mut n = total_lines
+    if n < 100usize {
+        n = 100usize
+    }
+    let mut d = 0usize
+    while n > 0usize {
+        d = d + 1usize
+        n = n / 10usize
+    }
+    return d
+}
+
+/// 计算行号栏默认逻辑宽度（与绘制槽位共用同一列宽口径）。
+pub fn code_editor_gutter_width(total_lines: usize, metrics: &CodeEditorMetrics, show_fold: bool, show_action: bool): f32 {
+    let m = code_editor_logical_metrics(metrics)
+    let mut cw = code_text_advance_width(&m, "0")
+    if cw <= 0.0f32 {
+        cw = 7.8f32
+    }
+    let digits = code_editor_gutter_digits(total_lines)
+    let mut cols = 1usize + digits
+    if show_fold {
+        cols = cols + 2usize
+    }
+    if show_action {
+        cols = cols + 2usize
+    }
+    return cw * (cols as f32) + 8.0f32
+}
+
+/// 行号栏槽位几何（绘制与命中共用）。
+pub copy struct CodeEditorGutterSlots {
+    pub visible: bool,
+    pub width: f32,
+    pub text_x: f32,
+    pub cell_width: f32,
+    pub digits: usize,
+    pub diag_x: f32,
+    pub number_x0: f32,
+    pub number_x1: f32,
+    pub fold_x: f32,
+    pub fold_w: f32,
+    pub action_x: f32,
+    pub action_w: f32,
+}
+
+pub fn code_editor_gutter_slots(props: &CodeEditorProps): CodeEditorGutterSlots {
+    let m = code_editor_logical_metrics(&props.metrics)
+    let mut cw = code_text_advance_width(&m, "0")
+    if cw <= 0.0f32 {
+        cw = 7.8f32
+    }
+    let digits = code_editor_gutter_digits(props.total_lines)
+    if !props.gutter.visible || props.gutter.width <= 0.0f32 {
+        return CodeEditorGutterSlots {
+            visible: false,
+            width: 0.0f32,
+            text_x: 0.0f32,
+            cell_width: cw,
+            digits: digits,
+            diag_x: 0.0f32,
+            number_x0: 0.0f32,
+            number_x1: 0.0f32,
+            fold_x: 0.0f32,
+            fold_w: 0.0f32,
+            action_x: 0.0f32,
+            action_w: 0.0f32,
+        }
+    }
+    let right = props.gutter.width - props.gutter.pad_right
+    let mut action_w = 0.0f32
+    if props.gutter.show_action_slot {
+        action_w = cw * 2.0f32
+    }
+    let action_x = right - action_w
+    let mut fold_w = 0.0f32
+    if props.gutter.show_fold_slot {
+        fold_w = cw * 2.0f32
+    }
+    let fold_x = action_x - fold_w
+    let number_x1 = fold_x
+    let number_x0 = number_x1 - cw * (digits as f32)
+    return CodeEditorGutterSlots {
+        visible: true,
+        width: props.gutter.width,
+        text_x: props.gutter.width,
+        cell_width: cw,
+        digits: digits,
+        diag_x: props.gutter.pad_left,
+        number_x0: number_x0,
+        number_x1: number_x1,
+        fold_x: fold_x,
+        fold_w: fold_w,
+        action_x: action_x,
+        action_w: action_w,
+    }
+}
+
+/// 逻辑矩形（caret 等几何查询用）。
+pub copy struct CodeEditorRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+/// 插入符矩形（逻辑像素，相对编辑器左上角；找不到行返回零矩形）。
+pub fn code_editor_caret_rect(props: &CodeEditorProps): CodeEditorRect {
+    let m = code_editor_logical_metrics(&props.metrics)
+    let lh = code_editor_line_height(&props.metrics)
+    let slots = code_editor_gutter_slots(props)
+    let caret_h = if lh > 4.0f32 { lh - 4.0f32 } else { lh }
+    let mut ri = 0usize
+    while ri < props.rows.len() {
+        let row = &props.rows[ri]
+        if row.line == props.caret.line {
+            let cx = slots.width + code_x_at_col(&m, row.text, props.caret.col) - props.scroll_x
+            let cy = (row.visible_row as f32) * lh - props.scroll_y + (lh - caret_h) * 0.5f32
+            return CodeEditorRect { x: cx, y: cy, w: 2.0f32, h: caret_h }
+        }
+        ri = ri + 1usize
+    }
+    return CodeEditorRect { x: 0.0f32, y: 0.0f32, w: 0.0f32, h: 0.0f32 }
+}
+
+/// 编辑器命中：先判行号栏 fold/action/gutter，再按文本列与滚动偏移换算行列。
+pub fn code_editor_hit_test(props: &CodeEditorProps, x: f32, y: f32): CodeEditorHit {
+    if x < 0.0f32 || y < 0.0f32 || x >= props.width || y >= props.height {
+        return code_editor_hit_empty()
+    }
+    let m = code_editor_logical_metrics(&props.metrics)
+    let lh = code_editor_line_height(&props.metrics)
+    let slots = code_editor_gutter_slots(props)
+    let mut ri = 0usize
+    let mut found = false
+    let mut row_i = 0usize
+    while ri < props.rows.len() {
+        let row = &props.rows[ri]
+        let top = (row.visible_row as f32) * lh - props.scroll_y
+        if y >= top && y < top + lh {
+            found = true
+            row_i = ri
+            break
+        }
+        ri = ri + 1usize
+    }
+    if !found {
+        return code_editor_hit_empty()
+    }
+    let row = &props.rows[row_i]
+    if slots.visible && x < slots.width {
+        if props.gutter.show_fold_slot && x >= slots.fold_x && x <= slots.fold_x + slots.fold_w && row.gutter.fold != 0u8 {
+            return CodeEditorHit { kind: CodeEditorHitKind::Fold, line: row.line, col: 0usize, visible_row: row.visible_row, x_in_line: x }
+        }
+        if props.gutter.show_action_slot && x >= slots.action_x && x <= slots.action_x + slots.action_w && row.gutter.action_icon.len() > 0usize {
+            return CodeEditorHit { kind: CodeEditorHitKind::Action, line: row.line, col: 0usize, visible_row: row.visible_row, x_in_line: x }
+        }
+        return CodeEditorHit { kind: CodeEditorHitKind::Gutter, line: row.line, col: 0usize, visible_row: row.visible_row, x_in_line: x }
+    }
+    let rel_x = x - slots.width + props.scroll_x
+    return code_editor_hit_text(&m, row.text, row.line, row.visible_row, rel_x)
+}
+
+/// 仅命中行号栏（非 Gutter/Fold/Action 返回 Empty）。
+pub fn code_editor_gutter_hit(props: &CodeEditorProps, x: f32, y: f32): CodeEditorHit {
+    let h = code_editor_hit_test(props, x, y)
+    match h.kind {
+        CodeEditorHitKind::Gutter => { return h },
+        CodeEditorHitKind::Fold => { return h },
+        CodeEditorHitKind::Action => { return h },
+        _ => { return code_editor_hit_empty() },
+    }
+}
+
+fn code_editor_spaces(n: usize): str {
+    let mut s = ""
+    let mut i = 0usize
+    while i < n {
+        s = s + " "
+        i = i + 1usize
+    }
+    return s
+}
+
+fn code_editor_digits_text(v: usize): str {
+    return `${v}`
+}
+
+fn code_editor_diag_glyph(d: u8): str {
+    if d == 1u8 {
+        return "✕"
+    }
+    if d == 2u8 {
+        return "!"
+    }
+    if d == 3u8 {
+        return "·"
+    }
+    return " "
+}
+
+fn code_editor_opt_color(src: &Color?): Color? {
+    match src {
+        Some(c) => { return Some(c) },
+        None => { return None },
+    }
+}
+
+fn code_editor_span_kind(src: &SpanKind): SpanKind {
+    return match src {
+        SpanKind::Text => SpanKind::Text,
+        SpanKind::Code => SpanKind::Code,
+        SpanKind::Link => SpanKind::Link,
+        SpanKind::Tag => SpanKind::Tag,
+    }
+}
+
+fn code_editor_plain_span(text: str, color: Color): TextSpan {
+    return TextSpan { text: text, color: color, bold: false, underline: false, background: None, italic: false, strike: false, kind: SpanKind::Text }
+}
+
+fn code_editor_scroller(children: Vec<Widget>, width: f32, height: f32, sx_px: i32, sy_px: i32): Widget {
+    let st = Style::default().absolute().left(0.0f32).top(0.0f32).w(width).h(height).overflow_hidden()
+    let mut w = Widget::container(st, children)
+    w.both_axes = true
+    w.scroll_x = sx_px
+    w.scroll_y = sy_px
+    return w
+}
+
+/// 受控代码编辑器视图：构建当前可见行的 gutter/当前行/引导线/选区/高亮/文本/插入符值树。
+/// 行节点数量按 `props.rows` 固定，选区/高亮只改几何与颜色，不增删节点。
+pub fn code_editor(props: &CodeEditorProps): Widget {
+    let m = code_editor_logical_metrics(&props.metrics)
+    let fs = m.font_size
+    let lh = code_editor_line_height(&props.metrics)
+    let slots = code_editor_gutter_slots(props)
+    let gw = slots.width
+    let mut text_w = props.width - gw
+    if text_w < 0.0f32 {
+        text_w = 0.0f32
+    }
+    let scale = if props.metrics.scale > 0.0f32 { props.metrics.scale } else { 1.0f32 }
+    let mut sx_px = (props.scroll_x * scale + 0.5f32) as i32
+    let mut sy_px = (props.scroll_y * scale + 0.5f32) as i32
+    if props.scroll_x < 0.0f32 {
+        sx_px = (props.scroll_x * scale - 0.5f32) as i32
+    }
+    if props.scroll_y < 0.0f32 {
+        sy_px = (props.scroll_y * scale - 0.5f32) as i32
+    }
+
+    // 1) 解析每行选区跨度（宿主行覆盖优先，其次全局 selection）。
+    let mut resolved: Vec<CodeLineSpan> = Vec::new()
+    let mut ri = 0usize
+    while ri < props.rows.len() {
+        let row = &props.rows[ri]
+        let mut sp = CodeLineSpan::none(row.line)
+        if props.selection_active && props.selection.has_selection() {
+            sp = code_selection_line_span(&m, row.line, row.text, &props.selection)
+        }
+        if row.selection.provided {
+            if row.selection.has && row.selection.x1 > row.selection.x0 {
+                sp = CodeLineSpan { line: row.line, has: true, x0: row.selection.x0, x1: row.selection.x1 }
+            } else {
+                sp = CodeLineSpan::none(row.line)
+            }
+        }
+        resolved.push(sp)
+        ri = ri + 1usize
+    }
+
+    // 2) 当前行背景：由 row.current 或 caret 所在行决定，始终保留一个节点保持结构稳定。
+    let mut cur_line = props.caret.line
+    let mut cur_found = false
+    ri = 0usize
+    while ri < props.rows.len() {
+        if props.rows[ri].current {
+            cur_line = props.rows[ri].line
+            cur_found = true
+            break
+        }
+        ri = ri + 1usize
+    }
+    if !cur_found {
+        ri = 0usize
+        while ri < props.rows.len() {
+            if props.rows[ri].line == cur_line {
+                cur_found = true
+                break
+            }
+            ri = ri + 1usize
+        }
+    }
+    let mut cur_top = 0.0f32
+    let mut cur_bg = props.colors.current_line.alpha(0.0f32)
+    if cur_found {
+        cur_top = (props.rows[ri].visible_row as f32) * lh - props.scroll_y
+        cur_bg = props.colors.current_line
+    }
+    let cur_style = Style::default().absolute().left(0.0f32).right(0.0f32).top(cur_top).h(lh).bg(cur_bg)
+
+    // 3) 行号栏：每行一个 rich-spans 文本节点（列宽稳定）+ 折叠/action 图标绝对定位。
+    let mut gutter_kids: Vec<Widget> = Vec::new()
+    if props.gutter.visible && gw > 0.0f32 {
+        let cw = slots.cell_width
+        let digits = slots.digits
+        let mut pad_cols = 0usize
+        if cw > 0.0f32 {
+            pad_cols = (props.gutter.pad_left / cw) as usize
+        }
+        let fold_cols = if props.gutter.show_fold_slot { 2usize } else { 0usize }
+        let action_cols = if props.gutter.show_action_slot { 2usize } else { 0usize }
+        let suffix = code_editor_spaces(fold_cols + action_cols)
+        ri = 0usize
+        while ri < props.rows.len() {
+            let row = &props.rows[ri]
+            let top = (row.visible_row as f32) * lh
+            let is_cur = row.line == props.caret.line || row.current
+            let gcol = if is_cur { props.colors.gutter_current } else { props.colors.gutter_text }
+            let mut num = row.gutter.line_number
+            if num.len() == 0usize && props.gutter.show_line_numbers {
+                num = code_editor_digits_text(row.line + 1usize)
+            }
+            if !props.gutter.show_line_numbers {
+                num = ""
+            }
+            let mut num_pad = ""
+            if num.len() < digits {
+                num_pad = code_editor_spaces(digits - num.len())
+            }
+            let diag = if row.gutter.diagnostic > 0u8 { code_editor_diag_glyph(row.gutter.diagnostic) } else { " " }
+            let line_text = code_editor_spaces(pad_cols) + diag + num_pad + num + suffix
+            let mut gspans: Vec<TextSpan> = Vec::new()
+            gspans.push(code_editor_plain_span(line_text, gcol))
+            let mut gwid = Widget::rich_spans(gspans, fs, false, 0).line_height(lh).mono()
+            gwid.style = gwid.style.dup().w(props.gutter.width)
+            gutter_kids.push(gwid)
+            let icon_sz = if fs >= 13.0f32 { 14.0f32 } else { 12.0f32 }
+            if props.gutter.show_fold_slot && row.gutter.fold != 0u8 {
+                let fold_name = if row.gutter.fold == 2u8 { "chevron_right" } else { "chevron_down" }
+                let fold_color = if row.gutter.fold_hover || is_cur { props.colors.gutter_current } else { props.colors.gutter_text }
+                let mut fi = Widget::icon(fold_name, icon_sz).text_color(fold_color)
+                fi.style = fi.style.dup().absolute().left(slots.fold_x + (slots.fold_w - icon_sz) * 0.5f32).top(top + (lh - icon_sz) * 0.5f32)
+                gutter_kids.push(fi)
+            }
+            if props.gutter.show_action_slot && row.gutter.action_icon.len() > 0usize {
+                let act_color = if row.gutter.action_hover { props.colors.caret } else { props.colors.muted_foreground }
+                let mut ai = Widget::icon(row.gutter.action_icon, icon_sz).text_color(act_color)
+                ai.style = ai.style.dup().absolute().left(slots.action_x + (slots.action_w - icon_sz) * 0.5f32).top(top + (lh - icon_sz) * 0.5f32)
+                gutter_kids.push(ai)
+            }
+            ri = ri + 1usize
+        }
+    }
+    let gutter_widget = code_editor_scroller(gutter_kids, gw, props.height, 0, sy_px);
+
+    // 4) 文本列叠层：引导线 → 选区 → 高亮 → 文本 → caret。
+    let mut guide_kids: Vec<Widget> = Vec::new()
+    let mut gi = 0usize
+    while gi < props.guides.len() {
+        let g = props.guides[gi]
+        let mut gr = 0usize
+        let mut gf = false
+        while gr < props.rows.len() {
+            if props.rows[gr].line == g.line {
+                gf = true
+                break
+            }
+            gr = gr + 1usize
+        }
+        if gf {
+            let top = (props.rows[gr].visible_row as f32) * lh
+            let mut w = g.width
+            if w <= 0.0f32 {
+                w = 1.0f32
+            }
+            let gst = Style::default().absolute().left(g.x).top(top).w(w).h(lh).bg(g.color)
+            guide_kids.push(Widget::boxed(gst))
+        }
+        gi = gi + 1usize
+    }
+    let guides_widget = code_editor_scroller(guide_kids, text_w, props.height, sx_px, sy_px);
+
+    let mut sel_kids: Vec<Widget> = Vec::new()
+    ri = 0usize
+    while ri < props.rows.len() {
+        let row = &props.rows[ri]
+        let sp = resolved[ri]
+        let top = (row.visible_row as f32) * lh
+        let mut st = Style::default().absolute().bg(props.colors.selection.alpha(0.0f32)).left(0.0f32).top(top).w(0.0f32).h(0.0f32)
+        if sp.has && sp.x1 > sp.x0 {
+            let mut above = CodeLineSpan::none(row.line)
+            if ri > 0usize {
+                above = resolved[ri - 1usize]
+            }
+            let mut below = CodeLineSpan::none(row.line)
+            if ri + 1usize < props.rows.len() {
+                below = resolved[ri + 1usize]
+            }
+            let corners = code_selection_corners(&sp, &above, &below, props.selection_radius)
+            st = Style::default().absolute().bg(props.colors.selection).left(sp.x0).top(top).w(sp.x1 - sp.x0).h(lh)
+            st.radius.top_left = corners.top_left
+            st.radius.top_right = corners.top_right
+            st.radius.bottom_right = corners.bottom_right
+            st.radius.bottom_left = corners.bottom_left
+        }
+        sel_kids.push(Widget::boxed(st))
+        ri = ri + 1usize
+    }
+    let selection_widget = code_editor_scroller(sel_kids, text_w, props.height, sx_px, sy_px);
+
+    let mut hl_kids: Vec<Widget> = Vec::new()
+    let mut hi = 0usize
+    while hi < props.highlights.len() {
+        let hl = props.highlights[hi]
+        let mut hr = 0usize
+        let mut hf = false
+        while hr < props.rows.len() {
+            if props.rows[hr].line == hl.line {
+                hf = true
+                break
+            }
+            hr = hr + 1usize
+        }
+        if hf {
+            let row = &props.rows[hr]
+            let x0 = code_x_at_col(&m, row.text, hl.start_col)
+            let mut x1 = code_x_at_col(&m, row.text, hl.end_col)
+            if x1 <= x0 {
+                x1 = x0 + code_text_advance_width(&m, " ")
+            }
+            let top = (row.visible_row as f32) * lh
+            let mut hst = Style::default().absolute().bg(hl.background).left(x0).top(top).w(x1 - x0).h(lh).rounded(2.0f32)
+            if hl.border.a > 0.0f32 {
+                hst = hst.border(1.0f32, hl.border)
+            }
+            hl_kids.push(Widget::boxed(hst))
+        }
+        hi = hi + 1usize
+    }
+    let highlight_widget = code_editor_scroller(hl_kids, text_w, props.height, sx_px, sy_px);
+
+    let mut text_kids: Vec<Widget> = Vec::new()
+    ri = 0usize
+    while ri < props.rows.len() {
+        let row = &props.rows[ri]
+        let mut spans: Vec<TextSpan> = Vec::new()
+        let mut si = 0usize
+        while si < row.spans.len() {
+            let sp = &row.spans[si]
+            spans.push(TextSpan {
+                text: sp.text,
+                color: sp.color,
+                bold: sp.bold,
+                underline: sp.underline,
+                background: code_editor_opt_color(&sp.background),
+                italic: sp.italic,
+                strike: sp.strike,
+                kind: code_editor_span_kind(&sp.kind),
+            })
+            si = si + 1usize
+        }
+        si = 0usize
+        while si < row.inline_spans.len() {
+            let sp = &row.inline_spans[si]
+            spans.push(TextSpan {
+                text: sp.text,
+                color: sp.color,
+                bold: sp.bold,
+                underline: sp.underline,
+                background: code_editor_opt_color(&sp.background),
+                italic: sp.italic,
+                strike: sp.strike,
+                kind: code_editor_span_kind(&sp.kind),
+            })
+            si = si + 1usize
+        }
+        if spans.len() == 0usize {
+            if row.text.len() == 0usize {
+                spans.push(code_editor_plain_span(" ", props.colors.foreground))
+            } else {
+                spans.push(code_editor_plain_span(row.text, props.colors.foreground))
+            }
+        }
+        if row.preedit.active && row.preedit.text.len() > 0usize {
+            let mut c = row.preedit.cursor
+            if c > row.preedit.text.len() {
+                c = row.preedit.text.len()
+            }
+            let left = row.preedit.text[..c]
+            let right = row.preedit.text[c..]
+            if left.len() > 0usize {
+                spans.push(TextSpan {
+                    text: left,
+                    color: props.colors.preedit,
+                    bold: false,
+                    underline: true,
+                    background: Some(props.colors.selection),
+                    italic: false,
+                    strike: false,
+                    kind: SpanKind::Text,
+                })
+            }
+            if right.len() > 0usize {
+                spans.push(TextSpan {
+                    text: right,
+                    color: props.colors.preedit,
+                    bold: false,
+                    underline: true,
+                    background: None,
+                    italic: false,
+                    strike: false,
+                    kind: SpanKind::Text,
+                })
+            }
+        }
+        let lw = Widget::rich_spans(spans, fs, false, 0).line_height(lh).mono()
+        text_kids.push(lw)
+        ri = ri + 1usize
+    }
+    if props.rows.len() == 0usize {
+        let mut spans: Vec<TextSpan> = Vec::new()
+        spans.push(code_editor_plain_span(" ", props.colors.foreground))
+        text_kids.push(Widget::rich_spans(spans, fs, false, 0).line_height(lh).mono())
+    }
+    let text_widget = code_editor_scroller(text_kids, text_w, props.height, sx_px, sy_px);
+
+    // 5) 插入符：始终保留单个节点；不可见时透明零尺寸。
+    let caret_h = if lh > 4.0f32 { lh - 4.0f32 } else { lh }
+    let mut caret_style = Style::default().absolute().bg(props.colors.caret.alpha(0.0f32)).left(0.0f32).top(0.0f32).w(0.0f32).h(0.0f32).rounded(1.0f32)
+    if props.focused && props.caret.visible {
+        let cr = code_editor_caret_rect(props)
+        if cr.w > 0.0f32 {
+            caret_style = Style::default().absolute().bg(props.colors.caret).left(cr.x - gw).top(cr.y).w(cr.w).h(caret_h).rounded(1.0f32)
+        }
+    }
+    let caret_widget = Widget::boxed(caret_style);
+
+    let text_layer_style = Style::stack().absolute().left(gw).top(0.0f32).w(text_w).h(props.height).overflow_hidden()
+    let mut layer_kids: Vec<Widget> = Vec::new()
+    layer_kids.push(guides_widget)
+    layer_kids.push(selection_widget)
+    layer_kids.push(highlight_widget)
+    layer_kids.push(text_widget)
+    layer_kids.push(caret_widget)
+    let text_layer = Widget::container(text_layer_style, layer_kids);
+
+    // 6) 根容器：背景/边框 + 当前行背景 + 行号栏 + 文本列。
+    let mut root_style = Style::stack().w(props.width).h(props.height).overflow_hidden()
+    if props.colors.background.a > 0.0f32 {
+        root_style = root_style.bg(props.colors.background)
+    }
+    if props.colors.border.a > 0.0f32 {
+        root_style = root_style.border(1.0f32, props.colors.border)
+    }
+    let mut root_kids: Vec<Widget> = Vec::new()
+    root_kids.push(Widget::boxed(cur_style))
+    root_kids.push(gutter_widget)
+    root_kids.push(text_layer)
+    return Widget::container(root_style, root_kids)
 }

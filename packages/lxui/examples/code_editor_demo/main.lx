@@ -1,0 +1,332 @@
+// lxui 代码编辑器控件示例与回归（lxui::code_editor 阶段 2）：
+// 选区整段均匀/圆角/垂直居中、命中换算、滚动偏移、高亮/引导线/caret、IME 预编辑、
+// 节点结构稳定与 scale 渲染。
+
+use lxui::bitmap::Bitmap
+use lxui::code_editor::CodeCaret
+use lxui::code_editor::CodeEditorColors
+use lxui::code_editor::CodeEditorHighlight
+use lxui::code_editor::CodeEditorMetrics
+use lxui::code_editor::CodeEditorProps
+use lxui::code_editor::CodeEditorGuide
+use lxui::code_editor::CodeGutterRow
+use lxui::code_editor::CodeSelection
+use lxui::code_editor::code_editor
+use lxui::code_editor::code_editor_caret_rect
+use lxui::code_editor::code_editor_colors_theme
+use lxui::code_editor::code_editor_gutter_default
+use lxui::code_editor::code_editor_gutter_width
+use lxui::code_editor::code_editor_hit_kind_code
+use lxui::code_editor::code_editor_hit_test
+use lxui::code_editor::code_editor_line_view
+use lxui::code_editor::code_editor_props_new
+use lxui::code_editor::code_selection_line_span
+use lxui::color::Color
+use lxui::paint::render_widget
+use lxui::theme::Theme
+use lxui::widget::Widget
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("code_editor_demo: " + what)
+    }
+}
+
+fn same(a: Color, b: Color): bool {
+    return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a
+}
+
+fn near(a: f32, b: f32): bool {
+    let d = a - b
+    if d < 0.0f32 {
+        return -d < 0.5f32
+    }
+    return d < 0.5f32
+}
+
+fn count_widgets(w: &Widget): usize {
+    let mut n = 1usize
+    let mut i = 0usize
+    while i < w.children.len() {
+        n = n + count_widgets(&w.children[i])
+        i = i + 1usize
+    }
+    return n
+}
+
+fn scan_ink_center(bmp: &Bitmap, gv: f32, sel: Color, lh: i32): f32 {
+    let mut top_ink = 999i32
+    let mut bot_ink = -1i32
+    let mut xscan = (gv + 6.0f32) as i32
+    while xscan <= (gv + 24.0f32) as i32 {
+        let mut yscan = 1i32
+        while yscan < lh - 1 {
+            let px = bmp.get_pixel(xscan, yscan)
+            if !same(px, sel) {
+                if yscan < top_ink {
+                    top_ink = yscan
+                }
+                if yscan > bot_ink {
+                    bot_ink = yscan
+                }
+            }
+            yscan = yscan + 1
+        }
+        xscan = xscan + 1
+    }
+    if top_ink >= bot_ink {
+        return -999.0f32
+    }
+    return ((top_ink + bot_ink) as f32) * 0.5f32
+}
+
+fn demo_metrics(): CodeEditorMetrics {
+    return CodeEditorMetrics::new(13.0f32, 20.0f32, 1.0f32)
+}
+
+fn demo_colors(theme: &Theme): CodeEditorColors {
+    let mut c = code_editor_colors_theme(theme)
+    c.background = Color::hex(0x1e1f22u32)
+    c.selection = Color::hex(0x3e4451u32)
+    c.foreground = Color::hex(0xffffffu32)
+    c.muted_foreground = Color::hex(0x8a8f98u32)
+    c.gutter_text = Color::hex(0x8a8f98u32)
+    c.gutter_current = Color::hex(0xffffffu32)
+    c.current_line = Color::hex(0x00000000u32)
+    c.guide = Color::hex(0x25272cu32)
+    c.border = Color::hex(0x00000000u32)
+    c.preedit = Color::hex(0xffcc66u32)
+    return c
+}
+
+fn demo_props(theme: &Theme, m: CodeEditorMetrics, width: f32, height: f32): CodeEditorProps {
+    let colors = demo_colors(theme)
+    let mut p = code_editor_props_new(m, colors, width, height)
+    let gw = code_editor_gutter_width(5usize, &m, true, true)
+    let mut g = code_editor_gutter_default(gw)
+    g.show_action_slot = true
+    p.gutter = g
+    p.total_lines = 5usize
+    return p
+}
+
+fn render_at(props: &CodeEditorProps, theme: &Theme, scale: f32): Bitmap {
+    let root = code_editor(props)
+    return render_widget(&root, props.width, props.height, Color::hex(0x1e1f22u32), theme, scale)
+}
+
+fn single_h_props(theme: &Theme, m: CodeEditorMetrics, lh: f32, height: f32): CodeEditorProps {
+    let mut p = demo_props(theme, m, 260.0f32, height)
+    p.metrics.line_height = lh
+    p.total_lines = 1usize
+    p.gutter = code_editor_gutter_default(code_editor_gutter_width(1usize, &m, true, false))
+    let mut r = code_editor_line_view(0usize, 0usize, "HHHH", Vec::new())
+    r.gutter = CodeGutterRow { line_number: "1", diagnostic: 0u8, fold: 0u8, action_icon: "", action_hover: false, fold_hover: false }
+    p.rows.push(r)
+    p.selection = CodeSelection { anchor_line: 0usize, anchor_col: 0usize, cursor_line: 0usize, cursor_col: 4usize }
+    p.selection_active = true
+    p.caret = CodeCaret { line: 0usize, col: 2usize, visible: true }
+    return p
+}
+
+fn main() {
+    let theme = Theme::dark()
+    let m = demo_metrics()
+    let sel_color = Color::hex(0x3e4451u32)
+
+    // 1) 五行编辑器：跨行选区（中间行整行选中）、gutter 折叠/action、高亮、引导线、IME 预编辑。
+    let mut p = demo_props(&theme, m, 420.0f32, 140.0f32)
+    let mut r0 = code_editor_line_view(0usize, 0usize, "use lxui::code_editor;", Vec::new())
+    r0.gutter = CodeGutterRow { line_number: "1", diagnostic: 0u8, fold: 1u8, action_icon: "play", action_hover: false, fold_hover: true }
+    let mut r1 = code_editor_line_view(1usize, 1usize, "fn main() {", Vec::new())
+    r1.gutter = CodeGutterRow { line_number: "2", diagnostic: 2u8, fold: 0u8, action_icon: "", action_hover: false, fold_hover: false }
+    let mut r2 = code_editor_line_view(2usize, 2usize, "let pair = \"::\";", Vec::new())
+    r2.gutter = CodeGutterRow { line_number: "3", diagnostic: 0u8, fold: 0u8, action_icon: "", action_hover: false, fold_hover: false }
+    let mut r3 = code_editor_line_view(3usize, 3usize, "println(pair);", Vec::new())
+    r3.gutter = CodeGutterRow { line_number: "4", diagnostic: 0u8, fold: 0u8, action_icon: "", action_hover: false, fold_hover: false }
+    let mut r4 = code_editor_line_view(4usize, 4usize, "}", Vec::new())
+    r4.gutter = CodeGutterRow { line_number: "5", diagnostic: 0u8, fold: 0u8, action_icon: "", action_hover: false, fold_hover: false }
+    r4.preedit = lxui::code_editor::CodePreedit { active: true, text: "候选", cursor: 3usize }
+    p.rows.push(r0)
+    p.rows.push(r1)
+    p.rows.push(r2)
+    p.rows.push(r3)
+    p.rows.push(r4)
+    p.selection = CodeSelection { anchor_line: 0usize, anchor_col: 0usize, cursor_line: 4usize, cursor_col: 1usize }
+    p.selection_active = true
+    p.caret = CodeCaret { line: 2usize, col: 12usize, visible: false }
+    p.focused = true
+    let hl = CodeEditorHighlight { line: 1usize, start_col: 3usize, end_col: 7usize, background: Color::hex(0xaa5500u32), border: Color::hex(0x00000000u32), kind: 1u8 }
+    p.highlights.push(hl)
+    let gd = CodeEditorGuide { line: 4usize, x: 80.0f32, width: 1.0f32, color: Color::hex(0x555555u32) }
+    p.guides.push(gd)
+
+    let gw = p.gutter.width
+    check(gw > 0.0f32, "gutter width")
+
+    // 1a) 命中测试：行号栏/折叠/action/文本列 + 滚动偏移 + 越界。
+    let h_gutter = code_editor_hit_test(&p, 2.0f32, 10.0f32)
+    check(code_editor_hit_kind_code(h_gutter.kind) == 2i64 && h_gutter.line == 0usize && h_gutter.visible_row == 0usize, "hit gutter")
+    let slots = lxui::code_editor::code_editor_gutter_slots(&p)
+    let h_fold = code_editor_hit_test(&p, slots.fold_x + 1.0f32, 10.0f32)
+    check(code_editor_hit_kind_code(h_fold.kind) == 3i64 && h_fold.line == 0usize, "hit fold")
+    let h_act = code_editor_hit_test(&p, slots.action_x + 1.0f32, 10.0f32)
+    check(code_editor_hit_kind_code(h_act.kind) == 4i64 && h_act.line == 0usize, "hit action")
+    let text_x2 = code_x_at_col_demo(&m, "let pair = \"::\";", 2usize)
+    let h_text = code_editor_hit_test(&p, gw + text_x2 + 0.2f32, 45.0f32)
+    check(code_editor_hit_kind_code(h_text.kind) == 1i64 && h_text.line == 2usize && h_text.col == 2usize && h_text.visible_row == 2usize, "hit text col")
+    let h_out = code_editor_hit_test(&p, 999.0f32, 10.0f32)
+    check(code_editor_hit_kind_code(h_out.kind) == 0i64, "hit outside")
+
+    // 1b) 选区整段均匀：中间行（上、下行都整行覆盖，四角应为直角）在顶部内缩像素逐列同色，无竖缝/叠深。
+    let bmp = render_at(&p, &theme, 1.0f32)
+    let sp2 = code_selection_line_span(&m, 2usize, "let pair = \"::\";", &p.selection)
+    check(sp2.has && sp2.x1 > sp2.x0, "row2 selection span")
+    let y_probe = 2i32 * 20i32 + 1i32
+    let mut xp = (gw + sp2.x0 + 8.0f32) as i32
+    let x_end = (gw + sp2.x1 - 8.0f32) as i32
+    while xp <= x_end {
+        let px = bmp.get_pixel(xp, y_probe)
+        check(same(px, sel_color), "selection uniform row2")
+        xp = xp + 1
+    }
+    // 顶部内缩整行都与选区同色，且底边同样无叠深。
+    let y_bottom = 2i32 * 20i32 + 19i32
+    check(same(bmp.get_pixel((gw + sp2.x0 + 12.0f32) as i32, y_bottom), sel_color), "selection bottom uniform")
+
+    // 1c) 高亮底色、引导线与 gutter 文本/图标产生可见像素（无崩溃且颜色正确）。
+    let hl_x0 = code_x_at_col_demo(&m, "fn main() {", 3usize)
+    let px_hl = bmp.get_pixel((gw + hl_x0 + 4.0f32) as i32, 20i32 + 1i32)
+    check(same(px_hl, Color::hex(0xaa5500u32)), "highlight background pixel")
+    let mut guide_ok = false
+    let bg_probe = Color::hex(0x1e1f22u32)
+    let mut gx = (gw + 76.0f32) as i32
+    while gx <= (gw + 84.0f32) as i32 {
+        let gpx = bmp.get_pixel(gx, 4i32 * 20i32 + 2i32)
+        if !same(gpx, bg_probe) && !same(gpx, sel_color) {
+            guide_ok = true
+        }
+        gx = gx + 1
+    }
+    check(guide_ok, "guide pixel")
+
+    // 1d) IME 预编辑：同一行关闭/开启 preedit 渲染结果应有差异。
+    let mut p_ime_off = demo_props(&theme, m, 260.0f32, 40.0f32)
+    let mut ri0 = code_editor_line_view(0usize, 0usize, "ab", Vec::new())
+    ri0.gutter = CodeGutterRow { line_number: "1", diagnostic: 0u8, fold: 0u8, action_icon: "", action_hover: false, fold_hover: false }
+    p_ime_off.rows.push(ri0)
+    let bmp_off = render_at(&p_ime_off, &theme, 1.0f32)
+    let mut p_ime_on = demo_props(&theme, m, 260.0f32, 40.0f32)
+    let mut ri1 = code_editor_line_view(0usize, 0usize, "ab", Vec::new())
+    ri1.gutter = CodeGutterRow { line_number: "1", diagnostic: 0u8, fold: 0u8, action_icon: "", action_hover: false, fold_hover: false }
+    ri1.preedit = lxui::code_editor::CodePreedit { active: true, text: "xy", cursor: 1usize }
+    p_ime_on.rows.push(ri1)
+    let bmp_on = render_at(&p_ime_on, &theme, 1.0f32)
+    let mut ime_diff = 0usize
+    let mut yi = 0i32
+    while yi < 40 {
+        let mut xi = 0i32
+        while xi < 260 {
+            if !same(bmp_off.get_pixel(xi, yi), bmp_on.get_pixel(xi, yi)) {
+                ime_diff = ime_diff + 1usize
+            }
+            xi = xi + 1
+        }
+        yi = yi + 1
+    }
+    check(ime_diff > 0usize, "ime preedit differs")
+
+    // 2) 单行选区圆角 + 文字垂直居中（H 字形墨迹中心接近选区行中心）。
+    let mut pv = single_h_props(&theme, m, 20.0f32, 48.0f32)
+    let gv = pv.gutter.width
+    let bmpv = render_at(&pv, &theme, 1.0f32)
+    let selv = Color::hex(0x3e4451u32)
+    let x0v = code_x_at_col_demo(&m, "HHHH", 0usize)
+    // 圆角外角露背景，直边中段为选区色。
+    check(!same(bmpv.get_pixel((gv + x0v + 0.0f32) as i32, 1i32), selv), "selection top-left corner rounded")
+    check(same(bmpv.get_pixel((gv + x0v + 12.0f32) as i32, 1i32), selv), "selection top edge filled")
+    // 扫描 H 字形像素内边界，验证字形随行高上下居中：行高从 20 → 30 时中心应下移 5px。
+    let ink_center = scan_ink_center(&bmpv, gv, selv, 20i32)
+    check(ink_center > 0.0f32, "glyph pixels found")
+    let mut cd = ink_center - 10.0f32
+    if cd < 0.0f32 {
+        cd = -cd
+    }
+    check(cd <= 3.0f32, "text vertical center in line")
+    let ptall = single_h_props(&theme, m, 30.0f32, 60.0f32)
+    let bmp_tall = render_at(&ptall, &theme, 1.0f32)
+    let tall_center = scan_ink_center(&bmp_tall, gv, selv, 30i32)
+    let mut shift = tall_center - ink_center
+    if shift < 0.0f32 {
+        shift = -shift
+    }
+    check(shift >= 4.0f32 && shift <= 6.0f32, "text follows line-height centering")
+
+    // 3) caret 几何（同一套度量）：col=2 的 x、垂直居中、宽 2px。
+    pv.caret = CodeCaret { line: 0usize, col: 2usize, visible: true }
+    let cr = code_editor_caret_rect(&pv)
+    check(near(cr.x, gv + code_x_at_col_demo(&m, "HHHH", 2usize)), "caret x")
+    check(near(cr.w, 2.0f32) && near(cr.h, 16.0f32) && near(cr.y, 2.0f32), "caret size/center")
+
+    // 4) 滚动偏移：scroll_y 命中下一可见行，scroll_x 计入文本列命中。
+    let mut ps = demo_props(&theme, m, 280.0f32, 60.0f32)
+    ps.total_lines = 3usize
+    ps.gutter = code_editor_gutter_default(code_editor_gutter_width(3usize, &m, false, false))
+    let gws = ps.gutter.width
+    let mut rs0 = code_editor_line_view(0usize, 0usize, "abc", Vec::new())
+    rs0.gutter = CodeGutterRow { line_number: "1", diagnostic: 0u8, fold: 0u8, action_icon: "", action_hover: false, fold_hover: false }
+    let mut rs1 = code_editor_line_view(1usize, 1usize, "abcdef", Vec::new())
+    rs1.gutter = CodeGutterRow { line_number: "2", diagnostic: 0u8, fold: 0u8, action_icon: "", action_hover: false, fold_hover: false }
+    ps.rows.push(rs0)
+    ps.rows.push(rs1)
+    ps.scroll_y = 20.0f32
+    ps.scroll_x = 7.8f32
+    let hs = code_editor_hit_test(&ps, gws + 0.1f32, 5.0f32)
+    check(code_editor_hit_kind_code(hs.kind) == 1i64 && hs.line == 1usize && hs.col == 1usize, "scroll hit row/col")
+
+    // 5) 结构稳定：切换 selection 不改变节点数量（固定行占位）。
+    let mut pa = demo_props(&theme, m, 300.0f32, 80.0f32)
+    let mut ra = code_editor_line_view(0usize, 0usize, "abcdef", Vec::new())
+    ra.gutter = CodeGutterRow { line_number: "1", diagnostic: 0u8, fold: 0u8, action_icon: "", action_hover: false, fold_hover: false }
+    pa.rows.push(ra)
+    pa.selection_active = false
+    let n0 = count_widgets(&code_editor(&pa))
+    pa.selection = CodeSelection { anchor_line: 0usize, anchor_col: 1usize, cursor_line: 0usize, cursor_col: 3usize }
+    pa.selection_active = true
+    let n1 = count_widgets(&code_editor(&pa))
+    check(n0 == n1, "widget count stable across selection toggle")
+
+    // 6) scale 1/1.25/1.5/2：渲染尺寸随倍率变化，逻辑命中列不变。
+    let mut sc_i = 0usize
+    // 逐档验证 1 / 1.25 / 1.5 / 2。
+    let s0 = 1.0f32
+    let s1 = 1.25f32
+    let s2 = 1.5f32
+    let s3 = 2.0f32
+    let mul = 1usize
+    while sc_i < 4usize {
+        let mut sv = s0
+        if sc_i == 1usize {
+            sv = s1
+        } else if sc_i == 2usize {
+            sv = s2
+        } else if sc_i == 3usize {
+            sv = s3
+        }
+        let mut psc = single_h_props(&theme, m, 20.0f32, 48.0f32)
+        psc.metrics.scale = sv
+        let bmp_sc = render_at(&psc, &theme, sv)
+        let ew = (260.0f32 * sv + 0.5f32) as i32
+        let eh = (48.0f32 * sv + 0.5f32) as i32
+        check(bmp_sc.width == ew && bmp_sc.height == eh, "scale bitmap dims")
+        let hsc = code_editor_hit_test(&psc, gv + 0.2f32, 10.0f32)
+        check(code_editor_hit_kind_code(hsc.kind) == 1i64 && hsc.col == 0usize, "scale hit logical")
+        sc_i = sc_i + mul
+    }
+
+    println(`code_editor_demo=ok|rows=5|scales=4|ime_diff=${ime_diff}`)
+}
+
+fn code_x_at_col_demo(m: &CodeEditorMetrics, text: str, col: usize): f32 {
+    return lxui::code_editor::code_x_at_col(m, text, col)
+}

@@ -1,5 +1,7 @@
 # 流星语言 lxui 代码编辑器控件设计 v1
 
+> 实现状态（2026-12-30）：阶段 1（公共度量/选区几何，`packages/lxui/code_editor.lx` + `metrics.lx` 委托）与阶段 2（受控组合式 `code_editor(props)` 视图、gutter/选区/高亮/引导线/caret/IME props、命中与像素回归 `code_editor_demo`）已完成并合入 main；阶段 3（Linc 视图接入）待开始。
+
 > 本文件是**设计稿**，只回答「Linc 编辑器哪些能力收进 `lxui`、控件边界怎么切、宿主和控件各管什么状态、分几步迁移」，不改语法、不改语义、不动业务代码。
 > 文中伪代码一律标 `text`，不参与 `lx check` 的编译校验；实现前以仓库当前代码为准。
 > 背景：选区缝隙/重叠修复后，需要把 Linc 编辑器里已经验证过的通用能力沉淀进 `lxui`，避免 `Content::Text` 与 Linc 编辑器各写一套文本度量、选区和命中逻辑。

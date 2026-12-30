@@ -17,7 +17,7 @@ pub const CHAR_WIDTH: f32 = 7.8f32
 pub const EDITOR_FONT_SIZE: f32 = 13.0f32
 
 fn editor_metrics(): CodeEditorMetrics {
-    return CodeEditorMetrics { font_size: EDITOR_FONT_SIZE, line_height: 0.0f32, scale: 1.0f32, letter_spacing: 0.0f32, mono: true }
+    return CodeEditorMetrics { font_size: EDITOR_FONT_SIZE, line_height: 0.0f32, scale: 1.0f32, letter_spacing: 0.0f32, mono: true, tab_width: 4usize }
 }
 
 /// 码点列 → 字节偏移（超出则返回串尾）。
