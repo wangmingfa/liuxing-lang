@@ -858,22 +858,25 @@ impl Renamer {
             StmtKind::Defer(e)
             | StmtKind::ErrDefer(e)
             | StmtKind::Return(Some(e))
-            | StmtKind::Break(Some(e)) => self.rewrite_expr(e, base, scopes),
-            StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => {}
+            | StmtKind::Break { value: Some(e), .. } => self.rewrite_expr(e, base, scopes),
+            StmtKind::Return(None)
+            | StmtKind::Break { value: None, .. }
+            | StmtKind::Continue { label: _ } => {}
             StmtKind::Assign { place, value, .. } => {
                 self.rewrite_expr(place, base, scopes);
                 self.rewrite_expr(value, base, scopes);
             }
-            StmtKind::While { cond, body } => {
+            StmtKind::While { cond, body, .. } => {
                 self.rewrite_expr(cond, base, scopes);
                 self.rewrite_block(body, base, scopes);
             }
-            StmtKind::Loop(body) => self.rewrite_block(body, base, scopes),
+            StmtKind::Loop { body, .. } => self.rewrite_block(body, base, scopes),
             StmtKind::For {
                 pat,
                 index_pat,
                 iter,
                 body,
+                label: _,
             } => {
                 self.rewrite_expr(iter, base, scopes);
                 self.rewrite_pat(pat, base, scopes);
@@ -1051,7 +1054,9 @@ impl Renamer {
                 self.rewrite_expr(elem, base, scopes);
                 self.rewrite_expr(count, base, scopes);
             }
-            ExprKind::Block(b) | ExprKind::Loop(b) => self.rewrite_block(b, base, scopes),
+            ExprKind::Block(b) | ExprKind::Loop { body: b, .. } => {
+                self.rewrite_block(b, base, scopes)
+            }
             ExprKind::OrElse { operand, block, .. } => {
                 self.rewrite_expr(operand, base, scopes);
                 self.rewrite_block(block, base, scopes);

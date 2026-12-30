@@ -1,0 +1,120 @@
+// 循环标签 `'outer:` / `break 'outer` / `continue 'outer` 回归：
+// - 两层/三层循环的带标签 break/continue 与普通跳转互不干扰
+// - 跨层退出逐层执行中间块 defer 与局部量 drop，且恰好一次
+// - match 臂、while/for/loop 语句、loop 表达式、嵌套循环中的带值 break
+// - `'x'` 字符字面量与循环标签消歧
+
+struct Marker {
+    tag: str,
+}
+
+impl Marker {
+    fn drop() {
+        println(`drop ${self.tag}`)
+    }
+}
+
+fn pick(n: i32): i32? {
+    if n == 2 {
+        None
+    } else {
+        Some(n)
+    }
+}
+
+fn main() {
+    // 1) 两层 for 带标签 break
+    let mut out = 0
+    'outer: for i in 0..3 {
+        for j in 0..3 {
+            if i == 1 && j == 1 {
+                break 'outer
+            }
+            out = out + 1
+        }
+    }
+    println(`break ${out}`)
+
+    // 2) 三层 continue 'outer：每次内层循环的 defer 与局部量 drop 恰跑一次
+    let mut count = 0
+    'rows: for i in 0..3 {
+        let m = Marker { tag: `row${i}` }
+        for j in 0..3 {
+            defer println(`defer ${i}-${j}`)
+            if j == 1 {
+                count = count + 1
+                continue 'rows
+            }
+        }
+        println("unreachable")
+    }
+    println(`rows ${count}`)
+
+    // 3) while 带标签：match 臂内 continue/break 指向外层 while
+    let mut v: Vec<i32> = Vec::new()
+    let mut i = 0
+    'scan: while i < 6 {
+        i = i + 1
+        v.push(i)
+        match pick(i) {
+            Some(_) => {
+                if i == 2 {
+                    continue 'scan
+                }
+            }
+            None => {
+                break 'scan
+            }
+        }
+        println(`scan ${i}`)
+    }
+    println(`len ${v.len()}`)
+
+    // 4) 普通 break 仍只影响最内层
+    let mut pairs = 0
+    for _ in 0..2 {
+        for _ in 0..2 {
+            pairs = pairs + 1
+            break
+        }
+    }
+    println(`pairs ${pairs}`)
+
+    // 5) loop 表达式 + 嵌套循环内带值 break 'label（不标注结果类型）
+    let mut k = 0
+    let got = 'val: loop {
+        k = k + 1
+        for _ in 0..2 {
+            if k == 3 {
+                break 'val 42
+            }
+        }
+    }
+    println(`val ${got} ${k}`)
+
+    // 6) 语句 loop 带标签，match 臂内 break 'blk
+    let mut n = 0
+    'blk: loop {
+        n = n + 1
+        match 7 {
+            7 => {
+                if n == 4 {
+                    break 'blk
+                }
+            }
+            _ => {}
+        }
+    }
+    println(`blk ${n}`)
+
+    // 7) 字符字面量与标签消歧
+    let c = 'q'
+    let d = 'a'
+    println(c)
+    println(d)
+    'a: for _ in 0..1 {
+        break 'a
+    }
+    let b = b'z'
+    println(b)
+}

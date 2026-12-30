@@ -38,6 +38,8 @@ pub enum Tok {
     Char(char),
     /// `b'x'`：单字节字面量，值域 `0..=255`，类型 `u8`。
     Byte(u8),
+    /// 循环标签 `'outer`：与字符字面量 `'x'` 靠「标识符后是否紧跟闭引号」消歧。
+    Label(String),
 
     // 关键字
     Fn,
@@ -160,6 +162,7 @@ impl Tok {
             Tok::Template { .. } => "模板字符串".to_string(),
             Tok::Char(_) => "字符字面量".to_string(),
             Tok::Byte(_) => "字节字面量".to_string(),
+            Tok::Label(s) => format!("循环标签 `'{s}`"),
             Tok::Newline => "换行".to_string(),
             Tok::Eof => "文件结尾".to_string(),
             other => format!("`{}`", other.text()),
@@ -215,6 +218,7 @@ impl Tok {
             Catch => "catch",
             Extern => "extern",
             Raise => "raise",
+            Label(_) => "标签",
             LParen => "(",
             RParen => ")",
             LBrace => "{",
@@ -445,7 +449,7 @@ impl Lexer<'_, '_> {
                     self.template_lit(start, true, None)
                 }
                 b'`' => self.template_lit(start, false, None),
-                b'\'' => self.char_lit(start, false),
+                b'\'' => self.char_or_label_lit(start),
                 b'0'..=b'9' => self.number(start),
                 b'a'..=b'z' | b'A'..=b'Z' | b'_' => self.ident(start),
                 _ => self.punct(start),
@@ -764,6 +768,33 @@ impl Lexer<'_, '_> {
             },
             start,
         );
+    }
+
+    /// 区分 `'x'` 字符字面量与 `'outer` 循环标签：单引号后若为 ASCII 标识符开头，
+    /// 再看标识符后是否紧跟闭引号；只有紧贴闭引号（如 `'x'`）才按字符字面量走，
+    /// 其余（`'outer:` / `break 'outer`）产出 `Tok::Label`。多字符加闭引号仍交给
+    /// `char_lit` 报「字符字面量不合法」，避免 `'ab'` 被误当成标签。
+    fn char_or_label_lit(&mut self, start: usize) {
+        let mut j = 1usize;
+        if let Some(b) = self.peek_at(j) {
+            if b.is_ascii_alphabetic() || b == b'_' {
+                j += 1;
+                while let Some(c) = self.peek_at(j) {
+                    if c.is_ascii_alphanumeric() || c == b'_' {
+                        j += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if self.peek_at(j) != Some(b'\'') {
+                    let name = self.src[start + 1..start + j].to_string();
+                    self.pos = start + j;
+                    self.add(Tok::Label(name), start);
+                    return;
+                }
+            }
+        }
+        self.char_lit(start, false);
     }
 
     fn char_lit(&mut self, start: usize, is_byte: bool) {

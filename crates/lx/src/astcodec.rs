@@ -340,27 +340,35 @@ impl<'a> Enc<'a> {
                 self.u8(4);
                 self.opt_expr_plain(x);
             }
-            StmtKind::Break(x) => {
+            StmtKind::Break { label, value } => {
                 self.u8(5);
-                self.opt_expr_plain(x);
+                self.opt_str(label);
+                self.opt_expr_plain(value);
             }
-            StmtKind::Continue => self.u8(6),
-            StmtKind::While { cond, body } => {
+            StmtKind::Continue { label } => {
+                self.u8(6);
+                self.opt_str(label);
+            }
+            StmtKind::While { label, cond, body } => {
                 self.u8(7);
+                self.opt_str(label);
                 self.expr(cond);
                 self.block(body);
             }
-            StmtKind::Loop(b) => {
+            StmtKind::Loop { label, body } => {
                 self.u8(8);
-                self.block(b);
+                self.opt_str(label);
+                self.block(body);
             }
             StmtKind::For {
+                label,
                 pat,
                 index_pat,
                 iter,
                 body,
             } => {
                 self.u8(9);
+                self.opt_str(label);
                 self.pat(pat);
                 self.opt(index_pat, |e, p| e.pat(p));
                 self.expr(iter);
@@ -705,9 +713,10 @@ impl<'a> Enc<'a> {
                 self.u8(23);
                 self.block(b);
             }
-            ExprKind::Loop(b) => {
+            ExprKind::Loop { label, body } => {
                 self.u8(24);
-                self.block(b);
+                self.opt_str(label);
+                self.block(body);
             }
             ExprKind::If {
                 cond,
@@ -1244,14 +1253,24 @@ impl<'a> Dec<'a> {
                 StmtKind::Assign { place, op, value }
             }
             4 => StmtKind::Return(self.opt(|d| d.expr())?),
-            5 => StmtKind::Break(self.opt(|d| d.expr())?),
-            6 => StmtKind::Continue,
+            5 => StmtKind::Break {
+                label: self.opt_str()?,
+                value: self.opt(|d| d.expr())?,
+            },
+            6 => StmtKind::Continue {
+                label: self.opt_str()?,
+            },
             7 => StmtKind::While {
+                label: self.opt_str()?,
                 cond: self.expr()?,
                 body: self.block()?,
             },
-            8 => StmtKind::Loop(self.block()?),
+            8 => StmtKind::Loop {
+                label: self.opt_str()?,
+                body: self.block()?,
+            },
             9 => StmtKind::For {
+                label: self.opt_str()?,
                 pat: self.pat()?,
                 index_pat: self.opt(|d| d.pat())?,
                 iter: self.expr()?,
@@ -1500,7 +1519,10 @@ impl<'a> Dec<'a> {
                 count: Box::new(self.expr()?),
             },
             23 => ExprKind::Block(self.block()?),
-            24 => ExprKind::Loop(self.block()?),
+            24 => ExprKind::Loop {
+                label: self.opt_str()?,
+                body: self.block()?,
+            },
             25 => ExprKind::If {
                 cond: Box::new(self.expr()?),
                 then_block: self.block()?,

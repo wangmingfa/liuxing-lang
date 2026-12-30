@@ -184,17 +184,17 @@ fn expand_block(b: &mut Block, cx: &mut Ctx) {
                 expand_expr_tree(place, cx);
                 expand_expr_tree(value, cx);
             }
-            StmtKind::Return(e) | StmtKind::Break(e) => {
+            StmtKind::Return(e) | StmtKind::Break { value: e, .. } => {
                 if let Some(e) = e {
                     expand_expr_tree(e, cx);
                 }
             }
-            StmtKind::Continue => {}
-            StmtKind::While { cond, body } => {
+            StmtKind::Continue { label: _ } => {}
+            StmtKind::While { cond, body, .. } => {
                 expand_expr_tree(cond, cx);
                 expand_block(body, cx);
             }
-            StmtKind::Loop(b) => expand_block(b, cx),
+            StmtKind::Loop { body: b, .. } => expand_block(b, cx),
             StmtKind::For { iter, body, .. } => {
                 expand_expr_tree(iter, cx);
                 expand_block(body, cx);
@@ -1273,6 +1273,7 @@ fn vec_block_items(elem_ty: Type, items: Vec<VecItem>, tmp: &str, span: Span) ->
                 };
                 stmts.push(Stmt {
                     kind: StmtKind::For {
+                        label: None,
                         pat: Pat::Binding(var, inner),
                         index_pat: None,
                         iter: expr,

@@ -294,6 +294,7 @@ fn kind_of(t: &Tok) -> Kind {
         Tok::Question => Kind::Question,
         Tok::Tilde => Kind::Tilde,
         Tok::Pub => Kind::Pub,
+        Tok::Label(_) => Kind::Keyword,
         Tok::Return
         | Tok::Break
         | Tok::Defer

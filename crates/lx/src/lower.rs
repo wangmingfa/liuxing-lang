@@ -243,7 +243,11 @@ fn rewrite_block_tail(b: &mut Block, raise_fn: bool, span: Span) {
     }
     let diverges = matches!(
         b.stmts.last().map(|s| &s.kind),
-        Some(StmtKind::Return(_) | StmtKind::Break(_) | StmtKind::Continue)
+        Some(
+            StmtKind::Return(_)
+                | StmtKind::Break { value: _, .. }
+                | StmtKind::Continue { label: _ }
+        )
     );
     if !diverges {
         let sp = b.stmts.last().map(|s| s.span).unwrap_or(span);
@@ -331,7 +335,7 @@ fn transform_raise_expr(e: &mut Expr, raise_sites: &HashMap<LowerKey, Ty>, raise
             transform_raise_expr(elem, raise_sites, raise_fn);
             transform_raise_expr(count, raise_sites, raise_fn);
         }
-        ExprKind::Block(b) | ExprKind::Loop(b) | ExprKind::TaskGroup { body: b } => {
+        ExprKind::Block(b) | ExprKind::Loop { body: b, .. } | ExprKind::TaskGroup { body: b } => {
             transform_raise_block(b, raise_sites, raise_fn, false, false)
         }
         ExprKind::If {
@@ -466,17 +470,19 @@ fn transform_raise_stmt(s: &mut Stmt, raise_sites: &HashMap<LowerKey, Ty>, raise
                 *e = Some(wrap_result_ok(unit_expr(span), span));
             }
         }
-        StmtKind::Break(e) => {
+        StmtKind::Break { value: e, .. } => {
             if let Some(x) = e {
                 transform_raise_expr(x, raise_sites, raise_fn);
             }
         }
-        StmtKind::Continue => {}
-        StmtKind::While { cond, body } => {
+        StmtKind::Continue { label: _ } => {}
+        StmtKind::While { cond, body, .. } => {
             transform_raise_expr(cond, raise_sites, raise_fn);
             transform_raise_block(body, raise_sites, raise_fn, false, false);
         }
-        StmtKind::Loop(b) => transform_raise_block(b, raise_sites, raise_fn, false, false),
+        StmtKind::Loop { body: b, .. } => {
+            transform_raise_block(b, raise_sites, raise_fn, false, false)
+        }
         StmtKind::For { iter, body, .. } => {
             transform_raise_expr(iter, raise_sites, raise_fn);
             transform_raise_block(body, raise_sites, raise_fn, false, false);
@@ -731,22 +737,22 @@ fn rewrite_poly_calls_in_block(
                 rewrite_poly_calls_in_expr(place, poly_calls, names);
                 rewrite_poly_calls_in_expr(value, poly_calls, names);
             }
-            StmtKind::Return(e) | StmtKind::Break(e) => {
+            StmtKind::Return(e) | StmtKind::Break { value: e, .. } => {
                 if let Some(e) = e {
                     rewrite_poly_calls_in_expr(e, poly_calls, names);
                 }
             }
             StmtKind::Expr { expr, .. } => rewrite_poly_calls_in_expr(expr, poly_calls, names),
-            StmtKind::While { cond, body } => {
+            StmtKind::While { cond, body, .. } => {
                 rewrite_poly_calls_in_expr(cond, poly_calls, names);
                 rewrite_poly_calls_in_block(body, poly_calls, names);
             }
-            StmtKind::Loop(b) => rewrite_poly_calls_in_block(b, poly_calls, names),
+            StmtKind::Loop { body: b, .. } => rewrite_poly_calls_in_block(b, poly_calls, names),
             StmtKind::For { iter, body, .. } => {
                 rewrite_poly_calls_in_expr(iter, poly_calls, names);
                 rewrite_poly_calls_in_block(body, poly_calls, names);
             }
-            StmtKind::Continue => {}
+            StmtKind::Continue { label: _ } => {}
         }
     }
 }
@@ -1075,7 +1081,7 @@ fn apply_closure_param_types_block(
                 apply_closure_param_types_expr(place, closure_param_types);
                 apply_closure_param_types_expr(value, closure_param_types);
             }
-            StmtKind::Return(e) | StmtKind::Break(e) => {
+            StmtKind::Return(e) | StmtKind::Break { value: e, .. } => {
                 if let Some(e) = e {
                     apply_closure_param_types_expr(e, closure_param_types);
                 }
@@ -1083,16 +1089,18 @@ fn apply_closure_param_types_block(
             StmtKind::Expr { expr, .. } => {
                 apply_closure_param_types_expr(expr, closure_param_types)
             }
-            StmtKind::While { cond, body } => {
+            StmtKind::While { cond, body, .. } => {
                 apply_closure_param_types_expr(cond, closure_param_types);
                 apply_closure_param_types_block(body, closure_param_types);
             }
-            StmtKind::Loop(b) => apply_closure_param_types_block(b, closure_param_types),
+            StmtKind::Loop { body: b, .. } => {
+                apply_closure_param_types_block(b, closure_param_types)
+            }
             StmtKind::For { iter, body, .. } => {
                 apply_closure_param_types_expr(iter, closure_param_types);
                 apply_closure_param_types_block(body, closure_param_types);
             }
-            StmtKind::Continue => {}
+            StmtKind::Continue { label: _ } => {}
         }
     }
 }
@@ -1143,22 +1151,22 @@ fn apply_poly_closures_block(b: &mut Block, poly_closures: &HashMap<(usize, usiz
                 apply_poly_closures_expr(place, poly_closures);
                 apply_poly_closures_expr(value, poly_closures);
             }
-            StmtKind::Return(e) | StmtKind::Break(e) => {
+            StmtKind::Return(e) | StmtKind::Break { value: e, .. } => {
                 if let Some(e) = e {
                     apply_poly_closures_expr(e, poly_closures);
                 }
             }
             StmtKind::Expr { expr, .. } => apply_poly_closures_expr(expr, poly_closures),
-            StmtKind::While { cond, body } => {
+            StmtKind::While { cond, body, .. } => {
                 apply_poly_closures_expr(cond, poly_closures);
                 apply_poly_closures_block(body, poly_closures);
             }
-            StmtKind::Loop(b) => apply_poly_closures_block(b, poly_closures),
+            StmtKind::Loop { body: b, .. } => apply_poly_closures_block(b, poly_closures),
             StmtKind::For { iter, body, .. } => {
                 apply_poly_closures_expr(iter, poly_closures);
                 apply_poly_closures_block(body, poly_closures);
             }
-            StmtKind::Continue => {}
+            StmtKind::Continue { label: _ } => {}
         }
     }
 }
@@ -1342,7 +1350,7 @@ pub fn walk_ro(e: &Expr, on_expr: &mut impl FnMut(&Expr), on_stmt: &mut impl FnM
             walk_ro(elem, on_expr, on_stmt);
             walk_ro(count, on_expr, on_stmt);
         }
-        ExprKind::Block(b) | ExprKind::Loop(b) | ExprKind::TaskGroup { body: b } => {
+        ExprKind::Block(b) | ExprKind::Loop { body: b, .. } | ExprKind::TaskGroup { body: b } => {
             walk_block_ro(b, on_expr, on_stmt)
         }
         ExprKind::If {
@@ -1415,17 +1423,17 @@ pub fn walk_block_ro(b: &Block, on_expr: &mut impl FnMut(&Expr), on_stmt: &mut i
                 walk_ro(place, on_expr, on_stmt);
                 walk_ro(value, on_expr, on_stmt);
             }
-            StmtKind::Return(e) | StmtKind::Break(e) => {
+            StmtKind::Return(e) | StmtKind::Break { value: e, .. } => {
                 if let Some(e) = e {
                     walk_ro(e, on_expr, on_stmt);
                 }
             }
-            StmtKind::Continue => {}
-            StmtKind::While { cond, body } => {
+            StmtKind::Continue { label: _ } => {}
+            StmtKind::While { cond, body, .. } => {
                 walk_ro(cond, on_expr, on_stmt);
                 walk_block_ro(body, on_expr, on_stmt);
             }
-            StmtKind::Loop(b) => walk_block_ro(b, on_expr, on_stmt),
+            StmtKind::Loop { body: b, .. } => walk_block_ro(b, on_expr, on_stmt),
             StmtKind::For { iter, body, .. } => {
                 walk_ro(iter, on_expr, on_stmt);
                 walk_block_ro(body, on_expr, on_stmt);
@@ -1500,7 +1508,7 @@ pub fn visit_expr_mut(e: &mut Expr, f: &mut impl FnMut(&mut Expr)) {
             visit_expr_mut(elem, f);
             visit_expr_mut(count, f);
         }
-        ExprKind::Block(b) | ExprKind::Loop(b) | ExprKind::TaskGroup { body: b } => {
+        ExprKind::Block(b) | ExprKind::Loop { body: b, .. } | ExprKind::TaskGroup { body: b } => {
             visit_block_mut(b, f)
         }
         ExprKind::If {
@@ -1572,17 +1580,17 @@ fn visit_block_mut(b: &mut Block, f: &mut impl FnMut(&mut Expr)) {
                 visit_expr_mut(place, f);
                 visit_expr_mut(value, f);
             }
-            StmtKind::Return(e) | StmtKind::Break(e) => {
+            StmtKind::Return(e) | StmtKind::Break { value: e, .. } => {
                 if let Some(e) = e {
                     visit_expr_mut(e, f);
                 }
             }
-            StmtKind::Continue => {}
-            StmtKind::While { cond, body } => {
+            StmtKind::Continue { label: _ } => {}
+            StmtKind::While { cond, body, .. } => {
                 visit_expr_mut(cond, f);
                 visit_block_mut(body, f);
             }
-            StmtKind::Loop(b) => visit_block_mut(b, f),
+            StmtKind::Loop { body: b, .. } => visit_block_mut(b, f),
             StmtKind::For { iter, body, .. } => {
                 visit_expr_mut(iter, f);
                 visit_block_mut(body, f);
@@ -1775,22 +1783,23 @@ fn lower_stmt(
             lower_expr(place, table, let_types, raise_sites);
             lower_expr(value, table, let_types, raise_sites);
         }
-        StmtKind::Return(e) | StmtKind::Break(e) => {
+        StmtKind::Return(e) | StmtKind::Break { value: e, .. } => {
             if let Some(e) = e {
                 lower_expr(e, table, let_types, raise_sites);
             }
         }
-        StmtKind::Continue => {}
-        StmtKind::While { cond, body } => {
+        StmtKind::Continue { label: _ } => {}
+        StmtKind::While { cond, body, .. } => {
             lower_expr(cond, table, let_types, raise_sites);
             lower_block(body, table, let_types, raise_sites);
         }
-        StmtKind::Loop(b) => lower_block(b, table, let_types, raise_sites),
+        StmtKind::Loop { body: b, .. } => lower_block(b, table, let_types, raise_sites),
         StmtKind::For {
             pat,
             index_pat,
             iter,
             body,
+            label: _,
         } => {
             lower_pat(pat, table, let_types, raise_sites);
             if let Some(p) = index_pat {
@@ -1884,7 +1893,10 @@ fn route_break_fallback(fallback: &Block, span: Span) -> Expr {
     Expr::new(
         ExprKind::Block(Block {
             stmts: vec![Stmt {
-                kind: StmtKind::Break(Some(Expr::new(ExprKind::Block(fallback.clone()), span))),
+                kind: StmtKind::Break {
+                    label: None,
+                    value: Some(Expr::new(ExprKind::Block(fallback.clone()), span)),
+                },
                 span,
             }],
         }),
@@ -1957,7 +1969,10 @@ fn route_raise_or_expr(e: &mut Expr, fallback: &Block, raise_sites: &HashMap<Low
                 span,
             };
             let brk = Stmt {
-                kind: StmtKind::Break(Some(Expr::new(ExprKind::Block(fallback.clone()), span))),
+                kind: StmtKind::Break {
+                    label: None,
+                    value: Some(Expr::new(ExprKind::Block(fallback.clone()), span)),
+                },
                 span,
             };
             *e = Expr::new(
@@ -2024,7 +2039,7 @@ fn route_raise_or_expr(e: &mut Expr, fallback: &Block, raise_sites: &HashMap<Low
             route_raise_or_expr(elem, fallback, raise_sites);
             route_raise_or_expr(count, fallback, raise_sites);
         }
-        ExprKind::Block(b) | ExprKind::Loop(b) | ExprKind::TaskGroup { body: b } => {
+        ExprKind::Block(b) | ExprKind::Loop { body: b, .. } | ExprKind::TaskGroup { body: b } => {
             route_raise_or_block(b, fallback, raise_sites)
         }
         ExprKind::If {
@@ -2093,17 +2108,17 @@ fn route_raise_or_block(b: &mut Block, fallback: &Block, raise_sites: &HashMap<L
                 route_raise_or_expr(place, fallback, raise_sites);
                 route_raise_or_expr(value, fallback, raise_sites);
             }
-            StmtKind::Return(e) | StmtKind::Break(e) => {
+            StmtKind::Return(e) | StmtKind::Break { value: e, .. } => {
                 if let Some(x) = e {
                     route_raise_or_expr(x, fallback, raise_sites);
                 }
             }
-            StmtKind::Continue => {}
-            StmtKind::While { cond, body } => {
+            StmtKind::Continue { label: _ } => {}
+            StmtKind::While { cond, body, .. } => {
                 route_raise_or_expr(cond, fallback, raise_sites);
                 route_raise_or_block(body, fallback, raise_sites);
             }
-            StmtKind::Loop(body) => route_raise_or_block(body, fallback, raise_sites),
+            StmtKind::Loop { body, .. } => route_raise_or_block(body, fallback, raise_sites),
             StmtKind::For { iter, body, .. } => {
                 route_raise_or_expr(iter, fallback, raise_sites);
                 route_raise_or_block(body, fallback, raise_sites);
@@ -2291,11 +2306,14 @@ fn lower_expr_node(
         let brk_val = if lift { wrap_some(*operand) } else { *operand };
         let body = Block {
             stmts: vec![Stmt {
-                kind: StmtKind::Break(Some(brk_val)),
+                kind: StmtKind::Break {
+                    label: None,
+                    value: Some(brk_val),
+                },
                 span,
             }],
         };
-        *e = Expr::new(ExprKind::Loop(body), span);
+        *e = Expr::new(ExprKind::Loop { label: None, body }, span);
         return;
     }
     match &mut e.kind {
@@ -2354,7 +2372,7 @@ fn lower_expr_node(
             lower_expr(elem, table, let_types, raise_sites);
             lower_expr(count, table, let_types, raise_sites);
         }
-        ExprKind::Block(b) | ExprKind::Loop(b) | ExprKind::TaskGroup { body: b } => {
+        ExprKind::Block(b) | ExprKind::Loop { body: b, .. } | ExprKind::TaskGroup { body: b } => {
             lower_block(b, table, let_types, raise_sites)
         }
         ExprKind::If {

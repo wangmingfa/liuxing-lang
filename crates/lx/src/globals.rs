@@ -171,7 +171,7 @@ fn collect_refs_expr(e: &Expr, out: &mut Vec<String>) {
             collect_refs_expr(elem, out);
             collect_refs_expr(count, out);
         }
-        ExprKind::Block(b) | ExprKind::Loop(b) => collect_refs_block(b, out),
+        ExprKind::Block(b) | ExprKind::Loop { body: b, .. } => collect_refs_block(b, out),
         ExprKind::If {
             cond,
             then_block,
@@ -229,17 +229,17 @@ fn collect_refs_block(b: &Block, out: &mut Vec<String>) {
             StmtKind::Return(Some(e)) | StmtKind::Defer(e) | StmtKind::ErrDefer(e) => {
                 collect_refs_expr(e, out)
             }
-            StmtKind::While { cond, body } => {
+            StmtKind::While { cond, body, .. } => {
                 collect_refs_expr(cond, out);
                 collect_refs_block(body, out);
             }
-            StmtKind::Loop(body) => collect_refs_block(body, out),
+            StmtKind::Loop { body, .. } => collect_refs_block(body, out),
             StmtKind::For { iter, body, .. } => {
                 collect_refs_expr(iter, out);
                 collect_refs_block(body, out);
             }
             StmtKind::Expr { expr, .. } => collect_refs_expr(expr, out),
-            StmtKind::Break(Some(e)) => collect_refs_expr(e, out),
+            StmtKind::Break { value: Some(e), .. } => collect_refs_expr(e, out),
             _ => {}
         }
     }

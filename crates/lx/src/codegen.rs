@@ -440,7 +440,7 @@ fn collect_suspend_edges(e: &Expr, out: &mut Vec<String>) {
             collect_suspend_edges(elem, out);
             collect_suspend_edges(count, out);
         }
-        ExprKind::Block(b) | ExprKind::Loop(b) => collect_suspend_block(b, out),
+        ExprKind::Block(b) | ExprKind::Loop { body: b, .. } => collect_suspend_block(b, out),
         ExprKind::If {
             cond,
             then_block,
@@ -506,12 +506,14 @@ fn collect_suspend_stmts(stmts: &[Stmt], out: &mut Vec<String>) {
                 collect_suspend_edges(place, out);
                 collect_suspend_edges(value, out);
             }
-            StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => collect_suspend_edges(e, out),
-            StmtKind::While { cond, body } => {
+            StmtKind::Return(Some(e)) | StmtKind::Break { value: Some(e), .. } => {
+                collect_suspend_edges(e, out)
+            }
+            StmtKind::While { cond, body, .. } => {
                 collect_suspend_edges(cond, out);
                 collect_suspend_block(body, out);
             }
-            StmtKind::Loop(body) => collect_suspend_block(body, out),
+            StmtKind::Loop { body, .. } => collect_suspend_block(body, out),
             StmtKind::For {
                 pat: _, iter, body, ..
             } => {
@@ -953,6 +955,8 @@ pub struct Codegen {
     /// `goto lx_brk_<id>` / `goto lx_cont_<id>`，不用 C 的 `break` / `continue`——
     /// `match` 发射成 `switch` 时，臂里的 `break` 会被 C 绑到 switch 上（§13.x）
     loop_labels: Vec<usize>,
+    /// 循环栈：与 `loop_labels` 平行的具名标签（`'outer:`），供带标签 break/continue 查找目标
+    loop_names: Vec<Option<String>>,
     /// 简单索引循环版本化的快速路径：按栈顶顺序记录
     /// `(Vec 变量名, 下标变量名, 提升后的 data 指针 C 变量名, 元素类型)`。
     /// 生成快速循环体时，命中的 `v[j]` 直接走提升指针、不再逐次做边界检查；
@@ -1305,7 +1309,7 @@ fn unwind_reads_node(e: &Expr, in_defer: bool, out: &mut UnwindReads) {
                 unwind_reads(r, in_defer, out);
             }
         }
-        ExprKind::Block(b) | ExprKind::Loop(b) | ExprKind::TaskGroup { body: b } => {
+        ExprKind::Block(b) | ExprKind::Loop { body: b, .. } | ExprKind::TaskGroup { body: b } => {
             unwind_block(b, in_defer, out)
         }
         ExprKind::If {
@@ -1368,13 +1372,17 @@ fn unwind_block(b: &Block, in_defer: bool, out: &mut UnwindReads) {
                 unwind_reads(place, in_defer, out);
                 unwind_reads(value, in_defer, out);
             }
-            StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => unwind_reads(e, in_defer, out),
-            StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => {}
-            StmtKind::While { cond, body } => {
+            StmtKind::Return(Some(e)) | StmtKind::Break { value: Some(e), .. } => {
+                unwind_reads(e, in_defer, out)
+            }
+            StmtKind::Return(None)
+            | StmtKind::Break { value: None, .. }
+            | StmtKind::Continue { label: _ } => {}
+            StmtKind::While { cond, body, .. } => {
                 unwind_reads(cond, in_defer, out);
                 unwind_block(body, in_defer, out);
             }
-            StmtKind::Loop(body) => unwind_block(body, in_defer, out),
+            StmtKind::Loop { body, .. } => unwind_block(body, in_defer, out),
             StmtKind::For { iter, body, .. } => {
                 unwind_reads(iter, in_defer, out);
                 unwind_block(body, in_defer, out);
@@ -1585,10 +1593,12 @@ fn stmt_is_cleanup_free(st: &Stmt) -> bool {
         StmtKind::Assign { place, value, .. } => {
             expr_is_cleanup_free(place) && expr_is_cleanup_free(value)
         }
-        StmtKind::Return(e) | StmtKind::Break(e) => e.as_ref().is_none_or(expr_is_cleanup_free),
-        StmtKind::Continue => true,
+        StmtKind::Return(e) | StmtKind::Break { value: e, .. } => {
+            e.as_ref().is_none_or(expr_is_cleanup_free)
+        }
+        StmtKind::Continue { label: _ } => true,
         StmtKind::While { cond, .. } => expr_is_cleanup_free(cond),
-        StmtKind::Loop(_) => true,
+        StmtKind::Loop { body: _, .. } => true,
         StmtKind::Expr { expr, .. } => expr_is_cleanup_free(expr),
     }
 }
@@ -1756,12 +1766,14 @@ fn stmt_may_alloc_cont(st: &Stmt, pure: &std::collections::HashSet<String>) -> b
             expr_may_alloc_cont(place, pure) || expr_may_alloc_cont(value, pure)
         }
         StmtKind::Expr { expr, .. } => expr_may_alloc_cont(expr, pure),
-        StmtKind::Return(_) | StmtKind::Break(_) | StmtKind::Continue => false,
+        StmtKind::Return(_)
+        | StmtKind::Break { value: _, .. }
+        | StmtKind::Continue { label: _ } => false,
         StmtKind::Defer(_) | StmtKind::ErrDefer(_) => false,
-        StmtKind::While { cond, body } => {
+        StmtKind::While { cond, body, .. } => {
             expr_may_alloc_cont(cond, pure) || block_may_alloc_cont(body, pure)
         }
-        StmtKind::Loop(body) => block_may_alloc_cont(body, pure),
+        StmtKind::Loop { body, .. } => block_may_alloc_cont(body, pure),
         StmtKind::For { iter, body, .. } => {
             expr_may_alloc_cont(iter, pure) || block_may_alloc_cont(body, pure)
         }
@@ -1796,18 +1808,23 @@ fn liveness_stmt(st: &Stmt, idx: usize, live: &mut GcLiveness) {
             liveness_expr(place, idx, live);
             liveness_expr(value, idx, live);
         }
-        StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => liveness_expr(e, idx, live),
-        StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => {}
-        StmtKind::While { cond, body } => {
+        StmtKind::Return(Some(e)) | StmtKind::Break { value: Some(e), .. } => {
+            liveness_expr(e, idx, live)
+        }
+        StmtKind::Return(None)
+        | StmtKind::Break { value: None, .. }
+        | StmtKind::Continue { label: _ } => {}
+        StmtKind::While { cond, body, .. } => {
             liveness_expr(cond, idx, live);
             liveness_block(body, idx, live);
         }
-        StmtKind::Loop(body) => liveness_block(body, idx, live),
+        StmtKind::Loop { body, .. } => liveness_block(body, idx, live),
         StmtKind::For {
             pat,
             index_pat,
             iter,
             body,
+            label: _,
         } => {
             liveness_expr(iter, idx, live);
             liveness_pat(pat, idx, live);
@@ -1962,7 +1979,7 @@ fn liveness_expr(e: &Expr, idx: usize, live: &mut GcLiveness) {
             liveness_expr(elem, idx, live);
             liveness_expr(count, idx, live);
         }
-        ExprKind::Block(b) | ExprKind::Loop(b) => liveness_block(b, idx, live),
+        ExprKind::Block(b) | ExprKind::Loop { body: b, .. } => liveness_block(b, idx, live),
         ExprKind::If {
             cond,
             then_block,
@@ -2102,7 +2119,7 @@ fn collect_expr_names(e: &Expr, out: &mut Vec<String>) {
             collect_expr_names(elem, out);
             collect_expr_names(count, out);
         }
-        ExprKind::Block(b) | ExprKind::Loop(b) | ExprKind::TaskGroup { body: b } => {
+        ExprKind::Block(b) | ExprKind::Loop { body: b, .. } | ExprKind::TaskGroup { body: b } => {
             collect_block_names(b, out);
         }
         ExprKind::If {
@@ -2168,18 +2185,23 @@ fn collect_block_names(b: &Block, out: &mut Vec<String>) {
                 collect_expr_names(place, out);
                 collect_expr_names(value, out);
             }
-            StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => collect_expr_names(e, out),
-            StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => {}
-            StmtKind::While { cond, body } => {
+            StmtKind::Return(Some(e)) | StmtKind::Break { value: Some(e), .. } => {
+                collect_expr_names(e, out)
+            }
+            StmtKind::Return(None)
+            | StmtKind::Break { value: None, .. }
+            | StmtKind::Continue { label: _ } => {}
+            StmtKind::While { cond, body, .. } => {
                 collect_expr_names(cond, out);
                 collect_block_names(body, out);
             }
-            StmtKind::Loop(body) => collect_block_names(body, out),
+            StmtKind::Loop { body, .. } => collect_block_names(body, out),
             StmtKind::For {
                 pat,
                 index_pat,
                 iter,
                 body,
+                label: _,
             } => {
                 collect_expr_names(iter, out);
                 collect_pat_names(pat, out);
@@ -2262,14 +2284,16 @@ fn stmt_is_loop_fast(st: &Stmt) -> bool {
         | StmtKind::Defer(_)
         | StmtKind::ErrDefer(_)
         | StmtKind::For { .. }
-        | StmtKind::Loop(_) => false,
+        | StmtKind::Loop { body: _, .. } => false,
         // 嵌套 while 自己会在 gen_loop_body 里单独套用放宽判据；外层保守当有帧。
         StmtKind::While { .. } => false,
         StmtKind::Assign { place, value, .. } => {
             expr_is_loop_fast(place) && expr_is_loop_fast(value)
         }
-        StmtKind::Return(e) | StmtKind::Break(e) => e.as_ref().is_none_or(expr_is_loop_fast),
-        StmtKind::Continue => true,
+        StmtKind::Return(e) | StmtKind::Break { value: e, .. } => {
+            e.as_ref().is_none_or(expr_is_loop_fast)
+        }
+        StmtKind::Continue { label: _ } => true,
         StmtKind::Expr { expr, .. } => expr_is_loop_fast(expr),
     }
 }
@@ -2735,6 +2759,7 @@ fn generate_inner_full(
         loop_cleanups: Vec::new(),
         break_lvals: Vec::new(),
         loop_labels: Vec::new(),
+        loop_names: Vec::new(),
         unchecked_vec_idx: Vec::new(),
         skip_ref_param_roots: false,
         branch_trap_check: None,
@@ -4119,13 +4144,13 @@ fn stmt_has_index(st: &Stmt) -> bool {
         StmtKind::Let { init, .. } => expr_has_index(init),
         StmtKind::Assign { place, value, .. } => expr_has_index(place) || expr_has_index(value),
         StmtKind::Expr { expr, .. } => expr_has_index(expr),
-        StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => expr_has_index(e),
+        StmtKind::Return(Some(e)) | StmtKind::Break { value: Some(e), .. } => expr_has_index(e),
         StmtKind::Return(None)
-        | StmtKind::Break(None)
-        | StmtKind::Continue
+        | StmtKind::Break { value: None, .. }
+        | StmtKind::Continue { label: _ }
         | StmtKind::Defer(_)
         | StmtKind::ErrDefer(_) => false,
-        StmtKind::While { .. } | StmtKind::Loop(_) | StmtKind::For { .. } => true,
+        StmtKind::While { .. } | StmtKind::Loop { body: _, .. } | StmtKind::For { .. } => true,
     }
 }
 
@@ -4213,14 +4238,16 @@ fn scan_index_loop_stmt(
                 && scan_index_loop_expr(value, vec_name, idx_name, scan)
         }
         StmtKind::Expr { expr, .. } => scan_index_loop_expr(expr, vec_name, idx_name, scan),
-        StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => {
+        StmtKind::Return(Some(e)) | StmtKind::Break { value: Some(e), .. } => {
             scan_index_loop_expr(e, vec_name, idx_name, scan)
         }
-        StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => true,
+        StmtKind::Return(None)
+        | StmtKind::Break { value: None, .. }
+        | StmtKind::Continue { label: _ } => true,
         StmtKind::Defer(_)
         | StmtKind::ErrDefer(_)
         | StmtKind::While { .. }
-        | StmtKind::Loop(_)
+        | StmtKind::Loop { body: _, .. }
         | StmtKind::For { .. } => false,
     }
 }
@@ -4434,8 +4461,10 @@ fn idx_scan_stmt(st: &Stmt, sc: &mut LoopIdxScan) -> bool {
             }
         }
         StmtKind::Expr { expr, .. } => idx_scan_expr(expr, sc),
-        StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => idx_scan_expr(e, sc),
-        StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => true,
+        StmtKind::Return(Some(e)) | StmtKind::Break { value: Some(e), .. } => idx_scan_expr(e, sc),
+        StmtKind::Return(None)
+        | StmtKind::Break { value: None, .. }
+        | StmtKind::Continue { label: _ } => true,
         _ => false,
     }
 }
@@ -4517,10 +4546,12 @@ fn collect_idx_offsets_stmt(st: &Stmt, target: &str, idx: &str, offs: &mut Vec<I
             ok_place && collect_idx_offsets_expr(value, target, idx, offs)
         }
         StmtKind::Expr { expr, .. } => collect_idx_offsets_expr(expr, target, idx, offs),
-        StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => {
+        StmtKind::Return(Some(e)) | StmtKind::Break { value: Some(e), .. } => {
             collect_idx_offsets_expr(e, target, idx, offs)
         }
-        StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => true,
+        StmtKind::Return(None)
+        | StmtKind::Break { value: None, .. }
+        | StmtKind::Continue { label: _ } => true,
         _ => false,
     }
 }
@@ -5115,8 +5146,10 @@ fn block_has_early_exit(b: &Block) -> bool {
 
 fn stmt_has_early_exit(st: &Stmt) -> bool {
     match &st.kind {
-        StmtKind::Return(_) | StmtKind::Break(_) | StmtKind::Continue => true,
-        StmtKind::While { body, .. } | StmtKind::Loop(body) | StmtKind::For { body, .. } => {
+        StmtKind::Return(_)
+        | StmtKind::Break { value: _, .. }
+        | StmtKind::Continue { label: _ } => true,
+        StmtKind::While { body, .. } | StmtKind::Loop { body, .. } | StmtKind::For { body, .. } => {
             block_has_early_exit(body)
         }
         StmtKind::Let { init, .. } => expr_has_early_exit(init),
@@ -5139,7 +5172,7 @@ fn expr_has_early_exit(e: &Expr) -> bool {
                 || block_has_early_exit(then_block)
                 || else_.as_deref().is_some_and(expr_has_early_exit)
         }
-        ExprKind::Block(b) | ExprKind::Loop(b) | ExprKind::TaskGroup { body: b } => {
+        ExprKind::Block(b) | ExprKind::Loop { body: b, .. } | ExprKind::TaskGroup { body: b } => {
             block_has_early_exit(b)
         }
         ExprKind::Match { scrutinee, arms } => {
@@ -5208,8 +5241,12 @@ fn stmt_mentions_path_conservative(st: &Stmt, name: &str) -> bool {
             expr_mentions_path(place, name) || expr_mentions_path(value, name)
         }
         StmtKind::Expr { expr, .. } => expr_mentions_path(expr, name),
-        StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => expr_mentions_path(e, name),
-        StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => false,
+        StmtKind::Return(Some(e)) | StmtKind::Break { value: Some(e), .. } => {
+            expr_mentions_path(e, name)
+        }
+        StmtKind::Return(None)
+        | StmtKind::Break { value: None, .. }
+        | StmtKind::Continue { label: _ } => false,
         _ => true,
     }
 }
@@ -5301,9 +5338,13 @@ fn stmt_pure_no_alloc(st: &Stmt, self_name: &str) -> bool {
             place_ok && expr_pure_no_alloc(value, self_name)
         }
         StmtKind::Expr { expr, .. } => expr_pure_no_alloc(expr, self_name),
-        StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => expr_pure_no_alloc(e, self_name),
-        StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => true,
-        StmtKind::While { cond, body } => {
+        StmtKind::Return(Some(e)) | StmtKind::Break { value: Some(e), .. } => {
+            expr_pure_no_alloc(e, self_name)
+        }
+        StmtKind::Return(None)
+        | StmtKind::Break { value: None, .. }
+        | StmtKind::Continue { label: _ } => true,
+        StmtKind::While { cond, body, .. } => {
             expr_pure_no_alloc(cond, self_name) && block_pure_no_alloc(body, self_name)
         }
         _ => false,
@@ -5383,7 +5424,7 @@ fn block_non_idx_assigns_are_chunk_safe(b: &Block, idx: &str, vec: &str) -> bool
                 _ => expr_pure_scalar_with_vec_read(value, vec, idx),
             }
         }
-        StmtKind::While { body, .. } | StmtKind::Loop(body) | StmtKind::For { body, .. } => {
+        StmtKind::While { body, .. } | StmtKind::Loop { body, .. } | StmtKind::For { body, .. } => {
             block_non_idx_assigns_are_chunk_safe(body, idx, vec)
         }
         StmtKind::Expr { expr, .. } => expr_ok(expr, idx, vec),
@@ -5414,15 +5455,17 @@ fn stmt_is_idx_increment(st: &Stmt, idx: &str) -> bool {
 
 fn stmt_has_loop_exit(st: &Stmt) -> bool {
     match &st.kind {
-        StmtKind::Return(_) | StmtKind::Break(_) | StmtKind::Continue => true,
+        StmtKind::Return(_)
+        | StmtKind::Break { value: _, .. }
+        | StmtKind::Continue { label: _ } => true,
         StmtKind::Let { init, .. } => expr_has_loop_exit(init),
         StmtKind::Assign { place, value, .. } => {
             expr_has_loop_exit(place) || expr_has_loop_exit(value)
         }
         StmtKind::Expr { expr, .. } => expr_has_loop_exit(expr),
         StmtKind::Defer(e) | StmtKind::ErrDefer(e) => expr_has_loop_exit(e),
-        StmtKind::While { cond, body } => expr_has_loop_exit(cond) || block_has_loop_exit(body),
-        StmtKind::Loop(body) => block_has_loop_exit(body),
+        StmtKind::While { cond, body, .. } => expr_has_loop_exit(cond) || block_has_loop_exit(body),
+        StmtKind::Loop { body, .. } => block_has_loop_exit(body),
         StmtKind::For { .. } => true,
     }
 }
@@ -5539,10 +5582,16 @@ fn hoist_scan_stmt(st: &Stmt, sc: &mut VecHoistScan) -> bool {
             hoist_scan_expr(place, sc) && hoist_scan_expr(value, sc)
         }
         StmtKind::Expr { expr, .. } => hoist_scan_expr(expr, sc),
-        StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => hoist_scan_expr(e, sc),
-        StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => true,
-        StmtKind::While { cond, body } => hoist_scan_expr(cond, sc) && hoist_scan_block(body, sc),
-        StmtKind::Loop(body) => hoist_scan_block(body, sc),
+        StmtKind::Return(Some(e)) | StmtKind::Break { value: Some(e), .. } => {
+            hoist_scan_expr(e, sc)
+        }
+        StmtKind::Return(None)
+        | StmtKind::Break { value: None, .. }
+        | StmtKind::Continue { label: _ } => true,
+        StmtKind::While { cond, body, .. } => {
+            hoist_scan_expr(cond, sc) && hoist_scan_block(body, sc)
+        }
+        StmtKind::Loop { body, .. } => hoist_scan_block(body, sc),
         StmtKind::For { .. } | StmtKind::Defer(_) | StmtKind::ErrDefer(_) => false,
     }
 }
@@ -24545,6 +24594,8 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         let saved_defers = std::mem::take(&mut self.defers);
         let saved_cleanups = std::mem::take(&mut self.cleanups);
         let saved_loop_defers = std::mem::take(&mut self.loop_defers);
+        let saved_loop_labels = std::mem::take(&mut self.loop_labels);
+        let saved_loop_names = std::mem::take(&mut self.loop_names);
         let saved_loop_cleanups = std::mem::take(&mut self.loop_cleanups);
         let saved_breaks = std::mem::take(&mut self.break_lvals);
         let saved_tg = std::mem::take(&mut self.task_groups);
@@ -24617,6 +24668,8 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         self.break_lvals = saved_breaks;
         self.loop_cleanups = saved_loop_cleanups;
         self.loop_defers = saved_loop_defers;
+        self.loop_labels = saved_loop_labels;
+        self.loop_names = saved_loop_names;
         self.cleanups = saved_cleanups;
         self.defers = saved_defers;
         self.depth = saved_depth;
@@ -25061,6 +25114,8 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         let saved_defers = std::mem::take(&mut self.defers);
         let saved_cleanups = std::mem::take(&mut self.cleanups);
         let saved_loops = std::mem::take(&mut self.loop_defers);
+        let saved_loop_labels = std::mem::take(&mut self.loop_labels);
+        let saved_loop_names = std::mem::take(&mut self.loop_names);
         let saved_loop_cleanups = std::mem::take(&mut self.loop_cleanups);
         let saved_breaks = std::mem::take(&mut self.break_lvals);
         let saved_tg = std::mem::take(&mut self.task_groups);
@@ -25227,6 +25282,8 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         self.defers = saved_defers;
         self.cleanups = saved_cleanups;
         self.loop_defers = saved_loops;
+        self.loop_labels = saved_loop_labels;
+        self.loop_names = saved_loop_names;
         self.loop_cleanups = saved_loop_cleanups;
         self.break_lvals = saved_breaks;
         self.task_groups = saved_tg;
@@ -25491,6 +25548,8 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         let saved_defers = std::mem::take(&mut self.defers);
         let saved_cleanups = std::mem::take(&mut self.cleanups);
         let saved_loops = std::mem::take(&mut self.loop_defers);
+        let saved_loop_labels = std::mem::take(&mut self.loop_labels);
+        let saved_loop_names = std::mem::take(&mut self.loop_names);
         let saved_loop_cleanups = std::mem::take(&mut self.loop_cleanups);
         let saved_breaks = std::mem::take(&mut self.break_lvals);
         let saved_tg = std::mem::take(&mut self.task_groups);
@@ -25798,6 +25857,8 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         self.defers = saved_defers;
         self.cleanups = saved_cleanups;
         self.loop_defers = saved_loops;
+        self.loop_labels = saved_loop_labels;
+        self.loop_names = saved_loop_names;
         self.loop_cleanups = saved_loop_cleanups;
         self.break_lvals = saved_breaks;
         self.task_groups = saved_tg;
@@ -27745,6 +27806,8 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         let saved_defers = std::mem::take(&mut self.defers);
         let saved_cleanups = std::mem::take(&mut self.cleanups);
         let saved_loops = std::mem::take(&mut self.loop_defers);
+        let saved_loop_labels = std::mem::take(&mut self.loop_labels);
+        let saved_loop_names = std::mem::take(&mut self.loop_names);
         let saved_loop_cleanups = std::mem::take(&mut self.loop_cleanups);
         let saved_breaks = std::mem::take(&mut self.break_lvals);
         let saved_tg = std::mem::take(&mut self.task_groups);
@@ -27921,6 +27984,8 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         self.defers = saved_defers;
         self.cleanups = saved_cleanups;
         self.loop_defers = saved_loops;
+        self.loop_labels = saved_loop_labels;
+        self.loop_names = saved_loop_names;
         self.loop_cleanups = saved_loop_cleanups;
         self.break_lvals = saved_breaks;
         self.task_groups = saved_tg;
@@ -28134,6 +28199,8 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         let saved_defers = std::mem::take(&mut self.defers);
         let saved_cleanups = std::mem::take(&mut self.cleanups);
         let saved_loops = std::mem::take(&mut self.loop_defers);
+        let saved_loop_labels = std::mem::take(&mut self.loop_labels);
+        let saved_loop_names = std::mem::take(&mut self.loop_names);
         let saved_loop_cleanups = std::mem::take(&mut self.loop_cleanups);
         let saved_breaks = std::mem::take(&mut self.break_lvals);
         let saved_tg = std::mem::take(&mut self.task_groups);
@@ -28264,6 +28331,8 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         self.defers = saved_defers;
         self.cleanups = saved_cleanups;
         self.loop_defers = saved_loops;
+        self.loop_labels = saved_loop_labels;
+        self.loop_names = saved_loop_names;
         self.loop_cleanups = saved_loop_cleanups;
         self.break_lvals = saved_breaks;
         self.task_groups = saved_tg;
@@ -33311,7 +33380,29 @@ static void __N___clear(__N__ *m) {
     /// 返回 `(体代码, 标签号)`；体末尾已经发好 `lx_cont_<id>: ;`，调用方在右花括号
     /// 之后补 `lx_brk_<id>: ;`。`break` / `continue` 一律走 `goto`，避免 `match`
     /// 的 `switch` 把 `break` 抢走（§13.x）。
-    fn gen_loop_body(&mut self, b: &Block, relaxed: bool, sc: &str) -> (String, usize) {
+    fn resolve_loop_label(&self, label: &Option<String>) -> Option<usize> {
+        match label {
+            Some(name) => self
+                .loop_names
+                .iter()
+                .rposition(|n| n.as_deref() == Some(name.as_str())),
+            None => {
+                if self.loop_labels.is_empty() {
+                    None
+                } else {
+                    Some(self.loop_labels.len() - 1)
+                }
+            }
+        }
+    }
+
+    fn gen_loop_body(
+        &mut self,
+        b: &Block,
+        relaxed: bool,
+        sc: &str,
+        label: &Option<String>,
+    ) -> (String, usize) {
         let id = self.label_seq;
         self.label_seq += 1;
         let saved_relaxed = self.relaxed_loop;
@@ -33324,6 +33415,7 @@ static void __N___clear(__N__ *m) {
         self.break_lvals.push(None);
         let is_outer_loop = self.loop_labels.is_empty();
         self.loop_labels.push(id);
+        self.loop_names.push(label.clone());
         let mut s = self.gen_block(b);
         // `continue` 跳到体尾：while / for 的重新求值、自增都在花括号之后，语义不变。
         // 回边安全点：纯计算循环没有分配/运行时调用，必须在这里响应停世请求，
@@ -33340,6 +33432,7 @@ static void __N___clear(__N__ *m) {
                 self.indent()
             );
         }
+        self.loop_names.pop();
         self.loop_labels.pop();
         self.break_lvals.pop();
         self.loop_defers.pop();
@@ -33676,17 +33769,17 @@ static void __N___clear(__N__ *m) {
             }
             StmtKind::Let { .. } | StmtKind::Defer(_) | StmtKind::ErrDefer(_) => false,
             StmtKind::For { .. } => false,
-            StmtKind::Loop(body) => self.block_is_loop_fast(body),
-            StmtKind::While { cond, body } => {
+            StmtKind::Loop { body, .. } => self.block_is_loop_fast(body),
+            StmtKind::While { cond, body, .. } => {
                 self.expr_is_loop_fast(cond) && self.block_is_loop_fast(body)
             }
             StmtKind::Assign { place, value, .. } => {
                 self.expr_is_loop_fast(place) && self.expr_is_loop_fast(value)
             }
-            StmtKind::Return(e) | StmtKind::Break(e) => {
+            StmtKind::Return(e) | StmtKind::Break { value: e, .. } => {
                 e.as_ref().is_none_or(|e| self.expr_is_loop_fast(e))
             }
-            StmtKind::Continue => true,
+            StmtKind::Continue { label: _ } => true,
             StmtKind::Expr { expr, .. } => self.expr_is_loop_fast(expr),
         }
     }
@@ -33799,17 +33892,17 @@ static void __N___clear(__N__ *m) {
                 _ => false,
             },
             StmtKind::Defer(_) | StmtKind::ErrDefer(_) | StmtKind::For { .. } => false,
-            StmtKind::Loop(body) => self.block_is_panic_free(body),
-            StmtKind::While { cond, body } => {
+            StmtKind::Loop { body, .. } => self.block_is_panic_free(body),
+            StmtKind::While { cond, body, .. } => {
                 self.expr_is_panic_free(cond) && self.block_is_panic_free(body)
             }
             StmtKind::Assign { place, value, .. } => {
                 self.expr_is_panic_free(place) && self.expr_is_panic_free(value)
             }
-            StmtKind::Return(e) | StmtKind::Break(e) => {
+            StmtKind::Return(e) | StmtKind::Break { value: e, .. } => {
                 e.as_ref().is_none_or(|e| self.expr_is_panic_free(e))
             }
-            StmtKind::Continue => true,
+            StmtKind::Continue { label: _ } => true,
             StmtKind::Expr { expr, .. } => self.expr_is_panic_free(expr),
         }
     }
@@ -33943,14 +34036,14 @@ static void __N___clear(__N__ *m) {
             | StmtKind::ErrDefer(_)
             | StmtKind::For { .. } => false,
             StmtKind::While { cond, .. } => self.expr_is_general_fast(cond),
-            StmtKind::Loop(_) => true,
+            StmtKind::Loop { body: _, .. } => true,
             StmtKind::Assign { place, value, .. } => {
                 self.expr_is_general_fast(place) && self.expr_is_general_fast(value)
             }
-            StmtKind::Return(e) | StmtKind::Break(e) => {
+            StmtKind::Return(e) | StmtKind::Break { value: e, .. } => {
                 e.as_ref().is_none_or(|e| self.expr_is_general_fast(e))
             }
-            StmtKind::Continue => true,
+            StmtKind::Continue { label: _ } => true,
             StmtKind::Expr { expr, .. } => self.expr_is_general_fast(expr),
         }
     }
@@ -34188,7 +34281,9 @@ static void __N___clear(__N__ *m) {
             if !is_last
                 && !matches!(
                     st.kind,
-                    StmtKind::Return(_) | StmtKind::Break(_) | StmtKind::Continue
+                    StmtKind::Return(_)
+                        | StmtKind::Break { value: _, .. }
+                        | StmtKind::Continue { label: _ }
                 )
             {
                 self.gc_emit_releases(&mut s, i);
@@ -34791,47 +34886,51 @@ static void __N___clear(__N__ *m) {
             }
             StmtKind::Return(e) => self.gen_return(e.as_ref(), &mut s),
             StmtKind::Expr { .. } => s = self.gen_stmt_expr(st),
-            StmtKind::While { cond, body } => {
-                if let Some(fast) = self.try_gen_vec_push_while(cond, body) {
-                    s.push_str(&fast);
-                    return s;
+            StmtKind::While { label, cond, body } => {
+                if label.is_none() {
+                    if let Some(fast) = self.try_gen_vec_push_while(cond, body) {
+                        s.push_str(&fast);
+                        return s;
+                    }
+                    if let Some(fast) = self.try_gen_vec_desc_while(cond, body) {
+                        s.push_str(&fast);
+                        return s;
+                    }
+                    if let Some(fast) = self.try_gen_vec_desc_multi_while(cond, body) {
+                        s.push_str(&fast);
+                        return s;
+                    }
+                    if let Some(fast) = self.try_gen_vec_asc_guard_while(cond, body) {
+                        s.push_str(&fast);
+                        return s;
+                    }
+                    if let Some(fast) = self.try_gen_vec_index_while(cond, body) {
+                        s.push_str(&fast);
+                        return s;
+                    }
                 }
-                if let Some(fast) = self.try_gen_vec_desc_while(cond, body) {
-                    s.push_str(&fast);
-                    return s;
-                }
-                if let Some(fast) = self.try_gen_vec_desc_multi_while(cond, body) {
-                    s.push_str(&fast);
-                    return s;
-                }
-                if let Some(fast) = self.try_gen_vec_asc_guard_while(cond, body) {
-                    s.push_str(&fast);
-                    return s;
-                }
-                if let Some(fast) = self.try_gen_vec_index_while(cond, body) {
-                    s.push_str(&fast);
-                    return s;
-                }
-                let plain = self.gen_while_plain(cond, body);
+                let plain = self.gen_while_plain(label, cond, body);
                 s.push_str(&plain);
             }
-            StmtKind::Loop(body) => {
+            StmtKind::Loop { label, body } => {
                 self.block_id += 1;
                 let sc = format!("_lsc{}", self.block_id);
                 let _ = writeln!(s, "{}int64_t {sc} = 1024;", self.indent());
                 let _ = writeln!(s, "{}while (1) {{", self.indent());
                 self.depth += 1;
-                let (lb, brk_id) = self.gen_loop_body(body, true, &sc);
+                let (lb, brk_id) = self.gen_loop_body(body, true, &sc, label);
                 s.push_str(&lb);
                 self.depth -= 1;
                 let _ = writeln!(s, "{}}}", self.indent());
                 let _ = writeln!(s, "{}lx_brk_{}: ;", self.indent(), brk_id);
             }
             StmtKind::For { .. } => s = self.gen_stmt_for(st),
-            StmtKind::Break(val) => {
-                // 带值 break：先写入 `loop` 表达式的结果变量，再跑循环体内 defer，最后跳出
+            StmtKind::Break { label, value: val } => {
+                let target = self.resolve_loop_label(label);
+                // 带值 break：先写入目标 `loop` 表达式的结果变量，再跑目标循环体内 defer，最后跳出
                 if let Some(v) = val {
-                    if let Some(Some((name, ty))) = self.break_lvals.last().cloned() {
+                    let slot = target.and_then(|i| self.break_lvals.get(i).cloned().flatten());
+                    if let Some((name, ty)) = slot {
                         let (ve, vt) = self.expr_expect(v, Some(ty.clone()));
                         let ve = Self::unparen(&ve).to_string();
                         let indent = self.indent();
@@ -34842,9 +34941,14 @@ static void __N___clear(__N__ *m) {
                         let _ = self.expr(v);
                     }
                 }
-                let base = self.loop_defers.last().copied().unwrap_or(0);
-                let cleanup_base = self.loop_cleanups.last().copied().unwrap_or(0);
-                let unwind_base = self.loop_unwind.last().copied().unwrap_or(0);
+                let (unwind_base, base, cleanup_base) = match target {
+                    Some(i) => (
+                        self.loop_unwind.get(i).copied().unwrap_or(0),
+                        self.loop_defers.get(i).copied().unwrap_or(0),
+                        self.loop_cleanups.get(i).copied().unwrap_or(0),
+                    ),
+                    None => (0, 0, 0),
+                };
                 self.restore_unwind_to(unwind_base, &mut s);
                 self.append_defers(base, &mut s);
                 self.append_cleanups(cleanup_base, &mut s);
@@ -34852,16 +34956,22 @@ static void __N___clear(__N__ *m) {
                     let _ = writeln!(s, "{}lx_frame_retire_flush();", self.indent());
                 }
                 let _ = writeln!(s, "{}LX_RETHROW_IF_PANICKING();", self.indent());
-                if let Some(id) = self.loop_labels.last().copied() {
+                if let Some(id) = target.and_then(|i| self.loop_labels.get(i).copied()) {
                     let _ = writeln!(s, "{}goto lx_brk_{};", self.indent(), id);
                 } else {
                     let _ = writeln!(s, "{}break;", self.indent());
                 }
             }
-            StmtKind::Continue => {
-                let base = self.loop_defers.last().copied().unwrap_or(0);
-                let cleanup_base = self.loop_cleanups.last().copied().unwrap_or(0);
-                let unwind_base = self.loop_unwind.last().copied().unwrap_or(0);
+            StmtKind::Continue { label } => {
+                let target = self.resolve_loop_label(label);
+                let (unwind_base, base, cleanup_base) = match target {
+                    Some(i) => (
+                        self.loop_unwind.get(i).copied().unwrap_or(0),
+                        self.loop_defers.get(i).copied().unwrap_or(0),
+                        self.loop_cleanups.get(i).copied().unwrap_or(0),
+                    ),
+                    None => (0, 0, 0),
+                };
                 self.restore_unwind_to(unwind_base, &mut s);
                 self.append_defers(base, &mut s);
                 self.append_cleanups(cleanup_base, &mut s);
@@ -34869,7 +34979,7 @@ static void __N___clear(__N__ *m) {
                     let _ = writeln!(s, "{}lx_frame_retire_flush();", self.indent());
                 }
                 let _ = writeln!(s, "{}LX_RETHROW_IF_PANICKING();", self.indent());
-                if let Some(id) = self.loop_labels.last().copied() {
+                if let Some(id) = target.and_then(|i| self.loop_labels.get(i).copied()) {
                     let _ = writeln!(s, "{}goto lx_cont_{};", self.indent(), id);
                 } else {
                     let _ = writeln!(s, "{}continue;", self.indent());
@@ -35346,7 +35456,7 @@ static void __N___clear(__N__ *m) {
                         }
                     }
                 }
-                let (lb, brk_id) = self.gen_loop_body(&trimmed, true, "");
+                let (lb, brk_id) = self.gen_loop_body(&trimmed, true, "", &None);
                 self.branch_trap_check = saved_btc;
                 fast.push_str(&lb);
                 self.depth -= 1;
@@ -35375,7 +35485,7 @@ static void __N___clear(__N__ *m) {
                         }
                     }
                 }
-                let (lb, brk_id) = cg.gen_loop_body(body, true, sc_arg);
+                let (lb, brk_id) = cg.gen_loop_body(body, true, sc_arg, &None);
                 cg.branch_trap_check = saved_btc;
                 fast.push_str(&lb);
                 (brk_id, cg.depth)
@@ -35414,7 +35524,7 @@ static void __N___clear(__N__ *m) {
             self.unchecked_vec_idx.pop();
         }
 
-        let fallback = self.gen_while_plain(cond, body);
+        let fallback = self.gen_while_plain(&None, cond, body);
         let ind = self.indent();
         let mut out = String::new();
         let _ = writeln!(out, "{ind}{{");
@@ -35461,7 +35571,7 @@ static void __N___clear(__N__ *m) {
             .unwrap_or_else(|| format!("v_{name}"))
     }
 
-    fn gen_while_plain(&mut self, cond: &Expr, body: &Block) -> String {
+    fn gen_while_plain(&mut self, label: &Option<String>, cond: &Expr, body: &Block) -> String {
         let mut s = String::new();
         let mut pre_s = String::new();
         let hoisted = self.push_loop_vec_hoists(cond, body, &mut pre_s);
@@ -35478,7 +35588,7 @@ static void __N___clear(__N__ *m) {
             }
             let _ = writeln!(s, "{}while {} {{", self.indent(), c);
             self.depth += 1;
-            let (lb, brk_id) = self.gen_loop_body(body, true, &sc);
+            let (lb, brk_id) = self.gen_loop_body(body, true, &sc, label);
             s.push_str(&lb);
             self.depth -= 1;
             let _ = writeln!(s, "{}}}", self.indent());
@@ -35490,7 +35600,7 @@ static void __N___clear(__N__ *m) {
             self.depth += 1;
             s.push_str(&pre);
             let _ = writeln!(s, "{}if (!{}) break;", self.indent(), c);
-            let (lb, brk_id) = self.gen_loop_body(body, true, &sc);
+            let (lb, brk_id) = self.gen_loop_body(body, true, &sc, label);
             s.push_str(&lb);
             self.depth -= 1;
             let _ = writeln!(s, "{}}}", self.indent());
@@ -35727,14 +35837,14 @@ static void __N___clear(__N__ *m) {
         let _ = writeln!(fast, "{}int64_t {fast_sc} = 1024;", self.indent());
         let _ = writeln!(fast, "{}while {} {{", self.indent(), c_fast);
         self.depth += 1;
-        let (lb, brk_id) = self.gen_loop_body(body, true, &fast_sc);
+        let (lb, brk_id) = self.gen_loop_body(body, true, &fast_sc, &None);
         fast.push_str(&lb);
         self.depth -= 1;
         let _ = writeln!(fast, "{}}}", self.indent());
         let _ = writeln!(fast, "{}lx_brk_{}: ;", self.indent(), brk_id);
         self.unchecked_vec_idx.pop();
 
-        let fallback = self.gen_while_plain(cond, body);
+        let fallback = self.gen_while_plain(&None, cond, body);
         let ind = self.indent();
         let mut out = String::new();
         let _ = writeln!(out, "{ind}{{");
@@ -36273,7 +36383,7 @@ static void __N___clear(__N__ *m) {
         self.depth += 1;
         let _ = writeln!(fast, "{}while {} {{", self.indent(), c_fast);
         self.depth += 1;
-        let (lb, brk_id) = self.gen_loop_body(body, true, "");
+        let (lb, brk_id) = self.gen_loop_body(body, true, "", &None);
         self.depth -= 1;
         fast.push_str(&lb);
         let _ = writeln!(fast, "{}}}", self.indent());
@@ -36284,7 +36394,7 @@ static void __N___clear(__N__ *m) {
         let _ = writeln!(fast, "{}int64_t {fast_sc} = 1024;", self.indent());
         let _ = writeln!(fast, "{}while {} {{", self.indent(), c_fast);
         self.depth += 1;
-        let (lb2, brk2) = self.gen_loop_body(body, true, &fast_sc);
+        let (lb2, brk2) = self.gen_loop_body(body, true, &fast_sc, &None);
         self.depth -= 1;
         fast.push_str(&lb2);
         let _ = writeln!(fast, "{}}}", self.indent());
@@ -36294,7 +36404,7 @@ static void __N___clear(__N__ *m) {
         for _ in &infos {
             self.unchecked_vec_idx.pop();
         }
-        let fallback = self.gen_while_plain(cond, body);
+        let fallback = self.gen_while_plain(&None, cond, body);
         let ind = self.indent();
         let mut out = String::new();
         let _ = writeln!(out, "{ind}{{");
@@ -36447,13 +36557,17 @@ static void __N___clear(__N__ *m) {
                     find_index_vec(place, idx, out) && find_index_vec(value, idx, out)
                 }
                 StmtKind::Expr { expr, .. } => find_index_vec(expr, idx, out),
-                StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => find_index_vec(e, idx, out),
+                StmtKind::Return(Some(e)) | StmtKind::Break { value: Some(e), .. } => {
+                    find_index_vec(e, idx, out)
+                }
                 StmtKind::Return(None)
-                | StmtKind::Break(None)
-                | StmtKind::Continue
+                | StmtKind::Break { value: None, .. }
+                | StmtKind::Continue { label: _ }
                 | StmtKind::Defer(_)
                 | StmtKind::ErrDefer(_) => true,
-                StmtKind::While { .. } | StmtKind::Loop(_) | StmtKind::For { .. } => false,
+                StmtKind::While { .. } | StmtKind::Loop { body: _, .. } | StmtKind::For { .. } => {
+                    false
+                }
             }
         }
         let mut vecs: Vec<String> = Vec::new();
@@ -36613,7 +36727,7 @@ static void __N___clear(__N__ *m) {
                 false,
                 false,
             ));
-            let (lb, brk_id) = self.gen_loop_body(&trimmed, true, "");
+            let (lb, brk_id) = self.gen_loop_body(&trimmed, true, "", &None);
             self.unchecked_vec_idx.pop();
             self.depth -= 1;
             out.push_str(&lb);
@@ -36634,7 +36748,7 @@ static void __N___clear(__N__ *m) {
                 false,
                 false,
             ));
-            let (lb, brk_id) = self.gen_loop_body(body, true, &scf);
+            let (lb, brk_id) = self.gen_loop_body(body, true, &scf, &None);
             self.unchecked_vec_idx.pop();
             self.depth -= 1;
             out.push_str(&lb);
@@ -36646,7 +36760,7 @@ static void __N___clear(__N__ *m) {
         let _ = writeln!(out, "{}int64_t {scs} = 1024;", ind3);
         let _ = writeln!(out, "{}while {cond_c} {{", ind3);
         self.depth += 1;
-        let (lb2, brk_id2) = self.gen_loop_body(body, true, &scs);
+        let (lb2, brk_id2) = self.gen_loop_body(body, true, &scs, &None);
         self.depth -= 1;
         out.push_str(&lb2);
         let _ = writeln!(out, "{}}}", ind3);
@@ -37226,6 +37340,7 @@ static void __N___clear(__N__ *m) {
         index_pat: &Option<Pat>,
         body: &Block,
         span: Span,
+        label: &Option<String>,
     ) -> bool {
         self.block_id += 1;
         let id = self.block_id;
@@ -37274,7 +37389,7 @@ static void __N___clear(__N__ *m) {
             return false;
         }
         self.depth += 1;
-        let (lb, brk_id) = self.gen_loop_body(body, false, &sc);
+        let (lb, brk_id) = self.gen_loop_body(body, false, &sc, label);
         s.push_str(&lb);
         self.depth -= 1;
         let _ = writeln!(s, "{}}}", self.indent());
@@ -37291,6 +37406,7 @@ static void __N___clear(__N__ *m) {
             index_pat,
             iter,
             body,
+            label,
         } = &st.kind
         else {
             return String::new();
@@ -37319,6 +37435,7 @@ static void __N___clear(__N__ *m) {
             };
             let synth = Stmt {
                 kind: StmtKind::For {
+                    label: label.clone(),
                     pat: match index_pat {
                         Some(ip) => Pat::Tuple(vec![ip.clone(), pat.clone()]),
                         None => pat.clone(),
@@ -37366,7 +37483,7 @@ static void __N___clear(__N__ *m) {
                 return s;
             }
             self.depth += 1;
-            let (lb, brk_id) = self.gen_loop_body(body, false, &sc);
+            let (lb, brk_id) = self.gen_loop_body(body, false, &sc, label);
             s.push_str(&lb);
             self.depth -= 1;
             let _ = writeln!(s, "{}}}", self.indent());
@@ -37387,7 +37504,8 @@ static void __N___clear(__N__ *m) {
                 }
             };
             let elem = self.iter_elem[&hn].clone();
-            let _ = self.gen_for_iter_handle(&mut s, &hn, &b, &elem, pat, index_pat, body, st.span);
+            let _ = self
+                .gen_for_iter_handle(&mut s, &hn, &b, &elem, pat, index_pat, body, st.span, label);
             return s;
         }
         // `for x in Vec / 切片`：按索引遍历，元素拷出后绑定。
@@ -37449,7 +37567,7 @@ static void __N___clear(__N__ *m) {
                 return s;
             }
             self.depth += 1;
-            let (lb, brk_id) = self.gen_loop_body(body, false, &sc);
+            let (lb, brk_id) = self.gen_loop_body(body, false, &sc, label);
             s.push_str(&lb);
             self.depth -= 1;
             let _ = writeln!(s, "{}}}", self.indent());
@@ -37471,8 +37589,9 @@ static void __N___clear(__N__ *m) {
                     }
                 };
                 let elem = self.iter_elem[&hn].clone();
-                let _ =
-                    self.gen_for_iter_handle(&mut s, &hn, &b, &elem, pat, index_pat, body, st.span);
+                let _ = self.gen_for_iter_handle(
+                    &mut s, &hn, &b, &elem, pat, index_pat, body, st.span, label,
+                );
                 return s;
             }
         }
@@ -37583,7 +37702,7 @@ static void __N___clear(__N__ *m) {
             self.bind_captured(&mut s, &indent, &name, &it, &loop_var);
         }
         self.depth += 1;
-        let (lb, brk_id) = self.gen_loop_body(body, false, &sc);
+        let (lb, brk_id) = self.gen_loop_body(body, false, &sc, label);
         s.push_str(&lb);
         self.depth -= 1;
         let _ = writeln!(s, "{}}}", self.indent());
@@ -37800,6 +37919,8 @@ static void __N___clear(__N__ *m) {
         let saved_defers = std::mem::take(&mut self.defers);
         let saved_cleanups = std::mem::take(&mut self.cleanups);
         let saved_loops = std::mem::take(&mut self.loop_defers);
+        let saved_loop_labels = std::mem::take(&mut self.loop_labels);
+        let saved_loop_names = std::mem::take(&mut self.loop_names);
         let saved_loop_cleanups = std::mem::take(&mut self.loop_cleanups);
         let saved_breaks = std::mem::take(&mut self.break_lvals);
         let saved_tg = std::mem::take(&mut self.task_groups);
@@ -37968,6 +38089,8 @@ static void __N___clear(__N__ *m) {
         self.defers = saved_defers;
         self.cleanups = saved_cleanups;
         self.loop_defers = saved_loops;
+        self.loop_labels = saved_loop_labels;
+        self.loop_names = saved_loop_names;
         self.loop_cleanups = saved_loop_cleanups;
         self.break_lvals = saved_breaks;
         self.task_groups = saved_tg;
@@ -38061,7 +38184,11 @@ static void __N___clear(__N__ *m) {
             Some(StmtKind::Expr { expr, semi: false }) => self.peek_ty(expr),
             // 以 `break`/`continue`/`return` 结尾的块是发散路径，没有可用的值类型，
             // 不能当成 `()`（否则 `1 + { if c { raise .. } else { 0 } }` 会按 unit 参与类型提升）
-            Some(StmtKind::Break(_) | StmtKind::Continue | StmtKind::Return(_)) => None,
+            Some(
+                StmtKind::Break { value: _, .. }
+                | StmtKind::Continue { label: _ }
+                | StmtKind::Return(_),
+            ) => None,
             // 没有尾表达式的块（`{ let x = 1 }` / `{ v.sort() }` 这类语句块）类型是 `()`
             _ => Some(CTy::Unit),
         };
@@ -38083,9 +38210,9 @@ static void __N___clear(__N__ *m) {
         match &st.kind {
             StmtKind::Return(Some(e)) => self.peek_ty(e),
             StmtKind::Return(None) => Some(CTy::Unit),
-            StmtKind::While { body, .. } | StmtKind::Loop(body) | StmtKind::For { body, .. } => {
-                self.peek_block_return_ty(body)
-            }
+            StmtKind::While { body, .. }
+            | StmtKind::Loop { body, .. }
+            | StmtKind::For { body, .. } => self.peek_block_return_ty(body),
             StmtKind::Expr { expr, .. } => self.peek_expr_return_ty(expr),
             _ => None,
         }
@@ -38913,7 +39040,7 @@ static void __N___clear(__N__ *m) {
                     self.free_vars(v, bound, out);
                 }
             }
-            ExprKind::Loop(b) => self.free_vars_block(b, bound, out),
+            ExprKind::Loop { body: b, .. } => self.free_vars_block(b, bound, out),
             ExprKind::Field { base, .. } => self.free_vars(base, bound, out),
             ExprKind::Cast { expr, .. } | ExprKind::Group(expr) => self.free_vars(expr, bound, out),
             ExprKind::Tuple(items) | ExprKind::Array(items) => {
@@ -39024,16 +39151,17 @@ static void __N___clear(__N__ *m) {
                 StmtKind::Return(Some(e)) | StmtKind::Defer(e) | StmtKind::ErrDefer(e) => {
                     self.free_vars(e, bound, out)
                 }
-                StmtKind::While { cond, body } => {
+                StmtKind::While { cond, body, .. } => {
                     self.free_vars(cond, bound, out);
                     self.free_vars_block(body, bound, out);
                 }
-                StmtKind::Loop(body) => self.free_vars_block(body, bound, out),
+                StmtKind::Loop { body, .. } => self.free_vars_block(body, bound, out),
                 StmtKind::For {
                     pat,
                     index_pat,
                     iter,
                     body,
+                    label: _,
                 } => {
                     self.free_vars(iter, bound, out);
                     let mut names = Vec::new();
@@ -39082,16 +39210,17 @@ static void __N___clear(__N__ *m) {
                 StmtKind::Return(Some(e)) | StmtKind::Defer(e) | StmtKind::ErrDefer(e) => {
                     self.collect_let_names_expr(e, out)
                 }
-                StmtKind::While { cond, body } => {
+                StmtKind::While { cond, body, .. } => {
                     self.collect_let_names_expr(cond, out);
                     self.collect_let_names_block(body, out);
                 }
-                StmtKind::Loop(body) => self.collect_let_names_block(body, out),
+                StmtKind::Loop { body, .. } => self.collect_let_names_block(body, out),
                 StmtKind::For {
                     pat,
                     index_pat,
                     iter,
                     body,
+                    label: _,
                 } => {
                     Self::collect_pat_names(pat, out);
                     if let Some(ip) = index_pat {
@@ -39302,19 +39431,21 @@ static void __N___clear(__N__ *m) {
     fn gen_loop_value(
         &mut self,
         b: &Block,
+        label: &Option<String>,
         expected: Option<CTy>,
         span: Span,
     ) -> (String, Option<CTy>) {
-        self.in_stmt_expr(|cg| cg.gen_loop_value_inner(b, expected, span))
+        self.in_stmt_expr(|cg| cg.gen_loop_value_inner(b, label, expected, span))
     }
 
     fn gen_loop_value_inner(
         &mut self,
         b: &Block,
+        label: &Option<String>,
         expected: Option<CTy>,
         span: Span,
     ) -> (String, Option<CTy>) {
-        let (seen_val, peeked) = self.scan_loop_break_ty(b);
+        let (seen_val, peeked) = self.scan_loop_break_ty(b, label.as_deref());
         let want = match expected {
             Some(t) if t != CTy::Unit => Some(t),
             _ => peeked,
@@ -39336,12 +39467,14 @@ static void __N___clear(__N__ *m) {
             let id = self.label_seq;
             self.label_seq += 1;
             self.loop_labels.push(id);
+            self.loop_names.push(label.clone());
             let mut code = String::from("__extension__ ({\n    while (1) {\n");
             self.depth += 1;
             code.push_str(&self.gen_block(b));
             self.depth -= 1;
             let _ = writeln!(code, "lx_cont_{}: ;", id);
             let _ = writeln!(code, "    if (lx_gc_mt_load()) lx_gc_safepoint();");
+            self.loop_names.pop();
             self.loop_labels.pop();
             code.push_str(&format!("    }}\nlx_brk_{}: ;\n    (void)0;\n}})", id));
             self.break_lvals.pop();
@@ -39370,12 +39503,14 @@ static void __N___clear(__N__ *m) {
         let id = self.label_seq;
         self.label_seq += 1;
         self.loop_labels.push(id);
+        self.loop_names.push(label.clone());
         self.depth += 1;
         let _ = writeln!(code, "    while (1) {{");
         code.push_str(&self.gen_block(b));
         self.depth -= 1;
         let _ = writeln!(code, "lx_cont_{}: ;", id);
         let _ = writeln!(code, "    if (lx_gc_mt_load()) lx_gc_safepoint();");
+        self.loop_names.pop();
         self.loop_labels.pop();
         let _ = writeln!(code, "    }}");
         let _ = writeln!(code, "lx_brk_{}: ;", id);
@@ -39396,49 +39531,99 @@ static void __N___clear(__N__ *m) {
         (code, Some(want))
     }
 
-    /// 扫描 `loop` 体内直接（含 `if` 分支）出现的带值 `break`：
-    /// 返回是否见过带值 break，以及首个能静态推断出的类型。不进入嵌套循环。
-    fn scan_loop_break_ty(&mut self, b: &Block) -> (bool, Option<CTy>) {
+    /// 扫描 `loop` 体内带值 `break`：返回是否见过属于该循环的带值 break，
+    /// 以及首个能静态推断出的类型。会进入嵌套循环/分支找 `break '当前标签 值`；
+    /// 无标签 `break` 只归属最内层循环（depth == 0 即当前目标循环）。
+    fn scan_loop_break_ty(&mut self, b: &Block, label: Option<&str>) -> (bool, Option<CTy>) {
         let mut seen = false;
         let mut ty = None;
+        self.scan_block_break_ty(b, label, 0, &mut seen, &mut ty);
+        (seen, ty)
+    }
+
+    fn scan_block_break_ty(
+        &mut self,
+        b: &Block,
+        target: Option<&str>,
+        depth: usize,
+        seen: &mut bool,
+        ty: &mut Option<CTy>,
+    ) {
         for st in &b.stmts {
             match &st.kind {
-                StmtKind::Break(Some(e)) => {
-                    seen = true;
-                    if ty.is_none() {
-                        if let Some(t) = self.peek_ty(e) {
-                            if t != CTy::Unit {
-                                ty = Some(t);
-                            }
-                        }
-                    }
-                }
-                StmtKind::Expr { expr, .. } => {
-                    if let ExprKind::If {
-                        then_block, else_, ..
-                    } = &expr.kind
-                    {
-                        let (s1, t1) = self.scan_loop_break_ty(then_block);
-                        seen |= s1;
+                StmtKind::Break {
+                    label,
+                    value: Some(e),
+                } => {
+                    let belongs = match label {
+                        Some(n) => target == Some(n.as_str()),
+                        None => depth == 0,
+                    };
+                    if belongs {
+                        *seen = true;
                         if ty.is_none() {
-                            ty = t1;
-                        }
-                        if let Some(el) = else_ {
-                            if let ExprKind::Block(nb) = &el.kind {
-                                let (s2, t2) = self.scan_loop_break_ty(nb);
-                                seen |= s2;
-                                if ty.is_none() {
-                                    ty = t2;
+                            if let Some(t) = self.peek_ty(e) {
+                                if t != CTy::Unit {
+                                    *ty = Some(t);
                                 }
                             }
                         }
                     }
                 }
-                // 不进入嵌套 while / for / loop，交给它们各自的 break
+                StmtKind::While { body, .. }
+                | StmtKind::Loop { body, .. }
+                | StmtKind::For { body, .. } => {
+                    self.scan_block_break_ty(body, target, depth + 1, seen, ty);
+                }
+                StmtKind::Expr { expr, .. } => {
+                    self.scan_expr_break_ty(expr, target, depth, seen, ty);
+                }
                 _ => {}
             }
         }
-        (seen, ty)
+    }
+
+    fn scan_expr_break_ty(
+        &mut self,
+        e: &Expr,
+        target: Option<&str>,
+        depth: usize,
+        seen: &mut bool,
+        ty: &mut Option<CTy>,
+    ) {
+        match &e.kind {
+            ExprKind::If {
+                cond,
+                then_block,
+                else_,
+            } => {
+                self.scan_expr_break_ty(cond, target, depth, seen, ty);
+                self.scan_block_break_ty(then_block, target, depth, seen, ty);
+                if let Some(el) = else_ {
+                    self.scan_expr_break_ty(el, target, depth, seen, ty);
+                }
+            }
+            ExprKind::Block(b) | ExprKind::TaskGroup { body: b } => {
+                self.scan_block_break_ty(b, target, depth, seen, ty);
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.scan_expr_break_ty(scrutinee, target, depth, seen, ty);
+                for arm in arms {
+                    if let Some(g) = &arm.guard {
+                        self.scan_expr_break_ty(g, target, depth, seen, ty);
+                    }
+                    self.scan_expr_break_ty(&arm.body, target, depth, seen, ty);
+                }
+            }
+            ExprKind::Loop { body, .. } => {
+                self.scan_block_break_ty(body, target, depth + 1, seen, ty);
+            }
+            ExprKind::OrElse { operand, block, .. } | ExprKind::Catch { operand, block, .. } => {
+                self.scan_expr_break_ty(operand, target, depth, seen, ty);
+                self.scan_block_break_ty(block, target, depth, seen, ty);
+            }
+            _ => {}
+        }
     }
 
     fn gen_if_value(
@@ -41463,7 +41648,9 @@ static void __N___clear(__N__ *m) {
             ExprKind::SpawnBlocking { .. } => self.gen_spawn_blocking_expr(e),
             ExprKind::TaskGroup { .. } => self.gen_task_group_expr(e, expected),
             ExprKind::Await { .. } => self.gen_await_expr(e),
-            ExprKind::Loop(b) => self.gen_loop_value(b, expected.cloned(), e.span),
+            ExprKind::Loop { label, body: b } => {
+                self.gen_loop_value(b, label, expected.cloned(), e.span)
+            }
             ExprKind::If {
                 cond,
                 then_block,
@@ -52810,12 +52997,14 @@ fn collect_self_moves_stmt(st: &Stmt, out: &mut Vec<Vec<String>>) {
         StmtKind::Expr { expr, .. } => collect_self_moves_expr(expr, out),
         StmtKind::Assign { value, .. } => collect_self_moves_expr(value, out),
         StmtKind::Defer(e) | StmtKind::ErrDefer(e) => collect_self_moves_expr(e, out),
-        StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => collect_self_moves_expr(e, out),
-        StmtKind::While { cond, body } => {
+        StmtKind::Return(Some(e)) | StmtKind::Break { value: Some(e), .. } => {
+            collect_self_moves_expr(e, out)
+        }
+        StmtKind::While { cond, body, .. } => {
             collect_self_moves_expr(cond, out);
             collect_self_moves_block(body, out);
         }
-        StmtKind::Loop(body) => collect_self_moves_block(body, out),
+        StmtKind::Loop { body, .. } => collect_self_moves_block(body, out),
         StmtKind::For { iter, body, .. } => {
             collect_self_moves_expr(iter, out);
             collect_self_moves_block(body, out);
@@ -52826,7 +53015,7 @@ fn collect_self_moves_stmt(st: &Stmt, out: &mut Vec<Vec<String>>) {
 
 fn collect_self_moves_expr(e: &Expr, out: &mut Vec<Vec<String>>) {
     match &e.kind {
-        ExprKind::Block(b) | ExprKind::Loop(b) => collect_self_moves_block(b, out),
+        ExprKind::Block(b) | ExprKind::Loop { body: b, .. } => collect_self_moves_block(b, out),
         ExprKind::If {
             cond,
             then_block,

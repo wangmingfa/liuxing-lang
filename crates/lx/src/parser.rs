@@ -2101,6 +2101,46 @@ impl Parser<'_, '_> {
         Ok(Block { stmts })
     }
 
+    fn while_stmt(&mut self, label: Option<String>) -> PResult<StmtKind> {
+        self.expect(Tok::While, "`while`")?;
+        let cond = self.cond_expr()?;
+        self.separators();
+        let body = self.block()?;
+        Ok(StmtKind::While { label, cond, body })
+    }
+
+    fn loop_stmt(&mut self, label: Option<String>) -> PResult<StmtKind> {
+        self.expect(Tok::Loop, "`loop`")?;
+        self.separators();
+        let body = self.block()?;
+        Ok(StmtKind::Loop { label, body })
+    }
+
+    fn for_stmt(&mut self, label: Option<String>) -> PResult<StmtKind> {
+        self.expect(Tok::For, "`for`")?;
+        let first = self.pat()?;
+        // `for i, v in xs`：第一个模式是下标，第二个是元素。
+        // 单绑定 `for v in xs` 保持原样；`for (k, v) in xs` 的元组模式
+        // 由 `pat()` 一次吃完，不走这条分支。
+        let (pat, index_pat) = if self.eat(&Tok::Comma) {
+            let second = self.pat()?;
+            (second, Some(first))
+        } else {
+            (first, None)
+        };
+        self.expect(Tok::In, "`in`")?;
+        let iter = self.cond_expr()?;
+        self.separators();
+        let body = self.block()?;
+        Ok(StmtKind::For {
+            label,
+            pat,
+            index_pat,
+            iter,
+            body,
+        })
+    }
+
     fn recover_stmt(&mut self) {
         if matches!(self.tok(), Tok::Eof | Tok::RBrace) {
             return;
@@ -2147,6 +2187,12 @@ impl Parser<'_, '_> {
             }
             Tok::Break => {
                 self.bump();
+                let label = if let Tok::Label(name) = self.tok().clone() {
+                    self.bump();
+                    Some(name)
+                } else {
+                    None
+                };
                 let e = if matches!(
                     self.tok(),
                     Tok::Newline | Tok::Semi | Tok::RBrace | Tok::Eof
@@ -2155,47 +2201,41 @@ impl Parser<'_, '_> {
                 } else {
                     Some(self.expr()?)
                 };
-                Ok(StmtKind::Break(e))
+                Ok(StmtKind::Break { label, value: e })
             }
             Tok::Continue => {
                 self.bump();
-                Ok(StmtKind::Continue)
-            }
-            Tok::While => {
-                self.bump();
-                let cond = self.cond_expr()?;
-                self.separators();
-                let body = self.block()?;
-                Ok(StmtKind::While { cond, body })
-            }
-            Tok::Loop => {
-                self.bump();
-                self.separators();
-                let body = self.block()?;
-                Ok(StmtKind::Loop(body))
-            }
-            Tok::For => {
-                self.bump();
-                let first = self.pat()?;
-                // `for i, v in xs`：第一个模式是下标，第二个是元素。
-                // 单绑定 `for v in xs` 保持原样；`for (k, v) in xs` 的元组模式
-                // 由 `pat()` 一次吃完，不走这条分支。
-                let (pat, index_pat) = if self.eat(&Tok::Comma) {
-                    let second = self.pat()?;
-                    (second, Some(first))
+                let label = if let Tok::Label(name) = self.tok().clone() {
+                    self.bump();
+                    Some(name)
                 } else {
-                    (first, None)
+                    None
                 };
-                self.expect(Tok::In, "`in`")?;
-                let iter = self.cond_expr()?;
-                self.separators();
-                let body = self.block()?;
-                Ok(StmtKind::For {
-                    pat,
-                    index_pat,
-                    iter,
-                    body,
-                })
+                Ok(StmtKind::Continue { label })
+            }
+            Tok::While => self.while_stmt(None),
+            Tok::Loop => self.loop_stmt(None),
+            Tok::For => self.for_stmt(None),
+            Tok::Label(name) => {
+                let label_span = self.span();
+                self.bump();
+                self.expect(Tok::Colon, "`:`")?;
+                match self.tok() {
+                    Tok::While => self.while_stmt(Some(name)),
+                    Tok::Loop => self.loop_stmt(Some(name)),
+                    Tok::For => self.for_stmt(Some(name)),
+                    other => {
+                        let d = other.describe();
+                        self.diags.push(Diag::new(
+                            "LX1009",
+                            format!(
+                                "循环标签 `'{name}` 只能修饰 `loop`、`while` 或 `for`，实际是{d}"
+                            ),
+                            label_span,
+                        ));
+                        Err(PErr { span: label_span })
+                    }
+                }
             }
             _ => self.expr_or_assign(),
         }
@@ -3374,7 +3414,23 @@ impl Parser<'_, '_> {
             }
             Tok::If => self.if_expr(),
             Tok::Match => self.match_expr(),
-            Tok::Loop => self.loop_expr(),
+            Tok::Loop => self.loop_expr(None),
+            Tok::Label(name) => {
+                let sp = self.span();
+                self.bump();
+                self.expect(Tok::Colon, "`:`")?;
+                if self.at(&Tok::Loop) {
+                    let mut e = self.loop_expr(Some(name))?;
+                    e.span = sp.merge(self.prev_span());
+                    Ok(e)
+                } else {
+                    let d = self.tok().describe();
+                    self.error(
+                        "LX1009",
+                        format!("循环标签 `'{name}` 在表达式位置只能修饰 `loop`，实际是{d}"),
+                    )
+                }
+            }
             Tok::LBrace if self.json_object_ahead() => self.json_object_lit(),
             Tok::LBrace => {
                 let sp = self.span();
@@ -3452,12 +3508,12 @@ impl Parser<'_, '_> {
         Ok(self.node(ExprKind::Array(items), start))
     }
 
-    fn loop_expr(&mut self) -> PResult<Expr> {
+    fn loop_expr(&mut self, label: Option<String>) -> PResult<Expr> {
         let start = self.span();
         self.expect(Tok::Loop, "`loop`")?;
         self.separators();
         let body = self.block()?;
-        Ok(self.node(ExprKind::Loop(body), start))
+        Ok(self.node(ExprKind::Loop { label, body }, start))
     }
 
     fn if_expr(&mut self) -> PResult<Expr> {

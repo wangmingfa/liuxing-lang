@@ -807,6 +807,8 @@ struct Frame {
 /// `ty` 累积首个（或期望的）break 值类型，供后续分支一致性检查。
 #[derive(Clone)]
 struct BreakTarget {
+    /// 具名循环标签（`'outer: loop {}`）；匿名循环为 None。
+    label: Option<String>,
     is_value: bool,
     ty: Option<Ty>,
 }
@@ -8905,23 +8907,47 @@ impl Checker {
                     self.return_stmt(e.as_ref());
                     Ty::Never
                 }
-                StmtKind::Break(val) => {
-                    let in_any = self.in_loop || !self.break_stack.is_empty();
-                    if !in_any {
-                        self.err("LX0240", "`break` 不在循环内");
-                        if let Some(v) = val {
-                            let _ = self.expr(v, None);
+                StmtKind::Break { label, value: val } => {
+                    let target = match label {
+                        Some(name) => match self.find_loop_label(name) {
+                            Some(idx) => Some(idx),
+                            None => {
+                                self.err(
+                                    "LX0240",
+                                    format!("`break` 指向未定义的循环标签 `'{name}`"),
+                                );
+                                if let Some(v) = val {
+                                    let _ = self.expr(v, None);
+                                }
+                                return Ty::Never;
+                            }
+                        },
+                        None => {
+                            if !self.in_loop && self.break_stack.is_empty() {
+                                self.err("LX0240", "`break` 不在循环内");
+                                if let Some(v) = val {
+                                    let _ = self.expr(v, None);
+                                }
+                                return Ty::Never;
+                            }
+                            if self.break_stack.is_empty() {
+                                None
+                            } else {
+                                Some(self.break_stack.len() - 1)
+                            }
                         }
-                    } else if let Some(v) = val {
-                        let is_value = self.break_stack.last().is_some_and(|b| b.is_value);
+                    };
+                    if let Some(v) = val {
+                        let is_value = target.is_some_and(|i| self.break_stack[i].is_value);
                         if !is_value {
                             self.err("LX0240", "带值的 `break` 只能用在 `loop` 表达式里");
                             let _ = self.expr(v, None);
                         } else {
-                            let want = self.break_stack.last().unwrap().ty.clone();
+                            let idx = target.unwrap();
+                            let want = self.break_stack[idx].ty.clone();
                             let vt = self.expr(v, want.as_ref());
                             let prev = {
-                                let top = self.break_stack.last_mut().unwrap();
+                                let top = &mut self.break_stack[idx];
                                 match &top.ty {
                                     Some(t) => Some(t.clone()),
                                     None => {
@@ -8935,21 +8961,43 @@ impl Checker {
                             }
                         }
                     }
-                    self.note_loop_exit();
+                    self.note_loop_exit_to(target);
                     Ty::Never
                 }
-                StmtKind::Continue => {
-                    if !self.in_loop {
-                        self.err("LX0240", "`continue` 不在循环内");
-                    }
-                    self.note_loop_exit();
+                StmtKind::Continue { label } => {
+                    let target = match label {
+                        Some(name) => match self.find_loop_label(name) {
+                            Some(idx) => Some(idx),
+                            None => {
+                                self.err(
+                                    "LX0240",
+                                    format!("`continue` 指向未定义的循环标签 `'{name}`"),
+                                );
+                                return Ty::Never;
+                            }
+                        },
+                        None => {
+                            if !self.in_loop && self.break_stack.is_empty() {
+                                self.err("LX0240", "`continue` 不在循环内");
+                                return Ty::Never;
+                            }
+                            if self.break_stack.is_empty() {
+                                None
+                            } else {
+                                Some(self.break_stack.len() - 1)
+                            }
+                        }
+                    };
+                    self.note_loop_exit_to(target);
                     Ty::Never
                 }
-                StmtKind::While { cond, body } => {
+                StmtKind::While { label, cond, body } => {
                     let c = self.expr(cond, Some(&Ty::Bool));
                     self.expect(&c, &Ty::Bool, "`while` 条件必须是 bool");
+                    self.check_dup_loop_label(label, st.span);
                     let saved_loop = std::mem::replace(&mut self.in_loop, true);
                     self.break_stack.push(BreakTarget {
+                        label: label.clone(),
                         is_value: false,
                         ty: None,
                     });
@@ -8970,9 +9018,11 @@ impl Checker {
                     self.last_block_exits_fn = false;
                     Ty::Unit
                 }
-                StmtKind::Loop(body) => {
+                StmtKind::Loop { label, body } => {
+                    self.check_dup_loop_label(label, st.span);
                     let saved_loop = std::mem::replace(&mut self.in_loop, true);
                     self.break_stack.push(BreakTarget {
+                        label: label.clone(),
                         is_value: false,
                         ty: None,
                     });
@@ -8991,12 +9041,13 @@ impl Checker {
                     Ty::Never
                 }
                 StmtKind::For {
+                    label,
                     pat,
                     index_pat,
                     iter,
                     body,
                 } => {
-                    self.for_stmt(pat, index_pat, iter, body);
+                    self.for_stmt(label, pat, index_pat, iter, body, st.span);
                     Ty::Unit
                 }
                 StmtKind::Expr { expr, semi } => {
@@ -9031,7 +9082,7 @@ impl Checker {
             // 两分支都不落回的 `if` / 全臂不落回的 `match`），块内的后续语句到不了。
             // `loop` 除外：带 `break` 的 `loop` 类型也是 `Never`，但它会落回循环外，
             // 这里按「可能落回」保守处理，免得把真该报的 move 漏掉。
-            if matches!(value, Ty::Never) && !matches!(st.kind, StmtKind::Loop(_)) {
+            if matches!(value, Ty::Never) && !matches!(st.kind, StmtKind::Loop { body: _, .. }) {
                 no_ft = true;
             }
             // `return` 是唯一「退出函数」的语句；`break` / `continue` 只到块外
@@ -9134,6 +9185,39 @@ impl Checker {
     /// `LX0201`（与 Rust 的口径一致）；而发散（`return` 等）的分支到不了这里，
     /// 不参与合并——这正是 `if k > 0 { return out }` 之后还能用 `out` 的原因。
     /// `break` / `continue` 离体那一刻，把当前「已移出」记账并进最内层的循环累加器。
+    fn find_loop_label(&self, label: &str) -> Option<usize> {
+        self.break_stack
+            .iter()
+            .rposition(|b| b.label.as_deref() == Some(label))
+    }
+
+    fn check_dup_loop_label(&mut self, label: &Option<String>, span: Span) {
+        if let Some(name) = label {
+            if self.find_loop_label(name).is_some() {
+                self.err_at(
+                    "LX0240",
+                    format!("循环标签 `'{name}` 在其外层循环中已定义，同一嵌套层级不能重复"),
+                    span,
+                );
+            }
+        }
+    }
+
+    fn note_loop_exit_to(&mut self, target: Option<usize>) {
+        let Some(idx) = target else { return };
+        let n = self.locals.len();
+        if let Some(acc) = self.loop_exit.get_mut(idx) {
+            acc.resize_with(n.max(acc.len()), Vec::new);
+            for (i, l) in self.locals.iter().enumerate() {
+                for p in l.moved.iter() {
+                    if !acc[i].contains(p) {
+                        acc[i].push(p.clone());
+                    }
+                }
+            }
+        }
+    }
+
     fn note_loop_exit(&mut self) {
         let n = self.locals.len();
         if let Some(acc) = self.loop_exit.last_mut() {
@@ -9371,7 +9455,15 @@ impl Checker {
         }
     }
 
-    fn for_stmt(&mut self, pat: &Pat, index_pat: &Option<Pat>, iter: &Expr, body: &Block) {
+    fn for_stmt(
+        &mut self,
+        label: &Option<String>,
+        pat: &Pat,
+        index_pat: &Option<Pat>,
+        iter: &Expr,
+        body: &Block,
+        span: Span,
+    ) {
         let it = self.expr_nc(iter, None);
         // 迭代对象若是具名位置（`for x in it`），必须补一次访问记录：借用区间的
         // 右端点只由载体上的访问推出来，`for` 不记账的话 `let it = v.iter()` 的
@@ -9460,8 +9552,10 @@ impl Checker {
             }
             (None, None) => self.bind_pat(pat, &elem, elem_mut, false),
         }
+        self.check_dup_loop_label(label, span);
         let saved = std::mem::replace(&mut self.in_loop, true);
         self.break_stack.push(BreakTarget {
+            label: label.clone(),
             is_value: false,
             ty: None,
         });
@@ -12755,9 +12849,11 @@ impl Checker {
                 );
                 Ty::Error
             }
-            ExprKind::Loop(b) => {
+            ExprKind::Loop { label, body: b } => {
                 let saved_loop = std::mem::replace(&mut self.in_loop, true);
+                self.check_dup_loop_label(&label, e.span);
                 self.break_stack.push(BreakTarget {
+                    label: label.clone(),
                     is_value: true,
                     ty: expected.cloned(),
                 });
@@ -20909,6 +21005,7 @@ impl Checker {
         let saved_infer_ret = std::mem::replace(&mut self.infer_closure_ret, infer_ret);
         let saved_loop = std::mem::replace(&mut self.in_loop, false);
         let saved_breaks = std::mem::take(&mut self.break_stack);
+        let saved_loop_exit = std::mem::take(&mut self.loop_exit);
         let saved_decl_err_c = self.cur_decl_err.replace(closure_eff.clone());
         let saved_cur_eff_c = std::mem::replace(&mut self.cur_eff, Eff::Pure);
         let saved_eff_span_c = self.eff_span.take();
@@ -20922,6 +21019,7 @@ impl Checker {
         };
         self.nest_depth = saved_depth;
         self.break_stack = saved_breaks;
+        self.loop_exit = saved_loop_exit;
         self.in_loop = saved_loop;
         self.infer_closure_ret = saved_infer_ret;
         let body_eff = std::mem::replace(&mut self.cur_eff, Eff::Pure);
@@ -23258,16 +23356,16 @@ fn poly_scope_walk_block(b: &Block, out: &mut Vec<(Span, String)>) -> bool {
                 poly_scope_walk_expr(place, out);
                 poly_scope_walk_expr(value, out);
             }
-            StmtKind::Return(e) | StmtKind::Break(e) => {
+            StmtKind::Return(e) | StmtKind::Break { value: e, .. } => {
                 if let Some(e) = e {
                     poly_scope_walk_expr(e, out);
                 }
             }
-            StmtKind::While { cond, body } => {
+            StmtKind::While { cond, body, .. } => {
                 poly_scope_walk_expr(cond, out);
                 poly_scope_walk_block(body, out);
             }
-            StmtKind::Loop(b) => {
+            StmtKind::Loop { body: b, .. } => {
                 poly_scope_walk_block(b, out);
             }
             StmtKind::For { iter, body, .. } => {
@@ -23275,7 +23373,7 @@ fn poly_scope_walk_block(b: &Block, out: &mut Vec<(Span, String)>) -> bool {
                 poly_scope_walk_block(body, out);
             }
             StmtKind::Expr { expr, .. } => poly_scope_walk_expr(expr, out),
-            StmtKind::Continue => {}
+            StmtKind::Continue { label: _ } => {}
         }
     }
     false
@@ -23321,7 +23419,7 @@ fn poly_scope_walk_expr(e: &Expr, out: &mut Vec<(Span, String)>) {
     );
     out.extend(expr_out);
     match &e.kind {
-        ExprKind::Block(b) | ExprKind::Loop(b) | ExprKind::TaskGroup { body: b } => {
+        ExprKind::Block(b) | ExprKind::Loop { body: b, .. } | ExprKind::TaskGroup { body: b } => {
             poly_scope_walk_block(b, out);
         }
         ExprKind::Spawn { body }
@@ -23767,7 +23865,7 @@ impl OrFlowScan {
             ExprKind::Block(b) | ExprKind::TaskGroup { body: b } => {
                 self.block(b, depth, operand, raise_sites)
             }
-            ExprKind::Loop(b) => self.block(b, depth + 1, operand, raise_sites),
+            ExprKind::Loop { body: b, .. } => self.block(b, depth + 1, operand, raise_sites),
             ExprKind::If {
                 cond,
                 then_block,
@@ -23839,7 +23937,7 @@ impl OrFlowScan {
                         self.expr(x, depth, operand, raise_sites);
                     }
                 }
-                StmtKind::Break(e) => {
+                StmtKind::Break { value: e, .. } => {
                     if depth == 0 {
                         self.mark(
                             s.span,
@@ -23850,7 +23948,7 @@ impl OrFlowScan {
                         self.expr(x, depth, operand, raise_sites);
                     }
                 }
-                StmtKind::Continue => {
+                StmtKind::Continue { label: _ } => {
                     if depth == 0 {
                         self.mark(
                             s.span,
@@ -23858,11 +23956,11 @@ impl OrFlowScan {
                         );
                     }
                 }
-                StmtKind::While { cond, body } => {
+                StmtKind::While { cond, body, .. } => {
                     self.expr(cond, depth + 1, operand, raise_sites);
                     self.block(body, depth + 1, operand, raise_sites);
                 }
-                StmtKind::Loop(body) => self.block(body, depth + 1, operand, raise_sites),
+                StmtKind::Loop { body, .. } => self.block(body, depth + 1, operand, raise_sites),
                 StmtKind::For { iter, body, .. } => {
                     self.expr(iter, depth + 1, operand, raise_sites);
                     self.block(body, depth + 1, operand, raise_sites);
@@ -23898,7 +23996,9 @@ fn or_block_looks_silent(block: &Block) -> bool {
         &mut |st| {
             if matches!(
                 st.kind,
-                StmtKind::Return(_) | StmtKind::Break(_) | StmtKind::Continue
+                StmtKind::Return(_)
+                    | StmtKind::Break { value: _, .. }
+                    | StmtKind::Continue { label: _ }
             ) {
                 exits.set(true);
             }
@@ -24758,13 +24858,13 @@ fn walk_drop_stmt(st: &Stmt, out: &mut Vec<(&'static str, String, Span)>) {
             walk_drop_expr(e, out);
         }
         StmtKind::Return(None) => {}
-        StmtKind::Break(Some(e)) => walk_drop_expr(e, out),
-        StmtKind::Break(None) | StmtKind::Continue => {}
-        StmtKind::While { cond, body } => {
+        StmtKind::Break { value: Some(e), .. } => walk_drop_expr(e, out),
+        StmtKind::Break { value: None, .. } | StmtKind::Continue { label: _ } => {}
+        StmtKind::While { cond, body, .. } => {
             walk_drop_expr(cond, out);
             walk_drop_block(body, out);
         }
-        StmtKind::Loop(body) => walk_drop_block(body, out),
+        StmtKind::Loop { body, .. } => walk_drop_block(body, out),
         StmtKind::For { iter, body, .. } => {
             walk_drop_expr(iter, out);
             walk_drop_block(body, out);
@@ -24875,7 +24975,7 @@ fn walk_drop_expr(e: &Expr, out: &mut Vec<(&'static str, String, Span)>) {
             walk_drop_expr(elem, out);
             walk_drop_expr(count, out);
         }
-        ExprKind::Block(b) | ExprKind::Loop(b) => walk_drop_block(b, out),
+        ExprKind::Block(b) | ExprKind::Loop { body: b, .. } => walk_drop_block(b, out),
         ExprKind::If {
             cond,
             then_block,

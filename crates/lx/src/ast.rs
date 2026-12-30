@@ -361,15 +361,26 @@ pub enum StmtKind {
         value: Expr,
     },
     Return(Option<Expr>),
-    /// `break` / `break 值`：带值时用于把 `loop` 当表达式取值
-    Break(Option<Expr>),
-    Continue,
+    /// `break` / `break 'label` / `break 值`：带值时用于把 `loop` 当表达式取值；
+    /// 带标签时解析到对应的具名循环，默认仍指向最内层循环。
+    Break {
+        label: Option<String>,
+        value: Option<Expr>,
+    },
+    Continue {
+        label: Option<String>,
+    },
     While {
+        label: Option<String>,
         cond: Expr,
         body: Block,
     },
-    Loop(Block),
+    Loop {
+        label: Option<String>,
+        body: Block,
+    },
     For {
+        label: Option<String>,
         pat: Pat,
         /// `for i, v in xs` 里的 `i`：下标模式。`None` = 单绑定（`for v in xs`）。
         index_pat: Option<Pat>,
@@ -679,8 +690,12 @@ pub enum ExprKind {
         count: Box<Expr>,
     },
     Block(Block),
-    /// `loop { … break v … }` 作为产生 `v` 的表达式（`StmtKind::Loop` 是无值语句形式）
-    Loop(Block),
+    /// `loop { … break v … }` 作为产生 `v` 的表达式（`StmtKind::Loop` 是无值语句形式）；
+    /// 可带循环标签 `'outer: loop { … }`。
+    Loop {
+        label: Option<String>,
+        body: Block,
+    },
     If {
         cond: Box<Expr>,
         then_block: Block,
@@ -1330,34 +1345,56 @@ fn dump_stmt(d: &mut Dumper, depth: usize, s: &Stmt) {
                 dump_expr(d, depth + 1, e);
             }
         }
-        StmtKind::Break(val) => {
-            if let Some(v) = val {
-                d.line(depth, "Break");
+        StmtKind::Break { label, value } => {
+            let head = match label {
+                Some(l) => format!("Break '{l}"),
+                None => "Break".to_string(),
+            };
+            if let Some(v) = value {
+                d.line(depth, head);
                 dump_expr(d, depth + 1, v);
             } else {
-                d.line(depth, "Break");
+                d.line(depth, head);
             }
         }
-        StmtKind::Continue => d.line(depth, "Continue"),
-        StmtKind::While { cond, body } => {
-            d.line(depth, "While");
+        StmtKind::Continue { label } => {
+            let head = match label {
+                Some(l) => format!("Continue '{l}"),
+                None => "Continue".to_string(),
+            };
+            d.line(depth, head);
+        }
+        StmtKind::While { label, cond, body } => {
+            let head = match label {
+                Some(l) => format!("While '{l}"),
+                None => "While".to_string(),
+            };
+            d.line(depth, head);
             dump_expr(d, depth + 1, cond);
             dump_block(d, depth + 1, body);
         }
-        StmtKind::Loop(body) => {
-            d.line(depth, "Loop");
+        StmtKind::Loop { label, body } => {
+            let head = match label {
+                Some(l) => format!("Loop '{l}"),
+                None => "Loop".to_string(),
+            };
+            d.line(depth, head);
             dump_block(d, depth + 1, body);
         }
         StmtKind::For {
+            label,
             pat,
             index_pat,
             iter,
             body,
         } => {
-            let head = match index_pat {
+            let mut head = match index_pat {
                 Some(ip) => format!("For {}, {}", pat_text(ip), pat_text(pat)),
                 None => format!("For {}", pat_text(pat)),
             };
+            if let Some(l) = label {
+                head = format!("'{l}: {head}");
+            }
             d.line(depth, head);
             dump_expr(d, depth + 1, iter);
             dump_block(d, depth + 1, body);
@@ -1496,9 +1533,13 @@ fn dump_expr(d: &mut Dumper, depth: usize, e: &Expr) {
             dump_expr(d, depth + 1, count);
         }
         ExprKind::Block(b) => dump_block(d, depth, b),
-        ExprKind::Loop(b) => {
-            d.line(depth, "LoopExpr");
-            dump_block(d, depth + 1, b);
+        ExprKind::Loop { label, body } => {
+            let head = match label {
+                Some(l) => format!("LoopExpr '{l}"),
+                None => "LoopExpr".to_string(),
+            };
+            d.line(depth, head);
+            dump_block(d, depth + 1, body);
         }
         ExprKind::If {
             cond,
