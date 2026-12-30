@@ -56,6 +56,7 @@ use @tab_bar::tab_menu_state_new
 use @tab_bar::tab_menu_search_caret_clamped
 use @tab_bar::tab_menu_search_selection_range
 use @tab_bar::tab_menu_search_caret_at
+use @tab_bar::tab_menu_search_clear_hit
 use @tab_bar::tab_menu_search_box_contains
 use @tab_bar::TAB_MENU_KIND_ITEM
 use @tab_bar::TAB_MENU_KIND_SEP
@@ -2766,6 +2767,10 @@ impl Editor {
         let inside = tab_menu_search_box_contains(self.global_menu.anchor_x, self.global_menu.anchor_y, window_w, window_h, &items, self.global_menu.menu_w, x, y)
         if !inside {
             return false
+        }
+        if tab_menu_search_clear_hit(self.global_menu.anchor_x, self.global_menu.anchor_y, window_w, window_h, &items, self.global_menu.menu_w, self.global_menu.search, x, y) {
+            let _ = self.global_menu_delete_all()
+            return true
         }
         let pos = tab_menu_search_caret_at(self.global_menu.anchor_x, self.global_menu.anchor_y, window_w, window_h, &items, self.global_menu.menu_w, self.global_menu.search, x)
         self.global_menu.search_caret = pos

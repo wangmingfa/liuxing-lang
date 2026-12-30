@@ -2579,3 +2579,10 @@ PROGRESS 293 引入 `glyph_scaled_cache` 时键只有（码点, 目标字号桶�
 - **改动（`form_control.lx`）**：`InputConfig` 新增 `selection_bg: Color`（默认 `theme.selection`）；`input_box` 委托新增的 `input_box_selected(...sel_start, sel_end)`：选中区间用 `SpanKind::Text` + `Some(selection_bg)` 的 `TextSpan` 组成富文本子节点，行盒高度仍为 `font_size`，未选中/占位符仍走原 `Widget::text`，外观不变。
 - **Cmd/Ctrl+Backspace（`event.lx`/`dispatch.lx`/`actions.lx`）**：`Shortcut` 新增 `pub backspace: bool` 字段与 `Shortcut::command_backspace()`/`deletes_backward_word()`；`handle_text_editing` 在非预编辑且非只读时处理：有选区删除选区，无选区单行删到 0、多行删到行首（行首再删上一词）；`actions.lx::text_input_handles` 将 `NamedKey::Backspace` + Cmd/Ctrl（非 Alt）视为文本输入已消费。
 - **回归**：`examples/stage8_text_input_more` 新增 Command+Backspace 清空断言 `cmd_backspace=true`，同步 `crates/lx/tests/lxui.rs` 预期行；`lx check packages/lxui` 通过，`stage8_selection_remaining` 原有双击/拖拽/选区输出保持不变。
+
+### 7.205 输入框 `clearable` 配置与内联清空按钮
+
+- **配置**：`form_control.lx::InputConfig` 新增 `clearable: bool`，`input_config_theme` 默认 `true`；宿主可显式设为 `false` 隐藏清空按钮。
+- **渲染**：`input_box_selected` 在文本/占位符 child 之后，当 `text.len() > 0 && config.clearable` 时追加一个 `w_fill` 弹性空白容器与 `close` 图标（尺寸 `config.icon_size`、颜色 `config.icon_color`），把清空按钮推到输入框右侧；组件只负责视觉，点击热区由宿主按同一几何接入。
+- **Linc 接入**：分支菜单搜索框（`tab_bar.lx::tab_menu_overlay` / `tab_menu_search_clear_hit`）在搜索非空时于文本右侧显示 16×16 圆角 `close` 按钮，点击走 `Editor::global_menu_search_click` → `global_menu_delete_all`；命令面板/项目替换（`palette.lx::palette_input_clear_kind_at`）按主/第二输入框右侧 24pt 热区清空对应查询；设置页搜索框（`settings.lx::settings_search_clear_hit`）命中右侧图标热区调用 `settings_search_set("")`并保持聚焦。
+- **回归**：`examples/form_control_demo` 增加默认 `clearable`、非空文本子节点数（4）与 `clearable=false` 不显示按钮断言；`interaction_check` 增加分支菜单清空按钮热区/点击/图标像素、palette 主输入框清空热区、设置搜索清空热区断言。验证：`lx check packages/lxui packages/linc` 302 passed、`form_control_demo=ok`、`interaction_check=ok`、`lx fmt --check` 干净。

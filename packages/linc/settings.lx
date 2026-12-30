@@ -650,6 +650,16 @@ pub fn settings_search_rect(window_width: f32, window_height: f32): SettingsRect
     return SettingsRect { x: right - w, y: card.y + (SETTINGS_HEADER_H - SETTINGS_SEARCH_H) * 0.5f32, w: w, h: SETTINGS_SEARCH_H }
 }
 
+/// 设置搜索框右侧清空按钮热区：与 `settings_push_search_box` 中 input_config 的
+/// `pad_right=9`、`icon_size=13` 对应，并在图标四周留 4pt 点击余量。
+pub fn settings_search_clear_hit(window_width: f32, window_height: f32, x: f32, y: f32): bool {
+    let sr = settings_search_rect(window_width, window_height)
+    let right = sr.x + sr.w - 9.0f32
+    let left = right - 13.0f32
+    let top = sr.y + (sr.h - 13.0f32) * 0.5f32
+    return x >= left - 4.0f32 && x <= right + 4.0f32 && y >= top - 4.0f32 && y <= top + 13.0f32 + 4.0f32
+}
+
 /// 方案卡矩形（列表内容顶部，随滚动偏移）。
 pub fn settings_scheme_rect_at(window_width: f32, window_height: f32, scroll: f32): SettingsRect {
     let list = settings_list_rect(window_width, window_height)

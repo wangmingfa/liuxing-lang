@@ -95,6 +95,30 @@ pub fn palette_input_caret_x(ed: &Editor, caret: usize): f32 {
     return PALETTE_INPUT_PAD_LEFT + text_width(text, qfs, 1.0f32)
 }
 
+/// 鼠标命中的 palette 输入框右侧清空按钮：0=无，1=主输入框，2=项目替换第二输入框。
+/// 清空按钮位于输入框右侧内边距内（与 lxui 输入框 clearable 的 14pt close 图标同一位置）。
+pub fn palette_input_clear_kind_at(ed: &Editor, width: f32, height: f32, x: f32, y: f32): i32 {
+    if !palette_panel_contains(ed, width, height, x, y) {
+        return 0i32
+    }
+    let left = palette_input_left_x(width)
+    let right = left + palette_input_row_width(width)
+    if x < right - 26.0f32 || x > right - 2.0f32 {
+        return 0i32
+    }
+    let top = palette_primary_input_top()
+    if y >= top && y <= top + PALETTE_INPUT_H && ed.palette_query.len() > 0usize {
+        return 1i32
+    }
+    if ed.palette_kind == PALETTE_PROJECT_REPLACE {
+        let top2 = top + PALETTE_INPUT_H + PALETTE_PANEL_GAP
+        if y >= top2 && y <= top2 + PALETTE_INPUT_H && ed.replace_text.len() > 0usize {
+            return 2i32
+        }
+    }
+    return 0i32
+}
+
 /// 鼠标命中的 palette 输入框：0=不在输入框内，1=主过滤/查询框，2=项目替换的第二个输入框。
 pub fn palette_input_kind_at(ed: &Editor, width: f32, height: f32, x: f32, y: f32): i32 {
     if !palette_panel_contains(ed, width, height, x, y) {
@@ -243,10 +267,12 @@ fn palette_input_widget(
     caret_byte: usize,
     sel_start: usize,
     sel_end: usize,
+    has_content: bool,
     theme: &Theme,
 ): Widget {
     let qfs = ui_text_size(14.0f32)
     let mut cfg = input_config_theme(theme)
+    cfg.clearable = has_content
     cfg.w = 0.0f32
     cfg.h = PALETTE_INPUT_H
     cfg.radius = 4.0f32
@@ -376,12 +402,12 @@ pub fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme):
         sel_start = qprefix.len() + a
         sel_end = qprefix.len() + b
     }
-    kids.push(palette_input_widget(ed, qtext, qph, primary_focus, primary_focus, qprefix.len() + qcaret, sel_start, sel_end, theme))
+    kids.push(palette_input_widget(ed, qtext, qph, primary_focus, primary_focus, qprefix.len() + qcaret, sel_start, sel_end, ed.palette_query.len() > 0usize, theme))
     if ed.palette_kind == PALETTE_PROJECT_REPLACE {
         let rprefix = if ed.replace_field { "> " } else { "  " }
         let rtext = rprefix + ed.replace_text
         let primary_focus = !ed.replace_field
-        kids.push(palette_input_widget(ed, rtext, "", !primary_focus, !primary_focus, rtext.len(), 0usize, 0usize, theme))
+        kids.push(palette_input_widget(ed, rtext, "", !primary_focus, !primary_focus, rtext.len(), 0usize, 0usize, ed.replace_text.len() > 0usize, theme))
     }
     if ed.palette_kind == PALETTE_PROJECT_SEARCH || ed.palette_kind == PALETTE_PROJECT_REPLACE {
         let cs = if ed.search_case_sensitive { "ON" } else { "off" }

@@ -1647,3 +1647,9 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **修复**：`build_shell_with_chrome` 改为**始终返回固定形状的根 stack 容器**：第 0 个子节点固定是基础壳（workspace + 状态栏的带背景 container），覆盖层按原优先级 `if / else if` 追加为后续兄弟节点（仍互斥最多一个）；移除所有提前 `return single(ui\`<container direction="stack">...\`)` 包装。这样基础壳及内部所有 `<transition>` 的节点路径在覆盖层开关和鼠标移动时保持不变，过渡轨道不被重建。
 - **回归**：`interaction_check::check_terminal_open_animation` 在终端落稳后依次设置 `inline_blame_hover_hash/text/x/y`（提示出现）、移动 x/y、清空（提示消失），每步调用 `render_frame_motion_cached` 断言 `!view_motion_active(&ms)` 且终端顶部探针 `(tt+8)` 保持面板底色；随后恢复静止帧 `damaged == 0` 并照常执行关闭退场断言。
 - **验证**：`lx check packages/linc` 78 passed、`interaction_check=ok`、`lx fmt --check` 干净。
+
+## 128. 2026-12-30 输入框清空按钮（clearable）
+
+- **lxui 配置**：`packages/lxui/form_control.lx::InputConfig` 新增 `clearable: bool`（默认 `true`）；`input_box_selected` 在文本非空且 `clearable` 为真时，在文本后追加 `w_fill` 弹性占位与右侧 `close` 图标，组件只负责视觉，点击由宿主接入。`packages/lxui/examples/form_control_demo` 增加默认值、非空子节点数与 `clearable=false` 断言。
+- **Linc 三个输入框接入**：① 分支菜单搜索框 `tab_bar.lx::tab_menu_overlay` 在 `menu.search.len()>0` 时于文本 stack 后显示 16×16 圆角 close 按钮，新增 `tab_menu_search_clear_hit` 按同一右侧内边距算热区；`editor.lx::global_menu_search_click` 优先判定清空热区并调用 `global_menu_delete_all`。② 命令面板/项目替换在 `palette.lx::palette_input_clear_kind_at` 中按主/第二输入框右侧 24pt 热区返回 1/2，`palette_input_widget` 依据实际查询/替换文本非空设置 `cfg.clearable`，`app.lx` 命中热区清空主查询（退出替换字段聚焦）或第二输入框。③ 设置页搜索框复用 `input_box`，`settings.lx::settings_search_clear_hit` 按 `pad_right=9`、`icon_size=13` 推导热区，`app.lx` 命中时调用 `settings_search_set("")` 并保持聚焦。
+- **回归**：`interaction_check::check_global_bar` 增加分支清空按钮热区、点击后 search/caret/选区复位与图标像素断言；`check_palette` 增加主输入框清空热区（有内容命中、空内容不命中、中间/左侧不命中）；`check_settings_dialog` 增加设置搜索清空热区断言。验证：`lx check packages/lxui packages/linc` 302 passed、`form_control_demo=ok`、`interaction_check=ok`。

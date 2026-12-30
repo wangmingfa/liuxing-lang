@@ -38,6 +38,7 @@ fn main() {
     let ic0 = input_config_theme(&theme)
     check(ic0.h == theme.control_height && ic0.radius == theme.radius && ic0.font_size == theme.font_size, "input defaults")
     check(ic0.border_w == 1.0f32 && same_color(ic0.border, theme.border) && same_color(ic0.focus_border, theme.accent), "input theme colors")
+    check(ic0.clearable, "input clearable default true")
     let mut ic = ic0
     ic.w = 240.0f32
     ic.h = 36.0f32
@@ -62,7 +63,7 @@ fn main() {
     let normal = form_input_box(&ic, "", "搜索命令", "search", false, false)
     let hovered = form_input_box(&ic, "", "搜索命令", "search", true, false)
     let focused = form_input_box(&ic, "main.lx", "搜索命令", "search", false, true)
-    check(normal.children.len() == 2usize && focused.children.len() == 2usize, "input children")
+    check(normal.children.len() == 2usize && focused.children.len() == 4usize, "input children with clear")
     match &normal.style.width {
         Sizing::Fixed(v) => check(v == 240.0f32, "input fixed width"),
         _ => check(false, "input width kind"),
@@ -83,6 +84,12 @@ fn main() {
         Some(c) => check(same_color(c, ic.focus_bg), "input focus bg"),
         None => check(false, "input focus bg missing"),
     }
+    // clearable=false 时即使有内容也不显示清空按钮（图标 + 文本 2 个子节点）。
+    let mut ic_noclear = ic0
+    ic_noclear.clearable = false
+    ic_noclear.w = 240.0f32
+    let noclear = form_input_box(&ic_noclear, "main.lx", "搜索命令", "search", false, false)
+    check(noclear.children.len() == 2usize, "input clearable false hides clear")
     let mut field_kids: Vec<Widget> = Vec::new()
     field_kids.push(normal)
     field_kids.push(hovered)

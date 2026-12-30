@@ -183,6 +183,7 @@ use linc::view::render_frame_motion_cached
 use linc::view::view_motion_active
 use linc::view::view_motion_state_new
 use linc::view::render_frame_hud
+use linc::view::panels::palette::palette_input_clear_kind_at
 use linc::view::panels::palette::palette_input_kind_at
 use linc::view::panels::palette::palette_panel_contains
 use linc::view::panels::palette::palette_query_caret_at_x
@@ -296,6 +297,7 @@ use linc::tab_bar::TAB_MENU_PAD
 use linc::tab_bar::TAB_MENU_SEARCH_BOX_H
 use linc::tab_bar::TAB_MENU_SEARCH_TEXT_LEFT
 use linc::tab_bar::tab_menu_search_text_width
+use linc::tab_bar::tab_menu_search_clear_hit
 use linc::tab_bar::TAB_MENU_ROW_H
 use linc::tab_bar::TAB_MENU_SEP_H
 use linc::recent::recent_workspace_abs_root
@@ -331,6 +333,7 @@ use linc::settings::filtered_shortcut_groups
 use linc::settings::settings_action_matches
 use linc::settings::settings_list_rect
 use linc::settings::settings_search_rect
+use linc::settings::settings_search_clear_hit
 use linc::settings::settings_scheme_rect_at
 use linc::settings::settings_scheme_menu_rect_at
 use linc::settings::settings_scheme_option_rect_at
@@ -1679,6 +1682,15 @@ fn check_palette() {
     assert(palette_input_kind_at(&ied, 900.0f32, 600.0f32, 300.0f32, 110.0f32) == 1i32)
     assert(palette_input_kind_at(&ied, 900.0f32, 600.0f32, 300.0f32, 220.0f32) == 0i32)
     assert(palette_input_kind_at(&ied, 900.0f32, 600.0f32, 100.0f32, 110.0f32) == 0i32)
+    // 清空按钮命中：仅在有内容时命中输入框右侧热区；中间空白不是清空按钮。
+    assert(palette_input_clear_kind_at(&ied, 900.0f32, 600.0f32, 682.0f32, 110.0f32) == 1i32)
+    assert(palette_input_clear_kind_at(&ied, 900.0f32, 600.0f32, 300.0f32, 110.0f32) == 0i32)
+    assert(palette_input_clear_kind_at(&ied, 900.0f32, 600.0f32, 100.0f32, 110.0f32) == 0i32)
+    ied.palette_query = ""
+    assert(palette_input_clear_kind_at(&ied, 900.0f32, 600.0f32, 682.0f32, 110.0f32) == 0i32)
+    ied.palette_query = "fix env bug"
+    ied.palette_caret = 11usize
+    ied.palette_sel_anchor = 11usize
     ied.palette_query = "fix env"
     let text_left = palette_input_text_left_x(900.0f32)
     // palette_input_caret_x 相对输入框左缘（面板左 190 + 内边距 12），文本左缘再向内缩进输入框左内边距 8。
@@ -7409,6 +7421,9 @@ fn check_settings_dialog() {
     let sr = settings_search_rect(w, h)
     assert(sr.h > 20.0f32 && sr.w > 100.0f32 && sr.x + sr.w <= card.x + card.w)
     assert(settings_search_hit(sr.x + 10.0f32, sr.y + 10.0f32, w, h))
+    // 设置搜索框右侧清空按钮热区（图标中心距右缘 9+6.5）。
+    assert(settings_search_clear_hit(w, h, sr.x + sr.w - 15.5f32, sr.y + sr.h * 0.5f32))
+    assert(!settings_search_clear_hit(w, h, sr.x + 10.0f32, sr.y + sr.h * 0.5f32))
     match hit_test_in_height(&ed, sr.x + 10.0f32, sr.y + 10.0f32, w, h) {
         HitTarget::SettingsSearch => {},
         _ => assert(false),
@@ -8401,7 +8416,36 @@ fn check_global_bar() {
     assert(ged.global_menu_search_click(click_x0 + 100.0f32, click_cy, w, h))
     assert(ged.global_menu.search_caret == ged.global_menu.search.len())
     assert(!ged.global_menu_search_click(click_x0, click_cy + 100.0f32, w, h))
+    // 有内容时搜索框右侧出现清空按钮：热区只在非空时成立，点击清空查询并保持搜索框聚焦状态。
+    let clr_right = click_rect.x + TAB_MENU_PAD + (click_rect.w - TAB_MENU_PAD * 2.0f32) - 9.0f32
+    let clr_x = clr_right - 8.0f32
+    assert(tab_menu_search_clear_hit(gr.3, GLOBAL_BAR_H, w, h, &bitems, ged.global_menu.menu_w, ged.global_menu.search, clr_x, click_cy))
+    assert(ged.global_menu_search_click(clr_x, click_cy, w, h))
+    assert(ged.global_menu.search == "" && ged.global_menu.search_caret == 0usize && ged.global_menu.search_sel_anchor == 0usize && !ged.global_menu.search_selecting)
+    assert(!tab_menu_search_clear_hit(gr.3, GLOBAL_BAR_H, w, h, &bitems, ged.global_menu.menu_w, "", clr_x, click_cy))
+    // 清空图标像素验证：非空时右侧热区出现图标像素，空串时该区域干净。
+    assert(ged.global_menu_type_text("发"))
+    let clear_on_bmp = render_frame(&ged, w, h, 1.0f32)
+    ged.global_menu.search = ""
+    ged.global_menu.search_caret = 0usize
+    let clear_off_bmp = render_frame(&ged, w, h, 1.0f32)
+    let mut clear_diff = 0i64
+    let mut cdy = (click_cy - 8.0f32) as i64
+    while cdy <= (click_cy + 8.0f32) as i64 {
+        let mut cdx = (clr_right - 14.0f32) as i64
+        while cdx <= (clr_right + 2.0f32) as i64 {
+            let pi = ((cdy * w as i64 + cdx) * 4i64) as usize
+            if clear_on_bmp.pixels[pi] != clear_off_bmp.pixels[pi] || clear_on_bmp.pixels[pi + 1usize] != clear_off_bmp.pixels[pi + 1usize] || clear_on_bmp.pixels[pi + 2usize] != clear_off_bmp.pixels[pi + 2usize] {
+                clear_diff = clear_diff + 1i64
+            }
+            cdx = cdx + 1i64
+        }
+        cdy = cdy + 1i64
+    }
+    assert(clear_diff > 5i64)
+    ged.global_menu.search_caret_on = true
     // 输入文字后光标像素落在文本末尾（不再是图标右侧固定位置）。
+
     ged.global_menu.search = "发"
     ged.global_menu.search_caret = ged.global_menu.search.len()
     ged.global_menu.search_caret_on = true

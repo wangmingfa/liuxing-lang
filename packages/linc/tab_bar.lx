@@ -644,6 +644,21 @@ pub fn tab_menu_search_box_contains(anchor_x: f32, anchor_y: f32, window_w: f32,
     return x >= bx && x < bx + bw && y >= by && y < by + TAB_MENU_SEARCH_BOX_H
 }
 
+/// 指针是否落在分支菜单搜索框右侧清空按钮热区（仅在搜索内容非空时显示/可点）。
+pub fn tab_menu_search_clear_hit(anchor_x: f32, anchor_y: f32, window_w: f32, window_h: f32, items: &Vec<TabMenuItem>, menu_w: f32, text: str, x: f32, y: f32): bool {
+    if text.len() == 0usize {
+        return false
+    }
+    let rect = tab_menu_rect_w(anchor_x, anchor_y, window_w, window_h, items, menu_w)
+    let bx = rect.x + TAB_MENU_PAD
+    let by = rect.y + TAB_MENU_PAD
+    let bw = rect.w - TAB_MENU_PAD * 2.0f32
+    // 清空按钮 16x16 贴在搜索框内容右缘（外框 1pt 描边 + 内层右内边距 8pt），四周放宽 4pt 热区。
+    let right = bx + bw - 9.0f32
+    let left = right - 16.0f32
+    return x >= left - 4.0f32 && x <= right + 4.0f32 && y >= by + 2.0f32 && y <= by + TAB_MENU_SEARCH_BOX_H - 2.0f32
+}
+
 /// 按点击横坐标计算搜索框光标应落到的 UTF-8 字符边界（按相邻字符中点取最近边界）。
 pub fn tab_menu_search_caret_at(anchor_x: f32, anchor_y: f32, window_w: f32, window_h: f32, items: &Vec<TabMenuItem>, menu_w: f32, text: str, x: f32): usize {
     let rect = tab_menu_rect_w(anchor_x, anchor_y, window_w, window_h, items, menu_w)
@@ -1153,6 +1168,10 @@ pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f3
         tk.push(single(ui`<rich-spans size="${fs}" wrap="false" style="${text_style}">...${spans}</rich-spans>`))
         tk.push(single(ui`<boxed absolute left="${caret_x}" top="${caret_top}" w="1" h="14" bg="${caret_bg}"/>`))
         sk.push(single(ui`<container direction="stack" w_fill h="${fs}" gap="0">...${tk}</container>`))
+        if menu.search.len() > 0usize {
+            // 有内容时在输入框右侧显示清空按钮（点击由 global_menu_search_click 命中清空）。
+            sk.push(single(ui`<container direction="row" w="16" h="16" items_center justify_center rounded="8"><icon src="close" size="12" text_color="${theme.muted_foreground}"/></container>`))
+        }
         panel_kids.push(single(ui`<container direction="row" absolute left="${TAB_MENU_PAD}" top="${TAB_MENU_PAD}" w="${clip_w}" h="${TAB_MENU_SEARCH_BOX_H}" bg="${theme.accent.alpha(0.55f32)}" rounded="7" p="1">
             <container direction="row" w_fill h_fill pl="8" pr="8" gap="6" items_center rounded="6" bg="${theme.background}">...${sk}</container>
         </container>`))

@@ -46,6 +46,7 @@ use @scroll::GLIDE_TARGET_EDITOR_H
 use @scroll::ScrollAccumulator
 use @tab_bar::TAB_MENU_ROW_H
 use @settings::SETTINGS_ROW_H
+use @settings::settings_search_clear_hit
 use @settings::settings_font_menu_item_at
 use @settings::settings_font_menu_rect
 use @settings::settings_nav_item_at
@@ -178,6 +179,7 @@ use @view::layout::git_log_panel_hit
 use @git::git_abs_path
 use @view::hit_target::HitTarget
 use @palette::PALETTE_PROJECT_REPLACE
+use @view::panels::palette::palette_input_clear_kind_at
 use @view::panels::palette::palette_input_kind_at
 use @view::panels::palette::palette_panel_contains
 use @view::panels::palette::palette_query_caret_at_x
@@ -1373,7 +1375,11 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                         changed = true
                     },
                     HitTarget::SettingsSearch => {
-                        if st.ed.settings_focus_search() {
+                        if st.ed.settings_search.len() > 0usize && settings_search_clear_hit(ww, wh, mx, my) {
+                            if st.ed.settings_search_set("") {
+                                changed = true
+                            }
+                        } else if st.ed.settings_focus_search() {
                             changed = true
                         }
                     },
@@ -1732,8 +1738,21 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                     let _ = st.ed.close_palette()
                     changed = true
                 } else {
+                    let clear_kind = palette_input_clear_kind_at(&st.ed, cur_w as f32, cur_h as f32, mx, my)
                     let input_kind = palette_input_kind_at(&st.ed, cur_w as f32, cur_h as f32, mx, my)
-                    if input_kind == 1i32 {
+                    if clear_kind == 1i32 {
+                        if st.ed.replace_field {
+                            st.ed.replace_field = false
+                        }
+                        if st.ed.palette_delete_all() {
+                            changed = true
+                        }
+                    } else if clear_kind == 2i32 {
+                        if st.ed.replace_text.len() > 0usize {
+                            st.ed.replace_text = ""
+                            changed = true
+                        }
+                    } else if input_kind == 1i32 {
                         if st.ed.palette_kind == PALETTE_PROJECT_REPLACE && st.ed.replace_field {
                             st.ed.replace_field = false
                             changed = true

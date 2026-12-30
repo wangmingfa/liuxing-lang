@@ -38,6 +38,8 @@ pub copy struct InputConfig {
     pub placeholder_color: Color,
     pub selection_bg: Color,
     pub icon_color: Color,
+    /// 内容非空时在输入框右侧显示清空按钮；默认 true，宿主可关闭。
+    pub clearable: bool,
 }
 
 /// 按主题生成输入框默认配置（贴主题 token 的中性样式，宿主可逐字段覆盖）。
@@ -62,6 +64,7 @@ pub fn input_config_theme(theme: &Theme): InputConfig {
         placeholder_color: theme.muted_foreground,
         selection_bg: theme.selection,
         icon_color: theme.muted_foreground,
+        clearable: true,
     }
 }
 
@@ -143,6 +146,11 @@ pub fn input_box_selected(
         kids.push(tw)
     } else {
         kids.push(Widget::text(Style::default().h(config.font_size), shown, config.font_size, color))
+    }
+    if text.len() > 0usize && config.clearable {
+        // 弹性占位把清空按钮推到输入框右侧；按钮只负责视觉，点击清空由宿主按同一几何接入。
+        kids.push(Widget::container(Style::default().w_fill(), Vec::new()))
+        kids.push(Widget::icon("close", config.icon_size).text_color(config.icon_color))
     }
     return Widget::container(style, kids)
 }

@@ -214,3 +214,5 @@ let tree = layout_widget(&page[0], 320.0f32, 200.0f32)
 - PDF 字体：Type3、TrueType（含复合字形）、Type0/CIDFontType2（Identity-H、CIDToGIDMap、/W、/DW）、CFF Type1C 简单字体轮廓（`/FontFile3`，含 OTTO 包装与 CID-keyed / CIDFontType0）。
 
 - **`input_box_selected` 选区高亮与 text-input Cmd+Backspace（2026-12-29）**：`form_control.lx::InputConfig` 增加 `selection_bg`，新增 `input_box_selected(...)` 用 rich text span 背景绘制选区（`input_box` 保持原签名与行为）；`event.lx::Shortcut` 增加 `backspace` 字段与 `command_backspace()`，`dispatch.lx::handle_text_editing`/`actions.lx::text_input_handles` 补齐 Cmd/Ctrl+Backspace（有选区删选区，单行无选区删全部，多行删到行首/上一词）；`stage8_text_input_more` 增加 `cmd_backspace=true` 回归，设计稿见 §7.204。
+
+- **输入框 `clearable` 清空按钮（2026-12-30）**：`form_control.lx::InputConfig` 新增 `clearable: bool`（默认 `true`），`input_box_selected` 在文本非空且开启时在右侧追加弹性占位与 `close` 图标（尺寸 `icon_size`、颜色 `icon_color`）；`form_control_demo` 增加默认值 / 非空子节点数 / `clearable=false` 断言，设计稿见 §7.205。
