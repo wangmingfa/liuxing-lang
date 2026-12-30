@@ -213,7 +213,17 @@ fn push_span_text(spans: &mut Vec<TextSpan>, text: str, color: Color) {
     }
 }
 
-fn file_highlight_spans(spans: &mut Vec<TextSpan>, text: str, query: str, base_color: Color, hl_color: Color) {
+fn push_span_highlight(spans: &mut Vec<TextSpan>, text: str, color: Color, bg: Color) {
+    if text.len() == 0usize {
+        return
+    }
+    let frag = ui`<span text="${text}" color="${color}" background="${bg}"/>`
+    for sp in frag {
+        spans.push(sp)
+    }
+}
+
+fn file_highlight_spans(spans: &mut Vec<TextSpan>, text: str, query: str, base_color: Color, hl_color: Color, hl_bg: Color) {
     if text.len() == 0usize {
         return
     }
@@ -251,15 +261,21 @@ fn file_highlight_spans(spans: &mut Vec<TextSpan>, text: str, query: str, base_c
             cur_match = matched
             first = false
         } else if matched != cur_match {
-            let color = if cur_match { hl_color } else { base_color }
-            push_span_text(&mut * spans, text[start..pos], color)
+            if cur_match {
+                push_span_highlight(&mut * spans, text[start..pos], hl_color, hl_bg)
+            } else {
+                push_span_text(&mut * spans, text[start..pos], base_color)
+            }
             start = pos
             cur_match = matched
         }
         pos = nxt
     }
-    let color = if cur_match { hl_color } else { base_color }
-    push_span_text(&mut * spans, text[start..], color)
+    if cur_match {
+        push_span_highlight(&mut * spans, text[start..], hl_color, hl_bg)
+    } else {
+        push_span_text(&mut * spans, text[start..], base_color)
+    }
 }
 
 /// Go to File 行：文件类型图标 + 文件名（高亮命中字符）+ 灰色相对目录（用选中底色而非 `>` 指示符）。
@@ -301,14 +317,15 @@ pub fn file_palette_row_widget(path: str, query: str, selected: bool, hovered: b
     let name_shown = ellipsize_px(name, name_room, fs)
 
     let mut name_spans: Vec<TextSpan> = Vec::new()
-    // 命中字符在选中/未选中行统一用主题前景色，非命中文件名压到 72% 形成对比；
-    // 不再按行状态切换 accent/foreground，避免第一行白色、后续行蓝色的不一致。
+    // 参考 WebStorm：命中字符不靠变色，而是加暖色背景块；选中/未选中行使用同一套高亮色，
+    // 非命中文件名在有查询时压到 72% 让命中背景更醒目。
     let mut base_color = theme.foreground
     if query.trim().len() > 0usize {
         base_color = theme.foreground.alpha(0.72f32)
     }
     let hl_color = theme.foreground
-    file_highlight_spans(&mut name_spans, name_shown, query, base_color, hl_color)
+    let hl_bg = theme.warning.alpha(0.36f32)
+    file_highlight_spans(&mut name_spans, name_shown, query, base_color, hl_color, hl_bg)
     let mut dir_spans: Vec<TextSpan> = Vec::new()
     if dir_shown.len() > 0usize {
         push_span_text(&mut dir_spans, dir_shown, theme.muted_foreground)
