@@ -2611,6 +2611,11 @@ fn main() {
         let mp0 = mb_plain.get_raw(mpx, 11i32)
         let mp1 = mb_sel.get_raw(mpx, 11i32)
         assert(mp0.0 != mp1.0 || mp0.1 != mp1.1 || mp0.2 != mp1.2 || mp0.3 != mp1.3)
+        // 选中字素间的等宽字距空隙也必须被高亮填满，不能出现竖条缝隙。
+        let mgx = (10.0f32 + mono_adv) as i32
+        let mg0 = mb_plain.get_raw(mgx, 11i32)
+        let mg1 = mb_sel.get_raw(mgx, 11i32)
+        assert(mg0.0 != mg1.0 || mg0.1 != mg1.1 || mg0.2 != mg1.2 || mg0.3 != mg1.3)
         // Spinner 自动轮转自检：frame=0 的 spinner 随绘制时钟切换高亮点。
         let mut sp_kids: Vec<Widget> = Vec::new()
         sp_kids.push(Widget::spinner(24.0f32))

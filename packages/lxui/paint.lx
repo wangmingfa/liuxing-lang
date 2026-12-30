@@ -1973,7 +1973,16 @@ fn paint_text_selection(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, wra
             let gs0 = starts[idx]
             let gs1 = starts[idx + 1]
             if gs1 > sel_start && gs0 < sel_end {
-                let hr = Rect::new(text_lx + offs[idx - line.start], y, adv, lh)
+                // 选中字素与下一个选中字素之间也要覆盖字距，避免等宽/自定义字距下选区出现竖向缝隙。
+                let mut cell_w = adv
+                if spacing > 0.0f32 && idx + 1usize < line.end {
+                    let next_start = starts[idx + 1]
+                    let next_end = starts[idx + 2]
+                    if next_end > sel_start && next_start < sel_end {
+                        cell_w = cell_w + spacing * scale
+                    }
+                }
+                let hr = Rect::new(text_lx + offs[idx - line.start], y, cell_w, lh)
                 fill_rounded_rect(&mut * bmp, &hr, 0.0f32, color)
             }
             k = k + 1
