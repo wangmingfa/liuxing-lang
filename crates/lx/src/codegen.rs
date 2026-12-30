@@ -36925,7 +36925,18 @@ static void __N___clear(__N__ *m) {
             let tmp = format!("__tup{}", self.block_id);
             let _ = writeln!(s, "{}{} {} = {};", self.indent(), t.c(), tmp, e);
             let indent = self.indent();
-            let (conds, binds) = self.bind_pat_at(&pat, &t, &tmp, &indent, st.span);
+            // 引用上的解构先解引用到值，字段按结构体/元组本身读取（与 match 一致）
+            let pat_ty = if matches!(t, CTy::Ref(..)) {
+                t.deref()
+            } else {
+                t.clone()
+            };
+            let pat_val = if matches!(t, CTy::Ref(..)) {
+                format!("(*{tmp})")
+            } else {
+                tmp.clone()
+            };
+            let (conds, binds) = self.bind_pat_at(&pat, &pat_ty, &pat_val, &indent, st.span);
             if !conds.is_empty() {
                 self.err(
                     "LX0251",

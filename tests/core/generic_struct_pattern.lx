@@ -1,0 +1,103 @@
+// tests/core/generic_struct_pattern.lx：泛型具名结构体模式回归。
+// 覆盖按匹配类型实参替换字段类型、多实例化、嵌套泛型字段、.. 剩余字段、
+// match/let/if is、&/&mut 引用解构、跨模块限定路径与移动/拷贝字段。
+struct Point<T> {
+    x: T,
+    y: T,
+}
+
+struct Pair<A, B> {
+    first: A,
+    second: B,
+}
+
+struct Boxed<T> {
+    value: T,
+}
+
+struct Outer<T> {
+    inner: Boxed<T>,
+    tag: i32,
+}
+
+mod geo {
+    pub struct Wrapped<T> {
+        pub value: T,
+    }
+}
+
+fn sum_point(p: Point<i32>): i32 {
+    match p {
+        Point { x, y } => x + y,
+    }
+}
+
+fn first_pair_str(p: Pair<str, i32>): str {
+    match p {
+        Pair { first, .. } => first,
+    }
+}
+
+fn unbox<T>(b: Boxed<T>): T {
+    match b {
+        Boxed { value } => value,
+    }
+}
+
+fn nested(o: Outer<i32>): i32 {
+    let Outer { inner: Boxed { value }, tag } = o
+    return value + tag
+}
+
+fn ref_point(p: &Point<i32>): i32 {
+    match p {
+        Point { x, .. } => x,
+    }
+}
+
+fn mut_point_let(p: &mut Point<i32>): i32 {
+    let Point { x, .. } = p
+    return x
+}
+
+fn take_vec(b: Boxed<Vec<i32>>): usize {
+    let Boxed { value } = b
+    return value.len()
+}
+
+fn take_wrapped(w: geo::Wrapped<i32>): i32 {
+    match w {
+        geo::Wrapped { value } => value + 1,
+    }
+}
+
+fn main() {
+    println(sum_point(Point { x: 10, y: 20 }))
+    println(first_pair_str(Pair { first: "abc", second: 7 }))
+    println(unbox(Boxed { value: 42 }))
+    println(unbox(Boxed { value: "hi" }))
+
+    let mut v: Vec<i32> = Vec::new()
+    v.push(1)
+    v.push(2)
+    v.push(3)
+    println(take_vec(Boxed { value: v }))
+
+    let o: Outer<i32> = Outer { inner: Boxed { value: 5 }, tag: 3 }
+    println(nested(o))
+
+    let q = Point { x: 4, y: 6 }
+    if q is Point { x, y } && x > 1 {
+        println(x + y)
+    }
+
+    let mut p = Point { x: 8, y: 9 }
+    println(ref_point(&p))
+    println(mut_point_let(&mut p))
+
+    println(take_wrapped(geo::Wrapped { value: 41 }))
+
+    let pair = (7, 8)
+    let (ta, tb) = &pair
+    println(ta + tb)
+}

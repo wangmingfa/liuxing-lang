@@ -11380,29 +11380,63 @@ impl Checker {
         borrowed: bool,
     ) {
         let name = path.last().cloned().unwrap_or_default();
+        let pat_disp = path.join("::");
         let dty = strip_ref(ty);
         let was_borrowed = matches!(ty, Ty::Ref { .. }) || borrowed;
         // 字段表：普通 struct，或枚举的具名字段变体（`Color::Red { r, g, b }`）
-        let fdefs: Vec<(String, Ty)> = if let Some(info) = self.structs.get(&name).cloned() {
-            match dty {
-                Ty::Named { name: tn, .. } if *tn == name => {}
-                Ty::Error => {}
+        let struct_key = if path.len() > 1 {
+            self.path_keys(path)
+                .into_iter()
+                .find(|k| self.structs.contains_key(k))
+        } else {
+            self.struct_key_of(&name)
+        };
+        let fdefs: Vec<(String, Ty)> = if let Some(skey) = struct_key {
+            let info = self.structs.get(&skey).cloned().unwrap_or_default();
+            let bound = match &dty {
+                Ty::Named { name: tn, args } => {
+                    let matched_key = if self.structs.contains_key(tn) {
+                        Some(tn.clone())
+                    } else {
+                        self.struct_key_of(tn)
+                    };
+                    if matched_key.as_deref() != Some(skey.as_str()) {
+                        self.err(
+                            "LX0241",
+                            format!("结构体模式 `{pat_disp}` 不能用于 {}", dty.render()),
+                        );
+                        return;
+                    }
+                    bind_generic(&info.generics, args)
+                }
+                Ty::Error => HashMap::new(),
                 other => {
                     self.err(
                         "LX0241",
-                        format!("结构体模式 `{name}` 不能用于 {}", other.render()),
+                        format!("结构体模式 `{pat_disp}` 不能用于 {}", other.render()),
                     );
                     return;
                 }
-            }
+            };
             info.fields
+                .into_iter()
+                .map(|(n, t)| (n, subst_ty(&t, &bound)))
+                .collect()
         } else if let Some((ename, vname)) = self.struct_pat_variant_target(path, &dty) {
             // 短名兜底：`Ordering::Less` 在 core 模块里
             let ekey = self.enum_key_of(&ename);
-            match dty {
-                Ty::Named { name: tn, .. }
-                    if *tn == ename || ekey.as_deref() == Some(tn.as_str()) => {}
-                Ty::Error => {}
+            let bound = match dty {
+                Ty::Named { name: tn, args }
+                    if *tn == ename || ekey.as_deref() == Some(tn.as_str()) =>
+                {
+                    let generics = ekey
+                        .as_deref()
+                        .and_then(|k| self.enums.get(k))
+                        .map(|i| i.generics.clone())
+                        .unwrap_or_default();
+                    bind_generic(&generics, &args)
+                }
+                Ty::Error => HashMap::new(),
                 other => {
                     self.err(
                         "LX0241",
@@ -11410,13 +11444,16 @@ impl Checker {
                     );
                     return;
                 }
-            }
+            };
             match ekey
                 .and_then(|k| self.enums.get(&k))
                 .map(|i| i.variants.clone())
             {
                 Some(vs) => match vs.iter().find(|(n, _)| *n == vname) {
-                    Some((_, VarFields::Struct(fs))) => fs.clone(),
+                    Some((_, VarFields::Struct(fs))) => fs
+                        .iter()
+                        .map(|(n, t)| (n.clone(), subst_ty(t, &bound)))
+                        .collect(),
                     Some(_) => {
                         self.err("LX0209", format!("`{ename}::{vname}` 没有具名字段载荷"));
                         return;
@@ -11475,7 +11512,7 @@ impl Checker {
                     .join("、");
                 self.err(
                     "LX0241",
-                    format!("结构体模式 `{name}` 缺少字段 {list}；不想逐个处理可在末尾写 `..`"),
+                    format!("结构体模式 `{pat_disp}` 缺少字段 {list}；不想逐个处理可在末尾写 `..`"),
                 );
             }
         }
@@ -25211,7 +25248,7 @@ impl Checker {
         }
         if let Some(info) = self.struct_of(name) {
             let info = info.clone();
-            let bound = bind_generic(&info.generics, args);
+            let bound = bind_generic(&info.generics, &args);
             return info
                 .fields
                 .iter()
@@ -25219,7 +25256,7 @@ impl Checker {
         }
         if let Some(info) = self.enum_of(name) {
             let info = info.clone();
-            let bound = bind_generic(&info.generics, args);
+            let bound = bind_generic(&info.generics, &args);
             let payloads: Vec<Ty> = info
                 .variants
                 .iter()
@@ -25275,7 +25312,7 @@ impl Checker {
                 };
                 if let Some(info) = self.struct_of(name) {
                     let info = info.clone();
-                    let bound = bind_generic(&info.generics, args);
+                    let bound = bind_generic(&info.generics, &args);
                     for (fname, ft) in &info.fields {
                         let ft = subst_ty(ft, &bound);
                         if let Some(v) = self.share_violation(&ft) {
@@ -25286,7 +25323,7 @@ impl Checker {
                 }
                 if let Some(info) = self.enum_of(name) {
                     let info = info.clone();
-                    let bound = bind_generic(&info.generics, args);
+                    let bound = bind_generic(&info.generics, &args);
                     for (vname, vf) in &info.variants {
                         let payloads: Vec<Ty> = match vf {
                             VarFields::Unit => Vec::new(),
