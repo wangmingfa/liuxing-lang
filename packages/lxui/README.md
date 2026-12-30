@@ -231,3 +231,4 @@ let tree = layout_widget(&page[0], 320.0f32, 200.0f32)
 - **gallery 表单示例控件可交互（2026-12-30）**：`examples/gallery_demo/main.lx` 为复选框、单选框、开关示例接入 `GalleryState` 状态与显式 key 命中（整行可点击，含标签），由 `gallery_on_event` 鼠标按下/抬起切换状态并重绘，不再只是静态快照；`--verify` 增加复选框点击切换断言。
 - **修复运行时鼠标事件时间恒为 0（2026-12-30）**：`app_runtime.lx` 新增 `event_time_seconds()`，把宿主 Move/Press/Release 注入为 lxui `Event` 时使用真实单调时钟秒数，修复因 `Event.time` 恒为 0 导致同一文本节点重复单击被误判为双击/三击而选中多字符的问题；补充 `gallery_demo -- --verify` 独立单击折叠选区断言。
 - **gallery 全量控件交互化（2026-12-30）**：`examples/gallery_demo/main.lx` 的表单/选择/日期/导航/折叠/列表/表格/树/分页/弹层/菜单/自绘/进度等预览全部接入 `GalleryState` 状态驱动与显式 key 命中（滑块拖动、日历网格点击、弹窗关闭/重开、文本输入键盘编辑等），预览卡展示交互反馈；`item_at` 通过 `interactive_lx_code` 为各交互控件追加 LX 状态与事件片段，代码展示与复制内容同步包含。
+- **按钮组选中态样式修复（2026-12-30）**：`toggle_group` 子项清零自身圆角并由 `paint_toggle` 的组内分支绘制为外框内整段平铺浅色高亮（inset 2px、圆角 4px），不再叠加独立胶囊描边与外扩焦点环；独立 toggle 样式不变。

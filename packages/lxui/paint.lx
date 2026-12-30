@@ -4641,42 +4641,70 @@ fn paint_toggle(bmp: &mut Bitmap, rect: &Rect, on: bool, label: str, w: &Widget,
     if rect.is_empty() {
         return
     }
-    let rad = (6.0f32 * scale).min(rect.height / 2.0f32)
     let interactive = !w.disabled
     let hovered = interactive && w.hovered
     let pressed = interactive && w.pressed
-    let mut bg = Color::transparent()
+    // toggle_group 会把子项圆角清零；组内子项不再各自描边/画胶囊外环，
+    // 选中态改为组外框内的整段平铺浅色高亮，避免与外框、分隔线和焦点环叠成双层轮廓。
+    let grouped = w.style.radius.top_left == 0.0f32 && w.style.radius.top_right == 0.0f32 && w.style.radius.bottom_right == 0.0f32 && w.style.radius.bottom_left == 0.0f32
     let mut fg = theme.muted_foreground
-    let mut border = theme.border
-    if on {
-        // 选中态是浅色语义填充 + 强调色文字/勾选标记，与实心主按钮区分。
-        let alpha = if pressed {
-            0.30f32
+    if grouped {
+        let inset = 2.0f32 * scale
+        let inner = Rect::new(rect.x + inset, rect.y + inset, rect.width - inset * 2.0f32, rect.height - inset * 2.0f32)
+        if on {
+            let alpha = if pressed {
+                0.28f32
+            } else if hovered {
+                0.22f32
+            } else {
+                0.16f32
+            }
+            fill_rounded_rect(&mut * bmp, &inner, 4.0f32 * scale, theme.accent.alpha(alpha))
+            fg = theme.accent
+        } else if pressed {
+            fill_rounded_rect(&mut * bmp, &inner, 4.0f32 * scale, theme.foreground.alpha(0.08f32))
+            fg = theme.foreground
         } else if hovered {
-            0.24f32
-        } else {
-            0.16f32
+            fill_rounded_rect(&mut * bmp, &inner, 4.0f32 * scale, theme.foreground.alpha(0.05f32))
+            fg = theme.foreground
         }
-        bg = theme.accent.alpha(alpha)
-        fg = theme.accent
-        border = theme.accent.alpha(if hovered || pressed { 0.75f32 } else { 0.45f32 })
-    } else if pressed {
-        bg = theme.foreground.alpha(0.10f32)
-        fg = theme.foreground
-        border = theme.border_strong
-    } else if hovered {
-        bg = theme.foreground.alpha(0.05f32)
-        fg = theme.foreground
-        border = theme.border_strong
-    }
-    if bg.a > 0.0f32 {
-        fill_rounded_rect(&mut * bmp, rect, rad, bg)
-    }
-    stroke_box(&mut * bmp, rect, &Corners::all(rad), 1.0f32 * scale, border)
-    if interactive && w.focused {
-        let wr = 2.0f32 * scale
-        let grown = Rect::new(rect.x - wr, rect.y - wr, rect.width + wr * 2.0f32, rect.height + wr * 2.0f32)
-        stroke_box(&mut * bmp, &grown, &Corners::all(rad + wr), wr, theme.accent.alpha(0.55f32))
+        if interactive && w.focused {
+            stroke_box(&mut * bmp, &inner, &Corners::all(4.0f32 * scale), 1.5f32 * scale, theme.accent.alpha(0.55f32))
+        }
+    } else {
+        let rad = (6.0f32 * scale).min(rect.height / 2.0f32)
+        let mut bg = Color::transparent()
+        let mut border = theme.border
+        if on {
+            // 选中态是浅色语义填充 + 强调色文字/勾选标记，与实心主按钮区分。
+            let alpha = if pressed {
+                0.30f32
+            } else if hovered {
+                0.24f32
+            } else {
+                0.16f32
+            }
+            bg = theme.accent.alpha(alpha)
+            fg = theme.accent
+            border = theme.accent.alpha(if hovered || pressed { 0.75f32 } else { 0.45f32 })
+        } else if pressed {
+            bg = theme.foreground.alpha(0.10f32)
+            fg = theme.foreground
+            border = theme.border_strong
+        } else if hovered {
+            bg = theme.foreground.alpha(0.05f32)
+            fg = theme.foreground
+            border = theme.border_strong
+        }
+        if bg.a > 0.0f32 {
+            fill_rounded_rect(&mut * bmp, rect, rad, bg)
+        }
+        stroke_box(&mut * bmp, rect, &Corners::all(rad), 1.0f32 * scale, border)
+        if interactive && w.focused {
+            let wr = 2.0f32 * scale
+            let grown = Rect::new(rect.x - wr, rect.y - wr, rect.width + wr * 2.0f32, rect.height + wr * 2.0f32)
+            stroke_box(&mut * bmp, &grown, &Corners::all(rad + wr), wr, theme.accent.alpha(0.55f32))
+        }
     }
     let fsize = if w.control_size == 1u8 {
         12.0f32

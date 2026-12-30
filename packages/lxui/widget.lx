@@ -2051,9 +2051,18 @@ impl Widget {
     }
 
     /// 切换按钮组（`toggle-group`），水平容器；paint 画圆角外框与竖分隔线。
+    /// 子 toggle 清零自身圆角，由组负责外框，选中态以整段平铺高亮呈现而非内嵌胶囊。
     fn toggle_group(children: Vec<Widget>): Widget {
         let style = Style::row().rounded(6.0f32)
-        return Widget::new(style, Content::ToggleGroup, children)
+        let n = children.len()
+        let mut out = children
+        let mut i: usize = 0usize
+        while i < n {
+            let cs = out[i].style.dup().rounded(0.0f32)
+            out[i].style = cs
+            i = i + 1usize
+        }
+        return Widget::new(style, Content::ToggleGroup, out)
     }
 
     /// 复选框（`checkbox`），简化：使用 Check 变体。
