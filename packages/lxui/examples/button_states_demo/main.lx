@@ -13,6 +13,7 @@ use lxui::event::MouseButton
 use lxui::event::push_key
 use lxui::layout::layout_widget_themed
 use lxui::paint::render_widget
+use lxui::paint::set_paint_time_ms
 use lxui::style::Style
 use lxui::theme::Theme
 use lxui::widget::Widget
@@ -178,6 +179,16 @@ fn main() {
     check(diff_count(&load0, &primary_solid) > 0, "loading draws loader")
     check(diff_count(&load0, &load_h) == 0, "loading ignores hover")
     check(diff_count(&load0, &load_f) == 0, "loading ignores focus")
+    // loading 指示器随绘制时钟旋转（同一按钮不同相位像素不同）。
+    set_paint_time_ms(0i64)
+    let load_t0 = render_btn(Widget::button("按钮", "primary").loading(true), &theme)
+    set_paint_time_ms(225i64)
+    let load_t1 = render_btn(Widget::button("按钮", "primary").loading(true), &theme)
+    set_paint_time_ms(450i64)
+    let load_t2 = render_btn(Widget::button("按钮", "primary").loading(true), &theme)
+    check(diff_count(&load_t0, &load_t1) > 0, "loading spinner rotates phase 1")
+    check(diff_count(&load_t1, &load_t2) > 0, "loading spinner rotates phase 2")
+    set_paint_time_ms(0i64)
 
     // 4. 尺寸档位与 icon-only/circle 方形跟随控件高度。
     let ts = Theme::light()

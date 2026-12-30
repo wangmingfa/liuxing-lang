@@ -3878,6 +3878,67 @@ fn paint_time_input(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str, 
     stroke_line(&mut * bmp, &Point::new(cx, cy), &Point::new(cx + r * 0.5f32, cy), 1.5f32 * scale, theme.muted_foreground)
 }
 
+/// 绘制时钟（毫秒）：由统一运行时每帧写入，用于 loading 按钮等自带动画的控件。
+let mut g_paint_time_ms: i64 = 0i64
+
+/// 设置当前绘制时间（毫秒），供 `paint_button` loading 旋转动画取相位。
+pub fn set_paint_time_ms(ms: i64) {
+    g_paint_time_ms = ms
+}
+
+/// 当前绘制时间（毫秒）。
+pub fn paint_time_ms(): i64 {
+    return g_paint_time_ms
+}
+
+fn paint_button_spinner(bmp: &mut Bitmap, rect: &Rect, color: Color, scale: f32) {
+    let side = if rect.width < rect.height { rect.width } else { rect.height }
+    if side <= 0.0f32 {
+        return
+    }
+    let cx = rect.x + rect.width / 2.0f32
+    let cy = rect.y + rect.height / 2.0f32
+    let mut sw = 1.8f32 * scale
+    if sw > side * 0.28f32 {
+        sw = side * 0.28f32
+    }
+    let rad = (side - sw) * 0.5f32
+    if rad <= 0.0f32 {
+        return
+    }
+    let cycle = 900i64
+    let mut phase_ms = g_paint_time_ms % cycle
+    if phase_ms < 0i64 {
+        phase_ms = phase_ms + cycle
+    }
+    let start = (phase_ms as f32 / cycle as f32) * 360.0f32
+    let sweep = 270.0f32
+    let segs = 28i32
+    let mut prev_x = 0.0f32
+    let mut prev_y = 0.0f32
+    let mut started = false
+    let mut i = 0i32
+    while i <= segs {
+        let deg = start + sweep * (i as f32) / (segs as f32)
+        let ang = deg * PI_F / 180.0f32
+        let px = cx + cos_f(ang) * rad
+        let py = cy + sin_f(ang) * rad
+        if started {
+            stroke_line(&mut * bmp, &Point::new(prev_x, prev_y), &Point::new(px, py), sw, color)
+        }
+        prev_x = px
+        prev_y = py
+        started = true
+        i = i + 1i32
+    }
+    // 圆头端点（与 Naive UI 旋转弧线一致）。
+    let cap = sw * 0.5f32
+    let a0 = start * PI_F / 180.0f32
+    fill_circle(&mut * bmp, &Point::new(cx + cos_f(a0) * rad, cy + sin_f(a0) * rad), cap, color)
+    let a1 = (start + sweep) * PI_F / 180.0f32
+    fill_circle(&mut * bmp, &Point::new(cx + cos_f(a1) * rad, cy + sin_f(a1) * rad), cap, color)
+}
+
 struct ButtonLook {
     bg: Color
     hover_bg: Color
@@ -4126,7 +4187,7 @@ fn paint_button(bmp: &mut Bitmap, rect: &Rect, label: str, variant: str, icon: s
     if w.loading {
         glyph = "loader"
     }
-    let mut has_glyph = false
+    let mut has_glyph = w.loading
     if glyph.len() > 0 {
         has_glyph = has_icon(glyph)
     }
@@ -4144,7 +4205,11 @@ fn paint_button(bmp: &mut Bitmap, rect: &Rect, label: str, variant: str, icon: s
         let ix = rect.x + (rect.width - side) / 2.0f32
         let iy = rect.y + (rect.height - side) / 2.0f32
         let ir = Rect::new(ix, iy, side, side)
-        let _ = paint_icon(&mut * bmp, &ir, glyph, look.fg)
+        if w.loading {
+            paint_button_spinner(&mut * bmp, &ir, look.fg, scale)
+        } else {
+            let _ = paint_icon(&mut * bmp, &ir, glyph, look.fg)
+        }
         return
     }
     let ty = rect.y + (rect.height - text_h) / 2.0f32
@@ -4166,7 +4231,11 @@ fn paint_button(bmp: &mut Bitmap, rect: &Rect, label: str, variant: str, icon: s
         }
         let iy = rect.y + (rect.height - side) / 2.0f32
         let ir = Rect::new(start, iy, side, side)
-        let _ = paint_icon(&mut * bmp, &ir, glyph, look.fg)
+        if w.loading {
+            paint_button_spinner(&mut * bmp, &ir, look.fg, scale)
+        } else {
+            let _ = paint_icon(&mut * bmp, &ir, glyph, look.fg)
+        }
         let tr = Rect::new(start + side + gap, ty, tw, text_h)
         paint_text_styled(&mut * bmp, &tr, label, fsize, look.fg, false, 0u32, &Align::Start, scale, 0.0f32, 0.0f32, weight, false, false)
         return

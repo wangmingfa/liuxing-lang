@@ -36,8 +36,10 @@ use @transition::transition_state_dup
 use @transition::transition_state_new
 use @layout::build_frame_themed
 use @paint::render_widget
+use @paint::set_paint_time_ms
 use @theme::Theme
 use @theme::ThemeRuntime
+use @widget::Content
 use @widget::Widget
 use lx::hot::HotState
 use lxpf::input::EVENT_FOCUS
@@ -322,6 +324,7 @@ struct RuntimeSlot {
     transition: TransitionState,
     prev_view: Widget?,
     frame_bmp: Bitmap,
+    animating: bool,
     window_title: str,
     window_width: i32,
     window_height: i32,
@@ -397,6 +400,7 @@ fn register_app<S: HotState>(
         transition: transition_state_new(),
         prev_view: None,
         frame_bmp: Bitmap::new(0, 0),
+        animating: false,
         window_title: title,
         window_width: cfg_w,
         window_height: cfg_h,
@@ -498,6 +502,27 @@ pub fn push_event(ev: Event) {
     g_slots[0].events.push(ev)
 }
 
+/// 是否存在需要持续刷新绘制的控件（当前为 loading 按钮的旋转指示器）。
+fn widget_has_spinner_animation(w: &Widget): bool {
+    match &w.content {
+        Content::Button { .. } => {
+            if w.loading {
+                return true
+            }
+        }
+        _ => {}
+    }
+    let n = w.children.len()
+    let mut i: usize = 0
+    while i < n {
+        if widget_has_spinner_animation(&w.children[i]) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
 /// 运行一帧：构建 → 派发 → 稳定重建 → 绘制为预乘 RGBA8 位图。
 /// `now_ms` 驱动框架 HUD 的 FPS 采样；开启 HUD 时在右上角叠加不挤压布局的浮层。
 fn render_slot_into(slot: &mut RuntimeSlot, now_ms: i64) {
@@ -511,6 +536,7 @@ fn render_slot_into(slot: &mut RuntimeSlot, now_ms: i64) {
     let hud_on = slot.hud_enabled
     let custom = slot.app.render_custom_into(slot.width, slot.height, sc_custom, now_ms, theme_custom, hud_custom, hud_on, &mut slot.frame_bmp)
     if custom {
+        g_slots[0].animating = false
         return
     }
     let mut ctx = BuildCtx::new(slot.width, slot.height)
@@ -534,6 +560,8 @@ fn render_slot_into(slot: &mut RuntimeSlot, now_ms: i64) {
     let final_pair = build_frame_themed(&mut ctx, &mut slot.app, &mut slot.theme, build_dyn_app)
     let mut final_root = final_pair.0
     let final_tree = final_pair.1
+    let animating = widget_has_spinner_animation(&final_root)
+    set_paint_time_ms(now_ms)
     let theme = slot.theme.theme()
     let bg = theme.background
     let mut sc = slot.scale
@@ -548,6 +576,7 @@ fn render_slot_into(slot: &mut RuntimeSlot, now_ms: i64) {
         None => {}
     }
     let _ = apply_transitions(&mut slot.transition, &mut prev, &mut final_root, now_ms, true)
+    slot.animating = animating
     if slot.hud_enabled {
         let mut kids: Vec<Widget> = Vec::new()
         kids.push(final_root)
@@ -725,7 +754,7 @@ fn run_window_loop(cfg: WindowConfig) {
     while running {
         let now = monotonic_ms()
         let tick_res = g_slots[0].app.on_tick(now)
-        if tick_res.redraw {
+        if tick_res.redraw || g_slots[0].animating {
             render_needed = true
         }
         if tick_res.quit {
@@ -738,12 +767,18 @@ fn run_window_loop(cfg: WindowConfig) {
         if wait_ms > 100 {
             wait_ms = 100
         }
+        if g_slots[0].animating && wait_ms > 16 {
+            wait_ms = 16
+        }
         if running && render_needed {
             render_slot_into(&mut g_slots[0], monotonic_ms())
             let bw = g_slots[0].frame_bmp.width
             let bh = g_slots[0].frame_bmp.height
             let _ = present_frame_rgba(window, &g_slots[0].frame_bmp.pixels[..], bw, bh, bw * 4)
             render_needed = false
+            if g_slots[0].animating && wait_ms > 16 {
+                wait_ms = 16
+            }
         }
         let mut ev = EVENT_NONE
         if running {
