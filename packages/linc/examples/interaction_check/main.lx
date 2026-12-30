@@ -3182,6 +3182,9 @@ fn check_theme_config() {
     assert(syntax_color_is(t_dark.accent_active.r, t_dark.accent_active.g, t_dark.accent_active.b, 0x1c6fe0))
     assert(syntax_color_is(t_dark.ring.r, t_dark.ring.g, t_dark.ring.b, 0x2684ff))
     assert(syntax_color_is(t_dark.selection.r, t_dark.selection.g, t_dark.selection.b, 0x2684ff))
+    // 暗色控件边框提亮：默认按钮与多行文本框基础边框更清晰，hover 强边框同步一档。
+    assert(syntax_color_is(t_dark.border.r, t_dark.border.g, t_dark.border.b, 0x3f3f46))
+    assert(syntax_color_is(t_dark.border_strong.r, t_dark.border_strong.g, t_dark.border_strong.b, 0x52525b))
     assert(theme_for("bogus").background.r == t_dark.background.r)
     // 行号两档配色：普通行暗灰、当前行白色（亮色主题当前行改为深色前景），三套主题均保持明显两档差异。
     let gd = gutter_text_color(THEME_DARK)

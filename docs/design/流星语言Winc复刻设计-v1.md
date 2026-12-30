@@ -1738,3 +1738,8 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 - **调整**：`packages/linc/theme.lx` 新增 `dark_theme()`，在 `Theme::dark()` 基础上把暗色主色从 `#3b82f6`（深灰面板上偏暗发闷）改为亮蓝 `#2684FF`，同步 `accent_hover=#4a97ff`、`accent_active=#1c6fe0`、`ring=#2684FF@40%`、`selection=#2684FF@32%`；亮色主题与高对比度主题保持不变。
 - **回归**：`interaction_check::check_theme_config` 增加暗色主色/hover/active/ring/selection 颜色断言；验证 `lx check packages/linc --verify-output` 86 passed、`interaction_check=ok`。
+
+## 141. 2026-12-30 暗色默认按钮与多行文本框边框提亮
+
+- **调整**：`packages/linc/theme.lx::dark_theme()` 把暗色 `border` 从 `#2e2e33` 提亮为 `#3f3f46`、`border_strong` 从 `#46464e` 提亮为 `#52525b`。lxui 默认按钮与多行文本框（`paint.lx::button_look` / `paint_input_box_state`）基础边框使用 `theme.border`，提亮后轮廓更清晰，hover/active 强边框同步提亮一档；亮色与高对比度主题保持不变。
+- **回归**：`interaction_check::check_theme_config` 增加暗色 `border`/`border_strong` 颜色断言。

@@ -438,3 +438,5 @@ EAD
 - **Find in Files 超长单行搜索 OOM 修复（2026-12-30）**：用户搜索时内存溢出闪退（伴随 372ms 慢帧）。根因是压缩 JS/minified/生成文件等超长单行的命中预览在 `search_text_find` 每个命中都复制整行 `Vec<char>`（1.4MB 单行 × 2000 命中即数 GB），同时预览面板 `ff_fit_snippet` 每帧把整行转成 `Vec<char>`。修复：`find_preview_window` 改为直接构建窗口内最多 `max_chars+6` 个字符；新增 `clip_preview_line` 用字节偏移切片（ASCII 零分配、非 ASCII 按 UTF-8 步进）供 `Editor.find_files_refresh_preview` 把命中行与上下文行都裁剪到 120/160 字符后存入 `preview_lines`；`interaction_check` 新增超长行命中预览/上下文裁剪断言。验证：1.4MB 单行、2000+ 命中文件无头搜索与截图正常，`lx check packages/linc --verify-output` 86 passed、`interaction_check=ok`、`lx fmt --check` 干净。
 
 - **暗色主题主色改为亮蓝（2026-12-30）**：`theme.lx::dark_theme()` 把暗色 `accent` 从 `#3b82f6` 调整为 `#2684FF`，并同步 `accent_hover=#4a97ff`/`accent_active=#1c6fe0`/`ring`/`selection`；亮色与高对比度主题不变，设计稿见 §140。
+
+- **暗色控件边框提亮（2026-12-30）**：`theme.lx::dark_theme()` 把暗色 `border` 从 `#2e2e33` 提亮为 `#3f3f46`、`border_strong` 从 `#46464e` 提亮为 `#52525b`，让默认按钮与多行文本框轮廓更清晰；`interaction_check::check_theme_config` 同步断言，亮色与高对比度主题不变，设计稿见 §141。
