@@ -201,6 +201,7 @@ lx — Liuxing 编译器（流星）
         --no-bundle      即使 lx.toml 声明了 [bundle] 也只构建、不打包（--emit-c/--c/--dev-module 自动跳过打包）
         若入口包 lx.toml 有 [bundle]，构建成功后按宿主 OS 自动生成 dmg / NSIS 安装器 exe / AppImage
         到 [bundle] out_dir（默认 <包根>/dist）；只支持宿主本机打包，跨目标请加 --no-bundle
+        声明 [bundle] 的包未给 -o 时，默认可执行文件也输出到该 out_dir（dist/<bin>，-o 优先）
         --split          每个模块单独出一个 .o 再链接（C14）：产物是
                          lx_rt.h/.c + lx_prog.h + 每模块一个 u_<模块>.c
                          与 --emit-c 同用时，--c <目录> 表示输出目录
@@ -2656,6 +2657,39 @@ fn prepare_bundle_for_build(
     Ok(Some(req))
 }
 
+/// 声明了 `[bundle]` 的包，`lx build` 未给 `-o` 时默认可执行产物也放进打包输出目录
+/// （`[bundle] out_dir`，默认 `<包根>/dist`），这样可执行文件、staging 与安装包都在同一
+/// 可被 `.gitignore` 的目录里；`-o` 显式指定时仍以 `-o` 为准。
+fn bundle_default_output(path: &str, target: Option<&str>) -> Option<String> {
+    let (root, _) = package_context(path)?;
+    let m = manifest::load_dir(&root).ok()?;
+    let cfg = m.bundle.as_ref()?;
+    let out_dir = if cfg.out_dir.trim().is_empty() {
+        paths::join(&root, "dist")
+    } else {
+        cfg.out_dir.clone()
+    };
+    let norm_entry = paths::normalize(path);
+    let bin_name = m
+        .bins
+        .iter()
+        .find(|b| paths::normalize(&b.path) == norm_entry)
+        .map(|b| b.name.clone())
+        .unwrap_or_else(|| {
+            std::path::Path::new(path)
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| m.name.clone())
+        });
+    let tgt = buildcfg::Target::resolve(target);
+    let file_name = if tgt.os == "windows" {
+        format!("{bin_name}.exe")
+    } else {
+        bin_name
+    };
+    Some(paths::join(&out_dir, &file_name))
+}
+
 /// 构建成功收尾时执行打包；成功打印产物路径，失败打印诊断并返回非零。
 fn run_bundle_stage(
     plan: Option<&lx_bundle::BundleRequest>,
@@ -3075,6 +3109,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     let _finish = BuildFinishGuard;
     let _build_lease = cachegc::lock_shared_build();
     let mut out: Option<String> = None; // -o：可执行文件名/路径
+    let mut explicit_out = false; // 是否由 -o/--out 显式指定
     let mut c_out: Option<String> = None; // --c：C 源码输出路径
     let mut emit_c = false; // 只吐 C，不编译
     let mut dev_module = false; // 热模块：链接为共享库并导出 #[export] 符号
@@ -3111,7 +3146,10 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
             "-o" | "--out" => {
                 i += 1;
                 match args.get(i) {
-                    Some(p) => out = Some(p.clone()),
+                    Some(p) => {
+                        out = Some(p.clone());
+                        explicit_out = true;
+                    }
                     None => {
                         note!("error: `-o` 需要一个可执行文件名");
                         return 2;
@@ -3249,6 +3287,21 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
             return 2;
         }
     };
+    // `[bundle]` 包默认把可执行文件也放进 out_dir（如 dist/linc），与 dmg/AppImage 等
+    // 安装包同目录；显式 `-o` 仍然优先。`--no-bundle` 只跳过打包，不改产物目录。
+    if !explicit_out && !run && !emit_c && !dev_module {
+        if let Some(default_out) = bundle_default_output(path, target.as_deref()) {
+            if let Some(parent) = std::path::Path::new(&default_out).parent() {
+                if !parent.as_os_str().is_empty() {
+                    if let Err(e) = std::fs::create_dir_all(parent) {
+                        note!("error: 无法创建输出目录 `{}`: {e}", parent.display());
+                        return 2;
+                    }
+                }
+            }
+            out = Some(default_out);
+        }
+    }
     let prebuilt_objs = match collect_prebuilt_objects(&man, target.as_deref()) {
         Ok(v) => v,
         Err(e) => {

@@ -124,7 +124,35 @@ fn no_bundle_skips_preflight_and_packaging() {
     let so = stdout(&out);
     assert!(so.contains("已生成可执行"), "stdout:\n{so}");
     assert!(!so.contains("已打包"), "stdout:\n{so}");
-    assert!(pkg.join("plain").is_file() || pkg.join("plain.exe").is_file());
+    // [bundle] 包未给 -o：默认可执行文件进入 out_dir（dist），包根不落产物
+    assert!(pkg.join("dist/plain").is_file() || pkg.join("dist/plain.exe").is_file());
+    assert!(!pkg.join("plain").exists() && !pkg.join("plain.exe").exists());
+}
+
+#[test]
+fn explicit_out_overrides_bundle_dist_default() {
+    let dir = temp_dir("explicit-out");
+    let pkg = dir.join("pkg");
+    write_pkg(
+        &pkg,
+        "[package]\nname = \"custom\"\nversion = \"0.1.0\"\n[[bin]]\nname = \"custom\"\npath = \"main.lx\"\n[bundle]\nname = \"Custom\"\n",
+        "fn main() {}\n",
+    );
+    let custom = dir.join("custom-bin");
+    let out = run_lx(
+        &dir,
+        &[
+            "build",
+            pkg.to_str().unwrap(),
+            "--no-bundle",
+            "-o",
+            custom.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert!(out.status.success(), "stderr:\n{}", stderr(&out));
+    assert!(custom.is_file());
+    assert!(!pkg.join("dist").exists());
 }
 
 #[test]
@@ -260,6 +288,11 @@ categories = ["Development", "IDE"]
     assert!(dmg.is_file(), "stdout:\n{so}\nstderr:\n{}", stderr(&out));
     assert!(so.contains("已打包"), "stdout:\n{so}");
     let staging = pkg.join("dist/.lx-bundle/macos");
+    assert!(
+        pkg.join("dist/hello").is_file(),
+        "可执行产物应落在 dist/hello"
+    );
+    assert!(!pkg.join("hello").exists(), "包根不应再留下 hello");
     let app = staging.join("Hello App.app");
     assert!(app.join("Contents/MacOS/hello").is_file());
     assert!(app.join("Contents/Resources/assets/data.txt").is_file());
