@@ -47,7 +47,9 @@ pub const TABS_TOP: f32 = 46.0f32
 pub const SIDEBAR_WIDTH: f32 = 200.0f32
 
 /// 侧栏可拖拽宽度范围与右侧主编辑区最小宽度（岛间隙拖拽约束）。
-pub const SIDEBAR_MIN_W: f32 = 140.0f32
+/// 最小 200 与默认宽度一致：需容纳 Source Control 提交区两个 84pt 按钮及间距/内边距
+/// （2*84 + 4 + 2*8 + 2*4 = 196），避免侧栏拖窄后按钮文字被裁切。
+pub const SIDEBAR_MIN_W: f32 = 200.0f32
 
 pub const SIDEBAR_MAX_W: f32 = 480.0f32
 
@@ -300,7 +302,7 @@ pub fn sidebar_progress(ed: &Editor): f32 {
     return p
 }
 
-/// 侧栏岛当前宽度：拖动岛间隙可调整，钳制在 140..480（默认 200）。
+/// 侧栏岛当前宽度：拖动岛间隙可调整，钳制在 200..480（默认 200）。
 pub fn sidebar_width(ed: &Editor): f32 {
     let mut w = ed.sidebar_width
     if w < SIDEBAR_MIN_W {

@@ -1743,3 +1743,9 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 - **调整**：`packages/linc/theme.lx::dark_theme()` 把暗色 `border` 从 `#2e2e33` 提亮为 `#3f3f46`、`border_strong` 从 `#46464e` 提亮为 `#52525b`。lxui 默认按钮与多行文本框（`paint.lx::button_look` / `paint_input_box_state`）基础边框使用 `theme.border`，提亮后轮廓更清晰，hover/active 强边框同步提亮一档；亮色与高对比度主题保持不变。
 - **回归**：`interaction_check::check_theme_config` 增加暗色 `border`/`border_strong` 颜色断言。
+
+## 142. 2026-12-30 侧栏最小宽度提高到 200
+
+- **问题**：侧栏最小宽度原为 140，Source Control 提交区两个固定宽度按钮按可用宽度等比收缩后仅约 56pt，「提交并推送」文字放不下被裁切。
+- **调整**：`packages/linc/view/layout.lx::SIDEBAR_MIN_W` 从 140 提高到 200（与默认宽度一致），可容纳 `2*84 + 4 + 2*8 + 2*4 = 196` 的提交按钮行与内边距；按钮固定宽度 84pt 不再在最小宽度下被压缩，亮色/暗色主题共用。同步更新侧栏尺寸注释。
+- **回归**：`interaction_check::check_scm_commit_panel` 在 `SIDEBAR_MIN_W` 下断言两个按钮仍保持 `SCM_COMMIT_BTN_W = 84pt`；验证 `lx check packages/linc --verify-output`、`interaction_check=ok`、`lx fmt --check`。

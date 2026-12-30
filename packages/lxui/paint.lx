@@ -1966,26 +1966,41 @@ fn paint_text_selection(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, wra
         }
         let offs = line_offsets(&gs, line.start, line.end, size, scale, spacing, rtl)
         let order = line_visual_order(&gs, line.start, line.end)
+        // 连续选中的字素合并成一个高亮矩形再绘制：逐字素绘制会因字距/标点挤压而相互重叠，
+        // 半透明选区色叠加后产生竖向深色条纹；整段高亮同时自然覆盖中间的字距与挤压空隙。
+        let mut run_on = false
+        let mut run_x0 = 0.0f32
+        let mut run_x1 = 0.0f32
         let mut k: usize = 0
         while k < order.len() {
             let idx = order[k]
             let adv = grapheme_advance(gs[idx], size, scale)
             let gs0 = starts[idx]
             let gs1 = starts[idx + 1]
+            let gx = text_lx + offs[idx - line.start]
             if gs1 > sel_start && gs0 < sel_end {
-                // 选中字素与下一个选中字素之间也要覆盖字距，避免等宽/自定义字距下选区出现竖向缝隙。
-                let mut cell_w = adv
-                if spacing > 0.0f32 && idx + 1usize < line.end {
-                    let next_start = starts[idx + 1]
-                    let next_end = starts[idx + 2]
-                    if next_end > sel_start && next_start < sel_end {
-                        cell_w = cell_w + spacing * scale
+                if run_on {
+                    if gx < run_x0 {
+                        run_x0 = gx
                     }
+                    if gx + adv > run_x1 {
+                        run_x1 = gx + adv
+                    }
+                } else {
+                    run_on = true
+                    run_x0 = gx
+                    run_x1 = gx + adv
                 }
-                let hr = Rect::new(text_lx + offs[idx - line.start], y, cell_w, lh)
+            } else if run_on {
+                let hr = Rect::new(run_x0, y, run_x1 - run_x0, lh)
                 fill_rounded_rect(&mut * bmp, &hr, 0.0f32, color)
+                run_on = false
             }
             k = k + 1
+        }
+        if run_on {
+            let hr = Rect::new(run_x0, y, run_x1 - run_x0, lh)
+            fill_rounded_rect(&mut * bmp, &hr, 0.0f32, color)
         }
         y = y + lh
         li = li + 1
@@ -2073,6 +2088,15 @@ fn paint_text_styled(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color:
     }
     let gs = graphemes(text)
     let lh = line_height_with(size, scale, line_h)
+    // 显式定制行高时把字号 em 盒在行盒内垂直居中（如代码块 20px 行高），文字不再贴着选区顶部；
+    // 未显式指定行高时保持既有默认行盒基线，避免改变现有界面文本的垂直位置。
+    let mut glyph_dy = 0.0f32
+    if line_h > 0.0f32 {
+        glyph_dy = (lh - fs) * 0.5f32
+        if glyph_dy < 0.0f32 {
+            glyph_dy = 0.0f32
+        }
+    }
     let (lines, truncated) = layout_lines_ex(&gs, size, scale, rect.width, wrap, sp, clamp)
     let ell = grapheme_advance("…", size, scale)
     let mut ell_w = ell
@@ -2099,6 +2123,7 @@ fn paint_text_styled(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color:
         }
         let offs = line_offsets(&gs, line.start, line.end, size, scale, sp, rtl)
         let order = line_visual_order(&gs, line.start, line.end)
+        let gy = y + glyph_dy
         let mut k: usize = 0
         while k < order.len() {
             let idx = order[k]
@@ -2134,7 +2159,7 @@ fn paint_text_styled(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color:
             if gi >= 0 {
                 let gw = glyph_cache[gi as usize].width
                 let gh = glyph_cache[gi as usize].height
-                paint_glyph_bitmap(&mut * bmp, x, y, adv, fs, gw, gh, &glyph_cache[gi as usize].alpha, color, shear, synth_bold, mir, glyph_cache[gi as usize].em_px, glyph_cache[gi as usize].baseline_px, cp as i32, glyph_cache[gi as usize].family, glyph_cache[gi as usize].weight)
+                paint_glyph_bitmap(&mut * bmp, x, gy, adv, fs, gw, gh, &glyph_cache[gi as usize].alpha, color, shear, synth_bold, mir, glyph_cache[gi as usize].em_px, glyph_cache[gi as usize].baseline_px, cp as i32, glyph_cache[gi as usize].family, glyph_cache[gi as usize].weight)
             } else if has_glyph(cp) {
                 let mut rows = if italic {
                     if bold_on { glyph_rows_italic_bold(cp) } else { glyph_rows_italic(cp) }
@@ -2146,17 +2171,17 @@ fn paint_text_styled(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color:
                 if mir {
                     rows = mirror_rows(rows)
                 }
-                paint_glyph(&mut * bmp, x, y, adv, fs, rows, color, false, false)
+                paint_glyph(&mut * bmp, x, gy, adv, fs, rows, color, false, false)
             } else {
-                paint_missing_glyph(&mut * bmp, x, y, adv, fs, scale, color, italic, bold_on)
+                paint_missing_glyph(&mut * bmp, x, gy, adv, fs, scale, color, italic, bold_on)
             }
             k = k + 1
         }
         if last_trunc {
             if rtl {
-                paint_ellipsis_w(&mut * bmp, lx, y, size, scale, color, ell_w)
+                paint_ellipsis_w(&mut * bmp, lx, gy, size, scale, color, ell_w)
             } else {
-                paint_ellipsis_w(&mut * bmp, lx + line.width - ell_w, y, size, scale, color, ell_w)
+                paint_ellipsis_w(&mut * bmp, lx + line.width - ell_w, gy, size, scale, color, ell_w)
             }
         }
         y = y + lh

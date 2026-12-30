@@ -440,3 +440,5 @@ EAD
 - **暗色主题主色改为亮蓝（2026-12-30）**：`theme.lx::dark_theme()` 把暗色 `accent` 从 `#3b82f6` 调整为 `#2684FF`，并同步 `accent_hover=#4a97ff`/`accent_active=#1c6fe0`/`ring`/`selection`；亮色与高对比度主题不变，设计稿见 §140。
 
 - **暗色控件边框提亮（2026-12-30）**：`theme.lx::dark_theme()` 把暗色 `border` 从 `#2e2e33` 提亮为 `#3f3f46`、`border_strong` 从 `#46464e` 提亮为 `#52525b`，让默认按钮与多行文本框轮廓更清晰；`interaction_check::check_theme_config` 同步断言，亮色与高对比度主题不变，设计稿见 §141。
+
+- **侧栏最小宽度提高避免提交按钮文字裁切（2026-12-30）**：`view/layout.lx::SIDEBAR_MIN_W` 从 140 提高到 200（与默认宽度一致），容纳 Source Control 提交区两个 84pt 按钮及间距/内边距；侧栏拖到最窄时「提交」「提交并推送」按钮不再被压缩裁字，`interaction_check` 增加最小宽度下按钮尺寸断言，设计稿见 §142。

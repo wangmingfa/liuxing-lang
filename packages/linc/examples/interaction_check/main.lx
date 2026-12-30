@@ -4689,6 +4689,11 @@ fn check_scm_commit_panel() {
     assert(SCM_COMMIT_BUTTON_H == 24.0f32 && SCM_COMMIT_BTN_W == 84.0f32)
     assert(b1.3 == SCM_COMMIT_BUTTON_H && b2.3 == SCM_COMMIT_BUTTON_H)
     assert(b1.0 == ix && b1.2 == SCM_COMMIT_BTN_W && b2.0 == ix + SCM_COMMIT_BTN_W + 4.0f32 && b2.2 == SCM_COMMIT_BTN_W)
+    // 侧栏缩到最小宽度时按钮仍保持完整 84pt，确保「提交并推送」文字不被裁切。
+    ed.sidebar_width = SIDEBAR_MIN_W
+    let (mb1, mb2) = scm_commit_button_rects(&ed, h)
+    assert(mb1.2 == SCM_COMMIT_BTN_W && mb2.2 == SCM_COMMIT_BTN_W)
+    ed.sidebar_width = SIDEBAR_WIDTH
     match hit_test_in_height(&ed, b1.0 + b1.2 * 0.5f32, b1.1 + b1.3 * 0.5f32, w, h) {
         HitTarget::ScmCommitButton => {},
         _ => { assert(false) },
@@ -9836,7 +9841,7 @@ fn check_island_gap_resize() {
     let gap_x2 = ISLAND_MARGIN + 260.0f32 + ISLAND_GAP * 0.5f32
     assert(island_gap_kind(&ed, gap_x2, gap_y, w, h) == 1i32)
     assert(island_gap_kind(&ed, gap_x, gap_y, w, h) == 0i32)
-    // 双向钳制：最小 140、最大受窗口宽度和 480 共同约束。
+    // 双向钳制：最小 200（容纳提交区按钮文字）、最大受窗口宽度和 480 共同约束。
     assert(resize_island_from_drag(&mut ed, 1i32, gap_x2, gap_y, -1000.0f32, gap_y, 260.0f32, w, h))
     assert(sidebar_width(&ed) == SIDEBAR_MIN_W)
     assert(resize_island_from_drag(&mut ed, 1i32, gap_x2, gap_y, 2000.0f32, gap_y, 260.0f32, w, h))

@@ -2616,6 +2616,15 @@ fn main() {
         let mg0 = mb_plain.get_raw(mgx, 11i32)
         let mg1 = mb_sel.get_raw(mgx, 11i32)
         assert(mg0.0 != mg1.0 || mg0.1 != mg1.1 || mg0.2 != mg1.2 || mg0.3 != mg1.3)
+        // 整段选区应是一次矩形填充：行顶背景逐列同色，不能在字素边界因半透明叠加变深。
+        let ru = mb_sel.get_raw(10i32, 10i32)
+        let rlim = (10.0f32 + 9.0f32 * (mono_adv + 1.0f32)) as i32
+        let mut rx = 11i32
+        while rx < rlim {
+            let rc = mb_sel.get_raw(rx, 10i32)
+            assert(rc.0 == ru.0 && rc.1 == ru.1 && rc.2 == ru.2 && rc.3 == ru.3)
+            rx = rx + 1i32
+        }
         // Spinner 自动轮转自检：frame=0 的 spinner 随绘制时钟切换高亮点。
         let mut sp_kids: Vec<Widget> = Vec::new()
         sp_kids.push(Widget::spinner(24.0f32))
