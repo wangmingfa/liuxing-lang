@@ -7,6 +7,7 @@
 
 use lx::hot::HotState
 use lxpf::input::EVENT_MOUSE
+use lxpf::input::EVENT_QUIT
 use lxpf::input::EVENT_SCROLL
 use lxpf::input::MOUSE_BUTTON_LEFT
 use lxpf::input::MOUSE_DOWN
@@ -1460,6 +1461,10 @@ fn gallery_view(ctx: &mut BuildCtx, s: &mut GalleryState, rt: &mut ThemeRuntime)
 }
 
 fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
+    if ev.kind == EVENT_QUIT {
+        // 交通灯关闭按钮 / Cmd+Q / 系统退出都经平台转成 EVENT_QUIT，由应用确认退出。
+        return EventOutcome { redraw: false, quit: true }
+    }
     if ev.kind == EVENT_MOUSE {
         if ev.mouse_kind == MOUSE_MOVE || ev.mouse_kind == MOUSE_DRAG {
             if s.drag_bar != 0 {
