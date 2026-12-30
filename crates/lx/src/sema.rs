@@ -697,6 +697,9 @@ struct Local {
     deferred_span: Option<Span>,
     /// 被闭包捕获的位置：值会被提升到托管堆，作用域退出不跑 `drop()`（W0111）
     captured_span: Option<Span>,
+    /// 同步原语的作用域 Guard（`Mutex::lock` / `RwLock::read|write` / `try_*` / `Condvar::wait*`
+    /// 的返回值）：只能作为当前作用域的临时句柄访问，不能复制、存储、返回或跨线程传递。
+    sync_guard: bool,
 }
 
 /// `or` 表达式探测阶段的轻量回滚快照：只保存表达式检查期间可能被改写的字段。
@@ -747,6 +750,7 @@ impl Local {
             closed_span: None,
             deferred_span: None,
             captured_span: None,
+            sync_guard: false,
         }
     }
 }
@@ -1025,6 +1029,15 @@ pub struct Checker {
     /// 正在检查 `drop()` 体（§8.1 P5）：此处的 move 检查用资源规范的 `E0301`，
     /// 而不是核心语言的 `LX0201`——两者的判定条件相同，只是分属两套编号
     in_drop_body: usize,
+    /// `Condvar::wait*` 的参数位置：允许把同步 Guard 作为参数移交（重新加锁后返回同一 Guard）。
+    guard_transfer: usize,
+    /// 正在求值方法接收者：允许通过只读 Guard 调用其底层值的方法（不视为复制 Guard）。
+    guard_receiver_read: bool,
+    /// 正在对引用局部量执行解引用读：`*g` 读的是 Guard 指向的值，不是复制 Guard 句柄。
+    guard_deref_read: bool,
+    /// 正在检查 `or` 展开出的合成 match：`Some(g) => g` 的返回值会把 Guard 交给
+    /// 外层 `let` 绑定，不算从 match 分支逃逸；外层 `let` 绑定后再标记 Guard。
+    desugar_or_depth: usize,
     /// async 上下文深度（§16 E0520；async fn 体检查期间 >0）
     in_async: usize,
     /// 当前是否在 `match` 分支模式里绑定模式（范围模式只允许出现在这里）
@@ -1888,6 +1901,10 @@ impl Checker {
             try_count: 0,
             raise_exit_count: 0,
             in_drop_body: 0,
+            guard_transfer: 0,
+            guard_receiver_read: false,
+            guard_deref_read: false,
+            desugar_or_depth: 0,
             in_async: 0,
             allow_range_pat: false,
             awaits_seen: 0,
@@ -6417,6 +6434,7 @@ impl Checker {
             closed_span: None,
             deferred_span: None,
             captured_span: None,
+            sync_guard: false,
         });
         if !name.is_empty() {
             self.scopes
@@ -6647,6 +6665,12 @@ impl Checker {
                 }
             }
         }
+        if captured && self.locals[idx].sync_guard {
+            self.err(
+                "E0510",
+                "同步 Guard 不能被子作用域或闭包捕获：它只在当前作用域有效，离开作用域会自动解锁；请把临界区收窄到当前作用域内完成",
+            );
+        }
         if captured && self.locals[idx].captured_span.is_none() {
             // §17.7：捕获即提升到托管堆，作用域退出不再有确定性析构（W0111）
             let ty = self.locals[idx].ty.clone();
@@ -6755,6 +6779,17 @@ impl Checker {
         };
         match kind {
             AccessKind::Move => {
+                if self.locals[local].sync_guard && self.guard_transfer == 0 {
+                    self.diags.push(Diag::new(
+                        "E0510",
+                        format!(
+                            "同步 Guard 不能作为值移动或传出（{}）：它只能在当前作用域内解引用/访问字段，离开作用域时自动解锁；需要提前结束临界区请用显式块 `{{ ... }}`",
+                            path_text()
+                        ),
+                        span,
+                    ));
+                    return;
+                }
                 if self.locals[local].borrowed {
                     self.diags.push(Diag::new(
                         "LX0217",
@@ -6789,16 +6824,32 @@ impl Checker {
                 self.locals[local].moved_span = span;
             }
             AccessKind::Read | AccessKind::Write => {
+                if kind == AccessKind::Read
+                    && self.locals[local].sync_guard
+                    && path.is_empty()
+                    && !self.guard_receiver_read
+                    && !self.guard_deref_read
+                {
+                    self.diags.push(Diag::new(
+                        "E0510",
+                        "同步 Guard 不能复制或作为值传出：请通过解引用 `*g` 或字段访问 `g.field` 使用临界区数据，离开作用域时自动解锁",
+                        span,
+                    ));
+                    return;
+                }
+                // 整体重新赋值（`x = f(x)` / `g = cv.wait(g)`）允许在被移出后
+                // 重新初始化：等价于覆盖旧值，赋完该局部量重新有效。
+                if kind == AccessKind::Write && path.is_empty() {
+                    self.locals[local].moved.clear();
+                }
                 if let Some(hit) = self.moved_hit(local, &path) {
                     let d = self.moved_use_diag(&path, hit.as_slice());
                     self.diags.push(d);
                     return;
                 }
                 if kind == AccessKind::Write {
-                    // 重新赋值会把该路径覆盖回来
-                    if path.is_empty() {
-                        self.locals[local].moved.clear();
-                    } else {
+                    // 部分字段重赋值覆盖对应字段路径
+                    if !path.is_empty() {
                         let p = path.clone();
                         self.locals[local].moved.retain(|m| {
                             !(m.len() >= p.len() && m.iter().zip(p.iter()).all(|(a, b)| a == b))
@@ -9191,6 +9242,9 @@ impl Checker {
             self.pending_captures.clear();
             return;
         };
+        if matches!(bind_ty, Ty::Ref { .. }) && sync_guard_init_kind(init) != 2 {
+            self.locals[new_local].sync_guard = true;
+        }
         if matches!(&bind_ty, Ty::Future(_))
             && let Some(ferr) = self.expr_future_err(init)
         {
@@ -9648,7 +9702,10 @@ impl Checker {
                 let inner = self.expr_nc_read(expr);
                 // 解引用算一次对“引用值”的读，用于确定借用的最后使用点
                 if let Some((local, path)) = self.place_path(expr) {
+                    let saved_deref = self.guard_deref_read;
+                    self.guard_deref_read = true;
                     self.access(local, path, AccessKind::Read);
+                    self.guard_deref_read = saved_deref;
                 }
                 match inner {
                     Ty::Ref { inner, .. } => (*inner).clone(),
@@ -12421,7 +12478,10 @@ impl Checker {
                 // 直接传给 match，否则每条臂会被各自抬成 `T?`，`or` 的结果变成
                 // 嵌套且 lowering 会只包在兜底臂上。
                 let m = desugar_or((**operand).clone(), block.clone(), base, e.span);
-                self.expr(&m, None)
+                self.desugar_or_depth += 1;
+                let or_ty = self.expr(&m, None);
+                self.desugar_or_depth -= 1;
+                or_ty
             }
             ExprKind::Catch {
                 operand,
@@ -12770,7 +12830,15 @@ impl Checker {
                     let borrowed = matches!(s, Ty::Ref { .. });
                     let prev_allow_range = self.allow_range_pat;
                     self.allow_range_pat = true;
+                    let arm_local_start = self.locals.len();
                     self.bind_pat(&arm.pat, &s, false, borrowed);
+                    if sync_guard_init_kind(scrutinee) == 1 && self.desugar_or_depth == 0 {
+                        for l in &mut self.locals[arm_local_start..] {
+                            if matches!(l.ty, Ty::Ref { .. }) {
+                                l.sync_guard = true;
+                            }
+                        }
+                    }
                     self.allow_range_pat = prev_allow_range;
                     if let Some(g) = &arm.guard {
                         let gt = self.expr(g, Some(&Ty::Bool));
@@ -15578,9 +15646,19 @@ impl Checker {
                 let _ = self.expr(&args[0], Some(&Ty::Int(IntTy::I64)));
                 self.sync_ref_inner(expected, tail, true)
             }
-            "mutex_try_lock" => {
+            "mutex_try_lock" | "rw_try_read" | "rw_try_write" => {
+                let mutable = tail != "rw_try_read";
+                let mname = if mutable {
+                    if tail == "rw_try_write" {
+                        "try_write"
+                    } else {
+                        "try_lock"
+                    }
+                } else {
+                    "try_read"
+                };
                 if args.len() != 1 {
-                    self.err("LX0210", "`try_lock` 不接受额外参数");
+                    self.err("LX0210", format!("`{mname}` 不接受额外参数"));
                     return Ty::Error;
                 }
                 let _ = self.expr(&args[0], Some(&Ty::Int(IntTy::I64)));
@@ -15589,22 +15667,25 @@ impl Checker {
                         if name.ends_with("Option") && args.len() == 1 =>
                     {
                         match &args[0] {
-                            Ty::Ref {
-                                mutable: true,
-                                inner,
-                            } => (**inner).clone(),
+                            Ty::Ref { mutable: m, inner } if *m == mutable => (**inner).clone(),
                             _ => Ty::Error,
                         }
                     }
                     _ => {
-                        self.err("LX0211", "`try_lock` 返回 `(&mut T)?`");
+                        self.err(
+                            "LX0211",
+                            format!(
+                                "`{mname}` 返回 {}",
+                                if mutable { "`(&mut T)?`" } else { "`(&T)?`" }
+                            ),
+                        );
                         Ty::Error
                     }
                 };
                 Ty::Named {
                     name: "Option".into(),
                     args: vec![Ty::Ref {
-                        mutable: true,
+                        mutable,
                         inner: Box::new(inner),
                     }],
                 }
@@ -15670,6 +15751,7 @@ impl Checker {
                     Ty::Ref { inner, .. } => Some((**inner).clone()),
                     _ => None,
                 };
+                self.guard_transfer += 1;
                 let gty = self.expr(
                     &args[1],
                     inner_want
@@ -15680,6 +15762,7 @@ impl Checker {
                         })
                         .as_ref(),
                 );
+                self.guard_transfer -= 1;
                 if !matches!(gty, Ty::Ref { mutable: true, .. } | Ty::Error) {
                     self.err("LX0211", "Condvar::wait 需要 MutexGuard");
                 }
@@ -15687,6 +15770,50 @@ impl Checker {
                     self.escape_borrows_of(local);
                 }
                 outer
+            }
+            "cond_wait_timeout" => {
+                if args.len() != 3 {
+                    self.err("LX0210", "`wait_timeout` 需要 guard 与毫秒超时");
+                    for a in args {
+                        let _ = self.expr(a, None);
+                    }
+                    return Ty::Error;
+                }
+                let _ = self.expr(&args[0], Some(&Ty::Int(IntTy::I64)));
+                let outer = self.sync_ref_inner(expected, tail, true);
+                let inner_want = match &outer {
+                    Ty::Ref { inner, .. } => Some((**inner).clone()),
+                    _ => None,
+                };
+                self.guard_transfer += 1;
+                let gty = self.expr(
+                    &args[1],
+                    inner_want
+                        .as_ref()
+                        .map(|t| Ty::Ref {
+                            mutable: true,
+                            inner: Box::new(t.clone()),
+                        })
+                        .as_ref(),
+                );
+                self.guard_transfer -= 1;
+                if !matches!(gty, Ty::Ref { mutable: true, .. } | Ty::Error) {
+                    self.err("LX0211", "Condvar::wait_timeout 需要 MutexGuard");
+                }
+                let _ = self.expr(&args[2], Some(&Ty::Int(IntTy::I64)));
+                if let Some((local, _)) = self.place_path(&args[1]) {
+                    self.escape_borrows_of(local);
+                }
+                outer
+            }
+            "now_ms" => {
+                if !args.is_empty() {
+                    self.err("LX0210", "`now_ms` 不接受参数");
+                    for a in args {
+                        let _ = self.expr(a, None);
+                    }
+                }
+                Ty::Int(IntTy::I64)
             }
             "oncelock_new" => {
                 if args.len() != 1 {
@@ -17213,7 +17340,10 @@ impl Checker {
                 self.locals[local].deferred_span = Some(self.cur_span);
             }
         }
+        let saved_receiver_read = self.guard_receiver_read;
+        self.guard_receiver_read = true;
         let recv = self.expr_nc(base, None);
+        self.guard_receiver_read = saved_receiver_read;
         let deref = strip_ref(&recv);
         if let Ty::Dyn {
             trait_name,
@@ -19597,11 +19727,17 @@ impl Checker {
         // 返回值里带引用（`get` / `get_mut` / `min` 这类借出口径）时，借用要
         // 挂到调用结果上：区间由结果持有者决定，期间写接收者会落借用冲突。
         // `&mut self` 方法已经在上面登记过独占借用，避免重复。
-        let sync_guard_method = (matches!(name, "lock" | "read" | "write")
-            && matches!(&deref, Ty::Named { name: tn, .. }
+        let sync_guard_method = (matches!(
+            name,
+            "lock" | "read" | "write" | "try_lock" | "try_read" | "try_write"
+        ) && matches!(&deref, Ty::Named { name: tn, .. }
                 if tn.contains("Mutex") || tn.contains("RwLock")))
-            || (name == "wait"
+            || (matches!(name, "wait" | "wait_until" | "wait_until_timeout")
                 && matches!(&deref, Ty::Named { name: tn, .. } if tn.contains("Condvar")));
+        // 条件变量等待的 Guard 实参是「移交并在返回时归还同一个 Guard」，
+        // 不是把 Guard 复制/逃逸出去；仅在这三个方法调用的实参位置放行。
+        let allow_guard_arg = matches!(name, "wait" | "wait_until" | "wait_until_timeout")
+            && matches!(&deref, Ty::Named { name: tn, .. } if tn.contains("Condvar"));
         if let Some(mutable) = ret_borrow_kind(&m.ret) {
             let already = mutable && matches!(m.self_kind, Some(SelfKind::RefMut));
             if !already && !sync_guard_method {
@@ -19654,6 +19790,10 @@ impl Checker {
             }
         }
         let args: &[Expr] = &owned_args;
+        let saved_guard_transfer = self.guard_transfer;
+        if allow_guard_arg {
+            self.guard_transfer += 1;
+        }
         if args.len() != m.params.len() {
             self.err(
                 "LX0210",
@@ -19666,6 +19806,7 @@ impl Checker {
             for a in args {
                 let _ = self.expr(a, None);
             }
+            self.guard_transfer = saved_guard_transfer;
             return out_ret.clone();
         }
         if m.own_generics.is_empty() {
@@ -19686,6 +19827,7 @@ impl Checker {
             } else if let Eff::Raise(et) = &m.err {
                 self.pending_call_err = Some((**et).clone());
             }
+            self.guard_transfer = saved_guard_transfer;
             return out_ret.clone();
         }
         // 方法自身的 `U`：从实参推断，检查 bound，再替换签名
@@ -19719,6 +19861,7 @@ impl Checker {
             ffi: None,
         };
         let r = self.check_generic_call(&info, &m.params, &actual, base, args);
+        self.guard_transfer = saved_guard_transfer;
         if m.is_async {
             Ty::Future(Box::new(r))
         } else {
@@ -22530,6 +22673,29 @@ fn elem_carries_mut_ref(t: &Ty) -> bool {
         Ty::Ref { mutable: true, .. } => true,
         Ty::Tuple(items) => items.iter().any(elem_carries_mut_ref),
         _ => false,
+    }
+}
+
+/// 同步 Guard 初值的形态：0=普通（`lock/read/write/wait*` 直接返回引用），
+/// 1=try 系（`try_lock/try_read/try_write` 返回 `Option<&T>`，经 `or` 或
+/// `match Some(g)` 解出后同样是作用域 Guard），2=非 Guard。
+fn sync_guard_init_kind(e: &Expr) -> u8 {
+    match &e.kind {
+        ExprKind::Group(x) | ExprKind::Try(x) => sync_guard_init_kind(x),
+        ExprKind::OrElse { operand, .. } => sync_guard_init_kind(operand),
+        ExprKind::Call { callee, .. } => {
+            let name = match &callee.kind {
+                ExprKind::Field { name, .. } => name.as_str(),
+                ExprKind::Path(p) if p.len() == 2 => p[1].as_str(),
+                _ => return 2,
+            };
+            match name {
+                "lock" | "read" | "write" | "wait" | "wait_until" | "wait_until_timeout" => 0,
+                "try_lock" | "try_read" | "try_write" => 1,
+                _ => 2,
+            }
+        }
+        _ => 2,
     }
 }
 

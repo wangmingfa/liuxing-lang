@@ -42,6 +42,14 @@ impl<T> RwLock<T> {
     blocking fn write(&self): &mut T {
         return lx_sync_builtin_rw_write(self._h)
     }
+
+    fn try_read(&self): (&T)? {
+        return lx_sync_builtin_rw_try_read(self._h)
+    }
+
+    fn try_write(&self): (&mut T)? {
+        return lx_sync_builtin_rw_try_write(self._h)
+    }
 }
 
 pub copy unsafe share struct Condvar {
@@ -57,6 +65,42 @@ impl Condvar {
         return lx_sync_builtin_cond_wait(self._h, g)
     }
 
+    // 条件等待直到谓词成立：谓词接收受保护的只读视图，循环内自动经历
+    // 「释放锁 → 睡眠 → 重新加锁」，每轮重新检查谓词。
+    blocking fn wait_until<T>(&self, g: &mut T, cond: fn(&T): bool): &mut T {
+        let mut guard = g
+        loop {
+            let done = cond(& * guard)
+            if done {
+                break
+            }
+            guard = self.wait(guard)
+        }
+        return guard
+    }
+
+    // 带超时的 wait_until：超时后也带着锁返回，调用方需再次检查谓词区分
+    // 「条件成立」与「等待超时」（常见用法是再配合 deadline 循环）。
+    blocking fn wait_until_timeout<T>(&self, g: &mut T, timeout_ms: i64, cond: fn(&T): bool): &mut T {
+        let mut guard = g
+        if timeout_ms <= 0 {
+            return guard
+        }
+        let deadline = lx_sync_builtin_now_ms() + timeout_ms
+        loop {
+            let done = cond(& * guard)
+            if done {
+                break
+            }
+            let rem = deadline - lx_sync_builtin_now_ms()
+            if rem <= 0 {
+                break
+            }
+            guard = lx_sync_builtin_cond_wait_timeout(self._h, guard, rem)
+        }
+        return guard
+    }
+
     fn notify_one(&self) {
         lx_sync_builtin_cond_notify_one(self._h)
     }
@@ -68,12 +112,18 @@ impl Condvar {
 
 pub copy unsafe share struct OnceLock<T> {
     _h: i64,
+    // 初始化互斥门：慢路径只允许一个线程执行 init，panic 展开时 Guard 自动解锁，
+    // 使初始化失败后可以重试；`access` 在锁外执行，因此访问 panic 不回滚已写入值。
+    done: core::sync::Mutex<bool>,
 }
 
 impl<T> OnceLock<T> {
     fn new(): OnceLock<T> {
         let empty: Vec<T> = Vec::new()
-        return OnceLock { _h: lx_sync_builtin_oncelock_new(empty) }
+        return OnceLock {
+            _h: lx_sync_builtin_oncelock_new(empty),
+            done: core::sync::Mutex::new(false),
+        }
     }
 
     fn set(&self, v: T): bool {
@@ -89,14 +139,17 @@ impl<T> OnceLock<T> {
     }
 
     fn with_or_init<R>(&self, init: fn(): T, access: fn(&T): R): R {
-        return match self.is_set() {
-            false => {
-                let v = init()
-                let _ = self.set(v)
-                access(self.get())
+        if !self.is_set() {
+            {
+                let g = self.done.lock()
+                if ! * g {
+                    let v = init()
+                    let _ = self.set(v)
+                    *g = true
+                }
             }
-            true => access(self.get()),
         }
+        return access(self.get())
     }
 }
 

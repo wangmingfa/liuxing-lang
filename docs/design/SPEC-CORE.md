@@ -1,6 +1,6 @@
 # Liuxing 核心语言规范：语法与类型系统
 
-v1.40（`match` 新增整数/字符闭区间范围模式 `lo..=hi` 与 `..=hi`：仅支持整数和 `char`，边界为编译期字面量，支持负数、`|` 组合、守卫、嵌套模式；不绑定变量，需引用值时沿用 `as`；仅允许出现在 `match` 分支中，下界大于上界/越界/无符号负边界报错；半开区间、开上界与浮点范围暂不支持；§9、教程 10.11 与 22.reference 同步）+ v1.39（`#[derive(Hot)]` 补充 `char`（u64 码点、缺失默认 `'\0'`）与 `Vec<u8>` 原生字节编码（走 `TAG_BYTES`/`as_bytes`，不再逐元素编码为 `seq<u64>`）；`Decoder::as_bytes` 校验 `TAG_BYTES` 并对类型不符/截断 `raise HotError`；§6.23 与 22.reference 同步）+ v1.38（`lx::hot` 新增 `HotState` trait：`hot_to_snapshot(&self): Vec<u8>` / `hot_restore(&mut self, &[u8]): bool`，`#[derive(Hot)]` 同时生成该 trait 实现供 lxui 等框架运行时泛型调用；并修复依赖包内 `use lx::hot::…` 与 `lx::hot::Type::assoc()` 的语义/改名路径解析）+ v1.37（新增 `#[export(symbol = "...")]` 顶层函数 C 符号导出属性：为共享库热模块等场景生成精确 C ABI 包装，只允许非 extern、非泛型、无 `raise` 的顶层函数，签名限标量/`bool`/`char`/`Ptr<T>` 与指向它们的引用，`symbol` 须为合法 C 标识符且不得与 `lx_<函数名>` 生成符号同名（`LX0320`））+ v1.36（新增 `#[derive(Hot)]` 自动快照编解码：为非泛型具名 struct/enum 生成 `lx_hot_encode`/`lx_hot_decode`/`lx_hot_to_bytes`/`lx_hot_from_bytes`，覆盖标量、`Option`、`Vec`、`Set`、`Map`、`ResourceId`、嵌套具名类型与枚举（unit/tuple/struct 变体）；解码按字段名读取、未知字段跳过、新增字段补零值/空容器/`None`，字段类型变化与未知变体报 `HotError`；§6.23 同步；并沿 v1.35 的 `lx::hot` 模块）
+v1.41（标准库新增 `core::sync` 同步并发原语：`Mutex<T>`（`new/lock/try_lock/is_locked`）、`RwLock<T>`（`new/read/write/try_read/try_write`）、`Condvar`（`new/wait/wait_until/wait_until_timeout/notify_one/notify_all`）、`Once`、`OnceLock<T>`（`with_or_init` 互斥门保证严格单次初始化，init panic 回滚可重试、access panic 不回滚）、`AtomicBool`/`AtomicI8..I64`/`AtomicU8..U64` 与 `MemOrder`；锁方法返回编译器识别的「作用域 Guard」并在离开 let/match 绑定作用域或 panic/return 展开时自动解锁，`try_*` 经 `match Some(g)`/`or` 解包同样清理；Guard 不能复制/移动/存储/返回/跨线程或被闭包捕获，报 `E0510`，只读 Guard 修改按 `LX0204`；§6.24、教程 13.5.2/19.10 与 22.reference 同步）+ v1.40（`match` 新增整数/字符闭区间范围模式 `lo..=hi` 与 `..=hi`：仅支持整数和 `char`，边界为编译期字面量，支持负数、`|` 组合、守卫、嵌套模式；不绑定变量，需引用值时沿用 `as`；仅允许出现在 `match` 分支中，下界大于上界/越界/无符号负边界报错；半开区间、开上界与浮点范围暂不支持；§9、教程 10.11 与 22.reference 同步）+ v1.39（`#[derive(Hot)]` 补充 `char`（u64 码点、缺失默认 `'\0'`）与 `Vec<u8>` 原生字节编码（走 `TAG_BYTES`/`as_bytes`，不再逐元素编码为 `seq<u64>`）；`Decoder::as_bytes` 校验 `TAG_BYTES` 并对类型不符/截断 `raise HotError`；§6.23 与 22.reference 同步）+ v1.38（`lx::hot` 新增 `HotState` trait：`hot_to_snapshot(&self): Vec<u8>` / `hot_restore(&mut self, &[u8]): bool`，`#[derive(Hot)]` 同时生成该 trait 实现供 lxui 等框架运行时泛型调用；并修复依赖包内 `use lx::hot::…` 与 `lx::hot::Type::assoc()` 的语义/改名路径解析）+ v1.37（新增 `#[export(symbol = "...")]` 顶层函数 C 符号导出属性：为共享库热模块等场景生成精确 C ABI 包装，只允许非 extern、非泛型、无 `raise` 的顶层函数，签名限标量/`bool`/`char`/`Ptr<T>` 与指向它们的引用，`symbol` 须为合法 C 标识符且不得与 `lx_<函数名>` 生成符号同名（`LX0320`））+ v1.36（新增 `#[derive(Hot)]` 自动快照编解码：为非泛型具名 struct/enum 生成 `lx_hot_encode`/`lx_hot_decode`/`lx_hot_to_bytes`/`lx_hot_from_bytes`，覆盖标量、`Option`、`Vec`、`Set`、`Map`、`ResourceId`、嵌套具名类型与枚举（unit/tuple/struct 变体）；解码按字段名读取、未知字段跳过、新增字段补零值/空容器/`None`，字段类型变化与未知变体报 `HotError`；§6.23 同步；并沿 v1.35 的 `lx::hot` 模块）
 
 v1.35（标准库新增 `lx::hot` 热重载快照编码模块：`core/hot.lx` 以 `lx::hot` 命名空间注入（不暴露 `core::hot`），保留名新增 `lx`；提供小端 TLV 编码 `Encoder` / 解码 `Decoder`、快照头 `encode_snapshot`/`decode_snapshot`、`HotError`、`ResourceId`/`ResourceRegistry` 与浮点位模式运行库 helper `lx_hot_f{32,64}_{bits,from_bits}`；兼容策略为按字段名读取、未知字段跳过、缺失字段由调用方补默认；§6.23 与 22.reference 同步）
 
@@ -1026,6 +1026,26 @@ let n = { let t = read(path)?; parse(t)? } catch { 0 }
 - **运行库**：`lx_hot_f32_bits`/`lx_hot_f32_from_bits`/`lx_hot_f64_bits`/`lx_hot_f64_from_bits` 为内嵌 C 运行时的 `static inline` 位模式转换 helper，供 `Encoder`/`Decoder` 通过 `extern fn` 调用（随公共头进入每个 split 单元）。
 - **兼容规则**：字段按 UTF-8 名字而非位置匹配，新增字段缺失时由恢复方使用默认值，未知字段由 `Decoder::field` 扫描时跳过；同名但类型不兼容由 `expect_kind`/标量读取报 `HotError`，由宿主回滚旧模块。
 - **`#[derive(Hot)]` 自动编解码**：为非泛型具名 `struct`/`enum` 生成 `lx_hot_encode(&self): Encoder`、`lx_hot_decode(&Decoder): T raise HotError`、`lx_hot_to_bytes(&self): Vec<u8>`（带 `encode_snapshot` 头）与 `lx_hot_from_bytes(&[u8]): T raise HotError`，同时实现 `lx::hot::HotState`（`hot_to_snapshot` / `hot_restore`）供框架运行时泛型持有根状态；`HotState` 由 `lx::hot` 提供，依赖包内可直接 `use lx::hot::HotState`。支持 `bool`/全部整数宽度/`f32`/`f64`/`char`（编码为 `u64` 码点、缺失默认 `'\0'`）/`str`/`ResourceId`/`Option<T>`/`Vec<T>`/`Set<T>`/`Map<K,V>`、元组 `(A, B, …)` 及已派生 `Hot` 的具名类型；其中 `Vec<u8>` 特化为 `TAG_BYTES` 原生字节帧（一次复制整段字节，不逐元素展开为 `seq`）以保持快照紧凑、恢复线性；`struct` 编码为 `object`（字段名），枚举编码为 `variant`（unit 变体载荷 `null`、tuple 变体载荷 `seq`、struct 变体载荷 `object`）。解码同名字段按类型还原；缺失字段对数值/`bool` 补零、`str` 补 `""`、容器补空、`Option` 补 `None`、`ResourceId` 补 ID 0，具名字段缺失报 `HotError`；字段类型变化、非法载荷个数与未知枚举变体一律报 `HotError`。泛型、元组结构体及未支持字段类型报 `LX0311`。
+
+## 6.24 同步原语 `core::sync`
+
+`core/sync.lx` 提供无显式生命周期的同步并发原语，全部通过 `use core::sync::…` 引入；无显式生命周期标注，统一采用「GC 托管可共享句柄 + 作用域 Guard 自动解锁」模型（运行时实现见设计规范 §17.9）：
+
+- **`Mutex<T>`**：`new(v: T): Mutex<T>`、`blocking lock(&self): &mut T`、`try_lock(&self): (&mut T)?`、`is_locked(&self): bool`。锁定期间 `try_lock` 返回 `None`。
+- **`RwLock<T>`**：`new(v)`、`blocking read(&self): &T`、`blocking write(&self): &mut T`、`try_read(&self): (&T)?`、`try_write(&self): (&mut T)?`。只读 Guard 不可修改被保护值（`LX0204`）。
+- **`Condvar`**：`new()`、`wait(g: &mut T): &mut T`、`wait_until(g, cond: fn(&T): bool): &mut T`、`wait_until_timeout(g, timeout_ms: i64, cond: fn(&T): bool): &mut T`、`notify_one()`、`notify_all()`。`wait*` 均完成「释放锁 → 睡眠 → 重新加锁」后返回同一把锁的 Guard；`wait_until` 在循环中重新检查谓词直至成立；`wait_until_timeout` 超时后仍持锁返回，调用方需再次检查谓词。
+- **`Once`**：`new()`、`call_once(f: fn mut())`；内部互斥门保护，闭包 panic 时门自动解锁且 `done` 不置位，可重试。
+- **`OnceLock<T>`**：`new()`、`set(v: T): bool`、`is_set(): bool`、`get(): &T`、`with_or_init<R>(init: fn(): T, access: fn(&T): R): R`。`with_or_init` 慢路径在互斥门内串行执行 `init` 并置位，保证并发下 `init` 严格只执行一次；`init` panic 时未置位（`is_set()` 为 `false`）并可重试，`access` 在锁外执行、其 panic 不回滚已写入值。
+- **原子类型**：`AtomicBool`、`AtomicI8`/`AtomicI16`/`AtomicI32`/`AtomicI64`、`AtomicU8`/`AtomicU16`/`AtomicU32`/`AtomicU64`，提供 `new`/`load`/`store`/`swap`/`compare_exchange`/`fetch_add`/`fetch_sub`/`fetch_and`/`fetch_or`/`fetch_xor`/`is_lock_free`；内存序用 `MemOrder { Relaxed, Acquire, Release, AcqRel, SeqCst }`。`compare_exchange(expected, new, succ, fail)` 返回旧值（等于 `expected` 表示成功）。
+
+**作用域 Guard 与清理**
+
+1. `Mutex::lock`、`RwLock::read`/`write`、`Condvar::wait*` 的引用返回值被编译器标记为同步 Guard；`try_lock`/`try_read`/`try_write` 经 `match Some(g)`（含守卫分支）或 `or { ... }` 解包得到的绑定同样是 Guard。
+2. `let` 绑定与 `match` 模式绑定所在作用域退出（含 `return`/`break`/`continue`/`panic` 展开与错误路径）时自动执行解锁；未取到锁（`None`）或重复解锁为空操作。
+3. Guard 不能复制/移动/存储（`Vec`/结构体/数组/全局）、不能作为普通函数实参（`Condvar::wait*` 的参数移交除外）、不能被闭包或 `spawn_thread` 捕获、不能作为函数返回值或块尾值带出，统一报 `E0510`。允许 `*g` 解引用、字段访问与方法调用；只读 Guard 写入按 `LX0204`。
+4. 锁和条件等待方法是 `blocking fn`：async 上下文直接调用报 `E0520`，应改走 `spawn_blocking`；`try_*` 与 `Condvar::notify_*` 不阻塞。
+
+**内建与运行库**：语义检查与代码生成通过 `lx_sync_builtin_*` 内建完成锁/条件变量/OnceLock/原子操作与 `Condvar::wait_until_timeout` 所需的毫秒时钟；运行时内嵌 `lx_sync_obj`（pthread mutex/读写计数 + payload）、Guard header 与常驻 GC 根表，跨线程共享句柄复制安全。
 
 ## 7.1 `let`
 

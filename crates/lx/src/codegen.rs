@@ -637,6 +637,9 @@ struct LocalDrop {
     /// ② §5.4：状态机里局部量落在 env 上，各 case 共用一条清理计划，
     /// 所以要靠 `_state` 判定“这个 case 真的跑过了”，否则展开会跑未初始化的析构。
     guard: Option<String>,
+    /// 同步作用域 Guard 的 `LocalDrop`：退出时调用 `lx_sync_unlock` 释放锁/读计数。
+    /// Guard 是 `&T`/`&mut T`，常规 `needs_release` 为假，必须绕过普通析构门槛单独登记。
+    sync_unlock: bool,
 }
 
 /// §9.3 站点表的一项：静态分配、可 `memcpy`，运行时只存编号。
@@ -1153,13 +1156,43 @@ struct UnwindReads {
 /// `_` 兜底，新增变体时编译期就会报错，逼着在这里表态。
 /// 同步 guard 的绑定初值：`m.lock()` / `m.read()` / `m.write()` 这类内建方法调用。
 /// 只有 core 同步类型能返回 `&mut T`，因此这里按方法名 + 引用结果识别足够精确。
+fn sync_guard_expr_kind(e: &Expr) -> u8 {
+    match &e.kind {
+        ExprKind::Group(x) | ExprKind::Try(x) => sync_guard_expr_kind(x),
+        ExprKind::OrElse { operand, .. } => sync_guard_expr_kind(operand),
+        ExprKind::Call { callee, .. } => {
+            let name = match &callee.kind {
+                ExprKind::Field { name, .. } => name.as_str(),
+                ExprKind::Path(p) if p.len() == 2 => p[1].as_str(),
+                _ => return 0,
+            };
+            match name {
+                "lock" | "read" | "write" | "wait" | "wait_until" | "wait_until_timeout" => 1,
+                _ => 0,
+            }
+        }
+        _ => 0,
+    }
+}
+
 fn is_sync_lock_expr(e: &Expr) -> bool {
+    sync_guard_expr_kind(e) == 1
+}
+
+/// `try_lock` / `try_read` / `try_write` 返回 `Option<&mut T>` / `Option<&T>`；
+/// 经 `match Some(g)`（或 `or` 解包）得到的绑定同样是作用域 Guard，离开作用域
+/// 或 match 分支时必须自动解锁。这里识别返回 Option 的 try 系调用。
+fn is_sync_try_guard_expr(e: &Expr) -> bool {
     let ExprKind::Call { callee, .. } = &e.kind else {
         return false;
     };
     match &callee.kind {
-        ExprKind::Field { name, .. } => matches!(name.as_str(), "lock" | "read" | "write"),
-        ExprKind::Path(p) if p.len() == 2 => matches!(p[1].as_str(), "lock" | "read" | "write"),
+        ExprKind::Field { name, .. } => {
+            matches!(name.as_str(), "try_lock" | "try_read" | "try_write")
+        }
+        ExprKind::Path(p) if p.len() == 2 => {
+            matches!(p[1].as_str(), "try_lock" | "try_read" | "try_write")
+        }
         _ => false,
     }
 }
@@ -14349,6 +14382,66 @@ static void *lx_sync_cond_wait(void *ch, void *p) {
     pthread_cond_wait(&c->cv, &c->m);
     pthread_mutex_unlock(&c->m);
     /* 重新取得用户锁 */
+    lx_gc_blocking_enter();
+    pthread_mutex_lock(&o->mtx);
+    if (o->kind == 1) {
+        while (o->write_locked || o->readers > 0) {
+            pthread_mutex_unlock(&o->mtx);
+            struct timespec ts; ts.tv_sec = 0; ts.tv_nsec = 1000000;
+            nanosleep(&ts, (struct timespec *)0);
+            pthread_mutex_lock(&o->mtx);
+        }
+        if (gh->write) { o->write_locked = 1; o->locked = 1; o->writer_owner = pthread_self(); }
+        else o->readers += 1;
+    } else {
+        while (o->locked) {
+            pthread_mutex_unlock(&o->mtx);
+            struct timespec ts; ts.tv_sec = 0; ts.tv_nsec = 1000000;
+            nanosleep(&ts, (struct timespec *)0);
+            pthread_mutex_lock(&o->mtx);
+        }
+        o->locked = 1; o->owner = pthread_self();
+    }
+    gh->obj = o;
+    pthread_mutex_unlock(&o->mtx);
+    lx_gc_blocking_exit();
+    return p;
+}
+
+static int64_t lx_sync_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+}
+
+static void *lx_sync_cond_wait_timeout(void *ch, void *p, int64_t ms) {
+    lx_sync_cond *c = (lx_sync_cond *)(intptr_t)ch;
+    if (!c || !p) lx_sync_panic("Condvar::wait_timeout: 无效参数");
+    lx_sync_guard_hdr *gh = (lx_sync_guard_hdr *)((char *)p - 16);
+    lx_sync_obj *o = gh->obj;
+    if (!o) lx_sync_panic("Condvar::wait_timeout: guard 已失效");
+    if (ms < 0) ms = 0;
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_sec += (time_t)(ms / 1000);
+    deadline.tv_nsec += (long)((ms % 1000) * 1000000);
+    if (deadline.tv_nsec >= 1000000000L) {
+        deadline.tv_sec += 1;
+        deadline.tv_nsec -= 1000000000L;
+    }
+    pthread_mutex_lock(&c->m);
+    pthread_mutex_lock(&o->mtx);
+    if (o->kind == 1) {
+        if (gh->write) { o->write_locked = 0; o->locked = 0; }
+        else if (o->readers > 0) o->readers -= 1;
+    } else {
+        if (!o->locked) { pthread_mutex_unlock(&o->mtx); pthread_mutex_unlock(&c->m); lx_sync_panic("Condvar::wait_timeout: 未持有锁"); }
+        o->locked = 0;
+    }
+    pthread_mutex_unlock(&o->mtx);
+    pthread_cond_timedwait(&c->cv, &c->m, &deadline);
+    pthread_mutex_unlock(&c->m);
+    /* 重新取得用户锁（无论条件成立还是超时，返回时都必须持有锁） */
     lx_gc_blocking_enter();
     pthread_mutex_lock(&o->mtx);
     if (o->kind == 1) {
@@ -27899,15 +27992,20 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         }
         // §7.3：hoist 的局部量按逆序释放，每个都先看「是否已初始化」
         for (i, ld) in hoisted.iter().enumerate().rev() {
-            if ld.whole {
+            if ld.whole && !ld.sync_unlock {
                 continue;
             }
             let mut one = Vec::new();
-            self.emit_drop_of(&mut one, &ld.slot, "", &ld.ty, &ld.moved, "&_lx_rep");
-            if one.is_empty() {
+            if !ld.whole {
+                self.emit_drop_of(&mut one, &ld.slot, "", &ld.ty, &ld.moved, "&_lx_rep");
+            }
+            if one.is_empty() && !ld.sync_unlock {
                 continue;
             }
             let _ = writeln!(out, "    if (_lx_h{i}) {{");
+            if ld.sync_unlock {
+                let _ = writeln!(out, "    lx_sync_unlock((void*)({}));", ld.slot);
+            }
             for line in &one {
                 let _ = writeln!(
                     out,
@@ -31756,8 +31854,58 @@ static void __N___clear(__N__ *m) {
             moved: Vec::new(),
             whole: false,
             guard: flag.clone(),
+            sync_unlock: false,
         });
         flag
+    }
+
+    /// 为 `match` 分支里由 `try_lock/try_read/try_write` 解出的 Guard 绑定登记解锁：
+    /// 复用块清理链，保证分支正常结束、return/break 与 panic 展开都能解锁。
+    fn push_sync_guard_drop(&mut self, name: &str, slot: &str) {
+        let Some(scope) = self.cleanups.last_mut() else {
+            return;
+        };
+        scope.push(LocalDrop {
+            name: name.to_string(),
+            slot: slot.to_string(),
+            ty: CTy::I64,
+            moved: Vec::new(),
+            whole: false,
+            guard: None,
+            sync_unlock: true,
+        });
+    }
+
+    /// 把当前分支作用域里登记的同步 Guard 解锁语句追加到 `out`（用于 if 链 match
+    /// 的 `arm_drops` 手工清理路径；块清理路径由 `emit_local_drop` 统一发射）。
+    fn append_arm_sync_unlocks(&self, out: &mut String, indent: &str) {
+        if let Some(scope) = self.cleanups.last() {
+            for ld in scope.iter().rev() {
+                if ld.sync_unlock {
+                    let _ = writeln!(out, "{indent}lx_sync_unlock((void*)({}));", ld.slot);
+                }
+            }
+        }
+    }
+
+    /// 为 match 分支里从 `is_sync_try_guard_expr(scrutinee)` 解出的绑定登记解锁。
+    fn register_try_guard_bindings(&mut self, pat: &Pat, fields: &Option<Vec<Pat>>) {
+        let mut names = Vec::new();
+        if let Some(ps) = fields {
+            for p in ps {
+                collect_pat_names(p, &mut names);
+            }
+        } else {
+            collect_pat_names(pat, &mut names);
+        }
+        for name in names {
+            let slot = self
+                .var_expr
+                .get(&name)
+                .cloned()
+                .unwrap_or_else(|| format!("v_{name}"));
+            self.push_sync_guard_drop(&name, &slot);
+        }
     }
 
     fn mark_field_moved(&mut self, name: &str, path: Vec<String>) {
@@ -31929,7 +32077,10 @@ static void __N___clear(__N__ *m) {
     ///
     /// `scopes` 按外层→内层排列；释放顺序仍是内层→外层、层内逆序（§4.4）。
     fn emit_drops_rooted(&self, scopes: &[&[LocalDrop]], out: &mut String, indent: &str) {
-        if scopes.iter().all(|s| s.iter().all(|ld| ld.whole)) {
+        if scopes
+            .iter()
+            .all(|s| s.iter().all(|ld| ld.whole && !ld.sync_unlock))
+        {
             return;
         }
         let _ = writeln!(out, "{indent}lx_gc_scope_push();");
@@ -32157,12 +32308,15 @@ static void __N___clear(__N__ *m) {
     }
 
     fn emit_local_drop(&self, out: &mut String, ld: &LocalDrop, indent: &str) {
-        if ld.whole {
+        if ld.whole && !ld.sync_unlock {
             return;
         }
         let mut one = Vec::new();
-        self.emit_drop_of(&mut one, &ld.slot, "", &ld.ty, &ld.moved, "&_lx_rep");
-        if one.is_empty() {
+        if !ld.whole {
+            self.emit_drop_of(&mut one, &ld.slot, "", &ld.ty, &ld.moved, "&_lx_rep");
+        }
+        let has_sync = ld.sync_unlock;
+        if one.is_empty() && !has_sync {
             return;
         }
         let mut ind = indent.to_string();
@@ -32171,6 +32325,11 @@ static void __N___clear(__N__ *m) {
             // 释放完就清标志：循环体反复进出同一块时，下一轮是全新的未初始化槽位
             let _ = writeln!(out, "{indent}    {g} = 0;");
             ind.push_str("    ");
+        }
+        // 同步 Guard 先解锁：解锁是幂等的（header 的 obj 置空，重复调用空操作），
+        // 与普通析构一样不抛异常，放在最前保证临界区在释放载荷前已退出。
+        if has_sync {
+            let _ = writeln!(out, "{ind}lx_sync_unlock((void*)({}));", ld.slot);
         }
         // §5.1：每个释放都套一层保护边界，Panic 只记录、不中断后续释放。
         // 一行一条释放语句（嵌套结构/元组会被 emit_drop_of 展开成多行），
@@ -39676,6 +39835,9 @@ static void __N___clear(__N__ *m) {
                     let _ = writeln!(code, "        case {idx}: {{");
                     let bind = self.bind_fields(&vdef, fields, span, arm_indent);
                     code.push_str(&bind);
+                    if is_sync_try_guard_expr(scrutinee) {
+                        self.register_try_guard_bindings(&arm.pat, fields);
+                    }
                     self.bind_owns = false;
                     // switch 路径下字段模式只可能是 `_` 或绑定
                     let all: Vec<(String, CTy)> = if !vdef.named.is_empty() {
@@ -39929,6 +40091,13 @@ static void __N___clear(__N__ *m) {
             self.cleanups.push(Vec::new());
             self.bind_owns = arm_owns;
             let (conds, bind) = self.bind_pat_at(&arm.pat, &sty, "m_scrut", "        ", span);
+            if is_sync_try_guard_expr(scrutinee) {
+                let fields = match &arm.pat {
+                    Pat::Variant { fields, .. } => fields.clone(),
+                    _ => None,
+                };
+                self.register_try_guard_bindings(&arm.pat, &fields);
+            }
             self.bind_owns = false;
             // 分支绑定把哪些路径搬走了：place 侧要记成已移出，临时值侧要跳过
             let mut bound = Vec::new();
@@ -39960,7 +40129,9 @@ static void __N___clear(__N__ *m) {
                     let gx = Self::unparen(&gx).to_string();
                     let _ = writeln!(code, "        if ({gx}) {{");
                     let body = self.gen_match_arm_body(&arm.body, &ret_ty, val_var, direct);
-                    let drops = self.arm_drops(arm_owns, &own_root, &sty, &bound, "            ");
+                    let mut drops =
+                        self.arm_drops(arm_owns, &own_root, &sty, &bound, "            ");
+                    self.append_arm_sync_unlocks(&mut drops, "            ");
                     let _ = writeln!(
                         code,
                         "            {}\n            {done_var} = true;",
@@ -39968,13 +40139,16 @@ static void __N___clear(__N__ *m) {
                     );
                     let _ = writeln!(code, "        }} else {{");
                     // 守卫失败：绑定同样得释放，否则载荷泄漏
-                    let drops = self.arm_drops(arm_owns, &own_root, &sty, &bound, "            ");
+                    let mut drops =
+                        self.arm_drops(arm_owns, &own_root, &sty, &bound, "            ");
+                    self.append_arm_sync_unlocks(&mut drops, "            ");
                     code.push_str(&drops);
                     let _ = writeln!(code, "        }}");
                 }
                 None => {
                     let body = self.gen_match_arm_body(&arm.body, &ret_ty, val_var, direct);
-                    let drops = self.arm_drops(arm_owns, &own_root, &sty, &bound, "        ");
+                    let mut drops = self.arm_drops(arm_owns, &own_root, &sty, &bound, "        ");
+                    self.append_arm_sync_unlocks(&mut drops, "        ");
                     let _ = writeln!(
                         code,
                         "        {}\n        {done_var} = true;",
@@ -46365,7 +46539,10 @@ static void __N___clear(__N__ *m) {
                     );
                     return Some((code, Some(CTy::Ref(Box::new(inner), mutable))));
                 }
-                if args.len() == 1 && tail == "mutex_try_lock" {
+                if args.len() == 1
+                    && (tail == "mutex_try_lock" || tail == "rw_try_read" || tail == "rw_try_write")
+                {
+                    let mutable = tail != "rw_try_read";
                     let (h, _) = self.expr_expect(&args[0], Some(CTy::I64));
                     let inner = match &expected {
                         Some(CTy::Named(oname)) => self
@@ -46374,34 +46551,34 @@ static void __N___clear(__N__ *m) {
                             .and_then(|d| d.variants.iter().find(|v| v.name == "Some"))
                             .and_then(|v| v.tuple.first())
                             .and_then(|ct| match ct {
-                                CTy::Ref(x, true) => Some((**x).clone()),
+                                CTy::Ref(x, m) if *m == mutable => Some((**x).clone()),
                                 _ => None,
                             })
                             .unwrap_or(CTy::I64),
                         _ => CTy::I64,
                     };
-                    let Some(opt_c) =
-                        self.instantiate_enum("Option", &[CTy::Ref(Box::new(inner.clone()), true)])
-                    else {
-                        self.err("LX0250", "无法实例化 Option<&mut T>", span);
+                    let ref_ty = CTy::Ref(Box::new(inner.clone()), mutable);
+                    let Some(opt_c) = self.instantiate_enum("Option", &[ref_ty.clone()]) else {
+                        self.err(
+                            "LX0250",
+                            if mutable {
+                                "无法实例化 Option<&mut T>"
+                            } else {
+                                "无法实例化 Option<&T>"
+                            },
+                            span,
+                        );
                         return Some(("0".into(), Some(CTy::Unit)));
                     };
                     let tc = inner.c();
-                    let some_ctor = self.enum_ctor(
-                        &opt_c,
-                        0,
-                        "Some",
-                        &[(
-                            "f0".into(),
-                            CTy::Ref(Box::new(inner.clone()), true),
-                            "_p".into(),
-                        )],
-                    );
+                    let some_ctor =
+                        self.enum_ctor(&opt_c, 0, "Some", &[("f0".into(), ref_ty, "_p".into())]);
                     let none_ctor = format!("(({opt_c}){{ .tag = 1 }})");
+                    let write_flag = if mutable { 1 } else { 0 };
                     self.block_id += 1;
                     let id = self.block_id;
                     let code = format!(
-                        "__extension__ ({{ {opt_c} _o{id}; void *_p = lx_sync_try_lock((void *)(intptr_t)({h}), 1); if (_p) {{ {tc} *_qr = ({tc} *)_p; {some_ctor} }} else {{ _o{id} = {none_ctor}; }} _o{id}; }})"
+                        "__extension__ ({{ {opt_c} _o{id}; void *_p = lx_sync_try_lock((void *)(intptr_t)({h}), {write_flag}); if (_p) {{ {tc} *_qr = ({tc} *)_p; _o{id} = {some_ctor}; }} else {{ _o{id} = {none_ctor}; }} _o{id}; }})"
                     );
                     return Some((code, Some(CTy::Named(opt_c))));
                 }
@@ -46426,6 +46603,24 @@ static void __N___clear(__N__ *m) {
                         "lx_sync_cond_notify_all"
                     };
                     return Some((format!("{f}((void *)(intptr_t)({h}))"), Some(CTy::Unit)));
+                }
+                if args.len() == 3 && tail == "cond_wait_timeout" {
+                    let (ch, _) = self.expr_expect(&args[0], Some(CTy::I64));
+                    let inner = match &expected {
+                        Some(CTy::Ref(i, true)) => (**i).clone(),
+                        _ => CTy::I64,
+                    };
+                    let tc = inner.c();
+                    let (g, _) =
+                        self.expr_expect(&args[1], Some(CTy::Ref(Box::new(inner.clone()), true)));
+                    let (ms, _) = self.expr_expect(&args[2], Some(CTy::I64));
+                    let code = format!(
+                        "__extension__ ({{ void *_gw = lx_sync_cond_wait_timeout((void *)(intptr_t)({ch}), (void *)({g}), (int64_t)({ms})); ({tc} *)_gw; }})"
+                    );
+                    return Some((code, Some(CTy::Ref(Box::new(inner), true))));
+                }
+                if args.is_empty() && tail == "now_ms" {
+                    return Some(("lx_sync_now_ms()".into(), Some(CTy::I64)));
                 }
                 if args.len() == 2 && tail == "cond_wait" {
                     let (ch, _) = self.expr_expect(&args[0], Some(CTy::I64));
@@ -46745,7 +46940,7 @@ static void __N___clear(__N__ *m) {
                                 let sz = elem.c();
                                 return Some((
                                     format!(
-                                        "(({en}){{._h = (int64_t)(intptr_t)lx_sync_oncelock_new(sizeof({sz}))}})"
+                                        "(({en}){{._h = (int64_t)(intptr_t)lx_sync_oncelock_new(sizeof({sz})), .done = {{._h = (int64_t)(intptr_t)(__extension__ ({{ lx_sync_obj *_lo = lx_sync_obj_new(sizeof(bool), 0); memset(_lo->payload, 0, sizeof(bool)); _lo; }}))}}}})"
                                     ),
                                     Some(CTy::Named(en.clone())),
                                 ));
