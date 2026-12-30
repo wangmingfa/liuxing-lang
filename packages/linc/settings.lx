@@ -713,7 +713,7 @@ pub fn settings_action_title(action: str): str {
     return match action {
         "settings" => "设置",
         "command_palette" => "命令面板...",
-        "quick_open" => "快速打开...",
+        "quick_open" => "转到文件...",
         "cycle_theme" => "循环切换主题",
         "theme_dark" => "主题：暗色",
         "theme_light" => "主题：亮色",

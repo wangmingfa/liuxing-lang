@@ -142,7 +142,7 @@ pub fn command_title(id: str): str {
         "replace" => "Replace...",
         "find_next" => "Find Next",
         "toggle_sidebar" => "Toggle Sidebar",
-        "quick_open" => "Quick Open...",
+        "quick_open" => "Go to File...",
         "command_palette" => "Command Palette...",
         "project_search" => "Search in Project...",
         "project_replace" => "Replace in Project...",
@@ -197,8 +197,8 @@ pub fn command_hint(id: str): str {
         "replace" => "⌘R",
         "find_next" => "⌘G",
         "toggle_sidebar" => "⌘B",
-        "quick_open" => "⌘P",
-        "command_palette" => "⇧⌘P",
+        "quick_open" => "⇧⌘O",
+        "command_palette" => "⇧⌘A",
         "project_search" => "⇧⌘F",
         "project_replace" => "⇧⌘H",
         "lsp_completion" => "⌥Space",
@@ -212,7 +212,7 @@ pub fn command_hint(id: str): str {
         "lsp_prev_diagnostic" => "⌥[",
         "lsp_diagnostics" => "⌥E",
         "lsp_signature" => "⌥K",
-        "lsp_document_symbols" => "⇧⌘O",
+        "lsp_document_symbols" => "⌥⌘O",
         "lsp_workspace_symbols" => "⌘T",
         "lsp_inlay_hints" => "⌥I",
         "git_status" => "⇧⌘G",
@@ -394,9 +394,241 @@ fn rank_by_text(all: &Vec<str>, query: str, max: usize, commands: bool): Vec<str
     return out
 }
 
-/// 快速打开候选排序（fuzzy，最多返回 200 条）。
+/// 拆分 `path[:line[:col]]` 查询；`line`/`col` 为 0 表示未指定。
+#[derive(Hot)]
+pub copy struct FileQuery {
+    pub text: str,
+    pub line: i64,
+    pub col: i64,
+}
+
+fn parse_digits(s: str): i64 {
+    if s.len() == 0usize {
+        return -1i64
+    }
+    let mut v: i64 = 0i64
+    let mut i = 0usize
+    while i < s.len() {
+        let b = s[i]
+        if b < 48u8 || b > 57u8 {
+            return -1i64
+        }
+        v = v * 10i64 + (b - 48u8) as i64
+        i = i + 1usize
+    }
+    if v <= 0i64 {
+        return -1i64
+    }
+    return v
+}
+
+pub fn parse_file_query(query: str): FileQuery {
+    let q = query.trim()
+    let n = q.len()
+    if n == 0usize {
+        return FileQuery { text: "", line: 0i64, col: 0i64 }
+    }
+    let mut last: i64 = -1i64
+    let mut i = 0usize
+    while i < n {
+        if q[i] == 58u8 {
+            last = i as i64
+        }
+        i = i + 1usize
+    }
+    if last <= 0i64 || (last as usize) + 1usize >= n {
+        return FileQuery { text: q, line: 0i64, col: 0i64 }
+    }
+    let p2 = last as usize
+    let suffix = q[p2 + 1usize..]
+    let v2 = parse_digits(suffix)
+    if v2 < 0i64 {
+        return FileQuery { text: q, line: 0i64, col: 0i64 }
+    }
+    let mut prev: i64 = -1i64
+    let mut j = p2
+    while j > 0usize {
+        j = j - 1usize
+        if q[j] == 58u8 {
+            prev = j as i64
+            j = 0usize
+        }
+    }
+    if prev > 0i64 {
+        let p1 = prev as usize
+        let mid = q[p1 + 1usize..p2]
+        let v1 = parse_digits(mid)
+        if v1 > 0i64 {
+            return FileQuery { text: q[..p1], line: v1, col: v2 }
+        }
+    }
+    return FileQuery { text: q[..p2], line: v2, col: 0i64 }
+}
+
+/// 取相对路径中的文件名（最后一个 `/` 之后）。
+pub fn file_basename(path: str): str {
+    let mut slash: i64 = -1i64
+    let mut i = 0usize
+    while i < path.len() {
+        if path[i] == 47u8 {
+            slash = i as i64
+        }
+        i = i + 1usize
+    }
+    if slash >= 0i64 {
+        return path[(slash as usize + 1usize)..]
+    }
+    return path
+}
+
+/// 取相对路径中的目录部分（最后一个 `/` 之前；无目录返回空串）。
+pub fn file_dir(path: str): str {
+    let mut slash: i64 = -1i64
+    let mut i = 0usize
+    while i < path.len() {
+        if path[i] == 47u8 {
+            slash = i as i64
+        }
+        i = i + 1usize
+    }
+    if slash > 0i64 {
+        return path[..slash as usize]
+    }
+    return ""
+}
+
+fn file_token_score(token: str, rel: str, rel_low: str, base_low: str): i32 {
+    if token.len() == 0usize {
+        return 0
+    }
+    let rel_len = rel.len() as i32
+    let base_len = base_low.len() as i32
+    if base_low == token {
+        return 12000i32 - rel_len
+    }
+    if base_low.starts_with(token) {
+        return 10000i32 - base_len
+    }
+    let bi = base_low.index_of(token)
+    if bi >= 0i64 {
+        return 8000i32 - (bi as i32) * 8i32 - base_len
+    }
+    let bf = fuzzy_score(token, base_low)
+    if bf >= 0 {
+        return 5000i32 + bf * 6i32 - base_len
+    }
+    let pf = fuzzy_score(token, rel_low)
+    if pf >= 0 {
+        return 2000i32 + pf * 2i32 - rel_len
+    }
+    return -1i32
+}
+
+fn file_query_score(fq: &FileQuery, rel: str, rel_low: str, base_low: str): i32 {
+    let q = fq.text.trim()
+    if q.len() == 0usize {
+        return 0
+    }
+    let qlow = q.to_lower()
+    let tokens: Vec<str> = qlow.split(" ").collect()
+    let mut total: i32 = 0i32
+    let mut matched = 0usize
+    let mut i = 0usize
+    while i < tokens.len() {
+        let tok = tokens[i].trim()
+        if tok.len() > 0usize {
+            let sc = file_token_score(tok, rel, rel_low, base_low)
+            if sc < 0i32 {
+                return -1i32
+            }
+            total = total + sc
+            matched = matched + 1usize
+        }
+        i = i + 1usize
+    }
+    if matched == 0usize {
+        return 0
+    }
+    return total
+}
+
+/// 快速打开候选排序（文件名优先的 fuzzy + 空格分词，最多返回 `max` 条）。
 pub fn rank_paths(all: &Vec<str>, query: str, max: usize): Vec<str> {
-    return rank_by_text(all, query, max, false)
+    let fq = parse_file_query(query)
+    if fq.text.trim().len() == 0usize {
+        return Vec::new()
+    }
+    let mut ranked: Vec<Ranked> = Vec::new()
+    let mut i = 0usize
+    while i < all.len() {
+        let rel = all[i]
+        let rel_low = rel.to_lower()
+        let base_low = file_basename(rel_low)
+        let sc = file_query_score(&fq, rel, rel_low, base_low)
+        if sc >= 0i32 {
+            ranked.push(Ranked { value: rel, score: sc })
+        }
+        i = i + 1usize
+    }
+    ranked.sort_by((a, b) => {
+        if a.score != b.score {
+            return a.score > b.score
+        }
+        return str_less(a.value, b.value)
+    })
+    let mut out: Vec<str> = Vec::new()
+    let mut j = 0usize
+    while j < ranked.len() && j < max {
+        out.push(ranked[j].value)
+        j = j + 1usize
+    }
+    return out
+}
+
+/// 文件行命中高亮掩码（按字节；调用方按 UTF-8 字符聚合）。
+/// 查询先按空格分词，每个词在文件名内做贪心子序列标记；用于 Go to File 行高亮。
+pub fn file_match_flags(query: str, name: str): Vec<bool> {
+    let mut flags: Vec<bool> = Vec::new()
+    let mut fi = 0usize
+    while fi < name.len() {
+        flags.push(false)
+        fi = fi + 1usize
+    }
+    let fq = parse_file_query(query)
+    let qlow = fq.text.to_lower()
+    if qlow.trim().len() == 0usize || name.len() == 0usize {
+        return flags
+    }
+    let nlow = name.to_lower()
+    let tokens: Vec<str> = qlow.split(" ").collect()
+    let mut ti = 0usize
+    while ti < tokens.len() {
+        let tok = tokens[ti]
+        let mut cursor = 0usize
+        let mut qi = 0usize
+        while qi < tok.len() {
+            let qb = tok[qi]
+            let mut ni = cursor
+            let mut found = false
+            while ni < nlow.len() {
+                if nlow[ni] == qb {
+                    flags[ni] = true
+                    cursor = ni + 1usize
+                    found = true
+                    break
+                }
+                ni = ni + 1usize
+            }
+            if !found {
+                // 该字符未在文件名中命中：跳过并继续找后续字符，兼容查询主要命中路径目录的情况。
+                cursor = 0usize
+                ni = cursor
+            }
+            qi = qi + 1usize
+        }
+        ti = ti + 1usize
+    }
+    return flags
 }
 
 /// 命令面板候选排序（按命令标题与 id 匹配，最多返回 200 条）。

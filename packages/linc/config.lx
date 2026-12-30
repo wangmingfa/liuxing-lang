@@ -6,7 +6,7 @@
 //     "show_sidebar": true | false,
 //     "lsp": "语言服务器启动命令（空串表示关闭）",
 //     "format_on_save": true | false,
-//     "keymap_scheme": "linc" | "vscode" | "intellij",
+//     "keymap_scheme": "jetbrains" | "vscode",
 //     "keymap": { "save": "mod+alt+s", "close": "none", ... }
 //   }
 // 未知键忽略（向前兼容）；类型错误、未知主题或 JSON 语法错误返回中文错误说明。
@@ -40,7 +40,7 @@ pub struct Config {
     pub lsp: str,
     /// 保存成功后触发 LSP 格式化并写回磁盘。
     pub format_on_save: bool,
-    /// 键位方案（linc/vscode/intellij，默认 linc）。
+    /// 键位方案（jetbrains/vscode，默认 jetbrains）。
     pub keymap_scheme: str,
     /// 键位覆盖（action id → 键位字符串，按出现顺序应用）。
     pub keymap: Vec<(str, str)>,
@@ -64,7 +64,7 @@ pub struct ConfigRead {
 
 pub fn default_config(): Config {
     let mut km: Vec<(str, str)> = Vec::new()
-    return Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap_scheme: "linc", keymap: km, vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
+    return Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap_scheme: "jetbrains", keymap: km, vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
 }
 
 /// 用户主目录下的配置文件路径（`$HOME/.linc/config.json`）；HOME 不可用时返回空串。

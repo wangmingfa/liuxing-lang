@@ -1,6 +1,12 @@
 // Linc 视图模块 @view::widgets：通用小部件、颜色与文本省略辅助。
 
 use @syntax::TokenKind
+use @fileicons::file_icon_color
+use @fileicons::file_icon_monogram
+use @fileicons::file_icon_name
+use @palette::file_basename
+use @palette::file_dir
+use @palette::file_match_flags
 use @textfont::ui_text_size
 use lxui::color::Color
 use lxui::dsl::boxed
@@ -195,6 +201,137 @@ pub fn palette_row_widget(prefix: str, label: str, hint: str, selected: bool, th
     row_kids.push(single(ui`<container direction="row" w="${prefix_w}" h="16" items_center>...${prefix_kids}</container>`))
     row_kids.push(single(ui`<rich-spans size="${fs}" wrap="false">...${spans}</rich-spans>`))
     return single(ui`<container direction="row" w_fill h="22" p="3" pl="8" pr="8" bg="${bg}" rounded="${rad}" items_center>...${row_kids}</container>`)
+}
+
+fn push_span_text(spans: &mut Vec<TextSpan>, text: str, color: Color) {
+    if text.len() == 0usize {
+        return
+    }
+    let frag = ui`<span text="${text}" color="${color}"/>`
+    for sp in frag {
+        spans.push(sp)
+    }
+}
+
+fn file_highlight_spans(spans: &mut Vec<TextSpan>, text: str, query: str, base_color: Color, hl_color: Color) {
+    if text.len() == 0usize {
+        return
+    }
+    let flags = file_match_flags(query, text)
+    let mut any_flag = false
+    let mut fi = 0usize
+    while fi < flags.len() {
+        if flags[fi] {
+            any_flag = true
+        }
+        fi = fi + 1usize
+    }
+    if !any_flag {
+        push_span_text(spans, text, base_color)
+        return
+    }
+    let mut start = 0usize
+    let mut pos = 0usize
+    let mut cur_match = false
+    let mut first = true
+    while pos < text.len() {
+        let mut nxt = pos + 1usize
+        while nxt < text.len() && (text[nxt] & 192u8) == 128u8 {
+            nxt = nxt + 1usize
+        }
+        let mut matched = false
+        let mut k = pos
+        while k < nxt {
+            if flags[k] {
+                matched = true
+            }
+            k = k + 1usize
+        }
+        if first {
+            cur_match = matched
+            first = false
+        } else if matched != cur_match {
+            let color = if cur_match { hl_color } else { base_color }
+            push_span_text(&mut * spans, text[start..pos], color)
+            start = pos
+            cur_match = matched
+        }
+        pos = nxt
+    }
+    let color = if cur_match { hl_color } else { base_color }
+    push_span_text(&mut * spans, text[start..], color)
+}
+
+/// Go to File 行：固定宽度选中指示槽 + 文件类型图标 + 文件名（高亮命中字符）+ 灰色相对目录。
+pub fn file_palette_row_widget(prefix: str, path: str, query: str, selected: bool, theme: &Theme, max_w: f32): Widget {
+    let fs = ui_text_size(13.0f32)
+    let prefix_w = text_width("> ", fs, 1.0f32)
+    let name = file_basename(path)
+    let dir = file_dir(path)
+    let icon_slot = 16.0f32
+    let gap = 6.0f32
+    let mut total_room = max_w - prefix_w - icon_slot - gap * 3.0f32 - 2.0f32
+    if total_room < 24.0f32 {
+        total_room = 24.0f32
+    }
+    let name_w = text_width(name, fs, 1.0f32)
+    let dir_w = text_width(dir, fs, 1.0f32)
+    let mut dir_room = 0.0f32
+    if dir.len() > 0usize && total_room > 100.0f32 {
+        let mut name_reserve = name_w
+        let max_name_reserve = total_room * 0.6f32
+        if name_reserve > max_name_reserve {
+            name_reserve = max_name_reserve
+        }
+        dir_room = total_room - name_reserve - 8.0f32
+        if dir_room > dir_w {
+            dir_room = dir_w
+        }
+    }
+    let mut dir_shown = ""
+    if dir_room >= 28.0f32 {
+        dir_shown = ellipsize_px(dir, dir_room, fs)
+    }
+    let mut name_room = total_room
+    if dir_shown.len() > 0usize {
+        name_room = total_room - 8.0f32 - text_width(dir_shown, fs, 1.0f32)
+    }
+    if name_room < 12.0f32 {
+        name_room = 12.0f32
+    }
+    let name_shown = ellipsize_px(name, name_room, fs)
+
+    let mut prefix_spans: Vec<TextSpan> = Vec::new()
+    push_span_text(&mut prefix_spans, prefix, theme.foreground)
+    let mut name_spans: Vec<TextSpan> = Vec::new()
+    file_highlight_spans(&mut name_spans, name_shown, query, theme.foreground, theme.accent)
+    let mut dir_spans: Vec<TextSpan> = Vec::new()
+    if dir_shown.len() > 0usize {
+        push_span_text(&mut dir_spans, dir_shown, theme.muted_foreground)
+    }
+
+    let fit = Style::default()
+    let mut row_kids: Vec<Widget> = Vec::new()
+    let mut prefix_kids: Vec<Widget> = Vec::new()
+    prefix_kids.push(single(ui`<rich-spans size="${fs}" wrap="false">...${prefix_spans}</rich-spans>`))
+    row_kids.push(single(ui`<container direction="row" w="${prefix_w}" h="16" items_center>...${prefix_kids}</container>`))
+    let mono = file_icon_monogram(name)
+    if mono.len() > 0usize {
+        row_kids.push(file_monogram_widget(mono, file_icon_color(name, theme)))
+    } else {
+        row_kids.push(single(ui`<icon src="${file_icon_name(name)}" size="16" text_color="${file_icon_color(name, theme)}"/>`))
+    }
+    row_kids.push(single(ui`<rich-spans size="${fs}" wrap="false" style="${fit}">...${name_spans}</rich-spans>`))
+    if dir_shown.len() > 0usize {
+        let fit_dir = Style::default()
+        row_kids.push(single(ui`<rich-spans size="${fs}" wrap="false" style="${fit_dir}">...${dir_spans}</rich-spans>`))
+    }
+    let bg: Color? = if selected { Some(theme.selection) } else { None }
+    let mut rad = 0.0f32
+    if selected {
+        rad = 5.0f32
+    }
+    return single(ui`<container direction="row" w_fill h="22" p="3" pl="8" pr="8" gap="6" bg="${bg}" rounded="${rad}" items_center>...${row_kids}</container>`)
 }
 
 pub fn git_diff_row_widget(prefix: str, line: str, selected: bool, theme: &Theme, max_w: f32): Widget {

@@ -36,6 +36,10 @@ use linc::keys::is_known_action
 use linc::keys::parse_chord
 use linc::keys::KeyChord
 use linc::palette::fuzzy_score
+use linc::palette::parse_file_query
+use linc::palette::file_basename
+use linc::palette::file_dir
+use linc::palette::file_match_flags
 use linc::token_search::query_match_spans
 use linc::token_search::query_matches
 use linc::token_search::split_tokens
@@ -793,7 +797,7 @@ fn check_find_scroll_sidebar() {
     assert(ed.docs[idx].text() == "alpha function one\nbeta function two\n")
 
     let before = ed.show_sidebar
-    assert(ed.shortcut(true, false, 'b'))
+    assert(ed.shortcut_ex(false, false, true, false, 'b'))
     assert(ed.show_sidebar != before)
 }
 
@@ -1227,9 +1231,9 @@ fn check_keymap_text_modifiers() {
     assert(handle_key_event(&mut ed, 6, true, false, false, true, "z"))
     assert(ed.docs[0].text() == "你好 Linc")
 
-    // Cmd+B 切侧栏；未绑定 Cmd 组合不插入字符。
+    // Option+B 切侧栏（JetBrains 默认）；未绑定 Cmd 组合不插入字符。
     let before_sidebar = ed.show_sidebar
-    assert(handle_key_event(&mut ed, 11, false, false, false, true, "b"))
+    assert(handle_key_event(&mut ed, 11, false, false, true, false, "b"))
     assert(ed.show_sidebar != before_sidebar)
     assert(!handle_key_event(&mut ed, 12, false, false, false, true, "q"))
     assert(ed.docs[0].text() == "你好 Linc")
@@ -1647,7 +1651,7 @@ fn check_palette() {
     // 命令面板：输入过滤、上下移动、Enter 执行并关闭。
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/cmd_a.lx", "abc")
-    assert(ed.shortcut(true, true, 'p'))
+    assert(ed.shortcut(true, true, 'a'))
     assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 50usize)
     assert(ed.palette_type_text("sidebar"))
     assert(ed.palette_items.len() == 1usize && ed.palette_items[0] == "toggle_sidebar")
@@ -1657,7 +1661,7 @@ fn check_palette() {
     assert(ed.docs[0].text() == "abc")
 
     // Escape 取消、Backspace 改查询、Cmd+P 再次按下关闭面板。
-    assert(ed.shortcut(true, true, 'p'))
+    assert(ed.shortcut(true, true, 'a'))
     assert(ed.palette_type_text("abc"))
     assert(ed.key_backspace())
     assert(ed.palette_query == "ab")
@@ -1983,12 +1987,57 @@ fn check_palette() {
     let mut qed = Editor::new(".")
     assert(qed.open_quick_open())
     assert(qed.palette_kind == PALETTE_QUICK_OPEN && qed.palette_items.len() > 0usize)
-    assert(qed.palette_type_text("lincpalette"))
+    assert(qed.palette_type_text("linc/palette"))
     assert(qed.palette_items.len() > 0usize)
     assert(qed.palette_items[0].ends_with("packages/linc/palette.lx"))
     assert(qed.key_enter())
     assert(qed.palette_kind == PALETTE_NONE && qed.has_active())
     assert(qed.docs[0].path.ends_with("packages/linc/palette.lx"))
+
+    // Go to File：行号查询解析、文件名拆分与命中掩码。
+    let fq1 = parse_file_query("palette.lx:12")
+    assert(fq1.text == "palette.lx" && fq1.line == 12i64 && fq1.col == 0i64)
+    let fq2 = parse_file_query("palette.lx:12:5")
+    assert(fq2.text == "palette.lx" && fq2.line == 12i64 && fq2.col == 5i64)
+    let fq3 = parse_file_query("palette.lx:abc")
+    assert(fq3.text == "palette.lx:abc" && fq3.line == 0i64 && fq3.col == 0i64)
+    assert(file_basename("packages/linc/palette.lx") == "palette.lx")
+    assert(file_dir("packages/linc/palette.lx") == "packages/linc")
+    assert(file_basename("README.md") == "README.md" && file_dir("README.md") == "")
+    let flags = file_match_flags("pal", "palette.lx")
+    assert(flags.len() == 10usize && flags[0] && flags[1] && flags[2] && !flags[3])
+    // 文件名前缀/全名匹配优先于仅在目录中模糊命中，多空格分词要求全部命中。
+    let mut f2: Vec<str> = Vec::new()
+    f2.push("docs/notes.md")
+    f2.push("src/main_test.rs")
+    f2.push("src/main.rs")
+    let r2 = rank_paths(&f2, "main", 10usize)
+    assert(r2.len() == 2usize && r2[0] == "src/main.rs" && r2[1] == "src/main_test.rs")
+    let r3 = rank_paths(&f2, "main.rs", 10usize)
+    assert(r3.len() == 2usize && r3[0] == "src/main.rs")
+    let mut f3: Vec<str> = Vec::new()
+    f3.push("packages/linc/editor.lx")
+    f3.push("packages/linc/palette.lx")
+    f3.push("docs/palette.md")
+    let r4 = rank_paths(&f3, "linc palette", 10usize)
+    assert(r4.len() == 1usize && r4[0] == "packages/linc/palette.lx")
+    // 空查询显示最近打开文件（MRU），再次打开后最近文件排第一。
+    assert(qed.open_quick_open())
+    assert(qed.palette_items.len() == 1usize && qed.palette_items[0] == "packages/linc/palette.lx")
+    assert(qed.palette_type_text("README.md"))
+    assert(qed.palette_items.len() > 0usize && qed.palette_items[0] == "README.md")
+    assert(qed.key_enter())
+    assert(qed.palette_kind == PALETTE_NONE)
+    assert(qed.open_quick_open())
+    assert(qed.palette_items.len() == 2usize && qed.palette_items[0] == "README.md" && qed.palette_items[1] == "packages/linc/palette.lx")
+    // 行号跳转：`:2:1` 打开已有标签并定位到第 2 行行首。
+    assert(qed.palette_type_text("palette.lx:2:1"))
+    assert(qed.palette_items.len() > 0usize && qed.palette_items[0].ends_with("packages/linc/palette.lx"))
+    assert(qed.key_enter())
+    assert(qed.palette_kind == PALETTE_NONE)
+    let goto_idx = qed.workspace.active
+    assert(qed.docs[goto_idx].path.ends_with("packages/linc/palette.lx"))
+    assert(qed.docs[goto_idx].selection.cursor.line == 1usize && qed.docs[goto_idx].selection.cursor.col == 0usize)
 
     // 面板浮层渲染与 damage：打开/输入/关闭都会重绘，静止不重绘。
     let mut red = Editor::new(".")
@@ -2062,7 +2111,7 @@ fn check_palette() {
     {}
     let mut red2 = Editor::new(".")
     let _ = red2.open_text(fa, old_a)
-    assert(red2.shortcut_ex(true, false, false, true, 'h'))
+    assert(red2.shortcut_ex(true, false, false, true, 'r'))
     assert(red2.palette_kind == PALETTE_PROJECT_REPLACE && red2.palette_items.len() == 0usize)
     let mut pfiles: Vec<str> = Vec::new()
     pfiles.push(fa)
@@ -2191,7 +2240,7 @@ fn check_palette() {
     {}
     let mut red3 = Editor::new(".")
     let _ = red3.open_text(fd, "foo1 foo2 bar\n")
-    assert(red3.shortcut_ex(true, false, false, true, 'h'))
+    assert(red3.shortcut_ex(true, false, false, true, 'r'))
     let mut rfiles: Vec<str> = Vec::new()
     rfiles.push(fd)
     red3.palette_all = rfiles
@@ -2976,7 +3025,7 @@ fn check_theme_config() {
     assert(ed.theme_name == THEME_DARK && ed.show_sidebar && ed.status.contains("Unknown theme"))
 
     // 命令面板包含主题命令并可直接执行。
-    assert(ed.shortcut(true, true, 'p'))
+    assert(ed.shortcut(true, true, 'a'))
     assert(ed.palette_type_text("Theme: High Contrast"))
     assert(ed.palette_items.len() >= 1usize && ed.palette_items[0] == "theme_contrast")
     assert(ed.palette_accept())
@@ -3063,29 +3112,36 @@ fn check_keymap_table() {
     let km = default_keymap()
     assert(action_hint(&km, "terminal_toggle") == "⌘`" && action_hint(&km, "vim_toggle") == "⌥⌘V")
     assert(action_hint(&km, "save") == "⌘S" && action_hint(&km, "redo") == "⇧⌘Z")
-    assert(action_hint(&km, "command_palette") == "⇧⌘P")
+    assert(action_hint(&km, "quick_open") == "⇧⌘O")
+    assert(action_hint(&km, "command_palette") == "⇧⌘A")
     assert(action_hint(&km, "cycle_theme") == "⌥⌘T")
     assert(action_hint(&km, "panel_case") == "⌥C")
     assert(action_hint(&km, "lsp_completion") == "⌥Space")
-    assert(action_hint(&km, "lsp_format") == "⌥⇧F")
+    assert(action_hint(&km, "lsp_format") == "⌥⌘L")
     assert(action_hint(&km, "lsp_cancel") == "⌥\\")
     assert(action_hint(&km, "lsp_next_diagnostic") == "⌥]")
     assert(action_hint(&km, "lsp_prev_diagnostic") == "⌥[")
-    assert(action_hint(&km, "lsp_diagnostics") == "⌥E")
+    assert(action_hint(&km, "lsp_diagnostics") == "⌥⌘E")
     assert(action_hint(&km, "lsp_signature") == "⌥K")
-    assert(action_hint(&km, "lsp_document_symbols") == "⇧⌘O")
+    assert(action_hint(&km, "lsp_document_symbols") == "⌥⌘O")
     assert(action_hint(&km, "lsp_workspace_symbols") == "⌘T")
     assert(action_hint(&km, "lsp_inlay_hints") == "⌥I")
     assert(action_hint(&km, "git_status") == "⇧⌘G")
     assert(action_hint(&km, "git_diff") == "⌥G")
     assert(action_hint(&km, "git_stage") == "⌥S")
-    assert(action_hint(&km, "git_commit") == "⌥M")
+    assert(action_hint(&km, "git_commit") == "⌥⌘M")
     assert(action_hint(&km, "git_history") == "⌥L")
     assert(action_hint(&km, "preview_toggle") == "⇧⌘V")
     assert(action_hint(&km, "preview_refresh") == "⌥⇧V")
     assert(action_hint(&km, "theme_light").len() == 0)
     assert(find_action(&km, &c_mod, false) == "quick_open")
-    assert(find_action(&km, &c_ps, false) == "command_palette")
+    assert(find_action(&km, &c_ps, false).len() == 0)
+    let c_cmdpal = parse_chord("mod+shift+a") or { let _ = e; KeyChord { mod_key: false, alt: false, shift: false, key: "" } }
+    assert(find_action(&km, &c_cmdpal, false) == "command_palette")
+    let c_goto = parse_chord("mod+shift+o") or { let _ = e; KeyChord { mod_key: false, alt: false, shift: false, key: "" } }
+    assert(find_action(&km, &c_goto, false) == "quick_open")
+    let c_sym = parse_chord("alt+mod+o") or { let _ = e; KeyChord { mod_key: false, alt: false, shift: false, key: "" } }
+    assert(find_action(&km, &c_sym, false) == "lsp_document_symbols")
     assert(find_action(&km, &c_alt_c, false).len() == 0)
     assert(find_action(&km, &c_alt_c, true) == "panel_case")
     assert(find_action(&km, &c_theme, false) == "cycle_theme")
@@ -3094,7 +3150,9 @@ fn check_keymap_table() {
     let c_alt_space = parse_chord("alt+space") or { let _ = e; KeyChord { mod_key: false, alt: false, shift: false, key: "" } }
     assert(find_action(&km, &c_alt_space, false) == "lsp_completion")
     let c_alt_n = parse_chord("alt+n") or { let _ = e; KeyChord { mod_key: false, alt: false, shift: false, key: "" } }
-    assert(find_action(&km, &c_alt_n, false) == "lsp_rename")
+    assert(find_action(&km, &c_alt_n, false).len() == 0)
+    let c_rename = parse_chord("alt+shift+m") or { let _ = e; KeyChord { mod_key: false, alt: false, shift: false, key: "" } }
+    assert(find_action(&km, &c_rename, false) == "lsp_rename")
     let c_alt_rb = parse_chord("alt+]") or { let _ = e; KeyChord { mod_key: false, alt: false, shift: false, key: "" } }
     assert(find_action(&km, &c_alt_rb, false) == "lsp_next_diagnostic")
 
@@ -3885,7 +3943,7 @@ fn check_lsp_editor_integration() {
     assert(ed.docs[ed.workspace.active].text().starts_with("printXabc"))
 
     // 悬浮显示：快捷键请求、Escape 关闭。
-    assert(ed.shortcut_ex(false, false, true, false, 'h'))
+    assert(ed.shortcut_ex(true, false, true, false, 'h'))
     let _ = ed.lsp_wait_for_pending(2000i64)
     assert(ed.lsp_hover.contains("fake") && ed.lsp_hover.contains("hover"))
     let hover_bmp = render_frame(&ed, 320.0f32, 200.0f32, 1.0f32)
@@ -3945,7 +4003,7 @@ fn check_lsp_editor_integration() {
     assert(ed.docs[ed.workspace.active].text().starts_with("printprintXabc"))
 
     // 格式化：快捷键触发全文编辑。
-    assert(ed.shortcut_ex(false, false, true, true, 'f'))
+    assert(ed.shortcut_ex(true, false, true, false, 'l'))
     let _ = ed.lsp_wait_for_pending(2000i64)
     assert(ed.docs[ed.workspace.active].text().starts_with("// fmt\nprintprintXabc"))
 
@@ -3993,7 +4051,7 @@ fn check_lsp_editor_integration() {
     ed.lsp_request_timeout_ms = 5000i64
 
     // 跳转定义：快捷键自动打开未加载的目标文件并定位到 UTF-16 位置（0 基 line1/char2）。
-    assert(ed.shortcut_ex(false, false, true, false, 'd'))
+    assert(ed.shortcut_ex(true, false, false, false, 'b'))
     let _ = ed.lsp_wait_for_pending(3000i64)
     assert(ed.docs[ed.workspace.active].path == target_path)
     let cur = ed.docs[ed.workspace.active].selection.cursor
@@ -4457,7 +4515,7 @@ fn check_git_panels() {
     assert(action_hint(&default_keymap(), "git_source_control") == "⌥⇧G")
     let mut entries = Editor::new(".")
     let _ = entries.open_text("/tmp/git_panels_a.lx", "shortcut")
-    assert(entries.shortcut(true, true, 'p'))
+    assert(entries.shortcut(true, true, 'a'))
     assert(entries.palette_type_text("Git: Toggle Log Panel"))
     assert(entries.palette_items.len() == 1usize && entries.palette_items[0] == "git_log_toggle")
     assert(entries.key_escape())
@@ -7554,13 +7612,15 @@ fn check_settings_dialog() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/settings_a.lx", "fn main() {\n    let x = 1\n}\n")
     let km = default_keymap()
-    assert(km.bindings.len() == 50usize)
+    assert(km.bindings.len() == 51usize)
     assert(action_ids().len() == 59usize)
     assert(action_ids()[0] == "settings" && is_known_action("settings"))
     assert(action_hint(&km, "settings") == "⌘,")
     assert(settings_key_labels(&km, "settings").len() == 1usize && settings_key_labels(&km, "settings")[0] == "⌘,")
     let redo_labels = settings_key_labels(&km, "redo")
     assert(redo_labels.len() == 2usize && redo_labels[0] == "⇧⌘Z" && redo_labels[1] == "⌘Y")
+    let go_labels = settings_key_labels(&km, "quick_open")
+    assert(go_labels.len() == 2usize && go_labels[0] == "⇧⌘O" && go_labels[1] == "⌘P")
 
     // 分组：六组中文标题，所有内置 action 有中文标题，设置页行数稳定。
     let groups = shortcut_groups()
@@ -7583,14 +7643,14 @@ fn check_settings_dialog() {
     assert(settings_content_height() > 2000.0f32)
 
     // 命令面板：设置命令加入后总数 48，且命令面板能过滤到 settings。
-    assert(ed.shortcut(true, true, 'p'))
+    assert(ed.shortcut(true, true, 'a'))
     assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 50usize)
     assert(ed.palette_type_text("settings"))
     assert(ed.palette_items.len() >= 1usize && ed.palette_items[0] == "settings")
     assert(ed.key_escape())
 
     // Cmd+, 打开设置：关闭命令面板、清除面板/终端焦点、退出编辑区焦点。
-    assert(ed.shortcut(true, true, 'p'))
+    assert(ed.shortcut(true, true, 'a'))
     assert(ed.palette_kind == PALETTE_COMMANDS)
     assert(handle_key_event(&mut ed, 43, false, false, false, true, ","))
     assert(ed.settings_open && ed.palette_kind == PALETTE_NONE)
@@ -7603,7 +7663,7 @@ fn check_settings_dialog() {
     assert(!handle_key_event(&mut ed, 0, false, false, false, false, "zzz"))
     assert(!handle_key_event(&mut ed, 1, false, false, false, true, "s"))
     assert(ed.docs[0].text() == doc_before)
-    assert(ed.keymap.bindings.len() == 50usize)
+    assert(ed.keymap.bindings.len() == 51usize)
     // 设置打开时除 close 外的动作不执行（只读，不能触发快捷键修改/页面操作）。
     assert(!ed.dispatch_action("save"))
     assert(!ed.dispatch_action("command_palette"))
@@ -7861,16 +7921,18 @@ fn check_settings_dialog() {
     assert(!ed.settings_open)
 
     // ---- 键位方案 / 搜索 / 编辑 / 还原（参照 Winc 设置页） ----
-    assert(scheme_ids().len() == 3usize)
-    assert(scheme_ids()[0] == "linc" && scheme_ids()[1] == "vscode" && scheme_ids()[2] == "intellij")
-    assert(scheme_title("linc") == "Linc 默认" && scheme_title("vscode") == "VS Code" && scheme_title("intellij") == "IntelliJ IDEA")
-    assert(normalize_scheme_id("IDE") == "" && normalize_scheme_id("idea") == "intellij" && normalize_scheme_id("") == "linc")
+    assert(scheme_ids().len() == 2usize)
+    assert(scheme_ids()[0] == "jetbrains" && scheme_ids()[1] == "vscode")
+    assert(scheme_title("jetbrains") == "JetBrains" && scheme_title("vscode") == "VS Code")
+    assert(normalize_scheme_id("IDE") == "" && normalize_scheme_id("idea") == "jetbrains" && normalize_scheme_id("") == "jetbrains")
+    assert(normalize_scheme_id("linc") == "jetbrains" && normalize_scheme_id("intellij") == "jetbrains")
     let km_vs = scheme_keymap("vscode") or { let _ = e; panic("unexpected error") }
     assert(action_hint(&km_vs, "redo") == "⇧⌘Z" && settings_key_labels(&km_vs, "redo").len() == 1usize)
     assert(action_hint(&km_vs, "lsp_code_action") == "⌘.")
-    let km_idea = scheme_keymap("intellij") or { let _ = e; panic("unexpected error") }
-    assert(action_hint(&km_idea, "lsp_definition") == "⌘B" && action_hint(&km_idea, "toggle_sidebar") == "⌥B")
-    assert(action_hint(&km_idea, "project_replace") == "⇧⌘R")
+    let km_jb = scheme_keymap("jetbrains") or { let _ = e; panic("unexpected error") }
+    assert(action_hint(&km_jb, "lsp_definition") == "⌘B" && action_hint(&km_jb, "toggle_sidebar") == "⌥B")
+    assert(action_hint(&km_jb, "project_replace") == "⇧⌘R")
+    assert(action_hint(&km_jb, "quick_open") == "⇧⌘O" && action_hint(&km_jb, "lsp_document_symbols") == "⌥⌘O")
     let mut bad_scheme_err = ""
     let _ = scheme_keymap("bogus") or { bad_scheme_err = e; default_keymap() }
     assert(bad_scheme_err.len() > 0usize)
@@ -7887,7 +7949,7 @@ fn check_settings_dialog() {
     ed.config_file = cfg_tmp
     ed.settings_view_h = 640.0f32
     assert(ed.dispatch_action("settings"))
-    assert(ed.settings_open && ed.keymap_scheme == "linc")
+    assert(ed.settings_open && ed.keymap_scheme == "jetbrains")
     assert(ed.settings_set_page(SETTINGS_PAGE_KEYS))
     assert(ed.settings_page == SETTINGS_PAGE_KEYS)
 
@@ -7972,12 +8034,11 @@ fn check_settings_dialog() {
     assert(action_hint(&ed.keymap, "redo") == "⇧⌘Z" && action_hint(&ed.keymap, "lsp_definition") == "⌥⌘D")
     let saved_vs = load_config_file(cfg_tmp) or { let _ = e; panic("unexpected error") }
     assert(saved_vs.keymap_scheme == "vscode" && saved_vs.keymap.len() == 0usize)
-    assert(ed.settings_select_scheme("intellij"))
+    assert(ed.settings_select_scheme("jetbrains"))
     assert(action_hint(&ed.keymap, "lsp_definition") == "⌘B")
-    assert(ed.settings_select_scheme("linc"))
-    assert(ed.keymap_scheme == "linc" && action_hint(&ed.keymap, "lsp_definition") == "⌥D")
+    assert(ed.keymap_scheme == "jetbrains" && action_hint(&ed.keymap, "lsp_document_symbols") == "⌥⌘O")
     // 关闭下拉菜单，准备行内编辑测试。
-    assert(ed.settings_select_scheme("linc"))
+    assert(ed.settings_select_scheme("jetbrains"))
     let _ = ed.settings_search_set("保存")
     // 设置搜索框清空按钮 hover 反馈：悬停态在按钮区域画出圆形底色并提亮图标。
     ed.settings_search_clear_hover = false
@@ -8067,14 +8128,14 @@ fn check_settings_dialog() {
     assert(ed.settings_reset_action("save"))
     assert(action_hint(&ed.keymap, "save") == "⌘S" && ed.keymap_overrides.len() == 0usize)
     let saved_reset = load_config_file(cfg_tmp) or { let _ = e; panic("unexpected error") }
-    assert(saved_reset.keymap_scheme == "linc" && saved_reset.keymap.len() == 0usize)
+    assert(saved_reset.keymap_scheme == "jetbrains" && saved_reset.keymap.len() == 0usize)
     // 方案切换会清空已有覆盖。
     assert(ed.settings_begin_edit("save"))
     assert(handle_key_event(&mut ed, 1, false, false, true, true, "s"))
     assert(ed.keymap_overrides.len() == 1usize)
-    assert(ed.settings_select_scheme("intellij"))
+    assert(ed.settings_select_scheme("jetbrains"))
     assert(ed.keymap_overrides.len() == 0usize && action_hint(&ed.keymap, "save") == "⌘S")
-    assert(ed.settings_select_scheme("linc"))
+    assert(ed.settings_select_scheme("jetbrains"))
 
     // 渲染：搜索过滤后列表变短，方案下拉展开产生菜单区域像素差异；空状态可渲染。
     let _ = ed.settings_search_set("保存")

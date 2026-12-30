@@ -4,7 +4,7 @@
 // 修饰键加单个字符键；`mod`/`cmd`/`ctrl` 统一表示 Cmd（macOS）或 Ctrl（其它平台），
 // `alt`/`option`、`shift` 可任意顺序；大小写与首尾空白忽略。暂不支持功能键/方向键/
 // 回车等非字符键的改绑（它们仍由 `keymap.lx` 的固定编辑路由处理）。
-// 配置里的 `keymap_scheme` 选择内置键位方案（linc/vscode/intellij），`keymap` 对象
+// 配置里的 `keymap_scheme` 选择内置键位方案（jetbrains/vscode），`keymap` 对象
 // 再按 action id → 键位字符串覆盖方案；空串或 `none` 解绑。
 
 #[derive(Hot)]
@@ -116,8 +116,8 @@ fn mk(action: str, mod_key: bool, alt: bool, shift: bool, key: str): KeyBinding 
     }
 }
 
-/// 默认键位表（对齐 M2/M3 已落地的快捷键）。
-pub fn default_keymap(): Keymap {
+/// 两种内置键位方案共用的基础键位表。
+fn base_keymap(): Keymap {
     let mut b: Vec<KeyBinding> = Vec::new()
     b.push(mk("settings", true, false, false, ","))
     b.push(mk("save", true, false, false, "s"))
@@ -386,12 +386,16 @@ pub fn apply_keymap_overrides(base: Keymap, overrides: &Vec<(str, str)>): Keymap
     return Keymap { bindings: out }
 }
 
+/// 默认键位表：JetBrains 方案（WebStorm 风格，默认方案）。
+pub fn default_keymap(): Keymap {
+    return scheme_keymap("jetbrains") or { let _ = e; base_keymap() }
+}
+
 /// 内置键位方案列表（顺序用于设置页下拉菜单）。
 pub fn scheme_ids(): Vec<str> {
     let mut out: Vec<str> = Vec::new()
-    out.push("linc")
+    out.push("jetbrains")
     out.push("vscode")
-    out.push("intellij")
     return out
 }
 
@@ -399,9 +403,8 @@ pub fn scheme_ids(): Vec<str> {
 pub fn normalize_scheme_id(name: str): str {
     let n = name.trim().to_lower()
     return match n {
-        "" | "linc" | "default" => "linc",
+        "" | "linc" | "default" | "jetbrains" | "jb" | "intellij" | "idea" | "intellij-idea" => "jetbrains",
         "vscode" | "vs" | "vs-code" | "code" => "vscode",
-        "intellij" | "idea" | "intellij-idea" | "jetbrains" => "intellij",
         _ => "",
     }
 }
@@ -410,10 +413,9 @@ pub fn normalize_scheme_id(name: str): str {
 pub fn scheme_title(scheme: str): str {
     let id = normalize_scheme_id(scheme)
     return match id {
-        "linc" => "Linc 默认",
+        "jetbrains" => "JetBrains",
         "vscode" => "VS Code",
-        "intellij" => "IntelliJ IDEA",
-        _ => "Linc 默认",
+        _ => "JetBrains",
     }
 }
 
@@ -427,9 +429,10 @@ fn vscode_overrides(): Vec<(str, str)> {
     return out
 }
 
-fn intellij_overrides(): Vec<(str, str)> {
+fn jetbrains_overrides(): Vec<(str, str)> {
     let mut out: Vec<(str, str)> = Vec::new()
-    out.push(("quick_open", "alt+mod+o"))
+    out.push(("quick_open", "mod+shift+o"))
+    out.push(("lsp_document_symbols", "alt+mod+o"))
     out.push(("command_palette", "mod+shift+a"))
     out.push(("project_replace", "mod+shift+r"))
     out.push(("replace_all", "alt+mod+r"))
@@ -451,11 +454,12 @@ pub fn scheme_keymap(scheme: str): Keymap raise str {
     }
     if id == "vscode" {
         let ov = vscode_overrides()
-        return apply_keymap_overrides(default_keymap(), &ov) or { { raise e } }
+        return apply_keymap_overrides(base_keymap(), &ov) or { { raise e } }
     }
-    if id == "intellij" {
-        let ov = intellij_overrides()
-        return apply_keymap_overrides(default_keymap(), &ov) or { { raise e } }
-    }
-    return default_keymap()
+    let ov = jetbrains_overrides()
+    let km = apply_keymap_overrides(base_keymap(), &ov) or { { raise e } }
+    let mut bindings = km.bindings
+    // JetBrains 方案主快捷键为 Cmd/Ctrl+Shift+O；保留 Cmd/Ctrl+P 作为同一动作的兼容入口。
+    bindings.push(mk("quick_open", true, false, false, "p"))
+    return Keymap { bindings: bindings }
 }

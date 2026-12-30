@@ -414,7 +414,7 @@ fn install_app_menu() {
     menu_add_item("Quit Linc", "q", MENU_MOD_CMD, MENU_ACTION_QUIT)
 
     menu_add_submenu("File")
-    menu_add_item("Quick Open...", "p", MENU_MOD_CMD, MENU_ID_QUICK_OPEN)
+    menu_add_item("Go to File...", "o", MENU_MOD_CMD | MENU_MOD_SHIFT, MENU_ID_QUICK_OPEN)
     menu_add_item("Save", "s", MENU_MOD_CMD, MENU_ID_SAVE)
     menu_add_item("Close Tab", "w", MENU_MOD_CMD, MENU_ID_CLOSE_TAB)
 

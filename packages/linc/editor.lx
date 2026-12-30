@@ -25,6 +25,7 @@ use @document::WordBounds
 use @fileio::read_bytes
 use @fileio::read_text
 use @fileio::write_text
+use core::file::is_file
 use @keys::action_hint
 use @keys::apply_keymap_overrides
 use @keys::chord_from_shortcut
@@ -68,6 +69,7 @@ use @palette::collect_files
 use @palette::command_ids
 use @palette::command_title
 use @palette::join_path
+use @palette::parse_file_query
 use @palette::rank_commands
 use @palette::rank_paths
 use @palette::PALETTE_CODE_ACTIONS
@@ -950,6 +952,8 @@ pub struct Editor {
     pub window_h: f32,
     /// 最近打开的工作区根路径（持久化在 `<data_dir>/recent_workspaces.json`）。
     pub recent_workspaces: Vec<str>,
+    /// 最近打开的文件路径 MRU（会话级；Go to File 空查询时显示）。
+    pub recent_files: Vec<str>,
     pub query: str,
     /// IME 预编辑（marked）文本与其中的 UTF-8 字节光标偏移。
     pub ime_preedit: str,
@@ -1624,7 +1628,7 @@ impl Editor {
             settings_scheme_open: false,
             settings_hover_action: "",
             settings_notice: "",
-            keymap_scheme: "linc",
+            keymap_scheme: "jetbrains",
             keymap_overrides: Vec::new(),
             config_file: config_path(),
             ui_font_family: 0i32,
@@ -1646,6 +1650,7 @@ impl Editor {
             window_w: 1200.0f32,
             window_h: 800.0f32,
             recent_workspaces: recent_workspaces_load(),
+            recent_files: Vec::new(),
             query: "",
             ime_preedit: "",
             ime_cursor: 0usize,
@@ -2001,6 +2006,53 @@ impl Editor {
         return -1i64
     }
 
+    fn touch_recent_file(&mut self, path: str) {
+        if path.len() == 0usize {
+            return
+        }
+        let mut out: Vec<str> = Vec::new()
+        out.push(path)
+        let mut i = 0usize
+        while i < self.recent_files.len() && out.len() < 50usize {
+            let p = self.recent_files[i]
+            if p != path {
+                out.push(p)
+            }
+            i = i + 1usize
+        }
+        self.recent_files = out
+    }
+
+    fn recent_file_items(&self): Vec<str> {
+        let mut out: Vec<str> = Vec::new()
+        let mut i = 0usize
+        while i < self.recent_files.len() && out.len() < 50usize {
+            let p = self.recent_files[i]
+            let mut exists = is_file(p)
+            if !exists {
+                exists = is_file(join_path(self.workspace.root, p))
+            }
+            if exists {
+                let rel = tab_menu_relative_path(self.workspace.root, p)
+                if rel.len() > 0usize && rel[0] != 47u8 {
+                    let mut dup = false
+                    let mut oi = 0usize
+                    while oi < out.len() {
+                        if out[oi] == rel {
+                            dup = true
+                        }
+                        oi = oi + 1usize
+                    }
+                    if !dup {
+                        out.push(rel)
+                    }
+                }
+            }
+            i = i + 1usize
+        }
+        return out
+    }
+
     fn add_loaded(&mut self, doc: Document): usize {
         let path = doc.path
         self.docs.push(doc)
@@ -2022,6 +2074,9 @@ impl Editor {
         }
         if self.preview_visible {
             self.refresh_preview()
+        }
+        if path.len() > 0usize {
+            self.touch_recent_file(path)
         }
         return idx
     }
@@ -2159,6 +2214,10 @@ impl Editor {
     fn switch_to(&mut self, index: usize): bool {
         if index >= self.docs.len() {
             return false
+        }
+        let recent_path = self.docs[index].path
+        if recent_path.len() > 0usize {
+            self.touch_recent_file(recent_path)
         }
         self.workspace.active = index
         self.viewport_top = 0usize
@@ -4059,7 +4118,19 @@ impl Editor {
         let q = self.palette_query
         let mut items: Vec<str> = Vec::new()
         if self.palette_kind == PALETTE_QUICK_OPEN {
-            items = rank_paths(&self.palette_all, q, 200usize)
+            let fq = parse_file_query(q)
+            if fq.text.trim().len() == 0usize {
+                items = self.recent_file_items()
+                if items.len() == 0usize {
+                    let mut ai = 0usize
+                    while ai < self.palette_all.len() && items.len() < 200usize {
+                        items.push(self.palette_all[ai])
+                        ai = ai + 1usize
+                    }
+                }
+            } else {
+                items = rank_paths(&self.palette_all, q, 200usize)
+            }
             self.search_hits = Vec::new()
         } else if self.palette_kind == PALETTE_COMMANDS {
             items = rank_commands(&self.palette_all, q, 200usize)
@@ -4177,7 +4248,7 @@ impl Editor {
         self.palette_selected = 0usize
         self.palette_all = collect_files(self.workspace.root, 1000usize)
         self.palette_refresh()
-        self.status = "Quick Open: " + to_string(self.palette_items.len() as i64) + " files"
+        self.status = "Go to File: " + to_string(self.palette_items.len() as i64) + " files"
         return true
     }
 
@@ -4821,12 +4892,27 @@ impl Editor {
             return true
         }
         if kind == PALETTE_QUICK_OPEN {
-            let full = join_path(self.workspace.root, chosen)
+            let fq = parse_file_query(self.palette_query)
+            let mut full = join_path(self.workspace.root, chosen)
+            if chosen.starts_with("/") {
+                full = chosen
+            }
+            let mut line_idx = 0usize
+            let mut col_idx = 0usize
+            if fq.line > 0i64 {
+                line_idx = (fq.line - 1i64) as usize
+            }
+            if fq.col > 0i64 {
+                col_idx = (fq.col - 1i64) as usize
+            }
             let existing = self.find_tab(full)
             if existing >= 0i64 {
                 let idx = existing as usize
                 let _ = self.close_palette()
                 let _ = self.switch_to(idx)
+                if fq.line > 0i64 {
+                    let _ = self.click_at(line_idx, col_idx)
+                }
                 return true
             }
             let doc = Document::from_file(full) or { {
@@ -4838,6 +4924,9 @@ impl Editor {
                 let path_copy = doc.path
                 let _ = self.close_palette()
                 let _ = self.add_loaded(doc)
+                if fq.line > 0i64 {
+                    let _ = self.click_at(line_idx, col_idx)
+                }
                 self.status = "Opened " + path_copy
                 return true
             }
