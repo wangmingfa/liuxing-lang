@@ -1,0 +1,212 @@
+// Linc 欢迎页数据层：满页内容区几何与按钮命中区域，供 view/panels/welcome.lx 与
+// view/hit_test.lx 共用。欢迎页是编辑区内的特殊标签（Document.welcome_page）。
+
+pub const WELCOME_ACTION_THEME_DARK: str = "theme:dark"
+pub const WELCOME_ACTION_THEME_LIGHT: str = "theme:light"
+pub const WELCOME_ACTION_THEME_CONTRAST: str = "theme:contrast"
+pub const WELCOME_ACTION_OPEN_FOLDER: str = "open_folder"
+pub const WELCOME_ACTION_COMMAND_PALETTE: str = "command_palette"
+pub const WELCOME_ACTION_SHORTCUTS: str = "shortcuts"
+pub const WELCOME_ACTION_DEBUG: str = "debug"
+pub const WELCOME_ACTION_INSTALL_CLI: str = "install_cli"
+pub const WELCOME_ACTION_DISMISS: str = "dismiss"
+
+pub const WELCOME_VERSION: i32 = 1i32
+pub const WELCOME_SECTION_THEME: str = "主题"
+pub const WELCOME_SECTION_SHORTCUTS: str = "常用快捷键"
+
+pub const WELCOME_PAD: f32 = 0.0f32
+pub const WELCOME_THEME_TOP: f32 = 100.0f32
+pub const WELCOME_THEME_H: f32 = 82.0f32
+pub const WELCOME_THEME_GAP: f32 = 16.0f32
+pub const WELCOME_SHORTCUT_TOP: f32 = 232.0f32
+pub const WELCOME_SHORTCUT_ROW_H: f32 = 30.0f32
+pub const WELCOME_SHORTCUT_COL_GAP: f32 = 24.0f32
+pub const WELCOME_ACTION_H: f32 = 32.0f32
+pub const WELCOME_ACTION_GAP: f32 = 10.0f32
+
+pub copy struct WelcomeRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+pub fn welcome_theme_name(index: i32): str {
+    if index == 1i32 {
+        return "light"
+    }
+    if index == 2i32 {
+        return "contrast"
+    }
+    return "dark"
+}
+
+pub fn welcome_theme_action(index: i32): str {
+    if index == 1i32 {
+        return WELCOME_ACTION_THEME_LIGHT
+    }
+    if index == 2i32 {
+        return WELCOME_ACTION_THEME_CONTRAST
+    }
+    return WELCOME_ACTION_THEME_DARK
+}
+
+pub fn welcome_quick_action(index: i32): str {
+    if index == 0i32 {
+        return WELCOME_ACTION_OPEN_FOLDER
+    }
+    if index == 1i32 {
+        return WELCOME_ACTION_COMMAND_PALETTE
+    }
+    if index == 2i32 {
+        return WELCOME_ACTION_SHORTCUTS
+    }
+    return WELCOME_ACTION_DEBUG
+}
+
+fn welcome_quick_width(index: i32): f32 {
+    if index == 0i32 {
+        return 112.0f32
+    }
+    if index == 1i32 {
+        return 136.0f32
+    }
+    if index == 2i32 {
+        return 150.0f32
+    }
+    return 84.0f32
+}
+
+/// 内容区占满整个欢迎页标签，仅保留上下左右留白（无独立卡片边框/背景）。
+pub fn welcome_card_rect(area_w: f32, area_h: f32): WelcomeRect {
+    let mut pad_x = 44.0f32
+    if area_w < 620.0f32 {
+        pad_x = 28.0f32
+    }
+    if area_w < 420.0f32 {
+        pad_x = 18.0f32
+    }
+    let mut pad_y = 30.0f32
+    if area_h < 460.0f32 {
+        pad_y = 20.0f32
+    }
+    if area_h < 360.0f32 {
+        pad_y = 14.0f32
+    }
+    let mut cw = area_w - pad_x * 2.0f32
+    if cw < 240.0f32 {
+        cw = 240.0f32
+    }
+    let mut ch = area_h - pad_y * 2.0f32
+    if ch < 240.0f32 {
+        ch = 240.0f32
+    }
+    let mut cx = pad_x
+    let mut cy = pad_y
+    if cx + cw > area_w {
+        cx = area_w - cw
+    }
+    if cy + ch > area_h {
+        cy = area_h - ch
+    }
+    if cx < 0.0f32 {
+        cx = 0.0f32
+    }
+    if cy < 0.0f32 {
+        cy = 0.0f32
+    }
+    return WelcomeRect { x: cx, y: cy, w: cw, h: ch }
+}
+
+pub fn welcome_theme_card_rect(c: WelcomeRect, index: i32): WelcomeRect {
+    let inner_w = c.w - WELCOME_PAD * 2.0f32
+    let tw = (inner_w - WELCOME_THEME_GAP * 2.0f32) / 3.0f32
+    return WelcomeRect {
+        x: c.x + WELCOME_PAD + (index as f32) * (tw + WELCOME_THEME_GAP),
+        y: c.y + WELCOME_THEME_TOP,
+        w: tw,
+        h: WELCOME_THEME_H,
+    }
+}
+
+pub fn welcome_shortcut_cell_rect(c: WelcomeRect, index: i32): WelcomeRect {
+    let inner_w = c.w - WELCOME_PAD * 2.0f32
+    let cw = (inner_w - WELCOME_SHORTCUT_COL_GAP) * 0.5f32
+    let col = index % 2
+    let row = index / 2
+    return WelcomeRect {
+        x: c.x + WELCOME_PAD + (col as f32) * (cw + WELCOME_SHORTCUT_COL_GAP),
+        y: c.y + WELCOME_SHORTCUT_TOP + (row as f32) * WELCOME_SHORTCUT_ROW_H,
+        w: cw,
+        h: WELCOME_SHORTCUT_ROW_H,
+    }
+}
+
+pub fn welcome_quick_rect(c: WelcomeRect, index: i32): WelcomeRect {
+    let mut x = c.x + WELCOME_PAD
+    let mut i = 0i32
+    while i < index {
+        x = x + welcome_quick_width(i) + WELCOME_ACTION_GAP
+        i = i + 1i32
+    }
+    let y = c.y + c.h - WELCOME_ACTION_H * 2.0f32 - 12.0f32
+    return WelcomeRect { x: x, y: y, w: welcome_quick_width(index), h: WELCOME_ACTION_H }
+}
+
+pub fn welcome_action_rect_in_card(c: WelcomeRect, action: str): WelcomeRect {
+    let mut i = 0i32
+    while i < 3i32 {
+        if welcome_theme_action(i) == action {
+            return welcome_theme_card_rect(c, i)
+        }
+        i = i + 1i32
+    }
+    let mut qi = 0i32
+    while qi < 4i32 {
+        let a = welcome_quick_action(qi)
+        if a == action {
+            return welcome_quick_rect(c, qi)
+        }
+        qi = qi + 1i32
+    }
+    let bottom_y = c.y + c.h - WELCOME_ACTION_H
+    if action == WELCOME_ACTION_INSTALL_CLI {
+        return WelcomeRect { x: c.x + WELCOME_PAD, y: bottom_y, w: 260.0f32, h: WELCOME_ACTION_H }
+    }
+    return WelcomeRect { x: c.x + c.w - WELCOME_PAD - 108.0f32, y: bottom_y, w: 108.0f32, h: WELCOME_ACTION_H }
+}
+
+pub fn welcome_action_rect(area_w: f32, area_h: f32, action: str): WelcomeRect {
+    return welcome_action_rect_in_card(welcome_card_rect(area_w, area_h), action)
+}
+
+fn rect_contains(r: WelcomeRect, x: f32, y: f32): bool {
+    return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h
+}
+
+/// 欢迎页局部坐标（相对主编辑岛内容区左上角）命中哪个可点击动作；返回空串表示空白。
+pub fn welcome_action_at(area_w: f32, area_h: f32, x: f32, y: f32): str {
+    let c = welcome_card_rect(area_w, area_h)
+    let mut i = 0i32
+    while i < 3i32 {
+        if rect_contains(welcome_theme_card_rect(c, i), x, y) {
+            return welcome_theme_action(i)
+        }
+        i = i + 1i32
+    }
+    let mut qi = 0i32
+    while qi < 4i32 {
+        if rect_contains(welcome_quick_rect(c, qi), x, y) {
+            return welcome_quick_action(qi)
+        }
+        qi = qi + 1i32
+    }
+    if rect_contains(welcome_action_rect_in_card(c, WELCOME_ACTION_INSTALL_CLI), x, y) {
+        return WELCOME_ACTION_INSTALL_CLI
+    }
+    if rect_contains(welcome_action_rect_in_card(c, WELCOME_ACTION_DISMISS), x, y) {
+        return WELCOME_ACTION_DISMISS
+    }
+    return ""
+}

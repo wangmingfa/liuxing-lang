@@ -628,6 +628,10 @@ pub fn handle_key_event(
         }
     }
 
+    // 欢迎页只读：未打开命令面板时拦截字符/方向/回车等编辑键，不移动隐藏文档光标。
+    if ed.active_welcome() && !ed.is_palette_open() {
+        return false
+    }
     if code == 36 || code == 76 {
         return ed.key_enter()
     }

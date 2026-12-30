@@ -52,6 +52,7 @@ const PALETTE_PANEL_PAD: f32 = 12.0f32
 const PALETTE_PANEL_GAP: f32 = 6.0f32
 const PALETTE_INPUT_H: f32 = 30.0f32
 const PALETTE_INPUT_PAD_LEFT: f32 = 8.0f32
+const PALETTE_QUICK_ROW_H: f32 = 22.0f32
 
 fn palette_utf8_next(s: str, pos: usize): usize {
     let len = s.len()
@@ -237,6 +238,59 @@ pub fn palette_panel_contains(ed: &Editor, width: f32, height: f32, x: f32, y: f
     let px = (width - pw) * 0.5f32
     let py = PALETTE_PANEL_OFFSET_Y
     return x >= px && x < px + pw && y >= py && y < py + ph
+}
+
+/// Go to File 可见文件行命中（只对 PALETTE_QUICK_OPEN 生效，返回 palette_items 下标；无命中返回 -1）。
+/// 与 build_palette_panel 的列布局共用面板宽高、标题行、输入框高度、gap 和行高常量。
+pub fn palette_quick_open_row_at(ed: &Editor, width: f32, height: f32, x: f32, y: f32): i32 {
+    return palette_quick_open_row_at_fields(ed.palette_kind, ed.palette_items.len(), ed.palette_selected, width, height, x, y)
+}
+
+/// 与 `palette_quick_open_row_at` 同口径的标量参数版本，供事件循环在不借用 `Editor` 时计算可见行。
+pub fn palette_quick_open_row_at_fields(kind: i32, n: usize, selected: usize, width: f32, height: f32, x: f32, y: f32): i32 {
+    if kind != PALETTE_QUICK_OPEN {
+        return -1i32
+    }
+    let pw = palette_panel_width(width)
+    let mut ph = 280.0f32
+    if height - 96.0f32 < ph {
+        ph = height - 96.0f32
+    }
+    if ph < 140.0f32 {
+        ph = 140.0f32
+    }
+    let px = (width - pw) * 0.5f32
+    let py = PALETTE_PANEL_OFFSET_Y
+    if x < px || x >= px + pw || y < py || y >= py + ph {
+        return -1i32
+    }
+    if n == 0usize {
+        return -1i32
+    }
+    if x < px + PALETTE_PANEL_PAD || x >= px + pw - PALETTE_PANEL_PAD {
+        return -1i32
+    }
+    let rows_top = palette_primary_input_top() + PALETTE_INPUT_H + PALETTE_PANEL_GAP
+    if y < rows_top {
+        return -1i32
+    }
+    let max_rows = 8usize
+    let mut start = 0usize
+    if selected >= max_rows {
+        start = selected + 1usize - max_rows
+    }
+    let row_span = PALETTE_QUICK_ROW_H + PALETTE_PANEL_GAP
+    let rel = y - rows_top
+    let idx = (rel / row_span) as usize
+    let in_row = rel - (idx as f32) * row_span
+    if in_row >= PALETTE_QUICK_ROW_H {
+        return -1i32
+    }
+    let visible = if n - start < max_rows { n - start } else { max_rows }
+    if idx >= visible {
+        return -1i32
+    }
+    return (start + idx) as i32
 }
 
 /// 命令面板输入框前缀：Go to File 与文件历史过滤框不显示命令面板的 `> ` 提示符。
@@ -463,7 +517,8 @@ pub fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme):
             if ed.palette_kind == PALETTE_GIT_DIFF {
                 kids.push(git_diff_row_widget(prefix, item, selected, theme, row_w))
             } else if ed.palette_kind == PALETTE_QUICK_OPEN {
-                kids.push(file_palette_row_widget(item, ed.palette_query, selected, theme, row_w))
+                let hovered = ed.palette_hover == i as i32
+                kids.push(file_palette_row_widget(item, ed.palette_query, selected, hovered, theme, row_w))
             } else {
                 let label = if ed.palette_kind == PALETTE_COMMANDS { command_title(item) } else { item }
                 let hint = if ed.palette_kind == PALETTE_COMMANDS { ed.action_hint(item) } else { "" }

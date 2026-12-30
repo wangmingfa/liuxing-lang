@@ -23,6 +23,7 @@ use @theme::normalize_theme_name
 use @theme::THEME_DARK
 use core::file::create_dir_all
 use core::file::is_file
+use core::json::clone_json
 use core::json::Json
 use core::json::parse
 use core::json::stringify_pretty
@@ -51,6 +52,8 @@ pub struct Config {
     pub terminal_scrollback: usize,
     /// 远端主机候选（`remote.hosts`，CLI `--remote` 亦可直接指定目标）。
     pub remote_hosts: Vec<str>,
+    /// 已展示过的欢迎页版本；0/缺省表示尚未完成首次欢迎引导。
+    pub welcome_version: i32,
 }
 
 /// 用户配置加载结果：保留是否找到文件、实际路径与错误信息。
@@ -64,7 +67,7 @@ pub struct ConfigRead {
 
 pub fn default_config(): Config {
     let mut km: Vec<(str, str)> = Vec::new()
-    return Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap_scheme: "jetbrains", keymap: km, vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
+    return Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap_scheme: "jetbrains", keymap: km, vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32 }
 }
 
 /// 用户主目录下的配置文件路径（`$HOME/.linc/config.json`）；HOME 不可用时返回空串。
@@ -185,6 +188,17 @@ fn parse_object(items: &Vec<(str, Json)>): Config raise str {
                 },
                 _ => { raise "remote must be an object" },
             }
+        } else if key == "welcome_version" {
+            match val {
+                Json::Number(num, _) => {
+                    let n = num as i64
+                    if n < 0i64 {
+                        raise "welcome_version must be >= 0"
+                    }
+                    cfg.welcome_version = n as i32
+                },
+                _ => { raise "welcome_version must be a number" },
+            }
         } else if key == "keymap_scheme" {
             match val {
                 Json::Str(s) => {
@@ -287,7 +301,7 @@ pub fn save_keymap_config(path: str, scheme: str, overrides: &Vec<(str, str)>): 
                 while i < items.len() {
                     let k = items[i].0
                     if k != "keymap_scheme" && k != "keymap" {
-                        fields.push((k, items[i].1))
+                        fields.push((k, clone_json(&items[i].1)))
                     }
                     i = i + 1usize
                 }
@@ -303,4 +317,67 @@ pub fn save_keymap_config(path: str, scheme: str, overrides: &Vec<(str, str)>): 
     }
     write_text(path, stringify_pretty(&Json::Object(fields))) or { { raise e } }
     return true
+}
+
+/// 把字段补丁写回配置 JSON，保留其它已有字段；用于欢迎页主题选择与首次启动标记。
+fn write_config_fields(path: str, updates: &Vec<(str, Json)>): bool raise str {
+    if path.len() == 0 {
+        raise "empty config path"
+    }
+    let mut fields: Vec<(str, Json)> = Vec::new()
+    if is_file(path) {
+        let raw = read_text(path) or { { raise e } }
+        let j = parse(raw) or { { raise "invalid JSON (" + e.describe() + ")" } }
+        match j {
+            Json::Object(items) => {
+                let mut i = 0usize
+                while i < items.len() {
+                    let k = items[i].0
+                    let mut replaced = false
+                    let mut ui = 0usize
+                    while ui < updates.len() {
+                        if updates[ui].0 == k {
+                            replaced = true
+                            break
+                        }
+                        ui = ui + 1usize
+                    }
+                    if !replaced {
+                        fields.push((k, items[i].1))
+                    }
+                    i = i + 1usize
+                }
+            },
+            _ => { raise "config root must be a JSON object" },
+        }
+    }
+    let mut ui = 0usize
+    while ui < updates.len() {
+        fields.push((updates[ui].0, clone_json(&updates[ui].1)))
+        ui = ui + 1usize
+    }
+    let dir = parent_dir(path)
+    if dir.len() > 0 && dir != "." {
+        create_dir_all(dir) or { { raise e } }
+    }
+    write_text(path, stringify_pretty(&Json::Object(fields))) or { { raise e } }
+    return true
+}
+
+/// 持久化欢迎页选中的主题（保留配置中其它字段）。
+pub fn save_theme_config(path: str, theme: str): bool raise str {
+    let n = normalize_theme_name(theme)
+    if n.len() == 0 {
+        raise "unknown theme: " + theme
+    }
+    let mut updates: Vec<(str, Json)> = Vec::new()
+    updates.push(("theme", Json::Str(n)))
+    return write_config_fields(path, &updates)
+}
+
+/// 持久化已展示的欢迎页版本。
+pub fn save_welcome_version_config(path: str, version: i32): bool raise str {
+    let mut updates: Vec<(str, Json)> = Vec::new()
+    updates.push(("welcome_version", Json::Number(version as f64, to_string(version as i64))))
+    return write_config_fields(path, &updates)
 }

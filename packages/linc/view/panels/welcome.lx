@@ -1,0 +1,271 @@
+// Linc 欢迎页视图：编辑区特殊标签（欢迎页）的满页引导内容。
+// 几何与命中区域复用 @welcome，保证绘制与点击一致。
+
+use @editor::Editor
+use @theme::link_color
+use @theme::normalize_theme_name
+use @theme::theme_for
+use @theme::theme_label
+use @theme::THEME_CONTRAST
+use @view::layout::CHROME_H
+use @view::layout::editor_origin_x
+use @view::layout::main_content_height
+use @view::layout::main_island_width
+use @view::widgets::plain_mono_widget
+use @view::widgets::status_span_widget
+use @welcome::welcome_action_at
+use @welcome::welcome_action_rect_in_card
+use @welcome::welcome_card_rect
+use @welcome::welcome_quick_action
+use @welcome::welcome_shortcut_cell_rect
+use @welcome::welcome_theme_action
+use @welcome::welcome_theme_card_rect
+use @welcome::welcome_theme_name
+use @welcome::WelcomeRect
+use @welcome::WELCOME_ACTION_COMMAND_PALETTE
+use @welcome::WELCOME_ACTION_DEBUG
+use @welcome::WELCOME_ACTION_DISMISS
+use @welcome::WELCOME_ACTION_INSTALL_CLI
+use @welcome::WELCOME_ACTION_OPEN_FOLDER
+use @welcome::WELCOME_ACTION_SHORTCUTS
+use @welcome::WELCOME_ACTION_H
+use @welcome::WELCOME_PAD
+use @welcome::WELCOME_SECTION_THEME
+use @welcome::WELCOME_SECTION_SHORTCUTS
+use lxui::color::Color
+use lxui::dsl::boxed
+use lxui::dsl::container
+use lxui::dsl::icon
+use lxui::dsl::single
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+
+/// 欢迎页局部/窗口坐标转换命中：返回动作标识（空串表示空白或非欢迎页）。
+pub fn welcome_action_at_window(ed: &Editor, x: f32, y: f32, window_width: f32, window_height: f32): str {
+    if !ed.active_welcome() || ed.settings_open {
+        return ""
+    }
+    let aw = main_island_width(ed, window_width)
+    let ah = main_content_height(ed, window_height)
+    if aw <= 0.0f32 || ah <= 0.0f32 {
+        return ""
+    }
+    return welcome_action_at(aw, ah, x - editor_origin_x(ed), y - CHROME_H)
+}
+
+fn one(w: Widget): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(w)
+    return v
+}
+
+fn action_label(action: str): str {
+    if action == WELCOME_ACTION_OPEN_FOLDER {
+        return "打开文件夹"
+    }
+    if action == WELCOME_ACTION_COMMAND_PALETTE {
+        return "打开命令面板"
+    }
+    if action == WELCOME_ACTION_SHORTCUTS {
+        return "查看全部快捷键"
+    }
+    if action == WELCOME_ACTION_DEBUG {
+        return "调试"
+    }
+    if action == WELCOME_ACTION_INSTALL_CLI {
+        return "安装 linc 命令到 PATH"
+    }
+    return "开始使用"
+}
+
+fn action_icon(action: str): str {
+    if action == WELCOME_ACTION_OPEN_FOLDER {
+        return "folder"
+    }
+    if action == WELCOME_ACTION_COMMAND_PALETTE {
+        return "search"
+    }
+    if action == WELCOME_ACTION_SHORTCUTS {
+        return "keyboard"
+    }
+    if action == WELCOME_ACTION_DEBUG {
+        return "bug"
+    }
+    return "download"
+}
+
+fn theme_desc(name: str): str {
+    if name == "light" {
+        return "明亮界面"
+    }
+    if name == "contrast" {
+        return "高对比度"
+    }
+    return "深色界面"
+}
+
+fn welcome_shortcut_actions(): Vec<str> {
+    let mut v: Vec<str> = Vec::new()
+    v.push("quick_open")
+    v.push("command_palette")
+    v.push("find")
+    v.push("replace")
+    v.push("settings")
+    v.push("toggle_sidebar")
+    v.push("save")
+    v.push("close")
+    return v
+}
+
+fn welcome_shortcut_label(action: str): str {
+    if action == "quick_open" {
+        return "快速打开文件"
+    }
+    if action == "command_palette" {
+        return "命令面板"
+    }
+    if action == "find" {
+        return "当前文件查找"
+    }
+    if action == "replace" {
+        return "当前文件替换"
+    }
+    if action == "settings" {
+        return "打开设置"
+    }
+    if action == "toggle_sidebar" {
+        return "切换侧边栏"
+    }
+    if action == "save" {
+        return "保存文件"
+    }
+    return "关闭标签页"
+}
+
+fn theme_card_widget(ed: &Editor, theme: &Theme, c: WelcomeRect, index: i32): Widget {
+    let r = welcome_theme_card_rect(c, index)
+    let name = welcome_theme_name(index)
+    let action = welcome_theme_action(index)
+    let selected = normalize_theme_name(ed.theme_name) == name
+    let hovered = ed.welcome_hover == action
+    let mut bg = theme.foreground.alpha(0.045f32)
+    if selected {
+        bg = theme.accent.alpha(0.18f32)
+    } else if hovered {
+        bg = theme.foreground.alpha(0.10f32)
+    }
+    let name_color = if selected { theme.accent } else { theme.foreground }
+    let desc_color = theme.muted_foreground.alpha(0.85f32)
+    let pt = theme_for(name)
+    let mut kids: Vec<Widget> = Vec::new()
+    // 主题预览三色色块
+    let mut sw_kids: Vec<Widget> = Vec::new()
+    sw_kids.push(single(ui`<boxed w="10" h="10" bg="${pt.background}" rounded="2"/>`))
+    sw_kids.push(single(ui`<boxed w="10" h="10" bg="${pt.foreground}" rounded="2"/>`))
+    sw_kids.push(single(ui`<boxed w="10" h="10" bg="${pt.accent}" rounded="2"/>`))
+    kids.push(single(ui`<container direction="row" absolute left="${r.w - 52.0f32}" top="18" w="42" h="16" p="2" gap="2" items_center rounded="3" bg="${theme.foreground.alpha(0.10f32)}">...${sw_kids}</container>`))
+    kids.push(single(ui`<container absolute left="15" top="14" w="160" h="20">...${one(status_span_widget(theme_label(name), name_color, 14.0f32))}</container>`))
+    let mut desc_kids: Vec<Widget> = Vec::new()
+    desc_kids.push(status_span_widget(theme_desc(name), desc_color, 11.0f32))
+    if selected {
+        desc_kids.push(status_span_widget("当前", theme.accent, 11.0f32))
+    }
+    kids.push(single(ui`<container direction="row" absolute left="15" top="44" gap="6" items_center>...${desc_kids}</container>`))
+    if selected {
+        kids.push(single(ui`<boxed absolute left="10" top="${r.h - 2.0f32}" w="${r.w - 20.0f32}" h="2" bg="${theme.accent}" rounded="1"/>`))
+    }
+    let style = Style::stack().absolute().left(r.x - c.x).top(r.y - c.y).w(r.w).h(r.h).rounded(10.0f32).bg(bg)
+    return single(ui`<container style="${style}">...${kids}</container>`)
+}
+
+fn shortcut_cell_widget(ed: &Editor, theme: &Theme, c: WelcomeRect, index: i32, actions: &Vec<str>): Widget {
+    let r = welcome_shortcut_cell_rect(c, index)
+    let action = actions[index]
+    let hint = ed.action_hint(action)
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(status_span_widget(welcome_shortcut_label(action), theme.foreground.alpha(0.88f32), 12.5f32))
+    if hint.len() > 0usize {
+        let chip = single(ui`<container direction="row" h="20" pl="7" pr="7" items_center justify_center rounded="4" bg="${theme.foreground.alpha(0.07f32)}">...${one(plain_mono_widget(hint, theme.muted_foreground, 11.0f32))}</container>`)
+        kids.push(chip)
+    } else {
+        kids.push(status_span_widget("未绑定", theme.muted_foreground.alpha(0.6f32), 11.0f32))
+    }
+    let style = Style::row().absolute().left(r.x - c.x).top(r.y - c.y).w(r.w).h(r.h).justify_between().items_center()
+    return single(ui`<container style="${style}">...${kids}</container>`)
+}
+
+fn quick_button_widget(ed: &Editor, theme: &Theme, c: WelcomeRect, index: i32): Widget {
+    let action = welcome_quick_action(index)
+    let rect = welcome_action_rect_in_card(c, action)
+    let hovered = ed.welcome_hover == action
+    let mut bg = theme.foreground.alpha(0.065f32)
+    if hovered {
+        bg = theme.foreground.alpha(0.13f32)
+    }
+    let color = if hovered { theme.foreground } else { theme.foreground.alpha(0.90f32) }
+    let icon_color = if hovered { theme.accent } else { theme.muted_foreground }
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(single(ui`<icon src="${action_icon(action)}" size="14" text_color="${icon_color}"/>`))
+    kids.push(status_span_widget(action_label(action), color, 12.5f32))
+    return single(ui`<container direction="row" absolute left="${rect.x - c.x}" top="${rect.y - c.y}" w="${rect.w}" h="${WELCOME_ACTION_H}" justify_center items_center gap="6" rounded="6" bg="${bg}">...${kids}</container>`)
+}
+
+pub fn build_welcome_panel(ed: &Editor, area_w: f32, area_h: f32, theme: &Theme): Widget {
+    let card = welcome_card_rect(area_w, area_h)
+    let mut root_kids: Vec<Widget> = Vec::new()
+
+    let mut card_kids: Vec<Widget> = Vec::new()
+    // 标题行：图标 + 标题 / 副标题
+    let mut title_kids: Vec<Widget> = Vec::new()
+    let mut logo_kids: Vec<Widget> = Vec::new()
+    logo_kids.push(single(ui`<icon src="home" size="16" text_color="${theme.accent}"/>`))
+    title_kids.push(single(ui`<container direction="row" w="28" h="28" justify_center items_center rounded="8" bg="${theme.accent.alpha(0.16f32)}">...${logo_kids}</container>`))
+    title_kids.push(status_span_widget("欢迎使用 Linc", theme.foreground, 23.0f32))
+    card_kids.push(single(ui`<container direction="row" absolute left="${WELCOME_PAD}" top="0" gap="10" items_center>...${title_kids}</container>`))
+    card_kids.push(single(ui`<container direction="row" absolute left="${WELCOME_PAD}" top="40" gap="6" items_center>...${one(status_span_widget("快速选择主题、查看常用快捷键，或从下面的入口开始。", theme.muted_foreground.alpha(0.85f32), 12.5f32))}</container>`))
+
+    card_kids.push(single(ui`<container direction="row" absolute left="${WELCOME_PAD}" top="80">...${one(status_span_widget(WELCOME_SECTION_THEME, theme.muted_foreground, 11.5f32))}</container>`))
+    let mut ti = 0i32
+    while ti < 3i32 {
+        card_kids.push(theme_card_widget(ed, theme, card, ti))
+        ti = ti + 1i32
+    }
+
+    card_kids.push(single(ui`<container direction="row" absolute left="${WELCOME_PAD}" top="204">...${one(status_span_widget(WELCOME_SECTION_SHORTCUTS, theme.muted_foreground, 11.5f32))}</container>`))
+    let actions = welcome_shortcut_actions()
+    let mut si = 0usize
+    while si < actions.len() {
+        card_kids.push(shortcut_cell_widget(ed, theme, card, si as i32, &actions))
+        si = si + 1usize
+    }
+
+    let mut qi = 0i32
+    while qi < 4i32 {
+        card_kids.push(quick_button_widget(ed, theme, card, qi))
+        qi = qi + 1i32
+    }
+
+    // 底部左侧：安装 linc 命令到 PATH
+    let hovered_install = ed.welcome_hover == WELCOME_ACTION_INSTALL_CLI
+    let mut install_kids: Vec<Widget> = Vec::new()
+    let install_color = if hovered_install { theme.accent } else { link_color(ed.theme_name, theme) }
+    install_kids.push(single(ui`<icon src="download" size="13" text_color="${install_color}"/>`))
+    install_kids.push(status_span_widget(action_label(WELCOME_ACTION_INSTALL_CLI), install_color, 12.0f32))
+    let install_bg = if hovered_install { theme.foreground.alpha(0.06f32) } else { theme.foreground.alpha(0.0f32) }
+    let install_rect = welcome_action_rect_in_card(card, WELCOME_ACTION_INSTALL_CLI)
+    card_kids.push(single(ui`<container direction="row" absolute left="${install_rect.x - card.x}" top="${install_rect.y - card.y}" w="${install_rect.w}" h="${WELCOME_ACTION_H}" pl="8" pr="8" gap="6" items_center rounded="6" bg="${install_bg}">...${install_kids}</container>`))
+
+    // 底部右侧：开始使用（主按钮）
+    let hovered_dismiss = ed.welcome_hover == WELCOME_ACTION_DISMISS
+    let mut dismiss_bg = theme.accent
+    if hovered_dismiss {
+        dismiss_bg = theme.accent.mix(&theme.foreground, 0.18f32)
+    }
+    let dismiss_fg = if ed.theme_name == THEME_CONTRAST { Color::hex(0x111111) } else { Color::white() }
+    let dismiss_rect = welcome_action_rect_in_card(card, WELCOME_ACTION_DISMISS)
+    card_kids.push(single(ui`<container direction="row" absolute left="${dismiss_rect.x - card.x}" top="${dismiss_rect.y - card.y}" w="${dismiss_rect.w}" h="${WELCOME_ACTION_H}" justify_center items_center rounded="6" bg="${dismiss_bg}">...${one(status_span_widget(action_label(WELCOME_ACTION_DISMISS), dismiss_fg, 12.5f32))}</container>`))
+
+    root_kids.push(single(ui`<container direction="stack" absolute left="${card.x}" top="${card.y}" w="${card.w}" h="${card.h}" overflow_hidden="true">...${card_kids}</container>`))
+    return single(ui`<container direction="stack" w="${area_w}" h="${area_h}">...${root_kids}</container>`)
+}

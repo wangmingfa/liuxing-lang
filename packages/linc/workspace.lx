@@ -7,6 +7,7 @@ use core::file::list_dir
 use core::path::clean
 use core::path::is_absolute
 use core::path::join_path
+use lxpf::process::proc_abs_path
 
 #[derive(Hot)]
 pub struct TreeEntry {
@@ -197,16 +198,30 @@ pub fn parent_dir(path: str): str {
 }
 
 fn pwd_path(): str {
-    let mut pwd = "."
+    let mut pwd = ""
     match env("PWD") {
         Some(p) => {
-            if p.len() > 0usize {
+            if p.len() > 0usize && p != "." {
                 pwd = p
             }
         },
         None => {}
     }
-    return pwd
+    if pwd.len() > 0usize {
+        return pwd
+    }
+    let real = proc_abs_path(".")
+    if real.len() > 0usize {
+        return real
+    }
+    let home = match env("HOME") {
+        Some(v) => v,
+        None => "",
+    }
+    if home.len() > 0usize {
+        return home
+    }
+    return "/"
 }
 
 fn is_same_or_under(path: str, dir: str): bool {
@@ -242,16 +257,38 @@ pub fn workspace_root_abs(root: str): str {
     if !is_absolute(root_abs) {
         root_abs = clean(join_path(pwd_path(), root_abs))
     }
+    let mut name = short_name(root_abs)
+    if name == "." || name == ".." || (name.len() == 0usize && root_abs != "/" && root_abs != "\\") {
+        let real = proc_abs_path(root_abs)
+        if real.len() > 0usize {
+            root_abs = clean(real)
+        }
+    }
     return root_abs
 }
 
 /// 工作区根显示名：取绝对根的末级目录名；文件系统根显示 `/`。
 pub fn workspace_root_name(root: str): str {
-    let name = short_name(workspace_root_abs(root))
-    if name.len() == 0usize {
+    let abs = workspace_root_abs(root)
+    if abs == "/" || abs == "\\" {
         return "/"
     }
-    return name
+    let name = short_name(abs)
+    if name.len() > 0usize && name != "." && name != ".." {
+        return name
+    }
+    // 任何情况下顶栏项目名都不显示 "." / ".."：绝对路径无法给出末级名时回退 HOME 目录名或 "/"。
+    let home = match env("HOME") {
+        Some(v) => v,
+        None => "",
+    }
+    if home.len() > 0usize {
+        let hn = short_name(clean(home))
+        if hn.len() > 0usize && hn != "." && hn != ".." {
+            return hn
+        }
+    }
+    return "/"
 }
 
 pub fn breadcrumb(root: str, path: str): str {
@@ -268,11 +305,7 @@ pub fn breadcrumb(root: str, path: str): str {
             abs_path = clean(join_path(root_abs, path))
         }
     }
-    let root_name = short_name(root_abs)
-    let mut root_label = root_name
-    if root_label.len() == 0usize {
-        root_label = "/"
-    }
+    let root_label = workspace_root_name(root)
     if abs_path == root_abs {
         return root_label
     }

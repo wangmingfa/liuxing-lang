@@ -26,6 +26,7 @@ use @view::git_log::scrollbar::git_log_commit_scrollbar_geom
 use @view::git_log::scrollbar::git_log_detail_scrollbar_geom
 use @view::hit_target::HitTarget
 use @view::layout::CHROME_EVENT_H
+use @view::layout::CHROME_H
 use @view::layout::EDITOR_PAD
 use @view::layout::editor_origin_x
 use @view::layout::editor_pane_right
@@ -33,6 +34,8 @@ use @view::layout::git_log_panel_hit
 use @view::layout::in_sidebar_x
 use @view::layout::island_gap_kind
 use @view::layout::lines_top_for
+use @view::layout::main_content_height
+use @view::layout::main_island_width
 use @view::layout::preview_pane_left
 use @view::layout::preview_pane_width
 use @view::layout::sidebar_items_top
@@ -47,6 +50,7 @@ use @view::panels::settings::settings_scheme_hit
 use @view::panels::settings::settings_scheme_option_hit
 use @view::panels::settings::settings_scrollbar_hit_at
 use @view::panels::settings::settings_search_hit
+use @view::panels::welcome::welcome_action_at_window
 use @view::scroll::SCROLLBAR_HOVER_W
 use @view::scroll::SCROLLBAR_W
 use @view::scroll::SCROLL_HOVER_EDITOR
@@ -74,6 +78,9 @@ use @view::sidebar::scm::scm_commit_hover_at
 
 /// 鼠标坐标所在的滚动区域；仅当该区域确实有滚动溢出时返回对应区域，否则返回 0。
 pub fn scroll_hover_region_at(ed: &Editor, x: f32, y: f32, width: f32, height: f32): i32 {
+    if ed.settings_open || ed.active_welcome() {
+        return SCROLL_HOVER_NONE
+    }
     if git_log_panel_hit(ed, x, y, width, height) {
         let area = git_log_area_at(ed, x, y, width, height)
         if area == GIT_LOG_AREA_BRANCH && git_log_branch_scrollbar_geom(ed, width, height).max_scroll > 0i32 {
@@ -278,6 +285,14 @@ pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window
         let pw = preview_pane_width(ed, window_width)
         if pw > 0.0f32 && x >= preview_pane_left(ed, window_width) {
             return HitTarget::None
+        }
+    }
+    if ed.active_welcome() && window_width > 0.0f32 && window_height > 0.0f32 {
+        let ax = editor_origin_x(ed)
+        let aw = main_island_width(ed, window_width)
+        let ah = main_content_height(ed, window_height)
+        if x >= ax && x < ax + aw && y >= CHROME_H && y < CHROME_H + ah {
+            return HitTarget::Welcome(welcome_action_at_window(ed, x, y, window_width, window_height))
         }
     }
     let tab = tab_index_at(ed, x, y)

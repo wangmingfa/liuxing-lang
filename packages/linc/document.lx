@@ -76,6 +76,8 @@ pub struct Document {
     pub untitled_name: str,
     /// 二进制预览占位文档：只读，不允许编辑/保存（真实内容由 `preview.lx` 读取）。
     pub binary_preview: bool,
+    /// 欢迎页特殊标签：非文件、只读、不落盘，显示友好引导页面。
+    pub welcome_page: bool,
     preferred_col: usize,
     preferred_active: bool,
     /// 每行可折叠区间结束行（含，-1 表示该行不可折叠）；随内容变更重算。
@@ -100,6 +102,7 @@ impl Document {
             max_line_px: 0.0f32,
             untitled_name: "",
             binary_preview: false,
+            welcome_page: false,
             preferred_col: 0usize,
             preferred_active: false,
             fold_ends: Vec::new(),
@@ -266,6 +269,14 @@ impl Document {
         return doc
     }
 
+    /// 新建欢迎页特殊标签（无路径、只读、非未命名文件、不参与保存/监视/LSP）。
+    fn new_welcome(): Document {
+        let mut doc = Document::new("", "")
+        doc.language = "Welcome"
+        doc.welcome_page = true
+        return doc
+    }
+
     /// 新建未命名空文档（对应磁盘路径为空，手动保存时再另存为）。
     fn new_untitled(name: str): Document {
         let mut doc = Document::new("", "")
@@ -298,6 +309,9 @@ impl Document {
 
     /// 标签/状态栏显示名：未命名文档用 `untitled_name`，否则取路径末段。
     fn display_name(&self): str {
+        if self.welcome_page {
+            return "欢迎"
+        }
         if self.untitled_name.len() > 0usize {
             return self.untitled_name
         }

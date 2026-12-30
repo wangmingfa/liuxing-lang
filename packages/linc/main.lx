@@ -38,6 +38,7 @@ use @session::session_restore
 use @textfont::setup_default_font
 use @view::layout::viewport_lines_for_ed
 use @theme::normalize_theme_name
+use @welcome::WELCOME_VERSION
 use @theme::THEME_CONTRAST
 use @theme::THEME_DARK
 use @theme::THEME_LIGHT
@@ -194,6 +195,12 @@ fn run_script_step(ed: &mut Editor, k: str) {
         },
         "NewFile" => {
             let _ = ed.new_untitled()
+        },
+        "Welcome" => {
+            let _ = ed.dispatch_action("welcome")
+        },
+        "InstallCli" => {
+            let _ = ed.dispatch_action("install_cli")
         },
         "Undo" => {
             let _ = ed.undo()
@@ -668,12 +675,17 @@ fn main() {
             log("会话恢复完成 tabs=" + to_string(ed.docs.len() as i64))
         }
     }
+    let show_first_welcome = window_mode && cfg.welcome_version < WELCOME_VERSION && path.len() == 0usize && open_extra.len() == 0usize && !ed.remote.connected
     if path.len() > 0 {
         ed.open_file(path) or { {
                 println("linc: 无法打开 " + path + ": " + e)
                 return
             } }
         {}
+    } else if show_first_welcome {
+        let _ = ed.open_welcome()
+        ed.mark_welcome_seen()
+        log("首次启动欢迎页已打开")
     } else if !restored_session {
         let _ = ed.open_text(demo_path(), demo_text())
     }

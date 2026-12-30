@@ -70,6 +70,8 @@ pub const CMD_REMOTE_DISCONNECT: str = "remote_disconnect"
 pub const CMD_REMOTE_RECONNECT: str = "remote_reconnect"
 pub const CMD_LX_RUN: str = "lx_run"
 pub const CMD_LX_CHECK: str = "lx_check"
+pub const CMD_WELCOME: str = "welcome"
+pub const CMD_INSTALL_CLI: str = "install_cli"
 
 pub fn command_ids(): Vec<str> {
     let mut out: Vec<str> = Vec::new()
@@ -123,6 +125,8 @@ pub fn command_ids(): Vec<str> {
     out.push(CMD_REMOTE_RECONNECT)
     out.push(CMD_LX_RUN)
     out.push(CMD_LX_CHECK)
+    out.push(CMD_WELCOME)
+    out.push(CMD_INSTALL_CLI)
     return out
 }
 
@@ -182,6 +186,8 @@ pub fn command_title(id: str): str {
         "remote_reconnect" => "Remote: Reconnect",
         "lx_run" => "LX: Run File",
         "lx_check" => "LX: Check File",
+        "welcome" => "Welcome: Show Welcome Page",
+        "install_cli" => "Shell Command: Install 'linc' Command to PATH",
         _ => id,
     }
 }
@@ -233,6 +239,8 @@ pub fn command_hint(id: str): str {
         "remote_reconnect" => "",
         "lx_run" => "Run active .lx",
         "lx_check" => "Check active .lx",
+        "welcome" => "",
+        "install_cli" => "",
         _ => "",
     }
 }
@@ -524,47 +532,51 @@ fn file_token_score(token: str, rel: str, rel_low: str, base_low: str): i32 {
     return -1i32
 }
 
-fn file_query_score(fq: &FileQuery, rel: str, rel_low: str, base_low: str): i32 {
-    let q = fq.text.trim()
-    if q.len() == 0usize {
-        return 0
-    }
-    let qlow = q.to_lower()
-    let tokens: Vec<str> = qlow.split(" ").collect()
-    let mut total: i32 = 0i32
-    let mut matched = 0usize
+fn file_query_tokens(text: str): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    let qlow = text.to_lower()
+    let parts: Vec<str> = qlow.split(" ").collect()
     let mut i = 0usize
-    while i < tokens.len() {
-        let tok = tokens[i].trim()
+    while i < parts.len() {
+        let tok = parts[i].trim()
         if tok.len() > 0usize {
-            let sc = file_token_score(tok, rel, rel_low, base_low)
-            if sc < 0i32 {
-                return -1i32
-            }
-            total = total + sc
-            matched = matched + 1usize
+            out.push(tok)
         }
         i = i + 1usize
     }
-    if matched == 0usize {
+    return out
+}
+
+fn file_query_score_tokens(tokens: &Vec<str>, rel: str, rel_low: str, base_low: str): i32 {
+    if tokens.len() == 0usize {
         return 0
+    }
+    let mut total: i32 = 0i32
+    let mut i = 0usize
+    while i < tokens.len() {
+        let sc = file_token_score(tokens[i], rel, rel_low, base_low)
+        if sc < 0i32 {
+            return -1i32
+        }
+        total = total + sc
+        i = i + 1usize
     }
     return total
 }
 
 /// 快速打开候选排序（文件名优先的 fuzzy + 空格分词，最多返回 `max` 条）。
-pub fn rank_paths(all: &Vec<str>, query: str, max: usize): Vec<str> {
+/// 输入 `all_low` / `all_base_low` 为预先缓存的小写相对路径与文件 basename，避免每次按键对全部文件重复转换。
+pub fn rank_paths_indexed(all: &Vec<str>, all_low: &Vec<str>, all_base_low: &Vec<str>, query: str, max: usize): Vec<str> {
     let fq = parse_file_query(query)
-    if fq.text.trim().len() == 0usize {
+    let tokens = file_query_tokens(fq.text)
+    if tokens.len() == 0usize {
         return Vec::new()
     }
     let mut ranked: Vec<Ranked> = Vec::new()
     let mut i = 0usize
-    while i < all.len() {
+    while i < all.len() && i < all_low.len() && i < all_base_low.len() {
         let rel = all[i]
-        let rel_low = rel.to_lower()
-        let base_low = file_basename(rel_low)
-        let sc = file_query_score(&fq, rel, rel_low, base_low)
+        let sc = file_query_score_tokens(&tokens, rel, all_low[i], all_base_low[i])
         if sc >= 0i32 {
             ranked.push(Ranked { value: rel, score: sc })
         }
@@ -583,6 +595,24 @@ pub fn rank_paths(all: &Vec<str>, query: str, max: usize): Vec<str> {
         j = j + 1usize
     }
     return out
+}
+
+/// 无索引调用方的快速打开排序：每次调用构建小写索引后复用 `rank_paths_indexed`。
+pub fn rank_paths(all: &Vec<str>, query: str, max: usize): Vec<str> {
+    let fq = parse_file_query(query)
+    if fq.text.trim().len() == 0usize {
+        return Vec::new()
+    }
+    let mut all_low: Vec<str> = Vec::new()
+    let mut all_base_low: Vec<str> = Vec::new()
+    let mut i = 0usize
+    while i < all.len() {
+        let rel_low = all[i].to_lower()
+        all_low.push(rel_low)
+        all_base_low.push(file_basename(rel_low))
+        i = i + 1usize
+    }
+    return rank_paths_indexed(all, &all_low, &all_base_low, query, max)
 }
 
 /// 文件行命中高亮掩码（按字节；调用方按 UTF-8 字符聚合）。

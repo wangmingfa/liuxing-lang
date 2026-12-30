@@ -111,7 +111,7 @@ pub fn status_path_text(ed: &Editor): str {
 
 /// 状态栏右侧：当前光标位置（1 基 `行:列`）与选区摘要（`N 行, M 个字符`，参照 Winc）。
 pub fn status_cursor_text(ed: &Editor): str {
-    if !ed.has_active() {
+    if !ed.has_active() || ed.active_welcome() {
         return ""
     }
     let doc = &ed.docs[ed.workspace.active]

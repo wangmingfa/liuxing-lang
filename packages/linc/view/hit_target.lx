@@ -48,4 +48,6 @@ pub copy enum HitTarget {
     SettingsScrollbar,
     SettingsPanel,
     SettingsScrim,
+    /// 欢迎页可点击动作（空串表示欢迎页卡片空白区域）。
+    Welcome(str),
 }

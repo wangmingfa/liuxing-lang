@@ -638,7 +638,7 @@ pub fn git_log_panel_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32): 
 
 /// 预览分栏宽度：可用宽约 42%，钳制在 180–360，并给编辑区保留至少 260 像素。
 pub fn preview_pane_width(ed: &Editor, width: f32): f32 {
-    if !ed.preview_visible || !ed.has_active() {
+    if !ed.preview_visible || !ed.has_active() || ed.active_welcome() {
         return 0.0f32
     }
     let mut pw = width * 0.42f32

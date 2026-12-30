@@ -13,6 +13,19 @@ pub const MOUSE_HOVER_DELAY_MS: i64 = 300i64
 use @config::Config
 use @config::config_path
 use @config::save_keymap_config
+use @config::save_theme_config
+use @config::save_welcome_version_config
+use @cli_install::install_linc_cli
+use @welcome::WELCOME_ACTION_THEME_DARK
+use @welcome::WELCOME_ACTION_THEME_LIGHT
+use @welcome::WELCOME_ACTION_THEME_CONTRAST
+use @welcome::WELCOME_ACTION_OPEN_FOLDER
+use @welcome::WELCOME_ACTION_COMMAND_PALETTE
+use @welcome::WELCOME_ACTION_SHORTCUTS
+use @welcome::WELCOME_ACTION_DEBUG
+use @welcome::WELCOME_ACTION_INSTALL_CLI
+use @welcome::WELCOME_ACTION_DISMISS
+use @welcome::WELCOME_VERSION
 use @async_proc::ensure_async_process_backend
 use core::json::Json
 use lxpf::dialog::file_dialog_save
@@ -47,6 +60,7 @@ use @settings::SETTINGS_HEADER_H
 use @settings::SETTINGS_ROW_H
 use @settings::SETTINGS_APP_ROW_H
 use @settings::SETTINGS_PAGE_APPEARANCE
+use @settings::SETTINGS_PAGE_DEBUG
 use @settings::SETTINGS_PAGE_COUNT
 use @settings::SETTINGS_PAGE_KEYS
 use @settings::settings_key_labels
@@ -69,9 +83,10 @@ use @palette::collect_files
 use @palette::command_ids
 use @palette::command_title
 use @palette::join_path
+use @palette::file_basename
 use @palette::parse_file_query
 use @palette::rank_commands
-use @palette::rank_paths
+use @palette::rank_paths_indexed
 use @palette::PALETTE_CODE_ACTIONS
 use @palette::PALETTE_COMMIT
 use @palette::PALETTE_COMMANDS
@@ -917,6 +932,10 @@ pub struct Editor {
     pub settings_scheme_open: bool,
     pub settings_hover_action: str,
     pub settings_notice: str,
+    /// 欢迎页悬停中的动作标识（空串表示无悬停），渲染时高亮对应卡片/按钮。
+    pub welcome_hover: str,
+    /// 已展示过的欢迎页版本（来自配置 welcome_version，用于首次启动引导与配置写回）。
+    pub welcome_version: i32,
     /// 当前键位方案、显式覆盖表与配置文件路径（改绑/还原/切方案时写回）。
     pub keymap_scheme: str,
     pub keymap_overrides: Vec<(str, str)>,
@@ -967,8 +986,13 @@ pub struct Editor {
     pub palette_caret: usize,
     pub palette_sel_anchor: usize,
     pub palette_all: Vec<str>,
+    /// Go to File 预计算的小写相对路径与文件名，消除每次按键对全部文件的重复转换。
+    pub palette_all_low: Vec<str>,
+    pub palette_all_base_low: Vec<str>,
     pub palette_items: Vec<str>,
     pub palette_selected: usize,
+    /// Go to File 列表当前鼠标悬停的可见行号（-1 表示无）。
+    pub palette_hover: i32,
     /// 指针悬停的 palette 输入框清空按钮：0=无，1=主输入框，2=项目替换第二输入框。
     pub palette_clear_hover: i32,
     /// 项目搜索命中（与 `palette_items` 等长并行）。
@@ -1628,6 +1652,8 @@ impl Editor {
             settings_scheme_open: false,
             settings_hover_action: "",
             settings_notice: "",
+            welcome_hover: "",
+            welcome_version: 0i32,
             keymap_scheme: "jetbrains",
             keymap_overrides: Vec::new(),
             config_file: config_path(),
@@ -1660,8 +1686,11 @@ impl Editor {
             palette_caret: 0usize,
             palette_sel_anchor: 0usize,
             palette_all: Vec::new(),
+            palette_all_low: Vec::new(),
+            palette_all_base_low: Vec::new(),
             palette_items: Vec::new(),
             palette_selected: 0usize,
+            palette_hover: -1i32,
             palette_clear_hover: 0i32,
             search_hits: Vec::new(),
             replace_text: "",
@@ -2168,6 +2197,164 @@ impl Editor {
     /// 新建未命名临时文档（点击标签栏“+”与新建文件入口）：插入当前活动标签右侧并激活，
     /// 无活动标签时追加到末尾；标题按 `untitled`、`untitled-2`… 递增，空文档不脏，
     /// 不落盘，保存时由 `save_active` 弹另存为对话框。
+    /// 当前活动标签是否为欢迎页。
+    fn active_welcome(&self): bool {
+        if !self.has_active() || self.workspace.active >= self.docs.len() {
+            return false
+        }
+        return self.docs[self.workspace.active].welcome_page
+    }
+
+    /// 打开（或切换到已有的）欢迎页标签；返回是否改变了活动标签/文档集合。
+    fn open_welcome(&mut self): bool {
+        let mut i = 0usize
+        while i < self.docs.len() {
+            if self.docs[i].welcome_page {
+                if self.workspace.active == i {
+                    self.welcome_hover = ""
+                    return true
+                }
+                return self.switch_to(i)
+            }
+            i = i + 1usize
+        }
+        let doc = Document::new_welcome()
+        let mut pos = self.docs.len()
+        if self.has_active() && self.workspace.active < self.docs.len() {
+            pos = self.workspace.active + 1usize
+            let _ = self.close_tab_menu()
+        }
+        self.docs.insert(pos, doc)
+        self.workspace.files.insert(pos, "")
+        self.workspace.active = pos
+        self.viewport_top = 0usize
+        self.viewport_frac_px = 0.0f32
+        self.h_scroll_x = 0i32
+        self.welcome_hover = ""
+        self.find.open = false
+        self.editor_focused = true
+        self.status = "欢迎使用 Linc"
+        if self.lsp_enabled {
+            let _ = self.lsp_sync_documents()
+        }
+        return true
+    }
+
+    /// 关闭欢迎页（「开始使用」/关闭标签）；若关闭后没有任何标签则自动新建未命名文档。
+    fn dismiss_welcome(&mut self): bool {
+        if !self.active_welcome() {
+            return false
+        }
+        let idx = self.workspace.active
+        let ok = self.close_tab_at(idx)
+        if self.docs.len() == 0usize {
+            let _ = self.new_untitled()
+            self.status = "New file: untitled"
+        }
+        return ok
+    }
+
+    /// 首次启动时标记欢迎页已展示并写回配置。
+    fn mark_welcome_seen(&mut self) {
+        if self.welcome_version >= WELCOME_VERSION {
+            return
+        }
+        self.welcome_version = WELCOME_VERSION
+        if self.config_file.len() > 0usize {
+            let _ = save_welcome_version_config(self.config_file, WELCOME_VERSION) or {
+                self.status = "Config save failed: " + e
+                false
+            }
+        }
+    }
+
+    fn set_welcome_hover(&mut self, action: str): bool {
+        let next = if self.active_welcome() { action } else { "" }
+        if self.welcome_hover == next {
+            return false
+        }
+        self.welcome_hover = next
+        return true
+    }
+
+    fn welcome_select_theme(&mut self, name: str): bool {
+        let n = normalize_theme_name(name)
+        if n.len() == 0usize {
+            return false
+        }
+        let changed = self.theme_name != n
+        self.theme_name = n
+        let mut saved_note = ""
+        if self.config_file.len() > 0usize {
+            let _ = save_theme_config(self.config_file, n) or {
+                saved_note = "Config save failed: " + e
+                false
+            }
+        }
+        if saved_note.len() > 0usize {
+            self.status = saved_note
+        } else {
+            self.status = "Theme: " + theme_label(n)
+        }
+        return changed
+    }
+
+    fn install_cli_action(&mut self): bool {
+        self.status = install_linc_cli()
+        return true
+    }
+
+    fn open_folder_action(&mut self): bool {
+        let picked = folder_dialog_open()
+        if picked.len() == 0usize {
+            return false
+        }
+        return self.open_project_in_new_window(picked)
+    }
+
+    /// 欢迎页可点击动作分发（主题卡、快捷入口、安装 linc 命令、关闭欢迎页）。
+    fn welcome_action(&mut self, action: str): bool {
+        if !self.active_welcome() {
+            return false
+        }
+        if action == WELCOME_ACTION_THEME_DARK {
+            return self.welcome_select_theme(THEME_DARK)
+        }
+        if action == WELCOME_ACTION_THEME_LIGHT {
+            return self.welcome_select_theme(THEME_LIGHT)
+        }
+        if action == WELCOME_ACTION_THEME_CONTRAST {
+            return self.welcome_select_theme(THEME_CONTRAST)
+        }
+        if action == WELCOME_ACTION_OPEN_FOLDER {
+            return self.open_folder_action()
+        }
+        if action == WELCOME_ACTION_COMMAND_PALETTE {
+            return self.open_command_palette()
+        }
+        if action == WELCOME_ACTION_SHORTCUTS {
+            let opened = self.open_settings()
+            if opened {
+                let _ = self.settings_set_page(SETTINGS_PAGE_KEYS)
+            }
+            return opened
+        }
+        if action == WELCOME_ACTION_DEBUG {
+            let opened = self.open_settings()
+            if opened {
+                let _ = self.settings_set_page(SETTINGS_PAGE_DEBUG)
+            }
+            return opened
+        }
+        if action == WELCOME_ACTION_INSTALL_CLI {
+            return self.install_cli_action()
+        }
+        if action == WELCOME_ACTION_DISMISS {
+            return self.dismiss_welcome()
+        }
+        return false
+    }
+
     fn new_untitled(&mut self): usize {
         let mut n = 1usize
         let mut name = "untitled"
@@ -2223,8 +2410,13 @@ impl Editor {
         self.viewport_top = 0usize
         self.viewport_frac_px = 0.0f32
         self.h_scroll_x = 0i32
+        self.welcome_hover = ""
         self.ensure_cursor_visible()
         self.status = "Tab " + self.docs[index].display_name()
+        if self.docs[index].welcome_page {
+            self.find.open = false
+            return true
+        }
         if self.find.open {
             self.find.cache_valid = false
             let find_select = self.find.focus != FIND_FOCUS_NONE
@@ -2270,10 +2462,13 @@ impl Editor {
             return false
         }
         let old_active = self.workspace.active
+        let is_welcome = self.docs[idx].welcome_page
         let path = self.docs[idx].path
         let untitled_name = self.docs[idx].untitled_name
         let text = self.docs[idx].text()
-        self.closed.push(ClosedTab { path: path, text: text, untitled_name: untitled_name })
+        if !is_welcome {
+            self.closed.push(ClosedTab { path: path, text: text, untitled_name: untitled_name })
+        }
         let _ = self.docs.remove(idx)
         let _ = self.workspace.files.remove(idx)
         let n = self.docs.len()
@@ -2293,8 +2488,11 @@ impl Editor {
         self.viewport_top = 0usize
         self.viewport_frac_px = 0.0f32
         self.ensure_cursor_visible()
-        let closed_name = if untitled_name.len() > 0usize { untitled_name } else { @workspace::short_name(path) }
+        let closed_name = if is_welcome { "欢迎" } else if untitled_name.len() > 0usize { untitled_name } else { @workspace::short_name(path) }
         self.status = "Closed " + closed_name
+        if is_welcome {
+            self.welcome_hover = ""
+        }
         if self.lsp_enabled {
             let _ = self.lsp_sync_documents()
         }
@@ -3520,6 +3718,7 @@ impl Editor {
 
     /// 应用配置：侧栏立即生效；主题与键位表非法时保留旧值并写入错误状态，返回是否全部合法。
     fn apply_config(&mut self, cfg: &Config): bool {
+        self.welcome_version = cfg.welcome_version
         self.show_sidebar = cfg.show_sidebar
         self.sidebar_anim_active = false
         self.sidebar_t = if self.show_sidebar { 1.0f32 } else { 0.0f32 }
@@ -3662,6 +3861,7 @@ impl Editor {
         }
         self.settings_open = true
         self.settings_page = SETTINGS_PAGE_APPEARANCE
+        self.welcome_hover = ""
         let _ = self.close_tab_menu()
         self.settings_scroll = 0.0f32
         self.settings_close_hover = false
@@ -4115,6 +4315,7 @@ impl Editor {
 
     fn palette_refresh(&mut self) {
         self.palette_caret_on = true
+        self.palette_hover = -1i32
         let q = self.palette_query
         let mut items: Vec<str> = Vec::new()
         if self.palette_kind == PALETTE_QUICK_OPEN {
@@ -4129,7 +4330,10 @@ impl Editor {
                     }
                 }
             } else {
-                items = rank_paths(&self.palette_all, q, 200usize)
+                if self.palette_all_low.len() != self.palette_all.len() || self.palette_all_base_low.len() != self.palette_all.len() {
+                    self.palette_rebuild_file_index()
+                }
+                items = rank_paths_indexed(&self.palette_all, &self.palette_all_low, &self.palette_all_base_low, q, 200usize)
             }
             self.search_hits = Vec::new()
         } else if self.palette_kind == PALETTE_COMMANDS {
@@ -4239,6 +4443,18 @@ impl Editor {
         }
     }
 
+    fn palette_rebuild_file_index(&mut self) {
+        self.palette_all_low = Vec::new()
+        self.palette_all_base_low = Vec::new()
+        let mut i = 0usize
+        while i < self.palette_all.len() {
+            let low = self.palette_all[i].to_lower()
+            self.palette_all_low.push(low)
+            self.palette_all_base_low.push(file_basename(low))
+            i = i + 1usize
+        }
+    }
+
     fn open_quick_open(&mut self): bool {
         let _ = self.close_find_bar()
         self.palette_kind = PALETTE_QUICK_OPEN
@@ -4246,7 +4462,9 @@ impl Editor {
         self.palette_caret = 0usize
         self.palette_sel_anchor = 0usize
         self.palette_selected = 0usize
+        self.palette_hover = -1i32
         self.palette_all = collect_files(self.workspace.root, 1000usize)
+        self.palette_rebuild_file_index()
         self.palette_refresh()
         self.status = "Go to File: " + to_string(self.palette_items.len() as i64) + " files"
         return true
@@ -4447,8 +4665,21 @@ impl Editor {
         self.palette_items = Vec::new()
         self.search_hits = Vec::new()
         self.palette_selected = 0usize
+        self.palette_hover = -1i32
         self.palette_clear_hover = 0i32
         return true
+    }
+
+    fn palette_click_quick_open(&mut self, row: i32): bool {
+        if self.palette_kind != PALETTE_QUICK_OPEN || row < 0i32 {
+            return false
+        }
+        let idx = row as usize
+        if idx >= self.palette_items.len() {
+            return false
+        }
+        self.palette_selected = idx
+        return self.palette_accept()
     }
 
     fn is_replace_field_active(&self): bool {
@@ -4973,7 +5204,7 @@ impl Editor {
     }
 
     fn save_active(&mut self): bool {
-        if !self.has_active() {
+        if !self.has_active() || self.active_welcome() {
             return false
         }
         let idx = self.workspace.active
@@ -5035,7 +5266,7 @@ impl Editor {
     /// 将活动文档另存到 `path`（未命名临时文档首次保存）：写盘成功后更新标签路径与语言、
     /// 同步工作区文件表/文件监视/侧栏树/Git/LSP/预览，保留 `format_on_save` 行为。
     fn save_active_as(&mut self, path: str): bool {
-        if !self.has_active() {
+        if !self.has_active() || self.active_welcome() {
             return false
         }
         let idx = self.workspace.active
@@ -5069,7 +5300,7 @@ impl Editor {
         if self.palette_kind != PALETTE_NONE {
             return self.palette_type_text(text)
         }
-        if !self.has_active() {
+        if !self.has_active() || self.active_welcome() {
             return false
         }
         let idx = self.workspace.active
@@ -5080,6 +5311,9 @@ impl Editor {
 
     /// 应用一次 IME 事件：先提交落字（若有），再更新预编辑文本与光标（UTF-8 字节偏移）。
     fn apply_ime(&mut self, preedit: str, commit: str, cursor: i32): bool {
+        if self.active_welcome() {
+            return self.clear_ime()
+        }
         let mut changed = false
         if commit.len() > 0 {
             if self.insert_text(commit) {
@@ -5122,7 +5356,7 @@ impl Editor {
 
     /// Tab 缩进（编辑区；浮层/补全由 `handle_key` 先行处理）。
     fn indent(&mut self): bool {
-        if !self.has_active() {
+        if !self.has_active() || self.active_welcome() {
             return false
         }
         let idx = self.workspace.active
@@ -5133,7 +5367,7 @@ impl Editor {
 
     /// Shift+Tab 反缩进。
     fn outdent(&mut self): bool {
-        if !self.has_active() {
+        if !self.has_active() || self.active_welcome() {
             return false
         }
         let idx = self.workspace.active
@@ -5143,7 +5377,7 @@ impl Editor {
     }
 
     fn backspace(&mut self): bool {
-        if !self.has_active() {
+        if !self.has_active() || self.active_welcome() {
             return false
         }
         let idx = self.workspace.active
@@ -5153,7 +5387,7 @@ impl Editor {
     }
 
     fn delete_forward(&mut self): bool {
-        if !self.has_active() {
+        if !self.has_active() || self.active_welcome() {
             return false
         }
         let idx = self.workspace.active
@@ -5163,7 +5397,7 @@ impl Editor {
     }
 
     fn undo(&mut self): bool {
-        if !self.has_active() {
+        if !self.has_active() || self.active_welcome() {
             return false
         }
         let idx = self.workspace.active
@@ -5173,7 +5407,7 @@ impl Editor {
     }
 
     fn redo(&mut self): bool {
-        if !self.has_active() {
+        if !self.has_active() || self.active_welcome() {
             return false
         }
         let idx = self.workspace.active
@@ -5183,7 +5417,7 @@ impl Editor {
     }
 
     fn select_all(&mut self): bool {
-        if !self.has_active() {
+        if !self.has_active() || self.active_welcome() {
             return false
         }
         let idx = self.workspace.active
@@ -8309,6 +8543,32 @@ impl Editor {
                 return self.open_find_bar(true)
             }
             return false
+        }
+        if self.active_welcome() {
+            if action == "welcome" {
+                return self.open_welcome()
+            }
+            if action == "install_cli" {
+                return self.install_cli_action()
+            }
+            if action == "open_folder" {
+                return self.open_folder_action()
+            }
+            if action == "close" {
+                return self.close_active()
+            }
+            if action == "save" || action == "save_as" || action == "undo" || action == "redo" || action == "find" || action == "replace" || action == "find_next" || action == "replace_all" || action == "copy" || action == "cut" || action == "paste" || action == "select_all" || action == "run_file" || action == "lx_run" || action == "lx_check" || action == "lsp_completion" || action == "lsp_hover" || action == "lsp_definition" || action == "lsp_rename" || action == "lsp_format" || action == "lsp_code_action" || action == "lsp_next_diagnostic" || action == "lsp_prev_diagnostic" {
+                return false
+            }
+        }
+        if action == "welcome" {
+            return self.open_welcome()
+        }
+        if action == "install_cli" {
+            return self.install_cli_action()
+        }
+        if action == "open_folder" {
+            return self.open_folder_action()
         }
         if action == "save" {
             return self.save_active()

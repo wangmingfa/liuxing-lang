@@ -102,6 +102,7 @@ use @view::panels::palette::build_palette_panel
 use @view::panels::preview::build_preview_panel
 use @view::panels::settings::build_settings_modal
 use @view::panels::terminal::build_terminal_panel
+use @view::panels::welcome::build_welcome_panel
 use @view::scroll::SCROLLBAR_HOVER_MIX
 use @view::scroll::SCROLLBAR_HOVER_W
 use @view::scroll::SCROLLBAR_W
@@ -139,14 +140,20 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
     let side_children = build_sidebar_children(ed, height, scale, &theme)
     let sb_geom = sidebar_scrollbar_geom(ed, height)
 
-    let editor = build_editor_pane(ed, width, height, scale, &theme)
+    let welcome_active = ed.active_welcome()
+    let editor = if welcome_active {
+        build_welcome_panel(ed, main_island_width(ed, width), main_content_height(ed, height), &theme)
+    } else {
+        build_editor_pane(ed, width, height, scale, &theme)
+    }
     // 查找/替换面板停靠在标签栏与代码区之间：固定槽位始终存在（关闭时高度 0），
     // 打开时挤压编辑区高度；编辑区节点路径保持不变，避免开合面板重置编辑区子树。
     let mut find_dock_kids: Vec<Widget> = Vec::new()
-    if ed.find.open {
+    if ed.find.open && !welcome_active {
         find_dock_kids.push(build_find_bar(ed, width, height, &theme))
     }
-    let find_dock = single(ui`<container direction="stack" w_fill h="${find_bar_dock_height(ed)}" p="0" gap="0">...${find_dock_kids}</container>`)
+    let find_dock_h = if welcome_active { 0.0f32 } else { find_bar_dock_height(ed) }
+    let find_dock = single(ui`<container direction="stack" w_fill h="${find_dock_h}" p="0" gap="0">...${find_dock_kids}</container>`)
     let mut ed_col_kids: Vec<Widget> = Vec::new()
     ed_col_kids.push(find_dock)
     ed_col_kids.push(editor)

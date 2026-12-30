@@ -263,7 +263,7 @@ fn file_highlight_spans(spans: &mut Vec<TextSpan>, text: str, query: str, base_c
 }
 
 /// Go to File 行：文件类型图标 + 文件名（高亮命中字符）+ 灰色相对目录（用选中底色而非 `>` 指示符）。
-pub fn file_palette_row_widget(path: str, query: str, selected: bool, theme: &Theme, max_w: f32): Widget {
+pub fn file_palette_row_widget(path: str, query: str, selected: bool, hovered: bool, theme: &Theme, max_w: f32): Widget {
     let fs = ui_text_size(13.0f32)
     let name = file_basename(path)
     let dir = file_dir(path)
@@ -301,7 +301,16 @@ pub fn file_palette_row_widget(path: str, query: str, selected: bool, theme: &Th
     let name_shown = ellipsize_px(name, name_room, fs)
 
     let mut name_spans: Vec<TextSpan> = Vec::new()
-    file_highlight_spans(&mut name_spans, name_shown, query, theme.foreground, theme.accent)
+    let mut base_color = theme.foreground
+    let mut hl_color = theme.accent
+    if theme.is_dark() {
+        hl_color = theme.accent_hover
+    }
+    if selected {
+        base_color = theme.foreground.alpha(0.72f32)
+        hl_color = theme.foreground
+    }
+    file_highlight_spans(&mut name_spans, name_shown, query, base_color, hl_color)
     let mut dir_spans: Vec<TextSpan> = Vec::new()
     if dir_shown.len() > 0usize {
         push_span_text(&mut dir_spans, dir_shown, theme.muted_foreground)
@@ -320,9 +329,13 @@ pub fn file_palette_row_widget(path: str, query: str, selected: bool, theme: &Th
         let fit_dir = Style::default()
         row_kids.push(single(ui`<rich-spans size="${fs}" wrap="false" style="${fit_dir}">...${dir_spans}</rich-spans>`))
     }
-    let bg: Color? = if selected { Some(theme.selection) } else { None }
+    let mut bg: Color? = None
     let mut rad = 0.0f32
     if selected {
+        bg = Some(theme.selection)
+        rad = 5.0f32
+    } else if hovered {
+        bg = Some(theme.foreground.alpha(0.06f32))
         rad = 5.0f32
     }
     return single(ui`<container direction="row" w_fill h="22" p="3" pl="8" pr="8" gap="6" bg="${bg}" rounded="${rad}" items_center>...${row_kids}</container>`)

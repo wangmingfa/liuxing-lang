@@ -12,6 +12,19 @@ use linc::config::load_user_config
 use linc::config::parse_config
 use linc::config::Config
 use linc::config::CONFIG_REL_PATH
+use linc::config::save_theme_config
+use linc::config::save_welcome_version_config
+use linc::cli_install::install_cli_rc_path
+use linc::cli_install::install_cli_script
+use linc::cli_install::install_cli_target
+use linc::welcome::welcome_action_rect
+use linc::welcome::welcome_action_at
+use linc::welcome::welcome_card_rect
+use linc::welcome::WELCOME_ACTION_DEBUG
+use linc::welcome::WELCOME_ACTION_INSTALL_CLI
+use linc::welcome::WELCOME_ACTION_THEME_LIGHT
+use linc::welcome::WELCOME_VERSION
+use linc::view::panels::welcome::welcome_action_at_window
 use linc::editor::Editor
 use linc::fileio::read_bytes
 use linc::fileio::read_text
@@ -48,6 +61,7 @@ use linc::token_search::tokens_all_match
 use linc::palette::join_path
 use linc::palette::rank_commands
 use linc::palette::rank_paths
+use linc::palette::rank_paths_indexed
 use linc::git::count_conflict_markers
 use linc::git::git_diff_lines
 use linc::git::git_staged_count
@@ -196,6 +210,7 @@ use linc::view::panels::palette::palette_query_caret_at_x
 use linc::view::panels::palette::palette_input_caret_x
 use linc::view::panels::palette::palette_input_text_left_x
 use linc::view::panels::palette::palette_query_prefix
+use linc::view::panels::palette::palette_quick_open_row_at
 use linc::view::layout::HUD_RIGHT
 use linc::view::layout::HUD_TOP
 use linc::view::chrome::status::status_cursor_text
@@ -1652,7 +1667,7 @@ fn check_palette() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/cmd_a.lx", "abc")
     assert(ed.shortcut(true, true, 'a'))
-    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 50usize)
+    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 52usize)
     assert(ed.palette_type_text("sidebar"))
     assert(ed.palette_items.len() == 1usize && ed.palette_items[0] == "toggle_sidebar")
     let before_side = ed.show_sidebar
@@ -2024,7 +2039,34 @@ fn check_palette() {
     f3.push("docs/palette.md")
     let r4 = rank_paths(&f3, "linc palette", 10usize)
     assert(r4.len() == 1usize && r4[0] == "packages/linc/palette.lx")
+    // 预计算小写索引排序与无索引排序同口径（含大小写无关查询）。
+    let mut f2_low: Vec<str> = Vec::new()
+    let mut f2_base: Vec<str> = Vec::new()
+    let mut f2i = 0usize
+    while f2i < f2.len() {
+        let low = f2[f2i].to_lower()
+        f2_low.push(low)
+        f2_base.push(file_basename(low))
+        f2i = f2i + 1usize
+    }
+    let r2i = rank_paths_indexed(&f2, &f2_low, &f2_base, "MAIN", 10usize)
+    assert(r2i.len() == 2usize && r2i[0] == "src/main.rs" && r2i[1] == "src/main_test.rs")
     // 空查询显示最近打开文件（MRU），再次打开后最近文件排第一。
+    assert(qed.open_quick_open())
+    assert(qed.palette_items.len() == 1usize && qed.palette_items[0] == "packages/linc/palette.lx")
+    assert(qed.palette_all_low.len() == qed.palette_all.len() && qed.palette_all_base_low.len() == qed.palette_all.len())
+    let mut qfi = 0usize
+    let mut qfl = false
+    while qfi < qed.palette_all.len() {
+        if qed.palette_all[qfi] == "packages/linc/palette.lx" {
+            qfl = qed.palette_all_low[qfi] == "packages/linc/palette.lx" && qed.palette_all_base_low[qfi] == "palette.lx"
+        }
+        qfi = qfi + 1usize
+    }
+    assert(qfl)
+    assert(qed.palette_type_text("PALETTE.LX"))
+    assert(qed.palette_items.len() > 0usize && qed.palette_items[0].ends_with("packages/linc/palette.lx"))
+    assert(qed.key_escape())
     assert(qed.open_quick_open())
     assert(qed.palette_items.len() == 1usize && qed.palette_items[0] == "packages/linc/palette.lx")
     assert(qed.palette_type_text("README.md"))
@@ -2041,6 +2083,42 @@ fn check_palette() {
     let goto_idx = qed.workspace.active
     assert(qed.docs[goto_idx].path.ends_with("packages/linc/palette.lx"))
     assert(qed.docs[goto_idx].selection.cursor.line == 1usize && qed.docs[goto_idx].selection.cursor.col == 0usize)
+
+    // Go to File 列表鼠标交互：可见行命中（面板几何、行高与 gap 一致）、hover 渲染高亮、点击打开。
+    let mut mouse_ed = Editor::new(".")
+    let _ = mouse_ed.open_text("/tmp/palette_mouse.lx", "")
+    mouse_ed.palette_kind = PALETTE_QUICK_OPEN
+    mouse_ed.palette_items.push("README.md")
+    mouse_ed.palette_items.push("packages/linc/palette.lx")
+    let rows_top = 64.0f32 + 12.0f32 + ui_text_size(12.0f32) * 1.2f32 + 6.0f32 + 30.0f32 + 6.0f32
+    assert(palette_quick_open_row_at(&mouse_ed, 900.0f32, 600.0f32, 300.0f32, rows_top + 4.0f32) == 0i32)
+    assert(palette_quick_open_row_at(&mouse_ed, 900.0f32, 600.0f32, 300.0f32, rows_top + 24.0f32) == -1i32)
+    assert(palette_quick_open_row_at(&mouse_ed, 900.0f32, 600.0f32, 300.0f32, rows_top + 28.0f32 + 4.0f32) == 1i32)
+    assert(palette_quick_open_row_at(&mouse_ed, 900.0f32, 600.0f32, 300.0f32, rows_top + 56.0f32 + 4.0f32) == -1i32)
+    assert(palette_quick_open_row_at(&mouse_ed, 900.0f32, 600.0f32, 180.0f32, rows_top + 4.0f32) == -1i32)
+    assert(palette_quick_open_row_at(&mouse_ed, 900.0f32, 600.0f32, 300.0f32, rows_top - 4.0f32) == -1i32)
+    mouse_ed.palette_selected = 1usize
+    mouse_ed.palette_hover = -1i32
+    let no_hover_frame = render_frame(&mouse_ed, 900.0f32, 600.0f32, 1.0f32)
+    mouse_ed.palette_hover = 0i32
+    let hover_frame = render_frame(&mouse_ed, 900.0f32, 600.0f32, 1.0f32)
+    let mut hover_diff = 0i64
+    let mut hy = rows_top as i64
+    while hy < (rows_top + 22.0f32) as i64 {
+        let mut hx = 200i64
+        while hx < 690i64 {
+            if frame_pixel_rgb(&no_hover_frame, hx, hy) != frame_pixel_rgb(&hover_frame, hx, hy) {
+                hover_diff = hover_diff + 1i64
+            }
+            hx = hx + 1i64
+        }
+        hy = hy + 1i64
+    }
+    assert(hover_diff > 1000i64)
+    assert(!mouse_ed.palette_click_quick_open(-1i32))
+    assert(mouse_ed.palette_click_quick_open(1i32))
+    assert(mouse_ed.palette_kind == PALETTE_NONE)
+    assert(mouse_ed.has_active() && mouse_ed.docs[mouse_ed.workspace.active].path.ends_with("packages/linc/palette.lx"))
 
     // 面板浮层渲染与 damage：打开/输入/关闭都会重绘，静止不重绘。
     let mut red = Editor::new(".")
@@ -3007,7 +3085,7 @@ fn check_theme_config() {
 
     // Editor：应用配置、主题命令、快捷键循环与非法主题不改状态。
     let mut ed = Editor::new(".")
-    let cfg = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", format_on_save: true, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
+    let cfg = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", format_on_save: true, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32 }
     assert(ed.apply_config(&cfg))
     assert(ed.theme_name == THEME_LIGHT && !ed.show_sidebar && ed.format_on_save)
     assert(ed.cycle_theme())
@@ -3023,7 +3101,7 @@ fn check_theme_config() {
     assert(handle_key_event(&mut ed, 17, false, false, true, true, ""))
     assert(ed.theme_name == THEME_DARK)
     // 非法配置：应用侧栏但主题保持旧值，并记录错误。
-    let bad_cfg = Config { theme: "bogus", show_sidebar: true, lsp: "", format_on_save: false, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
+    let bad_cfg = Config { theme: "bogus", show_sidebar: true, lsp: "", format_on_save: false, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32 }
     assert(!ed.apply_config(&bad_cfg))
     assert(ed.theme_name == THEME_DARK && ed.show_sidebar && ed.status.contains("Unknown theme"))
 
@@ -3037,7 +3115,7 @@ fn check_theme_config() {
     // 视图：隐藏侧栏后编辑区原点左移，命中测试与坐标换算跟随。
     let mut ed2 = Editor::new(".")
     let _ = ed2.open_text("/tmp/theme_view.lx", "abcdef")
-    let cfg2 = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", format_on_save: false, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
+    let cfg2 = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", format_on_save: false, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32 }
     assert(ed2.apply_config(&cfg2))
     let line_y = lines_top() + LINE_HEIGHT * 0.5f32
     let line_x = editor_origin_x(&ed2) + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 2.0f32 + 1.0f32
@@ -3222,7 +3300,7 @@ fn check_keymap_table() {
     ov_ed.push(("close", "none"))
     ov_ed.push(("copy", "mod+shift+c"))
     ov_ed.push(("theme_light", "mod+1"))
-    let kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap_scheme: "linc", keymap: ov_ed, vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
+    let kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap_scheme: "linc", keymap: ov_ed, vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32 }
     assert(ed.apply_config(&kcfg))
     assert(ed.action_hint("save") == "⌥⌘S" && ed.action_hint("close").len() == 0)
     assert(ed.action_hint("copy") == "⇧⌘C" && ed.action_hint("theme_light") == "⌘1")
@@ -3238,7 +3316,7 @@ fn check_keymap_table() {
     assert(handle_key_event(&mut ed, 18, false, false, false, true, "1"))
     assert(ed.theme_name == THEME_LIGHT)
     // 非法覆盖不修改已有键位表。
-    let mut bad_kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
+    let mut bad_kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32 }
     bad_kcfg.keymap.push(("save", "mod+p"))
     assert(!ed.apply_config(&bad_kcfg))
     assert(ed.status.contains("Keymap error"))
@@ -7647,7 +7725,7 @@ fn check_settings_dialog() {
 
     // 命令面板：设置命令加入后总数 48，且命令面板能过滤到 settings。
     assert(ed.shortcut(true, true, 'a'))
-    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 50usize)
+    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 52usize)
     assert(ed.palette_type_text("settings"))
     assert(ed.palette_items.len() >= 1usize && ed.palette_items[0] == "settings")
     assert(ed.key_escape())
@@ -9653,6 +9731,115 @@ fn check_island_gap_resize() {
     ed.git_log_visible = false
 }
 
+/// 欢迎页特殊标签、首次启动配置持久化、PATH 安装脚本与不显示点号路径回归。
+fn check_welcome_page() {
+    // 任何路径/工作区根都不显示 "." / ".."。
+    assert(workspace_root_name(".") != "." && workspace_root_name(".") != ".." && workspace_root_name(".").len() > 0usize)
+    assert(workspace_root_name("..") != "." && workspace_root_name("..") != "..")
+    assert(workspace_root_name("") != ".")
+    assert(workspace_root_name("/") == "/")
+    // 配置解析 welcome_version；持久化保留已有其它字段。
+    let wc = parse_config("{\"welcome_version\":1,\"theme\":\"light\"}") or { let _ = e; panic("unexpected error") }
+    { assert(wc.welcome_version == 1i32 && wc.theme == THEME_LIGHT) }
+    let _ = parse_config("{\"welcome_version\":-1}") or { assert(e.contains("welcome_version must be >= 0")); return }
+    assert(false)
+    let _ = parse_config("{\"welcome_version\":\"x\"}") or { assert(e.contains("welcome_version must be a number")); return }
+    assert(false)
+    let cfg_tmp = "/tmp/linc_welcome_cfg_test.json"
+    let _ = write_text(cfg_tmp, "{\"future_key\":7,\"theme\":\"dark\"}") or { let _ = e; panic("unexpected error") }
+    assert(save_theme_config(cfg_tmp, "light") or { let _ = e; false })
+    let cfg_light = load_config_file(cfg_tmp) or { let _ = e; panic("unexpected error") }
+    { assert(cfg_light.theme == THEME_LIGHT && cfg_light.welcome_version == 0i32) }
+    let raw_cfg = read_text(cfg_tmp) or { let _ = e; panic("unexpected error") }
+    assert(raw_cfg.contains("future_key"))
+    assert(save_welcome_version_config(cfg_tmp, WELCOME_VERSION) or { let _ = e; false })
+    let cfg_seen = load_config_file(cfg_tmp) or { let _ = e; panic("unexpected error") }
+    { assert(cfg_seen.welcome_version == WELCOME_VERSION && cfg_seen.theme == THEME_LIGHT) }
+    let _ = run_shell("rm -f '" + cfg_tmp + "'") or { let _ = e; panic("unexpected error") }
+    // 欢迎页作为编辑区特殊标签：无路径、只读、不脏、关闭不进入可重开队列。
+    let mut ed = Editor::new("/tmp/linc-welcome-root")
+    ed.config_file = "/tmp/linc_welcome_editor_cfg.json"
+    let _ = write_text(ed.config_file, "{\"theme\":\"dark\"}") or { let _ = e; panic("unexpected error") }
+    assert(ed.open_welcome())
+    assert(ed.active_welcome() && ed.docs.len() == 1usize)
+    assert(ed.docs[0].path.len() == 0usize && ed.docs[0].display_name() == "欢迎" && !ed.docs[0].is_dirty())
+    assert(ed.welcome_action(WELCOME_ACTION_THEME_LIGHT))
+    assert(ed.theme_name == THEME_LIGHT)
+    let cfg_after_theme = load_config_file(ed.config_file) or { let _ = e; panic("unexpected error") }
+    { assert(cfg_after_theme.theme == THEME_LIGHT) }
+    assert(ed.welcome_action("theme:contrast"))
+    assert(ed.theme_name == THEME_CONTRAST)
+    assert(ed.welcome_action("theme:dark"))
+    assert(ed.theme_name == THEME_DARK)
+    // 只读拦截：文本/保存/查找都不落入隐藏文档；命令面板仍可打开。
+    assert(!ed.insert_text("x"))
+    assert(!ed.dispatch_action("save"))
+    assert(!ed.dispatch_action("find"))
+    assert(ed.dispatch_action("command_palette"))
+    assert(ed.palette_kind == PALETTE_COMMANDS)
+    let _ = ed.close_palette()
+    // 首次启动标记写回配置。
+    ed.mark_welcome_seen()
+    let cfg_after_seen = load_config_file(ed.config_file) or { let _ = e; panic("unexpected error") }
+    { assert(cfg_after_seen.welcome_version == WELCOME_VERSION) }
+    let _ = run_shell("rm -f '" + ed.config_file + "'") or { let _ = e; panic("unexpected error") }
+    // 卡片/动作命中与窗口坐标转换：调试入口、主题卡、安装命令。
+    let ww = 960.0f32
+    let wh = 600.0f32
+    let aw = main_island_width(&ed, ww)
+    let ah = main_content_height(&ed, wh)
+    let card = welcome_card_rect(aw, ah)
+    assert(card.x >= 8.0f32 && card.y >= 8.0f32 && card.x + card.w <= aw && card.y + card.h <= ah)
+    // 欢迎页内容占满标签页，仅保留四周留白（无居中限宽卡片）。
+    assert(card.w >= aw - 96.0f32 && card.h >= ah - 64.0f32)
+    let r_debug = welcome_action_rect(aw, ah, WELCOME_ACTION_DEBUG)
+    let dx = editor_origin_x(&ed) + r_debug.x + r_debug.w * 0.5f32
+    let dy = CHROME_H + r_debug.y + r_debug.h * 0.5f32
+    match hit_test_in_height(&ed, dx, dy, ww, wh) {
+        HitTarget::Welcome(a) => assert(a == WELCOME_ACTION_DEBUG),
+        _ => assert(false),
+    }
+    assert(welcome_action_at_window(&ed, dx, dy, ww, wh) == WELCOME_ACTION_DEBUG)
+    assert(welcome_action_at(aw, ah, card.x + 4.0f32, card.y + 4.0f32) == "")
+    assert(ed.set_welcome_hover(WELCOME_ACTION_DEBUG))
+    assert(ed.welcome_hover == WELCOME_ACTION_DEBUG)
+    let _ = render_frame(&ed, ww, wh, 1.0f32)
+    // 调试入口打开设置并切到调试页；关闭后回到欢迎页可用。
+    assert(ed.welcome_action(WELCOME_ACTION_DEBUG))
+    assert(ed.settings_open && ed.settings_page == 2i32)
+    let _ = ed.close_settings()
+    assert(ed.active_welcome())
+    // 关闭欢迎页后不留可重开记录；若没有其它标签则自动新建未命名文档。
+    assert(ed.welcome_action("dismiss"))
+    assert(!ed.active_welcome() && ed.closed.len() == 0usize)
+    assert(ed.docs.len() == 1usize && ed.docs[0].untitled_name == "untitled")
+    // 命令面板重新打开欢迎页；已有欢迎标签时复用而不是重复添加。
+    let mut wed = Editor::new("/tmp/linc-welcome-root2")
+    let _ = wed.open_text("/tmp/linc_welcome_a.lx", "fn main() {}\n")
+    assert(wed.dispatch_action("welcome"))
+    assert(wed.active_welcome() && wed.docs.len() == 2usize)
+    let _ = wed.dispatch_action("close")
+    assert(!wed.active_welcome())
+    let _ = wed.dispatch_action("welcome")
+    assert(wed.active_welcome() && wed.docs.len() == 2usize)
+    // 安装 linc 命令脚本：创建 ~/.local/bin/linc 符号链接，rc 幂等写入 PATH 块。
+    let itmp = "/tmp/linc_cli_install_test"
+    let _ = run_shell("rm -rf '" + itmp + "'") or { let _ = e; panic("unexpected error") }
+    let rc_path = install_cli_rc_path(itmp, "/bin/zsh")
+    assert(rc_path == itmp + "/.zshrc")
+    assert(install_cli_rc_path(itmp, "/bin/bash") == itmp + "/.bashrc")
+    assert(install_cli_rc_path(itmp, "/bin/sh") == itmp + "/.profile")
+    let target = install_cli_target(itmp)
+    let script = install_cli_script("/bin/sh", itmp, "/bin/zsh")
+    let r1 = run_shell(script) or { let _ = e; panic("unexpected error") }
+    { assert(r1.code == 0i64) }
+    let r2 = run_shell(script) or { let _ = e; panic("unexpected error") }
+    { assert(r2.code == 0i64) }
+    let verify = run_shell("test -L '" + target + "' && test \"$(readlink '" + target + "')\" = '/bin/sh' && grep -c '>>> linc shell command >>>' '" + rc_path + "'") or { let _ = e; panic("unexpected error") }
+    assert(verify.code == 0i64 && verify.output.trim() == "1")
+    let _ = run_shell("rm -rf '" + itmp + "'") or { let _ = e; panic("unexpected error") }
+}
+
 fn main() {
     check_horizontal_scroll()
     check_dynamic_gutter_and_hscrollbar()
@@ -9718,5 +9905,6 @@ fn main() {
     check_token_search()
     check_global_bar()
     check_editor_context_menu()
+    check_welcome_page()
     println("interaction_check=ok")
 }

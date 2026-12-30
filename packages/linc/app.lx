@@ -180,6 +180,7 @@ use @view::frame_bitmap_new
 use @view::frame_state_new
 use @view::hit_test::hit_test_in
 use @view::hit_test::hit_test_in_height
+use @view::panels::welcome::welcome_action_at_window
 use @view::hit_test::global_menu_click_forwards
 use @view::render_frame_cached_hud
 use @view::render_frame_motion_cached_hud
@@ -202,6 +203,7 @@ use @view::panels::palette::palette_input_clear_kind_at
 use @view::panels::palette::palette_input_kind_at
 use @view::panels::palette::palette_panel_contains
 use @view::panels::palette::palette_query_caret_at_x
+use @view::panels::palette::palette_quick_open_row_at_fields
 use @view::panels::settings::settings_close_hit
 use @view::panels::settings::settings_font_control_at
 use @view::panels::settings::settings_row_probe
@@ -1921,7 +1923,12 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 } else {
                     let clear_kind = palette_input_clear_kind_at(&st.ed, cur_w as f32, cur_h as f32, mx, my)
                     let input_kind = palette_input_kind_at(&st.ed, cur_w as f32, cur_h as f32, mx, my)
-                    if clear_kind == 1i32 {
+                    let quick_row = palette_quick_open_row_at_fields(st.ed.palette_kind, st.ed.palette_items.len(), st.ed.palette_selected, cur_w as f32, cur_h as f32, mx, my)
+                    if quick_row >= 0i32 {
+                        if st.ed.palette_click_quick_open(quick_row) {
+                            changed = true
+                        }
+                    } else if clear_kind == 1i32 {
                         if st.ed.replace_field {
                             st.ed.replace_field = false
                         }
@@ -2116,6 +2123,17 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                             let _ = st.ed.set_tab_hover(-1i32)
                             changed = true
                         }
+                        HitTarget::Welcome(action) => {
+                            st.dragging = false
+                            st.ed.editor_focused = true
+                            if st.ed.welcome_action(action) {
+                                changed = true
+                            }
+                            let hover_now = welcome_action_at_window(&st.ed, mx, my, cur_w as f32, cur_h as f32)
+                            if st.ed.set_welcome_hover(hover_now) {
+                                changed = true
+                            }
+                        },
                         HitTarget::ScmFile(idx) => {
                             st.dragging = false
                             st.ed.editor_focused = false
@@ -2423,10 +2441,11 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             if !st.ed.settings_open && !st.ed.is_palette_open() && !st.ed.editor_menu.open {
                 let tab_r = tab_index_at(&st.ed, mx, my)
                 if tab_r >= 0i64 {
-                    if st.ed.open_tab_menu(tab_r as i32, mx, my) {
+                    let menu_opened = st.ed.open_tab_menu(tab_r as i32, mx, my)
+                    if menu_opened {
                         changed = true
                     }
-                } else {
+                } else if !st.ed.active_welcome() {
                     match editor_pos_at_in(&st.ed, mx, my, cur_w as f32) {
                         Some(pos) => {
                             if st.ed.open_editor_menu(pos.line, pos.col, mx, my) {
@@ -2438,6 +2457,10 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 }
             }
         } else if mkind == MOUSE_MOVE && st.scroll_drag_mode == 0i32 {
+            let move_welcome = welcome_action_at_window(&st.ed, mx, my, cur_w as f32, cur_h as f32)
+            if st.ed.set_welcome_hover(move_welcome) {
+                changed = true
+            }
             let move_region = scroll_hover_region_at(&st.ed, mx, my, cur_w as f32, cur_h as f32)
             if st.ed.set_scroll_hover(move_region) {
                 changed = true
@@ -2451,11 +2474,17 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 changed = true
             }
             let mut move_palette_clear = 0i32
+            let mut move_palette_row = -1i32
             if st.ed.is_palette_open() {
                 move_palette_clear = palette_input_clear_kind_at(&st.ed, cur_w as f32, cur_h as f32, mx, my)
+                move_palette_row = palette_quick_open_row_at_fields(st.ed.palette_kind, st.ed.palette_items.len(), st.ed.palette_selected, cur_w as f32, cur_h as f32, mx, my)
             }
             if st.ed.palette_clear_hover != move_palette_clear {
                 st.ed.palette_clear_hover = move_palette_clear
+                changed = true
+            }
+            if st.ed.palette_hover != move_palette_row {
+                st.ed.palette_hover = move_palette_row
                 changed = true
             }
             let move_tab = tab_hover_at(&st.ed, mx, my)

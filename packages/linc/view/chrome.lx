@@ -97,14 +97,25 @@ pub fn build_chrome_at(ed: &Editor, theme: &Theme, x_shift: f32): Widget {
         let name = ed.docs[ti].display_name()
         let active = ti == ed.workspace.active
         let dirty = ed.docs[ti].is_dirty()
-        items.push(TabItem {
-            label: name,
-            active: active,
-            dirty: dirty,
-            monogram: file_icon_monogram(name),
-            icon_name: file_icon_name(name),
-            icon_color: file_icon_color(name, theme),
-        })
+        if ed.docs[ti].welcome_page {
+            items.push(TabItem {
+                label: name,
+                active: active,
+                dirty: false,
+                monogram: "W",
+                icon_name: "home",
+                icon_color: theme.accent,
+            })
+        } else {
+            items.push(TabItem {
+                label: name,
+                active: active,
+                dirty: dirty,
+                monogram: file_icon_monogram(name),
+                icon_name: file_icon_name(name),
+                icon_color: file_icon_color(name, theme),
+            })
+        }
         ti = ti + 1usize
     }
     let new_hovered = ed.chrome_hover == CHROME_HOVER_NEW_TAB
