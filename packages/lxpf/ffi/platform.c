@@ -3392,7 +3392,7 @@ int32_t lxpf_present_region_rgba(void* window, const uint8_t* data, int64_t data
     }
     if (!overlay) {
         Class layerClass = objc_getClass("CALayer");
-        id alloced = ((id(*)(id, SEL))objc_msgSend)(layerClass, sel_registerName("alloc"));
+        id alloced = ((id(*)(id, SEL))objc_msgSend)((id)layerClass, sel_registerName("alloc"));
         overlay = ((id(*)(id, SEL))objc_msgSend)(alloced, sel_registerName("init"));
         if (!overlay) {
             CGImageRelease(image);
