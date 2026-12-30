@@ -1,0 +1,124 @@
+// lxui 多行文本控件示例（lxui::text_area_control）：状态机、光标/命中几何、控件封装与内建状态视觉。
+// 运行方式（仓库根目录）：./target/debug/lx run packages/lxui/examples/text_area_control_demo/main.lx
+
+use lxui::color::Color
+use lxui::paint::render_widget
+use lxui::style::Style
+use lxui::text_area_control::text_area_byte_at
+use lxui::text_area_control::text_area_caret_xy
+use lxui::text_area_control::text_area_control_new
+use lxui::text_area_control::text_area_control_widget
+use lxui::theme::Theme
+use lxui::widget::Widget
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("text_area_control: " + what)
+    }
+}
+
+fn main() {
+    let theme = Theme::dark()
+    let mut ta = text_area_control_new()
+    check(!ta.focused && ta.text.len() == 0usize && ta.caret_on, "new defaults")
+    check(!ta.type_text("ignored"), "unfocused type ignored")
+
+    // 鼠标聚焦/选区/拖动扩选。
+    let ok = ta.focus_at(0usize, false, 1i32)
+    check(ok && ta.focused, "focus click")
+    let ok = ta.type_text("fix last time")
+    check(ok && ta.text == "fix last time" && ta.caret == 13usize, "text/caret after type")
+    let ok = ta.focus_at(0usize, false, 1i32)
+    check(ok, "click start")
+    let ok = ta.focus_at(3usize, true, 1i32)
+    check(ok && ta.anchor == 0usize && ta.caret == 3usize, "shift extend")
+    let ok = ta.drag_to(8usize)
+    check(ok && ta.caret == 8usize, "drag select")
+    let ok = ta.type_text("new")
+    check(ok && ta.text == "new time", "replace selection")
+
+    // 双击选词、三击全选、Cmd+A/清空。
+    let ok = ta.focus_at(0usize, false, 2i32)
+    check(ok && ta.anchor == 0usize && ta.caret == 3usize, "double click word")
+    let ok = ta.focus_at(5usize, false, 3i32)
+    check(ok && ta.anchor == 0usize && ta.caret == ta.text.len(), "triple click all")
+    let ok = ta.select_all()
+    check(ok && ta.anchor == 0usize && ta.caret == ta.text.len(), "select all")
+    let ok = ta.delete_all()
+    check(ok && ta.text.len() == 0usize && ta.caret == 0usize, "delete all")
+
+    // 输入、IME 预编辑/提交、UTF-8 退格/删除。
+    let ok = ta.type_text("ab\ncd")
+    check(ok, "multiline type")
+    let ok = ta.backspace()
+    check(ok && ta.text == "ab\nc", "backspace")
+    let ok = ta.delete_forward()
+    check(!ok, "delete forward at end ignored")
+    let ok = ta.focus_at(1usize, false, 1i32)
+    check(ok, "click inside")
+    let ok = ta.delete_forward()
+    check(ok && ta.text == "a\nc", "delete forward")
+    let ok = ta.ime("zhong", "")
+    check(ok && ta.preedit == "zhong", "ime preedit")
+    let ok = ta.ime("", "中")
+    check(ok && ta.text == "a中\nc" && ta.preedit.len() == 0usize, "ime commit")
+    let ok = ta.backspace()
+    check(ok && ta.text == "a\nc", "delete utf8 char")
+
+    // 行内/跨行移动与 Home/End。
+    let ok = ta.move_caret(-1i64, false)
+    check(ok && ta.caret == 0usize, "move caret left")
+    let ok = ta.end(false)
+    check(ok && ta.caret == 1usize, "line end")
+    let ok = ta.move_line(1i64, false)
+    check(ok && ta.caret >= 2usize, "move line down")
+    let ok = ta.home(false)
+    check(ok && ta.caret == 2usize, "next line home")
+    let ok = ta.move_line(-1i64, false)
+    check(ok && ta.caret == 0usize, "move line up")
+
+    // 光标坐标与点击坐标（含折行文本）。
+    let long = "one two three four five six seven"
+    let (cx, cy) = text_area_caret_xy(long, long.len(), 120.0f32)
+    check(cx >= 0.0f32 && cy > 0.0f32, "wrapped caret geometry")
+    let pos = text_area_byte_at(long, 0.0f32, 0.0f32, 120.0f32)
+    check(pos == 0usize, "byte at start")
+    let pos_end = text_area_byte_at(long, 200.0f32, cy, 120.0f32)
+    check(pos_end == long.len(), "byte at end")
+
+    // 控件封装：复用 textarea 绘制，聚焦/悬停状态进入控件字段，聚焦光标亮显时叠加光标。
+    ta.blur()
+    ta.text = "hello"
+    ta.hovered = true
+    let idle = text_area_control_widget(&ta, "提交信息", 180.0f32, 60.0f32, &theme)
+    check(idle.children.len() == 1usize && idle.children[0usize].hovered, "idle textarea widget state")
+    let mut focused_ta = ta
+    focused_ta.focus_at(5usize, false, 1i32)
+    focused_ta.hovered = false
+    let focused = text_area_control_widget(&focused_ta, "提交信息", 180.0f32, 60.0f32, &theme)
+    check(focused.children.len() == 2usize && focused.children[0usize].focused && !focused.children[0usize].hovered, "focused textarea widget + caret")
+    focused_ta.caret_on = false
+    let blink_off = text_area_control_widget(&focused_ta, "提交信息", 180.0f32, 60.0f32, &theme)
+    check(blink_off.children.len() == 1usize, "caret hidden when blink off")
+
+    // 状态视觉内建在 lxui：输入框 focus/hover 描边与按钮 hover 提亮均由 paint 读取控件状态。
+    focused_ta.caret_on = false
+    let focused_bmp = render_widget(&focused, 180.0f32, 60.0f32, Color::white(), &theme, 1.0f32)
+    let idle_bmp = render_widget(&idle, 180.0f32, 60.0f32, Color::white(), &theme, 1.0f32)
+    let fp = focused_bmp.get_pixel(90i32, 0i32)
+    let ip = idle_bmp.get_pixel(90i32, 0i32)
+    check(fp.r != ip.r || fp.g != ip.g || fp.b != ip.b, "focus border differs from idle")
+
+    let mut btn_normal = Widget::button("提交", "primary")
+    btn_normal.style = Style::row().w(120.0f32).h(28.0f32).rounded(6.0f32)
+    let mut btn_hover = Widget::button("提交", "primary")
+    btn_hover.style = Style::row().w(120.0f32).h(28.0f32).rounded(6.0f32)
+    btn_hover.hovered = true
+    let normal_bmp = render_widget(&btn_normal, 120.0f32, 28.0f32, Color::white(), &theme, 1.0f32)
+    let hover_bmp = render_widget(&btn_hover, 120.0f32, 28.0f32, Color::white(), &theme, 1.0f32)
+    let np = normal_bmp.get_pixel(60i32, 4i32)
+    let hp = hover_bmp.get_pixel(60i32, 4i32)
+    check(np.r != hp.r || np.g != hp.g || np.b != hp.b, "button hover built-in paint")
+
+    println("text_area_control_demo=ok")
+}

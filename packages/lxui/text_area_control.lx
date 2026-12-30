@@ -1,0 +1,551 @@
+// 多行文本输入控件状态机与视觉封装（把 textarea 的光标/选区/输入/IME/键入交互内置到 lxui，
+// 宿主只负责把平台事件转成这里的方法调用并读取状态；控件视觉复用 Widget::textarea_value）。
+// 说明：lxui 通用 `dispatch` 已有文本编辑路由；本模块供尚未接入整树 dispatch 的宿主
+// （如 Linc Source Control 提交框）以统一控件 API 驱动同一套 textarea 语义与绘制状态。
+
+use @font::text_width
+use @geom::Rect
+use @selection::next_boundary
+use @selection::prev_boundary
+use @selection::word_range
+use @style::Style
+use @theme::Theme
+use @widget::Widget
+
+/// 输入框内文字绘制规格：与 `paint_textarea` 的 14pt 文本、8px/6px 内边距、16.8 行高一致。
+pub const TEXT_AREA_FONT_SIZE: f32 = 14.0f32
+pub const TEXT_AREA_LINE_H: f32 = 16.8f32
+pub const TEXT_AREA_PAD_X: f32 = 8.0f32
+pub const TEXT_AREA_PAD_Y: f32 = 6.0f32
+
+/// 多行文本输入控件状态：文本、选区、预编辑与聚焦/悬停/光标闪烁态。
+#[derive(Hot)]
+pub struct TextAreaControl {
+    pub text: str,
+    pub focused: bool,
+    pub hovered: bool,
+    /// 游标字节偏移（始终落在 UTF-8 字符边界）。
+    pub caret: usize,
+    /// 选区锚点字节偏移（与 `caret` 构成选区）。
+    pub anchor: usize,
+    /// 输入法预编辑文本（未提交组合）。
+    pub preedit: str,
+    /// 光标是否处于亮显相位（闪烁由宿主 tick 翻转）。
+    pub caret_on: bool,
+}
+
+pub fn text_area_control_new(): TextAreaControl {
+    return TextAreaControl {
+        text: "",
+        focused: false,
+        hovered: false,
+        caret: 0usize,
+        anchor: 0usize,
+        preedit: "",
+        caret_on: true,
+    }
+}
+
+fn utf8_next(s: str, pos: usize): usize {
+    let len = s.len()
+    if pos >= len {
+        return len
+    }
+    let mut i = pos + 1usize
+    while i < len && (s[i] & 192u8) == 128u8 {
+        i = i + 1usize
+    }
+    return i
+}
+
+fn utf8_prev(s: str, pos: usize): usize {
+    if pos == 0usize {
+        return 0usize
+    }
+    let mut i = pos - 1usize
+    while i > 0usize && (s[i] & 192u8) == 128u8 {
+        i = i - 1usize
+    }
+    return i
+}
+
+fn clamp_byte(s: str, pos: usize): usize {
+    let mut p = pos
+    if p > s.len() {
+        p = s.len()
+    }
+    while p > 0usize && p < s.len() && (s[p] & 192u8) == 128u8 {
+        p = p - 1usize
+    }
+    return p
+}
+
+/// 多行文本在输入框内的光标坐标（相对输入框左上角，逻辑像素），按宽度自动折行。
+pub fn text_area_caret_xy(text: str, byte_pos: usize, input_w: f32): (f32, f32) {
+    let mut wrap_w = input_w - TEXT_AREA_PAD_X * 2.0f32
+    if wrap_w < 1.0f32 {
+        wrap_w = 1.0f32
+    }
+    let mut pos = byte_pos
+    if pos > text.len() {
+        pos = text.len()
+    }
+    let cs: Vec<char> = text.chars().collect()
+    let mut bi = 0usize
+    let mut x = 0.0f32
+    let mut line = 0i32
+    let mut idx = 0usize
+    if pos == 0usize {
+        return (TEXT_AREA_PAD_X, TEXT_AREA_PAD_Y)
+    }
+    while idx < cs.len() {
+        if bi >= pos {
+            break
+        }
+        let c = cs[idx]
+        let mut one: Vec<char> = Vec::new()
+        one.push(c)
+        let piece = str::from_chars(one)
+        if c == '\n' {
+            line = line + 1i32
+            x = 0.0f32
+            bi = bi + piece.len()
+            idx = idx + 1usize
+            continue
+        }
+        let cw = text_width(piece, TEXT_AREA_FONT_SIZE, 1.0f32)
+        if x > 0.0f32 && x + cw > wrap_w {
+            line = line + 1i32
+            x = 0.0f32
+        }
+        x = x + cw
+        bi = bi + piece.len()
+        idx = idx + 1usize
+    }
+    return (TEXT_AREA_PAD_X + x, TEXT_AREA_PAD_Y + (line as f32) * TEXT_AREA_LINE_H)
+}
+
+/// 输入框内局部坐标（`lx=x-输入框左缘`、`ly=y-输入框顶缘`）换算为文本字节偏移。
+pub fn text_area_byte_at(text: str, lx: f32, ly: f32, input_w: f32): usize {
+    if text.len() == 0usize {
+        return 0usize
+    }
+    let mut wrap_w = input_w - TEXT_AREA_PAD_X * 2.0f32
+    if wrap_w < 1.0f32 {
+        wrap_w = 1.0f32
+    }
+    let tx = lx - TEXT_AREA_PAD_X
+    let mut target_line = ((ly - TEXT_AREA_PAD_Y) / TEXT_AREA_LINE_H) as i32
+    if target_line < 0i32 {
+        target_line = 0i32
+    }
+    let cs: Vec<char> = text.chars().collect()
+    let mut best = 0usize
+    let mut best_d = 99999999.0f32
+    let mut bi = 0usize
+    let mut x = 0.0f32
+    let mut line = 0i32
+    let dx0 = if x > tx { x - tx } else { tx - x }
+    let dl0 = if line > target_line { line - target_line } else { target_line - line }
+    best_d = (dl0 as f32) * 10000.0f32 + dx0
+    let mut idx = 0usize
+    while idx < cs.len() {
+        let c = cs[idx]
+        let mut one: Vec<char> = Vec::new()
+        one.push(c)
+        let piece = str::from_chars(one)
+        if c == '\n' {
+            line = line + 1i32
+            x = 0.0f32
+            bi = bi + piece.len()
+            let dx = if x > tx { x - tx } else { tx - x }
+            let dl = if line > target_line { line - target_line } else { target_line - line }
+            let d = (dl as f32) * 10000.0f32 + dx
+            if d < best_d {
+                best_d = d
+                best = bi
+            }
+            idx = idx + 1usize
+            continue
+        }
+        let cw = text_width(piece, TEXT_AREA_FONT_SIZE, 1.0f32)
+        if x > 0.0f32 && x + cw > wrap_w {
+            line = line + 1i32
+            x = 0.0f32
+            let dxw = if x > tx { x - tx } else { tx - x }
+            let dlw = if line > target_line { line - target_line } else { target_line - line }
+            let dw = (dlw as f32) * 10000.0f32 + dxw
+            if dw < best_d {
+                best_d = dw
+                best = bi
+            }
+        }
+        x = x + cw
+        bi = bi + piece.len()
+        let dx = if x > tx { x - tx } else { tx - x }
+        let dl = if line > target_line { line - target_line } else { target_line - line }
+        let d = (dl as f32) * 10000.0f32 + dx
+        if d < best_d {
+            best_d = d
+            best = bi
+        }
+        idx = idx + 1usize
+    }
+    return best
+}
+
+impl TextAreaControl {
+    /// 当前选区字节区间 `(start, end)`，已夹到合法字节边界。
+    fn sel_range(&self): (usize, usize) {
+        let q = self.text
+        let mut a = clamp_byte(q, self.anchor)
+        let mut b = clamp_byte(q, self.caret)
+        if a > b {
+            let t = a
+            a = b
+            b = t
+        }
+        return (a, b)
+    }
+
+    /// 替换全部文本并复位选区/预编辑。
+    fn set_text(&mut self, text: str) {
+        self.text = text
+        self.caret = 0usize
+        self.anchor = 0usize
+        self.preedit = ""
+        self.caret_on = true
+    }
+
+    /// 清空文本并把光标复位到开头。
+    fn clear(&mut self) {
+        self.text = ""
+        self.caret = 0usize
+        self.anchor = 0usize
+        self.preedit = ""
+        self.caret_on = true
+    }
+
+    fn insert_raw(&mut self, text: str): bool {
+        if text.len() == 0usize {
+            return false
+        }
+        let q = self.text
+        let mut a = clamp_byte(q, self.anchor)
+        let mut b = clamp_byte(q, self.caret)
+        if a > b {
+            let t = a
+            a = b
+            b = t
+        }
+        self.text = q[..a] + text + q[b..]
+        self.caret = a + text.len()
+        self.anchor = self.caret
+        self.preedit = ""
+        self.caret_on = true
+        return true
+    }
+
+    /// 键入文本（按当前选区替换）。
+    fn type_text(&mut self, text: str): bool {
+        if !self.focused || text.len() == 0usize {
+            return false
+        }
+        let changed = self.insert_raw(text)
+        self.caret_on = true
+        return changed
+    }
+
+    fn backspace(&mut self): bool {
+        if !self.focused {
+            return false
+        }
+        self.preedit = ""
+        self.caret_on = true
+        let q = self.text
+        let (s, e) = self.sel_range()
+        let mut from = s
+        let mut to = e
+        if from == to {
+            if to == 0usize {
+                return false
+            }
+            from = utf8_prev(q, to)
+        }
+        if from == to {
+            return false
+        }
+        self.text = q[..from] + q[to..]
+        self.caret = from
+        self.anchor = from
+        return true
+    }
+
+    fn delete_forward(&mut self): bool {
+        if !self.focused {
+            return false
+        }
+        self.preedit = ""
+        self.caret_on = true
+        let q = self.text
+        let (s, e) = self.sel_range()
+        let mut from = s
+        let mut to = e
+        if from == to {
+            if to >= q.len() {
+                return false
+            }
+            to = utf8_next(q, from)
+        }
+        if from == to {
+            return false
+        }
+        self.text = q[..from] + q[to..]
+        self.caret = from
+        self.anchor = from
+        return true
+    }
+
+    fn select_all(&mut self): bool {
+        if !self.focused {
+            return false
+        }
+        self.preedit = ""
+        self.anchor = 0usize
+        self.caret = self.text.len()
+        self.caret_on = true
+        return true
+    }
+
+    fn delete_all(&mut self): bool {
+        if !self.focused {
+            return false
+        }
+        let had = self.text.len() > 0usize || self.preedit.len() > 0usize
+        self.clear()
+        return had
+    }
+
+    fn caret_to(&mut self, target: usize, extend: bool): bool {
+        if !self.focused {
+            return false
+        }
+        let q = self.text
+        let old_caret = clamp_byte(q, self.caret)
+        let old_anchor = clamp_byte(q, self.anchor)
+        let next = clamp_byte(q, target)
+        if extend {
+            if old_anchor == old_caret {
+                self.anchor = old_caret
+            }
+        } else {
+            self.anchor = next
+        }
+        self.caret = next
+        self.preedit = ""
+        self.caret_on = true
+        return old_caret != next || old_anchor != self.anchor
+    }
+
+    fn move_caret(&mut self, delta: i64, extend: bool): bool {
+        if !self.focused {
+            return false
+        }
+        let q = self.text
+        let (s, e) = self.sel_range()
+        let mut next = clamp_byte(q, self.caret)
+        if !extend && e > s {
+            if delta < 0i64 {
+                next = s
+            } else {
+                next = e
+            }
+        } else if delta < 0i64 {
+            next = prev_boundary(q, next)
+        } else if delta > 0i64 {
+            next = next_boundary(q, next)
+        }
+        return self.caret_to(next, extend)
+    }
+
+    fn line_start(&self): usize {
+        let q = self.text
+        let mut i = clamp_byte(q, self.caret)
+        while i > 0usize && q[i - 1usize] != 10u8 {
+            i = utf8_prev(q, i)
+        }
+        return i
+    }
+
+    fn line_end(&self): usize {
+        let q = self.text
+        let mut i = clamp_byte(q, self.caret)
+        while i < q.len() && q[i] != 10u8 {
+            i = utf8_next(q, i)
+        }
+        return i
+    }
+
+    fn home(&mut self, extend: bool): bool {
+        let t = self.line_start()
+        return self.caret_to(t, extend)
+    }
+
+    fn end(&mut self, extend: bool): bool {
+        let t = self.line_end()
+        return self.caret_to(t, extend)
+    }
+
+    fn move_line(&mut self, delta: i64, extend: bool): bool {
+        if !self.focused {
+            return false
+        }
+        let q = self.text
+        let caret = clamp_byte(q, self.caret)
+        let ls = self.line_start()
+        let le = self.line_end()
+        let col = caret - ls
+        if delta < 0i64 {
+            if ls == 0usize {
+                return self.caret_to(0usize, extend)
+            }
+            let pe = ls - 1usize
+            let mut ps = pe
+            while ps > 0usize && q[ps - 1usize] != 10u8 {
+                ps = utf8_prev(q, ps)
+            }
+            let mut target = ps
+            let mut i = 0usize
+            while target < pe && i < col {
+                target = utf8_next(q, target)
+                i = i + 1usize
+            }
+            return self.caret_to(target, extend)
+        }
+        if le >= q.len() {
+            return self.caret_to(q.len(), extend)
+        }
+        let ns = le + 1usize
+        let mut ne = ns
+        while ne < q.len() && q[ne] != 10u8 {
+            ne = utf8_next(q, ne)
+        }
+        let mut target = ns
+        let mut i = 0usize
+        while target < ne && i < col {
+            target = utf8_next(q, target)
+            i = i + 1usize
+        }
+        return self.caret_to(target, extend)
+    }
+
+    /// 鼠标按下：单击定位、双击选词、三击全选、Shift 扩选；同时获得焦点。
+    fn focus_at(&mut self, pos: usize, shift: bool, click_count: i32): bool {
+        let q = self.text
+        let p = clamp_byte(q, pos)
+        self.focused = true
+        if click_count >= 3i32 {
+            self.anchor = 0usize
+            self.caret = q.len()
+        } else if click_count == 2i32 {
+            let (ws, we) = word_range(q, p)
+            self.anchor = ws
+            self.caret = we
+        } else if shift {
+            self.caret = p
+        } else {
+            self.caret = p
+            self.anchor = p
+        }
+        self.preedit = ""
+        self.caret_on = true
+        return true
+    }
+
+    /// 拖动选区延伸到 `pos`。
+    fn drag_to(&mut self, pos: usize): bool {
+        if !self.focused {
+            return false
+        }
+        let q = self.text
+        let p = clamp_byte(q, pos)
+        if p == self.caret {
+            return false
+        }
+        self.caret = p
+        self.caret_on = true
+        return true
+    }
+
+    /// 输入法事件：`commit` 非空则插入提交文本，否则更新预编辑串。
+    fn ime(&mut self, preedit: str, commit: str): bool {
+        if !self.focused {
+            return false
+        }
+        let mut changed = false
+        if commit.len() > 0usize {
+            self.preedit = ""
+            let inserted = self.insert_raw(commit)
+            if inserted {
+                changed = true
+            }
+        } else if self.preedit != preedit {
+            self.preedit = preedit
+            changed = true
+        }
+        self.caret_on = true
+        return changed
+    }
+
+    /// 失去焦点并取消未提交的预编辑串。
+    fn blur(&mut self): bool {
+        let changed = self.focused || self.preedit.len() > 0usize
+        self.focused = false
+        self.preedit = ""
+        return changed
+    }
+}
+
+/// 多行文本框控件（`textarea`）：复用 `Widget::textarea_value` 的输入框/选区/预编辑绘制，
+/// 焦点/悬停描边由 `paint_textarea` 按控件状态绘制，聚焦且光标亮显时叠加 1px 光标。
+pub fn text_area_control_widget(ctrl: &TextAreaControl, placeholder: str, w: f32, h: f32, theme: &Theme): Widget {
+    let input_w = if w < 0.0f32 { 0.0f32 } else { w }
+    let mut ta = Widget::textarea_value(ctrl.text, placeholder, h)
+    ta.style = Style::default().w(input_w).h(h).rounded(6.0f32)
+    ta.focused = ctrl.focused
+    ta.hovered = ctrl.hovered && !ctrl.focused
+    ta.preedit = ctrl.preedit
+    ta.preedit_at = clamp_byte(ctrl.text, ctrl.caret)
+    let (s, e) = ctrl.sel_range()
+    if ctrl.focused && e > s && ctrl.preedit.len() == 0usize {
+        ta.sel_start = s
+        ta.sel_end = e
+    } else {
+        ta.sel_start = 0usize
+        ta.sel_end = 0usize
+    }
+    ta.scroll_y = 0i32
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(ta)
+    if ctrl.focused && ctrl.caret_on {
+        let q = ctrl.text
+        let c = clamp_byte(q, ctrl.caret)
+        let composed = q[..c] + ctrl.preedit + q[c..]
+        let mut cpos = c + ctrl.preedit.len()
+        if cpos > composed.len() {
+            cpos = composed.len()
+        }
+        let (cx, cy) = text_area_caret_xy(composed, cpos, input_w)
+        let max_cy = h - TEXT_AREA_PAD_Y * 2.0f32 - TEXT_AREA_LINE_H
+        let mut draw_y = cy
+        if draw_y > max_cy {
+            draw_y = max_cy
+        }
+        if draw_y < TEXT_AREA_PAD_Y {
+            draw_y = TEXT_AREA_PAD_Y
+        }
+        let caret_style = Style::default().absolute().left(cx).top(draw_y).w(1.0f32).h(14.0f32).bg(theme.foreground)
+        kids.push(Widget::container(caret_style, Vec::new()))
+    }
+    return Widget::container(Style::stack().w(input_w).h(h), kids)
+}

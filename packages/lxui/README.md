@@ -218,3 +218,5 @@ let tree = layout_widget(&page[0], 320.0f32, 200.0f32)
 - **输入框 `clearable` 清空按钮（2026-12-30）**：`form_control.lx::InputConfig` 新增 `clearable: bool`（默认 `true`），`input_box_selected` 在文本非空且开启时在右侧追加弹性占位与 `close` 图标（尺寸 `icon_size`、颜色 `icon_color`）；`form_control_demo` 增加默认值 / 非空子节点数 / `clearable=false` 断言，设计稿见 §7.205。
 
 - **输入框清空按钮悬停反馈（2026-12-30）**：`InputConfig` 增加 `clear_hover_bg`（默认 `theme.foreground.alpha(0.18f32)`）与 `clear_hover_color`（默认 `theme.foreground`），`input_box_selected` 末尾新增 `clear_hovered` 参数，将 `close` 图标包进 `icon_size+4` 的圆形圆角容器，悬停时显示圆形底色并提亮图标；DSL `input_box(clear_hovered~: bool = false)` 兼容旧调用，设计稿见 §7.206。
+
+- **多行文本控件与内建状态视觉（2026-12-30）**：新增 `text_area_control.lx`（`TextAreaControl` 状态机 + 光标/点击几何 + `text_area_control_widget` 封装，覆盖键入/选区/双击三击/拖拽/IME/UTF-8 删除/跨行移动）；`paint.lx` 输入框按 `hovered/focused` 绘制悬停/聚焦描边，按钮按 `hovered/pressed/focused` 内建提亮/压暗/聚焦描边；回归示例 `examples/text_area_control_demo`，设计稿见 §7.208。

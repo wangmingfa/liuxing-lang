@@ -1699,3 +1699,10 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **输入框**：提交信息框多行输入，视觉复用 lxui `Widget::textarea_value`（主题输入框底色/边框、自动换行、选区、IME 预编辑），叠加聚焦/悬停强调色描边与 1px 闪烁光标（因 Linc 尚未接入 lxui dispatch，选区/光标几何由宿主按同一文本宽度口径 overlay）；`Editor` 新增 `scm_commit_msg/scm_commit_caret/anchor/preedit/hover` 等状态与输入、IME、选区、鼠标定位、双击选词、三击全选、拖拽选区和光标逐行移动方法。`keymap.lx::handle_scm_commit_key` 在聚焦提交框时优先处理 Cmd/Ctrl+A 全选、Cmd/Ctrl+Backspace 清空、Cmd/Ctrl+Enter 提交、Esc 失焦、Enter 换行及编辑按键；`app.lx` 同步接入 IME、鼠标悬停、点击/拖拽选区与光标闪烁 tick，并阻止编辑区/终端/Vim 抢占。
 - **按钮与提交**：输入框下方同宽平铺「提交」「提交并推送」按钮（复用 lxui `Widget::button` 加悬停蒙层），`HitTarget` 新增 `ScmCommitInput/ScmCommitButton/ScmCommitPushButton`，`view/hit_test.lx` 优先命中提交区。`Editor.scm_commit_submit(push)` 校验空消息/非仓库/无暂存区后调用 `git_commit`，成功后清空输入、刷新 SCM 并写状态 `Committed: <消息>`，`push=true` 时继续调度异步全局推送（状态 `正在推送…` → `已推送到远程`）。
 - **回归**：`interaction_check::check_scm_commit_panel` 在临时仓库 + bare remote 上验证 SCM 列表高度扣除提交区、输入框/两按钮 hover 与命中、普通输入、IME、Cmd+A/选区替换/Cmd+Backspace 清空、双击选词与 Esc 失焦，并实际执行一次提交与一次提交并推送（核对本地提交主题、远端提交及状态栏）。验证：`lx check packages/linc --verify-output` 81 passed、`interaction_check=ok`、`lx fmt --check` 干净。
+
+## 136. 2026-12-30 Source Control 提交区迁移到 lxui 文本控件与内建按钮状态
+
+- **控件归属**：提交信息输入框不再在 Linc 维护 `scm_commit_msg/caret/anchor/preedit/caret_on` 及对应编辑方法，`Editor.scm_commit` 直接持有 lxui `TextAreaControl`；文本输入、IME、选区/双击选词/三击全选/拖拽、UTF-8 退格/前删、跨行移动、`Cmd/Ctrl+A`/`Cmd/Ctrl+Backspace` 等全部调用 lxui 控件方法，光标/点击命中几何改由 `text_area::text_area_caret_xy`/`text_area_byte_at` 提供，Linc 只保留 macOS 键码映射与面板布局换算。
+- **控件绘制**：`view/sidebar/scm.lx::scm_commit_input_widget` 直接返回 lxui `text_area_control_widget`（复用 `textarea_value` + lxui 内建 focus/hover 描边 + 控件光标）；提交/提交并推送按钮继续使用 lxui `Widget::button`，只写 `hovered` 状态，悬停提亮由 lxui `paint_button` 内建绘制，删除 Linc 侧手工蒙层容器。
+- **边界**：Linc 仍未接入 lxui 整树 `dispatch`，平台键码→控件方法的事件适配留在 Linc；控件状态机、几何和视觉已全部收敛到 lxui，后续接入整树 dispatch 时可直接复用同一控件语义。
+- **回归**：`interaction_check::check_scm_commit_panel` 按新控件字段更新并保持提交/推送真实仓库断言；新增 lxui `text_area_control_demo` 控件回归（含 focus 描边与按钮 hover 像素断言）。验证：`lx check packages/lxui --verify-output` 226 passed、`lx check packages/linc --verify-output` 81 passed、`text_area_control_demo=ok`、`interaction_check=ok`、`lx fmt --check` 干净。
