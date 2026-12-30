@@ -1632,3 +1632,10 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **编辑区联动**：`view/layout.lx` 新增 `viewport_lines_for_ed_terminal_expanded(ed, height)`（按未扣终端占位计算行数，保留 Git 日志占位扣减）；`app.lx` 在 `linc_render_custom_into` 中终端展开期间按该函数多渲染底部行并保持滚动位置，动画落稳后（`motion_before && !linc_motion_active()`）与 Git 日志统一回填最终 `viewport_lines_for_ed` 行数并补一帧。
 - **回归**：`interaction_check::check_terminal_open_animation` 以 `render_frame_motion_cached` 断言首次打开第一帧 `view_motion_active` 为真；85ms 时上方底边与终端顶边间隙探针为窗口底色、底边已覆盖面板底色；170ms 落稳后间隙闭合、中途探针被面板覆盖、静止帧 `damaged==0`；关闭首帧 active、30ms 间隙探针为窗口底色、170ms 收拢且静止不重绘。
 - **验证**：`lx check packages/linc` 78 passed、`interaction_check=ok`、`lx fmt --check` 干净。
+
+## 126. 2026-12-30 终端文本垂直基线与块光标中心对齐
+
+- **问题**：用户反馈终端提示符 `>` 与块光标没有对齐，不确定谁偏。实测真实窗口截图中 16pt cell 顶起算：`>` 绿色墨迹边界中心约 7.0pt，而 1pt 内缩的 14pt 空心/实心光标块中心在 8.0pt——**是文本整体偏高约 1pt**，光标本身处于 cell 中心。根因是 `painter_draw_text_styled` 按 12pt 行盒（基线 `0.86em=10.32pt`）从 cell 顶部顶对齐绘制，而终端 cell 高 16pt，字形墨迹视觉中心自然低于行盒中心。
+- **修复**：`packages/linc/terminal_paint.lx` 新增 `TERM_PAINT_TEXT_OFFSET_Y = 1.25f32`（注释说明 12pt 行盒在 16pt cell 的基线补偿），`paint_term_run` 绘制 y 坐标统一加该偏移；光标块几何保持 `TERM_CURSOR_INSET_Y=1` / `TERM_CURSOR_H=14` 不变（中心 8pt），文本墨迹中心由约 7.0pt 移到约 8.25pt，与光标中心误差 <0.5pt。SGR 下划线（cell 底 -3）与删除线（cell 中线 8）仍按 cell 几何绘制，删除线正好穿过居中后的字形中部。
+- **回归**：`interaction_check::check_terminal_cursor_style` 末尾新增对齐断言：2x 渲染空白终端输入 `"> "`（`>` 在 cell 0、块光标在 cell 2），扫描 cell 0 前景墨迹 y 边界求中心与 `oy + (TERM_CURSOR_INSET_Y + TERM_CURSOR_H/2)*2` 比较，断言偏差 ≤4px（无头回退位图字形比平台字体略高，补偿后 3px、未补偿 5.5px；平台字体下 <0.5pt）且 `TERM_PAINT_TEXT_OFFSET_Y > 0`；随后恢复空白模型保持原失焦/反显/隐藏断言不变。
+- **验证**：`lx check packages/linc` 78 passed、`interaction_check=ok`、`lx fmt --check` 干净；真实 960×600 无头截图终端岛正常。

@@ -15,6 +15,10 @@ pub const TERM_PAINT_CELL_H: f32 = 16.0f32
 pub const TERM_PAINT_FONT_SIZE: f32 = 12.0f32
 /// 等宽字形 0.6em 前进（12pt → 7.2pt）到 cell 宽 7.6pt 的补差；终端每字符严格落在格线上。
 pub const TERM_PAINT_MONO_SPACING: f32 = 0.4f32
+/// 终端文本垂直基线补偿：12pt 字形在 painter 里按 12pt 行盒（基线 0.86em=10.32pt）
+/// 顶对齐绘制，墨迹视觉中心约在 16pt cell 顶部下 7pt，比 1pt 内缩的 14pt 光标块
+/// 中心（8pt）偏高约 1.25pt；统一下移文本使墨迹中心与光标块中心对齐。
+pub const TERM_PAINT_TEXT_OFFSET_Y: f32 = 1.25f32
 /// Winc 终端背景/前景（One Dark：#282c33 岛面内的 #1e2127 终端底、#abb2bf 正文）。
 pub const TERM_PAINT_BG_R: i32 = 30i32
 pub const TERM_PAINT_BG_G: i32 = 33i32
@@ -184,7 +188,8 @@ fn paint_term_run(col: usize, row: usize, run: &Vec<char>, count: usize, color: 
     if bold {
         weight = 700u16
     }
-    painter_draw_text_styled((col as f32) * TERM_PAINT_CELL_W, (row as f32) * TERM_PAINT_CELL_H,
+    painter_draw_text_styled((col as f32) * TERM_PAINT_CELL_W,
+        (row as f32) * TERM_PAINT_CELL_H + TERM_PAINT_TEXT_OFFSET_Y,
         chars_to_str_n(run, end), TERM_PAINT_FONT_SIZE, color, weight, italic, true, TERM_PAINT_MONO_SPACING)
 }
 

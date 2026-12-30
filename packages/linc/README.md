@@ -394,4 +394,10 @@ EAD
 
 - **全局菜单打开期间顶栏胶囊 hover 同步（2026-12-30）**：分支/项目下拉菜单打开时，菜单模态分支也会同步 `chrome_hover`（`view::chrome::controls::sync_global_menu_chrome_hover`），移到另一枚胶囊会显示 hover 反馈；点击另一胶囊切换菜单后旧胶囊高亮立即清除，不再出现旧菜单胶囊残留 hover。`view::chrome::global_bar` 的 `global_bar_project_hovered`/`global_bar_branch_hovered` 统一渲染与回归判定，`interaction_check::check_global_bar` 覆盖跨胶囊 hover 与切换后残留清理。
 
+<<<<<<< HEAD
 - **终端独立岛首次打开过渡动画（2026-12-30）**：`view/shell.lx` 终端可见分支改用声明式 `<transition prop="height, top" duration="${island_dur}" enter="height=0 top=${pb}" enter_duration="170ms" exit="height=0 top=${pb}" exit_duration="170ms" easing="ease-out" key="906">`（`pb=workspace_height(height)` 底边锚定），圆角岛背景改为内层 `overflow_hidden` 容器中的绝对定位 `<boxed w_fill h_fill rounded="${ISLAND_RADIUS}"/>` 随高度伸缩；打开时终端岛高度 0→th、顶边 pb→tt 展开，上方主编辑岛/右列同步压缩，关闭退场幽灵向下收拢；拖拽岛间隙时 `island_dur=0ms` 保持跟手。`view/layout.lx` 新增 `viewport_lines_for_ed_terminal_expanded`，`app.lx` 在终端展开动画期间保持未占位行数、落稳后回填最终行数；新增 `interaction_check::check_terminal_open_animation` 回归首次打开首帧 active、85ms 间隙/底边探针、170ms 落稳不重绘及关闭退场各阶段。
+
+- **终端提示符与光标垂直对齐（2026-12-30）**：真实 2x 截图量测发现 `>` 墨迹中心约在 16pt cell 顶部下 7.0pt，而 14pt 块光标（上下各 1pt 内缩）中心在 8.0pt，是文本整体偏高约 1pt；`terminal_paint.lx` 新增 `TERM_PAINT_TEXT_OFFSET_Y=1.25f32`，`paint_term_run` 的绘制 y 坐标统一加该偏移，使 12pt 等宽字形墨迹中心与块光标中心对齐（删除线在 cell 中线 8pt 正好穿过居中字形）；`interaction_check::check_terminal_cursor_style` 增补 2x 墨迹/光标中心偏差断言。
+=======
+- **分支菜单无远端时隐藏远程分组（2026-12-30）**：`git_branch_menu_refs_command`/`parse_git_branch_menu_refs_shell` 在同一次引用刷新中追加 `git remote` 结果并写入 `GitBranchMenuRefs.has_remote`，`Editor.global_menu_has_remote` 跟踪当前仓库是否配置远端；未配置任何远端时分支菜单（含搜索态）不渲染「远程」分组，避免默认折叠下出现空分组；配置了远端但尚无远程跟踪分支（未 fetch）时保留「远程」分组，展开提示「尚未拉取远程分支」。回归见 `interaction_check::check_global_bar` 的无远端仓库与仅配置远端未拉取场景。
+>>>>>>> fix/empty-remote-group

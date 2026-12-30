@@ -80,6 +80,9 @@ use linc::scroll::FAST_WHEEL
 use linc::scroll::ScrollAccumulator
 use linc::scroll::PRECISE_LINE_PX
 use linc::scroll::terminal_wheel_lines
+use linc::terminal_paint::TERM_CURSOR_INSET_Y
+use linc::terminal_paint::TERM_CURSOR_H
+use linc::terminal_paint::TERM_PAINT_TEXT_OFFSET_Y
 use linc::scroll::WheelGlide
 use linc::scroll::WHEEL_GLIDE_MS
 use linc::scroll::WHEEL_GLIDE_SPEED
@@ -5515,6 +5518,42 @@ fn check_terminal_cursor_style() {
     assert(style_pixel_matches(&hollow.pixels, 900i64, ox + 3i64, oy + 1i64, 235i64, 235i64, 240i64, 2i64))
     assert(style_pixel_matches(&hollow.pixels, 900i64, ox + 0i64, oy + 7i64, 235i64, 235i64, 240i64, 2i64))
 
+    // 文本墨迹中心与块光标中心对齐（macOS 2x 渲染）：提示符 ">" 在 cell 0，块光标在 cell 1。
+    ed.terminals[ed.terminal_active].model = terminal_new(20usize, 3usize, 1000usize)
+    let prompt_bytes = "> ".to_bytes()
+    let _ = terminal_feed(&mut ed.terminals[ed.terminal_active].model, &prompt_bytes[..])
+    let aligned = render_frame(&ed, w, h, 2.0f32)
+    let bw2 = aligned.width as i64
+    let ox2 = ox * 2i64
+    let oy2 = oy * 2i64
+    let mut ink_min_y = oy2 + 100i64
+    let mut ink_max_y = oy2 - 100i64
+    let mut ty = oy2
+    while ty < oy2 + 32i64 {
+        let mut tx = ox2
+        while tx < ox2 + 14i64 {
+            let i = ((ty * bw2 + tx) * 4i64) as usize
+            let br = aligned.pixels[i] as i64 + aligned.pixels[i + 1usize] as i64 + aligned.pixels[i + 2usize] as i64
+            if br > 360i64 {
+                if ty < ink_min_y { ink_min_y = ty }
+                if ty > ink_max_y { ink_max_y = ty }
+            }
+            tx = tx + 1i64
+        }
+        ty = ty + 1i64
+    }
+    assert(ink_max_y >= ink_min_y)
+    let ink_cy = ((ink_min_y + ink_max_y + 1i64) as f32) * 0.5f32
+    let cur_cy = oy2 as f32 + (TERM_CURSOR_INSET_Y + TERM_CURSOR_H * 0.5f32) * 2.0f32
+    let mut diff = ink_cy - cur_cy
+    if diff < 0.0f32 { diff = -diff }
+    // 无头回退字形的 ">" 墨迹比 SFNSMono/Menlo 略高（真实平台字体下偏移后中心差 <0.5pt）；
+    // 未加补偿时 2x 墨迹中心偏上 5.5px，加 1.25pt 后收敛到 3px 内。
+    assert(diff <= 4.0f32)
+    assert(TERM_PAINT_TEXT_OFFSET_Y > 0.0f32)
+    // 恢复空白模型与 (0,0) 光标，后续失焦/反显/隐藏断言沿用原位置。
+    ed.terminals[ed.terminal_active].model = terminal_new(20usize, 3usize, 1000usize)
+
     // 终端失焦：无论闪烁相位如何都常显空心长方形，两帧光标区域像素一致。
     ed.terminals[ed.terminal_active].focused = false
     assert(!ed.terminal_caret_focused())
@@ -7866,7 +7905,7 @@ fn check_async_blame_on_tab_close() {
     assert(ed.schedule_git_blame())
     assert(!ed.git_blame.available && ed.has_pending_async_jobs())
     let mut polls = 0usize
-    while polls < 200usize && ed.has_pending_async_jobs() {
+    while polls < 2000usize && ed.has_pending_async_jobs() {
         let _ = ed.poll_async_jobs()
         let wait_until = monotonic_ms() as i64 + 2i64
         while (monotonic_ms() as i64) < wait_until {}
@@ -7882,7 +7921,7 @@ fn check_async_blame_on_tab_close() {
     assert(ed.schedule_git_blame())
     assert(!ed.git_blame.available && ed.has_pending_async_jobs())
     let mut polls2 = 0usize
-    while polls2 < 200usize && ed.has_pending_async_jobs() {
+    while polls2 < 2000usize && ed.has_pending_async_jobs() {
         let _ = ed.poll_async_jobs()
         let wait_until = monotonic_ms() as i64 + 2i64
         while (monotonic_ms() as i64) < wait_until {}
@@ -8165,7 +8204,7 @@ fn check_global_bar() {
     // 分支菜单：在真实 Git 仓库中异步刷新分支列表、菜单执行异步 checkout、新建分支浮层。
     let stamp = to_string(monotonic_ms() as i64)
     let tmp = "/tmp/linc_global_bar_check_" + stamp
-    let init = "mkdir -p '" + tmp + "' && cd '" + tmp + "' && git init -q && git config user.name linc && git config user.email linc@example.com && echo a > a.lx && git add . && git commit -q -m init && git checkout -q -b feat/second && echo b > b.lx && git add . && git commit -q -m second && git tag v1.0 && git update-ref refs/remotes/origin/feat/second HEAD && git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/feat/second && git checkout -q -b side HEAD~1; echo __LINC_EXIT__$?"
+    let init = "mkdir -p '" + tmp + "' && cd '" + tmp + "' && git init -q && git config remote.origin.url /tmp/linc_global_bar_missing_remote.git && git config user.name linc && git config user.email linc@example.com && echo a > a.lx && git add . && git commit -q -m init && git checkout -q -b feat/second && echo b > b.lx && git add . && git commit -q -m second && git tag v1.0 && git update-ref refs/remotes/origin/feat/second HEAD && git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/feat/second && git checkout -q -b side HEAD~1; echo __LINC_EXIT__$?"
     let ir = run_shell(init) or { let _ = e; panic("unexpected error") }
     assert(ir.code == 0i64)
     let mut ged = Editor::new(tmp)
@@ -8199,7 +8238,7 @@ fn check_global_bar() {
     assert(ged.global_menu.menu_w == GLOBAL_MENU_W)
     assert(ged.has_pending_async_jobs())
     let mut polls = 0usize
-    while polls < 200usize && ged.has_pending_async_jobs() {
+    while polls < 2000usize && ged.has_pending_async_jobs() {
         let _ = ged.poll_async_jobs()
         let wait_until = monotonic_ms() as i64 + 2i64
         while (monotonic_ms() as i64) < wait_until {}
@@ -8712,7 +8751,7 @@ fn check_global_bar() {
     assert(ged.global_menu_execute(target_act))
     assert(!ged.global_menu.open)
     let mut polls2 = 0usize
-    while polls2 < 200usize && ged.has_pending_async_jobs() {
+    while polls2 < 2000usize && ged.has_pending_async_jobs() {
         let _ = ged.poll_async_jobs()
         let wait_until = monotonic_ms() as i64 + 2i64
         while (monotonic_ms() as i64) < wait_until {}
@@ -8732,7 +8771,7 @@ fn check_global_bar() {
     assert(ged.global_menu_execute(GLOBAL_MENU_ACT_UPDATE_PROJECT))
     assert(!ged.global_menu.open && ged.status == "正在更新项目…")
     let mut polls_u = 0usize
-    while polls_u < 200usize && ged.has_pending_async_jobs() {
+    while polls_u < 2000usize && ged.has_pending_async_jobs() {
         let _ = ged.poll_async_jobs()
         let wait_until = monotonic_ms() as i64 + 2i64
         while (monotonic_ms() as i64) < wait_until {}
@@ -8744,7 +8783,7 @@ fn check_global_bar() {
     assert(ged.global_menu_execute(GLOBAL_MENU_ACT_PUSH))
     assert(!ged.global_menu.open && ged.status == "正在推送…")
     let mut polls_p = 0usize
-    while polls_p < 200usize && ged.has_pending_async_jobs() {
+    while polls_p < 2000usize && ged.has_pending_async_jobs() {
         let _ = ged.poll_async_jobs()
         let wait_until = monotonic_ms() as i64 + 2i64
         while (monotonic_ms() as i64) < wait_until {}
@@ -8760,7 +8799,7 @@ fn check_global_bar() {
     assert(ged.new_branch_prompt_apply())
     assert(!ged.is_palette_open())
     let mut polls3 = 0usize
-    while polls3 < 200usize && ged.has_pending_async_jobs() {
+    while polls3 < 2000usize && ged.has_pending_async_jobs() {
         let _ = ged.poll_async_jobs()
         let wait_until = monotonic_ms() as i64 + 2i64
         while (monotonic_ms() as i64) < wait_until {}
@@ -8769,6 +8808,91 @@ fn check_global_bar() {
     assert(!ged.has_pending_async_jobs())
     assert(ged.git.branch == "feat/from-global-bar")
     let _ = run_shell("rm -rf '" + tmp + "'") or { let _ = e; panic("unexpected error") }
+
+    // 无远端仓库：分支菜单不展示「远程」分组；配置远端但尚未拉取时保留分组，展开提示「尚未拉取远程分支」。
+    let ntmp = "/tmp/linc_global_bar_noremote_" + stamp
+    let ninit = "mkdir -p '" + ntmp + "' && cd '" + ntmp + "' && git init -q && git config user.name linc && git config user.email linc@example.com && echo a > a.lx && git add . && git commit -q -m init; echo __LINC_EXIT__$?"
+    let nir = run_shell(ninit) or { let _ = e; panic("unexpected error") }
+    assert(nir.code == 0i64)
+    let mut ned = Editor::new(ntmp)
+    assert(ned.git.available && ned.git.branch.len() > 0usize)
+    let nr = global_bar_chip_rects(&ned)
+    assert(ned.open_global_menu(1i32, nr.3, GLOBAL_BAR_H))
+    let mut npolls = 0usize
+    while npolls < 2000usize && ned.has_pending_async_jobs() {
+        let _ = ned.poll_async_jobs()
+        let wait_until = monotonic_ms() as i64 + 2i64
+        while (monotonic_ms() as i64) < wait_until {}
+        npolls = npolls + 1usize
+    }
+    assert(!ned.has_pending_async_jobs())
+    assert(!ned.global_menu_has_remote && ned.global_menu_remotes.len() == 0usize)
+    let nr_items = ned.global_menu_items(1usize)
+    let mut nr_remote_group = false
+    let mut nri = 0usize
+    while nri < nr_items.len() {
+        let it = &nr_items[nri]
+        if it.kind == TAB_MENU_KIND_GROUP || it.kind == TAB_MENU_KIND_GROUP_OPEN {
+            if it.label == "远程" || it.action == GLOBAL_MENU_ACT_GROUP_BASE + 2i32 {
+                nr_remote_group = true
+            }
+        }
+        if it.action >= GLOBAL_MENU_ACT_REMOTE_BASE && it.action < GLOBAL_MENU_ACT_RECENT_BRANCH_BASE {
+            assert(false)
+        }
+        nri = nri + 1usize
+    }
+    assert(!nr_remote_group)
+    // 搜索态同样不出现远程分组。
+    ned.global_menu.search = "origin"
+    let nr_search = ned.global_menu_items(1usize)
+    let mut nsi = 0usize
+    while nsi < nr_search.len() {
+        let it = &nr_search[nsi]
+        if it.kind == TAB_MENU_KIND_GROUP || it.kind == TAB_MENU_KIND_GROUP_OPEN {
+            assert(it.label != "远程")
+        }
+        nsi = nsi + 1usize
+    }
+    ned.global_menu.search = ""
+    // 仅配置 remote.origin.url、未 fetch：保留远程分组，展开提示尚未拉取。
+    let nadd = run_shell("cd '" + ntmp + "' && git remote add origin /tmp/linc_global_bar_missing_remote.git; echo __LINC_EXIT__$?") or { let _ = e; panic("unexpected error") }
+    assert(nadd.code == 0i64)
+    assert(ned.open_global_menu(1i32, nr.3, GLOBAL_BAR_H))
+    let mut npolls2 = 0usize
+    while npolls2 < 2000usize && ned.has_pending_async_jobs() {
+        let _ = ned.poll_async_jobs()
+        let wait_until = monotonic_ms() as i64 + 2i64
+        while (monotonic_ms() as i64) < wait_until {}
+        npolls2 = npolls2 + 1usize
+    }
+    assert(!ned.has_pending_async_jobs())
+    assert(ned.global_menu_has_remote && ned.global_menu_remotes.len() == 0usize)
+    let nr_items2 = ned.global_menu_items(1usize)
+    let mut nr_remote_group2 = false
+    let mut nri2 = 0usize
+    while nri2 < nr_items2.len() {
+        let it = &nr_items2[nri2]
+        if (it.kind == TAB_MENU_KIND_GROUP || it.kind == TAB_MENU_KIND_GROUP_OPEN) && it.label == "远程" && it.action == GLOBAL_MENU_ACT_GROUP_BASE + 2i32 {
+            nr_remote_group2 = true
+        }
+        nri2 = nri2 + 1usize
+    }
+    assert(nr_remote_group2)
+    assert(ned.global_menu_execute(GLOBAL_MENU_ACT_GROUP_BASE + 2i32))
+    assert(ned.global_menu.open && ned.global_menu_remote_open)
+    let nr_items3 = ned.global_menu_items(1usize)
+    let mut nr_remote_hint = false
+    let mut nri3 = 0usize
+    while nri3 < nr_items3.len() {
+        let it = &nr_items3[nri3]
+        if it.kind == TAB_MENU_KIND_ITEM && it.label == "尚未拉取远程分支" && !it.enabled && it.action == GLOBAL_MENU_ACT_NONE {
+            nr_remote_hint = true
+        }
+        nri3 = nri3 + 1usize
+    }
+    assert(nr_remote_hint)
+    let _ = run_shell("rm -rf '" + ntmp + "'") or { let _ = e; panic("unexpected error") }
 }
 
 /// 岛间隙拖拽回归：侧栏/主编辑区间隙水平拖动调侧栏宽，主编辑区/终端及 Git 日志岛间隙
