@@ -164,6 +164,11 @@ fn gallery_theme(): Theme {
     return Theme::light().with_accent(c_accent()).with_radius(8.0f32)
 }
 
+fn choice_label(content: str): Widget {
+    // 13pt 中文墨迹在行框内视觉中心约高 1px，和 16px 图标交叉轴居中时下移对齐。
+    return Widget::text(Style::default().translate(0.0f32, 1.0f32), content, 13.0f32, c_text())
+}
+
 fn all_categories(): Vec<GalleryCategory> {
     let mut cats: Vec<GalleryCategory> = Vec::new()
     cats.push(GalleryCategory { name: "布局", items: cat_items_0() })
@@ -1007,20 +1012,20 @@ fn preview_for(id: str, t: &Theme, s: &GalleryState): Widget {
     if id == "checkbox" {
         let a = Widget::checkbox(true)
         let b = Widget::checkbox(false)
-        let r1 = Widget::row(6.0f32, 0.0f32, v2(a, Widget::text(Style::default(), "记住我", 13.0f32, c_text())))
-        let r2 = Widget::row(6.0f32, 0.0f32, v2(b, Widget::text(Style::default(), "自动保存", 13.0f32, c_text())))
+        let r1 = Widget::row(6.0f32, 0.0f32, v2(a, choice_label("记住我")))
+        let r2 = Widget::row(6.0f32, 0.0f32, v2(b, choice_label("自动保存")))
         return Widget::row(20.0f32, 0.0f32, v2(r1, r2))
     }
     if id == "radio" {
         let a = Widget::radio(Style::default().w(16.0f32).h(16.0f32), true)
         let b = Widget::radio(Style::default().w(16.0f32).h(16.0f32), false)
-        let r1 = Widget::row(6.0f32, 0.0f32, v2(a, Widget::text(Style::default(), "选项 A", 13.0f32, c_text())))
-        let r2 = Widget::row(6.0f32, 0.0f32, v2(b, Widget::text(Style::default(), "选项 B", 13.0f32, c_text())))
+        let r1 = Widget::row(6.0f32, 0.0f32, v2(a, choice_label("选项 A")))
+        let r2 = Widget::row(6.0f32, 0.0f32, v2(b, choice_label("选项 B")))
         return Widget::row(20.0f32, 0.0f32, v2(r1, r2))
     }
     if id == "radio_group" {
-        let r1 = Widget::row(6.0f32, 0.0f32, v2(Widget::radio(Style::default().w(16.0f32).h(16.0f32), true), Widget::text(Style::default(), "选项 A", 13.0f32, c_text())))
-        let r2 = Widget::row(6.0f32, 0.0f32, v2(Widget::radio(Style::default().w(16.0f32).h(16.0f32), false), Widget::text(Style::default(), "选项 B", 13.0f32, c_text())))
+        let r1 = Widget::row(6.0f32, 0.0f32, v2(Widget::radio(Style::default().w(16.0f32).h(16.0f32), true), choice_label("选项 A")))
+        let r2 = Widget::row(6.0f32, 0.0f32, v2(Widget::radio(Style::default().w(16.0f32).h(16.0f32), false), choice_label("选项 B")))
         let g = Widget::radio_group(v2(r1, r2))
         return Widget::container(Style::column().w(200.0f32), v1(g))
     }

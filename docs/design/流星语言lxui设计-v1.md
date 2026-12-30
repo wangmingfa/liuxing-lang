@@ -2642,3 +2642,11 @@ PROGRESS 293 引入 `glyph_scaled_cache` 时键只有（码点, 目标字号桶�
 - **兼容**：`toggle_group` 内子 toggle 自动复用同一绘制，选中项以浅色填充+勾选标记高亮，外框与竖分隔线保持不变。
 - **验证**：gallery `--shot ... toggle` / `toggle_group` 截帧确认选中/未选中与分组视觉区分明显；`paint_demo` 更新像素断言（`toggle=220,230,252,255|255,255,255,255|230,230,233,255`）；`lx check packages/lxui` 227 passed、`gallery_demo -- --verify`、`cargo test -p lx --test lxui` 132 passed。
 
+### 7.212 单选框/复选框布局尺寸与文字垂直对齐修复
+
+gallery 中单选框与复选框的文字与图标未对齐，原因有两层：
+
+- **内在尺寸缺失**：`Widget::intrinsic_size` 把 `Content::Check`、`Content::Radio`、`Content::Switch` 都返回 `(0,0)`，未显式传 `style` 宽高时布局盒子为 0，行布局交叉轴居中把图标画在行中心向下展开（复选框文字因此比图标高约 9px）。现改为 `Check/Radio => (16,16)`、`Switch => (36,20)`，与 `paint_check`/`paint_radio`/`paint_switch` 的默认绘制尺寸一致；显式 `w/h` 仍可覆盖。
+- **中文字形墨迹视觉中心偏移**：13pt 中文字形在 15.6px 行框内的墨迹中心比行框几何中心高约 1px，与 16px 图标居中时文字略偏上。gallery 预览中新增 `choice_label`，统一用 `translate(0, 1)` 将复选框/单选框/单选框组标签下移 1px 与图标视觉对齐。
+- **验证**：截帧像素扫描确认复选框图标与文字垂直中心一致、单选框/单选框组标签与图标居中对齐；`lx check packages/lxui` 227 passed、`gallery_demo -- --verify`、`cargo test -p lx --test lxui` 132 passed。
+

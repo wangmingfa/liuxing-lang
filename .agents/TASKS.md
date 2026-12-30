@@ -15,6 +15,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| 单选框/复选框对齐修复：Check/Radio/Switch intrinsic 尺寸补齐 (16,16)/(36,20)，gallery choice_label 中文标签下移 1px；验证截帧对齐与 lxui 227/132 测试；同步设计稿 §7.212、PROGRESS 429 | wangmingfa | main | 12-30 | 本提交 |
 | toggle 切换按钮视觉区分：浅色强调填充/透明描边 + check/circle 状态标记 + hover/pressed/focus，Widget::toggle 可聚焦；更新 paint_demo/lxui 断言；同步设计稿 §7.211、README、PROGRESS 428 | wangmingfa | main | 12-30 | 本提交 |
 | lxui 动画帧性能优化：damage 增量绘制 + 动画字形底图缓存 + 纯动画帧不建树/布局 + macOS `present_region_rgba` 局部覆盖层送帧；gallery_on_tick 空闲不再 60fps 强制重绘；真实窗口 CPU 50%–70%→5%–8%；同步 README、设计稿 §7.210、PROGRESS 426、踩坑 | wangmingfa | main | 12-30 | 本提交 |
 | HUD 默认左上定位并支持拖动：`hud.lx` 增 `hud_overlay_left(_state)` 与 `HUD_DEFAULT_LEFT=96`；`app_runtime.lx` 测宽夹紧、拦截鼠标拖动 HUD 并清事件防点穿、快照保存自定义位置；`hud_demo` 增左上定位断言；同步设计稿 §7.209、PROGRESS 418 | wangmingfa | main | 12-30 | 本提交 |
