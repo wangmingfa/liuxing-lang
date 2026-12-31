@@ -1059,6 +1059,8 @@ pub struct Editor {
     pub settings_notice: str,
     /// 欢迎页悬停中的动作标识（空串表示无悬停），渲染时高亮对应卡片/按钮。
     pub welcome_hover: str,
+    /// 连续两次单独按下 Shift（双击 ⇧）的时间戳，用于空态「随处搜索」入口。
+    pub last_shift_tap_ms: i64,
     /// 欢迎页纵向滚动偏移（内容区相对可视区上移的像素）；窗口不够高时通过滚动条查看完整内容。
     pub welcome_scroll: f32,
     /// 欢迎页滚动条悬停高亮态。
@@ -1873,6 +1875,7 @@ impl Editor {
             settings_hover_action: "",
             settings_notice: "",
             welcome_hover: "",
+            last_shift_tap_ms: 0i64,
             welcome_scroll: 0.0f32,
             welcome_scrollbar_hover: false,
             welcome_version: 0i32,
@@ -2671,6 +2674,24 @@ impl Editor {
         }
         self.welcome_hover = next
         return true
+    }
+
+    /// 记录单独按下 Shift；450ms 内再次按下视为双击 ⇧并打开命令面板（Linc 的随处搜索入口）。
+    fn double_shift_tap(&mut self, now_ms: i64): bool {
+        let last = self.last_shift_tap_ms
+        if last > 0i64 && now_ms >= last && now_ms - last <= 450i64 {
+            self.last_shift_tap_ms = 0i64
+            if self.is_palette_open() {
+                return false
+            }
+            return self.open_command_palette()
+        }
+        self.last_shift_tap_ms = now_ms
+        return false
+    }
+
+    fn clear_shift_tap(&mut self) {
+        self.last_shift_tap_ms = 0i64
     }
 
     fn welcome_select_theme(&mut self, name: str): bool {

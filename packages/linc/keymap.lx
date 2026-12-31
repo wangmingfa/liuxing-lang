@@ -760,6 +760,10 @@ pub fn handle_key_event(
         }
         return ed.handle_key(&Key::Tab, false)
     }
+    // 最近的文件（WebStorm ⌘E）：Go to File 空查询即显示最近文件列表。
+    if (cmd || ctrl) && !alt && !shift && code == 14 && !ed.is_palette_open() {
+        return ed.dispatch_action("quick_open")
+    }
     // 快捷键优先：由当前键位表解析（支持字符键与方向/退格等特殊键；
     // Cmd/Ctrl 字符未命中不插入控制字符；特殊键未命中回落到固定导航路由，
     // Alt/Shift 未命中回落到普通文本输入或方向/Tab 等固定编辑路由）。

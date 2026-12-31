@@ -46,6 +46,12 @@ use linc::welcome::WELCOME_ACTION_THEME_LIGHT
 use linc::welcome::WELCOME_ACTION_OPEN_FOLDER
 use linc::welcome::WELCOME_VERSION
 use linc::view::panels::welcome::welcome_action_at_window
+use linc::view::panels::empty_editor::EMPTY_EDITOR_BLOCK_W
+use linc::view::panels::empty_editor::EMPTY_EDITOR_ROW_H
+use linc::view::panels::empty_editor::EMPTY_EDITOR_ROW_GAP
+use linc::view::panels::empty_editor::empty_editor_rows
+use linc::quick_open_bridge::QO_REQUEST_SHOW
+use linc::quick_open_bridge::take_request
 use linc::view::panels::welcome::welcome_scrollbar_geom
 use linc::view::panels::welcome::welcome_scrollbar_hit_at
 use linc::view::panels::welcome::welcome_scroll_grab_offset
@@ -6316,6 +6322,68 @@ fn check_mono_stem_pixels() {
 }
 
 /// 沉浸式顶栏回归：侧栏折叠按钮、自适应标签胶囊、常显关闭 × 与悬停底色、+ 与空白拖拽区。
+/// 无标签页空态回归（参照 WebStorm）：居中提示列表、随手搜索双击 Shift、最近文件 Cmd+E。
+fn check_empty_editor_state() {
+    let mut ed = Editor::new(".")
+    ed.show_sidebar = false
+    assert(!ed.has_active())
+    let rows = empty_editor_rows(&ed)
+    assert(rows.len() == 5usize)
+    assert(rows[0].label == "随处搜索" && rows[0].hint == "双击 ⇧")
+    assert(rows[1].label == "转到文件" && rows[1].hint == action_hint(&ed.keymap, "quick_open"))
+    assert(rows[2].label == "最近的文件" && rows[2].hint == "⌘E")
+    assert(rows[3].label == "导航栏" && rows[3].hint == "⇧⌘↑")
+    assert(rows[4].label == "将文件拖放到此处以打开" && rows[4].hint == "")
+
+    // 空态内容在编辑区水平/垂直居中，左上角不再绘制旧的 "No open editor"。
+    let w = 900.0f32
+    let h = 600.0f32
+    let bmp = render_frame(&ed, w, h, 1.0f32)
+    let pbg = panel_background(&theme_for(ed.theme_name))
+    let pbg_r = (pbg.r * 255.0f32 + 0.5f32) as i64
+    let pbg_g = (pbg.g * 255.0f32 + 0.5f32) as i64
+    let pbg_b = (pbg.b * 255.0f32 + 0.5f32) as i64
+    let total_h = (rows.len() as f32) * EMPTY_EDITOR_ROW_H + ((rows.len() as f32) - 1.0f32) * EMPTY_EDITOR_ROW_GAP
+    let cx = editor_origin_x(&ed) + main_island_width(&ed, w) * 0.5f32
+    let cy = CHROME_H + main_content_height(&ed, h) * 0.5f32
+    let bx0 = (cx - EMPTY_EDITOR_BLOCK_W * 0.5f32 - 4.0f32) as i64
+    let by0 = (cy - total_h * 0.5f32 - 4.0f32) as i64
+    let bx1 = (cx + EMPTY_EDITOR_BLOCK_W * 0.5f32 + 4.0f32) as i64
+    let by1 = (cy + total_h * 0.5f32 + 4.0f32) as i64
+    let mut ink = 0i64
+    let mut py = by0
+    while py < by1 {
+        let mut px = bx0
+        while px < bx1 {
+            let idx = ((py * w as i64 + px) * 4i64) as usize
+            if bmp.pixels[idx] as i64 != pbg_r || bmp.pixels[idx + 1usize] as i64 != pbg_g || bmp.pixels[idx + 2usize] as i64 != pbg_b {
+                ink = ink + 1i64
+            }
+            px = px + 1i64
+        }
+        py = py + 1i64
+    }
+    assert(ink > 400i64)
+    let old_x = (editor_origin_x(&ed) + EDITOR_PAD + 12.0f32) as i64
+    let old_y = (CHROME_H + EDITOR_PAD + 10.0f32) as i64
+    assert(style_pixel_matches(&bmp.pixels, w as i64, old_x, old_y, pbg_r, pbg_g, pbg_b, 2i64))
+
+    // 双击 Shift（450ms 内）打开命令面板；超时或被打断不触发。
+    assert(!ed.double_shift_tap(1000i64))
+    assert(ed.double_shift_tap(1300i64))
+    assert(ed.palette_kind == PALETTE_COMMANDS)
+    assert(ed.close_palette())
+    assert(!ed.double_shift_tap(2000i64))
+    assert(!ed.double_shift_tap(2600i64))
+    ed.clear_shift_tap()
+
+    // ⌘E 打开最近的文件（Go to File 面板空查询列表）。
+    let _ = take_request()
+    assert(handle_key_event(&mut ed, 14, false, false, false, true, "e"))
+    let req = take_request()
+    assert(req.kind == QO_REQUEST_SHOW)
+}
+
 fn check_immersive_chrome() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/a.lx", "a")
@@ -11453,6 +11521,7 @@ fn main() {
     check_tabs()
     check_new_untitled_files()
     check_tabs_layout()
+    check_empty_editor_state()
     check_immersive_chrome()
     check_status_bar()
     check_terminal_island()

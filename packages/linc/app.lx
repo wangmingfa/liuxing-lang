@@ -1678,6 +1678,14 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         let alt = (mods & MOD_ALT) != 0
         let cmd = (mods & MOD_CMD) != 0
         let text = ev.text
+        // 空态提示「随处搜索 双击 ⇧」：仅单独按下 Shift 才计入，其它按键打断连击窗口。
+        let shift_only = code == 56 && shift && !ctrl && !alt && !cmd
+        let mut double_shift = false
+        if shift_only {
+            double_shift = st.ed.double_shift_tap(now)
+        } else {
+            st.ed.clear_shift_tap()
+        }
         let find_input_focused = st.ed.find.open && st.ed.find.focus != FIND_FOCUS_NONE && !st.ed.is_palette_open()
         let find_files_was_open = st.ed.find_files.open
         if !cmd && !st.ed.is_palette_open() && !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !st.ed.git_log_filter_focus && !st.ed.scm_commit.focused && !(st.ed.git_log_visible && !st.ed.editor_focused) && !find_input_focused && !find_files_was_open {
@@ -1700,7 +1708,9 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         if !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !st.ed.git_log_filter_focus && !st.ed.scm_commit.focused && !st.ed.find_files.open && kti < st.ed.terminals.len() && st.ed.terminals[kti].visible && st.ed.terminals[kti].focused {
             term_active = true
         }
-        if term_active {
+        if double_shift {
+            key_changed = true
+        } else if term_active {
             if clip == CLIPBOARD_PASTE && cmd {
                 let sys = clipboard_read()
                 if sys.len() > 0 {
