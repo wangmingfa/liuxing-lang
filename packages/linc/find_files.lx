@@ -244,6 +244,14 @@ fn ff_clear_rect(input: &FindFilesRect): FindFilesRect {
     return ff_rect(x, y, w, w)
 }
 
+/// 是否有可展示的搜索内容：空查询或无命中时隐藏预览区，把空间留给结果区。
+pub fn find_files_show_preview(st: &FindFilesState): bool {
+    if st.query.len() == 0usize {
+        return false
+    }
+    return st.hits.len() > 0usize || st.searching || st.pending
+}
+
 pub fn find_files_panel_layout(st: &FindFilesState, width: f32, height: f32): FindFilesLayout {
     let ww = if width > 120.0f32 { width } else { 120.0f32 }
     let wh = if height > 120.0f32 { height } else { 120.0f32 }
@@ -333,24 +341,32 @@ pub fn find_files_layout_in_panel(st: &FindFilesState, panel: FindFilesRect): Fi
     let content_w = pw - 2.0f32 * pad
     let content_bottom = bottom.y - 3.0f32
     let content_h = if content_bottom > content_y + 60.0f32 { content_bottom - content_y } else { 60.0f32 }
-    let mut preview_h = content_h * 0.40f32
-    if preview_h < 88.0f32 { preview_h = 88.0f32 }
-    if preview_h > 200.0f32 { preview_h = 200.0f32 }
-    let mut results_h = content_h - preview_h - 3.0f32
-    if results_h < 64.0f32 {
-        results_h = 64.0f32
-        preview_h = content_h - results_h - 3.0f32
-        if preview_h < 56.0f32 { preview_h = 56.0f32 }
+    let show_preview = find_files_show_preview(st)
+    let mut preview_h = 0.0f32
+    let mut results_h = content_h
+    if show_preview {
+        preview_h = content_h * 0.40f32
+        if preview_h < 88.0f32 { preview_h = 88.0f32 }
+        if preview_h > 200.0f32 { preview_h = 200.0f32 }
+        results_h = content_h - preview_h - 3.0f32
+        if results_h < 64.0f32 {
+            results_h = 64.0f32
+            preview_h = content_h - results_h - 3.0f32
+            if preview_h < 56.0f32 { preview_h = 56.0f32 }
+        }
     }
     let results = ff_rect(content_x, content_y, content_w, results_h)
     let preview_y = content_bottom - preview_h
-    let preview = ff_rect(content_x, preview_y, content_w, preview_h)
-    let preview_header = ff_rect(preview.x, preview.y, preview.w, 25.0f32)
-    let preview_body = ff_rect(preview.x, preview.y + 25.0f32, preview.w, preview.h - 25.0f32)
+    let preview = if show_preview { ff_rect(content_x, preview_y, content_w, preview_h) } else { ff_rect(content_x, content_bottom, 0.0f32, 0.0f32) }
+    let preview_header = if show_preview { ff_rect(preview.x, preview.y, preview.w, 25.0f32) } else { ff_rect(0.0f32, 0.0f32, 0.0f32, 0.0f32) }
+    let preview_body = if show_preview { ff_rect(preview.x, preview.y + 25.0f32, preview.w, preview.h - 25.0f32) } else { ff_rect(0.0f32, 0.0f32, 0.0f32, 0.0f32) }
     let vis_rows = if results.h > 0.0f32 { (results.h / FF_ROW_H) as usize } else { 1usize }
     let vis_rows = if vis_rows < 1usize { 1usize } else { vis_rows }
-    let preview_rows = if preview_body.h > 0.0f32 { (preview_body.h / FF_PREVIEW_LINE_H) as usize } else { 1usize }
-    let preview_rows = if preview_rows < 1usize { 1usize } else { preview_rows }
+    let mut preview_rows = 0usize
+    if show_preview && preview_body.h > 0.0f32 {
+        preview_rows = (preview_body.h / FF_PREVIEW_LINE_H) as usize
+        if preview_rows < 1usize { preview_rows = 1usize }
+    }
 
     return FindFilesLayout {
         panel: panel,

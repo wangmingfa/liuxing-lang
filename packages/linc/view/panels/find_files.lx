@@ -8,6 +8,7 @@ use @find_files::FindFilesLayout
 use @find_files::FindFilesPreviewLine
 use @find_files::find_files_layout
 use @find_files::find_files_panel_layout
+use @find_files::find_files_show_preview
 use @find_files::FF_FIELD_QUERY
 use @find_files::FF_FIELD_REPLACE
 use @find_files::FF_FIELD_MASK
@@ -709,8 +710,10 @@ fn build_find_files_panel_inner(st: &FindFilesState, layout: &FindFilesLayout, t
         `))
     }
 
-    // 底部代码预览
-    kids.push(ff_preview_widget(st, layout, &panel, theme, scale))
+    // 底部代码预览：没有搜索内容时整体隐藏（含分隔线与标题栏），空间留给结果区。
+    if find_files_show_preview(st) {
+        kids.push(ff_preview_widget(st, layout, &panel, theme, scale))
+    }
 
     // 底部栏：新标签打开 + 提示/确认文案
     kids.push(ff_checkbox_row(&layout.new_tab, &panel, st.new_tab, "在新标签打开 (B)", theme.muted_foreground, st.hover_code == FF_HIT_NEW_TAB, theme))
