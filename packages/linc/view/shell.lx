@@ -159,20 +159,28 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
         find_dock_kids.push(build_find_bar(ed, width, height, &theme))
     }
     let find_dock_h = if welcome_active { 0.0f32 } else { find_bar_dock_height(ed) }
-    let find_dock = single(ui`<container direction="stack" w_fill h="${find_dock_h}" p="0" gap="0">...${find_dock_kids}</container>`)
+    let find_dock = single(ui`
+        <container direction="stack" w_fill h="${find_dock_h}" p="0" gap="0">...${find_dock_kids}</container>
+    `)
     let mut ed_col_kids: Vec<Widget> = Vec::new()
     ed_col_kids.push(find_dock)
     ed_col_kids.push(editor)
-    let editor_and_find = single(ui`<container direction="column" gap="0" w_fill h_fill>...${ed_col_kids}</container>`)
+    let editor_and_find = single(ui`
+        <container direction="column" gap="0" w_fill h_fill>...${ed_col_kids}</container>
+    `)
     let ed_geom = editor_scrollbar_geom(ed, width, height)
     let mut main_children: Vec<Widget> = Vec::new()
     main_children.push(editor_and_find)
     let pw = preview_pane_width(ed, width)
     if pw > 0.0f32 {
-        main_children.push(single(ui`<container w="${SEP_WIDTH}" h_fill bg="${theme.border}"/>`))
-        main_children.push(build_preview_panel(ed, width, height, &theme))
+        main_children.push(single(ui`
+            <container w="${SEP_WIDTH}" h_fill bg="${theme.border}"/>
+        `))
+        main_children.push(build_preview_panel(ed, width, height, scale, &theme))
     }
-    let main_row_content = single(ui`<container direction="row" gap="0" p="0" w_fill h_fill>...${main_children}</container>`)
+    let main_row_content = single(ui`
+        <container direction="row" gap="0" p="0" w_fill h_fill>...${main_children}</container>
+    `)
     // 滚动条叠在岛内容上：只画滑块、不画轨道；右缘距岛右边 2px；
     // 默认隐藏，仅鼠标悬停在对应滚动区域时显示（悬停状态由 app.lx 的鼠标事件更新）。
     let main_row = main_row_content
@@ -183,9 +191,11 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
     // 打开/关闭 Git 日志面板时，编辑区高度与面板同曲线收缩/回弹（而不是瞬间跳变）。
     // 拖动岛间隙期间禁用高度过渡，尺寸直接跟手；打开/关闭 Git 日志时保留 170ms 收缩回弹。
     let island_dur = if ed.island_resize_active { "0ms" } else { "170ms" }
-    let right_column = single(ui`<transition prop="height" duration="${island_dur}" easing="ease-out" key="904">
-        <container gap="0" w_fill h="${main_content_height(ed, height)}">...${right_kids}</container>
-    </transition>`)
+    let right_column = single(ui`
+        <transition prop="height" duration="${island_dur}" easing="ease-out" key="904">
+            <container gap="0" w_fill h="${main_content_height(ed, height)}">...${right_kids}</container>
+        </transition>
+    `)
 
     let ws_h = workspace_height(height)
     let mut island_h = ws_h - ISLAND_TOP
@@ -211,13 +221,17 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
     // 工作区 stack：底层两块圆角岛背景 → 内容列 → 终端独立岛 → 滚动条 → 顶栏覆盖层（交通灯/折叠/标签）。
     let mut ws_kids: Vec<Widget> = Vec::new()
     if side_island_w > 0.0f32 {
-        ws_kids.push(single(ui`<transition prop="height" duration="${island_dur}" easing="ease-out" key="902">
-            <boxed absolute left="${ISLAND_MARGIN}" top="${ISLAND_TOP}" w="${side_island_w}" h="${side_island_h}" bg="${island_color}" rounded="${ISLAND_RADIUS}"/>
-        </transition>`))
+        ws_kids.push(single(ui`
+            <transition prop="height" duration="${island_dur}" easing="ease-out" key="902">
+                <boxed absolute left="${ISLAND_MARGIN}" top="${ISLAND_TOP}" w="${side_island_w}" h="${side_island_h}" bg="${island_color}" rounded="${ISLAND_RADIUS}"/>
+            </transition>
+        `))
     }
-    ws_kids.push(single(ui`<transition prop="height" duration="${island_dur}" easing="ease-out" key="903">
-        <boxed absolute left="${editor_origin_x(ed)}" top="${ISLAND_TOP}" w="${main_island_width(ed, width)}" h="${main_island_h}" bg="${island_color}" rounded="${ISLAND_RADIUS}"/>
-    </transition>`))
+    ws_kids.push(single(ui`
+        <transition prop="height" duration="${island_dur}" easing="ease-out" key="903">
+            <boxed absolute left="${editor_origin_x(ed)}" top="${ISLAND_TOP}" w="${main_island_width(ed, width)}" h="${main_island_h}" bg="${island_color}" rounded="${ISLAND_RADIUS}"/>
+        </transition>
+    `))
 
     let content_h = ws_h - CHROME_H - git_res
     let mut content_kids: Vec<Widget> = Vec::new()
@@ -225,15 +239,21 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
         // 侧栏内容保持当前侧栏宽，外层占位宽随进度收缩并裁剪右侧；
         // 占位宽含 ISLAND_GAP 的插值，与 editor_origin_x 完全一致（p=1 时=side_w+6，p=0 时=0）。
         let mut side_wrap: Vec<Widget> = Vec::new()
-        side_wrap.push(single(ui`<container gap="0" p="${SIDEBAR_PAD}" w="${side_w}" h_fill>...${side_children}</container>`))
-        content_kids.push(single(ui`<container w="${(side_w + ISLAND_GAP) * sp}" h_fill overflow_hidden gap="0">...${side_wrap}</container>`))
+        side_wrap.push(single(ui`
+            <container gap="0" p="${SIDEBAR_PAD}" w="${side_w}" h_fill>...${side_children}</container>
+        `))
+        content_kids.push(single(ui`
+            <container w="${(side_w + ISLAND_GAP) * sp}" h_fill overflow_hidden gap="0">...${side_wrap}</container>
+        `))
     }
     content_kids.push(right_column)
     // 行容器默认 cross 居中（`Style::row()`）：右列高度已扣掉终端岛占位，必须顶对齐，
     // 否则终端可见时右列被居中下移（顶部空白、底部越出主岛盖到终端岛），侧栏仍按全高铺底。
-    ws_kids.push(single(ui`<transition prop="height" duration="${island_dur}" easing="ease-out" key="905">
-        <container direction="row" items_start="true" absolute left="0" top="${CHROME_H}" w="${width}" h="${content_h}" pl="${ISLAND_MARGIN}" pr="${ISLAND_MARGIN}" gap="0">...${content_kids}</container>
-    </transition>`))
+    ws_kids.push(single(ui`
+        <transition prop="height" duration="${island_dur}" easing="ease-out" key="905">
+            <container direction="row" items_start="true" absolute left="0" top="${CHROME_H}" w="${width}" h="${content_h}" pl="${ISLAND_MARGIN}" pr="${ISLAND_MARGIN}" gap="0">...${content_kids}</container>
+        </transition>
+    `))
 
     // 终端独立岛：贴工作区底部，宽同主编辑岛，与主编辑岛之间隔 ISLAND_GAP，各自圆角 ISLAND_RADIUS。
     if terminal_is_visible(ed) {
@@ -247,12 +267,16 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
         // 绝对定位子节点随当前高度 h_fill 伸缩，根容器无圆角 + overflow_hidden，
         // 落稳后仍走 clip_direct 快路径；`island_dur` 在拖拽岛间隙时为 0ms 保持跟手。
         let mut term_kids: Vec<Widget> = Vec::new()
-        term_kids.push(single(ui`<boxed absolute left="0" top="0" w_fill="true" h_fill="true" bg="${term_bg}" rounded="${ISLAND_RADIUS}"/>`))
+        term_kids.push(single(ui`
+            <boxed absolute left="0" top="0" w_fill="true" h_fill="true" bg="${term_bg}" rounded="${ISLAND_RADIUS}"/>
+        `))
         term_kids.push(build_terminal_panel(ed, width, &theme))
         let pb = tt + term_h
-        ws_kids.push(single(ui`<transition prop="height, top" duration="${island_dur}" enter="height=0 top=${pb}" enter_duration="170ms" exit="height=0 top=${pb}" exit_duration="170ms" easing="ease-out" key="906">
-            <container direction="column" absolute left="${tx}" top="${tt}" w="${tw}" h="${term_h}" p="0" gap="0" overflow_hidden="true">...${term_kids}</container>
-        </transition>`))
+        ws_kids.push(single(ui`
+            <transition prop="height, top" duration="${island_dur}" enter="height=0 top=${pb}" enter_duration="170ms" exit="height=0 top=${pb}" exit_duration="170ms" easing="ease-out" key="906">
+                <container direction="column" absolute left="${tx}" top="${tt}" w="${tw}" h="${term_h}" p="0" gap="0" overflow_hidden="true">...${term_kids}</container>
+            </transition>
+        `))
         let tsg = terminal_scrollbar_geom(ed, width, height)
         if tsg.max_scroll > 0i32 && (ed.scroll_hover == SCROLL_HOVER_TERMINAL || ed.scrollbar_hover == SCROLL_HOVER_TERMINAL) {
             let mut tsw = SCROLLBAR_W
@@ -264,7 +288,9 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
                 tsc = theme.border_strong.mix(&theme.muted_foreground, SCROLLBAR_HOVER_MIX)
             }
             let tsr = tsw * 0.5f32
-            ws_kids.push(single(ui`<boxed absolute left="${tsx}" top="${tsg.thumb_y}" w="${tsw}" h="${tsg.thumb_h}" bg="${tsc}" rounded="${tsr}"/>`))
+            ws_kids.push(single(ui`
+                <boxed absolute left="${tsx}" top="${tsg.thumb_y}" w="${tsw}" h="${tsg.thumb_h}" bg="${tsc}" rounded="${tsr}"/>
+            `))
         }
     }
 
@@ -278,7 +304,9 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
             sb_color = theme.border_strong.mix(&theme.muted_foreground, SCROLLBAR_HOVER_MIX)
         }
         let sb_radius = sb_w * 0.5f32
-        ws_kids.push(single(ui`<boxed absolute left="${sb_x}" top="${sb_geom.thumb_y}" w="${sb_w}" h="${sb_geom.thumb_h}" bg="${sb_color}" rounded="${sb_radius}"/>`))
+        ws_kids.push(single(ui`
+            <boxed absolute left="${sb_x}" top="${sb_geom.thumb_y}" w="${sb_w}" h="${sb_geom.thumb_h}" bg="${sb_color}" rounded="${sb_radius}"/>
+        `))
     }
     if ed_geom.max_scroll > 0i32 && ed.scroll_hover == SCROLL_HOVER_EDITOR {
         let mut ed_w = SCROLLBAR_W
@@ -290,7 +318,9 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
             ed_color = theme.border_strong.mix(&theme.muted_foreground, SCROLLBAR_HOVER_MIX)
         }
         let ed_radius = ed_w * 0.5f32
-        ws_kids.push(single(ui`<boxed absolute left="${ed_x}" top="${ed_geom.thumb_y}" w="${ed_w}" h="${ed_geom.thumb_h}" bg="${ed_color}" rounded="${ed_radius}"/>`))
+        ws_kids.push(single(ui`
+            <boxed absolute left="${ed_x}" top="${ed_geom.thumb_y}" w="${ed_w}" h="${ed_geom.thumb_h}" bg="${ed_color}" rounded="${ed_radius}"/>
+        `))
     }
     let eh_geom = editor_hscrollbar_geom(ed, width, height)
     if eh_geom.max_scroll > 0i32 && (ed.scroll_hover == SCROLL_HOVER_EDITOR || ed.scrollbar_hover == SCROLL_HOVER_EDITOR_H) {
@@ -303,7 +333,9 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
             eh_color = theme.border_strong.mix(&theme.muted_foreground, SCROLLBAR_HOVER_MIX)
         }
         let eh_radius = eh_h * 0.5f32
-        ws_kids.push(single(ui`<boxed absolute left="${eh_geom.thumb_x}" top="${eh_y}" w="${eh_geom.thumb_w}" h="${eh_h}" bg="${eh_color}" rounded="${eh_radius}"/>`))
+        ws_kids.push(single(ui`
+            <boxed absolute left="${eh_geom.thumb_x}" top="${eh_y}" w="${eh_geom.thumb_w}" h="${eh_h}" bg="${eh_color}" rounded="${eh_radius}"/>
+        `))
     }
     if include_chrome && ed.git_log_visible {
         ws_kids.push(build_git_log_panel(ed, width, height, &theme))
@@ -324,10 +356,14 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
     if include_chrome {
         let mut chrome_kids: Vec<Widget> = Vec::new()
         chrome_kids.push(build_chrome_at(ed, &theme, 0.0f32))
-        ws_kids.push(single(ui`<container absolute left="0" top="0" w="${width}" h="${CHROME_EVENT_H}">...${chrome_kids}</container>`))
+        ws_kids.push(single(ui`
+            <container absolute left="0" top="0" w="${width}" h="${CHROME_EVENT_H}">...${chrome_kids}</container>
+        `))
         ws_kids.push(build_global_bar(ed, &theme, width, 0.0f32))
     }
-    let workspace = single(ui`<container direction="stack" w_fill h="${ws_h}">...${ws_kids}</container>`)
+    let workspace = single(ui`
+        <container direction="stack" w_fill h="${ws_h}">...${ws_kids}</container>
+    `)
 
     let status_bar = build_status_bar(ed, &theme)
 
@@ -340,7 +376,9 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
     // lxui `<transition>` 按节点路径派生轨道身份，整棵子树的过渡状态会被当成
     // 新节点重建——表现为悬停内联 blame 提示时终端岛不断重新播放入场展开而抖动。
     let mut root_kids: Vec<Widget> = Vec::new()
-    root_kids.push(single(ui`<container w="${width}" h="${height}" p="0" gap="0" bg="${theme.background}">...${shell_children}</container>`))
+    root_kids.push(single(ui`
+        <container w="${width}" h="${height}" p="0" gap="0" bg="${theme.background}">...${shell_children}</container>
+    `))
     if include_chrome {
         if ed.memory_inspect_dialog != MEMORY_DIALOG_NONE {
             root_kids.push(build_memory_dialog(ed, width, height, &theme))
@@ -379,7 +417,9 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
             if ty < 8.0f32 {
                 ty = 8.0f32
             }
-            root_kids.push(single(ui`<container direction="column" absolute left="${tx}" top="${ty}" w="340" h="52" p="7" gap="3" bg="${theme.surface.mix(&theme.foreground, 0.10f32)}" rounded="6" overflow_hidden>...${tk}</container>`))
+            root_kids.push(single(ui`
+                <container direction="column" absolute left="${tx}" top="${ty}" w="340" h="52" p="7" gap="3" bg="${theme.surface.mix(&theme.foreground, 0.10f32)}" rounded="6" overflow_hidden>...${tk}</container>
+            `))
         } else if ed.chrome_hover == CHROME_HOVER_DEBUG_WARN && ed.memory_inspect_active && !ed.settings_open && ed.palette_kind == PALETTE_NONE && !ed.find_files.open && !ed.global_menu.open && !ed.tab_menu.open && !ed.editor_menu.open && !ed.open_project_dialog_open {
             let tip_text = "内存诊断模式已开启，可能影响性能"
             let mut tw = text_width(tip_text, 11.5f32, 1.0f32) + 18.0f32
@@ -390,7 +430,9 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
             let ty = GLOBAL_BAR_H + 6.0f32
             let mut tk: Vec<Widget> = Vec::new()
             tk.push(plain_span_widget(tip_text, theme.foreground, 11.5f32))
-            root_kids.push(single(ui`<container direction="row" absolute left="${tx}" top="${ty}" w="${tw}" h="28" p="6" gap="0" bg="${theme.surface.mix(&theme.foreground, 0.10f32)}" rounded="6" overflow_hidden>...${tk}</container>`))
+            root_kids.push(single(ui`
+                <container direction="row" absolute left="${tx}" top="${ty}" w="${tw}" h="28" p="6" gap="0" bg="${theme.surface.mix(&theme.foreground, 0.10f32)}" rounded="6" overflow_hidden>...${tk}</container>
+            `))
         } else if ed.plugin_action_hover_tooltip.len() > 0usize && ed.has_active() && ed.plugin_action_hover_path == ed.docs[ed.workspace.active].path && ed.palette_kind == PALETTE_NONE && !ed.lsp_completion_open && !ed.git_log_visible {
             let tip_text = ellipsize_chars(ed.plugin_action_hover_tooltip, 72usize)
             let mut tw = text_width(tip_text, 11.5f32, 1.0f32) + 18.0f32
@@ -416,7 +458,9 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
             }
             let mut tk: Vec<Widget> = Vec::new()
             tk.push(plain_span_widget(tip_text, theme.foreground, 11.5f32))
-            root_kids.push(single(ui`<container direction="row" absolute left="${tx}" top="${ty}" w="${tw}" h="28" p="6" gap="0" bg="${theme.surface.mix(&theme.foreground, 0.10f32)}" rounded="6" overflow_hidden>...${tk}</container>`))
+            root_kids.push(single(ui`
+                <container direction="row" absolute left="${tx}" top="${ty}" w="${tw}" h="28" p="6" gap="0" bg="${theme.surface.mix(&theme.foreground, 0.10f32)}" rounded="6" overflow_hidden>...${tk}</container>
+            `))
         } else if ed.palette_kind != PALETTE_NONE {
             root_kids.push(build_palette_panel(ed, width, height, &theme, scale))
         } else if ed.lsp_completion_open || ed.lsp_hover.len() > 0 || ed.lsp_signature.len() > 0 {
@@ -427,5 +471,7 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
             }
         }
     }
-    return single(ui`<container direction="stack" w="${width}" h="${height}">...${root_kids}</container>`)
+    return single(ui`
+        <container direction="stack" w="${width}" h="${height}">...${root_kids}</container>
+    `)
 }

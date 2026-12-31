@@ -36,6 +36,8 @@ pub copy enum HitTarget {
     GitLogBranch(i64),
     GitLogCommit(usize),
     Editor(Position),
+    /// 预览分栏与编辑区之间的分隔线（拖动调整分栏比例）。
+    PreviewResize,
     /// 图片查看器工具条动作：1=缩小，2=放大，3=适应窗口，4=1:1。
     ImageToolbar(i32),
     ImageViewer,

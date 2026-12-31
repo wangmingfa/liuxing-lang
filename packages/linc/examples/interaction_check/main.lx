@@ -263,7 +263,11 @@ use linc::view::hit_test::hit_test
 use linc::view::hit_test::hit_test_in
 use linc::view::hit_test::hit_test_in_height
 use linc::view::hit_test::global_menu_click_forwards
+use linc::view::layout::preview_divider_center_x
+use linc::view::layout::preview_divider_hit
 use linc::view::layout::preview_pane_width
+use linc::view::layout::preview_split_ratio_for_x
+use linc::view::panels::preview::preview_body_height
 use linc::view::layout::image_viewer_active
 use linc::view::panels::image_viewer::image_viewer_fit_scale
 use linc::view::panels::image_viewer::IMAGE_TOOLBAR_PAD_L
@@ -511,6 +515,7 @@ use linc::view::scroll::WHEEL_REGION_SIDEBAR
 use linc::view::scroll::WHEEL_REGION_EDITOR
 use linc::view::scroll::WHEEL_REGION_TERMINAL
 use linc::view::scroll::WHEEL_REGION_GIT_LOG
+use linc::view::scroll::WHEEL_REGION_PREVIEW
 use linc::view::scroll::editor_scrollbar_geom
 use linc::view::scroll::editor_scrollbar_hit
 use linc::view::scroll::editor_hscrollbar_geom
@@ -4887,7 +4892,7 @@ fn check_wheel_hover_regions() {
     let pw = preview_pane_width(&ed, w)
     assert(pw > 0.0f32)
     let preview_x = w - ISLAND_MARGIN - pw + 10.0f32
-    assert(wheel_region_at(&ed, preview_x, lines_top() + 20.0f32, w, h) == WHEEL_REGION_NONE)
+    assert(wheel_region_at(&ed, preview_x, lines_top() + 20.0f32, w, h) == WHEEL_REGION_PREVIEW)
     assert(wheel_region_at(&ed, editor_origin_x(&ed) + 30.0f32, lines_top() + 20.0f32, w, h) == WHEEL_REGION_EDITOR)
     ed.preview_visible = false
 
@@ -5499,27 +5504,27 @@ fn check_preview_integration() {
         let ln = lines[i]
         if ln.kind == PREVIEW_LINE_H1 {
             saw_h1 = true
-            assert(ln.text == "Title one")
+            assert(ln.text == "Title one" && ln.source_line == 0i64)
         }
         if ln.kind == PREVIEW_LINE_H2 {
             saw_h2 = true
-            assert(ln.text == "Sub")
+            assert(ln.text == "Sub" && ln.source_line == 2i64)
         }
         if ln.kind == PREVIEW_LINE_LIST {
             saw_list = true
-            assert(ln.text.contains("item bold") && !ln.text.contains("**"))
+            assert(ln.text.contains("item bold") && !ln.text.contains("**") && ln.source_line == 4i64)
         }
         if ln.kind == PREVIEW_LINE_QUOTE {
             saw_quote = true
-            assert(ln.text.contains("quote code") && !ln.text.contains("`"))
+            assert(ln.text.contains("quote code") && !ln.text.contains("`") && ln.source_line == 6i64)
         }
         if ln.kind == PREVIEW_LINE_CODE {
             saw_code = true
-            assert(ln.text == "let x = 1")
+            assert(ln.text == "let x = 1" && ln.source_line == 9i64)
         }
         if ln.kind == PREVIEW_LINE_TABLE_HEADER {
             saw_table = true
-            assert(ln.text.contains("A") && ln.text.contains("B"))
+            assert(ln.text.contains("A") && ln.text.contains("B") && ln.source_line == 12i64)
         }
         i = i + 1usize
     }
@@ -5753,7 +5758,21 @@ fn check_preview_integration() {
     assert(ed.shortcut_ex(true, false, false, true, 'v'))
     assert(ed.preview_visible && ed.preview_doc.kind == PREVIEW_MARKDOWN && ed.preview_doc.lines.len() > 0usize)
     assert(ed.status.contains("Preview"))
-    assert(preview_pane_width(&ed, 960.0f32) >= 180.0f32 && preview_pane_width(&ed, 960.0f32) <= 360.0f32)
+    let island_w = main_island_width(&ed, 960.0f32)
+    let pw0 = preview_pane_width(&ed, 960.0f32)
+    assert(pw0 > 0.0f32 && (pw0 - (island_w - SEP_WIDTH) * 0.5f32).abs() < 0.01f32)
+    let div_cx = preview_divider_center_x(&ed, 960.0f32)
+    let div_y = CHROME_H + 40.0f32
+    assert(preview_divider_hit(&ed, div_cx, div_y, 960.0f32, 600.0f32))
+    match hit_test_in_height(&ed, div_cx, div_y, 960.0f32, 600.0f32) {
+        HitTarget::PreviewResize => {},
+        _ => { panic("preview divider hit miss") }
+    }
+    let dragged = preview_split_ratio_for_x(&ed, div_cx - 100.0f32, 960.0f32)
+    assert(dragged > 0.5f32)
+    ed.preview_split_ratio = dragged
+    assert(preview_pane_width(&ed, 960.0f32) > pw0)
+    ed.preview_split_ratio = 0.5f32
     let vp_top = lines_top() + 4.0f32
     let right_x = 960.0f32 - 8.0f32
     assert(preview_pane_width(&ed, 960.0f32) > 0.0f32)
@@ -5818,6 +5837,36 @@ fn check_preview_integration() {
     // 关闭预览并清理。
     assert(ed.shortcut_ex(true, false, false, true, 'v'))
     assert(!ed.preview_visible && preview_pane_width(&ed, 960.0f32) == 0.0f32)
+
+    // 长 Markdown：虚拟化预览仍可滚动，且编辑区/预览双向同步源行。
+    let mut long_md = ""
+    let mut lmi = 0usize
+    while lmi < 120usize {
+        long_md = long_md + "## Section " + to_string(lmi as i64) + "\nline " + to_string(lmi as i64) + "\n\n"
+        lmi = lmi + 1usize
+    }
+    let long_path = tmp + "/long.md"
+    let _ = write_text(long_path, long_md) or { let _ = e; panic("unexpected error") }
+    let _ = ed.open_file(long_path) or { let _ = e; panic("open failed") }
+    assert(ed.shortcut_ex(true, false, false, true, 'v'))
+    assert(ed.preview_visible && ed.preview_doc.kind == PREVIEW_MARKDOWN && ed.preview_doc.lines.len() > 100usize)
+    ed.viewport_lines = 24usize
+    ed.viewport_top = 0usize
+    ed.viewport_frac_px = 0.0f32
+    ed.preview_scroll_px = 0.0f32
+    ed.preview_sync_editor_line = -1i64
+    let pv_h = preview_body_height(&ed, 600.0f32)
+    assert(pv_h > 100.0f32)
+    ed.viewport_top = 80usize
+    assert(ed.sync_preview_from_editor(pv_h))
+    assert(ed.preview_scroll_px > 0.0f32)
+    let pv_before = ed.preview_scroll_px
+    assert(ed.scroll_preview_by_px(66.0f32, pv_h))
+    assert(ed.preview_scroll_px > pv_before)
+    let _ = ed.sync_editor_from_preview_scroll()
+    assert(ed.viewport_top >= 80usize)
+    let lbmp = render_frame(&ed, 960.0f32, 600.0f32, 1.0f32)
+    assert(lbmp.width == 960i32 && lbmp.height == 600i32)
     run_shell("rm -rf '" + tmp + "'") or { let _ = e; panic("unexpected error") }
     {}
 }

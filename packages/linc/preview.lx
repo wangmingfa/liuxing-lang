@@ -61,10 +61,15 @@ pub const PREVIEW_LINE_TABLE_HEADER: i32 = 7
 pub const PREVIEW_LINE_WARNING: i32 = 8
 pub const PREVIEW_LINE_META: i32 = 9
 
+/// Markdown 预览行统一行高（逻辑像素）：虚拟滚动按此定高切片，编辑区与预览双向同步也按此换算。
+pub const PREVIEW_ROW_H: f32 = 22.0f32
+
 #[derive(Hot)]
 pub copy struct PreviewLine {
     pub kind: i32,
     pub text: str,
+    /// 对应的 Markdown 源文件 0 起始行号；-1 表示无源行映射（非 Markdown 或占位行）。
+    pub source_line: i64,
 }
 
 #[derive(Hot)]
@@ -81,10 +86,16 @@ pub struct PreviewDoc {
     pub file_size: i64,
     pub safe: bool,
     pub warnings: Vec<str>,
+    /// 预览来源文件路径，用于切换文件时识别是否需要重置预览滚动位置。
+    pub source_path: str,
 }
 
 fn preview_line(kind: i32, text: str): PreviewLine {
-    return PreviewLine { kind: kind, text: text }
+    return PreviewLine { kind: kind, text: text, source_line: -1i64 }
+}
+
+fn preview_line_src(kind: i32, text: str, source_line: i64): PreviewLine {
+    return PreviewLine { kind: kind, text: text, source_line: source_line }
 }
 
 pub fn empty_preview(): PreviewDoc {
@@ -101,6 +112,7 @@ pub fn empty_preview(): PreviewDoc {
         file_size: 0i64,
         safe: true,
         warnings: Vec::new(),
+        source_path: "",
     }
 }
 
@@ -278,21 +290,21 @@ pub fn parse_markdown(text: str): Vec<PreviewLine> {
         if raw.starts_with("```") {
             if in_code {
                 in_code = false
-                out.push(preview_line(PREVIEW_LINE_META, "```"))
+                out.push(preview_line_src(PREVIEW_LINE_META, "```", i as i64))
             } else {
                 in_code = true
                 let lang = raw[3..].trim()
                 if lang.len() > 0 {
-                    out.push(preview_line(PREVIEW_LINE_META, "```" + lang))
+                    out.push(preview_line_src(PREVIEW_LINE_META, "```" + lang, i as i64))
                 } else {
-                    out.push(preview_line(PREVIEW_LINE_META, "```"))
+                    out.push(preview_line_src(PREVIEW_LINE_META, "```", i as i64))
                 }
             }
             i = i + 1usize
             continue
         }
         if in_code {
-            out.push(preview_line(PREVIEW_LINE_CODE, raw))
+            out.push(preview_line_src(PREVIEW_LINE_CODE, raw, i as i64))
             i = i + 1usize
             continue
         }
@@ -301,19 +313,19 @@ pub fn parse_markdown(text: str): Vec<PreviewLine> {
             continue
         }
         if raw.starts_with("### ") {
-            out.push(preview_line(PREVIEW_LINE_H3, heading_text(raw, 3i32)))
+            out.push(preview_line_src(PREVIEW_LINE_H3, heading_text(raw, 3i32), i as i64))
         } else if raw.starts_with("## ") {
-            out.push(preview_line(PREVIEW_LINE_H2, heading_text(raw, 2i32)))
+            out.push(preview_line_src(PREVIEW_LINE_H2, heading_text(raw, 2i32), i as i64))
         } else if raw.starts_with("# ") {
-            out.push(preview_line(PREVIEW_LINE_H1, heading_text(raw, 1i32)))
+            out.push(preview_line_src(PREVIEW_LINE_H1, heading_text(raw, 1i32), i as i64))
         } else if raw.starts_with("> ") {
-            out.push(preview_line(PREVIEW_LINE_QUOTE, "▎ " + strip_md_inline(raw[2..].trim())))
+            out.push(preview_line_src(PREVIEW_LINE_QUOTE, "▎ " + strip_md_inline(raw[2..].trim()), i as i64))
         } else if raw.starts_with("- ") || raw.starts_with("* ") || raw.starts_with("+ ") {
-            out.push(preview_line(PREVIEW_LINE_LIST, "• " + strip_md_inline(raw[2..].trim())))
+            out.push(preview_line_src(PREVIEW_LINE_LIST, "• " + strip_md_inline(raw[2..].trim()), i as i64))
         } else if is_ordered_item(raw) {
-            out.push(preview_line(PREVIEW_LINE_LIST, strip_md_inline(raw)))
+            out.push(preview_line_src(PREVIEW_LINE_LIST, strip_md_inline(raw), i as i64))
         } else if raw == "---" || raw == "***" || raw == "___" {
-            out.push(preview_line(PREVIEW_LINE_META, "────────────────"))
+            out.push(preview_line_src(PREVIEW_LINE_META, "────────────────", i as i64))
         } else if raw.starts_with("|") && raw.ends_with("|") && raw.len() > 1usize {
             let inner = raw[1..raw.len() - 1usize].trim()
             if !is_table_sep_line(raw) {
@@ -334,13 +346,13 @@ pub fn parse_markdown(text: str): Vec<PreviewLine> {
                     }
                 }
                 if is_header {
-                    out.push(preview_line(PREVIEW_LINE_TABLE_HEADER, row))
+                    out.push(preview_line_src(PREVIEW_LINE_TABLE_HEADER, row, i as i64))
                 } else {
-                    out.push(preview_line(PREVIEW_LINE_NORMAL, row))
+                    out.push(preview_line_src(PREVIEW_LINE_NORMAL, row, i as i64))
                 }
             }
         } else {
-            out.push(preview_line(PREVIEW_LINE_NORMAL, strip_md_inline(raw)))
+            out.push(preview_line_src(PREVIEW_LINE_NORMAL, strip_md_inline(raw), i as i64))
         }
         i = i + 1usize
     }
@@ -1466,8 +1478,12 @@ fn local_tag(name: str): str {
 }
 
 fn xml_unescape(text: str): str {
-    let mut t = text.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
-    t = t.replace("&quot;", "\"").replace("&apos;", "'").replace("&nbsp;", " ")
+    let mut t = text.replace("&amp;", "&")
+    t = t.replace("&lt;", "<")
+    t = t.replace("&gt;", ">")
+    t = t.replace("&quot;", "\"")
+    t = t.replace("&apos;", "'")
+    t = t.replace("&nbsp;", " ")
     return t
 }
 
@@ -2029,6 +2045,7 @@ pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
     let ext = preview_extension(path)
     let mut doc = empty_preview()
     doc.kind = kind
+    doc.source_path = path
     doc.title = base_name(path)
     doc.subtitle = preview_kind_name(kind) + " · " + ext
     doc.file_size = data.len() as i64

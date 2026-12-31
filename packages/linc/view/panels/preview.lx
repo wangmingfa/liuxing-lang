@@ -1,9 +1,12 @@
 // Linc 视图模块 @view::panels::preview：预览分栏构建。
 
 use @editor::Editor
+use @preview::PreviewDoc
 use @preview::PreviewLine
 use @textfont::ui_text_size
 use @preview::PREVIEW_IMAGE
+use @preview::PREVIEW_MARKDOWN
+use @preview::PREVIEW_ROW_H
 use @preview::PREVIEW_SVG
 use @preview::PREVIEW_PDF
 use @preview::PREVIEW_OFFICE
@@ -39,8 +42,27 @@ use lxui::dsl::transition
 use lxui::theme::Theme
 use lxui::widget::TextSpan
 use lxui::widget::Widget
+use @view::layout::main_content_height
 use @view::layout::preview_pane_width
 use @view::widgets::plain_span_widget
+
+pub const PREVIEW_PAD: f32 = 8.0f32
+
+pub const PREVIEW_HEADER_H: f32 = 18.0f32
+
+pub const PREVIEW_GAP: f32 = 4.0f32
+
+/// 预览滚动正文区高度：与 build_preview_panel 的布局口径保持一致（标题行/告警行固定高、外层 8pt 内边距）。
+pub fn preview_body_height(ed: &Editor, height: f32): f32 {
+    let mut h = main_content_height(ed, height) - PREVIEW_PAD * 2.0f32 - PREVIEW_HEADER_H - PREVIEW_GAP
+    if !ed.preview_doc.safe {
+        h = h - PREVIEW_HEADER_H - PREVIEW_GAP
+    }
+    if h < 0.0f32 {
+        h = 0.0f32
+    }
+    return h
+}
 
 fn preview_line_widget(line: PreviewLine, theme: &Theme): Widget {
     let mut size = 13.0f32
@@ -78,15 +100,84 @@ fn preview_line_widget(line: PreviewLine, theme: &Theme): Widget {
         color = theme.foreground
     }
     let mut spans: Vec<TextSpan> = Vec::new()
-    let frag = ui`<span text="${line.text}" color="${color}" bold="${bold}" italic="${italic}"/>`
+    let frag = ui`
+        <span text="${line.text}" color="${color}" bold="${bold}" italic="${italic}"/>
+    `
     for sp in frag {
         spans.push(sp)
     }
     let fs = ui_text_size(size)
-    return single(ui`<rich-spans size="${fs}" wrap="false">...${spans}</rich-spans>`)
+    return single(ui`
+        <rich-spans size="${fs}" wrap="false">...${spans}</rich-spans>
+    `)
 }
 
-pub fn build_preview_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Widget {
+/// Markdown 预览正文：按统一行高虚拟化，只为视口附近行创建富文本节点。
+/// 上/下 spacer 撑起总内容高度，让 lxui `<scroll>` 内置滚动条仍按完整文档计算比例。
+fn build_markdown_body(ed: &Editor, doc: &PreviewDoc, height: f32, scale: f32, theme: &Theme): Widget {
+    let body_h = preview_body_height(ed, height)
+    let row_count = doc.lines.len()
+    let total_h = (row_count as f32) * PREVIEW_ROW_H
+    let mut max_s = total_h - body_h
+    if max_s < 0.0f32 {
+        max_s = 0.0f32
+    }
+    let mut off = ed.preview_scroll_px
+    if off < 0.0f32 {
+        off = 0.0f32
+    }
+    if off > max_s {
+        off = max_s
+    }
+    let mut first = (off / PREVIEW_ROW_H).floor() as i64
+    if first < 0i64 {
+        first = 0i64
+    }
+    if first > row_count as i64 {
+        first = row_count as i64
+    }
+    let first_u = first as usize
+    let mut visible = ((body_h / PREVIEW_ROW_H).ceil() as i64) + 2i64
+    if visible < 1i64 {
+        visible = 1i64
+    }
+    let mut last = first + visible
+    if last > row_count as i64 {
+        last = row_count as i64
+    }
+    let last_u = last as usize
+    let mut sc_kids: Vec<Widget> = Vec::new()
+    let top_h = (first_u as f32) * PREVIEW_ROW_H
+    if top_h > 0.001f32 {
+        sc_kids.push(single(ui`
+            <container w_fill h="${top_h}" p="0" gap="0"/>
+        `))
+    }
+    let mut i = first_u
+    while i < last_u {
+        let mut row_kids: Vec<Widget> = Vec::new()
+        row_kids.push(preview_line_widget(doc.lines[i], theme))
+        sc_kids.push(single(ui`
+            <container direction="row" w_fill h="${PREVIEW_ROW_H}" items_center p="0" gap="0" overflow_hidden>...${row_kids}</container>
+        `))
+        i = i + 1usize
+    }
+    let bottom_h = total_h - (last_u as f32) * PREVIEW_ROW_H
+    if bottom_h > 0.001f32 {
+        sc_kids.push(single(ui`
+            <container w_fill h="${bottom_h}" p="0" gap="0"/>
+        `))
+    }
+    if sc_kids.len() == 0usize {
+        sc_kids.push(plain_span_widget("No preview content", theme.muted_foreground, 12.0f32))
+    }
+    let off_phys = (off * scale).floor() as i32
+    return single(ui`
+        <scroll w_fill h_fill overflow_hidden scroll_both="false" scroll_x="0" scroll_y="${off_phys}">...${sc_kids}</scroll>
+    `)
+}
+
+pub fn build_preview_panel(ed: &Editor, width: f32, height: f32, scale: f32, theme: &Theme): Widget {
     let pw = preview_pane_width(ed, width)
     let doc = &ed.preview_doc
     let mut kids: Vec<Widget> = Vec::new()
@@ -94,35 +185,53 @@ pub fn build_preview_panel(ed: &Editor, width: f32, height: f32, theme: &Theme):
     if doc.subtitle.len() > 0usize {
         header = header + "  ·  " + doc.subtitle
     }
-    kids.push(plain_span_widget(header, theme.muted_foreground, 12.0f32))
+    let mut header_kids: Vec<Widget> = Vec::new()
+    header_kids.push(plain_span_widget(header, theme.muted_foreground, 12.0f32))
+    kids.push(single(ui`
+        <container direction="row" w_fill h="${PREVIEW_HEADER_H}" items_center p="0" gap="0" overflow_hidden>...${header_kids}</container>
+    `))
     if !doc.safe {
-        kids.push(plain_span_widget("Restricted content: shown as escaped plain text", theme.warning, 11.0f32))
+        let mut warn_kids: Vec<Widget> = Vec::new()
+        warn_kids.push(plain_span_widget("Restricted content: shown as escaped plain text", theme.warning, 11.0f32))
+        kids.push(single(ui`
+            <container direction="row" w_fill h="${PREVIEW_HEADER_H}" items_center p="0" gap="0" overflow_hidden>...${warn_kids}</container>
+        `))
     }
-    let mut body: Vec<Widget> = Vec::new()
-    if (doc.kind == PREVIEW_IMAGE || doc.kind == PREVIEW_SVG || doc.kind == PREVIEW_PDF || doc.kind == PREVIEW_OFFICE) && doc.safe && doc.image_width > 0i64 && doc.image_height > 0i64 && doc.image_path.len() > 0usize {
-        let mut img_h = height - 170.0f32
-        if img_h > 240.0f32 {
-            img_h = 240.0f32
+    if doc.kind == PREVIEW_MARKDOWN {
+        kids.push(build_markdown_body(ed, doc, height, scale, theme))
+    } else {
+        let mut body: Vec<Widget> = Vec::new()
+        if (doc.kind == PREVIEW_IMAGE || doc.kind == PREVIEW_SVG || doc.kind == PREVIEW_PDF || doc.kind == PREVIEW_OFFICE) && doc.safe && doc.image_width > 0i64 && doc.image_height > 0i64 && doc.image_path.len() > 0usize {
+            let mut img_h = height - 170.0f32
+            if img_h > 240.0f32 {
+                img_h = 240.0f32
+            }
+            if img_h < 120.0f32 {
+                img_h = 120.0f32
+            }
+            let img_w = pw - 16.0f32
+            // 预览图用 `ui` DSL 声明：Contain 保持宽高比 + Bilinear 平滑缩放。
+            let img_frag = ui`
+                <image src="${doc.image_path}" w="${img_w}" h="${img_h}" fit="contain" sampling="bilinear"/>
+            `
+            for iw in img_frag {
+                body.push(iw)
+            }
         }
-        if img_h < 120.0f32 {
-            img_h = 120.0f32
+        let mut i = 0usize
+        let line_count = doc.lines.len()
+        while i < line_count && i < 400usize {
+            body.push(preview_line_widget(doc.lines[i], theme))
+            i = i + 1usize
         }
-        let img_w = pw - 16.0f32
-        // 预览图用 `ui` DSL 声明：Contain 保持宽高比 + Bilinear 平滑缩放。
-        let img_frag = ui`<image src="${doc.image_path}" w="${img_w}" h="${img_h}" fit="contain" sampling="bilinear"/>`
-        for iw in img_frag {
-            body.push(iw)
+        if body.len() == 0usize {
+            body.push(plain_span_widget("No preview content", theme.muted_foreground, 12.0f32))
         }
+        kids.push(single(ui`
+            <scroll w_fill h_fill overflow_hidden>...${body}</scroll>
+        `))
     }
-    let mut i = 0usize
-    let line_count = doc.lines.len()
-    while i < line_count && i < 400usize {
-        body.push(preview_line_widget(doc.lines[i], theme))
-        i = i + 1usize
-    }
-    if body.len() == 0usize {
-        body.push(plain_span_widget("No preview content", theme.muted_foreground, 12.0f32))
-    }
-    kids.push(single(ui`<scroll w_fill h_fill overflow_hidden>...${body}</scroll>`))
-    return single(ui`<container w="${pw}" h_fill p="8" gap="4" bg="${panel_background(theme)}">...${kids}</container>`)
+    return single(ui`
+        <container w="${pw}" h_fill p="${PREVIEW_PAD}" gap="${PREVIEW_GAP}" bg="${panel_background(theme)}">...${kids}</container>
+    `)
 }

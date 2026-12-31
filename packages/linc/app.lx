@@ -113,6 +113,9 @@ use @view::layout::git_log_panel_height
 use @view::layout::in_sidebar_x
 use @view::layout::island_gap_cursor
 use @view::layout::island_gap_kind
+use @view::layout::preview_divider_center_x
+use @view::layout::preview_divider_hit
+use @view::layout::preview_split_ratio_for_x
 use @view::layout::resize_island_from_drag
 use @view::layout::sidebar_width
 use @view::layout::terminal_panel_height
@@ -131,6 +134,7 @@ use @view::scroll::WHEEL_REGION_SIDEBAR
 use @view::scroll::WHEEL_REGION_EDITOR
 use @view::scroll::WHEEL_REGION_TERMINAL
 use @view::scroll::WHEEL_REGION_GIT_LOG
+use @view::scroll::WHEEL_REGION_PREVIEW
 use @view::git_log::scrollbar::git_log_scrollbar_hit_at
 use @view::git_log::scrollbar::git_log_branch_scrollbar_geom
 use @view::git_log::scrollbar::git_log_commit_scrollbar_geom
@@ -231,6 +235,7 @@ use @palette::PALETTE_PROJECT_REPLACE
 use @palette::PALETTE_QUICK_OPEN
 use @view::panels::image_viewer::image_toolbar_button_at
 use @view::panels::image_viewer::image_viewer_fit_scale
+use @view::panels::preview::preview_body_height
 use @view::panels::palette::palette_input_clear_kind_at
 use @view::panels::palette::palette_input_kind_at
 use @view::panels::palette::palette_panel_contains
@@ -309,6 +314,7 @@ use lxpf::window::MENU_MOD_CTRL
 use lxpf::window::MENU_MOD_SHIFT
 use lxpf::window::menu_end
 use lxpf::window::CURSOR_DEFAULT
+use lxpf::window::CURSOR_RESIZE_HORIZONTAL
 use lxpf::window::window_begin_drag
 use lxpf::window::window_set_movable_current
 use lxpf::window::window_set_cursor_current
@@ -639,6 +645,9 @@ struct LincState {
     click_prev_count: i32,
     scroll_drag_mode: i32,
     scroll_drag_grab: f32,
+    /// 预览分栏分隔线拖拽状态与按下时指针相对分隔线中心的偏移（拖动不跳针）。
+    preview_resize_mode: bool,
+    preview_resize_grab: f32,
     /// 岛间隙拖拽：0=无，1=侧栏宽，2=终端高，3=Git 日志高；起点与起始尺寸用于计算增量。
     island_resize_mode: i32,
     island_resize_down_x: f32,
@@ -1058,6 +1067,10 @@ fn linc_on_tick(st: &mut LincState, now_ms: i64): TickResult {
         let _ = st.ed.set_viewport_lines_keep_scroll(term_lines)
         render_needed = true
     }
+    let pv_h = preview_body_height(&st.ed, st.cur_h as f32)
+    if st.ed.sync_preview_from_editor(pv_h) {
+        render_needed = true
+    }
     let mut wait_ms = 15i64
     if st.ed.has_pending_async_jobs() && wait_ms > 8i64 {
         wait_ms = 8i64
@@ -1105,11 +1118,18 @@ fn linc_on_tick(st: &mut LincState, now_ms: i64): TickResult {
 }
 fn linc_sync_cursor(st: &mut LincState, mx: f32, my: f32) {
     let mut gap_kind = 0i32
-    if st.island_resize_mode == 0i32 && !st.hud_dragging && !st.ed.settings_open && !st.ed.is_palette_open() && !st.ed.global_menu.open && !st.ed.tab_menu.open && !st.ed.editor_menu.open {
+    let mut divider_hover = false
+    if st.island_resize_mode == 0i32 && !st.preview_resize_mode && !st.hud_dragging && !st.ed.settings_open && !st.ed.is_palette_open() && !st.ed.global_menu.open && !st.ed.tab_menu.open && !st.ed.editor_menu.open {
         gap_kind = island_gap_kind(&st.ed, mx, my, st.cur_w as f32, st.cur_h as f32)
+        if gap_kind == 0i32 {
+            divider_hover = preview_divider_hit(&st.ed, mx, my, st.cur_w as f32, st.cur_h as f32)
+        }
     }
     let active_kind = if st.island_resize_mode != 0i32 { st.island_resize_mode } else { gap_kind }
-    let want = island_gap_cursor(active_kind)
+    let mut want = island_gap_cursor(active_kind)
+    if st.preview_resize_mode || divider_hover {
+        want = CURSOR_RESIZE_HORIZONTAL
+    }
     if st.cursor_style == want {
         return
     }
@@ -2078,6 +2098,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             }
         }
         if mkind == MOUSE_DOWN && button == MOUSE_BUTTON_LEFT {
+            st.preview_resize_mode = false
             st.inline_blame_press = false
             st.inline_blame_press_hash = ""
             // 点击查找栏外侧（编辑区/顶栏等）把焦点交回原处，但保留查找栏可见。
@@ -2463,6 +2484,13 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                         }
                         HitTarget::ImageViewer => {
                             st.dragging = false
+                        }
+                        HitTarget::PreviewResize => {
+                            st.dragging = false
+                            st.scroll_drag_mode = 0i32
+                            st.preview_resize_mode = true
+                            st.preview_resize_grab = mx - preview_divider_center_x(&st.ed, cur_w as f32)
+                            changed = true
                         }
                         HitTarget::Welcome(action) => {
                             st.dragging = false
@@ -2930,6 +2958,13 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 let _ = sync_terminal_island(&mut st.ed, ww, hh);
                 changed = true
             }
+        } else if mkind == MOUSE_DRAG && st.preview_resize_mode {
+            let ww = cur_w as f32
+            let new_ratio = preview_split_ratio_for_x(&st.ed, mx - st.preview_resize_grab, ww)
+            if (new_ratio - st.ed.preview_split_ratio).abs() > 0.0001f32 {
+                st.ed.preview_split_ratio = new_ratio
+                changed = true
+            }
         } else if mkind == MOUSE_DRAG && st.scroll_drag_mode != 0i32 {
             if st.scroll_drag_mode == 1i32 {
                 if st.ed.set_scroll_hover(1i32) {
@@ -3103,6 +3138,10 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             if st.island_resize_mode != 0i32 {
                 st.island_resize_mode = 0i32
                 st.ed.island_resize_active = false
+                changed = true
+            }
+            if st.preview_resize_mode {
+                st.preview_resize_mode = false
                 changed = true
             }
             // 内联 blame：只在按下/抬起位移未超过阈值（且拖动中选区未变化）时视为点击，打开并定位提交日志。
@@ -3406,6 +3445,19 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 scrolled = did_scroll
             } else if wheel_region == WHEEL_REGION_EDITOR {
                 scrolled = st.ed.scroll_by_px(v_step as f32, LINE_HEIGHT)
+            } else if wheel_region == WHEEL_REGION_PREVIEW {
+                let pv_h = preview_body_height(&st.ed, cur_h as f32)
+                let did_pv = st.ed.scroll_preview_by_px(v_step as f32, pv_h)
+                if did_pv {
+                    let _ = st.ed.sync_editor_from_preview_scroll()
+                    scrolled = true
+                }
+            }
+        }
+        if wheel_region != WHEEL_REGION_PREVIEW {
+            let pv_h = preview_body_height(&st.ed, cur_h as f32)
+            if st.ed.sync_preview_from_editor(pv_h) {
+                render_needed = true
             }
         }
         // 非 precise 滚轮只启动/延长 glide 动画，真正位移由紧随其后的 tick 推进并出帧；
@@ -3495,6 +3547,8 @@ pub fn run_window(ed: Editor, width: i32, height: i32, x: i32?, y: i32?, boot_ls
         click_prev_count: 0i32,
         scroll_drag_mode: 0i32,
         scroll_drag_grab: 0.0f32,
+        preview_resize_mode: false,
+        preview_resize_grab: 0.0f32,
         island_resize_mode: 0i32,
         island_resize_down_x: 0.0f32,
         island_resize_down_y: 0.0f32,

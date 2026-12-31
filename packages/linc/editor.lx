@@ -254,6 +254,8 @@ use @preview::preview_kind_for_path
 use @preview::PREVIEW_NONE
 use @preview::preview_kind_name
 use @preview::PreviewDoc
+use @preview::PREVIEW_MARKDOWN
+use @preview::PREVIEW_ROW_H
 use @preview::PREVIEW_IMAGE
 use @preview::PREVIEW_OFFICE
 use @preview::PREVIEW_PDF
@@ -1281,6 +1283,12 @@ pub struct Editor {
     /// M6 预览分栏：开关状态与当前文档的派生预览数据。
     pub preview_visible: bool,
     pub preview_doc: PreviewDoc,
+    /// Markdown 预览滚动偏移（逻辑像素，0=顶部）与左右分栏比例（默认 0.5=各占主岛一半）。
+    pub preview_scroll_px: f32,
+    pub preview_split_ratio: f32,
+    /// 最近一次由编辑区同步到预览时的源行号/亚行偏移，避免预览反向同步后被 tick 再次覆盖。
+    pub preview_sync_editor_line: i64,
+    pub preview_sync_editor_frac: f32,
     /// 满页图片查看器的缩放状态：fit=true 时实时适应窗口，否则按 image_zoom 绝对比例显示。
     pub image_zoom_fit: bool,
     pub image_zoom: f32,
@@ -1993,6 +2001,10 @@ impl Editor {
             plugin_action_hover_y: 0.0f32,
             preview_visible: false,
             preview_doc: empty_preview(),
+            preview_scroll_px: 0.0f32,
+            preview_split_ratio: 0.5f32,
+            preview_sync_editor_line: -1i64,
+            preview_sync_editor_frac: 0.0f32,
             image_zoom_fit: true,
             image_zoom: 1.0f32,
             image_view_path: "",
@@ -8224,6 +8236,150 @@ impl Editor {
         return true
     }
 
+    /// Markdown 预览最大纵向滚动偏移（逻辑像素）。
+    fn preview_max_scroll_px(&self, viewport_h: f32): f32 {
+        if !self.preview_visible || self.preview_doc.kind != PREVIEW_MARKDOWN {
+            return 0.0f32
+        }
+        let rows = self.preview_doc.lines.len()
+        let total = (rows as f32) * PREVIEW_ROW_H
+        let mut max_s = total - viewport_h
+        if max_s < 0.0f32 {
+            max_s = 0.0f32
+        }
+        return max_s
+    }
+
+    /// 按逻辑像素增量滚动 Markdown 预览（正数向下），返回是否变化。
+    fn scroll_preview_by_px(&mut self, delta_px: f32, viewport_h: f32): bool {
+        if !self.preview_visible || self.preview_doc.kind != PREVIEW_MARKDOWN || delta_px == 0.0f32 {
+            return false
+        }
+        let max_s = self.preview_max_scroll_px(viewport_h)
+        let mut cur = self.preview_scroll_px
+        if cur < 0.0f32 {
+            cur = 0.0f32
+        }
+        if cur > max_s {
+            cur = max_s
+        }
+        let mut target = cur + delta_px
+        if target < 0.0f32 {
+            target = 0.0f32
+        }
+        if target > max_s {
+            target = max_s
+        }
+        if (target - self.preview_scroll_px).abs() < 0.0001f32 {
+            return false
+        }
+        self.preview_scroll_px = target
+        return true
+    }
+
+    /// 预览滚轮滚动后反向同步编辑区顶行到预览顶部源行，并记录同步标记避免下一 tick 回弹。
+    fn sync_editor_from_preview_scroll(&mut self): bool {
+        if !self.has_active() || self.preview_doc.kind != PREVIEW_MARKDOWN {
+            return false
+        }
+        let rows = self.preview_doc.lines.len()
+        if rows == 0usize {
+            return false
+        }
+        let mut row = (self.preview_scroll_px / PREVIEW_ROW_H).floor() as i64
+        if row < 0i64 {
+            row = 0i64
+        }
+        if row >= rows as i64 {
+            row = (rows as i64) - 1i64
+        }
+        let mut src = -1i64
+        let mut ri = row as usize
+        while ri < rows && src < 0i64 {
+            let sl = self.preview_doc.lines[ri].source_line
+            if sl >= 0i64 {
+                src = sl
+            }
+            ri = ri + 1usize
+        }
+        if src < 0i64 {
+            let mut ri2 = row as usize
+            let mut found = false
+            while ri2 > 0usize && !found {
+                ri2 = ri2 - 1usize
+                let sl = self.preview_doc.lines[ri2].source_line
+                if sl >= 0i64 {
+                    src = sl
+                    found = true
+                }
+            }
+        }
+        if src < 0i64 {
+            return false
+        }
+        let idx = self.workspace.active
+        let h = if self.viewport_lines == 0usize { 1usize } else { self.viewport_lines }
+        let line_count = self.docs[idx].line_count()
+        let max_top = if line_count > h { line_count - h } else { 0usize }
+        let mut top = src as usize
+        if top > max_top {
+            top = max_top
+        }
+        let mut changed = false
+        if self.viewport_top != top || self.viewport_frac_px != 0.0f32 {
+            self.viewport_top = top
+            self.viewport_frac_px = 0.0f32
+            changed = true
+        }
+        self.preview_sync_editor_line = top as i64
+        self.preview_sync_editor_frac = 0.0f32
+        return changed
+    }
+
+    /// 编辑区滚动/跳转后把预览滚到对应源行；返回预览偏移是否变化。
+    fn sync_preview_from_editor(&mut self, viewport_h: f32): bool {
+        if !self.preview_visible || !self.has_active() || self.preview_doc.kind != PREVIEW_MARKDOWN {
+            return false
+        }
+        let rows = self.preview_doc.lines.len()
+        if rows == 0usize {
+            return false
+        }
+        let cur_line = self.viewport_top as i64
+        if self.preview_sync_editor_line == cur_line && (self.preview_sync_editor_frac - self.viewport_frac_px).abs() < 0.01f32 {
+            return false
+        }
+        self.preview_sync_editor_line = cur_line
+        self.preview_sync_editor_frac = self.viewport_frac_px
+        let mut target_row = rows - 1usize
+        let mut i = 0usize
+        let mut found = false
+        while i < rows && !found {
+            let sl = self.preview_doc.lines[i].source_line
+            if sl >= 0i64 && sl >= cur_line {
+                target_row = i
+                found = true
+            }
+            i = i + 1usize
+        }
+        let mut y = (target_row as f32) * PREVIEW_ROW_H
+        if self.viewport_frac_px > 0.0f32 {
+            y = y - (self.viewport_frac_px / 20.0f32) * PREVIEW_ROW_H
+        }
+        let max_s = self.preview_max_scroll_px(viewport_h)
+        if y < 0.0f32 {
+            y = 0.0f32
+        }
+        if y > max_s {
+            y = max_s
+        }
+        if (y - self.preview_scroll_px).abs() < 0.0001f32 {
+            return false
+        }
+        self.preview_scroll_px = y
+        return true
+    }
+
     /// 按逻辑像素增量横向滚动（正数向右看，露出行尾）；偏移钳制到 0..max_scroll。
     fn scroll_horizontal_by(&mut self, delta: i64, max_scroll: i32): bool {
         let mut max_s = max_scroll
@@ -10080,7 +10236,14 @@ impl Editor {
                 }
             }
         }
+        let prev_path = self.preview_doc.source_path
         self.preview_doc = build_preview(path, text, &data[..])
+        if self.preview_doc.source_path != prev_path {
+            // 切换文件时回到预览顶部，并让 tick 按新文档的当前编辑位置重新同步。
+            self.preview_scroll_px = 0.0f32
+            self.preview_sync_editor_line = -1i64
+            self.preview_sync_editor_frac = 0.0f32
+        }
     }
 
     fn image_toolbar_action(&mut self, action: i32, fit_scale: f32): bool {
@@ -10144,6 +10307,8 @@ impl Editor {
             return false
         }
         self.preview_visible = !self.preview_visible
+        self.preview_sync_editor_line = -1i64
+        self.preview_sync_editor_frac = 0.0f32
         if self.preview_visible {
             self.refresh_preview()
             let k = preview_kind_name(self.preview_doc.kind)

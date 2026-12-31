@@ -746,8 +746,8 @@ pub fn image_viewer_active(ed: &Editor): bool {
     return pv.kind == PREVIEW_IMAGE && pv.safe && pv.image_width > 0i64 && pv.image_height > 0i64 && pv.image_path.len() > 0usize
 }
 
-/// 预览分栏宽度：可用宽约 42%，钳制在 180–360，并给编辑区保留至少 260 像素。
-/// 图片查看器已占满编辑区，不再显示右侧预览分栏。
+/// 预览分栏宽度：按主编辑岛可用宽度乘 `Editor.preview_split_ratio`（默认 0.5，即左右各 50%），
+/// 钳制在预览最小 180、编辑区最小 `MAIN_EDITOR_MIN_W`；图片查看器已占满编辑区，不再显示右侧预览分栏。
 pub fn preview_pane_width(ed: &Editor, width: f32): f32 {
     if image_viewer_active(ed) {
         return 0.0f32
@@ -755,21 +755,109 @@ pub fn preview_pane_width(ed: &Editor, width: f32): f32 {
     if !ed.preview_visible || !ed.has_active() || ed.active_welcome() {
         return 0.0f32
     }
-    let mut pw = width * 0.42f32
-    if pw > 360.0f32 {
-        pw = 360.0f32
+    let island = main_island_width(ed, width)
+    let avail = island - SEP_WIDTH
+    if avail < 1.0f32 {
+        return 0.0f32
     }
-    if pw < 180.0f32 {
-        pw = 180.0f32
+    let max_pw = avail - MAIN_EDITOR_MIN_W
+    if max_pw < 120.0f32 {
+        return 0.0f32
     }
-    let maxpw = width - 260.0f32
-    if pw > maxpw {
-        pw = maxpw
+    let mut min_pw = 180.0f32
+    if min_pw > max_pw {
+        min_pw = max_pw
+    }
+    let mut r = ed.preview_split_ratio
+    if r < 0.0f32 {
+        r = 0.0f32
+    }
+    if r > 1.0f32 {
+        r = 1.0f32
+    }
+    let mut pw = avail * r
+    if pw < min_pw {
+        pw = min_pw
+    }
+    if pw > max_pw {
+        pw = max_pw
     }
     if pw < 120.0f32 {
         return 0.0f32
     }
     return pw
+}
+
+/// 把预览分栏比例钳制到合法范围（预览 ≥180 且 ≥120，编辑区 ≥MAIN_EDITOR_MIN_W），返回实际可用比例。
+pub fn clamp_preview_split_ratio(ed: &Editor, width: f32, ratio: f32): f32 {
+    let island = main_island_width(ed, width)
+    let avail = island - SEP_WIDTH
+    if avail < 1.0f32 {
+        return 0.5f32
+    }
+    let max_pw = avail - MAIN_EDITOR_MIN_W
+    if max_pw < 120.0f32 {
+        return 0.5f32
+    }
+    let mut min_pw = 180.0f32
+    if min_pw > max_pw {
+        min_pw = max_pw
+    }
+    let mut r = ratio
+    if r < 0.0f32 {
+        r = 0.0f32
+    }
+    if r > 1.0f32 {
+        r = 1.0f32
+    }
+    let mut pw = avail * r
+    if pw < min_pw {
+        pw = min_pw
+    }
+    if pw > max_pw {
+        pw = max_pw
+    }
+    return pw / avail
+}
+
+/// 预览分栏分隔线中心 x（窗口坐标）；未显示预览时返回窗口宽度。
+pub fn preview_divider_center_x(ed: &Editor, width: f32): f32 {
+    let pw = preview_pane_width(ed, width)
+    if pw <= 0.0f32 {
+        return width
+    }
+    return preview_pane_left(ed, width) - SEP_WIDTH * 0.5f32
+}
+
+/// 分隔线横向命中：中心左右各 5pt 热区，纵向覆盖右岛内容区。
+pub fn preview_divider_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32): bool {
+    if width <= 0.0f32 || height <= 0.0f32 || image_viewer_active(ed) {
+        return false
+    }
+    let pw = preview_pane_width(ed, width)
+    if pw <= 0.0f32 {
+        return false
+    }
+    let cx = preview_divider_center_x(ed, width)
+    if x < cx - 5.0f32 || x > cx + 5.0f32 {
+        return false
+    }
+    return y >= CHROME_H && y <= CHROME_H + main_content_height(ed, height)
+}
+
+/// 按鼠标所在 x（分隔线中心）换算预览分栏比例并钳制。
+pub fn preview_split_ratio_for_x(ed: &Editor, x: f32, width: f32): f32 {
+    if width <= 0.0f32 || !ed.preview_visible {
+        return ed.preview_split_ratio
+    }
+    let island = main_island_width(ed, width)
+    let avail = island - SEP_WIDTH
+    if avail < 1.0f32 {
+        return ed.preview_split_ratio
+    }
+    let right = width - ISLAND_MARGIN
+    let pw = right - x - SEP_WIDTH * 0.5f32
+    return clamp_preview_split_ratio(ed, width, pw / avail)
 }
 
 /// 编辑区窗格右边界（窗口坐标；右岛右缘留 ISLAND_MARGIN，打开预览分栏时再扣预览宽度与分隔线）。

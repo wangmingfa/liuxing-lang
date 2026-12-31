@@ -39,6 +39,7 @@ use @view::layout::island_gap_kind
 use @view::layout::lines_top_for
 use @view::layout::main_content_height
 use @view::layout::main_island_width
+use @view::layout::preview_divider_hit
 use @view::layout::preview_pane_left
 use @view::layout::preview_pane_width
 use @view::layout::sidebar_items_top
@@ -311,6 +312,9 @@ pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window
         if image_viewer_contains(ed, x, y, window_width, window_height) {
             return HitTarget::ImageViewer
         }
+    }
+    if window_width > 0.0f32 && window_height > 0.0f32 && preview_divider_hit(ed, x, y, window_width, window_height) {
+        return HitTarget::PreviewResize
     }
     if window_width > 0.0f32 {
         let pw = preview_pane_width(ed, window_width)
