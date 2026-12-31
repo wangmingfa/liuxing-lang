@@ -2,7 +2,7 @@
 
 <img src="assets/logo-badge.png" width="112" alt="Liuxing logo">
 
-一门系统级编程语言。设计文档 [docs/design/DESIGN.md](docs/design/DESIGN.md)（v0.3），核心语言规范 [docs/design/SPEC-CORE.md](docs/design/SPEC-CORE.md)（v1.53，§17 为诊断码表）。
+一门系统级编程语言。设计文档 [docs/design/DESIGN.md](docs/design/DESIGN.md)（v0.3），核心语言规范 [docs/design/SPEC-CORE.md](docs/design/SPEC-CORE.md)（v1.54，§17 为诊断码表）。
 
 **新手从这里开始：[官方教程](docs/tutorial/00.index.md)**（01 认识语言 → 18 语法速查）；设计专题在 [docs/design/](docs/design/)。
 
@@ -17,6 +17,7 @@ Liuxing 的设计借鉴了 Rust、MoonBit 等语言的优秀理念，也受益�
 - **自动 GC + 确定性清理**：闭包捕获环境、字符串缓冲、`Vec`/`Map`/`Set` 数据缓冲由非移动标记-清除 GC 自动回收（按堆字节预算自适应触发）；需要确定性的场景用 `defer` / `errdefer` 逆序清理。
 - **函数与闭包统一**：普通函数与闭包同一套类型与调用语法，捕获全自动，`fn` 可协变成 `fn mut`。
 - **trait + 泛型单态化**：trait 声明/实现/默认方法/继承/关联类型齐全（支持跨模块同名 trait、trait 泛型参数 `trait Convert<T>`、方法自身泛型参数 `fn m<U>(...)` 与方法 `async`/`blocking` 修饰，实参贯通 impl/约束/父 trait/trait object，同一类型可实现同一泛型 trait 的多个实参实例并按实参/返回类型消歧），`dyn Trait` 借用胖指针与拥有式 trait object（`dyn Trait`/`Box<dyn Trait>`，`Box::new` 装箱与 vtable 析构），带 `async fn` 的 trait 也可作为 trait object 调用异步方法并 `.await`；支持 `&dyn A + B` 多 trait object 交集（含 `&mut`、拥有式、`Box`、`Vec` 与向上强转）；内建 `IntoIterator` 具备 `type Item; fn into_iter(&self): Iter<Self::Item>` 协议，用户类型 `impl` 后可 `for x in f`，也可作为 `&dyn IntoIterator<Item = T>` 迭代；泛型在调用点单态化成具体 C 类型，运行时零开销。
+- **泛型 `async fn`**：泛型自由异步函数与泛型 `impl` 目标的异步方法按实参单态化生成状态机，支持 `.await`、真挂起、`spawn`/`with_timeout` 与 `raise E`；trait 声明中方法自身带泛型参数的异步方法与内建容器上的异步方法仍报 LX0301。
 - **错误处理三通道**：`T raise E` 可恢复错误（自动上抛、`raise`/`or` 就地处理、`raise?` 多态）+ 可选值 `T?` + `?` 传播 + `catch` 运行时 panic 边界；旧的 `Result<T,E>`/`Result::Ok`/`Result::Err` 已退役并报 `LX0358`，静默丢弃可选值会告警。
 - **惰性迭代器链**：`v.iter().map(f).filter(g).take(3)` 一路链式接下去，句柄是小结构、可复制。
 - **模块系统 v2**：目录即模块树、`@` 包根、全路径符号键、跨模块重名、`use ... as`、`lx.toml [deps]` 本地路径 / git 仓库依赖 + `lx.lock` 锁定。

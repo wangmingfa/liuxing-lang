@@ -1,0 +1,172 @@
+// 泛型 `async fn` 与泛型 impl 的 async 方法回归：
+// - 泛型自由 async fn（无真实挂起 / yield_now / 多类型参数 / 元组返回 / raise）
+// - 泛型 impl 目标的 async 固有方法（静态关联、&self、&mut self、self）
+// - 固有 impl 方法自身泛型 + 泛型目标上的泛型方法（静态/实例）
+// - 泛型 impl 目标的 async trait impl 与默认 async 方法回落
+// - 泛型 async fn 里通过泛型约束调用 async 方法（泛型约束静态分派 + await）
+// - spawn 任务体、with_timeout 与泛型 async 调用组合
+// 运行：lx run tests/core/generic_async.lx
+
+async fn id<T>(x: T): T {
+    x
+}
+
+async fn delayed<T>(x: T): T {
+    yield_now().await
+    x
+}
+
+async fn pair<T, U>(a: T, b: U): (T, U) {
+    yield_now().await
+    (a, b)
+}
+
+async fn fail<T>(e: T): i32 raise T {
+    yield_now().await
+    raise e
+}
+
+async fn ok_raise<T>(x: T): T raise str {
+    yield_now().await
+    x
+}
+
+struct Boxed<T> { v: T }
+
+impl<T> Boxed<T> {
+    async fn make(v: T): Boxed<T> {
+        yield_now().await
+        Boxed { v: v }
+    }
+
+    async fn get(&self): T {
+        yield_now().await
+        self.v
+    }
+
+    async fn set(&mut self, v: T) {
+        yield_now().await
+        self.v = v
+    }
+
+    async fn put<U>(self, other: U): (T, U) {
+        yield_now().await
+        (self.v, other)
+    }
+
+    async fn join<U>(a: T, b: U): (T, U) {
+        yield_now().await
+        (a, b)
+    }
+}
+
+struct Holder { n: i64 }
+
+impl Holder {
+    async fn echo<U>(&self, x: U): U {
+        yield_now().await
+        x
+    }
+
+    async fn tag<U: Display>(&self, x: U): str {
+        yield_now().await
+        `${self.n}:${x}`
+    }
+}
+
+trait Fetch<T> {
+    async fn fetch(&self): T
+    async fn twice(&self): T {
+        let a: T = self.fetch().await
+        let b: T = self.fetch().await
+        a
+    }
+}
+
+struct Wrap<U> { v: U }
+
+impl<U> Fetch<U> for Wrap<U> {
+    async fn fetch(&self): U {
+        yield_now().await
+        self.v
+    }
+}
+
+trait Tag {
+    async fn tag(&self): i64 {
+        sleep(1).await
+        77
+    }
+}
+
+impl<T> Tag for Boxed<T> {}
+
+async fn fetch_bound<C: Fetch<i64>>(c: &C): i64 {
+    let a = c.fetch().await
+    a + 1
+}
+
+async fn slow<T>(x: T): T {
+    sleep(5).await
+    x
+}
+
+async fn main() {
+    let a = id(1).await
+    println(a)
+    let b = delayed("hi").await
+    println(b)
+
+    let tup = pair("a", 7).await
+    println(tup.0)
+    println(tup.1)
+
+    let ok = ok_raise("yes").await or { let _ = e; "err" }
+    println(ok)
+    let failed = fail("bad").await or { let _ = e; 5 }
+    println(failed)
+
+    let mut bx = Boxed::make(10).await
+    let v1 = bx.get().await
+    println(v1)
+    bx.set(20).await
+    let v2 = bx.get().await
+    println(v2)
+
+    let bt = Boxed { v: 3 }
+    let tagged = bt.tag().await
+    println(tagged)
+
+    let tup2 = bx.put("z").await
+    println(tup2.0)
+    println(tup2.1)
+
+    let tup3 = Boxed::join(1, 2.5).await
+    println(tup3.0)
+    println(tup3.1)
+
+    let h = Holder { n: 9 }
+    let e = h.echo("ok").await
+    println(e)
+    let tag = h.tag(4).await
+    println(tag)
+
+    let w = Wrap { v: 11i64 }
+    let got = fetch_bound(&w).await
+    println(got)
+    let twice = w.twice().await
+    println(twice)
+
+    let timed = with_timeout(1i64, slow("no")).await or { let _ = e; "timed" }
+    println(timed)
+
+    task_group {
+        let th = spawn {
+            let q = Boxed::make(42).await
+            let r = q.get().await
+            r
+        }
+        let out = th.await
+        println(out)
+    }
+}

@@ -6,7 +6,7 @@
 //! - 泛型约束分派到 async/blocking 方法
 //! - `blocking fn` trait 声明/impl/默认体、泛型约束与 trait object 调用
 //! - 负向：async/blocking 修饰不一致（LX0257）、同时标 async+blocking（LX0302）、
-//!   泛型 async 方法/泛型 impl（LX0301）、异步方法对象安全（LX0264）、
+//!   trait 声明的泛型 async 方法（LX0301）、异步方法对象安全（LX0264）、
 //!   async 上下文调用 blocking trait 方法（E0520）
 
 use std::path::PathBuf;
@@ -132,20 +132,6 @@ fn main() {}
     let stderr = check_diag("generic-async", generic_async);
     assert!(stderr.contains("LX0301"), "stderr：{stderr}");
     assert!(stderr.contains("泛型 `async fn f`"), "stderr：{stderr}");
-
-    let generic_impl = "\
-trait Fetcher { async fn fetch(&self): i64 }
-struct W<T> { v: T }
-impl<T> Fetcher for W<T> { async fn fetch(&self): i64 { 1 } }
-fn main() {}
-";
-    let stderr = check_diag("generic-impl", generic_impl);
-    assert!(stderr.contains("LX0301"), "stderr：{stderr}");
-    assert_eq!(
-        stderr.matches("LX0301").count(),
-        1,
-        "不应重复报错：{stderr}"
-    );
 }
 
 #[test]

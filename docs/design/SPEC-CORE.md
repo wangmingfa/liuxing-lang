@@ -1,5 +1,7 @@
 # Liuxing 核心语言规范：语法与类型系统
 
+v1.54（泛型 `async fn` 与泛型 `impl` 的 `async` 方法落地：泛型自由函数按实参单态化为独立状态机/poll，泛型 `impl` 目标的固有/关联/自身泛型 async 方法及 async trait impl/默认 async 方法按实例登记并延迟生成 poll；泛型 async 调用返回替换后的 `Future<T>`，支持 `.await`、真挂起、`spawn`/`with_timeout`、`raise E`；trait 声明中方法自身带类型参数的 async 方法、内建类型（含 `Vec`/`Map`/`Set`）上的 async 方法仍报 `LX0301`。新增 `tests/core/generic_async.lx` 与 `crates/lx/tests/generic_async.rs`（5 例含 `--split` 与负向诊断），教程 19、trait 异步方法设计稿同步）
+
 v1.53（同一类型支持实现同一泛型 trait 的多个实参实例：`impl Convert<i64> for X` 与 `impl Convert<str> for X` 可共存，方法身份按 `(目标类型, trait 实例键, 方法名)` 区分；具体调用按实参类型 probe 选择，无参方法按期望返回类型消歧，多候选均匹配报 `LX0262`，同一实例重复实现报 `LX0231`；默认方法体绑定当前实例并支持父 trait 方法回落，泛型约束多实例、`&dyn Trait<...>` vtable、泛型 impl 模板与泛型 trait 的泛型方法按完整实参键分派；泛型 trait 实例符号追加 `__tr_<实例键>`，fcache 格式扩 Lowered::MethodTrait 并升至 `LXFEC012`/`LXFEZ012`；新增 `tests/core/trait_multi_instance.lx` 与 `crates/lx/tests/trait_multi_instance.rs`，教程 12、trait 泛型设计稿、SPEC 与 `22.reference.md` 同步）
 
 v1.52（泛型 `struct`/`enum` 具体实例与元组结构体可作 `Map`/`Set` 键：`#[derive(Eq, Hash)]` 支持带泛型参数的类型与元组结构体，自动并入 `T: Eq` / `T: Hash` 界限；trait 满足判定按具体实例键与泛型 impl 参数界限核对，`hash`/`eq` 单态化按实例生成；元组结构体支持位置构造 `Pair(a, b)` 与合法 C 字段名 `f0`/`f1` 映射，泛型枚举具名字段变体构造支持从期望类型/字段初值推断；Copy 声明校验允许泛型参数字段（具体实例按实参可复制性校验键资格）；新增/更新 `map_hash`、`derive` 回归测试与教程 8/12/21、`22.reference.md` 同步）
@@ -568,7 +570,7 @@ impl Display for i32 {
 
 13. trait 方法自身的泛型参数（v1.03）：trait 方法声明可写 `fn m<U: Bound>(&self, x: U): U`，impl 方法类型参数按位置对应（允许改名），个数不一致或缺少 trait 要求的约束报 `LX0257`；方法类型参数不能与 trait 参数或 impl 目标泛型参数重名（`LX0231`）。方法签名可同时使用 trait 参数与方法参数（`Pair<T, U>`），trait 实例化只替换 trait 参数；默认泛型方法在具体目标与泛型 impl 目标上按调用点单态化。调用点沿用泛型方法推断（无 turbofish），方法泛型 bounds 里未知 trait / 约束不满足报 `LX0249`。带泛型方法的 trait 不满足对象安全：`&dyn` / `&mut dyn` / 拥有式 `dyn` / `Box<dyn>` 报 `LX0264`；泛型约束 `T: Trait` 的静态分派仍支持。边界：不支持默认类型参数与显式 turbofish；`async`/`blocking` 修饰见第 14 条。
 
-14. trait 方法 `async` / `blocking`（v1.04；trait object 支持见 v1.06）：trait 方法声明/impl/默认体支持在 `fn` 前写 `async` 或 `blocking`，impl 修饰必须与 trait 一致（`LX0257`），两者同时标记报 `LX0302`。`async fn` trait 方法返回 Future，可带默认异步体（`.await` 其他方法）；默认 async 方法体支持 trait 泛型参数与关联类型 `Self::Out` 按实例替换，具体目标单态化；泛型约束 `C: Trait` 的静态分派可调用 async 方法。`blocking fn` 是同步方法的运行时策略标记：async 上下文直接调用报 `E0520`，默认体、泛型约束分派与 trait object 调用均支持（blocking 方法满足对象安全）。带 `async fn` 的 trait 可作为 trait object：`&dyn` / `&mut dyn` / 拥有式 `dyn` / `Box<dyn>` 调用异步方法返回 `Future<T>` 并可 `.await`（沿用既有状态机边界：语句位置可挂起、`yield_now()` 真挂起、嵌套 `E0408`、非 async 上下文 `E0404`）；dyn vtable 异步槽返回擦除后的 `lx_future *`，具体实现生成构造 Future 的 shim；支持同步/异步/blocking 混用、多实现类型、默认 async 方法、trait 泛型参数、关联类型绑定与父 trait 向上强转；`&mut self` 异步方法仍只能经 `&mut dyn` 调用（`LX0204`）。对象安全不再因 async 方法报 `LX0264`；泛型方法仍报 `LX0264`；泛型 async 方法、泛型 impl 目标上的 async trait 方法、内建类型 async 方法沿用 `LX0301`（§16 v0 限制）。
+14. trait 方法 `async` / `blocking`（v1.04；trait object 支持见 v1.06）：trait 方法声明/impl/默认体支持在 `fn` 前写 `async` 或 `blocking`，impl 修饰必须与 trait 一致（`LX0257`），两者同时标记报 `LX0302`。`async fn` trait 方法返回 Future，可带默认异步体（`.await` 其他方法）；默认 async 方法体支持 trait 泛型参数与关联类型 `Self::Out` 按实例替换，具体目标单态化；泛型约束 `C: Trait` 的静态分派可调用 async 方法。`blocking fn` 是同步方法的运行时策略标记：async 上下文直接调用报 `E0520`，默认体、泛型约束分派与 trait object 调用均支持（blocking 方法满足对象安全）。带 `async fn` 的 trait 可作为 trait object：`&dyn` / `&mut dyn` / 拥有式 `dyn` / `Box<dyn>` 调用异步方法返回 `Future<T>` 并可 `.await`（沿用既有状态机边界：语句位置可挂起、`yield_now()` 真挂起、嵌套 `E0408`、非 async 上下文 `E0404`）；dyn vtable 异步槽返回擦除后的 `lx_future *`，具体实现生成构造 Future 的 shim；支持同步/异步/blocking 混用、多实现类型、默认 async 方法、trait 泛型参数、关联类型绑定与父 trait 向上强转；`&mut self` 异步方法仍只能经 `&mut dyn` 调用（`LX0204`）。对象安全不再因 async 方法报 `LX0264`；泛型方法仍报 `LX0264`；trait 声明中方法自身带类型参数的泛型 async 方法、内建类型（含 `Vec`/`Map`/`Set`）上的 async 方法沿用 `LX0301`；泛型 impl 目标上的 async trait 方法与默认 async 方法已支持（v1.54，与泛型自由 async fn、泛型 impl 固有 async 方法一并开放）。
 
 ## 4.4 类型等价与转换
 
@@ -1565,7 +1567,7 @@ Source → Lexer → Parser → AST
 | LX0262 | 泛型参数的多个约束都声明了同名方法或同名关联类型（或 `&dyn Trait` 的多个父 trait 声明同名方法），无法确定调用/投影目标 | §4.3 第 9 条 / 第 10 条 |
 | LX0263 | `dyn Trait` 的 trait 未定义，或是不支持 trait object 的内建 trait（支持 `Display`/`Eq`/`Hash`/`Ord`/`IntoIterator`，其余内建 trait 仍报此码） | §4.3 第 10 条 |
 | LX0264 | trait 不满足对象安全（接收者不是 `&self`/`&mut self`、签名含裸 `Self`、声明了泛型方法、父 trait 不满足），或 `dyn Trait` 重复绑定同名关联类型 | §4.3 第 10 条 / 第 13 条 / 第 14 条 |
-| LX0301 | `async` 方法暂不支持泛型 async 方法、泛型 impl 目标或内建类型（trait 方法沿用 §16 v0 口径） | §16.1 / §4.3 第 14 条 |
+| LX0301 | `async` 方法暂不支持 trait 声明中方法自身带类型参数的泛型 async 方法，以及内建类型（含 `Vec`/`Map`/`Set`）上的 async 方法（v1.54 起泛型 async fn 与泛型 impl async 方法已支持） | §16.1 / §4.3 第 14 条 |
 | LX0302 | `async` 与 `blocking` 同时标记 | §17.5 / §4.3 第 14 条 |
 | E0520 | async 上下文直接调用 blocking 方法（含 blocking trait 方法） | §17.5 / §4.3 第 14 条 |
 | LX0260 | 不支持自由函数 `len(x)`，要求改用 `x.len()` | §11.2 |

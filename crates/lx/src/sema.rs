@@ -3985,24 +3985,21 @@ impl Checker {
                         }
                     }
                     for m in &b.methods {
-                        if m.is_async {
-                            let unsupported = if !m.generics.is_empty() || !tgens.is_empty() {
-                                Some("泛型 impl / 泛型 async 方法")
-                            } else if !matches!(target, Ty::Named { .. }) {
-                                Some("内建类型上的 async 方法")
-                            } else {
-                                None
-                            };
-                            if let Some(what) = unsupported {
-                                self.err_at(
-                                    "LX0301",
-                                    format!(
-                                        "`async fn {}` 暂不支持{what}（§16 v0 仅支持非泛型用户类型 impl）",
-                                        m.name
-                                    ),
-                                    m.span,
-                                );
-                            }
+                        let builtin_target = builtin_impl_key(&target).is_some()
+                            || matches!(
+                                &target,
+                                Ty::Named { name, .. }
+                                    if matches!(name.as_str(), "Vec" | "Map" | "Set")
+                            );
+                        if m.is_async && builtin_target {
+                            self.err_at(
+                                "LX0301",
+                                format!(
+                                    "`async fn {}` 暂不支持内建类型上的 async 方法（§16 v0 仅支持用户类型 impl）",
+                                    m.name
+                                ),
+                                m.span,
+                            );
                         }
                         let own_generics = generic_names(&m.generics);
                         let mut generics = own_generics.clone();
@@ -6361,13 +6358,6 @@ impl Checker {
                 f.span,
             );
         }
-        if f.is_async && !f.generics.is_empty() {
-            self.err_at(
-                "LX0301",
-                format!("泛型 `async fn {}` 暂未实现（§16 v0）", f.name),
-                f.span,
-            );
-        }
         if f.is_async && f.is_blocking {
             self.err_at(
                 "LX0302",
@@ -6579,7 +6569,7 @@ impl Checker {
         }
         let saved_async = self.cur_async_fn.take();
         let saved_awaits = std::mem::take(&mut self.await_points);
-        let async_key = if f.is_async && f.generics.is_empty() {
+        let async_key = if f.is_async {
             Some(match &impl_target {
                 Some(t) => format!("method@{}@{}", t.render(), f.name),
                 None => f.name.clone(),
@@ -17727,6 +17717,10 @@ impl Checker {
                             ),
                         );
                     }
+                    if !info.generics.is_empty() {
+                        let ret = self.check_generic_call(info, &params, &actual, callee, args);
+                        return Ty::Future(Box::new(ret));
+                    }
                     if let Some(info) = callee_fn.as_ref() {
                         self.note_async_effect(&info.err);
                     }
@@ -23225,13 +23219,6 @@ impl Checker {
             .unwrap_or_default();
         let mut provided: HashSet<String> = HashSet::new();
         for (mname, tsig) in &sigs {
-            if tsig.is_async && !tgens.is_empty() && !b.methods.iter().any(|m| m.name == *mname) {
-                self.err_at(
-                    "LX0301",
-                    format!("泛型 impl 上的 async trait 方法 `{mname}` 暂不支持（§16 v0）"),
-                    tsig.span,
-                );
-            }
             for g in &tsig.generics {
                 if tgens.contains(&g.name) {
                     self.err_at(
@@ -29587,7 +29574,7 @@ fn main() { println(1) }
     }
 
     #[test]
-    fn async_method_rejected_on_generic_impl() {
+    fn async_method_accepted_on_generic_impl() {
         let src = r#"
 struct S<T> { v: T }
 impl S<T> {
@@ -29595,8 +29582,7 @@ impl S<T> {
 }
 fn main() { println(1) }
 "#;
-        let got = codes(src);
-        assert!(got.contains(&"LX0301"), "{got:?}");
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
     }
 
     #[test]

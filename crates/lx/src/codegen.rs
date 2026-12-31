@@ -746,6 +746,14 @@ pub struct Codegen {
     async_method_subst: HashMap<String, HashMap<String, CTy>>,
     /// trait 默认 async 方法体单态化时的关联类型绑定（按 stem 索引）
     async_method_assoc: HashMap<String, HashMap<String, CTy>>,
+    /// 泛型异步方法实例投影绑定（按 stem 索引）
+    async_method_proj: HashMap<String, HashMap<(String, String), CTy>>,
+    /// 泛型异步方法实例所属切分单元（按 stem 索引；普通方法回落到 unit_key）
+    async_method_units: HashMap<String, String>,
+    /// 泛型 async fn 实例的类型替换表（按实例名索引）
+    async_fn_inst_subst: HashMap<String, HashMap<String, CTy>>,
+    /// 泛型 async fn 实例的 trait 投影绑定（按实例名索引）
+    async_fn_inst_proj: HashMap<String, HashMap<(String, String), CTy>>,
     /// 正在生成 poll 的异步方法（防递归）
     poll_gen_stack: HashSet<String>,
     /// dyn trait object 异步方法 shim 定义：(C 符号名, 定义文本)。依赖 poll env
@@ -2659,6 +2667,10 @@ fn generate_inner_full(
         suspending_fn_decls: HashMap::new(),
         async_method_subst: HashMap::new(),
         async_method_assoc: HashMap::new(),
+        async_method_proj: HashMap::new(),
+        async_method_units: HashMap::new(),
+        async_fn_inst_subst: HashMap::new(),
+        async_fn_inst_proj: HashMap::new(),
         poll_gen_stack: HashSet::new(),
         dyn_async_shims: Vec::new(),
         sm: None,
@@ -25782,20 +25794,31 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
     /// 在 bodies 生成前调用（poll 形态的调用点要查 poll_cache）。
     fn compute_suspending(&mut self, prog: &Program) {
         let mut edges: HashMap<String, Vec<String>> = HashMap::new();
+        let mut susp: std::collections::HashSet<String> = std::collections::HashSet::new();
         for item in &prog.items {
             if let Item::Fn(f) = item {
-                if f.is_async && self.fns.contains_key(&f.name) {
+                let registered = if f.generics.is_empty() {
+                    self.fns.contains_key(&f.name)
+                } else {
+                    self.generic_fns.contains_key(&f.name)
+                };
+                if f.is_async && registered {
                     let mut callees = Vec::new();
                     if let Some(body) = &f.body {
                         collect_suspend_block(body, &mut callees);
                         collect_handle_await_stmts(&body.stmts, &mut callees);
                     }
                     edges.insert(f.name.clone(), callees);
-                    self.suspending_fn_decls.insert(f.name.clone(), f.clone());
+                    if f.generics.is_empty() {
+                        self.suspending_fn_decls.insert(f.name.clone(), f.clone());
+                    } else {
+                        // 泛型 async fn 按实参单态化后统一走状态机形态：类型实参
+                        // 可能决定被调方法是否真挂起，保守按挂起编译并传染调用者。
+                        susp.insert(f.name.clone());
+                    }
                 }
             }
         }
-        let mut susp: std::collections::HashSet<String> = std::collections::HashSet::new();
         loop {
             let mut changed = false;
             for (caller, callees) in &edges {
@@ -25839,7 +25862,11 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
             .items
             .iter()
             .filter_map(|item| match item {
-                Item::Fn(f) if f.is_async && self.suspending_fns.contains(&f.name) => {
+                Item::Fn(f)
+                    if f.is_async
+                        && f.generics.is_empty()
+                        && self.suspending_fns.contains(&f.name) =>
+                {
                     Some(f.name.clone())
                 }
                 _ => None,
@@ -25875,7 +25902,17 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
             );
             return;
         }
-        let src = self.gen_async_poll(&f);
+        let saved_subst = self.subst.clone();
+        let saved_proj = self.subst_proj.clone();
+        if let Some(st) = self.async_fn_inst_subst.get(name) {
+            self.subst = st.clone();
+        }
+        if let Some(pr) = self.async_fn_inst_proj.get(name) {
+            self.subst_proj = pr.clone();
+        }
+        let src = self.gen_async_poll(name, &f);
+        self.subst = saved_subst;
+        self.subst_proj = saved_proj;
         self.poll_gen_stack.remove(name);
         let p_slots = self.poll_slots.get(name).copied().unwrap_or(0);
         self.poll_cache.insert(name.to_string(), (src, p_slots));
@@ -25900,6 +25937,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         // 生成 poll 期间临时挂上该方法的替换表与绑定，结束后恢复。
         let saved_subst = self.subst.clone();
         let saved_assoc = self.assoc_cty.clone();
+        let saved_proj = self.subst_proj.clone();
         if let Some(extra) = self.async_method_subst.get(stem).cloned() {
             for (k, v) in extra {
                 self.subst.insert(k, v);
@@ -25908,9 +25946,13 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         if let Some(assoc) = self.async_method_assoc.get(stem).cloned() {
             self.assoc_cty = assoc;
         }
+        if let Some(proj) = self.async_method_proj.get(stem).cloned() {
+            self.subst_proj = proj;
+        }
         let src = self.gen_async_poll_method(&m, stem, &key, tr_ns.as_deref());
         self.subst = saved_subst;
         self.assoc_cty = saved_assoc;
+        self.subst_proj = saved_proj;
         self.poll_gen_stack.remove(stem);
         let p_slots = self.poll_slots.get(stem).copied().unwrap_or(0);
         self.poll_cache.insert(stem.to_string(), (src, p_slots));
@@ -25958,15 +26000,15 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
     /// suspending async fn 的 poll 状态机形态：env = 参数 + `_state` + `_pK`
     /// 内层引用槽 + 提升局部量；语句级挂起点切成 `switch(e->_state)` 的
     /// case（fallthrough 顺序执行）。普通 C 函数 `lx_{name}` 不再生成。
-    fn gen_async_poll(&mut self, f: &FnDecl) -> String {
-        let sig = self.fns[&f.name].clone();
+    fn gen_async_poll(&mut self, name: &str, f: &FnDecl) -> String {
+        let sig = self.fns[name].clone();
         let pnames: Vec<Option<String>> = f.params.iter().map(|p| p.name.clone()).collect();
         // poll 预生成发生在函数体循环之前，`cur_unit` 还是初值；这里按被生成
-        // 函数的模块键挂上，poll 内部生成的闭包 / 任务体 / typedef 才能归到
-        // 正确的切分单元，而不是全部落进包根。
+        // 函数的模板名挂上模块键，poll 内部生成的闭包 / 任务体 / typedef 才能
+        // 归到正确的切分单元（泛型实例名带 `__实参`，不能直接喂给 unit_key）。
         let saved_unit = self.cur_unit.clone();
         self.cur_unit = unit_key(&f.name).to_string();
-        let out = self.gen_async_poll_key(f, &f.name, sig.ret, &sig.params, pnames, None);
+        let out = self.gen_async_poll_key(f, name, sig.ret, &sig.params, pnames, None);
         self.cur_unit = saved_unit;
         out
     }
@@ -25992,7 +26034,11 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
             .map(|p| p.name.clone())
             .collect();
         let saved_unit = self.cur_unit.clone();
-        self.cur_unit = unit_key(key).to_string();
+        self.cur_unit = self
+            .async_method_units
+            .get(stem)
+            .cloned()
+            .unwrap_or_else(|| unit_key(key).to_string());
         let out = self.gen_async_poll_key(m, stem, sig.ret, &sig.params, pnames, recv);
         self.cur_unit = saved_unit;
         out
@@ -28087,7 +28133,16 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
             return ("0".into(), None);
         };
         if p.len() == 2 {
-            if let Some(sig) = self.methods.get(&(p[0].clone(), p[1].clone())).cloned()
+            let sig = self
+                .methods
+                .get(&(p[0].clone(), p[1].clone()))
+                .cloned()
+                .or_else(|| {
+                    let prefix =
+                        self.instantiate_generic_assoc(&p[0], &p[1], args, base.span, None)?;
+                    self.methods.get(&(prefix, p[1].clone())).cloned()
+                });
+            if let Some(sig) = sig
                 && sig.is_async
                 && matches!(sig.self_kind, SelfKind::Static)
             {
@@ -28163,21 +28218,39 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         ) {
             return self.async_net_future_expr(&name, args, base.span);
         }
+        if let Some(f) = self.generic_fns.get(&name).cloned() {
+            let mut vals = Vec::new();
+            for a in args {
+                vals.push(self.expr(a));
+            }
+            let tys: Vec<Option<CTy>> = vals.iter().map(|(_, t)| t.clone()).collect();
+            let map = self.infer_generic(&f, &tys, None);
+            for g in &f.generics {
+                if !map.contains_key(&g.name) {
+                    self.err(
+                        "LX0252",
+                        format!("无法从参数推断泛型函数 `{name}` 的类型实参 `{}`", g.name),
+                        base.span,
+                    );
+                    return ("0".into(), None);
+                }
+            }
+            let Some(cname) = self.instantiate_generic(&name, &map, base.span) else {
+                return ("0".into(), None);
+            };
+            let sig = self.fns[&cname].clone();
+            let mut arg_code = Vec::new();
+            for (i, (a, (x, at))) in args.iter().zip(vals.into_iter()).enumerate() {
+                let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
+                let x = self.closure_arg(a, x, &at, &want);
+                arg_code.push((want, x));
+            }
+            return self.emit_async_fn_future(&cname, &sig, arg_code, base.span);
+        }
         let Some(sig) = self.fns.get(&name).cloned() else {
             self.err("LX0250", format!("未知函数 `{name}`"), base.span);
             return ("0".into(), None);
         };
-        // 第二批：被调 async fn 可能排在调用者之后，按需先落地它的 poll。
-        self.ensure_async_fn_poll(&name);
-        let Some((_, p_slots)) = self.poll_cache.get(&name).cloned() else {
-            self.err(
-                "LX0251",
-                format!("`{name}` 会真挂起但没有 poll 形态（传染不一致）"),
-                base.span,
-            );
-            return ("0".into(), None);
-        };
-        let ret = sig.ret.clone();
         // 参数求值（期望类型先交给实参）
         let mut arg_code = Vec::new();
         for (i, a) in args.iter().enumerate() {
@@ -28186,35 +28259,123 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
             let x = self.closure_arg(a, x, &at, &want);
             arg_code.push((want, x));
         }
-        if self.split {
-            let values: Vec<String> = arg_code.iter().map(|(_, x)| x.clone()).collect();
-            if let Some(code) = self.split_async_start_expr(&name, values) {
-                return (code, Some(CTy::Future(Box::new(ret))));
+        self.emit_async_fn_future(&name, &sig, arg_code, base.span)
+    }
+
+    /// 用已求值的实参构造 async fn 调用的匿名 Future（非泛型调用与泛型
+    /// 单态化实例共用；真挂起走 poll 状态机，否则走 M6 同步 trampoline）。
+    fn emit_async_fn_future(
+        &mut self,
+        name: &str,
+        sig: &FnSig,
+        arg_code: Vec<(CTy, String)>,
+        span: Span,
+    ) -> (String, Option<CTy>) {
+        let ret = sig.ret.clone();
+        if self.suspending_fns.contains(name) {
+            self.ensure_async_fn_poll(name);
+            let Some((_, p_slots)) = self.poll_cache.get(name).cloned() else {
+                self.err(
+                    "LX0251",
+                    format!("`{name}` 会真挂起但没有 poll 形态（传染不一致）"),
+                    span,
+                );
+                return ("0".into(), None);
+            };
+            if self.split {
+                let values: Vec<String> = arg_code.iter().map(|(_, x)| x.clone()).collect();
+                if let Some(code) = self.split_async_start_expr(name, values) {
+                    return (code, Some(CTy::Future(Box::new(ret))));
+                }
             }
+            let env_name = format!("lx_fe_{name}");
+            let mut inits = String::new();
+            for (i, (_, x)) in arg_code.iter().enumerate() {
+                let _ = writeln!(inits, "    _e->f{i} = {x};");
+            }
+            let mut p_nulls = String::new();
+            for k in 0..p_slots {
+                let _ = writeln!(p_nulls, "    _e->_p{k} = (void *)0;");
+            }
+            let mut flag_nulls = String::new();
+            for fname in self.poll_flags.get(name).cloned().unwrap_or_default() {
+                let _ = writeln!(flag_nulls, "    _e->{fname} = 0;");
+            }
+            let ret_size_c = if ret == CTy::Unit {
+                "sizeof(lx_future)".to_string()
+            } else {
+                format!("sizeof(lx_future) + sizeof({})", ret.c())
+            };
+            let code = format!(
+                "__extension__ ({{\n    {env_name} *_e = ({env_name} *)lx_gc_alloc(sizeof({env_name}));\n    lx_gc_keep((void *)_e);\n{inits}    _e->_state = 0;\n{p_nulls}{flag_nulls}    lx_future *_f = (lx_future *)lx_gc_alloc({ret_size_c});\n    lx_gc_keep((void *)_f);\n    _f->fn = &lx_{name}_poll;\n    _f->env = (void *)_e;\n    _f->cancelled = 0;\n    _f->cancel = &lx_{name}_cancel;\n    _f;\n}})"
+            );
+            return (code, Some(CTy::Future(Box::new(ret))));
         }
-        let env_name = format!("lx_fe_{name}");
-        let mut inits = String::new();
-        for (i, (_, x)) in arg_code.iter().enumerate() {
-            let _ = writeln!(inits, "    _e->f{i} = {x};");
-        }
-        let mut p_nulls = String::new();
-        for k in 0..p_slots {
-            // M10：_pK 槽可能是 anonymous Future，也可能是句柄（lx_task_handle*），
-            // 构造端统一用空指针字面量清槽（隐式转换，两种槽型都合法）
-            let _ = writeln!(p_nulls, "    _e->_p{k} = (void *)0;");
-        }
-        // §5.1：env 由 lx_gc_alloc 分配，不清零；标志必须显式置 0
-        let mut flag_nulls = String::new();
-        for fname in self.poll_flags.get(&name).cloned().unwrap_or_default() {
-            let _ = writeln!(flag_nulls, "    _e->{fname} = 0;");
-        }
-        let ret_size_c = if ret == CTy::Unit {
+        let id = self.next_lambda_id();
+        let scope = self.split_scope_prefix();
+        let tramp = format!("lx_async_tramp_{scope}{id}");
+        let ret_is_unit = ret == CTy::Unit;
+        let env_layout = sig
+            .params
+            .iter()
+            .enumerate()
+            .map(|(i, t)| format!("{} f{};", t.c(), i))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let (env_alloc, env_ptr) = if sig.params.is_empty() {
+            (String::new(), "(void *)0".to_string())
+        } else {
+            let inits = arg_code
+                .iter()
+                .enumerate()
+                .map(|(i, (_, x))| format!("    _e{id}->f{i} = {x};"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            (
+                format!(
+                    "typedef struct {{ {env_layout} }} _fe{id};\n    _fe{id} *_e{id} = (_fe{id} *)lx_gc_alloc(sizeof(_fe{id}));\n    lx_gc_keep((void *)_e{id});\n{inits}\n"
+                ),
+                format!("(void *)_e{id}"),
+            )
+        };
+        let ret_c = self.c_val(&ret);
+        let ret_size_c = if ret_is_unit {
             "sizeof(lx_future)".to_string()
         } else {
-            format!("sizeof(lx_future) + sizeof({})", ret.c())
+            format!("sizeof(lx_future) + sizeof({ret_c})")
         };
         let code = format!(
-            "__extension__ ({{\n    {env_name} *_e = ({env_name} *)lx_gc_alloc(sizeof({env_name}));\n    lx_gc_keep((void *)_e);\n{inits}    _e->_state = 0;\n{p_nulls}{flag_nulls}    lx_future *_f = (lx_future *)lx_gc_alloc({ret_size_c});\n    lx_gc_keep((void *)_f);\n    _f->fn = &lx_{name}_poll;\n    _f->env = (void *)_e;\n    _f->cancelled = 0;\n    _f->cancel = &lx_{name}_cancel;\n    _f;\n}})"
+            "__extension__ ({{\n    lx_future *_f{id} = (lx_future *)lx_gc_alloc({ret_size_c});\n    lx_gc_keep((void *)_f{id});\n{env_alloc}    _f{id}->fn = &{tramp};\n    _f{id}->env = {env_ptr};\n    _f{id}->cancelled = 0;\n    _f{id}->cancel = (void (*)(void *))0;\n    _f{id};\n}})"
+        );
+        let call_args = if sig.params.is_empty() {
+            String::new()
+        } else {
+            sig.params
+                .iter()
+                .enumerate()
+                .map(|(i, _)| format!("a->f{i}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let body = if ret_is_unit {
+            format!(
+                "    typedef struct {{ {env_layout} }} _ft{id};\n    _ft{id} *a = (_ft{id} *)env;\n    lx_{name}({call_args});\n    (void)ret;\n    return 0;\n"
+            )
+        } else {
+            let retc = self.c_val(&ret);
+            let wb = if self.needs_root(&ret) {
+                "    lx_gc_wb_region(ret, sizeof(_r));\n"
+            } else {
+                ""
+            };
+            format!(
+                "    typedef struct {{ {env_layout} }} _ft{id};\n    _ft{id} *a = (_ft{id} *)env;\n    {retc} _r = lx_{name}({call_args});\n    if (ret) {{ memcpy(ret, &_r, sizeof(_r)); }}\n{wb}    return 0;\n"
+            )
+        };
+        self.push_lambda(
+            tramp.clone(),
+            format!("int {tramp}(void *env, void *ret, void *w)"),
+            body,
         );
         (code, Some(CTy::Future(Box::new(ret))))
     }
@@ -30605,7 +30766,7 @@ static void __N___clear(__N__ *m) {
         };
         if ok {
             self.methods.insert(
-                (prefix.to_string(), mstorage),
+                (prefix.to_string(), mstorage.clone()),
                 MethodSig {
                     self_ty: self_ty.clone(),
                     sym: sym.to_string(),
@@ -30616,11 +30777,33 @@ static void __N___clear(__N__ *m) {
                     is_async: f.is_async,
                 },
             );
-            let unit = format!("*inst:ty:{prefix}");
-            let saved_unit = std::mem::replace(&mut self.cur_unit, unit.clone());
-            let body = self.gen_method(prefix, sym, &self_cty, f, trait_ns);
-            self.cur_unit = saved_unit;
-            self.mono_bodies.push((unit, body));
+            if f.is_async {
+                let stem = format!("{}_{}", sym, f.name);
+                self.async_method_decls.insert(
+                    stem.clone(),
+                    (
+                        prefix.to_string(),
+                        f.clone(),
+                        trait_ns.map(|s| s.to_string()),
+                    ),
+                );
+                self.async_method_subst
+                    .insert(stem.clone(), self.subst.clone());
+                self.async_method_proj
+                    .insert(stem.clone(), self.subst_proj.clone());
+                if !self.assoc_cty.is_empty() {
+                    self.async_method_assoc
+                        .insert(stem.clone(), self.assoc_cty.clone());
+                }
+                self.async_method_units
+                    .insert(stem, unit_key(&base_key).to_string());
+            } else {
+                let unit = format!("*inst:ty:{prefix}");
+                let saved_unit = std::mem::replace(&mut self.cur_unit, unit.clone());
+                let body = self.gen_method(prefix, sym, &self_cty, f, trait_ns);
+                self.cur_unit = saved_unit;
+                self.mono_bodies.push((unit, body));
+            }
         }
 
         self.subst = saved_subst;
@@ -31322,6 +31505,20 @@ static void __N___clear(__N__ *m) {
         let sig = FnSig { params, ret };
         self.instantiated.insert(cname.clone());
         self.fns.insert(cname.clone(), sig.clone());
+        if f.is_async {
+            // 泛型 async 实例：不生成同步体，后续按需由 ensure_async_fn_poll
+            // 用保存的替换表生成状态机 poll。
+            self.async_fns.insert(cname.clone());
+            self.suspending_fns.insert(cname.clone());
+            self.suspending_fn_decls.insert(cname.clone(), f.clone());
+            self.async_fn_inst_subst
+                .insert(cname.clone(), self.subst.clone());
+            self.async_fn_inst_proj
+                .insert(cname.clone(), self.subst_proj.clone());
+            self.subst = saved;
+            self.subst_proj = saved_proj;
+            return Some(cname);
+        }
         self.fn_order.push(cname.clone());
         // 实例不属于任何源码模块：按实例符号落独立细化单元，里面的闭包 / 任务体一起走。
         let unit = format!("*inst:fn:{cname}");
@@ -39088,7 +39285,11 @@ static void __N___clear(__N__ *m) {
                         self.instantiate_generic_assoc(&p[0], &p[1], args, callee.span, None)
                     {
                         if let Some(sig) = self.methods.get(&(prefix, p[1].clone())).cloned() {
-                            return Some(sig.ret);
+                            return Some(if sig.is_async {
+                                CTy::Future(Box::new(sig.ret))
+                            } else {
+                                sig.ret
+                            });
                         }
                     }
                     let g = self.generic_enums.get(&p[0]).cloned()?;
@@ -39127,13 +39328,19 @@ static void __N___clear(__N__ *m) {
                                 return None;
                             }
                         }
-                        let Some(rt) = f.ret.as_ref() else {
-                            return Some(CTy::Unit);
+                        let out = if let Some(rt) = f.ret.as_ref() {
+                            let saved = std::mem::replace(&mut self.subst, map);
+                            let out = self.cty_of(rt);
+                            self.subst = saved;
+                            out
+                        } else {
+                            Some(CTy::Unit)
                         };
-                        let saved = std::mem::replace(&mut self.subst, map);
-                        let out = self.cty_of(rt);
-                        self.subst = saved;
-                        return out;
+                        return if f.is_async {
+                            out.map(|t| CTy::Future(Box::new(t)))
+                        } else {
+                            out
+                        };
                     }
                     match n.as_str() {
                         "print" | "println" | "assert" | "assert_eq" | "panic" => Some(CTy::Unit),
@@ -47558,6 +47765,11 @@ static void __N___clear(__N__ *m) {
                 let x = self.closure_arg(a, x, &at, &want);
                 items.push((x, want));
             }
+            if self.async_fns.contains(&cname) {
+                let arg_code: Vec<(CTy, String)> =
+                    items.into_iter().map(|(x, want)| (want, x)).collect();
+                return self.emit_async_fn_future(&cname, &sig, arg_code, span);
+            }
             let out = self.gen_call_with_rooted_args(&format!("lx_{cname}"), &items, &sig.ret);
             return (out, Some(sig.ret));
         }
@@ -48196,6 +48408,12 @@ static void __N___clear(__N__ *m) {
                 if let Some(prefix) =
                     self.instantiate_generic_assoc(&p[0], &p[1], args, span, expected.as_ref())
                 {
+                    if let Some(sig) = self.methods.get(&(prefix.clone(), p[1].clone())).cloned()
+                        && sig.is_async
+                        && matches!(sig.self_kind, SelfKind::Static)
+                    {
+                        return Some(self.emit_async_assoc_future(&sig, &p[1], args, span));
+                    }
                     return Some(self.emit_assoc(&prefix, &p[1], args, span));
                 }
             }
