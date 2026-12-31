@@ -166,7 +166,8 @@ fn top_action_hit_at(x: f32, y: f32, left: f32, width: f32): bool {
     if width <= 0.0f32 {
         return false
     }
-    return x >= left && x < left + TOP_ACTION_SIZE && y >= TOP_ACTION_TOP && y < TOP_ACTION_TOP + TOP_ACTION_SIZE
+    // 横向命中按按钮实际宽度（图文模式为图标+文字整块热区），不能固定成 24pt 图标宽。
+    return x >= left && x < left + width && y >= TOP_ACTION_TOP && y < TOP_ACTION_TOP + TOP_ACTION_SIZE
 }
 
 /// 右上角设置按钮命中（窗口坐标，全局顶栏最右；简洁模式口径）。

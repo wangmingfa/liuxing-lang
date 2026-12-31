@@ -609,7 +609,10 @@ use linc::view::scroll::editor_scroll_height
 use linc::view::chrome::status::STATUS_SIDE_PAD
 use linc::view::chrome::status::status_terminal_hit
 use linc::view::layout::top_settings_hit
+use linc::view::layout::top_settings_hit_ed
 use linc::view::layout::top_settings_left
+use linc::view::layout::top_settings_left_ed
+use linc::view::layout::top_settings_w
 use linc::view::layout::top_debug_warn_hit
 use linc::view::layout::top_debug_warn_left
 use linc::view::layout::top_run_hit
@@ -7356,6 +7359,26 @@ fn check_top_actions_and_hud_hover() {
     assert(top_settings_left(w) == w - TOP_ACTION_MARGIN - TOP_ACTION_SIZE)
     assert(top_run_left(w) == top_settings_left(w) - TOP_ACTION_GAP - TOP_ACTION_SIZE)
     assert(top_hud_right(&ed) == TOP_ACTION_MARGIN + TOP_ACTION_SIZE + TOP_ACTION_GAP)
+
+    // 图文模式设置按钮：整块「图标+文字」宽度都可命中/悬停，hover 文字区域也有背景反馈。
+    ed.ui_mode = "labeled"
+    let lw = top_settings_w(&ed)
+    let sl = top_settings_left_ed(&ed, w)
+    assert(lw > TOP_ACTION_SIZE && sl == w - TOP_ACTION_MARGIN - lw)
+    let label_x = sl + lw - 4.0f32
+    assert(top_settings_hit_ed(&ed, label_x, top_y, w))
+    assert(chrome_hover_at_window(&ed, label_x, top_y, w) == CHROME_HOVER_SETTINGS)
+    match hit_test_in_height(&ed, label_x, top_y, w, h) {
+        HitTarget::TopSettings => {},
+        _ => assert(false),
+    }
+    let labeled_base = render_frame(&ed, w, h, 1.0f32)
+    assert(ed.set_chrome_hover(CHROME_HOVER_SETTINGS))
+    let labeled_hover = render_frame(&ed, w, h, 1.0f32)
+    let lb_off = (((top_y as i64) * (w as i64) + ((sl + lw - 6.0f32) as i64)) * 4i64) as usize
+    assert(labeled_hover.pixels[lb_off] != labeled_base.pixels[lb_off] || labeled_hover.pixels[lb_off + 1usize] != labeled_base.pixels[lb_off + 1usize] || labeled_hover.pixels[lb_off + 2usize] != labeled_base.pixels[lb_off + 2usize])
+    assert(ed.set_chrome_hover(0i32))
+    ed.ui_mode = "simple"
 
     // 切到 .sh：运行按钮出现，位于设置按钮左侧且互不重叠；点击命中 TopRun。
     let _ = ed.open_text("/tmp/top-actions-run.sh", "#!/bin/sh\necho hi\n")

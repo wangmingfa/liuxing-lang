@@ -244,7 +244,7 @@ pub fn build_global_bar_window(ed: &Editor, theme: &Theme, width: f32, x_shift: 
     let mut sk: Vec<Widget> = Vec::new()
     sk.push(single(ui`<icon src="gear" size="${if labeled { 18.0f32 } else { 15.0f32 }}" text_color="${settings_color}"/>`))
     if labeled {
-        sk.push(icon_label_widget("设置", settings_color, 11.5f32))
+        sk.push(icon_label_widget("设置", settings_color, 13.0f32))
     }
     kids.push(single(ui`<container direction="row" absolute left="${settings_left}" top="${TOP_ACTION_TOP}" w="${settings_w}" h="${TOP_ACTION_SIZE}" justify_center items_center gap="${if labeled { 4.0f32 } else { 0.0f32 }}" rounded="6" bg="${settings_bg}">...${sk}</container>`))
     if top_run_visible(ed) {
@@ -259,7 +259,7 @@ pub fn build_global_bar_window(ed: &Editor, theme: &Theme, width: f32, x_shift: 
         let mut rk: Vec<Widget> = Vec::new()
         rk.push(single(ui`<icon src="play" size="${if labeled { 18.0f32 } else { 15.0f32 }}" text_color="${run_color}"/>`))
         if labeled {
-            rk.push(icon_label_widget("运行", run_color, 11.5f32))
+            rk.push(icon_label_widget("运行", run_color, 13.0f32))
         }
         kids.push(single(ui`<container direction="row" absolute left="${run_left}" top="${TOP_ACTION_TOP}" w="${run_w}" h="${TOP_ACTION_SIZE}" justify_center items_center gap="${if labeled { 4.0f32 } else { 0.0f32 }}" rounded="6" bg="${run_bg}">...${rk}</container>`))
     }
