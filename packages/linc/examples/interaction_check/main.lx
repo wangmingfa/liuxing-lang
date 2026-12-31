@@ -5773,7 +5773,10 @@ fn check_preview_integration() {
     }
     assert(has_added)
 
-    // PNG 文件预览（含图像组件渲染路径）与 HTML 不安全降级。
+    // PNG 文件预览（含图像组件渲染路径）与 HTML 不安全降级：
+    // 关闭预览后单独打开图片，应自动打开预览分栏而不是停在空白正文区。
+    assert(ed.shortcut_ex(true, false, false, true, 'v'))
+    assert(!ed.preview_visible)
     let _ = ed.open_file(png_path) or { let _ = e; panic("open failed") }
     assert(ed.preview_visible && ed.preview_doc.kind == PREVIEW_IMAGE && ed.preview_doc.image_width == 3i64)
     assert(ed.docs[ed.workspace.active].binary_preview)

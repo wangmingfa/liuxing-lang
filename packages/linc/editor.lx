@@ -2327,6 +2327,9 @@ impl Editor {
                         let _ = sftp_read_bytes(&mut self.remote, abs) or { let _ = e; let empty: Vec<u8> = Vec::new(); empty }
                         {
                             let doc = Document::new_binary_preview(abs)
+                            // 二进制预览文件没有可编辑正文，打开时自动显示右侧预览分栏，
+                            // 否则标签只会显示空白占位行。
+                            self.preview_visible = true
                             let idx = self.add_loaded(doc)
                             self.status = "Preview only (remote) " + abs
                             return idx
@@ -2353,6 +2356,8 @@ impl Editor {
                     let _ = read_bytes(path) or { let _ = e; let empty: Vec<u8> = Vec::new(); empty }
                     {
                         let doc = Document::new_binary_preview(path)
+                        // 图片/PDF/Office 等二进制预览文档正文为空，打开时自动打开预览分栏。
+                        self.preview_visible = true
                         let idx = self.add_loaded(doc)
                         self.status = "Preview only " + path
                         return idx
@@ -2892,6 +2897,10 @@ impl Editor {
             self.find.cache_valid = false
             let find_select = self.find.focus != FIND_FOCUS_NONE
             let _ = self.find_bar_sync(false, find_select)
+        }
+        if self.docs[index].binary_preview {
+            // 切回图片/PDF/Office 等二进制预览标签时也要显示预览，避免只剩空白正文区。
+            self.preview_visible = true
         }
         if self.preview_visible {
             self.refresh_preview()
