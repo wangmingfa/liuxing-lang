@@ -755,6 +755,8 @@ pub enum ExprKind {
         prefix: String,
         raw: String,
         content_start: usize,
+        /// 是否来自至少三个反引号的原始围栏（``prefix```...``` `）
+        raw_fence: bool,
     },
 }
 

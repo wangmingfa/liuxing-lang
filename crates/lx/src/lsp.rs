@@ -550,11 +550,16 @@ fn template_inner_token_groups(tokens: &[Token]) -> Vec<Vec<Token>> {
             raw,
             content_start,
             prefix,
+            raw_fence,
             ..
         } = &t.tok
         else {
             continue;
         };
+        // 原始围栏（code 基座）不做 `${...}` 插值，里面的 `${}` 是代码原文。
+        if *raw_fence {
+            continue;
+        }
         let dsl = prefix.is_some();
         let bytes = raw.as_bytes();
         let mut i = 0usize;
@@ -883,6 +888,7 @@ fn config_completion_items(
                 for (v, d) in [
                     ("str", "纯字符串模板，不校验内容"),
                     ("xml", "XML 子集语法，按节点表校验标签"),
+                    ("code", "原始围栏内嵌源码，校验语法并产出 str"),
                 ] {
                     push_cfg_item(&mut out, &mut seen, &vprefix, v, CK_KEYWORD, d);
                 }
@@ -895,6 +901,11 @@ fn config_completion_items(
                         "多个根（str 基座按 sep 切分；xml 按标签/文本），产物 Vec<T>",
                     ),
                 ] {
+                    push_cfg_item(&mut out, &mut seen, &vprefix, v, CK_KEYWORD, d);
+                }
+            }
+            "language" => {
+                for (v, d) in [("lx", "内嵌 lx 源码（当前唯一支持的语言）")] {
                     push_cfg_item(&mut out, &mut seen, &vprefix, v, CK_KEYWORD, d);
                 }
             }
@@ -958,11 +969,12 @@ fn config_completion_items(
     for k in keys {
         let detail = match *k {
             "prefix" => "DSL 前缀名（如 sql / form）",
-            "base" => "基座语法：str 或 xml",
+            "base" => "基座语法：str、xml 或 code",
             "roots" => "根形态：single（单根，产物 T）| fragment（多根，产物 Vec<T>）",
             "sep" => "str 基座 + fragment：顶层根分隔符（如 \";\"）",
-            "render" => "str 基座：把拼好的字符串交给该函数（可选；fragment 时逐段调用）",
+            "render" => "str/code 基座：把拼好的字符串交给该函数（可选；str fragment 时逐段调用）",
             "text_render" => "XML 基座：文本子节点渲染函数（默认 text）",
+            "language" => "code 基座的内嵌语言（当前只支持 lx，默认 lx）",
             "tag" => "XML 基座：允许的标签名",
             "attrs" => "XML 基座：该标签允许的属性名白名单（字符串数组，可选）",
             _ => "",

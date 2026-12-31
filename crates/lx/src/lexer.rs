@@ -34,6 +34,8 @@ pub enum Tok {
         content_start: usize,
         dedent: bool,
         prefix: Option<String>,
+        /// 至少三个反引号的原始围栏（`code```...``` `）：内容原样保留，无转义、无插值。
+        raw_fence: bool,
     },
     Char(char),
     /// `b'x'`：单字节字面量，值域 `0..=255`，类型 `u8`。
@@ -510,7 +512,15 @@ impl Lexer<'_, '_> {
         let is_ident = text != "_" && keyword(text).is_none();
         if self.peek() == Some(b'`') && is_ident {
             let prefix = text.to_string();
-            self.template_lit(start, false, Some(prefix));
+            let mut fence = 1usize;
+            while self.peek_at(fence) == Some(b'`') {
+                fence += 1;
+            }
+            if fence >= 3 {
+                self.raw_template_lit(start, fence, Some(prefix));
+            } else {
+                self.template_lit(start, false, Some(prefix));
+            }
             return;
         }
         let tok = if text == "_" {
@@ -701,6 +711,7 @@ impl Lexer<'_, '_> {
                 content_start,
                 dedent: false,
                 prefix: None,
+                raw_fence: false,
             },
             start,
         );
@@ -765,6 +776,71 @@ impl Lexer<'_, '_> {
                 content_start,
                 dedent,
                 prefix,
+                raw_fence: false,
+            },
+            start,
+        );
+    }
+
+    /// 原始围栏字面量：`prefix```...``` `（至少 3 个反引号）。
+    ///
+    /// 内容不做反斜杠转义、不解析 `${...}` 插值；紧跟开围栏的一个换行和紧贴闭围栏前
+    /// 的最后一个换行/缩进空白不计入正文。调用时 `self.pos` 停在第一个反引号上。
+    fn raw_template_lit(&mut self, start: usize, fence_len: usize, prefix: Option<String>) {
+        self.pos += fence_len;
+        // 跳过开围栏后的第一个换行，方便多行代码直接顶格书写
+        if self.peek() == Some(b'\r') && self.peek_at(1) == Some(b'\n') {
+            self.pos += 2;
+        } else if self.peek() == Some(b'\n') {
+            self.pos += 1;
+        }
+        let content_start = self.base + self.pos;
+        let mut raw = String::new();
+        let mut closed = false;
+        while let Some(b) = self.peek() {
+            if b == b'`' {
+                let mut run = 0usize;
+                while self.peek_at(run) == Some(b'`') {
+                    run += 1;
+                }
+                if run >= fence_len {
+                    self.pos += run;
+                    closed = true;
+                    break;
+                }
+                for _ in 0..run {
+                    raw.push('`');
+                }
+                self.pos += run;
+                continue;
+            }
+            let (c, len) = self.next_char();
+            raw.push(c);
+            self.pos += len;
+        }
+        if !closed {
+            let span = self.sp(start, self.pos);
+            self.diags
+                .push(Diag::new("LX0003", "原始围栏字符串没有闭合", span));
+        } else {
+            // 去掉紧贴闭围栏前的最后一个换行（以及其所在行的缩进空白）
+            if let Some(nl) = raw.rfind('\n') {
+                let tail = &raw[nl + 1..];
+                if tail.chars().all(|c| c == ' ' || c == '\t' || c == '\r') {
+                    raw.truncate(nl);
+                    if raw.ends_with('\r') {
+                        raw.pop();
+                    }
+                }
+            }
+        }
+        self.add(
+            Tok::Template {
+                raw,
+                content_start,
+                dedent: false,
+                prefix,
+                raw_fence: true,
             },
             start,
         );

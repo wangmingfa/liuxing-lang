@@ -799,6 +799,7 @@ impl<'a> Enc<'a> {
                 prefix,
                 raw,
                 content_start,
+                raw_fence,
             } => {
                 self.u8(36);
                 self.str(prefix);
@@ -806,6 +807,7 @@ impl<'a> Enc<'a> {
                 // `content_start` 是展开源码里的绝对偏移；解析缓存按文件复用，
                 // 必须存成相对表达式起点的位移，命中时再按当前展开坐标还原。
                 self.usize(content_start.saturating_sub(e.span.start));
+                self.bool(*raw_fence);
             }
             ExprKind::Raise(x) => {
                 self.u8(37);
@@ -1588,6 +1590,7 @@ impl<'a> Dec<'a> {
                 prefix: self.str()?,
                 raw: self.str()?,
                 content_start: span.start.saturating_add(self.usize()?),
+                raw_fence: self.bool()?,
             },
             37 => ExprKind::Raise(Box::new(self.expr()?)),
             _ => return None,

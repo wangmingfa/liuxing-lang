@@ -138,7 +138,7 @@ fn unregistered_prefix_reports_lx0361_with_message_and_position() {
         "文案缺少前缀名：\n{stderr}"
     );
     assert!(
-        stderr.contains("内置前缀目前只有 `xml` 与 `ui`"),
+        stderr.contains("内置前缀目前只有 `xml`、`ui` 与 `code`"),
         "文案缺少内置前缀提示：\n{stderr}"
     );
     assert!(

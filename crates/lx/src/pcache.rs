@@ -74,7 +74,8 @@ impl Session {
     fn file_key(&self, path: &str, src: &str) -> String {
         let mut h = Fnv64::new();
         // v2: `ExprKind::Dsl.content_start` 从绝对偏移改为相对表达式起点的位移。
-        h.feed_str("lx-frontend-parse-v2");
+        // v3: `ExprKind::Dsl` 新增 `raw_fence`（code 原始围栏）。
+        h.feed_str("lx-frontend-parse-v3");
         h.feed_str(&self.binary_id);
         h.feed_str(path);
         h.feed_str(src);

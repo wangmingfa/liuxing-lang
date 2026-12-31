@@ -3318,6 +3318,7 @@ impl Parser<'_, '_> {
                 content_start,
                 dedent,
                 prefix,
+                raw_fence,
             } => {
                 let sp = self.span();
                 self.bump();
@@ -3327,6 +3328,7 @@ impl Parser<'_, '_> {
                             prefix,
                             raw,
                             content_start,
+                            raw_fence,
                         },
                         sp,
                     )),

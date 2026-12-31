@@ -40,16 +40,24 @@ use crate::paths;
 pub const CONFIG_FILE: &str = "lx.dsl.toml";
 
 /// 内置前缀（不可在配置里覆盖）。
-pub const BUILTIN_PREFIXES: &[&str] = &["xml", "ui"];
+pub const BUILTIN_PREFIXES: &[&str] = &["xml", "ui", "code"];
 
 /// 配置里 `[[dsl]]` 允许的键（LSP 补全用）。
-pub const KEY_DSL: &[&str] = &["prefix", "base", "roots", "sep", "render", "text_render"];
+pub const KEY_DSL: &[&str] = &[
+    "prefix",
+    "base",
+    "roots",
+    "sep",
+    "render",
+    "text_render",
+    "language",
+];
 
 /// 配置里 `[[dsl.node]]` 允许的键（LSP 补全用）。
 pub const KEY_NODE: &[&str] = &["tag", "render", "attrs"];
 
 /// `base` 允许的取值（LSP 补全用）。
-pub const BASE_VALUES: &[&str] = &["str", "xml"];
+pub const BASE_VALUES: &[&str] = &["str", "xml", "code"];
 
 /// `roots` 允许的取值（LSP 补全用）。
 pub const ROOTS_VALUES: &[&str] = &["single", "fragment"];
@@ -62,6 +70,8 @@ pub enum DslBase {
     Str,
     /// XML 子集：按编译器内建的 XML 语法解析，标签必须在 `[[dsl.node]]` 里登记。
     Xml,
+    /// 内嵌源码：原始文本，经对应语言后端做语法检查与格式化后产出 `str`。
+    Code,
 }
 
 /// XML 基座允许的根形态。
@@ -99,6 +109,8 @@ pub struct DslEntry {
     pub text_render: String,
     /// `base = "xml"` 时允许的标签表。
     pub nodes: Vec<DslNode>,
+    /// `base = "code"` 时的内嵌语言；当前只支持 `"lx"`（默认也是 `"lx"`）。
+    pub language: String,
 }
 
 /// 解析后的 `lx.dsl.toml`。
@@ -165,10 +177,11 @@ impl DslConfig {
                 Some((v, sp)) => match v.as_str() {
                     "str" => Some((DslBase::Str, sp)),
                     "xml" => Some((DslBase::Xml, sp)),
+                    "code" => Some((DslBase::Code, sp)),
                     _ => {
                         diags.push(Diag::new(
                             "LX0366",
-                            format!("未知的 `base` 取值 `{v}`：目前只支持 `str` 与 `xml`"),
+                            format!("未知的 `base` 取值 `{v}`：目前只支持 `str`、`xml` 与 `code`"),
                             sp,
                         ));
                         None
@@ -182,6 +195,7 @@ impl DslConfig {
             let Some((base, _)) = base_v else {
                 continue;
             };
+            let roots_span = raw.roots.as_ref().map(|(_, sp)| *sp).unwrap_or(header);
             let roots = match raw.roots {
                 Some((v, sp)) => match v.as_str() {
                     "single" => Roots::Single,
@@ -197,6 +211,46 @@ impl DslConfig {
                     }
                 },
                 None => Roots::Single,
+            };
+
+            if base == DslBase::Code && roots != Roots::Single {
+                diags.push(Diag::new(
+                    "LX0366",
+                    "`base = \"code\"` 目前只支持 `roots = \"single\"`：整段代码产出单个 `str`",
+                    roots_span,
+                ));
+                bad = true;
+            }
+
+            let language = match &raw.language {
+                Some((v, sp)) => {
+                    if v.trim().is_empty() {
+                        diags.push(Diag::new("LX0366", "`language` 不能为空", *sp));
+                        bad = true;
+                        "lx".to_string()
+                    } else if base != DslBase::Code {
+                        diags.push(Diag::new(
+                            "LX0366",
+                            "`language` 只用于 `base = \"code\"`",
+                            *sp,
+                        ));
+                        bad = true;
+                        "lx".to_string()
+                    } else if v != "lx" {
+                        diags.push(Diag::new(
+                            "LX0366",
+                            format!(
+                                "暂不支持的内嵌语言 `{v}`：`base = \"code\"` 目前只支持 `language = \"lx\"`"
+                            ),
+                            *sp,
+                        ));
+                        bad = true;
+                        "lx".to_string()
+                    } else {
+                        v.clone()
+                    }
+                }
+                None => "lx".to_string(),
             };
 
             let sep = match &raw.sep {
@@ -275,10 +329,11 @@ impl DslConfig {
                         diags.push(Diag::new("LX0366", "`text_render` 不能为空", sp));
                         bad = true;
                         "text".to_string()
-                    } else if base == DslBase::Str {
+                    } else if base == DslBase::Str || base == DslBase::Code {
+                        let bn = if base == DslBase::Str { "str" } else { "code" };
                         diags.push(Diag::new(
                             "LX0366",
-                            "`base = \"str\"` 不支持 `text_render`：str 基座不解析标签",
+                            format!("`base = \"{bn}\"` 不支持 `text_render`：该基座不解析标签"),
                             sp,
                         ));
                         bad = true;
@@ -301,11 +356,12 @@ impl DslConfig {
             };
 
             let mut nodes: Vec<DslNode> = Vec::new();
-            if !raw.nodes.is_empty() && base == DslBase::Str {
+            if !raw.nodes.is_empty() && base != DslBase::Xml {
                 for n in &raw.nodes {
+                    let bn = if base == DslBase::Str { "str" } else { "code" };
                     diags.push(Diag::new(
                         "LX0366",
-                        "`base = \"str\"` 不支持 `[[dsl.node]]`：str 基座不校验标签",
+                        format!("`base = \"{bn}\"` 不支持 `[[dsl.node]]`：该基座不解析标签"),
                         n.span,
                     ));
                 }
@@ -430,6 +486,7 @@ impl DslConfig {
                 render,
                 text_render,
                 nodes,
+                language,
             });
         }
 
@@ -696,6 +753,7 @@ struct RawDsl {
     sep: Option<(String, Span)>,
     render: Option<(String, Span)>,
     text_render: Option<(String, Span)>,
+    language: Option<(String, Span)>,
     nodes: Vec<RawNode>,
 }
 
@@ -893,7 +951,7 @@ fn scan(text: &str) -> (RawConfig, Vec<Diag>) {
         let cur = out.entries.last_mut().expect("section implies entry");
         if section == 1 {
             match key.as_str() {
-                "prefix" | "base" | "roots" | "sep" | "render" | "text_render" => {
+                "prefix" | "base" | "roots" | "sep" | "render" | "text_render" | "language" => {
                     let s = match val.kind {
                         TomlKind::Str(s) => s,
                         other => {
@@ -913,6 +971,7 @@ fn scan(text: &str) -> (RawConfig, Vec<Diag>) {
                         "sep" => &mut cur.sep,
                         "render" => &mut cur.render,
                         "text_render" => &mut cur.text_render,
+                        "language" => &mut cur.language,
                         _ => unreachable!(),
                     };
                     if slot.is_some() {
@@ -929,7 +988,7 @@ fn scan(text: &str) -> (RawConfig, Vec<Diag>) {
                 _ => {
                     diags.push(Diag::new(
                         "LX0366",
-                        format!("`[[dsl]]` 里不支持的键 `{key}`（可用：prefix、base、roots、sep、render、text_render）"),
+                        format!("`[[dsl]]` 里不支持的键 `{key}`（可用：prefix、base、roots、sep、render、text_render、language）"),
                         key_span,
                     ));
                     cur.has_errors = true;

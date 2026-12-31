@@ -389,7 +389,7 @@ fn package_scope_does_not_leak_config_to_siblings() {
         "缺前缀名：\n{stderr}"
     );
     assert!(
-        stderr.contains("内置前缀目前只有 `xml` 与 `ui`"),
+        stderr.contains("内置前缀目前只有 `xml`、`ui` 与 `code`"),
         "缺内置前缀提示：\n{stderr}"
     );
     assert!(

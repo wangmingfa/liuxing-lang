@@ -25,7 +25,9 @@ use crate::diagnostics::{Diag, Span};
 use crate::dslcfg::{DslBase, DslConfig, DslEntry, DslNode, DslScopes, Roots};
 use crate::lexer::lex_at;
 use crate::module::SourceMap;
-use crate::parser::{parse_expr_tokens, template_expr_end, template_parts};
+use crate::parser::{
+    parse_expr_tokens, parse_program_items_raw, template_expr_end, template_parts,
+};
 
 /// 全程序展开（无配置）：内置 `xml`/`ui` 可用，其它前缀报 `LX0361`。
 pub fn expand(prog: Program, diags: &mut Vec<Diag>) -> Program {
@@ -226,12 +228,21 @@ fn expand_one(e: Expr, cx: &mut Ctx) -> Expr {
         prefix,
         raw,
         content_start,
+        raw_fence,
     } = e.kind
     else {
         return e;
     };
     match prefix.as_str() {
         "xml" => {
+            if raw_fence {
+                cx.diags.push(Diag::new(
+                    "LX0362",
+                    "原始反引号围栏只用于 `code` 基座 DSL，`xml` 请使用单反引号模板",
+                    span,
+                ));
+                return unit_expr(span);
+            }
             let mut p = XmlParser {
                 raw: &raw,
                 base: content_start,
@@ -246,19 +257,65 @@ fn expand_one(e: Expr, cx: &mut Ctx) -> Expr {
                 Err(()) => unit_expr(span),
             }
         }
-        "ui" => expand_ui(&raw, content_start, span, cx),
+        "ui" => {
+            if raw_fence {
+                cx.diags.push(Diag::new(
+                    "LX0362",
+                    "原始反引号围栏只用于 `code` 基座 DSL，`ui` 请使用单反引号模板",
+                    span,
+                ));
+                return unit_expr(span);
+            }
+            expand_ui(&raw, content_start, span, cx)
+        }
+        "code" => expand_code_dsl(&raw, content_start, span, raw_fence, None, "lx", cx),
         _ => {
             let cfg = cx.cfg.at(span.start);
             if let Some(entry) = cfg.entry(&prefix) {
                 match entry.base {
-                    DslBase::Str => expand_str_dsl(&raw, content_start, span, entry, cx),
-                    DslBase::Xml => expand_cfg_xml(&raw, content_start, span, entry, cx),
+                    DslBase::Str => {
+                        if raw_fence {
+                            cx.diags.push(Diag::new(
+                                "LX0362",
+                                format!(
+                                    "原始反引号围栏只用于 `code` 基座 DSL，`{}` 是 str 基座",
+                                    entry.prefix
+                                ),
+                                span,
+                            ));
+                            return unit_expr(span);
+                        }
+                        expand_str_dsl(&raw, content_start, span, entry, cx)
+                    }
+                    DslBase::Xml => {
+                        if raw_fence {
+                            cx.diags.push(Diag::new(
+                                "LX0362",
+                                format!(
+                                    "原始反引号围栏只用于 `code` 基座 DSL，`{}` 是 XML 基座",
+                                    entry.prefix
+                                ),
+                                span,
+                            ));
+                            return unit_expr(span);
+                        }
+                        expand_cfg_xml(&raw, content_start, span, entry, cx)
+                    }
+                    DslBase::Code => expand_code_dsl(
+                        &raw,
+                        content_start,
+                        span,
+                        raw_fence,
+                        entry.render.as_deref(),
+                        &entry.language,
+                        cx,
+                    ),
                 }
             } else {
                 cx.diags.push(Diag::new(
                     "LX0361",
                     format!(
-                        "未注册的 DSL 前缀 `{prefix}`；内置前缀目前只有 `xml` 与 `ui`，自定义前缀请在 `lx.dsl.toml` 里用 `[[dsl]]` + `prefix = \"{prefix}\"` 注册（若想要运行时 DSL，请直接调用函数并传字符串）"
+                        "未注册的 DSL 前缀 `{prefix}`；内置前缀目前只有 `xml`、`ui` 与 `code`，自定义前缀请在 `lx.dsl.toml` 里用 `[[dsl]]` + `prefix = \"{prefix}\"` 注册（若想要运行时 DSL，请直接调用函数并传字符串）"
                     ),
                     span,
                 ));
@@ -266,6 +323,89 @@ fn expand_one(e: Expr, cx: &mut Ctx) -> Expr {
             }
         }
     }
+}
+
+/// `base = "code"` / 内建 `code`：校验内嵌 lx 源码语法，并把去掉公共缩进后的文本
+/// 作为字符串字面量产出；配置了 `render` 时再包一层调用。
+fn expand_code_dsl(
+    raw: &str,
+    content_start: usize,
+    span: Span,
+    raw_fence: bool,
+    render: Option<&str>,
+    language: &str,
+    cx: &mut Ctx,
+) -> Expr {
+    if !raw_fence {
+        cx.diags.push(Diag::new(
+            "LX0362",
+            "code 基座 DSL 必须使用至少三个反引号的原始围栏，例如 code```...```",
+            span,
+        ));
+        return unit_expr(span);
+    }
+    if language != "lx" {
+        cx.diags.push(Diag::new(
+            "LX0365",
+            format!("未知的 code 基座语言后端 `{language}`"),
+            span,
+        ));
+        return unit_expr(span);
+    }
+    // 只做语法检查：内嵌示例/片段常缺少 import 与上下文，不做类型/语义检查。
+    if !raw.trim().is_empty() {
+        let before = cx.diags.len();
+        let toks = lex_at(raw, content_start, cx.diags);
+        if cx.diags.len() == before {
+            let _ = parse_program_items_raw(&toks, cx.diags);
+        }
+    }
+    let text = code_text_value(raw);
+    let expr = Expr::new(ExprKind::Str(text), span);
+    match render {
+        None => expr,
+        Some(spec) => str_render_call(spec, expr, span),
+    }
+}
+
+/// code 字面量的运行时文本：统一换行、去首尾空行，并移除所有非空行的公共缩进。
+fn code_text_value(raw: &str) -> String {
+    let mut lines: Vec<&str> = raw
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .collect();
+    while lines.first().is_some_and(|l| l.trim().is_empty()) {
+        lines.remove(0);
+    }
+    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+        lines.pop();
+    }
+    let mut common: Option<&str> = None;
+    for l in &lines {
+        if l.trim().is_empty() {
+            continue;
+        }
+        let ws_len = l.len() - l.trim_start_matches([' ', '\t']).len();
+        let ws = &l[..ws_len];
+        common = Some(match common {
+            None => ws,
+            Some(c) => {
+                let n = c
+                    .as_bytes()
+                    .iter()
+                    .zip(ws.as_bytes())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                &c[..n]
+            }
+        });
+    }
+    let indent = common.unwrap_or("");
+    let body: Vec<&str> = lines
+        .iter()
+        .map(|l| l.strip_prefix(indent).unwrap_or(l))
+        .collect();
+    body.join("\n")
 }
 
 // ---------------------------------------------------------------------------

@@ -29,7 +29,96 @@ pub fn format(src: &str) -> Option<String> {
 
 /// 按指定包的 `lx.dsl.toml` 配置格式化：除内建 `ui`/`xml` 外，配置中
 /// `base = "xml"` 的前缀也按 XML 标签规则整理模板；`base = "str"` 一律不动。
+/// `code` 基座（内建 `code` 与配置 `base = "code"`）先用对应的语言格式化器处理
+/// 原始围栏内的代码，再进入普通源码格式化流程。
 pub fn format_with_dsl(src: &str, cfg: &DslConfig) -> Option<String> {
+    let pre = format_code_dsl_blocks(src, cfg)?;
+    format_core(&pre, cfg)
+}
+
+fn is_code_dsl_prefix(prefix: &str, cfg: &DslConfig) -> bool {
+    if prefix == "code" {
+        return true;
+    }
+    cfg.entry(prefix)
+        .map(|e| e.base == DslBase::Code)
+        .unwrap_or(false)
+}
+
+/// 先格式化 `code```...``` ` 原始围栏里的代码（目前只处理内嵌 lx 语言）。
+/// 围栏内语法无法解析时原样保留该块，不让整份文件的格式化失败。
+fn format_code_dsl_blocks(src: &str, cfg: &DslConfig) -> Option<String> {
+    let mut diags: Vec<Diag> = Vec::new();
+    let toks = lex(src, &mut diags);
+    if diags.iter().any(|d| d.code != "LX0275") {
+        return None;
+    }
+    let mut blocks: Vec<(usize, usize, String)> = Vec::new();
+    for t in &toks {
+        if let Tok::Template {
+            raw,
+            prefix: Some(p),
+            raw_fence: true,
+            ..
+        } = &t.tok
+            && is_code_dsl_prefix(p, cfg)
+        {
+            blocks.push((t.span.start, t.span.end, raw.clone()));
+        }
+    }
+    if blocks.is_empty() {
+        return Some(src.to_string());
+    }
+    let mut out = src.to_string();
+    for (start, end, raw) in blocks.into_iter().rev() {
+        let Some(inner) = format_with_dsl(&raw, cfg) else {
+            continue;
+        };
+        let slice = &src[start..end];
+        let Some(bt) = slice.find('`') else {
+            continue;
+        };
+        let prefix = &slice[..bt];
+        let fence_len = slice[bt..].bytes().take_while(|&b| b == b'`').count();
+        if fence_len < 3 {
+            continue;
+        }
+        let fence = "`".repeat(fence_len);
+        let line_start = src[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let line_lead = &src[line_start..start];
+        let base_indent: String = line_lead
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
+        let inner_trim = inner.trim_matches('\n');
+        let replacement = if inner_trim.trim().is_empty() {
+            // 不能直接拼成 6 个连续反引号：lexer 会把它们当成更长的开围栏。
+            format!("{prefix}{fence}\n{base_indent}{fence}")
+        } else {
+            let content_indent = format!("{base_indent}    ");
+            let mut r = String::new();
+            r.push_str(prefix);
+            r.push_str(&fence);
+            r.push('\n');
+            for line in inner_trim.split('\n') {
+                if line.is_empty() {
+                    r.push('\n');
+                } else {
+                    r.push_str(&content_indent);
+                    r.push_str(line);
+                    r.push('\n');
+                }
+            }
+            r.push_str(&base_indent);
+            r.push_str(&fence);
+            r
+        };
+        out.replace_range(start..end, &replacement);
+    }
+    Some(out)
+}
+
+fn format_core(src: &str, cfg: &DslConfig) -> Option<String> {
     let mut diags: Vec<Diag> = Vec::new();
     let toks = lex(src, &mut diags);
     if diags.iter().any(|d| d.code != "LX0275") {
