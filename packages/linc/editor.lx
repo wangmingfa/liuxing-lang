@@ -256,7 +256,10 @@ use @preview::PREVIEW_NONE
 use @preview::preview_kind_name
 use @preview::PreviewDoc
 use @preview::PREVIEW_MARKDOWN
-use @preview::PREVIEW_ROW_H
+use @preview::preview_total_height
+use @preview::preview_row_at_y
+use @preview::preview_row_tops
+use @preview::preview_row_height_at
 use @preview::PREVIEW_IMAGE
 use @preview::PREVIEW_OFFICE
 use @preview::PREVIEW_PDF
@@ -8337,14 +8340,16 @@ impl Editor {
             return false
         }
         let old_rows = self.preview_doc.lines.len()
+        let old_total = preview_total_height(&self.preview_doc.lines)
         let had_wrap = self.preview_doc.wrap_width > 0.0f32
         self.preview_doc.lines = wrap_markdown_lines(&self.preview_doc.raw_lines, self.preview_wrap_width)
         self.preview_doc.wrap_width = self.preview_wrap_width
         self.preview_revision = self.preview_revision + 1i64
         let new_rows = self.preview_doc.lines.len()
-        if had_wrap && old_rows > 0usize && new_rows > 0usize && old_rows != new_rows {
+        let new_total = preview_total_height(&self.preview_doc.lines)
+        if had_wrap && old_rows > 0usize && new_rows > 0usize && old_total > 0.0f32 && (new_total - old_total).abs() > 0.01f32 {
             // 保持相对阅读位置，避免拖动分栏后预览跳到很远处。
-            let ratio = (new_rows as f32) / (old_rows as f32)
+            let ratio = new_total / old_total
             let mut sp = self.preview_scroll_px * ratio
             if sp < 0.0f32 {
                 sp = 0.0f32
@@ -8359,8 +8364,7 @@ impl Editor {
         if !self.preview_visible || self.preview_doc.kind != PREVIEW_MARKDOWN {
             return 0.0f32
         }
-        let rows = self.preview_doc.lines.len()
-        let total = (rows as f32) * PREVIEW_ROW_H
+        let total = preview_total_height(&self.preview_doc.lines)
         let mut max_s = total - viewport_h
         if max_s < 0.0f32 {
             max_s = 0.0f32
@@ -8404,7 +8408,7 @@ impl Editor {
         if rows == 0usize {
             return false
         }
-        let mut row = (self.preview_scroll_px / PREVIEW_ROW_H).floor() as i64
+        let mut row = preview_row_at_y(&self.preview_doc.lines, self.preview_scroll_px)
         if row < 0i64 {
             row = 0i64
         }
@@ -8480,9 +8484,14 @@ impl Editor {
             }
             i = i + 1usize
         }
-        let mut y = (target_row as f32) * PREVIEW_ROW_H
+        let tops = preview_row_tops(&self.preview_doc.lines)
+        let mut y = 0.0f32
+        if target_row < tops.len() {
+            y = tops[target_row]
+        }
         if self.viewport_frac_px > 0.0f32 {
-            y = y - (self.viewport_frac_px / 20.0f32) * PREVIEW_ROW_H
+            let rh = preview_row_height_at(&self.preview_doc.lines, target_row)
+            y = y - (self.viewport_frac_px / 20.0f32) * rh
         }
         let max_s = self.preview_max_scroll_px(viewport_h)
         if y < 0.0f32 {

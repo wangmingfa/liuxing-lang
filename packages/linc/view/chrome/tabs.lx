@@ -14,6 +14,8 @@ use @view::layout::tabs_top
 use @view::layout::terminal_is_visible
 use @view::layout::terminal_top
 use @view::chrome::controls::chrome_toggle_w
+use @view::chrome::markdown_toolbar::markdown_toolbar_active
+use @view::chrome::markdown_toolbar::markdown_toolbar_left
 
 /// 侧栏隐藏时标签栏的起始 x：折叠按钮位于标签栏最左端（12..36），标签栏从按钮右侧 48 开始。
 pub const CHROME_TABS_LEFT_HIDDEN: f32 = 48.0f32
@@ -38,14 +40,66 @@ pub const TAB_CLOSE_H: f32 = 18.0f32
 
 pub const NEW_TAB_W: f32 = 24.0f32
 
+/// 标签栏与右侧 Markdown 三态按钮之间的最小间距。
+pub const TAB_TOOLBAR_GAP: f32 = 6.0f32
+
+/// 空间不足时标签优先压缩的下限；极多标签时再按比例继续压缩，保证不侵入右侧工具栏。
+pub const TAB_SHRINK_MIN_W: f32 = 64.0f32
+
 /// 编辑区顶部标签宽度列表（与公共标签栏控件同一套宽度公式）。
-fn editor_tab_widths(ed: &Editor): Vec<f32> {
+/// 活动标签为 Markdown 时右上角会显示三态视图按钮，标签总宽需压缩到工具栏左侧让出位置。
+pub fn editor_tab_widths(ed: &Editor): Vec<f32> {
     let mut widths: Vec<f32> = Vec::new()
+    let mut total = 0.0f32
     let mut i = 0usize
     while i < ed.docs.len() {
         let name = ed.docs[i].display_name()
-        widths.push(tab_width_for(name, ed.docs[i].is_dirty()))
+        let w = tab_width_for(name, ed.docs[i].is_dirty())
+        widths.push(w)
+        total = total + w
         i = i + 1usize
+    }
+    if widths.len() == 0usize || !markdown_toolbar_active(ed) || !(ed.window_w > 0.0f32) {
+        return widths
+    }
+    let right_limit = markdown_toolbar_left(ed, ed.window_w) - TAB_TOOLBAR_GAP
+    let avail = right_limit - tabs_left(ed)
+    let count = widths.len() as f32
+    let gaps = count * TAB_GAP
+    let mut target_tabs = avail - NEW_TAB_W - gaps
+    if target_tabs >= total || target_tabs <= 1.0f32 {
+        return widths
+    }
+    // 先按比例压缩，但不低于可读下限；若仍放不下再统一继续压缩（极多标签场景）。
+    let scale = target_tabs / total
+    let mut sum = 0.0f32
+    i = 0usize
+    while i < widths.len() {
+        let mut w = widths[i] * scale
+        if w < TAB_SHRINK_MIN_W {
+            w = TAB_SHRINK_MIN_W
+        }
+        if w > widths[i] {
+            w = widths[i]
+        }
+        widths[i] = w
+        sum = sum + w
+        i = i + 1usize
+    }
+    if sum > target_tabs && sum > 0.0f32 {
+        let scale2 = target_tabs / sum
+        i = 0usize
+        while i < widths.len() {
+            let mut w = widths[i] * scale2
+            if w < 36.0f32 {
+                w = 36.0f32
+            }
+            if w > widths[i] {
+                w = widths[i]
+            }
+            widths[i] = w
+            i = i + 1usize
+        }
     }
     return widths
 }

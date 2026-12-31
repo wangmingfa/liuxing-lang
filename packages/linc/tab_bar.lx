@@ -157,46 +157,61 @@ pub fn new_tab_hit(widths: &Vec<f32>, left: f32, top: f32, x: f32, y: f32): bool
 
 fn tab_span_widget(text: str, color: Color, size: f32): Widget {
     let mut spans: Vec<TextSpan> = Vec::new()
-    let frag = ui`<span text="${text}" color="${color}"/>`
+    let frag = ui`
+        <span text="${text}" color="${color}"/>
+    `
     for sp in frag {
         spans.push(sp)
     }
     let fs = ui_text_size(size)
-    return single(ui`<rich-spans size="${fs}" wrap="false">...${spans}</rich-spans>`)
+    return single(ui`
+        <rich-spans size="${fs}" wrap="false">...${spans}</rich-spans>
+    `)
 }
 
 fn tab_monogram_widget(text: str, color: Color): Widget {
     let size = if text.len() >= 3usize { 8.2f32 } else { 9.6f32 }
     let mut spans: Vec<TextSpan> = Vec::new()
-    let frag = ui`<span text="${text}" color="${color}"/>`
+    let frag = ui`
+        <span text="${text}" color="${color}"/>
+    `
     for sp in frag {
         spans.push(sp)
     }
-    return single(ui`<container direction="row" w="16" h="16" justify_center items_center>
-        <rich-spans size="${size}" wrap="false" font_semibold>...${spans}</rich-spans>
-    </container>`)
+    return single(ui`
+        <container direction="row" w="16" h="16" justify_center items_center>
+            <rich-spans size="${size}" wrap="false" font_semibold>...${spans}</rich-spans>
+        </container>
+    `)
 }
 
 /// 生成标签与尾部“+”按钮的绝对定位 Widget 列表（坐标相对标签栏容器起点 left/top）。
 /// 所有标签常显关闭按钮；`close_hover` 为悬停关闭按钮的标签索引（-1 表示无）。
 pub fn tab_bar_widgets(items: &Vec<TabItem>, left: f32, top: f32, hover: i32, close_hover: i32, new_hover: bool, theme: &Theme): Vec<Widget> {
-    let mut kids: Vec<Widget> = Vec::new()
     let mut widths: Vec<f32> = Vec::new()
     let mut ti = 0usize
     while ti < items.len() {
         widths.push(tab_width_for(items[ti].label, items[ti].dirty))
         ti = ti + 1usize
     }
-    ti = 0usize
+    return tab_bar_widgets_with_widths(items, &widths, left, top, hover, close_hover, new_hover, theme)
+}
+
+/// 与 `tab_bar_widgets` 相同，但标签宽度由调用方给定（编辑器标签在右侧有工具栏时需压缩让位）。
+pub fn tab_bar_widgets_with_widths(items: &Vec<TabItem>, widths: &Vec<f32>, left: f32, top: f32, hover: i32, close_hover: i32, new_hover: bool, theme: &Theme): Vec<Widget> {
+    let mut kids: Vec<Widget> = Vec::new()
+    let mut ti = 0usize
     while ti < items.len() {
         let item = &items[ti]
         let tw = widths[ti]
-        let tx = tab_x_at(&widths, left, ti)
+        let tx = tab_x_at(widths, left, ti)
         let mut tab_kids: Vec<Widget> = Vec::new()
         if item.monogram.len() > 0usize {
             tab_kids.push(tab_monogram_widget(item.monogram, item.icon_color))
         } else {
-            tab_kids.push(single(ui`<icon src="${item.icon_name}" size="${TAB_ICON_W}" text_color="${item.icon_color}"/>`))
+            tab_kids.push(single(ui`
+                <icon src="${item.icon_name}" size="${TAB_ICON_W}" text_color="${item.icon_color}"/>
+            `))
         }
         let label = if item.dirty { item.label + " *" } else { item.label }
         let mut text_color = if item.active { theme.foreground } else { theme.muted_foreground }
@@ -204,7 +219,12 @@ pub fn tab_bar_widgets(items: &Vec<TabItem>, left: f32, top: f32, hover: i32, cl
             // 参考 Winc：有 Git 改动的标签文件名按状态变色（修改蓝、新增绿、删除/冲突红）。
             text_color = tab_git_mark_color(item.git_mark, theme)
         }
-        tab_kids.push(tab_span_widget(label, text_color, 13.0f32))
+        // 标签文字放在可收缩裁剪槽内：标签因空间不足被压窄时优先裁文字，始终保留右侧关闭按钮。
+        let mut label_kids: Vec<Widget> = Vec::new()
+        label_kids.push(tab_span_widget(label, text_color, 13.0f32))
+        tab_kids.push(single(ui`
+            <container direction="row" w_fill overflow_hidden items_center>...${label_kids}</container>
+        `))
         let close_hovered = close_hover == ti as i32
         let mut close_bg: Color? = None
         let mut close_color = theme.muted_foreground
@@ -212,9 +232,11 @@ pub fn tab_bar_widgets(items: &Vec<TabItem>, left: f32, top: f32, hover: i32, cl
             close_bg = Some(theme.foreground.alpha(0.12f32))
             close_color = theme.foreground
         }
-        tab_kids.push(single(ui`<container direction="row" w="${TAB_CLOSE_W}" h="${TAB_CLOSE_H}" justify_center items_center rounded="4" bg="${close_bg}">
-            <icon src="close" size="12" text_color="${close_color}"/>
-        </container>`))
+        tab_kids.push(single(ui`
+            <container direction="row" w="${TAB_CLOSE_W}" h="${TAB_CLOSE_H}" justify_center items_center rounded="4" bg="${close_bg}">
+                <icon src="close" size="12" text_color="${close_color}"/>
+            </container>
+        `))
         let mut tab_bg: Color? = None
         if item.active {
             // Winc 风格：活动标签是略亮于顶栏的圆角胶囊，非活动标签透明并降低文字对比。
@@ -222,7 +244,9 @@ pub fn tab_bar_widgets(items: &Vec<TabItem>, left: f32, top: f32, hover: i32, cl
         } else if hover == ti as i32 {
             tab_bg = Some(theme.foreground.alpha(0.045f32))
         }
-        kids.push(single(ui`<container direction="row" absolute left="${tx}" top="${top}" w="${tw}" h="${TAB_BAR_HEIGHT}" pl="${TAB_PAD_L}" pr="${TAB_PAD_R}" gap="${TAB_INNER_GAP}" items_center rounded="6" overflow_hidden bg="${tab_bg}">...${tab_kids}</container>`))
+        kids.push(single(ui`
+            <container direction="row" absolute left="${tx}" top="${top}" w="${tw}" h="${TAB_BAR_HEIGHT}" pl="${TAB_PAD_L}" pr="${TAB_PAD_R}" gap="${TAB_INNER_GAP}" items_center rounded="6" overflow_hidden bg="${tab_bg}">...${tab_kids}</container>
+        `))
         ti = ti + 1usize
     }
     let mut new_bg: Color? = None
@@ -230,11 +254,13 @@ pub fn tab_bar_widgets(items: &Vec<TabItem>, left: f32, top: f32, hover: i32, cl
         new_bg = Some(theme.foreground.alpha(0.08f32))
     }
     let new_color = if new_hover { theme.foreground } else { theme.muted_foreground }
-    let new_x = new_tab_x(&widths, left)
+    let new_x = new_tab_x(widths, left)
     let new_top = top + (TAB_BAR_HEIGHT - NEW_TAB_W) * 0.5f32
-    kids.push(single(ui`<container direction="row" absolute left="${new_x}" top="${new_top}" w="${NEW_TAB_W}" h="${NEW_TAB_W}" justify_center items_center rounded="6" bg="${new_bg}">
-        <icon src="plus" size="14" text_color="${new_color}"/>
-    </container>`))
+    kids.push(single(ui`
+        <container direction="row" absolute left="${new_x}" top="${new_top}" w="${NEW_TAB_W}" h="${NEW_TAB_W}" justify_center items_center rounded="6" bg="${new_bg}">
+            <icon src="plus" size="14" text_color="${new_color}"/>
+        </container>
+    `))
     return kids
 }
 
@@ -1035,13 +1061,17 @@ impl TabMenuState {
 
 fn tab_menu_span_widget(text: str, color: Color, size: f32): Widget {
     let mut spans: Vec<TextSpan> = Vec::new()
-    let frag = ui`<span text="${text}" color="${color}"/>`
+    let frag = ui`
+        <span text="${text}" color="${color}"/>
+    `
     for sp in frag {
         spans.push(sp)
     }
     let fit = Style::default()
     let fs = ui_text_size(size)
-    return single(ui`<rich-spans size="${fs}" wrap="false" style="${fit}">...${spans}</rich-spans>`)
+    return single(ui`
+        <rich-spans size="${fs}" wrap="false" style="${fit}">...${spans}</rich-spans>
+    `)
 }
 
 /// 菜单行标签富文本：未搜索时走普通单色文本；搜索词命中时把命中区间用高亮色（warning）
@@ -1058,13 +1088,17 @@ fn tab_menu_label_widget(text: str, color: Color, match_color: Color, tokens: &V
         let m = matches[i]
         if m.start > cursor {
             let before = text[cursor..m.start]
-            let frag = ui`<span text="${before}" color="${color}"/>`
+            let frag = ui`
+                <span text="${before}" color="${color}"/>
+            `
             for sp in frag {
                 spans.push(sp)
             }
         }
         let hit = text[m.start..m.end]
-        let frag = ui`<span text="${hit}" color="${match_color}" bold/>`
+        let frag = ui`
+            <span text="${hit}" color="${match_color}" bold/>
+        `
         for sp in frag {
             spans.push(sp)
         }
@@ -1073,19 +1107,25 @@ fn tab_menu_label_widget(text: str, color: Color, match_color: Color, tokens: &V
     }
     if cursor < text.len() {
         let after = text[cursor..]
-        let frag = ui`<span text="${after}" color="${color}"/>`
+        let frag = ui`
+            <span text="${after}" color="${color}"/>
+        `
         for sp in frag {
             spans.push(sp)
         }
     }
     let fit = Style::default()
     let fs = ui_text_size(size)
-    return single(ui`<rich-spans size="${fs}" wrap="false" style="${fit}">...${spans}</rich-spans>`)
+    return single(ui`
+        <rich-spans size="${fs}" wrap="false" style="${fit}">...${spans}</rich-spans>
+    `)
 }
 
 /// 分支行的 ahead/behind 徽标：语义色箭头 + 数字（上行绿=待 push，下行蓝=有待 pull 的新提交）。
 fn tab_menu_margin_badge(icon_name: str, count: i64, color: Color): Widget {
-    return single(ui`<icon-text icon="${icon_name}" label="${to_string(count)}" icon_size="11" font_size="${ui_text_size(11.0f32)}" spacing="2" color="${color}"/>`)
+    return single(ui`
+        <icon-text icon="${icon_name}" label="${to_string(count)}" icon_size="11" font_size="${ui_text_size(11.0f32)}" spacing="2" color="${color}"/>
+    `)
 }
 
 /// 行尾删除按钮：悬停行显示 ×，指针落在按钮热区时用危险色反馈。
@@ -1096,7 +1136,9 @@ fn tab_menu_delete_button(active: bool, theme: &Theme): Widget {
         bg = theme.danger.alpha(0.16f32)
         color = theme.danger
     }
-    return single(ui`<container direction="row" w="${TAB_MENU_DELETE_W}" h="${TAB_MENU_DELETE_W}" justify_center items_center rounded="10" bg="${bg}"><icon src="close" size="12" text_color="${color}"/></container>`)
+    return single(ui`
+        <container direction="row" w="${TAB_MENU_DELETE_W}" h="${TAB_MENU_DELETE_W}" justify_center items_center rounded="10" bg="${bg}"><icon src="close" size="12" text_color="${color}"/></container>
+    `)
 }
 
 /// 通用菜单浮层渲染：1px 描边 + 圆角面板 + 可选顶部搜索框 + 分组横线/折叠分组标题 +
@@ -1106,7 +1148,9 @@ fn tab_menu_delete_button(active: bool, theme: &Theme): Widget {
 pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f32, height: f32, theme: &Theme, scale: f32): Widget {
     let mut out_kids: Vec<Widget> = Vec::new()
     if !menu.open || items.len() == 0usize {
-        return single(ui`<container direction="stack" w="${width}" h="${height}">...${out_kids}</container>`)
+        return single(ui`
+            <container direction="stack" w="${width}" h="${height}">...${out_kids}</container>
+        `)
     }
     let rect = tab_menu_rect_w(menu.anchor_x, menu.anchor_y, width, height, items, menu.menu_w)
     let panel_bg = theme.surface.mix(&theme.foreground, 0.08f32)
@@ -1131,8 +1175,12 @@ pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f3
         if it.kind == TAB_MENU_KIND_SEP {
             in_group = false
             let mut sk: Vec<Widget> = Vec::new()
-            sk.push(single(ui`<boxed w_fill="true" h="1" bg="${theme.foreground.alpha(0.12f32)}"/>`))
-            rows.push(single(ui`<container direction="row" w_fill h="${TAB_MENU_SEP_H}" pl="10" pr="10" items_center>...${sk}</container>`))
+            sk.push(single(ui`
+                <boxed w_fill="true" h="1" bg="${theme.foreground.alpha(0.12f32)}"/>
+            `))
+            rows.push(single(ui`
+                <container direction="row" w_fill h="${TAB_MENU_SEP_H}" pl="10" pr="10" items_center>...${sk}</container>
+            `))
         } else if it.kind == TAB_MENU_KIND_GROUP || it.kind == TAB_MENU_KIND_GROUP_OPEN {
             in_group = true
             let hovered = menu.hover >= 0i32 && i == (menu.hover as usize)
@@ -1150,9 +1198,16 @@ pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f3
             let chev = if it.kind == TAB_MENU_KIND_GROUP_OPEN { "chevron_down" } else { "chevron_right" }
             let mut rk: Vec<Widget> = Vec::new()
             // 分组标题箭头与右侧标题统一走 lxui icon_text（间距 8pt，字号 12pt）。
-            rk.push(single(ui`<icon-text icon="${chev}" label="${it.label}" icon_size="12" font_size="${ui_text_size(11.5f32)}" spacing="8" color="${color}"/>`))
-            let row_style = Style::row().items_center().pl(10.0f32).pr(10.0f32)
-            rows.push(single(ui`<container w_fill h="${TAB_MENU_ROW_H}" style="${row_style}" rounded="6" bg="${bg}">...${rk}</container>`))
+            rk.push(single(ui`
+                <icon-text icon="${chev}" label="${it.label}" icon_size="12" font_size="${ui_text_size(11.5f32)}" spacing="8" color="${color}"/>
+            `))
+            let row_style = Style::row()
+                .items_center()
+                .pl(10.0f32)
+                .pr(10.0f32)
+            rows.push(single(ui`
+                <container w_fill h="${TAB_MENU_ROW_H}" style="${row_style}" rounded="6" bg="${bg}">...${rk}</container>
+            `))
         } else {
             let hovered = menu.hover >= 0i32 && i == (menu.hover as usize)
             let mut bg: Color? = None
@@ -1173,9 +1228,13 @@ pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f3
                 // 勾选标记放在缩进留白内的固定 12pt 槽位，未勾选项保留同宽占位，保证所有文本左对齐。
                 let mut lk: Vec<Widget> = Vec::new()
                 if it.checked {
-                    lk.push(single(ui`<container direction="row" w="12" h="12" justify_center items_center><icon src="check" size="12" text_color="${color}"/></container>`))
+                    lk.push(single(ui`
+                        <container direction="row" w="12" h="12" justify_center items_center><icon src="check" size="12" text_color="${color}"/></container>
+                    `))
                 } else {
-                    lk.push(single(ui`<boxed w="12" h="12"/>`))
+                    lk.push(single(ui`
+                        <boxed w="12" h="12"/>
+                    `))
                 }
                 lk.push(tab_menu_label_widget(it.label, color, match_color, &highlight_tokens, 12.5f32))
                 if it.ahead > 0i64 {
@@ -1186,7 +1245,9 @@ pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f3
                 }
                 // 显式 gap 属性同上，避免被 container 默认 gap=0 覆盖。
                 let left_style = Style::row().items_center()
-                rk.push(single(ui`<container style="${left_style}" gap="4">...${lk}</container>`))
+                rk.push(single(ui`
+                    <container style="${left_style}" gap="4">...${lk}</container>
+                `))
                 if it.hint.len() > 0usize {
                     rk.push(tab_menu_span_widget(it.hint, theme.muted_foreground, 11.0f32))
                 }
@@ -1200,13 +1261,21 @@ pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f3
                     }
                     if it.checked {
                         // 勾选标记与行尾删除按钮共用同一 20×20 槽位并居中图标，悬停切换时勾/叉位置严格对齐。
-                        rk.push(single(ui`<container direction="row" w="${TAB_MENU_DELETE_W}" h="${TAB_MENU_DELETE_W}" justify_center items_center><icon src="check" size="12" text_color="${color}"/></container>`))
+                        rk.push(single(ui`
+                            <container direction="row" w="${TAB_MENU_DELETE_W}" h="${TAB_MENU_DELETE_W}" justify_center items_center><icon src="check" size="12" text_color="${color}"/></container>
+                        `))
                     }
                 }
             }
             let row_left = if in_group { 10.0f32 + TAB_MENU_GROUP_INDENT } else { 10.0f32 }
-            let row_style = Style::row().justify_between().items_center().pl(row_left).pr(10.0f32)
-            rows.push(single(ui`<container w_fill h="${TAB_MENU_ROW_H}" style="${row_style}" rounded="6" bg="${bg}">...${rk}</container>`))
+            let row_style = Style::row()
+                .justify_between()
+                .items_center()
+                .pl(row_left)
+                .pr(10.0f32)
+            rows.push(single(ui`
+                <container w_fill h="${TAB_MENU_ROW_H}" style="${row_style}" rounded="6" bg="${bg}">...${rk}</container>
+            `))
         }
         i = i + 1usize
     }
@@ -1215,14 +1284,18 @@ pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f3
         // 顶部搜索框：打开菜单即自动聚焦（强调色描边 + 白色闪烁光标），右侧按钮暂不提供。
         // 文本铺满整行、光标用 stack 绝对定位叠加在前缀文字宽度处，与输入文本/图标完全不互相挤动。
         let mut sk: Vec<Widget> = Vec::new()
-        sk.push(single(ui`<icon src="search" size="13" text_color="${theme.muted_foreground}"/>`))
+        sk.push(single(ui`
+            <icon src="search" size="13" text_color="${theme.muted_foreground}"/>
+        `))
         let mut caret_bg = theme.foreground
         if !menu.search_caret_on {
             caret_bg = theme.foreground.alpha(0.0f32)
         }
         let mut spans: Vec<TextSpan> = Vec::new()
         if menu.search.len() == 0usize {
-            let frag = ui`<span text="搜索分支" color="${theme.muted_foreground.alpha(0.75f32)}"/>`
+            let frag = ui`
+                <span text="搜索分支" color="${theme.muted_foreground.alpha(0.75f32)}"/>
+            `
             for sp in frag {
                 spans.push(sp)
             }
@@ -1231,25 +1304,33 @@ pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f3
             if sel_e > sel_s {
                 if sel_s > 0usize {
                     let before = menu.search[..sel_s]
-                    let frag = ui`<span text="${before}" color="${theme.foreground}"/>`
+                    let frag = ui`
+                        <span text="${before}" color="${theme.foreground}"/>
+                    `
                     for sp in frag {
                         spans.push(sp)
                     }
                 }
                 let picked = menu.search[sel_s..sel_e]
-                let frag = ui`<span text="${picked}" color="${theme.foreground}" background="${theme.selection}"/>`
+                let frag = ui`
+                    <span text="${picked}" color="${theme.foreground}" background="${theme.selection}"/>
+                `
                 for sp in frag {
                     spans.push(sp)
                 }
                 if sel_e < menu.search.len() {
                     let after = menu.search[sel_e..]
-                    let frag = ui`<span text="${after}" color="${theme.foreground}"/>`
+                    let frag = ui`
+                        <span text="${after}" color="${theme.foreground}"/>
+                    `
                     for sp in frag {
                         spans.push(sp)
                     }
                 }
             } else {
-                let frag = ui`<span text="${menu.search}" color="${theme.foreground}"/>`
+                let frag = ui`
+                    <span text="${menu.search}" color="${theme.foreground}"/>
+                `
                 for sp in frag {
                     spans.push(sp)
                 }
@@ -1264,9 +1345,15 @@ pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f3
         let text_style = Style::default().h(fs)
         let mut tk: Vec<Widget> = Vec::new()
         // 行盒高度取字号（而不是 1.2 倍行高），让字形可见墨迹与图标/光标在行内垂直居中。
-        tk.push(single(ui`<rich-spans size="${fs}" wrap="false" style="${text_style}">...${spans}</rich-spans>`))
-        tk.push(single(ui`<boxed absolute left="${caret_x}" top="${caret_top}" w="1" h="14" bg="${caret_bg}"/>`))
-        sk.push(single(ui`<container direction="stack" w_fill h="${fs}" gap="0">...${tk}</container>`))
+        tk.push(single(ui`
+            <rich-spans size="${fs}" wrap="false" style="${text_style}">...${spans}</rich-spans>
+        `))
+        tk.push(single(ui`
+            <boxed absolute left="${caret_x}" top="${caret_top}" w="1" h="14" bg="${caret_bg}"/>
+        `))
+        sk.push(single(ui`
+            <container direction="stack" w_fill h="${fs}" gap="0">...${tk}</container>
+        `))
         if menu.search.len() > 0usize {
             // 有内容时在输入框右侧显示清空按钮（点击由 global_menu_search_click 命中清空；悬停显示圆形底色并提亮图标）。
             let mut clear_bg = theme.foreground.alpha(0.0f32)
@@ -1275,11 +1362,15 @@ pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f3
                 clear_bg = theme.foreground.alpha(0.18f32)
                 clear_color = theme.foreground
             }
-            sk.push(single(ui`<container direction="row" w="16" h="16" items_center justify_center rounded="8" bg="${clear_bg}"><icon src="close" size="12" text_color="${clear_color}"/></container>`))
+            sk.push(single(ui`
+                <container direction="row" w="16" h="16" items_center justify_center rounded="8" bg="${clear_bg}"><icon src="close" size="12" text_color="${clear_color}"/></container>
+            `))
         }
-        panel_kids.push(single(ui`<container direction="row" absolute left="${TAB_MENU_PAD}" top="${TAB_MENU_PAD}" w="${clip_w}" h="${TAB_MENU_SEARCH_BOX_H}" bg="${theme.accent.alpha(0.55f32)}" rounded="7" p="1">
-            <container direction="row" w_fill h_fill pl="8" pr="8" gap="6" items_center rounded="6" bg="${theme.background}">...${sk}</container>
-        </container>`))
+        panel_kids.push(single(ui`
+            <container direction="row" absolute left="${TAB_MENU_PAD}" top="${TAB_MENU_PAD}" w="${clip_w}" h="${TAB_MENU_SEARCH_BOX_H}" bg="${theme.accent.alpha(0.55f32)}" rounded="7" p="1">
+                <container direction="row" w_fill h_fill pl="8" pr="8" gap="6" items_center rounded="6" bg="${theme.background}">...${sk}</container>
+            </container>
+        `))
     }
     let rows_top = tab_menu_rows_top(items)
     if max_scroll > 0.0f32 && inner_h > 0.0f32 {
@@ -1289,13 +1380,23 @@ pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f3
         }
         // lxui 的 `scroll_y` 与编辑区/设置页同口径为物理像素，逻辑滚动量需乘窗口 scale。
         let scroll_px = (scroll * sc_scale + 0.5f32) as i32
-        let mut sc_widget = single(ui`<scroll absolute left="${TAB_MENU_PAD}" top="${rows_top}" w="${view_w}" h="${inner_h}" pr="${TAB_MENU_PAD}" gap="0" overflow_hidden scroll_both="false" scroll_x="0" scroll_y="${scroll_px}">...${rows}</scroll>`)
+        let mut sc_widget = single(ui`
+            <scroll absolute left="${TAB_MENU_PAD}" top="${rows_top}" w="${view_w}" h="${inner_h}" pr="${TAB_MENU_PAD}" gap="0" overflow_hidden scroll_both="false" scroll_x="0" scroll_y="${scroll_px}">...${rows}</scroll>
+        `)
         sc_widget.scrollbar_hot = scrollbar_interaction_active(&menu.scrollbar)
         panel_kids.push(sc_widget)
     } else {
-        panel_kids.push(single(ui`<container direction="column" absolute left="${TAB_MENU_PAD}" top="${rows_top}" w="${clip_w}" h="${inner_h}" gap="0" overflow_hidden="true">...${rows}</container>`))
+        panel_kids.push(single(ui`
+            <container direction="column" absolute left="${TAB_MENU_PAD}" top="${rows_top}" w="${clip_w}" h="${inner_h}" gap="0" overflow_hidden="true">...${rows}</container>
+        `))
     }
-    out_kids.push(single(ui`<boxed absolute left="${rect.x - 1.0f32}" top="${rect.y - 1.0f32}" w="${rect.w + 2.0f32}" h="${rect.h + 2.0f32}" bg="${theme.foreground.alpha(0.16f32)}" rounded="${TAB_MENU_RADIUS + 1.0f32}"/>`))
-    out_kids.push(single(ui`<container direction="stack" absolute left="${rect.x}" top="${rect.y}" w="${rect.w}" h="${rect.h}" bg="${panel_bg}" rounded="${TAB_MENU_RADIUS}" overflow_hidden="true">...${panel_kids}</container>`))
-    return single(ui`<container direction="stack" w="${width}" h="${height}">...${out_kids}</container>`)
+    out_kids.push(single(ui`
+        <boxed absolute left="${rect.x - 1.0f32}" top="${rect.y - 1.0f32}" w="${rect.w + 2.0f32}" h="${rect.h + 2.0f32}" bg="${theme.foreground.alpha(0.16f32)}" rounded="${TAB_MENU_RADIUS + 1.0f32}"/>
+    `))
+    out_kids.push(single(ui`
+        <container direction="stack" absolute left="${rect.x}" top="${rect.y}" w="${rect.w}" h="${rect.h}" bg="${panel_bg}" rounded="${TAB_MENU_RADIUS}" overflow_hidden="true">...${panel_kids}</container>
+    `))
+    return single(ui`
+        <container direction="stack" w="${width}" h="${height}">...${out_kids}</container>
+    `)
 }

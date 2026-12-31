@@ -6,6 +6,7 @@ use lxui::font::codepoint_advance
 use lxui::font::text_width
 use @textfont::ui_text_size
 use @preview::PreviewLine
+use @preview::preview_font_size
 use @preview::PREVIEW_LINE_CODE
 use @preview::PREVIEW_LINE_H1
 use @preview::PREVIEW_LINE_H2
@@ -25,38 +26,11 @@ pub fn markdown_wrap_width(pane_w: f32): f32 {
 }
 
 fn wrap_line_size(kind: i32): f32 {
-    if kind == PREVIEW_LINE_H1 {
-        return 17.0f32
-    }
-    if kind == PREVIEW_LINE_H2 {
-        return 15.0f32
-    }
-    if kind == PREVIEW_LINE_H3 {
-        return 13.5f32
-    }
-    if kind == PREVIEW_LINE_CODE {
-        return 12.0f32
-    }
-    if kind == PREVIEW_LINE_META {
-        return 11.5f32
-    }
-    return 13.0f32
+    return preview_font_size(kind)
 }
 
 fn wrap_line_bold(kind: i32): bool {
     return kind == PREVIEW_LINE_H1 || kind == PREVIEW_LINE_H2 || kind == PREVIEW_LINE_H3 || kind == PREVIEW_LINE_TABLE_HEADER
-}
-
-fn wrap_chars_to_str(cs: &Vec<char>): str {
-    let mut out = ""
-    let mut i = 0usize
-    while i < cs.len() {
-        let mut one: Vec<char> = Vec::new()
-        one.push(cs[i])
-        out = out + str::from_chars(one)
-        i = i + 1usize
-    }
-    return out
 }
 
 fn wrap_measure(s: str, fs: f32, factor: f32): f32 {
@@ -80,34 +54,18 @@ fn wrap_is_space(c: char): bool {
     return c == ' ' || c == '\t'
 }
 
-fn trim_leading_spaces(cs: &Vec<char>): Vec<char> {
+fn wrap_prefix_styles(prefix: str, has_style: bool): str {
+    if !has_style || prefix.len() == 0usize {
+        return ""
+    }
+    let cs: Vec<char> = prefix.chars().collect()
     let mut out: Vec<char> = Vec::new()
     let mut i = 0usize
-    let mut started = false
     while i < cs.len() {
-        if !started && wrap_is_space(cs[i]) {
-            i = i + 1usize
-            continue
-        }
-        started = true
-        out.push(cs[i])
+        out.push('0')
         i = i + 1usize
     }
-    return out
-}
-
-fn trim_trailing_spaces(cs: &Vec<char>): Vec<char> {
-    let mut end = cs.len()
-    while end > 0usize && wrap_is_space(cs[end - 1usize]) {
-        end = end - 1usize
-    }
-    let mut out: Vec<char> = Vec::new()
-    let mut i = 0usize
-    while i < end {
-        out.push(cs[i])
-        i = i + 1usize
-    }
-    return out
+    return str::from_chars(out)
 }
 
 fn wrap_continuation_prefix(kind: i32): str {
@@ -120,17 +78,21 @@ fn wrap_continuation_prefix(kind: i32): str {
     return ""
 }
 
-fn wrap_build_str(cs: &Vec<char>, start: usize, end: usize): str {
-    let mut n = end
+fn wrap_slice_end(cs: &Vec<char>, start: usize, end: usize): usize {
     let mut e = end
+    if e > cs.len() {
+        e = cs.len()
+    }
     while e > start && wrap_is_space(cs[e - 1usize]) {
         e = e - 1usize
     }
+    return e
+}
+
+fn wrap_build_str(cs: &Vec<char>, start: usize, end: usize): str {
+    let e = wrap_slice_end(cs, start, end)
     if e <= start {
         return ""
-    }
-    if n > cs.len() {
-        n = cs.len()
     }
     let mut part: Vec<char> = Vec::new()
     let mut i = start
@@ -141,28 +103,64 @@ fn wrap_build_str(cs: &Vec<char>, start: usize, end: usize): str {
     return str::from_chars(part)
 }
 
-fn wrap_markdown_text(text: str, kind: i32, max_w: f32): Vec<str> {
-    let mut out: Vec<str> = Vec::new()
+fn wrap_build_styles(cs: &Vec<char>, st: &Vec<char>, has_style: bool, start: usize, end: usize, prefix: str): str {
+    if !has_style {
+        return ""
+    }
+    let e = wrap_slice_end(cs, start, end)
+    let mut out: Vec<char> = Vec::new()
+    if prefix.len() > 0usize {
+        let pcs: Vec<char> = prefix.chars().collect()
+        let mut pi = 0usize
+        while pi < pcs.len() {
+            out.push('0')
+            pi = pi + 1usize
+        }
+    }
+    let mut i = start
+    while i < e && i < st.len() {
+        out.push(st[i])
+        i = i + 1usize
+    }
+    return str::from_chars(out)
+}
+
+fn wrap_has_styles(ln: &PreviewLine, char_count: usize): bool {
+    if ln.styles.len() == 0usize {
+        return false
+    }
+    let sc: Vec<char> = ln.styles.chars().collect()
+    return sc.len() == char_count
+}
+
+fn wrap_markdown_line(ln: &PreviewLine, max_w: f32): Vec<PreviewLine> {
+    let mut out: Vec<PreviewLine> = Vec::new()
+    let text = ln.text
     if text.len() == 0usize {
-        out.push(text)
+        out.push(PreviewLine { kind: ln.kind, text: text, styles: ln.styles, source_line: ln.source_line })
         return out
     }
-    let size = wrap_line_size(kind)
+    let size = wrap_line_size(ln.kind)
     let fs = ui_text_size(size)
-    let factor = if wrap_line_bold(kind) { 1.04f32 } else { 1.0f32 }
+    let factor = if wrap_line_bold(ln.kind) { 1.04f32 } else { 1.0f32 }
     let mut limit = max_w - 4.0f32
     if limit < 16.0f32 {
         limit = 16.0f32
     }
     if wrap_measure(text, fs, factor) <= limit {
-        out.push(text)
+        out.push(PreviewLine { kind: ln.kind, text: text, styles: ln.styles, source_line: ln.source_line })
         return out
     }
-    let cont_prefix = wrap_continuation_prefix(kind)
+    let cont_prefix = wrap_continuation_prefix(ln.kind)
     let cont_w = wrap_measure(cont_prefix, fs, factor)
     let cs: Vec<char> = text.chars().collect()
-    // 预计算每个字符的前进宽度，折行扫描时不再反复查询字体度量。
     let n = cs.len()
+    let has_style = wrap_has_styles(ln, n)
+    let mut st: Vec<char> = Vec::new()
+    if has_style {
+        st = ln.styles.chars().collect()
+    }
+    // 预计算每个字符的前进宽度，折行扫描时不再反复查询字体度量。
     let mut wids: Vec<f32> = Vec::new()
     let mut k = 0usize
     while k < n {
@@ -171,6 +169,7 @@ fn wrap_markdown_text(text: str, kind: i32, max_w: f32): Vec<str> {
     }
     let mut cur: Vec<char> = Vec::new()
     let mut cur_wids: Vec<f32> = Vec::new()
+    let mut cur_st: Vec<char> = Vec::new()
     let mut cur_w = 0.0f32
     let mut row_prefix = ""
     let mut last_space = 0usize
@@ -178,6 +177,7 @@ fn wrap_markdown_text(text: str, kind: i32, max_w: f32): Vec<str> {
     while i < n {
         let c = cs[i]
         let cw = wids[i]
+        let sc = if has_style { st[i] } else { '0' }
         let mut placed = false
         while !placed {
             if cur.len() > 0usize && cur_w + cw > limit {
@@ -185,7 +185,8 @@ fn wrap_markdown_text(text: str, kind: i32, max_w: f32): Vec<str> {
                     // 英文优先在最近空白处折行，下一行从空白后的词继续。
                     let head_s = wrap_build_str(&cur, 0, last_space)
                     if head_s.len() > 0usize {
-                        out.push(row_prefix + head_s)
+                        let head_st = wrap_build_styles(&cur, &cur_st, has_style, 0, last_space, row_prefix)
+                        out.push(PreviewLine { kind: ln.kind, text: row_prefix + head_s, styles: head_st, source_line: ln.source_line })
                     }
                     row_prefix = cont_prefix
                     // 取最近空白之后的词干作为新行开头，并跳过前导空白。
@@ -195,6 +196,7 @@ fn wrap_markdown_text(text: str, kind: i32, max_w: f32): Vec<str> {
                     }
                     let mut new_cur: Vec<char> = Vec::new()
                     let mut new_wids: Vec<f32> = Vec::new()
+                    let mut new_st: Vec<char> = Vec::new()
                     let mut nw = cont_w
                     let mut new_last = 0usize
                     while ri < cur.len() {
@@ -202,6 +204,9 @@ fn wrap_markdown_text(text: str, kind: i32, max_w: f32): Vec<str> {
                         let wv = cur_wids[ri]
                         new_cur.push(ch)
                         new_wids.push(wv)
+                        if has_style && ri < cur_st.len() {
+                            new_st.push(cur_st[ri])
+                        }
                         nw = nw + wv
                         if wrap_is_space(ch) {
                             new_last = new_cur.len()
@@ -210,16 +215,18 @@ fn wrap_markdown_text(text: str, kind: i32, max_w: f32): Vec<str> {
                     }
                     cur = new_cur
                     cur_wids = new_wids
+                    cur_st = new_st
                     cur_w = nw
                     last_space = new_last
-                    // 重新按新行宽度检查当前字符。
                     continue
                 }
                 let line_s = wrap_build_str(&cur, 0, cur.len())
-                out.push(row_prefix + line_s)
+                let line_st = wrap_build_styles(&cur, &cur_st, has_style, 0, cur.len(), row_prefix)
+                out.push(PreviewLine { kind: ln.kind, text: row_prefix + line_s, styles: line_st, source_line: ln.source_line })
                 row_prefix = cont_prefix
                 cur = Vec::new()
                 cur_wids = Vec::new()
+                cur_st = Vec::new()
                 cur_w = cont_w
                 last_space = 0usize
                 continue
@@ -230,6 +237,7 @@ fn wrap_markdown_text(text: str, kind: i32, max_w: f32): Vec<str> {
             } else {
                 cur.push(c)
                 cur_wids.push(cw)
+                cur_st.push(sc)
                 cur_w = cur_w + cw
                 if wrap_is_space(c) {
                     last_space = cur.len()
@@ -242,25 +250,26 @@ fn wrap_markdown_text(text: str, kind: i32, max_w: f32): Vec<str> {
     if cur.len() > 0usize {
         let tail_s = wrap_build_str(&cur, 0, cur.len())
         if tail_s.len() > 0usize || out.len() == 0usize {
-            out.push(row_prefix + tail_s)
+            let tail_st = wrap_build_styles(&cur, &cur_st, has_style, 0, cur.len(), row_prefix)
+            out.push(PreviewLine { kind: ln.kind, text: row_prefix + tail_s, styles: tail_st, source_line: ln.source_line })
         }
     }
     if out.len() == 0usize {
-        out.push(text)
+        out.push(PreviewLine { kind: ln.kind, text: text, styles: ln.styles, source_line: ln.source_line })
     }
     return out
 }
 
-/// 对已解析的 Markdown 预览行做软换行，生成虚拟滚动使用的显示行；source_line 保持一致。
+/// 对已解析的 Markdown 预览行做软换行，生成虚拟滚动使用的显示行；source_line 保持一致，
+/// 行内样式串随折行同步切片，续行前缀补普通样式。
 pub fn wrap_markdown_lines(lines: &Vec<PreviewLine>, max_w: f32): Vec<PreviewLine> {
     let mut out: Vec<PreviewLine> = Vec::new()
     let mut i = 0usize
     while i < lines.len() {
-        let ln = lines[i]
-        let parts = wrap_markdown_text(ln.text, ln.kind, max_w)
+        let rows = wrap_markdown_line(&lines[i], max_w)
         let mut pi = 0usize
-        while pi < parts.len() {
-            out.push(PreviewLine { kind: ln.kind, text: parts[pi], source_line: ln.source_line })
+        while pi < rows.len() {
+            out.push(rows[pi])
             pi = pi + 1usize
         }
         i = i + 1usize

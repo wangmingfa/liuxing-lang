@@ -51,6 +51,7 @@ use @view::chrome::controls::SIDEBAR_VIEW_SIZE
 use @view::chrome::controls::SIDEBAR_VIEW_SLIDER_KEY
 use @view::chrome::controls::SIDEBAR_VIEW_X
 use @view::chrome::tabs::tabs_left
+use @view::chrome::tabs::editor_tab_widths
 use @view::chrome::markdown_toolbar::MD_VIEW_GAP
 use @view::chrome::markdown_toolbar::MD_VIEW_ITEM_H
 use @view::chrome::markdown_toolbar::MD_VIEW_ITEM_W
@@ -168,7 +169,8 @@ pub fn build_chrome_at_width(ed: &Editor, theme: &Theme, x_shift: f32, width: f3
         ti = ti + 1usize
     }
     let new_hovered = ed.chrome_hover == CHROME_HOVER_NEW_TAB
-    let tab_widgets = @tab_bar::tab_bar_widgets(&items, tabs_left(ed) + x_shift, tabs_top(), ed.tab_hover, ed.tab_close_hover, new_hovered, theme)
+    let tab_widths = editor_tab_widths(ed)
+    let tab_widgets = @tab_bar::tab_bar_widgets_with_widths(&items, &tab_widths, tabs_left(ed) + x_shift, tabs_top(), ed.tab_hover, ed.tab_close_hover, new_hovered, theme)
     let mut twi = 0usize
     while twi < tab_widgets.len() {
         kids.push(tab_widgets[twi])
