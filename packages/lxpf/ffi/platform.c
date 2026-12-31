@@ -2666,6 +2666,28 @@ int32_t lxpf_window_is_visible(void* window) {
 #endif
 }
 
+/* 查询窗口是否处于 macOS 原生全屏（styleMask 含 NSWindowStyleMaskFullScreen）。
+ * 原生全屏时系统隐藏交通灯，宿主可据此回收顶栏左侧预留的交通灯空间。
+ * 非 macOS 或空窗口返回 0。 */
+int32_t lxpf_window_is_fullscreen(void* window) {
+#ifdef __APPLE__
+    if (!window) return 0;
+    unsigned long mask = ((unsigned long(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("styleMask"));
+    return (mask & (1UL << 14)) ? 1 : 0;
+#else
+    (void)window; return 0;
+#endif
+}
+
+int32_t lxpf_window_is_fullscreen_current(void) {
+#ifdef __APPLE__
+    if (!g_main_window) return 0;
+    return lxpf_window_is_fullscreen(g_main_window);
+#else
+    return 0;
+#endif
+}
+
 int32_t lxpf_window_set_size(void* window, int32_t width, int32_t height) {
 #ifdef __APPLE__
     if (!window || width <= 0 || height <= 0) return -1;

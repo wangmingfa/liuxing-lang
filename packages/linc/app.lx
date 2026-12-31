@@ -356,6 +356,7 @@ use lxpf::window::window_y
 use lxpf::window::window_destroy
 use lxpf::window::window_height
 use lxpf::window::window_is_active
+use lxpf::window::window_is_fullscreen_current
 use lxpf::window::window_width
 use lxpf::window::window_scale
 use lxpf::window::window_set_traffic_lights_current
@@ -781,6 +782,7 @@ fn linc_boot_services(st: &mut LincState) {
     // 顶栏自绘并接管拖动：关闭 macOS 原生标题栏拖动，避免顶部浮层（如 FPS HUD）或
     // 顶栏按钮上拖动时被系统同时拖走整个窗口；空白顶栏仍走 window_begin_drag。
     let _ = window_set_movable_current(0)
+    st.ed.window_fullscreen = window_is_fullscreen_current() != 0
     apply_app_icon()
     log("应用图标设置完成")
     install_app_menu()
@@ -1511,6 +1513,11 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             render_needed = true
         }
     } else if kind == EVENT_RESIZE {
+        let was_fullscreen = st.ed.window_fullscreen
+        st.ed.window_fullscreen = window_is_fullscreen_current() != 0
+        if was_fullscreen != st.ed.window_fullscreen {
+            render_needed = true
+        }
         let mut fw = ev.width as i32
         let mut fh = ev.height as i32
         if fw <= 0 { fw = st.cur_w }

@@ -178,6 +178,15 @@ pub extern fn window_focus(window: Ptr<()>): i32;
 #[ffi(symbol = "lxpf_window_is_visible", borrow = ["window"])]
 pub extern fn window_is_visible(window: Ptr<()>): i32;
 
+/// 查询窗口是否处于 macOS 原生全屏（`NSWindowStyleMaskFullScreen`）。原生全屏会隐藏交通灯，
+/// 宿主可据此回收顶栏左侧为交通灯预留的空间；非 macOS 或空窗口返回 0。
+#[ffi(symbol = "lxpf_window_is_fullscreen", borrow = ["window"])]
+pub extern fn window_is_fullscreen(window: Ptr<()>): i32;
+
+/// 查询当前主窗口是否处于原生全屏（1=是，0=否/无主窗口/非 macOS）。
+#[ffi(symbol = "lxpf_window_is_fullscreen_current")]
+pub extern fn window_is_fullscreen_current(): i32;
+
 /// 设置窗口内容区尺寸。
 #[ffi(symbol = "lxpf_window_set_size", borrow = ["window"])]
 pub extern fn window_set_size(window: Ptr<()>, width: i32, height: i32): i32;
