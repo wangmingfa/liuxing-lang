@@ -66,7 +66,7 @@ fn truncate_label(label: &str, max: usize) -> String {
 fn render_line(frame: usize, label: &str, stage: &str, elapsed: Duration) -> String {
     let spin = FRAMES[frame % FRAMES.len()];
     format!(
-        "  {spin} 正在编译 {} · {} · {:.1}s",
+        "{spin} 正在编译 {} · {} · {:.1}s",
         truncate_label(label, 56),
         stage,
         elapsed.as_secs_f64()
@@ -198,6 +198,7 @@ mod tests {
             Duration::from_millis(1234),
         );
         assert!(s.contains('⠙'), "缺少旋转帧：{s}");
+        assert!(!s.starts_with(' '), "进度行应顶格输出，不要缩进：{s}");
         assert!(
             s.contains("正在编译 packages/linc/main.lx"),
             "缺少目标：{s}"
