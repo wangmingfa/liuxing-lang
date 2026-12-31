@@ -244,6 +244,13 @@ fn ff_clear_rect(input: &FindFilesRect): FindFilesRect {
     return ff_rect(x, y, w, w)
 }
 
+pub fn find_files_panel_layout(st: &FindFilesState, width: f32, height: f32): FindFilesLayout {
+    let ww = if width > 120.0f32 { width } else { 120.0f32 }
+    let wh = if height > 120.0f32 { height } else { 120.0f32 }
+    let panel = ff_rect(0.0f32, 0.0f32, ww, wh)
+    return find_files_layout_in_panel(st, panel)
+}
+
 pub fn find_files_layout(st: &FindFilesState, width: f32, height: f32): FindFilesLayout {
     let ww = if width > 120.0f32 { width } else { 120.0f32 }
     let wh = if height > 120.0f32 { height } else { 120.0f32 }
@@ -263,6 +270,14 @@ pub fn find_files_layout(st: &FindFilesState, width: f32, height: f32): FindFile
     if py + ph > wh - 28.0f32 { py = wh - 28.0f32 - ph }
     if py < 8.0f32 { py = 8.0f32 }
     let panel = ff_rect(px, py, pw, ph)
+    return find_files_layout_in_panel(st, panel)
+}
+
+pub fn find_files_layout_in_panel(st: &FindFilesState, panel: FindFilesRect): FindFilesLayout {
+    let px = panel.x
+    let py = panel.y
+    let pw = panel.w
+    let ph = panel.h
     let pad = FF_PANEL_PAD
 
     let close_w = 22.0f32

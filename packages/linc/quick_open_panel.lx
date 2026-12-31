@@ -481,7 +481,7 @@ fn quick_input_widget(s: &QuickOpenPanelState, theme: &Theme): Widget {
     cfg.placeholder_color = theme.muted_foreground.alpha(0.70f32)
     let q = s.query
     let (a, b) = qo_selection_range(& * s)
-    let box_w = input_box_selected(&cfg, q, "Search files by name", "", false, true, a, b, s.clear_hover)
+    let box_w = input_box_selected(&cfg, q, "按文件名搜索", "", false, true, a, b, s.clear_hover)
     let cb = qo_clamp_byte(q, s.caret)
     let caret_x = cfg.pad_left + text_width(q[..cb], qfs, 1.0f32)
     let caret_top = (QO_INPUT_H - qfs) * 0.5f32
@@ -505,10 +505,10 @@ pub fn build_view(ctx: &mut BuildCtx, s: &mut QuickOpenPanelState, rt: &mut Them
     let height = ctx.height
     let pw = width - QO_ROOT_PAD * 2.0f32
     let n = s.items.len()
-    let title = "Go to File"
-    let mut header = title + "  ·  " + to_string(n as i64) + " results"
+    let title = "转到文件"
+    let mut header = title + "  ·  " + to_string(n as i64) + " 个结果"
     if parse_file_query(s.query).text.trim().len() == 0usize {
-        header = title + "  ·  Recent files (" + to_string(n as i64) + ")"
+        header = title + "  ·  最近文件 (" + to_string(n as i64) + ")"
     }
     let header_shown = ellipsize_px(header, pw, ui_text_size(12.0f32))
     let mut kids: Vec<Widget> = Vec::new()
@@ -535,7 +535,7 @@ pub fn build_view(ctx: &mut BuildCtx, s: &mut QuickOpenPanelState, rt: &mut Them
         } else {
             let mut empty_label = ""
             if n == 0usize && slot == 0usize {
-                empty_label = "No matches"
+                empty_label = "没有匹配的文件"
             }
             slot_kids.push(file_palette_placeholder_row_widget(empty_label, &theme, row_w))
         }

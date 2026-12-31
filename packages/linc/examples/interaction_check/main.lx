@@ -2338,7 +2338,8 @@ fn check_palette() {
     let mut ped = Editor::new("packages/linc")
     ped.window_w = 960.0f32
     ped.window_h = 640.0f32
-    assert(ped.shortcut_ex(true, false, false, true, 'f'))
+    // Cmd+Shift+F 已迁移到独立悬浮面板；旧中心浮层无头回归改走 open_find_files 保留。
+    assert(ped.open_find_files(false))
     assert(ped.find_files.open && !ped.find_files.replace_visible && ped.find_files.focused_field == FF_FIELD_QUERY)
     let pq = "pub fn search_" + "workspace("
     assert(ped.find_files_type_text(pq))
@@ -2460,7 +2461,7 @@ fn check_palette() {
     let mut ffe = Editor::new(ffd)
     ffe.window_w = 800.0f32
     ffe.window_h = 600.0f32
-    assert(ffe.shortcut_ex(true, false, false, true, 'r'))
+    assert(ffe.open_find_files(true))
     assert(ffe.find_files.open && ffe.find_files.replace_visible)
     assert(ffe.find_files_type_text("alpha"))
     ffe.find_files.pending_since_ms = 0i64
@@ -2495,7 +2496,7 @@ fn check_palette() {
     ffo.window_w = 800.0f32
     ffo.window_h = 600.0f32
     assert(ffo.open_text(fc2, "foo foo\n") == 0usize)
-    assert(ffo.shortcut_ex(true, false, false, true, 'f'))
+    assert(ffo.open_find_files(false))
     assert(ffo.find_files_set_scope(FF_SCOPE_OPEN))
     assert(ffo.find_files_type_text("foo"))
     ffo.find_files.pending_since_ms = 0i64

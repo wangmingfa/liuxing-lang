@@ -1,0 +1,1233 @@
+// Find in Files 独立悬浮面板：自包含输入/选项/搜索/结果/预览状态与渲染。
+//
+// 面板运行在 lxui 独立 Surface（无边框、置顶、可移动、打开聚焦），通过
+// @find_files_bridge 把打开命中与全部替换交回主窗口 tick 落地；搜索与预览在面板内
+// 异步执行，复用 @find_files 的纯状态、布局、命中测试与 @search 的匹配函数。
+
+use @palette::collect_files
+use @fileio::read_text
+use lxpf::watch::file_size
+use lxpf::clipboard::clipboard_read
+use lxpf::input::EVENT_IME
+use lxpf::input::EVENT_KEY
+use lxpf::input::EVENT_MOUSE
+use lxpf::input::EVENT_SCROLL
+use lxpf::input::MOD_ALT
+use lxpf::input::MOD_CMD
+use lxpf::input::MOD_CTRL
+use lxpf::input::MOD_SHIFT
+use lxpf::input::MOUSE_BUTTON_LEFT
+use lxpf::input::MOUSE_DOWN
+use lxpf::input::MOUSE_MOVE
+use @find_files::FindFilesOutcome
+use @find_files::FindFilesPreviewLine
+use @find_files::FindFilesState
+use @find_files::FindFilesLayout
+use @find_files::find_files_new
+use @find_files::find_files_panel_layout
+use @find_files::find_files_hit_test
+use @find_files::find_files_field_text
+use @find_files::find_files_caret_at_x
+use @find_files::find_files_clear_results
+use @find_files::find_files_search_options
+use @find_files::find_files_filter_files
+use @find_files::find_files_mask_match
+use @find_files::find_files_search_open
+use @find_files::find_files_abs_path
+use @find_files::find_files_basename
+use @find_files::find_files_parent_dir
+use @find_files::FF_FIELD_QUERY
+use @find_files::FF_FIELD_REPLACE
+use @find_files::FF_FIELD_MASK
+use @find_files::FF_SCOPE_PROJECT
+use @find_files::FF_SCOPE_DIR
+use @find_files::FF_SCOPE_OPEN
+use @find_files::FF_HIT_OUTSIDE
+use @find_files::FF_HIT_CLOSE
+use @find_files::FF_HIT_MASK_CHECK
+use @find_files::FF_HIT_MASK_INPUT
+use @find_files::FF_HIT_QUERY_INPUT
+use @find_files::FF_HIT_QUERY_CLEAR
+use @find_files::FF_HIT_REPLACE_TOGGLE
+use @find_files::FF_HIT_CASE
+use @find_files::FF_HIT_WORD
+use @find_files::FF_HIT_REGEX
+use @find_files::FF_HIT_REPLACE_INPUT
+use @find_files::FF_HIT_REPLACE_CLEAR
+use @find_files::FF_HIT_REPLACE_ALL
+use @find_files::FF_HIT_SCOPE_BASE
+use @find_files::FF_HIT_NEW_TAB
+use @find_files::FF_HIT_RESULT_BASE
+use @find_files::FF_MAX_SCAN_FILES
+use @find_files::FF_SEARCH_DEBOUNCE_MS
+use @find_files::FF_PREVIEW_CONTEXT
+use @find_files::FF_TASK_SEARCH
+use @find_files_bridge::FindFilesRequest
+use @find_files_bridge::FF_REPLY_REPLACE_DONE
+use @find_files_bridge::request_cancel
+use @find_files_bridge::request_open_hit
+use @find_files_bridge::request_replace_all
+use @find_files_bridge::take_replace_reply
+use @search::clip_preview_line
+use @editor::next_click_count
+use @view::panels::find_files::build_find_files_panel_state
+use lxui::app_runtime::EventOutcome
+use lxui::app_runtime::HostEvent
+use lxui::app_runtime::TickResult
+use lxui::layout::BuildCtx
+use lxui::theme::ThemeRuntime
+use lxui::widget::Widget
+use lxui::task::TaskOutcome
+use lxui::task::UiTasks
+use lxui::task::new_ui_tasks_empty
+use lxui::task::watch
+
+pub const FF_PANEL_WIDTH: i32 = 660i32
+pub const FF_PANEL_HEIGHT: i32 = 540i32
+pub const FF_PANEL_W: f32 = 660.0f32
+pub const FF_PANEL_H: f32 = 540.0f32
+const FF_BLINK_MS: i64 = 530i64
+
+/// 面板独立状态：除 FindFilesState 外保存主窗口打开时的上下文快照与光标闪烁/点击状态。
+#[derive(Hot)]
+pub struct FindFilesPanelState {
+    pub ff: FindFilesState,
+    pub root: str,
+    pub open_paths: Vec<str>,
+    pub open_texts: Vec<str>,
+    pub dir_prefix: str,
+    pub last_blink_ms: i64,
+    pub click_prev_ms: i64,
+    pub click_prev_x: f32,
+    pub click_prev_y: f32,
+    pub click_prev_count: i32,
+}
+
+let mut g_ff_panel_tasks: UiTasks<FindFilesPanelState> = new_ui_tasks_empty()
+
+fn ff_utf8_prev(s: str, pos: usize): usize {
+    if pos == 0usize {
+        return 0usize
+    }
+    let mut i = pos - 1usize
+    while i > 0usize && (s[i] & 192u8) == 128u8 {
+        i = i - 1usize
+    }
+    return i
+}
+
+fn ff_utf8_next(s: str, pos: usize): usize {
+    let mut i = pos + 1usize
+    while i < s.len() && (s[i] & 192u8) == 128u8 {
+        i = i + 1usize
+    }
+    return i
+}
+
+fn ff_clamp_byte(s: str, pos: usize): usize {
+    let mut p = pos
+    if p > s.len() {
+        p = s.len()
+    }
+    while p > 0usize && p < s.len() && (s[p] & 192u8) == 128u8 {
+        p = p - 1usize
+    }
+    return p
+}
+
+fn ff_edit_insert(s: str, caret: usize, anchor: usize, text: str): (str, usize, usize) {
+    let c = ff_clamp_byte(s, caret)
+    let a = ff_clamp_byte(s, anchor)
+    let mut from = c
+    let mut to = a
+    if from > to {
+        from = a
+        to = c
+    }
+    let next = s[..from] + text + s[to..]
+    let pos = from + text.len()
+    return (next, pos, pos)
+}
+
+fn ff_edit_backspace(s: str, caret: usize, anchor: usize): (str, usize, usize, bool) {
+    let c = ff_clamp_byte(s, caret)
+    let a = ff_clamp_byte(s, anchor)
+    let mut from = c
+    let mut to = a
+    if from > to {
+        from = a
+        to = c
+    }
+    if from == to {
+        if to == 0usize {
+            return (s, c, a, false)
+        }
+        from = ff_utf8_prev(s, to)
+    }
+    let next = s[..from] + s[to..]
+    return (next, from, from, true)
+}
+
+fn ff_edit_delete(s: str, caret: usize, anchor: usize): (str, usize, usize, bool) {
+    let c = ff_clamp_byte(s, caret)
+    let a = ff_clamp_byte(s, anchor)
+    let mut from = c
+    let mut to = a
+    if from > to {
+        from = a
+        to = c
+    }
+    if from == to {
+        if to >= s.len() {
+            return (s, c, a, false)
+        }
+        to = ff_utf8_next(s, from)
+    }
+    let next = s[..from] + s[to..]
+    return (next, from, from, true)
+}
+
+fn ff_edit_move(s: str, caret: usize, anchor: usize, delta: i64, extend: bool): (usize, usize) {
+    let c = ff_clamp_byte(s, caret)
+    let a = ff_clamp_byte(s, anchor)
+    let mut next = c
+    if delta < 0i64 {
+        next = ff_utf8_prev(s, c)
+    } else if delta > 0i64 {
+        next = ff_utf8_next(s, c)
+    }
+    if extend {
+        if a == c {
+            return (next, c)
+        }
+        return (next, a)
+    }
+    return (next, next)
+}
+
+fn ff_field_caret(s: &FindFilesState, field: i32): usize {
+    if field == FF_FIELD_REPLACE {
+        return s.replace_caret
+    }
+    if field == FF_FIELD_MASK {
+        return s.mask_caret
+    }
+    return s.query_caret
+}
+
+fn ff_field_anchor(s: &FindFilesState, field: i32): usize {
+    if field == FF_FIELD_REPLACE {
+        return s.replace_anchor
+    }
+    if field == FF_FIELD_MASK {
+        return s.mask_anchor
+    }
+    return s.query_anchor
+}
+
+fn ff_set_field_values(s: &mut FindFilesState, field: i32, text: str, caret: usize, anchor: usize) {
+    if field == FF_FIELD_REPLACE {
+        s.replace_text = text
+        s.replace_caret = caret
+        s.replace_anchor = anchor
+    } else if field == FF_FIELD_MASK {
+        s.mask_text = text
+        s.mask_caret = caret
+        s.mask_anchor = anchor
+    } else {
+        s.query = text
+        s.query_caret = caret
+        s.query_anchor = anchor
+    }
+}
+
+fn ff_set_field_caret(s: &mut FindFilesState, field: i32, caret: usize, anchor: usize) {
+    if field == FF_FIELD_REPLACE {
+        s.replace_caret = caret
+        s.replace_anchor = anchor
+    } else if field == FF_FIELD_MASK {
+        s.mask_caret = caret
+        s.mask_anchor = anchor
+    } else {
+        s.query_caret = caret
+        s.query_anchor = anchor
+    }
+}
+
+fn on_ff_search(s: &mut FindFilesPanelState, out: TaskOutcome<FindFilesOutcome>) {
+    match out {
+        TaskOutcome::Ok(o) => { ff_apply_outcome(&mut * s, o) },
+        TaskOutcome::Failed(_) => {
+            if s.ff.searching {
+                s.ff.searching = false
+                s.ff.pending = false
+                s.ff.status = "搜索失败"
+            }
+        },
+        TaskOutcome::Cancelled => {},
+        TaskOutcome::TimedOut => {
+            if s.ff.searching {
+                s.ff.searching = false
+                s.ff.pending = false
+                s.ff.status = "搜索超时"
+            }
+        },
+    }
+}
+
+fn ff_ensure_selection_visible(s: &mut FindFilesPanelState, vis: usize) {
+    let n = s.ff.hits.len()
+    let max_scroll = if n > vis { n - vis } else { 0usize }
+    if s.ff.selected < s.ff.scroll_row {
+        s.ff.scroll_row = s.ff.selected
+    } else if s.ff.selected >= s.ff.scroll_row + vis {
+        s.ff.scroll_row = s.ff.selected + 1usize - vis
+    }
+    if s.ff.scroll_row > max_scroll {
+        s.ff.scroll_row = max_scroll
+    }
+}
+
+fn ff_refresh_preview(s: &mut FindFilesPanelState) {
+    s.ff.preview_lines = Vec::new()
+    s.ff.preview_title = ""
+    s.ff.preview_dir = ""
+    s.ff.preview_hit_index = -1i32
+    s.ff.preview_error = ""
+    let n = s.ff.hits.len()
+    if n == 0usize {
+        return
+    }
+    let sel = if s.ff.selected >= n { n - 1usize } else { s.ff.selected }
+    let hit = s.ff.hits[sel]
+    s.ff.preview_title = find_files_basename(hit.path)
+    s.ff.preview_dir = find_files_parent_dir(hit.path)
+    let root = s.root
+    let full = find_files_abs_path(root, hit.path)
+    let mut text: str = ""
+    let mut got = false
+    if s.ff.preview_cache_path == hit.path {
+        text = s.ff.preview_cache_text
+        got = true
+    } else {
+        let mut i = 0usize
+        while i < s.open_paths.len() {
+            if s.open_paths[i] == hit.path {
+                text = s.open_texts[i]
+                got = true
+                break
+            }
+            i = i + 1usize
+        }
+        if !got {
+            let rd: str? = read_text(full) or { let _ = e; None }
+            match rd {
+                Some(t) => {
+                    text = t
+                    got = true
+                },
+                None => {},
+            }
+        }
+    }
+    if !got {
+        s.ff.preview_error = "无法读取文件内容"
+        return
+    }
+    s.ff.preview_cache_path = hit.path
+    s.ff.preview_cache_text = text
+    let lines: Vec<str> = text.split("\n").collect()
+    if lines.len() == 0usize {
+        return
+    }
+    let hit_line = if hit.line < lines.len() { hit.line } else { lines.len() - 1usize }
+    let start = if hit_line > FF_PREVIEW_CONTEXT { hit_line - FF_PREVIEW_CONTEXT } else { 0usize }
+    let mut end = hit_line + FF_PREVIEW_CONTEXT + 1usize
+    if end > lines.len() {
+        end = lines.len()
+    }
+    let mut i = start
+    while i < end {
+        let mut hc = -1i32
+        let mut hl = 0usize
+        let shown: str = if i == hit.line {
+            let (clipped, pc, pl) = clip_preview_line(lines[i], hit.col, hit.length, 120usize)
+            hc = pc as i32
+            hl = pl
+            clipped
+        } else {
+            let (clipped, _, _) = clip_preview_line(lines[i], 0usize, 0usize, 160usize)
+            clipped
+        }
+        s.ff.preview_lines.push(FindFilesPreviewLine {
+            line_no: i + 1usize,
+            text: shown,
+            hit_col: hc,
+            hit_len: hl,
+        })
+        i = i + 1usize
+    }
+    s.ff.preview_hit_index = (hit_line - start) as i32
+}
+
+fn ff_apply_outcome(s: &mut FindFilesPanelState, o: FindFilesOutcome) {
+    if o.generation != s.ff.generation {
+        return
+    }
+    s.ff.hits = o.hits
+    s.ff.hit_count = o.hit_count
+    s.ff.file_count = o.file_count
+    s.ff.truncated = o.truncated
+    s.ff.searching = false
+    s.ff.pending = false
+    s.ff.selected = 0usize
+    s.ff.scroll_row = 0usize
+    s.ff.hover_row = -1i32
+    s.ff.confirm_replace = false
+    s.ff.preview_cache_path = ""
+    s.ff.preview_cache_text = ""
+    ff_refresh_preview(&mut * s)
+}
+
+fn ff_target_files(s: &FindFilesPanelState): Vec<str> {
+    let mut files: Vec<str> = Vec::new()
+    if s.ff.scope == FF_SCOPE_OPEN {
+        let mut i = 0usize
+        while i < s.open_paths.len() {
+            let rel = s.open_paths[i] + ""
+            let mut ok = true
+            if s.ff.mask_enabled && s.ff.mask_text.trim().len() > 0usize {
+                if !find_files_mask_match(s.ff.mask_text, rel) {
+                    ok = false
+                }
+            }
+            if ok {
+                files.push(rel)
+            }
+            i = i + 1usize
+        }
+    } else {
+        let mut dir_prefix = ""
+        if s.ff.scope == FF_SCOPE_DIR {
+            dir_prefix = s.dir_prefix
+        }
+        files = find_files_filter_files(&s.ff, &s.ff.files, dir_prefix)
+    }
+    return files
+}
+
+fn ff_cancel_search() {
+    g_ff_panel_tasks.cancel_key(FF_TASK_SEARCH)
+}
+
+/// 主窗口点击关闭独立面板时清理面板仍在跑的搜索任务。
+pub fn cancel_find_files_panel_tasks() {
+    ff_cancel_search()
+}
+
+fn ff_schedule_search(s: &mut FindFilesPanelState) {
+    if s.ff.query.len() == 0usize {
+        ff_cancel_search()
+        s.ff.pending = false
+        s.ff.searching = false
+        s.ff.status = ""
+        find_files_clear_results(&mut s.ff)
+        return
+    }
+    s.ff.generation = s.ff.generation + 1usize
+    ff_cancel_search()
+    find_files_clear_results(&mut s.ff)
+    s.ff.status = ""
+    s.ff.searching = true
+    s.ff.pending = true
+    s.ff.pending_since_ms = monotonic_ms() as i64
+    s.ff.caret_on = true
+}
+
+fn ff_start_search(s: &mut FindFilesPanelState) {
+    if s.ff.query.len() == 0usize {
+        return
+    }
+    if !s.ff.files_loaded {
+        s.ff.files = collect_files(s.root, FF_MAX_SCAN_FILES)
+        s.ff.files_loaded = true
+    }
+    let files = ff_target_files(& * s)
+    let mut open_paths: Vec<str> = Vec::new()
+    let mut open_texts: Vec<str> = Vec::new()
+    let mut i = 0usize
+    while i < s.open_paths.len() {
+        open_paths.push(s.open_paths[i] + "")
+        open_texts.push(s.open_texts[i] + "")
+        i = i + 1usize
+    }
+    let root = s.root
+    let query = s.ff.query
+    let opts = find_files_search_options(&s.ff)
+    let generation = s.ff.generation
+    s.ff.searching = true
+    let h = spawn_blocking {
+        find_files_search_open(root, files, open_paths, open_texts, query, opts, generation)
+    }
+    let _ = watch(&mut g_ff_panel_tasks, h, Some(FF_TASK_SEARCH), 0i64, on_ff_search)
+}
+
+pub fn new_find_files_panel_state(
+    root: str,
+    open_paths: Vec<str>,
+    open_texts: Vec<str>,
+    dir_prefix: str,
+    query: str,
+    with_replace: bool,
+): FindFilesPanelState {
+    ff_cancel_search()
+    let mut st = FindFilesPanelState {
+        ff: find_files_new(),
+        root: root,
+        open_paths: open_paths,
+        open_texts: open_texts,
+        dir_prefix: dir_prefix,
+        last_blink_ms: 0i64,
+        click_prev_ms: 0i64,
+        click_prev_x: 0.0f32,
+        click_prev_y: 0.0f32,
+        click_prev_count: 0i32,
+    }
+    st.ff.open = true
+    st.ff.replace_visible = with_replace
+    st.ff.query = query
+    st.ff.query_caret = query.len()
+    st.ff.query_anchor = 0usize
+    st.ff.focused_field = if with_replace && query.len() > 0usize { FF_FIELD_REPLACE } else { FF_FIELD_QUERY }
+    st.ff.field_focused = true
+    st.ff.caret_on = true
+    st.ff.hover_code = FF_HIT_OUTSIDE
+    st.ff.hover_row = -1i32
+    if with_replace {
+        st.ff.replace_caret = st.ff.replace_text.len()
+        st.ff.replace_anchor = st.ff.replace_caret
+    }
+    st.ff.files = collect_files(root, FF_MAX_SCAN_FILES)
+    st.ff.files_loaded = true
+    if query.len() > 0usize {
+        ff_schedule_search(&mut st)
+    }
+    return st
+}
+
+fn ff_move_selection(s: &mut FindFilesPanelState, delta: i32, vis: usize): bool {
+    if s.ff.hits.len() == 0usize {
+        return false
+    }
+    let n = s.ff.hits.len() as i32
+    let mut sel = s.ff.selected as i32 + delta
+    if sel < 0i32 {
+        sel = 0i32
+    }
+    if sel >= n {
+        sel = n - 1i32
+    }
+    if sel as usize == s.ff.selected {
+        return false
+    }
+    s.ff.selected = sel as usize
+    s.ff.confirm_replace = false
+    ff_ensure_selection_visible(&mut * s, vis)
+    ff_refresh_preview(&mut * s)
+    return true
+}
+
+fn ff_select_index(s: &mut FindFilesPanelState, idx: usize, vis: usize): bool {
+    if idx >= s.ff.hits.len() {
+        return false
+    }
+    if idx == s.ff.selected {
+        return false
+    }
+    s.ff.selected = idx
+    s.ff.confirm_replace = false
+    ff_ensure_selection_visible(&mut * s, vis)
+    ff_refresh_preview(&mut * s)
+    return true
+}
+
+fn ff_scroll_rows(s: &mut FindFilesPanelState, delta: i32, vis: usize): bool {
+    if s.ff.hits.len() == 0usize {
+        return false
+    }
+    let n = s.ff.hits.len()
+    let max_scroll = if n > vis { n - vis } else { 0usize }
+    let mut next = s.ff.scroll_row as i32 + delta
+    if next < 0i32 {
+        next = 0i32
+    }
+    if next > max_scroll as i32 {
+        next = max_scroll as i32
+    }
+    if next as usize == s.ff.scroll_row {
+        return false
+    }
+    s.ff.scroll_row = next as usize
+    let mut sel_changed = false
+    if s.ff.selected < s.ff.scroll_row {
+        s.ff.selected = s.ff.scroll_row
+        sel_changed = true
+    } else if s.ff.selected >= s.ff.scroll_row + vis {
+        s.ff.selected = s.ff.scroll_row + vis - 1usize
+        sel_changed = true
+    }
+    if sel_changed {
+        s.ff.confirm_replace = false
+        ff_refresh_preview(&mut * s)
+    }
+    return true
+}
+
+fn ff_toggle_replace(s: &mut FindFilesPanelState): bool {
+    s.ff.replace_visible = !s.ff.replace_visible
+    s.ff.confirm_replace = false
+    if !s.ff.replace_visible && s.ff.focused_field == FF_FIELD_REPLACE {
+        s.ff.focused_field = FF_FIELD_QUERY
+        s.ff.query_caret = s.ff.query.len()
+        s.ff.query_anchor = s.ff.query_caret
+    }
+    s.ff.caret_on = true
+    return true
+}
+
+fn ff_toggle_case(s: &mut FindFilesPanelState): bool {
+    s.ff.case_sensitive = !s.ff.case_sensitive
+    ff_schedule_search(&mut * s)
+    return true
+}
+
+fn ff_toggle_word(s: &mut FindFilesPanelState): bool {
+    s.ff.whole_word = !s.ff.whole_word
+    ff_schedule_search(&mut * s)
+    return true
+}
+
+fn ff_toggle_regex(s: &mut FindFilesPanelState): bool {
+    s.ff.regex = !s.ff.regex
+    ff_schedule_search(&mut * s)
+    return true
+}
+
+fn ff_set_scope(s: &mut FindFilesPanelState, scope: i32): bool {
+    if s.ff.scope == scope {
+        return false
+    }
+    if scope != FF_SCOPE_PROJECT && scope != FF_SCOPE_DIR && scope != FF_SCOPE_OPEN {
+        return false
+    }
+    s.ff.scope = scope
+    ff_schedule_search(&mut * s)
+    return true
+}
+
+fn ff_toggle_mask_enabled(s: &mut FindFilesPanelState): bool {
+    s.ff.mask_enabled = !s.ff.mask_enabled
+    if !s.ff.mask_enabled && s.ff.focused_field == FF_FIELD_MASK {
+        s.ff.focused_field = FF_FIELD_QUERY
+        s.ff.query_caret = s.ff.query.len()
+        s.ff.query_anchor = s.ff.query_caret
+    }
+    ff_schedule_search(&mut * s)
+    return true
+}
+
+fn ff_focus_next(s: &mut FindFilesPanelState, dir: i32): bool {
+    let mut order: Vec<i32> = Vec::new()
+    order.push(FF_FIELD_QUERY)
+    if s.ff.replace_visible {
+        order.push(FF_FIELD_REPLACE)
+    }
+    if s.ff.mask_enabled {
+        order.push(FF_FIELD_MASK)
+    }
+    let mut cur = 0usize
+    let mut i = 0usize
+    while i < order.len() {
+        if order[i] == s.ff.focused_field {
+            cur = i
+            break
+        }
+        i = i + 1usize
+    }
+    let k = order.len() as i32
+    let mut next = cur as i32 + dir
+    while next < 0i32 {
+        next = next + k
+    }
+    next = next % k
+    let field = order[next as usize]
+    s.ff.focused_field = field
+    s.ff.field_focused = true
+    s.ff.caret_on = true
+    if field == FF_FIELD_QUERY {
+        s.ff.query_caret = s.ff.query.len()
+        s.ff.query_anchor = s.ff.query_caret
+    } else if field == FF_FIELD_REPLACE {
+        s.ff.replace_caret = s.ff.replace_text.len()
+        s.ff.replace_anchor = s.ff.replace_caret
+    } else {
+        s.ff.mask_caret = s.ff.mask_text.len()
+        s.ff.mask_anchor = s.ff.mask_caret
+    }
+    return true
+}
+
+fn ff_after_text_edit(s: &mut FindFilesPanelState, field: i32) {
+    s.ff.field_focused = true
+    s.ff.caret_on = true
+    s.ff.confirm_replace = false
+    if field == FF_FIELD_QUERY || (field == FF_FIELD_MASK && s.ff.mask_enabled) {
+        ff_schedule_search(&mut * s)
+    }
+}
+
+fn ff_type_text(s: &mut FindFilesPanelState, text: str): bool {
+    if text.len() == 0usize || !s.ff.field_focused {
+        return false
+    }
+    let field = s.ff.focused_field
+    let cur = find_files_field_text(&s.ff, field)
+    let caret = ff_field_caret(&s.ff, field)
+    let anchor = ff_field_anchor(&s.ff, field)
+    if field == FF_FIELD_MASK {
+        s.ff.mask_enabled = true
+    }
+    let (next, c, a) = ff_edit_insert(cur, caret, anchor, text)
+    ff_set_field_values(&mut s.ff, field, next, c, a)
+    ff_after_text_edit(&mut * s, field)
+    return true
+}
+
+fn ff_backspace(s: &mut FindFilesPanelState): bool {
+    if !s.ff.field_focused {
+        return false
+    }
+    let field = s.ff.focused_field
+    let cur = find_files_field_text(&s.ff, field)
+    let caret = ff_field_caret(&s.ff, field)
+    let anchor = ff_field_anchor(&s.ff, field)
+    let (next, c, a, changed) = ff_edit_backspace(cur, caret, anchor)
+    if !changed {
+        return false
+    }
+    ff_set_field_values(&mut s.ff, field, next, c, a)
+    ff_after_text_edit(&mut * s, field)
+    return true
+}
+
+fn ff_delete_forward(s: &mut FindFilesPanelState): bool {
+    if !s.ff.field_focused {
+        return false
+    }
+    let field = s.ff.focused_field
+    let cur = find_files_field_text(&s.ff, field)
+    let caret = ff_field_caret(&s.ff, field)
+    let anchor = ff_field_anchor(&s.ff, field)
+    let (next, c, a, changed) = ff_edit_delete(cur, caret, anchor)
+    if !changed {
+        return false
+    }
+    ff_set_field_values(&mut s.ff, field, next, c, a)
+    ff_after_text_edit(&mut * s, field)
+    return true
+}
+
+fn ff_clear_field(s: &mut FindFilesPanelState, field: i32): bool {
+    s.ff.focused_field = field
+    s.ff.field_focused = true
+    s.ff.caret_on = true
+    s.ff.confirm_replace = false
+    if field == FF_FIELD_REPLACE {
+        s.ff.replace_text = ""
+        s.ff.replace_caret = 0usize
+        s.ff.replace_anchor = 0usize
+        return true
+    }
+    if field == FF_FIELD_MASK {
+        s.ff.mask_text = ""
+        s.ff.mask_caret = 0usize
+        s.ff.mask_anchor = 0usize
+        if s.ff.mask_enabled {
+            ff_schedule_search(&mut * s)
+        }
+        return true
+    }
+    s.ff.query = ""
+    s.ff.query_caret = 0usize
+    s.ff.query_anchor = 0usize
+    ff_schedule_search(&mut * s)
+    return true
+}
+
+fn ff_delete_all(s: &mut FindFilesPanelState): bool {
+    if !s.ff.field_focused {
+        return false
+    }
+    let field = s.ff.focused_field
+    return ff_clear_field(&mut * s, field)
+}
+
+fn ff_select_all(s: &mut FindFilesPanelState): bool {
+    if !s.ff.field_focused {
+        return false
+    }
+    let field = s.ff.focused_field
+    s.ff.caret_on = true
+    if field == FF_FIELD_REPLACE {
+        s.ff.replace_anchor = 0usize
+        s.ff.replace_caret = s.ff.replace_text.len()
+    } else if field == FF_FIELD_MASK {
+        s.ff.mask_anchor = 0usize
+        s.ff.mask_caret = s.ff.mask_text.len()
+    } else {
+        s.ff.query_anchor = 0usize
+        s.ff.query_caret = s.ff.query.len()
+    }
+    return true
+}
+
+fn ff_paste(s: &mut FindFilesPanelState): bool {
+    let text = clipboard_read()
+    if text.len() == 0usize {
+        return false
+    }
+    return ff_type_text(&mut * s, text)
+}
+
+fn ff_move_caret(s: &mut FindFilesPanelState, delta: i64, extend: bool): bool {
+    if !s.ff.field_focused {
+        return false
+    }
+    let field = s.ff.focused_field
+    s.ff.caret_on = true
+    let cur = find_files_field_text(&s.ff, field)
+    let caret = ff_field_caret(&s.ff, field)
+    let anchor = ff_field_anchor(&s.ff, field)
+    let (c, a) = ff_edit_move(cur, caret, anchor, delta, extend)
+    ff_set_field_caret(&mut s.ff, field, c, a)
+    return true
+}
+
+fn ff_caret_to(s: &mut FindFilesPanelState, target: usize, extend: bool): bool {
+    if !s.ff.field_focused {
+        return false
+    }
+    let field = s.ff.focused_field
+    let cur = find_files_field_text(&s.ff, field)
+    let t = ff_clamp_byte(cur, target)
+    s.ff.caret_on = true
+    let mut anchor = ff_field_anchor(&s.ff, field)
+    if extend {
+        let caret = ff_field_caret(&s.ff, field)
+        if anchor == caret {
+            anchor = caret
+        }
+    } else {
+        anchor = t
+    }
+    ff_set_field_caret(&mut s.ff, field, t, anchor)
+    return true
+}
+
+fn ff_open_selected(s: &mut FindFilesPanelState): bool {
+    if s.ff.hits.len() == 0usize {
+        return false
+    }
+    let sel = if s.ff.selected >= s.ff.hits.len() { 0usize } else { s.ff.selected }
+    let hit = s.ff.hits[sel]
+    request_open_hit(hit.path, hit.line, hit.col, hit.length, s.ff.new_tab)
+    ff_cancel_search()
+    return true
+}
+
+fn ff_request_replace_all(s: &mut FindFilesPanelState): bool {
+    if s.ff.query.len() == 0usize {
+        return false
+    }
+    if s.ff.hits.len() == 0usize {
+        return false
+    }
+    if !s.ff.confirm_replace {
+        s.ff.confirm_replace = true
+        s.ff.status = ""
+        return true
+    }
+    let opts = find_files_search_options(&s.ff)
+    request_replace_all(s.ff.query, s.ff.replace_text, opts, s.ff.scope, s.ff.mask_enabled, s.ff.mask_text, s.dir_prefix)
+    s.ff.confirm_replace = false
+    s.ff.status = "正在替换..."
+    return true
+}
+
+fn ff_mouse_move(s: &mut FindFilesPanelState, layout: &FindFilesLayout, x: f32, y: f32): bool {
+    let code = find_files_hit_test(&s.ff, layout, x, y)
+    let mut row = -1i32
+    if code >= FF_HIT_RESULT_BASE {
+        row = code - FF_HIT_RESULT_BASE
+    }
+    if s.ff.hover_code == code && s.ff.hover_row == row {
+        return false
+    }
+    s.ff.hover_code = code
+    s.ff.hover_row = row
+    return true
+}
+
+/// 返回 0=无变化，1=重绘，2=关闭面板（Esc/关闭按钮/采纳命中）。
+fn ff_mouse_down(s: &mut FindFilesPanelState, layout: &FindFilesLayout, x: f32, y: f32, click_count: i32, shift: bool): i32 {
+    let code = find_files_hit_test(&s.ff, layout, x, y)
+    if code == FF_HIT_OUTSIDE || code == FF_HIT_CLOSE {
+        request_cancel()
+        ff_cancel_search()
+        return 2i32
+    }
+    if code == FF_HIT_QUERY_INPUT {
+        let field = FF_FIELD_QUERY
+        let same = s.ff.field_focused && s.ff.focused_field == field
+        let pos = find_files_caret_at_x(&layout.query_input, s.ff.query, x)
+        s.ff.focused_field = field
+        s.ff.field_focused = true
+        s.ff.caret_on = true
+        if click_count >= 2i32 {
+            s.ff.query_anchor = 0usize
+            s.ff.query_caret = s.ff.query.len()
+        } else if shift && same {
+            s.ff.query_caret = pos
+        } else {
+            s.ff.query_caret = pos
+            s.ff.query_anchor = pos
+        }
+        return 1i32
+    }
+    if code == FF_HIT_QUERY_CLEAR {
+        let changed = ff_clear_field(&mut * s, FF_FIELD_QUERY)
+        return if changed { 1i32 } else { 0i32 }
+    }
+    if code == FF_HIT_REPLACE_INPUT {
+        let field = FF_FIELD_REPLACE
+        let same = s.ff.field_focused && s.ff.focused_field == field
+        let pos = find_files_caret_at_x(&layout.replace_input, s.ff.replace_text, x)
+        s.ff.focused_field = field
+        s.ff.field_focused = true
+        s.ff.caret_on = true
+        if click_count >= 2i32 {
+            s.ff.replace_anchor = 0usize
+            s.ff.replace_caret = s.ff.replace_text.len()
+        } else if shift && same {
+            s.ff.replace_caret = pos
+        } else {
+            s.ff.replace_caret = pos
+            s.ff.replace_anchor = pos
+        }
+        return 1i32
+    }
+    if code == FF_HIT_REPLACE_CLEAR {
+        let changed = ff_clear_field(&mut * s, FF_FIELD_REPLACE)
+        return if changed { 1i32 } else { 0i32 }
+    }
+    if code == FF_HIT_MASK_INPUT {
+        let field = FF_FIELD_MASK
+        let same = s.ff.field_focused && s.ff.focused_field == field
+        let pos = find_files_caret_at_x(&layout.mask_input, s.ff.mask_text, x)
+        let was_enabled = s.ff.mask_enabled
+        s.ff.focused_field = field
+        s.ff.field_focused = true
+        s.ff.caret_on = true
+        s.ff.mask_enabled = true
+        if click_count >= 2i32 {
+            s.ff.mask_anchor = 0usize
+            s.ff.mask_caret = s.ff.mask_text.len()
+        } else if shift && same {
+            s.ff.mask_caret = pos
+        } else {
+            s.ff.mask_caret = pos
+            s.ff.mask_anchor = pos
+        }
+        if !was_enabled && s.ff.mask_text.len() > 0usize {
+            ff_schedule_search(&mut * s)
+        }
+        return 1i32
+    }
+    if code == FF_HIT_MASK_CHECK {
+        let changed = ff_toggle_mask_enabled(&mut * s)
+        return if changed { 1i32 } else { 0i32 }
+    }
+    if code == FF_HIT_REPLACE_TOGGLE {
+        let changed = ff_toggle_replace(&mut * s)
+        return if changed { 1i32 } else { 0i32 }
+    }
+    if code == FF_HIT_CASE {
+        let changed = ff_toggle_case(&mut * s)
+        return if changed { 1i32 } else { 0i32 }
+    }
+    if code == FF_HIT_WORD {
+        let changed = ff_toggle_word(&mut * s)
+        return if changed { 1i32 } else { 0i32 }
+    }
+    if code == FF_HIT_REGEX {
+        let changed = ff_toggle_regex(&mut * s)
+        return if changed { 1i32 } else { 0i32 }
+    }
+    if code == FF_HIT_REPLACE_ALL {
+        let changed = ff_request_replace_all(&mut * s)
+        return if changed { 1i32 } else { 0i32 }
+    }
+    if code >= FF_HIT_SCOPE_BASE && code <= FF_HIT_SCOPE_BASE + 2i32 {
+        let changed = ff_set_scope(&mut * s, code - FF_HIT_SCOPE_BASE)
+        return if changed { 1i32 } else { 0i32 }
+    }
+    if code == FF_HIT_NEW_TAB {
+        s.ff.new_tab = !s.ff.new_tab
+        return 1i32
+    }
+    if code >= FF_HIT_RESULT_BASE {
+        let idx = (code - FF_HIT_RESULT_BASE) as usize
+        let changed = ff_select_index(&mut * s, idx, layout.vis_rows)
+        if click_count >= 2i32 {
+            if ff_open_selected(&mut * s) {
+                return 2i32
+            }
+        }
+        return if changed { 1i32 } else { 0i32 }
+    }
+    return 0i32
+}
+
+pub fn on_event(s: &mut FindFilesPanelState, ev: &HostEvent): EventOutcome {
+    let kind = ev.kind
+    let width = ev.width
+    let height = ev.height
+    if width <= 0.0f32 || height <= 0.0f32 {
+        return EventOutcome { redraw: false, quit: false }
+    }
+    let layout = find_files_panel_layout(&s.ff, width, height)
+    let vis = layout.vis_rows
+    if kind == EVENT_KEY {
+        let code = ev.key
+        let mods = ev.modifiers
+        let shift = (mods & MOD_SHIFT) != 0
+        let ctrl = (mods & MOD_CTRL) != 0
+        let alt = (mods & MOD_ALT) != 0
+        let cmd = (mods & MOD_CMD) != 0
+        s.ff.caret_on = true
+        s.last_blink_ms = 0i64
+        if cmd || ctrl {
+            if code == 3i32 {
+                s.ff.focused_field = FF_FIELD_QUERY
+                s.ff.field_focused = true
+                s.ff.query_caret = s.ff.query.len()
+                s.ff.query_anchor = s.ff.query_caret
+                return EventOutcome { redraw: true, quit: false }
+            }
+            if shift && (code == 15i32 || code == 4i32) {
+                s.ff.replace_visible = true
+                if s.ff.query.len() > 0usize {
+                    s.ff.focused_field = FF_FIELD_REPLACE
+                    s.ff.replace_caret = s.ff.replace_text.len()
+                    s.ff.replace_anchor = s.ff.replace_caret
+                } else {
+                    s.ff.focused_field = FF_FIELD_QUERY
+                }
+                s.ff.field_focused = true
+                return EventOutcome { redraw: true, quit: false }
+            }
+            if code == 0i32 {
+                return EventOutcome { redraw: ff_select_all(&mut * s), quit: false }
+            }
+            if code == 51i32 {
+                return EventOutcome { redraw: ff_delete_all(&mut * s), quit: false }
+            }
+            if code == 9i32 {
+                return EventOutcome { redraw: ff_paste(&mut * s), quit: false }
+            }
+            if code == 13i32 {
+                request_cancel()
+                ff_cancel_search()
+                return EventOutcome { redraw: false, quit: true }
+            }
+            return EventOutcome { redraw: false, quit: false }
+        }
+        if alt {
+            if code == 0i32 {
+                return EventOutcome { redraw: ff_toggle_mask_enabled(&mut * s), quit: false }
+            }
+            if code == 8i32 {
+                return EventOutcome { redraw: ff_toggle_case(&mut * s), quit: false }
+            }
+            if code == 13i32 {
+                return EventOutcome { redraw: ff_toggle_word(&mut * s), quit: false }
+            }
+            if code == 15i32 {
+                return EventOutcome { redraw: ff_toggle_regex(&mut * s), quit: false }
+            }
+            if code == 35i32 {
+                return EventOutcome { redraw: ff_set_scope(&mut * s, FF_SCOPE_PROJECT), quit: false }
+            }
+            if code == 2i32 {
+                return EventOutcome { redraw: ff_set_scope(&mut * s, FF_SCOPE_DIR), quit: false }
+            }
+            if code == 31i32 {
+                return EventOutcome { redraw: ff_set_scope(&mut * s, FF_SCOPE_OPEN), quit: false }
+            }
+            if code == 11i32 {
+                s.ff.new_tab = !s.ff.new_tab
+                return EventOutcome { redraw: true, quit: false }
+            }
+            return EventOutcome { redraw: false, quit: false }
+        }
+        if code == 53i32 {
+            request_cancel()
+            ff_cancel_search()
+            return EventOutcome { redraw: false, quit: true }
+        }
+        if code == 48i32 {
+            return EventOutcome { redraw: ff_focus_next(&mut * s, if shift { -1i32 } else { 1i32 }), quit: false }
+        }
+        if code == 36i32 || code == 76i32 {
+            if ff_open_selected(&mut * s) {
+                return EventOutcome { redraw: false, quit: true }
+            }
+            return EventOutcome { redraw: false, quit: false }
+        }
+        if code == 125i32 {
+            return EventOutcome { redraw: ff_move_selection(&mut * s, 1i32, vis), quit: false }
+        }
+        if code == 126i32 {
+            return EventOutcome { redraw: ff_move_selection(&mut * s, -1i32, vis), quit: false }
+        }
+        if code == 116i32 {
+            return EventOutcome { redraw: ff_scroll_rows(&mut * s, -8i32, vis), quit: false }
+        }
+        if code == 121i32 {
+            return EventOutcome { redraw: ff_scroll_rows(&mut * s, 8i32, vis), quit: false }
+        }
+        if code == 51i32 {
+            return EventOutcome { redraw: ff_backspace(&mut * s), quit: false }
+        }
+        if code == 117i32 {
+            return EventOutcome { redraw: ff_delete_forward(&mut * s), quit: false }
+        }
+        if code == 123i32 {
+            return EventOutcome { redraw: ff_move_caret(&mut * s, -1i64, shift), quit: false }
+        }
+        if code == 124i32 {
+            return EventOutcome { redraw: ff_move_caret(&mut * s, 1i64, shift), quit: false }
+        }
+        if code == 115i32 || code == 119i32 {
+            let field = s.ff.focused_field
+            let cur = find_files_field_text(&s.ff, field)
+            let target = if code == 119i32 { cur.len() } else { 0usize }
+            return EventOutcome { redraw: ff_caret_to(&mut * s, target, shift), quit: false }
+        }
+        if ev.text.len() > 0usize {
+            return EventOutcome { redraw: ff_type_text(&mut * s, ev.text), quit: false }
+        }
+        return EventOutcome { redraw: false, quit: false }
+    }
+    if kind == EVENT_IME {
+        let mut did = false
+        if ev.commit.len() > 0usize {
+            did = ff_type_text(&mut * s, ev.commit)
+        }
+        return EventOutcome { redraw: did, quit: false }
+    }
+    if kind == EVENT_SCROLL {
+        if ev.scroll_dy < 0.0f32 {
+            return EventOutcome { redraw: ff_scroll_rows(&mut * s, 1i32, vis), quit: false }
+        }
+        if ev.scroll_dy > 0.0f32 {
+            return EventOutcome { redraw: ff_scroll_rows(&mut * s, -1i32, vis), quit: false }
+        }
+        return EventOutcome { redraw: false, quit: false }
+    }
+    if kind == EVENT_MOUSE {
+        let mk = ev.mouse_kind
+        let mx = ev.mouse_x
+        let my = ev.mouse_y
+        if mk == MOUSE_MOVE {
+            let changed = ff_mouse_move(&mut * s, &layout, mx, my)
+            return EventOutcome { redraw: changed, quit: false }
+        }
+        if mk == MOUSE_DOWN {
+            let mut click_count = 1i32
+            if ev.mouse_button == MOUSE_BUTTON_LEFT {
+                let click_now = monotonic_ms() as i64
+                click_count = next_click_count(s.click_prev_ms, s.click_prev_x, s.click_prev_y, s.click_prev_count, click_now, mx, my)
+                s.click_prev_ms = click_now
+                s.click_prev_x = mx
+                s.click_prev_y = my
+                s.click_prev_count = click_count
+            }
+            let shift_down = (ev.modifiers & MOD_SHIFT) != 0
+            let r = ff_mouse_down(&mut * s, &layout, mx, my, click_count, shift_down)
+            if r == 2i32 {
+                return EventOutcome { redraw: false, quit: true }
+            }
+            return EventOutcome { redraw: r == 1i32, quit: false }
+        }
+    }
+    return EventOutcome { redraw: false, quit: false }
+}
+
+pub fn on_tick(s: &mut FindFilesPanelState, now_ms: i64): TickResult {
+    let mut redraw = false
+    let polled = g_ff_panel_tasks.poll(&mut * s, 0i64)
+    if polled > 0i64 {
+        redraw = true
+    }
+    let reply = take_replace_reply()
+    if reply.kind == FF_REPLY_REPLACE_DONE {
+        let mut msg = reply.message
+        if msg.len() == 0usize {
+            msg = "已替换 " + to_string(reply.replace_total as i64) + " 处（" + to_string(reply.replace_files as i64) + " 个文件）"
+            if reply.replace_errors > 0usize {
+                msg = msg + "，" + to_string(reply.replace_errors as i64) + " 个文件失败"
+            }
+        }
+        s.ff.confirm_replace = false
+        ff_schedule_search(&mut * s)
+        if s.ff.pending {
+            s.ff.pending = false
+            ff_start_search(&mut * s)
+        }
+        s.ff.status = msg
+        redraw = true
+    }
+    let mono = monotonic_ms() as i64
+    if s.ff.pending {
+        if mono - s.ff.pending_since_ms >= FF_SEARCH_DEBOUNCE_MS {
+            s.ff.pending = false
+            ff_start_search(&mut * s)
+            redraw = true
+        }
+    }
+    if s.last_blink_ms == 0i64 {
+        s.last_blink_ms = now_ms
+        return TickResult { redraw: redraw, quit: false, wait_ms: 16i32 }
+    }
+    if now_ms - s.last_blink_ms >= FF_BLINK_MS {
+        s.last_blink_ms = now_ms
+        s.ff.caret_on = !s.ff.caret_on
+        redraw = true
+    }
+    let mut wait = 16i32
+    if !(s.ff.searching || s.ff.pending) {
+        let elapsed = now_ms - s.last_blink_ms
+        if elapsed >= 0i64 && elapsed < FF_BLINK_MS {
+            let left = (FF_BLINK_MS - elapsed) as i32
+            if left < wait {
+                wait = left
+            }
+        }
+    }
+    return TickResult { redraw: redraw, quit: false, wait_ms: wait }
+}
+
+pub fn build_view(ctx: &mut BuildCtx, s: &mut FindFilesPanelState, rt: &mut ThemeRuntime): Widget {
+    return build_find_files_panel_state(&s.ff, ctx.width, ctx.height, &rt.theme, ctx.scale)
+}

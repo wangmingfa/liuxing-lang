@@ -250,5 +250,5 @@ let tree = layout_widget(&page[0], 320.0f32, 200.0f32)
 
 - `app_runtime.lx` 提供窗口外独立面板：`floating_panel_options(title~, width~, height~, x~, y~)`、`open_floating_panel`、`open_floating_panel_ex`（自定义事件/tick）、`open_floating_panel_offscreen`（无原生窗口，供 headless 测试）、`floating_panel_render_at`、`close_floating_panel`、`set_floating_panel_visible/focus/move/resize/set_always_on_top/set_ignores_mouse`。
 - `FloatingPanelOptions` 支持无边框/置顶/非激活/透明/点击穿透/附着主窗/失活隐藏/标题栏/独立 `Theme` 与最小尺寸；每个面板有独立 `RuntimeSlot`（布局、位图、输入、动画、tick），由统一 `run_window_loop` 与主窗口一起驱动，按 `event_window()` 路由原生事件，关闭面板不影响主窗口。
-- 关闭当前有焦点的独立面板时，`close_floating_panel` 会恢复主窗口焦点；Linc 的 Go to File 已使用该能力（独立面板关闭后可立即继续操作主窗口）。
+- 关闭当前有焦点的独立面板时，`close_floating_panel` 会恢复主窗口焦点；Linc 的 Go to File 与「在文件中查找 / 替换」均已使用该能力（独立面板关闭后可立即继续操作主窗口）。
 - 示例：`./target/debug/lx run packages/lxui/examples/stage8_floating_window/main.lx`（离屏渲染断言 + 真实主窗与独立无边框置顶面板并存、自动关闭冒烟）。设计见 `docs/design/流星语言lxui独立悬浮窗口设计-v1.md`。

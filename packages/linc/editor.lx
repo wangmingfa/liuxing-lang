@@ -109,6 +109,7 @@ use @tab_bar::TAB_MENU_KIND_GROUP_OPEN
 use @tab_bar::TAB_MENU_KIND_SEARCH
 use @tab_bar::TAB_MENU_W
 use @quick_open_bridge::request_show
+use @find_files_bridge::request_show as ff_request_show
 use @palette::collect_files
 use @palette::command_ids
 use @palette::command_title
@@ -157,6 +158,7 @@ use @find_files::find_files_clear_results
 use @find_files::find_files_search_options
 use @find_files::find_files_filter_files
 use @find_files::find_files_search_open
+use @find_files::find_files_mask_match
 use @find_files::find_files_abs_path
 use @find_files::find_files_rel_path
 use @find_files::find_files_basename
@@ -7140,6 +7142,23 @@ impl Editor {
         return (paths, texts)
     }
 
+    fn find_files_prefill_query(&self): str {
+        if self.has_active() && !self.active_welcome() {
+            let didx = self.workspace.active
+            if !self.docs[didx].selection.is_empty() {
+                let s = self.docs[didx].selection.start()
+                let e = self.docs[didx].selection.end()
+                if s.line == e.line {
+                    let txt = self.docs[didx].selected_text()
+                    if txt.len() > 0usize && txt.len() <= 400usize && !txt.contains("\n") {
+                        return txt
+                    }
+                }
+            }
+        }
+        return ""
+    }
+
     fn open_find_files(&mut self, with_replace: bool): bool {
         let _ = self.close_find_bar()
         let _ = self.close_palette()
@@ -7898,6 +7917,44 @@ impl Editor {
         return true
     }
 
+    fn find_files_open_hit_at(&mut self, path: str, line: usize, col: usize, length: usize, new_tab: bool): bool {
+        let root = self.workspace.root
+        let full = find_files_abs_path(root, path)
+        let existing = self.find_tab(full)
+        let mut opened = false
+        if existing >= 0i64 && !new_tab {
+            let _ = self.switch_to(existing as usize)
+            opened = true
+        } else if existing >= 0i64 && new_tab {
+            let old_text = self.docs[existing as usize].text()
+            let doc = Document::new(full, old_text)
+            let _ = self.add_loaded(doc)
+            opened = true
+        } else {
+            let doc_opt: Document? = Document::from_file(full) or { let _ = e; None }
+            match doc_opt {
+                Some(doc) => {
+                    let _ = self.add_loaded(doc)
+                    opened = true
+                },
+                None => {
+                    self.status = "打开失败: " + full
+                },
+            }
+        }
+        if opened && self.has_active() {
+            let didx = self.workspace.active
+            let start = Position::new(line, col)
+            let end = Position::new(line, col + length)
+            let _ = self.docs[didx].select_range(start, end)
+            self.ensure_cursor_visible()
+            self.editor_focused = true
+            self.status = "已定位到 " + path + ":" + to_string(line as i64 + 1i64) + ":" + to_string(col as i64 + 1i64)
+            return true
+        }
+        return false
+    }
+
     fn find_files_do_replace_all(&mut self): bool {
         if !self.find_files.open || self.find_files.query.len() == 0usize {
             return false
@@ -7985,6 +8042,97 @@ impl Editor {
         // schedule_search 会清空 status；替换结果提示在重新调度之后写入。
         self.find_files.status = msg
         return true
+    }
+
+    /// 独立 Find in Files 面板请求的全部替换：主窗口持有打开文档内存缓冲与磁盘写权限。
+    fn find_files_replace_all_from_panel(
+        &mut self,
+        query: str,
+        repl: str,
+        opts: SearchOptions,
+        scope: i32,
+        mask_enabled: bool,
+        mask_text: str,
+        dir_prefix: str,
+    ): (usize, usize, usize, str) {
+        if query.len() == 0usize {
+            return (0usize, 0usize, 0usize, "")
+        }
+        if self.readonly_mode {
+            return (0usize, 0usize, 0usize, "当前处于只读模式，无法替换")
+        }
+        let root = self.workspace.root
+        let (open_paths, _open_texts) = self.find_files_open_paths_and_texts()
+        let mut fst = find_files_new()
+        fst.mask_enabled = mask_enabled
+        fst.mask_text = mask_text
+        fst.scope = scope
+        let mut files: Vec<str> = Vec::new()
+        if scope == FF_SCOPE_OPEN {
+            let mut i = 0usize
+            while i < open_paths.len() {
+                let rel = open_paths[i] + ""
+                let mut ok = true
+                if mask_enabled && mask_text.trim().len() > 0usize {
+                    if !find_files_mask_match(mask_text, rel) {
+                        ok = false
+                    }
+                }
+                if ok {
+                    files.push(rel)
+                }
+                i = i + 1usize
+            }
+        } else {
+            let all = collect_files(root, FF_MAX_SCAN_FILES)
+            let mut prefix = ""
+            if scope == FF_SCOPE_DIR {
+                prefix = dir_prefix
+            }
+            files = find_files_filter_files(&fst, &all, prefix)
+        }
+        let mut total = 0usize
+        let mut changed_files = 0usize
+        let mut errors = 0usize
+        let mut fi = 0usize
+        while fi < files.len() {
+            let rel = files[fi] + ""
+            let full = find_files_abs_path(root, rel)
+            let existing = self.find_tab(full)
+            if existing >= 0i64 {
+                let didx = existing as usize
+                let old = self.docs[didx].text()
+                let (next, count) = replace_all_text_opts(old, query, repl, opts)
+                if count > 0usize {
+                    let before = self.docs[didx].selection
+                    let after = Selection::caret(Position::zero())
+                    let did = self.docs[didx].apply_text_edit(next, before, after)
+                    if did {
+                        total = total + count
+                        changed_files = changed_files + 1usize
+                    }
+                }
+            } else {
+                let sz = file_size(full)
+                if sz >= 0i64 && sz <= FF_MAX_FILE_BYTES {
+                    let mut failed = false
+                    let count = replace_in_file_opts(full, query, repl, opts) or { let _ = e; failed = true; 0usize }
+                    if failed {
+                        errors = errors + 1usize
+                    } else if count > 0usize {
+                        total = total + count
+                        changed_files = changed_files + 1usize
+                    }
+                }
+            }
+            fi = fi + 1usize
+        }
+        let mut msg = "已替换 " + to_string(total as i64) + " 处（" + to_string(changed_files as i64) + " 个文件）"
+        if errors > 0usize {
+            msg = msg + "，" + to_string(errors as i64) + " 个文件失败"
+        }
+        self.status = msg
+        return (total, changed_files, errors, msg)
     }
 
     fn find_files_mouse_move(&mut self, width: f32, height: f32, x: f32, y: f32): bool {
@@ -10776,10 +10924,13 @@ impl Editor {
             return self.open_command_palette()
         }
         if action == "project_search" {
-            return self.open_find_files(false)
+            // Find in Files 迁移到独立悬浮面板：编辑器仅登记请求，由主窗口 tick 打开面板。
+            ff_request_show(false)
+            return true
         }
         if action == "project_replace" {
-            return self.open_find_files(true)
+            ff_request_show(true)
+            return true
         }
         if action == "theme_dark" {
             return self.set_theme(THEME_DARK)

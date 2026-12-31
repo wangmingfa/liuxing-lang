@@ -36,6 +36,19 @@ use @quick_open_panel::build_view as quick_open_build_view
 use @quick_open_panel::new_quick_open_state
 use @quick_open_panel::on_event as quick_open_on_event
 use @quick_open_panel::on_tick as quick_open_on_tick
+use @find_files_bridge::FF_REQUEST_CANCEL as FF_REQ_CANCEL
+use @find_files_bridge::FF_REQUEST_OPEN_HIT as FF_REQ_OPEN_HIT
+use @find_files_bridge::FF_REQUEST_REPLACE_ALL as FF_REQ_REPLACE_ALL
+use @find_files_bridge::FF_REQUEST_SHOW as FF_REQ_SHOW
+use @find_files_bridge::reply_replace_done
+use @find_files_bridge::take_request as take_find_files_request
+use @find_files_panel::FF_PANEL_HEIGHT as FF_FIND_PANEL_HEIGHT
+use @find_files_panel::FF_PANEL_WIDTH as FF_FIND_PANEL_WIDTH
+use @find_files_panel::build_view as find_files_build_view
+use @find_files_panel::cancel_find_files_panel_tasks
+use @find_files_panel::new_find_files_panel_state
+use @find_files_panel::on_event as find_files_on_event
+use @find_files_panel::on_tick as find_files_on_tick
 use @theme::theme_for
 use @keymap::clipboard_action_for
 use @keymap::handle_key_event
@@ -724,6 +737,8 @@ struct LincState {
     sidebar_anim_finishing: bool,
     /// Go to File 独立悬浮面板句柄 id；0 表示当前未打开。
     quick_open_panel_id: u64,
+    /// Find in Files 独立悬浮面板句柄 id；0 表示当前未打开。
+    find_files_panel_id: u64,
 }
 
 let mut g_quit_state: QuitState = new_quit_state()
@@ -993,7 +1008,7 @@ fn linc_open_quick_open_panel(st: &mut LincState): bool {
     // 窗口清屏底色 alpha 设为 0，圆角外由原生透明窗口透出桌面；卡片底色/描边由面板根绘制。
     let mut panel_theme = theme
     panel_theme.background = theme.background.alpha(0.0f32)
-    let mut opts = floating_panel_options(title = "Go to File", width = QO_PANEL_WIDTH, height = QO_PANEL_HEIGHT)
+    let mut opts = floating_panel_options(title = "转到文件", width = QO_PANEL_WIDTH, height = QO_PANEL_HEIGHT)
     opts.borderless = true
     opts.resizable = false
     opts.movable = true
@@ -1012,11 +1027,57 @@ fn linc_open_quick_open_panel(st: &mut LincState): bool {
     }
     let handle = open_floating_panel_ex(pstate, quick_open_build_view, quick_open_on_event, quick_open_on_tick, opts)
     if handle.id == 0u64 {
-        st.ed.status = "Go to File: 无法创建独立悬浮面板"
+        st.ed.status = "转到文件：无法创建独立悬浮面板"
         return false
     }
     st.quick_open_panel_id = handle.id
-    st.ed.status = "Go to File"
+    st.ed.status = "转到文件"
+    return true
+}
+
+/// 打开（或聚焦）Find in Files 独立悬浮面板。面板状态快照当前工作区/打开文档，
+/// 只通过 @find_files_bridge 把打开命中与全部替换交回主窗口 tick 落地。
+fn linc_open_find_files_panel(st: &mut LincState, with_replace: bool): bool {
+    if st.find_files_panel_id != 0u64 {
+        let old = FloatingPanelHandle { id: st.find_files_panel_id }
+        if floating_panel_is_native(old) {
+            let _ = focus_floating_panel(old)
+            return true
+        }
+        st.find_files_panel_id = 0u64
+    }
+    let (open_paths, open_texts) = st.ed.find_files_open_paths_and_texts()
+    let dir_prefix = st.ed.find_files_scope_dir_prefix()
+    let prefill = st.ed.find_files_prefill_query()
+    let pstate = new_find_files_panel_state(st.ed.workspace.root, open_paths, open_texts, dir_prefix, prefill, with_replace)
+    let theme = theme_for(st.ed.theme_name)
+    let mut panel_theme = theme
+    panel_theme.background = theme.background.alpha(0.0f32)
+    let mut opts = floating_panel_options(title = "在文件中查找", width = FF_FIND_PANEL_WIDTH, height = FF_FIND_PANEL_HEIGHT)
+    opts.borderless = true
+    opts.resizable = false
+    opts.movable = true
+    opts.always_on_top = true
+    opts.transparent = true
+    opts.focus_on_open = true
+    opts.titled = false
+    opts.theme = Some(panel_theme)
+    let main_w = window_main()
+    if main_w != null {
+        let mw = window_width(main_w)
+        let mh = window_height(main_w)
+        let mx = window_x(main_w)
+        let my = window_y(main_w)
+        opts.x = Some(mx + (mw - FF_FIND_PANEL_WIDTH) / 2)
+        opts.y = Some(my + (mh - FF_FIND_PANEL_HEIGHT) / 2)
+    }
+    let handle = open_floating_panel_ex(pstate, find_files_build_view, find_files_on_event, find_files_on_tick, opts)
+    if handle.id == 0u64 {
+        st.ed.status = "在文件中查找：无法创建独立悬浮面板"
+        return false
+    }
+    st.find_files_panel_id = handle.id
+    st.ed.status = "在文件中查找"
     return true
 }
 
@@ -1049,6 +1110,35 @@ fn linc_on_tick(st: &mut LincState, now_ms: i64): TickResult {
         let qh = FloatingPanelHandle { id: st.quick_open_panel_id }
         if !floating_panel_is_native(qh) {
             st.quick_open_panel_id = 0u64
+            render_needed = true
+        }
+    }
+    // Find in Files 独立悬浮面板请求：主窗口 tick 统一消费打开/打开命中/全部替换/取消。
+    let ffreq = take_find_files_request()
+    if ffreq.kind == FF_REQ_SHOW {
+        if linc_open_find_files_panel(&mut * st, ffreq.with_replace) {
+            render_needed = true
+        }
+    } else if ffreq.kind == FF_REQ_OPEN_HIT {
+        st.find_files_panel_id = 0u64
+        let _ = st.ed.find_files_open_hit_at(ffreq.path, ffreq.line, ffreq.col, ffreq.length, ffreq.new_tab)
+        render_needed = true
+    } else if ffreq.kind == FF_REQ_REPLACE_ALL {
+        let (total, changed_files, errors, msg) = st.ed.find_files_replace_all_from_panel(
+            ffreq.query, ffreq.replace_text, ffreq.opts, ffreq.scope,
+            ffreq.mask_enabled, ffreq.mask_text, ffreq.dir_prefix,
+        )
+        reply_replace_done(total, changed_files, errors, msg)
+        render_needed = true
+    } else if ffreq.kind == FF_REQ_CANCEL {
+        st.find_files_panel_id = 0u64
+        render_needed = true
+    }
+    if st.find_files_panel_id != 0u64 {
+        let fh = FloatingPanelHandle { id: st.find_files_panel_id }
+        if !floating_panel_is_native(fh) {
+            st.find_files_panel_id = 0u64
+            cancel_find_files_panel_tasks()
             render_needed = true
         }
     }
@@ -1231,7 +1321,7 @@ fn linc_on_tick(st: &mut LincState, now_ms: i64): TickResult {
 }
 /// 指针当前停在可悬停的编辑区文本上时返回行列；面板浮层/拖拽/分隔条上返回 (-1,-1)。
 fn linc_editor_hover_target(st: &LincState): (i64, i64) {
-    if st.dragging || st.scroll_drag_mode != 0i32 || st.island_resize_mode != 0i32 || st.preview_resize_mode || st.quick_open_panel_id != 0u64 {
+    if st.dragging || st.scroll_drag_mode != 0i32 || st.island_resize_mode != 0i32 || st.preview_resize_mode || st.quick_open_panel_id != 0u64 || st.find_files_panel_id != 0u64 {
         return (-1i64, -1i64)
     }
     if st.ed.settings_open || st.ed.tab_menu.open || st.ed.editor_menu.open || st.ed.global_menu.open || st.ed.is_palette_open() || st.ed.find_files.open || st.ed.open_project_dialog_open || st.ed.memory_inspect_dialog != MEMORY_DIALOG_NONE || st.ed.lsp_completion_open || st.ed.lsp_signature.len() > 0usize {
@@ -1314,6 +1404,13 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         let qh = FloatingPanelHandle { id: st.quick_open_panel_id }
         let _ = close_floating_panel(qh)
         st.quick_open_panel_id = 0u64
+        render_needed = true
+    }
+    if st.find_files_panel_id != 0u64 && kind == EVENT_MOUSE && ev.mouse_kind == MOUSE_DOWN {
+        let fh = FloatingPanelHandle { id: st.find_files_panel_id }
+        let _ = close_floating_panel(fh)
+        st.find_files_panel_id = 0u64
+        cancel_find_files_panel_tasks()
         render_needed = true
     }
     if kind == EVENT_FOCUS {
@@ -3806,6 +3903,7 @@ pub fn run_window(ed: Editor, width: i32, height: i32, x: i32?, y: i32?, boot_ls
         force_render_next: false,
         sidebar_anim_finishing: false,
         quick_open_panel_id: 0u64,
+        find_files_panel_id: 0u64,
     }
     let _ = settings_view_h
     let mut st = state
