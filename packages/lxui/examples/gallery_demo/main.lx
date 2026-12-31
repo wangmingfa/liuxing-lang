@@ -124,6 +124,8 @@ let mut gallery_code_h: f32 = 0.0f32
 /// 示例代码语法高亮缓存：按「item id + 明暗主题」缓存逐行 spans，避免每帧重复词法切分。
 let mut gallery_code_syntax_key: str = ""
 let mut gallery_code_syntax_lines: Vec<Vec<TextSpan>> = Vec::new()
+/// 上次 gallery tick 时间（毫秒），用于换算选区拖拽自动滚动的 dt。
+let mut gallery_tick_last_ms: i64 = 0i64
 /// macOS 沉浸式标题栏交通灯占用的左上安全区；侧栏品牌区下移避让，避免重叠。
 const SIDEBAR_TOP_SAFE: f32 = 28.0f32
 const SIDEBAR_BRAND_H: f32 = 54.0f32
@@ -2057,6 +2059,25 @@ fn gallery_code_pointer_up(x: f32, y: f32): bool {
     }
 }
 
+fn gallery_code_drag_autoscroll(dt: f32): bool {
+    match gallery_code_ed {
+        Some(v) => {
+            let mut ed = v
+            let r = ed.drag_autoscroll(dt)
+            gallery_code_ed = Some(ed)
+            return r
+        },
+        None => { return false },
+    }
+}
+
+fn gallery_code_drag_autoscroll_active(): bool {
+    match gallery_code_ed {
+        Some(v) => { return v.drag_autoscroll_active() },
+        None => { return false },
+    }
+}
+
 fn gallery_code_scroll_by(dx: f32, dy: f32): bool {
     match gallery_code_ed {
         Some(v) => {
@@ -2573,6 +2594,22 @@ fn gallery_on_tick(s: &mut GalleryState, now_ms: i64): TickResult {
             wait = rem as i32
         }
     }
+    let mut dt_ms = now_ms - gallery_tick_last_ms
+    if gallery_tick_last_ms <= 0i64 || dt_ms <= 0i64 {
+        dt_ms = 16i64
+    }
+    if dt_ms > 33i64 {
+        dt_ms = 33i64
+    }
+    gallery_tick_last_ms = now_ms
+    if gallery_code_ed_dragging() {
+        if gallery_code_drag_autoscroll((dt_ms as f32) / 1000.0f32) {
+            redraw = true
+        }
+        if gallery_code_drag_autoscroll_active() {
+            wait = 16
+        }
+    }
     return TickResult { redraw: redraw, quit: false, wait_ms: wait }
 }
 
@@ -3059,6 +3096,21 @@ fn main() {
         let picked = gallery_code_selected_text()
         assert(picked.len() > 0usize)
         assert(picked.contains("\n"))
+        // 拖拽选区越出代码块下缘：tick 自动滚动并扩展选区，松开后停止。
+        gallery_code_scroll_by(0.0f32, -10000.0f32)
+        let _ = gallery_code_pointer_down(80.0f32, 9.0f32)
+        let _ = gallery_code_pointer_move(120.0f32, 5000.0f32)
+        assert(gallery_code_drag_autoscroll_active())
+        let auto_y0 = gallery_code_scroll_y()
+        let auto_tick = gallery_on_tick(&mut state, 1000i64)
+        assert(auto_tick.redraw)
+        assert(auto_tick.wait_ms == 16i32)
+        assert(gallery_code_scroll_y() > auto_y0)
+        let _ = gallery_code_pointer_up(120.0f32, 5000.0f32)
+        assert(!gallery_code_drag_autoscroll_active())
+        let auto_y1 = gallery_code_scroll_y()
+        let _ = gallery_on_tick(&mut state, 1016i64)
+        assert(gallery_code_scroll_y() == auto_y1)
         gallery_code_scroll_by(0.0f32, -10000.0f32)
         assert(gallery_code_scroll_y() == 0.0f32)
         assert(gallery_code_scroll_by(0.0f32, 120.0f32))

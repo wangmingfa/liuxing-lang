@@ -836,6 +836,71 @@ impl CodeEditorInteraction {
         return true
     }
 
+    /// 选区拖拽自动滚动方向系数：0 不滚动；(-1..1) 表示向上/向下滚动强度。
+    fn drag_autoscroll_toward(&self): f32 {
+        if !self.dragging || self.scrollbar.dragging || self.height <= 0.0f32 {
+            return 0.0f32
+        }
+        let h = self.height
+        let mut band = h / 6.0f32
+        if band < 28.0f32 {
+            band = 28.0f32
+        }
+        if band > 72.0f32 {
+            band = 72.0f32
+        }
+        let max_band = h * 0.25f32
+        if band > max_band {
+            band = max_band
+        }
+        if band <= 0.0f32 {
+            return 0.0f32
+        }
+        if self.pointer_y > h - band {
+            let t = 1.0f32 - (h - self.pointer_y) / band
+            if t > 1.0f32 {
+                return 1.0f32
+            }
+            return t
+        }
+        if self.pointer_y < band {
+            let t = self.pointer_y / band - 1.0f32
+            if t < - 1.0f32 {
+                return -1.0f32
+            }
+            return t
+        }
+        return 0.0f32
+    }
+
+    /// 选区拖拽时指针是否位于上下自动滚动带内。
+    fn drag_autoscroll_active(&self): bool {
+        return self.drag_autoscroll_toward() != 0.0f32
+    }
+
+    /// 选区拖拽自动滚动（宿主 tick 调用，`dt` 为秒）：指针靠近/越过上下边缘时按
+    /// 最高 960 px/s 的比例速度滚动，并同步扩展选区活动端；返回滚动或选区是否变化。
+    fn drag_autoscroll(&mut self, dt: f32): bool {
+        if dt <= 0.0f32 {
+            return false
+        }
+        let toward = self.drag_autoscroll_toward()
+        if toward == 0.0f32 {
+            return false
+        }
+        let oy = self.scroll_y
+        self.scroll_y = self.scroll_y + toward * 960.0f32 * dt
+        self.apply_scroll_clamp()
+        if self.scroll_y == oy {
+            return false
+        }
+        let (l, c) = self.hit_position(self.pointer_x, self.pointer_y)
+        self.selection.cursor_line = l
+        self.selection.cursor_col = c
+        self.caret_visible = true
+        return true
+    }
+
     /// 松开鼠标，结束滚动条或选区拖拽。
     fn release(&mut self): bool {
         if self.scrollbar.dragging {

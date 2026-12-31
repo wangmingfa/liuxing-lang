@@ -33,6 +33,7 @@ Linc 的编辑区入口是 `packages/linc/view/editor.lx::build_editor_pane`，�
   - 选区背景层：每个可见行固定一个 `boxed` 节点，未选中时为零尺寸透明占位；选中时用 `selection_line_span` 算出一行唯一的 `x0..x1`，画一个矩形并按相邻行是否覆盖决定四角圆角；
   - 查找高亮层：当前通过 `canvas` + 全局 `find_paint_*` 回调画命中；
   - 文本行层：每行一个 `rich-spans mono`，语法 token 转成 `TextSpan` 列表；语法 token 必须用 `SpanKind::Text`（只着色，不铺背景），不要用 `SpanKind::Code` 等行内装饰类型——它们会绘制 `theme.muted` 背景和内边距，盖住位于文本层下方的选区层并破坏等宽列对齐；
+- 拖拽选区自动滚动：`CodeEditorInteraction::drag_autoscroll(dt)` 由宿主 tick 以秒为单位驱动；指针进入视口上下 28~72px 边缘带（上限为视口高度 1/4）时按越过深度线性放大到 960 px/s 滚动，并复用 `hit_position` 把活动端更新到新视口边缘行；`drag_autoscroll_active()` 供宿主决定是否以 16ms 间隔持续 tick；`release`/`blur` 后自动停止；gallery 在 `gallery_on_tick` 中接入，并用 `gallery_tick_last_ms` 换算并夹取 dt≤33ms；
   - 插入符：独立绝对定位 `boxed`。
 - 文本度量在 `packages/linc/view/editor/metrics.lx`：`text_advance_width`、`col_at_x_in_line`、`selection_line_span` 都按 mono 口径累加 `grapheme_advance` 与 `squeeze_between`。
 - 行高 `LINE_HEIGHT = 20`、字号 `EDITOR_FONT_SIZE = 13`，但当前 `text_advance_width` / `col_at_x_in_line` 把字号 13 和 `scale=1` 写死，公共化时必须改为显式参数。

@@ -258,6 +258,34 @@ fn main() {
     ed2.blur()
     check(!ed2.focused && !ed2.dragging && !ed2.caret_visible, "blur clears focus/drag/caret")
 
+    // 8a) 选区拖拽自动滚动：拖出上下边缘后 tick 按 dt 滚动并扩展选区，松开即停止。
+    let mut aed = code_editor_interaction_new(demo_lines(), metrics, colors, 240.0f32, 80.0f32)
+    let axt = gw + col_mid_x(&metrics, "fn main() {", 3usize)
+    check(aed.press(axt, 10.0f32, false), "autoscroll press")
+    check(aed.drag_to(axt, 200.0f32), "autoscroll drag below viewport")
+    check(aed.drag_autoscroll_active(), "below viewport enters autoscroll band")
+    check(!aed.drag_autoscroll(0.0f32), "autoscroll dt zero ignored")
+    let asy0 = aed.scroll_y
+    let acl0 = aed.selection.cursor_line
+    check(aed.drag_autoscroll(0.016f32), "autoscroll down changes state")
+    check(aed.scroll_y > asy0, "autoscroll down scrolls viewport")
+    check(aed.selection.cursor_line > acl0, "autoscroll down extends selection to lower line")
+    let asy1 = aed.scroll_y
+    check(aed.drag_autoscroll(0.016f32), "autoscroll down continues")
+    check(aed.scroll_y > asy1, "autoscroll down second frame scrolls")
+    let asy2 = aed.scroll_y
+    check(aed.release(), "autoscroll release")
+    check(!aed.drag_autoscroll_active(), "release leaves autoscroll band")
+    check(!aed.drag_autoscroll(0.016f32), "released drag does not autoscroll")
+    check(aed.scroll_y == asy2, "released drag keeps scroll position")
+    aed.scroll_to(0.0f32, 10000.0f32)
+    check(aed.press(axt, 40.0f32, false), "autoscroll up press")
+    check(aed.drag_to(axt, 0.0f32 - 20.0f32), "autoscroll drag above viewport")
+    let asy_up0 = aed.scroll_y
+    check(aed.drag_autoscroll(0.016f32), "autoscroll up changes state")
+    check(aed.scroll_y < asy_up0, "autoscroll up scrolls viewport")
+    check(aed.release(), "autoscroll up release")
+
     // 8b) 内建滚动条：纵向/横向几何、滑块悬停高亮、滑块拖动与轨道跳转。
     let mut sed = code_editor_interaction_new(demo_lines(), metrics, colors, 240.0f32, 80.0f32)
     let gs0 = sed.scrollbar_geoms()
