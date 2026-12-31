@@ -159,7 +159,6 @@ fn base_keymap(): Keymap {
     b.push(mk("go_to_line", true, false, false, "l"))
     b.push(mk("navigate_back", true, false, false, "["))
     b.push(mk("navigate_forward", true, false, false, "]"))
-    b.push(mk("toggle_navigation_bar", true, false, true, "up"))
     b.push(mk("panel_case", false, true, false, "c"))
     b.push(mk("panel_word", false, true, false, "w"))
     b.push(mk("panel_regex", false, true, false, "r"))
@@ -492,6 +491,7 @@ fn vscode_overrides(): Vec<(str, str)> {
 fn jetbrains_overrides(): Vec<(str, str)> {
     let mut out: Vec<(str, str)> = Vec::new()
     out.push(("quick_open", "mod+shift+o"))
+    out.push(("toggle_navigation_bar", "mod+up"))
     out.push(("lsp_document_symbols", "alt+mod+o"))
     out.push(("command_palette", "mod+shift+a"))
     out.push(("project_replace", "mod+shift+r"))

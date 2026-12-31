@@ -42,7 +42,7 @@ pub fn empty_editor_rows(ed: &Editor): Vec<EmptyEditorRow> {
     rows.push(EmptyEditorRow { label: "最近的文件", hint: "⌘E" })
     let mut nav_hint = action_hint(&ed.keymap, "toggle_navigation_bar")
     if nav_hint.len() == 0usize {
-        nav_hint = "⇧⌘↑"
+        nav_hint = "⌘↑"
     }
     rows.push(EmptyEditorRow { label: "导航栏", hint: nav_hint })
     rows.push(EmptyEditorRow { label: "将文件拖放到此处以打开", hint: "" })

@@ -281,7 +281,7 @@ pub fn command_hint(id: str): str {
         "go_to_line" => "⌘L",
         "navigate_back" => "⌘[",
         "navigate_forward" => "⌘]",
-        "toggle_navigation_bar" => "⇧⌘↑",
+        "toggle_navigation_bar" => "⌘↑",
         _ => "",
     }
 }

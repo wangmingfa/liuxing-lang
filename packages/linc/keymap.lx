@@ -671,10 +671,30 @@ pub fn handle_key_event(
     if ed.editor_menu.open {
         return handle_editor_menu_key(ed, code)
     }
-    // 导航栏浮层：Esc 关闭；其它按键由 app 层自动收起（见 linc_on_event）。
-    if ed.navigation_bar_visible && code == 53 && !cmd && !ctrl && !alt && !shift {
-        ed.navigation_bar_visible = false
-        ed.status = "Navigation bar hidden"
+    // 导航栏（底部状态栏路径面包屑的 WebStorm 式浏览浮层）：模态接管按键。
+    if ed.navigation_bar_visible {
+        if code == 53 && !cmd && !ctrl && !alt && !shift {
+            let _ = ed.close_navigation_bar()
+            return true
+        }
+        if (cmd || ctrl) && !alt && !shift && code == 126 {
+            let _ = ed.close_navigation_bar()
+            return true
+        }
+        if !cmd && !ctrl && !alt {
+            if code == 125 {
+                return ed.navigation_bar_move_selection(1i64)
+            }
+            if code == 126 {
+                return ed.navigation_bar_move_selection(-1i64)
+            }
+            if code == 124 || code == 36 || code == 76 {
+                return ed.navigation_bar_activate_selected()
+            }
+            if code == 123 || code == 51 {
+                return ed.navigation_bar_go_parent()
+            }
+        }
         return true
     }
     // Find in Files 悬浮窗口是模态：键盘优先交给窗口，不落到查找栏/palette/编辑区。

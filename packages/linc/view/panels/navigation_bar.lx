@@ -1,69 +1,266 @@
-// Linc 导航栏（⇧⌘↑）：WebStorm Navigation Bar 风格的顶部路径条，显示当前工作区/文件面包屑。
-// 作为停靠条放在编辑区顶部，占据布局高度，不覆盖正文首行。
+// Linc 底部导航栏（WebStorm Navigation Bar，⌘↑）：状态栏左下角路径面包屑的目录/文件浏览浮层。
+// 参照 WebStorm 新 UI：导航栏位于状态栏底部，⌘↑ 激活后在面包屑上方弹出目录列表，
+// 可用方向键/鼠标浏览项目结构、打开文件或跳转代码元素。
 
 use @editor::Editor
-use @view::chrome::status::status_path_text
-use @view::widgets::status_span_widget
+use @fileicons::file_icon_color
+use @fileicons::file_icon_name
+use @fileicons::folder_icon_color
+use @fileicons::folder_icon_name
+use @textfont::ui_text_size
+use @view::chrome::status::STATUS_SIDE_PAD
+use @view::layout::STATUS_HEIGHT
+use @view::widgets::ellipsize_px
+use @view::widgets::plain_span_widget
+use @workspace::breadcrumb
+use @workspace::workspace_root_abs
 use @workspace::workspace_root_name
+use lxui::color::Color
 use lxui::dsl::boxed
 use lxui::dsl::container
+use lxui::dsl::icon
 use lxui::dsl::single
 use lxui::style::Style
 use lxui::theme::Theme
 use lxui::widget::Widget
 
-/// 导航栏高度。
-pub const NAVIGATION_BAR_H: f32 = 30.0f32
+/// 导航栏浮层宽度（窗口过窄时收缩）。
+pub const NAV_PANEL_W: f32 = 460.0f32
+/// 导航栏目录列表行高。
+pub const NAV_ROW_H: f32 = 26.0f32
+/// 导航栏列表最多一次显示的条目数，超出时随选中项滚动。
+pub const NAV_VISIBLE_ROWS: usize = 8usize
+const NAV_HEADER_H: f32 = 28.0f32
+const NAV_FOOTER_H: f32 = 24.0f32
+const NAV_PAD: f32 = 8.0f32
+const NAV_PANEL_GAP: f32 = 6.0f32
 
-const NAV_PAD: f32 = 12.0f32
-const NAV_HINT: str = "Esc 关闭"
+pub fn navigation_bar_panel_w(width: f32): f32 {
+    let mut w = NAV_PANEL_W
+    if w > width - STATUS_SIDE_PAD * 2.0f32 {
+        w = width - STATUS_SIDE_PAD * 2.0f32
+    }
+    if w < 220.0f32 {
+        w = 220.0f32
+    }
+    return w
+}
 
-/// 导航栏当前路径文本：有活动文档时显示已有状态栏面包屑，无文档时显示工作区根名。
-pub fn navigation_bar_text(ed: &Editor): str {
-    let path = status_path_text(ed)
+pub fn navigation_bar_visible_rows(ed: &Editor): usize {
+    let count = ed.navigation_bar_entries.len()
+    if count == 0usize {
+        return 1usize
+    }
+    if count > NAV_VISIBLE_ROWS {
+        return NAV_VISIBLE_ROWS
+    }
+    return count
+}
+
+/// 列表当前可见窗口的起始条目索引：保证键盘选中项始终在可见范围内。
+pub fn navigation_bar_scroll_start(ed: &Editor): usize {
+    let count = ed.navigation_bar_entries.len()
+    if count <= NAV_VISIBLE_ROWS {
+        return 0usize
+    }
+    let mut sel = ed.navigation_bar_selected
+    if sel < 0i32 {
+        return 0usize
+    }
+    let mut start = 0usize
+    if sel as usize >= NAV_VISIBLE_ROWS {
+        start = sel as usize - NAV_VISIBLE_ROWS + 1usize
+    }
+    let max_start = count - NAV_VISIBLE_ROWS
+    if start > max_start {
+        start = max_start
+    }
+    return start
+}
+
+pub fn navigation_bar_panel_h(ed: &Editor): f32 {
+    let rows = navigation_bar_visible_rows(ed)
+    return NAV_PAD + NAV_HEADER_H + (rows as f32) * NAV_ROW_H + NAV_FOOTER_H + NAV_PAD
+}
+
+pub fn navigation_bar_panel_rect(ed: &Editor, width: f32, height: f32): (f32, f32, f32, f32) {
+    let pw = navigation_bar_panel_w(width)
+    let ph = navigation_bar_panel_h(ed)
+    let px = STATUS_SIDE_PAD
+    let mut py = height - STATUS_HEIGHT - NAV_PANEL_GAP - ph
+    if py < 8.0f32 {
+        py = 8.0f32
+    }
+    return (px, py, pw, ph)
+}
+
+pub fn navigation_bar_panel_contains(ed: &Editor, x: f32, y: f32, width: f32, height: f32): bool {
+    let r = navigation_bar_panel_rect(ed, width, height)
+    return x >= r.0 && x < r.0 + r.2 && y >= r.1 && y < r.1 + r.3
+}
+
+/// 导航栏列表行命中：返回条目索引；未命中返回 -1。
+pub fn navigation_bar_row_at(ed: &Editor, x: f32, y: f32, width: f32, height: f32): i32 {
+    if !ed.navigation_bar_visible || ed.navigation_bar_entries.len() == 0usize {
+        return -1i32
+    }
+    if !navigation_bar_panel_contains(ed, x, y, width, height) {
+        return -1i32
+    }
+    let r = navigation_bar_panel_rect(ed, width, height)
+    let list_x = r.0 + 8.0f32
+    let list_w = r.2 - 16.0f32
+    let list_y = r.1 + NAV_PAD + NAV_HEADER_H
+    let rows = navigation_bar_visible_rows(ed)
+    if x < list_x || x >= list_x + list_w {
+        return -1i32
+    }
+    if y < list_y || y >= list_y + (rows as f32) * NAV_ROW_H {
+        return -1i32
+    }
+    let row = ((y - list_y) / NAV_ROW_H) as usize
+    let idx = navigation_bar_scroll_start(ed) + row
+    if idx >= ed.navigation_bar_entries.len() {
+        return -1i32
+    }
+    return idx as i32
+}
+
+fn navigation_bar_panel_path_text(ed: &Editor): str {
+    if ed.navigation_bar_dir.len() == 0usize {
+        return workspace_root_name(ed.workspace.root)
+    }
+    let root_abs = workspace_root_abs(ed.workspace.root)
+    let path = breadcrumb(root_abs, ed.navigation_bar_dir)
     if path.len() > 0usize {
         return path
     }
-    return workspace_root_name(ed.workspace.root)
+    return ed.navigation_bar_dir
 }
 
-/// 构建导航栏：左侧路径面包屑，右侧 Esc 关闭提示，底部 1px 分隔线。
-pub fn build_navigation_bar(ed: &Editor, width: f32, theme: &Theme): Widget {
-    let mut left_kids: Vec<Widget> = Vec::new()
-    left_kids.push(status_span_widget(navigation_bar_text(ed), theme.foreground.alpha(0.92f32), 12.5f32))
-    let mut right_kids: Vec<Widget> = Vec::new()
-    right_kids.push(status_span_widget(NAV_HINT, theme.muted_foreground.alpha(0.62f32), 11.0f32))
-    let left_style = Style::row().gap(6.0f32).items_center()
-    let right_style = Style::row().gap(0.0f32).items_center()
-    let left = single(ui`
-        <container style="${left_style}">...${left_kids}</container>
-    `)
-    let right = single(ui`
-        <container style="${right_style}">...${right_kids}</container>
-    `)
+/// 构建底部导航栏浮层：显示当前目录路径 + 目录/文件列表。
+pub fn build_navigation_bar_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Widget {
+    let rect = navigation_bar_panel_rect(ed, width, height)
+    let px = rect.0
+    let py = rect.1
+    let pw = rect.2
+    let ph = rect.3
+    let dark = theme.is_dark()
+    let mut panel_bg = theme.surface
+    let mut border_color = theme.foreground.alpha(0.10f32)
+    if dark {
+        panel_bg = theme.surface.mix(&theme.foreground, 0.085f32)
+        border_color = theme.foreground.alpha(0.16f32)
+    }
+    let panel_style = Style::stack()
+        .bg(panel_bg)
+        .rounded(10.0f32)
+        .border(1.0f32, border_color)
+        .overflow_hidden()
     let mut kids: Vec<Widget> = Vec::new()
-    kids.push(left)
-    kids.push(right)
-    let row_style = Style::row()
-        .w(width)
-        .h(NAVIGATION_BAR_H - 1.0f32)
-        .pl(NAV_PAD)
-        .pr(NAV_PAD)
-        .gap(8.0f32)
+
+    // 头部：当前目录路径面包屑。
+    let path_text = navigation_bar_panel_path_text(ed)
+    let path_room = pw - 24.0f32
+    let path_shown = ellipsize_px(path_text, path_room, 12.5f32)
+    let mut head_kids: Vec<Widget> = Vec::new()
+    head_kids.push(single(ui`
+        <icon src="folder" size="14" text_color="${theme.muted_foreground}"/>
+    `))
+    head_kids.push(plain_span_widget(path_shown, theme.foreground, 12.5f32))
+    let head_style = Style::row()
+        .absolute()
+        .left(12.0f32)
+        .top(NAV_PAD)
+        .w(pw - 24.0f32)
+        .h(NAV_HEADER_H)
         .items_center()
-        .justify_between()
-        .bg(theme.background.alpha(0.97f32))
-    let row = single(ui`
-        <container style="${row_style}">...${kids}</container>
-    `)
-    let line = single(ui`
-        <boxed w="${width}" h="1" bg="${theme.border.alpha(0.78f32)}"/>
-    `)
-    let col_style = Style::column()
-        .w(width)
-        .h(NAVIGATION_BAR_H)
-        .gap(0.0f32)
+        .gap(6.0f32)
+    kids.push(Widget::container(head_style, head_kids))
+    kids.push(single(ui`
+        <boxed absolute left="0" top="${NAV_PAD + NAV_HEADER_H - 1.0f32}" w="${pw}" h="1" bg="${theme.foreground.alpha(0.08f32)}"/>
+    `))
+
+    // 目录条目列表。
+    let list_y = NAV_PAD + NAV_HEADER_H
+    let rows = navigation_bar_visible_rows(ed)
+    let count = ed.navigation_bar_entries.len()
+    if count == 0usize {
+        let mut ek: Vec<Widget> = Vec::new()
+        ek.push(plain_span_widget("此目录为空", theme.muted_foreground, 12.0f32))
+        let empty_style = Style::row()
+            .absolute()
+            .left(16.0f32)
+            .top(list_y)
+            .w(pw - 32.0f32)
+            .h(NAV_ROW_H)
+            .items_center()
+        kids.push(Widget::container(empty_style, ek))
+    } else {
+        let start = navigation_bar_scroll_start(ed)
+        let mut vis = 0usize
+        while vis < rows {
+            let idx = start + vis
+            if idx >= count {
+                break
+            }
+            let name = ed.navigation_bar_entries[idx].name
+            let is_dir = ed.navigation_bar_entries[idx].is_dir
+            let selected = ed.navigation_bar_selected == idx as i32
+            let hovered = ed.navigation_bar_hover == idx as i32
+            let mut bg = Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32)
+            if selected {
+                bg = theme.foreground.alpha(0.12f32)
+            } else if hovered {
+                bg = theme.foreground.alpha(0.07f32)
+            }
+            let mut row_kids: Vec<Widget> = Vec::new()
+            if is_dir {
+                row_kids.push(single(ui`
+                    <icon src="${folder_icon_name(false)}" size="16" text_color="${folder_icon_color(theme)}"/>
+                `))
+            } else {
+                row_kids.push(single(ui`
+                    <icon src="${file_icon_name(name)}" size="16" text_color="${file_icon_color(name, theme)}"/>
+                `))
+            }
+            let name_room = pw - 16.0f32 - 8.0f32 - 24.0f32 - 8.0f32
+            let name_shown = ellipsize_px(name, name_room, 12.5f32)
+            row_kids.push(plain_span_widget(name_shown, theme.foreground, 12.5f32))
+            let row_style = Style::row()
+                .absolute()
+                .left(8.0f32)
+                .top(list_y + (vis as f32) * NAV_ROW_H)
+                .w(pw - 16.0f32)
+                .h(NAV_ROW_H - 2.0f32)
+                .pl(8.0f32)
+                .pr(8.0f32)
+                .gap(8.0f32)
+                .items_center()
+                .rounded(4.0f32)
+                .bg(bg)
+            kids.push(Widget::container(row_style, row_kids))
+            vis = vis + 1usize
+        }
+    }
+
+    // 底部操作提示。
+    let hint = "↑↓ 选择   →/Enter 打开   ←/Backspace 上一级   Esc 关闭"
+    let hint_shown = ellipsize_px(hint, pw - 24.0f32, 11.0f32)
+    let mut foot_kids: Vec<Widget> = Vec::new()
+    foot_kids.push(plain_span_widget(hint_shown, theme.muted_foreground.alpha(0.85f32), 11.0f32))
+    let foot_style = Style::row()
+        .absolute()
+        .left(12.0f32)
+        .top(list_y + (rows as f32) * NAV_ROW_H + 2.0f32)
+        .w(pw - 24.0f32)
+        .h(NAV_FOOTER_H - 4.0f32)
+        .items_center()
+    kids.push(Widget::container(foot_style, foot_kids))
+
+    let px_out = px
+    let py_out = py
     return single(ui`
-        <container style="${col_style}">...${[row, line]}</container>
+        <container absolute left="${px_out}" top="${py_out}" w="${pw}" h="${ph}" style="${panel_style}">...${kids}</container>
     `)
 }

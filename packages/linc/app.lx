@@ -278,6 +278,8 @@ use @view::panels::palette::palette_quick_scrollbar_press
 use @view::panels::palette::palette_quick_scrollbar_hover
 use @view::panels::palette::palette_quick_scrollbar_drag
 use @view::panels::palette::palette_quick_scrollbar_release
+use @view::panels::navigation_bar::navigation_bar_panel_contains
+use @view::panels::navigation_bar::navigation_bar_row_at
 use @view::panels::settings::settings_close_hit
 use @view::panels::settings::settings_font_control_at
 use @view::panels::settings::settings_row_probe
@@ -1692,11 +1694,6 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         let alt = (mods & MOD_ALT) != 0
         let cmd = (mods & MOD_CMD) != 0
         let text = ev.text
-        let nav_toggle_key = (cmd || ctrl) && !alt && shift && code == 126
-        if st.ed.navigation_bar_visible && !nav_toggle_key {
-            st.ed.navigation_bar_visible = false
-            render_needed = true
-        }
         // 空态提示「随处搜索 双击 ⇧」：仅单独按下 Shift 才计入，其它按键打断连击窗口。
         let shift_only = code == 56 && shift && !ctrl && !alt && !cmd
         let mut double_shift = false
@@ -2388,6 +2385,36 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             st.dragging = false
             st.drag_select_mode = 0i32
             if st.ed.find_bar_set_hover(find_bar_hit_at(&st.ed, cur_w, mx, my)) {
+                changed = true
+            }
+        }
+        if changed {
+            render_needed = true
+        }
+    } else if kind == EVENT_MOUSE && st.ed.navigation_bar_visible {
+        let mk = ev.mouse_kind
+        let button = ev.mouse_button
+        let mx = ev.mouse_x
+        let my = ev.mouse_y
+        let mut changed = false
+        if mk == MOUSE_MOVE {
+            let row = navigation_bar_row_at(&st.ed, mx, my, st.cur_w as f32, st.cur_h as f32)
+            if st.ed.navigation_bar_hover != row {
+                st.ed.navigation_bar_hover = row
+                changed = true
+            }
+        } else if mk == MOUSE_DOWN {
+            if button == MOUSE_BUTTON_LEFT {
+                let row = navigation_bar_row_at(&st.ed, mx, my, st.cur_w as f32, st.cur_h as f32)
+                if row >= 0i32 {
+                    let _ = st.ed.navigation_bar_click_row(row)
+                    changed = true
+                } else if !navigation_bar_panel_contains(&st.ed, mx, my, st.cur_w as f32, st.cur_h as f32) {
+                    let _ = st.ed.close_navigation_bar()
+                    changed = true
+                }
+            } else {
+                let _ = st.ed.close_navigation_bar()
                 changed = true
             }
         }

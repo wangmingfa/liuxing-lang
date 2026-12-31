@@ -89,9 +89,6 @@ use @view::layout::terminal_panel_height
 use @view::layout::terminal_top_for
 use @view::layout::editor_origin_x
 use @view::layout::find_bar_dock_height
-use @view::layout::find_bar_only_dock_height
-use @view::layout::navigation_bar_dock_height
-use @view::panels::navigation_bar::build_navigation_bar
 use @view::layout::git_log_reserve
 use @view::layout::main_content_height
 use @view::layout::main_island_width
@@ -110,6 +107,7 @@ use @view::chrome::controls::CHROME_HOVER_DEBUG_WARN
 use @view::layout::TOP_ACTION_MARGIN
 use @view::panels::lsp::build_mouse_hover_tip
 use @view::panels::palette::build_palette_panel
+use @view::panels::navigation_bar::build_navigation_bar_panel
 use @view::panels::find_files::build_find_files_panel
 use @view::panels::preview::build_preview_panel
 use @view::panels::settings::build_settings_modal
@@ -162,21 +160,7 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
 
     let welcome_active = ed.active_welcome()
     let editor = if welcome_active {
-        let mut wh = main_content_height(ed, height) - navigation_bar_dock_height(ed)
-        if wh < 0.0f32 {
-            wh = 0.0f32
-        }
-        let wp = build_welcome_panel(ed, main_island_width(ed, width), wh, &theme)
-        if ed.navigation_bar_visible {
-            let mut wk: Vec<Widget> = Vec::new()
-            wk.push(build_navigation_bar(ed, main_island_width(ed, width), &theme))
-            wk.push(wp)
-            single(ui`
-                <container direction="column" gap="0" w_fill h_fill>...${wk}</container>
-            `)
-        } else {
-            wp
-        }
+        build_welcome_panel(ed, main_island_width(ed, width), main_content_height(ed, height), &theme)
     } else {
         build_editor_pane(ed, width, height, scale, &theme)
     }
@@ -186,7 +170,7 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
     if ed.find.open && !welcome_active {
         find_dock_kids.push(build_find_bar(ed, width, height, &theme))
     }
-    let find_dock_h = if welcome_active { 0.0f32 } else { find_bar_only_dock_height(ed) }
+    let find_dock_h = if welcome_active { 0.0f32 } else { find_bar_dock_height(ed) }
     let find_dock = single(ui`
         <container direction="stack" w_fill h="${find_dock_h}" p="0" gap="0">...${find_dock_kids}</container>
     `)
@@ -442,6 +426,8 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
             root_kids.push(build_tab_menu(ed, width, height, &theme, scale))
         } else if ed.editor_menu.open {
             root_kids.push(build_editor_menu(ed, width, height, &theme, scale))
+        } else if ed.navigation_bar_visible {
+            root_kids.push(build_navigation_bar_panel(ed, width, height, &theme))
         } else if ed.inline_blame_hover_hash.len() > 0usize && ed.inline_blame_hover_text.len() > 0usize && ed.palette_kind == PALETTE_NONE && !ed.find.open && !ed.lsp_completion_open && !ed.git_log_visible {
             let lines: Vec<str> = ed.inline_blame_hover_text.split("\n").collect()
             let mut tk: Vec<Widget> = Vec::new()

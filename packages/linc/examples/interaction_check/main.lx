@@ -46,6 +46,7 @@ use linc::welcome::WELCOME_ACTION_THEME_LIGHT
 use linc::welcome::WELCOME_ACTION_OPEN_FOLDER
 use linc::welcome::WELCOME_VERSION
 use linc::view::panels::welcome::welcome_action_at_window
+use linc::view::panels::navigation_bar::navigation_bar_panel_rect
 use linc::view::panels::empty_editor::EMPTY_EDITOR_BLOCK_W
 use linc::view::panels::empty_editor::EMPTY_EDITOR_ROW_H
 use linc::view::panels::empty_editor::EMPTY_EDITOR_ROW_GAP
@@ -6332,7 +6333,7 @@ fn check_empty_editor_state() {
     assert(rows[0].label == "随处搜索" && rows[0].hint == "双击 ⇧")
     assert(rows[1].label == "转到文件" && rows[1].hint == action_hint(&ed.keymap, "quick_open"))
     assert(rows[2].label == "最近的文件" && rows[2].hint == "⌘E")
-    assert(rows[3].label == "导航栏" && rows[3].hint == "⇧⌘↑")
+    assert(rows[3].label == "导航栏" && rows[3].hint == action_hint(&ed.keymap, "toggle_navigation_bar") && rows[3].hint == "⌘↑")
     assert(rows[4].label == "将文件拖放到此处以打开" && rows[4].hint == "")
 
     // 空态内容在编辑区水平/垂直居中，左上角不再绘制旧的 "No open editor"。
@@ -6383,23 +6384,48 @@ fn check_empty_editor_state() {
     let req = take_request()
     assert(req.kind == QO_REQUEST_SHOW)
 
-    // ⇧⌘↑ 切换导航栏浮层：显示后顶部路径条改变渲染，再次按下隐藏，Esc 也可关闭。
-    assert(action_hint(&ed.keymap, "toggle_navigation_bar") == "⇧⌘↑")
-    assert(!ed.navigation_bar_visible)
-    let plain_bmp = render_frame(&ed, w, h, 1.0f32)
-    assert(handle_key_event(&mut ed, 126, true, false, false, true, ""))
-    assert(ed.navigation_bar_visible)
-    let nav_bmp = render_frame(&ed, w, h, 1.0f32)
-    let bar_x = (editor_origin_x(&ed) + 24.0f32) as i64
-    let bar_y = (CHROME_H + 8.0f32) as i64
-    let bi = ((bar_y * w as i64 + bar_x) * 4i64) as usize
-    assert(nav_bmp.pixels[bi] != plain_bmp.pixels[bi] || nav_bmp.pixels[bi + 1usize] != plain_bmp.pixels[bi + 1usize] || nav_bmp.pixels[bi + 2usize] != plain_bmp.pixels[bi + 2usize])
-    assert(handle_key_event(&mut ed, 53, false, false, false, false, ""))
-    assert(!ed.navigation_bar_visible)
-    assert(handle_key_event(&mut ed, 126, true, false, false, true, ""))
-    assert(ed.navigation_bar_visible)
-    assert(handle_key_event(&mut ed, 126, true, false, false, true, ""))
-    assert(!ed.navigation_bar_visible)
+    // ⌘↑ 打开底部导航栏（WebStorm Navigation Bar）：在状态栏路径面包屑上方弹出目录浏览面板。
+    let nav_root = "/tmp/linc_nav_bar_test"
+    let _ = run_shell("rm -rf '" + nav_root + "' && mkdir -p '" + nav_root + "/src' && printf 'hello\n' > '" + nav_root + "/src/a.lx' && printf 'sub\n' > '" + nav_root + "/src/b.lx' && printf 'root\n' > '" + nav_root + "/root.txt'; echo __LINC_EXIT__$?") or { let _ = e; panic("unexpected error") }
+    let mut ned = Editor::new(nav_root)
+    ned.show_sidebar = false
+    let _ = ned.open_text(nav_root + "/src/a.lx", "hello\n")
+    let plain_nav_bmp = render_frame(&ned, w, h, 1.0f32)
+    assert(action_hint(&ned.keymap, "toggle_navigation_bar") == "⌘↑")
+    assert(!ned.navigation_bar_visible)
+    assert(handle_key_event(&mut ned, 126, false, false, false, true, ""))
+    assert(ned.navigation_bar_visible)
+    assert(ned.navigation_bar_dir == nav_root + "/src")
+    assert(ned.navigation_bar_entries.len() == 2usize)
+    assert(ned.navigation_bar_selected == 0i32)
+    let nav_bmp = render_frame(&ned, w, h, 1.0f32)
+    let nrect = navigation_bar_panel_rect(&ned, w, h)
+    assert(nrect.0 == 20.0f32 && nrect.1 > 0.0f32 && nrect.1 + nrect.3 < h)
+    let sx = (nrect.0 + nrect.2 - 10.0f32) as i64
+    let sy = (nrect.1 + 10.0f32) as i64
+    let si = ((sy * w as i64 + sx) * 4i64) as usize
+    assert(nav_bmp.pixels[si] != plain_nav_bmp.pixels[si] || nav_bmp.pixels[si + 1usize] != plain_nav_bmp.pixels[si + 1usize] || nav_bmp.pixels[si + 2usize] != plain_nav_bmp.pixels[si + 2usize])
+
+    // 方向键选择文件并回车打开，打开后导航栏自动关闭。
+    assert(handle_key_event(&mut ned, 125, false, false, false, false, ""))
+    assert(ned.navigation_bar_selected == 1i32)
+    assert(handle_key_event(&mut ned, 36, false, false, false, false, ""))
+    assert(!ned.navigation_bar_visible)
+    assert(ned.has_active() && ned.docs[ned.workspace.active].path == nav_root + "/src/b.lx")
+
+    // 再次打开默认定位到当前文件目录并选中当前文件；左键返回上级目录。
+    assert(handle_key_event(&mut ned, 126, false, false, false, true, ""))
+    assert(ned.navigation_bar_visible && ned.navigation_bar_dir == nav_root + "/src" && ned.navigation_bar_selected == 1i32)
+    assert(handle_key_event(&mut ned, 123, false, false, false, false, ""))
+    assert(ned.navigation_bar_dir == nav_root && ned.navigation_bar_entries.len() == 2usize)
+    assert(handle_key_event(&mut ned, 53, false, false, false, false, ""))
+    assert(!ned.navigation_bar_visible)
+
+    // 再次按 ⌘↑ 关闭导航栏。
+    assert(handle_key_event(&mut ned, 126, false, false, false, true, ""))
+    assert(ned.navigation_bar_visible)
+    assert(handle_key_event(&mut ned, 126, false, false, false, true, ""))
+    assert(!ned.navigation_bar_visible)
 }
 
 fn check_immersive_chrome() {
@@ -8614,7 +8640,7 @@ fn check_editor_shortcuts() {
     assert(ed.docs[da].selection.start().col == 11usize && ed.docs[da].selection.end().col == 16usize)
     assert(handle_key_event(&mut ed, 125, false, false, false, true, ""))
     assert(ed.docs[da].selection.cursor.line == 4usize && ed.docs[da].selection.cursor.col == 0usize)
-    assert(handle_key_event(&mut ed, 126, false, false, false, true, ""))
+    assert(handle_key_event(&mut ed, 115, false, false, false, true, ""))
     assert(ed.docs[da].selection.cursor.line == 0usize && ed.docs[da].selection.cursor.col == 0usize)
 
     // 按词删除：Option+Backspace / Option+Delete，整体可撤销为一步。

@@ -231,6 +231,9 @@ use @vim_state::vim_state_new
 use @vim_state::vim_state_reset
 use @workspace::TreeEntry
 use @workspace::expanded_contains
+use @workspace::flatten_dir
+use @workspace::parent_dir
+use @workspace::workspace_root_abs
 use @preview::PREVIEW_IMAGE
 use @theme::next_theme_name
 use @theme::normalize_theme_name
@@ -1063,8 +1066,16 @@ pub struct Editor {
     pub welcome_hover: str,
     /// 连续两次单独按下 Shift（双击 ⇧）的时间戳，用于空态「随处搜索」入口。
     pub last_shift_tap_ms: i64,
-    /// 导航栏浮层显隐状态（⇧⌘↑，WebStorm Navigation Bar 风格）。
+    /// 底部导航栏（WebStorm Navigation Bar，⌘↑）是否处于激活浏览状态。
     pub navigation_bar_visible: bool,
+    /// 导航栏当前浏览目录（绝对路径）。
+    pub navigation_bar_dir: str,
+    /// 导航栏列表当前键盘选中项索引（-1 表示无）。
+    pub navigation_bar_selected: i32,
+    /// 导航栏列表鼠标悬停项索引（-1 表示无）。
+    pub navigation_bar_hover: i32,
+    /// 导航栏当前目录条目（目录在前、按名排序）。
+    pub navigation_bar_entries: Vec<TreeEntry>,
     /// 欢迎页纵向滚动偏移（内容区相对可视区上移的像素）；窗口不够高时通过滚动条查看完整内容。
     pub welcome_scroll: f32,
     /// 欢迎页滚动条悬停高亮态。
@@ -1882,6 +1893,10 @@ impl Editor {
             welcome_hover: "",
             last_shift_tap_ms: 0i64,
             navigation_bar_visible: false,
+            navigation_bar_dir: "",
+            navigation_bar_selected: -1i32,
+            navigation_bar_hover: -1i32,
+            navigation_bar_entries: Vec::new(),
             welcome_scroll: 0.0f32,
             welcome_scrollbar_hover: false,
             welcome_version: 0i32,
@@ -2698,6 +2713,162 @@ impl Editor {
 
     fn clear_shift_tap(&mut self) {
         self.last_shift_tap_ms = 0i64
+    }
+
+    /// 导航栏路径归属：等于工作区根或位于其下。
+    fn navigation_bar_path_within_root(path: str, root: str): bool {
+        if path == root {
+            return true
+        }
+        if root == "/" {
+            return path.starts_with("/")
+        }
+        return path.starts_with(root + "/")
+    }
+
+    /// 重新扫描导航栏当前目录；失败时保持空列表。
+    fn navigation_bar_refresh(&mut self) {
+        let dir = self.navigation_bar_dir
+        let empty: Vec<str> = Vec::new()
+        self.navigation_bar_entries = flatten_dir(dir, 0usize, &empty)
+        let count = self.navigation_bar_entries.len()
+        if count == 0usize {
+            self.navigation_bar_selected = -1i32
+            self.navigation_bar_hover = -1i32
+            return
+        }
+        let mut sel = self.navigation_bar_selected
+        if sel < 0i32 {
+            sel = 0i32
+        }
+        if sel >= count as i32 {
+            sel = (count - 1usize) as i32
+        }
+        self.navigation_bar_selected = sel
+        self.navigation_bar_hover = -1i32
+    }
+
+    /// 打开底部导航栏浏览：默认定位到当前文件所在目录（无文件时为工作区根）。
+    fn open_navigation_bar(&mut self): bool {
+        let root_abs = workspace_root_abs(self.workspace.root)
+        let mut dir = root_abs
+        let mut active_abs = ""
+        if self.has_active() {
+            let p = self.docs[self.workspace.active].path
+            if p.len() > 0usize {
+                active_abs = self.resolve_doc_path(p)
+                let parent = parent_dir(active_abs)
+                if Editor::navigation_bar_path_within_root(parent, root_abs) {
+                    dir = parent
+                }
+            }
+        }
+        self.navigation_bar_dir = dir
+        self.navigation_bar_visible = true
+        self.navigation_bar_selected = -1i32
+        self.navigation_bar_hover = -1i32
+        self.navigation_bar_refresh()
+        if active_abs.len() > 0usize && self.navigation_bar_entries.len() > 0usize {
+            let mut i = 0usize
+            while i < self.navigation_bar_entries.len() {
+                if self.navigation_bar_entries[i].path == active_abs {
+                    self.navigation_bar_selected = i as i32
+                    break
+                }
+                i = i + 1usize
+            }
+        }
+        self.status = "导航栏"
+        return true
+    }
+
+    /// 关闭导航栏浏览态。
+    fn close_navigation_bar(&mut self): bool {
+        if !self.navigation_bar_visible {
+            return false
+        }
+        self.navigation_bar_visible = false
+        self.navigation_bar_hover = -1i32
+        return true
+    }
+
+    /// 导航栏上下移动选中项。
+    fn navigation_bar_move_selection(&mut self, delta: i64): bool {
+        let count = self.navigation_bar_entries.len()
+        if count == 0usize {
+            return false
+        }
+        let mut sel = self.navigation_bar_selected
+        if sel < 0i32 {
+            sel = 0i32
+        }
+        sel = sel + delta as i32
+        if sel < 0i32 {
+            sel = 0i32
+        }
+        if sel >= count as i32 {
+            sel = (count - 1usize) as i32
+        }
+        if sel == self.navigation_bar_selected {
+            return false
+        }
+        self.navigation_bar_selected = sel
+        return true
+    }
+
+    /// 激活导航栏选中项：目录进入浏览，文件打开并退出导航栏。
+    fn navigation_bar_activate_selected(&mut self): bool {
+        let count = self.navigation_bar_entries.len()
+        if count == 0usize {
+            return false
+        }
+        let mut sel = self.navigation_bar_selected
+        if sel < 0i32 {
+            sel = 0i32
+        }
+        if sel >= count as i32 {
+            sel = (count - 1usize) as i32
+        }
+        let idx = sel as usize
+        let path = self.navigation_bar_entries[idx].path
+        let is_dir = self.navigation_bar_entries[idx].is_dir
+        let name = self.navigation_bar_entries[idx].name
+        if is_dir {
+            self.navigation_bar_dir = path
+            self.navigation_bar_selected = 0i32
+            self.navigation_bar_refresh()
+            return true
+        }
+        let _ = self.close_navigation_bar()
+        let opened = self.open_file(path) or { let e = e; self.status = "Open failed: " + e; return false }
+        self.status = "Opened " + name
+        return true
+    }
+
+    /// 导航栏返回上一级目录（不越过工作区根）。
+    fn navigation_bar_go_parent(&mut self): bool {
+        let root_abs = workspace_root_abs(self.workspace.root)
+        let dir = self.navigation_bar_dir
+        if dir == root_abs {
+            return false
+        }
+        let parent = parent_dir(dir)
+        if !Editor::navigation_bar_path_within_root(parent, root_abs) {
+            return false
+        }
+        self.navigation_bar_dir = parent
+        self.navigation_bar_selected = 0i32
+        self.navigation_bar_refresh()
+        return true
+    }
+
+    /// 鼠标点击/悬停导航栏列表行。
+    fn navigation_bar_click_row(&mut self, row: i32): bool {
+        if row < 0i32 || row >= self.navigation_bar_entries.len() as i32 {
+            return false
+        }
+        self.navigation_bar_selected = row
+        return self.navigation_bar_activate_selected()
     }
 
     fn welcome_select_theme(&mut self, name: str): bool {
@@ -11059,9 +11230,10 @@ impl Editor {
             return true
         }
         if action == "toggle_navigation_bar" {
-            self.navigation_bar_visible = !self.navigation_bar_visible
-            self.status = if self.navigation_bar_visible { "Navigation bar shown" } else { "Navigation bar hidden" }
-            return true
+            if self.navigation_bar_visible {
+                return self.close_navigation_bar()
+            }
+            return self.open_navigation_bar()
         }
         if action == "quick_open" {
             // Go to File 迁移到独立悬浮面板：编辑器仅登记请求，由主窗口 tick 打开面板。
