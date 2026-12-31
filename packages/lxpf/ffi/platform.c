@@ -1071,6 +1071,18 @@ typedef struct LxpfWinState {
     double maximize_to_h;
     double maximize_start_ms;
     double maximize_next_due_ms;
+    int32_t maximize_frame_pending;
+    int32_t maximize_frame_final;
+    int32_t maximize_frame_w;
+    int32_t maximize_frame_h;
+    double maximize_frame_x;
+    double maximize_frame_y;
+    double maximize_frame_w_f;
+    double maximize_frame_h_f;
+    int32_t bg_set;
+    double bg_r;
+    double bg_g;
+    double bg_b;
     int32_t window_w;
     int32_t window_h;
     int32_t window_closed;
@@ -2832,8 +2844,36 @@ static CGRect lxpf_screen_visible_frame(id window) {
     return lxpf_msg_rect(scr, sel_registerName("visibleFrame"));
 }
 
-/* 推进最大化/还原动画一帧：到帧时间就改窗口外框并返回 1（out_window 输出窗口），
- * out_wait_ms 输出距下一帧的毫秒数。 */
+/* 把已计算好的目标外框真正落到窗口并刷新显示。正常情况下由 lxpf_present_frame
+ * 在提交新一帧内容的同一次 CoreAnimation 事务里调用，保证窗口尺寸与重排画面同时
+ * 生效（不会先露出空白或旧内容）；只有宿主未 present 的异常路径才会在动画步进里兜底。 */
+static void lxpf_apply_maximize_pending_frame(LxpfWinState* st) {
+    if (!st || !st->maximize_frame_pending || !st->window) return;
+    CGRect fr;
+    fr.origin.x = st->maximize_frame_x;
+    fr.origin.y = st->maximize_frame_y;
+    fr.size.width = st->maximize_frame_w_f;
+    fr.size.height = st->maximize_frame_h_f;
+    lxpf_layer_set_gravity(st->window, "resize");
+    /* display:NO：内容已由调用方（present）准备好，不让 AppKit 再触发一次空 drawRect
+     * 把 layer.contents 清成空白；几何与内容统一由末尾 CATransaction flush 提交。 */
+    ((void(*)(id, SEL, CGRect, BOOL))objc_msgSend)((id)st->window, sel_registerName("setFrame:display:"), fr, 0);
+    lxpf_traffic_light_apply(st->window);
+    lxpf_layer_set_gravity(st->window, "resize");
+    st->maximize_frame_pending = 0;
+    st->resize_pending = 0;
+    if (st->maximize_frame_final) {
+        st->maximize_frame_final = 0;
+        st->maximize_animating = 0;
+        /* 最后一帧动画按 1x 提交，再请求一次 EVENT_RESIZE 让宿主恢复真实 scale 重绘清晰画面。 */
+        st->resize_pending = 1;
+    }
+    Class txClass = objc_getClass("CATransaction");
+    if (txClass) ((void(*)(Class, SEL))objc_msgSend)(txClass, sel_registerName("flush"));
+}
+
+/* 推进最大化/还原动画一帧：到帧时间就算出下一帧外框并挂到 pending，返回 1 让宿主
+ * 按新尺寸重排绘制；帧与窗口外框由 present 原子提交。out_wait_ms 输出距下一帧的毫秒数。 */
 static int32_t lxpf_maximize_anim_step(void** out_window, int32_t* out_wait_ms) {
     if (out_wait_ms) *out_wait_ms = 0;
     double now = (double)lxpf_dbg_now_ms();
@@ -2842,6 +2882,10 @@ static int32_t lxpf_maximize_anim_step(void** out_window, int32_t* out_wait_ms) 
         LxpfWinState* st = &g_win_states[i];
         i++;
         if (!st->maximize_animating || !st->window) continue;
+        if (st->maximize_frame_pending) {
+            lxpf_apply_maximize_pending_frame(st);
+            if (!st->maximize_animating) continue;
+        }
         if (now < st->maximize_next_due_ms) {
             int32_t w = (int32_t)(st->maximize_next_due_ms - now + 0.999);
             if (w < 1) w = 1;
@@ -2863,18 +2907,23 @@ static int32_t lxpf_maximize_anim_step(void** out_window, int32_t* out_wait_ms) 
             w = st->maximize_from_w + (st->maximize_to_w - st->maximize_from_w) * e;
             h = st->maximize_from_h + (st->maximize_to_h - st->maximize_from_h) * e;
         }
-        CGRect fr;
-        fr.origin.x = x; fr.origin.y = y; fr.size.width = w; fr.size.height = h;
-        /* 旧位图不缩放：改外框前先锚定左上角，随后宿主按新尺寸重绘并恢复 resize。 */
-        lxpf_layer_set_gravity(st->window, "topLeft");
-        ((void(*)(id, SEL, CGRect, BOOL))objc_msgSend)((id)st->window, sel_registerName("setFrame:display:"), fr, 1);
-        lxpf_traffic_light_apply(st->window);
-        st->resize_pending = 0;
-        if (done) {
-            st->maximize_animating = 0;
-        } else {
-            st->maximize_next_due_ms = now + LXPF_MAXIMIZE_FRAME_MS;
+        int32_t cw = (int32_t)(w + 0.5);
+        int32_t ch = (int32_t)(h + 0.5);
+        if (w > 0.0 && h > 0.0) {
+            CGRect cr = ((CGRect(*)(id, SEL, CGRect))objc_msgSend)(
+                (id)st->window, sel_registerName("contentRectForFrameRect:"), (CGRect){ {x, y}, {w, h} });
+            if (cr.size.width > 0.0) cw = (int32_t)(cr.size.width + 0.5);
+            if (cr.size.height > 0.0) ch = (int32_t)(cr.size.height + 0.5);
         }
+        st->maximize_frame_x = x;
+        st->maximize_frame_y = y;
+        st->maximize_frame_w_f = w;
+        st->maximize_frame_h_f = h;
+        st->maximize_frame_w = cw;
+        st->maximize_frame_h = ch;
+        st->maximize_frame_final = done;
+        st->maximize_frame_pending = 1;
+        st->maximize_next_due_ms = now + LXPF_MAXIMIZE_FRAME_MS;
         if (out_window) *out_window = st->window;
         return 1;
     }
@@ -2896,6 +2945,8 @@ int32_t lxpf_window_toggle_maximize(void* window) {
     int32_t going_max = 1;
     if (st->maximize_animating) {
         going_max = st->maximize_going_max ? 0 : 1;
+        st->maximize_frame_pending = 0;
+        st->maximize_frame_final = 0;
     } else {
         int32_t at_max = st->maximize_saved && lxpf_rect_near(cur, vf);
         going_max = at_max ? 0 : 1;
@@ -3126,6 +3177,8 @@ static int32_t lxpf_content_dim(void* window, int want_width) {
 int32_t lxpf_window_width(void* window) {
 #ifdef __APPLE__
     lxpf_select_window(window);
+    LxpfWinState* pst = lxpf_find_state(window);
+    if (pst && pst->maximize_frame_pending && pst->maximize_frame_w > 0) return pst->maximize_frame_w;
     int32_t w = lxpf_content_dim(window, 1);
     if (w > 0) g_window_w = w;
     return w > 0 ? w : g_window_w;
@@ -3148,6 +3201,8 @@ int32_t lxpf_window_resize_dragging(void* window) {
 int32_t lxpf_window_height(void* window) {
 #ifdef __APPLE__
     lxpf_select_window(window);
+    LxpfWinState* pst = lxpf_find_state(window);
+    if (pst && pst->maximize_frame_pending && pst->maximize_frame_h > 0) return pst->maximize_frame_h;
     int32_t h = lxpf_content_dim(window, 0);
     if (h > 0) g_window_h = h;
     return h > 0 ? h : g_window_h;
@@ -4066,6 +4121,58 @@ static void lxpf_clear_region_layers(id layer) {
         i++;
     }
 }
+/* 用当前帧边缘像素给 contentView.layer 设置背景色：窗口外框已变化、下一帧尚未提交
+ * 的极短间隙里露出的是与界面一致的底色，而不是窗口默认的白底。透明窗口交由 transparent
+ * 路径保持透明。 */
+static void lxpf_layer_set_bg_from_frame(LxpfWinState* st, id layer, const uint8_t* data, int32_t w, int32_t h, int32_t stride) {
+    if (!st || !layer || !data || w <= 0 || h <= 0) return;
+    int32_t xs[2];
+    int32_t ys[2];
+    xs[0] = w / 2;
+    xs[1] = w / 2;
+    ys[0] = 2 < h ? 2 : 0;
+    ys[1] = h - 3 > 0 ? h - 3 : h - 1;
+    double r = 0.0, g = 0.0, b = 0.0;
+    int32_t n = 0;
+    int32_t i = 0;
+    while (i < 2) {
+        size_t off = (size_t)ys[i] * (size_t)stride + (size_t)xs[i] * 4;
+        r += (double)data[off] / 255.0;
+        g += (double)data[off + 1] / 255.0;
+        b += (double)data[off + 2] / 255.0;
+        n++;
+        i++;
+    }
+    if (n <= 0) return;
+    r /= (double)n;
+    g /= (double)n;
+    b /= (double)n;
+    if (st->bg_set && fabs(st->bg_r - r) < 0.004 && fabs(st->bg_g - g) < 0.004 && fabs(st->bg_b - b) < 0.004) return;
+    CGColorRef color = CGColorCreateGenericRGB(r, g, b, 1.0);
+    if (!color) return;
+    ((void(*)(id, SEL, void*))objc_msgSend)(layer, sel_registerName("setBackgroundColor:"), (void*)color);
+    CGColorRelease(color);
+    st->bg_r = r;
+    st->bg_g = g;
+    st->bg_b = b;
+    st->bg_set = 1;
+}
+
+/* 动画期间宿主以 1x 像素密度绘制重排帧，bitmap 像素数等于逻辑尺寸；按 bitmap 宽度
+ * 反推 contentsScale，让 1x 位图按 1:1 逻辑尺寸交给 CALayer（再由 Retina 合成放大），
+ * 避免沿用 2x 的 contentsScale 把画面显示成四分之一大小。 */
+static double lxpf_present_contents_scale(LxpfWinState* st, void* window, int32_t bitmap_w) {
+    double scale = ((double(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("backingScaleFactor"));
+    if (scale <= 0.0) scale = 1.0;
+    if (st && st->maximize_animating && bitmap_w > 0) {
+        int32_t logical_w = st->maximize_frame_pending ? st->maximize_frame_w : lxpf_content_dim(window, 1);
+        if (logical_w > 0) {
+            double want = (double)bitmap_w / (double)logical_w;
+            if (want > 0.1 && want < 8.0) scale = want;
+        }
+    }
+    return scale;
+}
 #endif
 
 int32_t lxpf_present_frame(void* window, const uint8_t* data,
@@ -4108,13 +4215,14 @@ int32_t lxpf_present_frame(void* window, const uint8_t* data,
                     g_iosurface_unlock(surface, 0, NULL);
                     st->present.front = next;
                     lxpf_clear_region_layers(layer);
-                    double scale = ((double(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("backingScaleFactor"));
-                    if (scale <= 0.0) scale = 1.0;
+                    double scale = lxpf_present_contents_scale(st, window, w);
                     ((void(*)(id, SEL, double))objc_msgSend)(layer, sel_registerName("setContentsScale:"), scale);
                     Class strClass = objc_getClass("NSString");
                     id gravity = ((id(*)(Class, SEL, const char*))objc_msgSend)(strClass, sel_registerName("stringWithUTF8String:"), "resize");
                     ((void(*)(id, SEL, id))objc_msgSend)(layer, sel_registerName("setContentsGravity:"), gravity);
                     ((void(*)(id, SEL, void*))objc_msgSend)(layer, sel_registerName("setContents:"), surface);
+                    if (!st->is_transparent) lxpf_layer_set_bg_from_frame(st, layer, data, w, h, s);
+                    lxpf_apply_maximize_pending_frame(st);
                     return 0;
                 }
                 g_iosurface_unlock(surface, 0, NULL);
@@ -4147,16 +4255,22 @@ int32_t lxpf_present_frame(void* window, const uint8_t* data,
     }
 
     ((void(*)(id, SEL, BOOL))objc_msgSend)(contentView, sel_registerName("setWantsLayer:"), 1);
+    LxpfWinState* pst = lxpf_find_state(window);
     if (layer) {
         lxpf_clear_region_layers(layer);
-        double scale = ((double(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("backingScaleFactor"));
-        if (scale <= 0.0) scale = 1.0;
+        double scale = pst ? lxpf_present_contents_scale(pst, window, w) : 1.0;
+        if (!pst) {
+            scale = ((double(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("backingScaleFactor"));
+            if (scale <= 0.0) scale = 1.0;
+        }
         ((void(*)(id, SEL, double))objc_msgSend)(layer, sel_registerName("setContentsScale:"), scale);
         Class strClass = objc_getClass("NSString");
         id gravity = ((id(*)(Class, SEL, const char*))objc_msgSend)(strClass, sel_registerName("stringWithUTF8String:"), "resize");
         ((void(*)(id, SEL, id))objc_msgSend)(layer, sel_registerName("setContentsGravity:"), gravity);
         SEL sel_setContents = sel_registerName("setContents:");
         ((void(*)(id, SEL, CGImageRef))objc_msgSend)(layer, sel_setContents, image);
+        if (pst && !pst->is_transparent) lxpf_layer_set_bg_from_frame(pst, layer, data, w, h, s);
+        if (pst) lxpf_apply_maximize_pending_frame(pst);
     }
     CGImageRelease(image);
     if (color_owned) CGColorSpaceRelease(colorSpace);
