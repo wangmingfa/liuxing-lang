@@ -10817,6 +10817,8 @@ fn check_readonly_mode() {
     assert(!status_readonly_hit(&ed, 40.0f32, h - 14.0f32, w, h))
     assert(top_readonly_hit_ed(&ed, rx, ty, w))
     assert(chrome_hover_at_window(&ed, rx, ty, w) == CHROME_HOVER_READONLY)
+    assert(ed.set_chrome_hover(CHROME_HOVER_READONLY))
+    assert(ed.chrome_hover == CHROME_HOVER_READONLY)
     assert(ed.dispatch_action("toggle_readonly"))
     assert(ed.readonly_mode && ed.docs[da].readonly)
     assert(status_readonly_label(&ed) == "只读")

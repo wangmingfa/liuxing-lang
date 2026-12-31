@@ -243,7 +243,7 @@ pub fn build_status_bar(ed: &Editor, th: &Theme): Widget {
         let ro_hover = ed.status_hover == STATUS_HOVER_READONLY
         let ro_bg = if ro_hover { theme.accent.alpha(0.30f32) } else { theme.accent.alpha(0.18f32) }
         let mut rk: Vec<Widget> = Vec::new()
-        rk.push(single(ui`<icon src="lock" size="${STATUS_READONLY_ICON}" text_color="${theme.accent}"/>`))
+        rk.push(single(ui`<icon src="lock" size="${STATUS_READONLY_ICON}" offset_y="-0.5" text_color="${theme.accent}"/>`))
         rk.push(icon_label_widget(status_readonly_label(ed), theme.accent, 11.5f32))
         left_kids.push(single(ui`<container direction="row" w="${status_readonly_w(ed)}" h="${STATUS_READONLY_H}" pl="${STATUS_READONLY_PAD_X}" pr="${STATUS_READONLY_PAD_X}" gap="${STATUS_READONLY_GAP}" justify_center items_center rounded="6" bg="${ro_bg}">...${rk}</container>`))
     }

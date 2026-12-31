@@ -8039,14 +8039,14 @@ impl Editor {
         return true
     }
 
-    /// 设置沉浸式顶栏/全局顶栏 hover 区域（0=无，1=折叠，2=+，3/4=文件/Git，5/6=项目/分支，7=运行，8=设置）。
+    /// 设置沉浸式顶栏/全局顶栏 hover 区域（0=无，1=折叠，2=+，3/4=文件/Git，5/6=项目/分支，7=运行，8=设置，9=诊断警告，10=只读）。
     fn set_chrome_hover(&mut self, region: i32): bool {
         let mut next = region
         if next < 0i32 {
             next = 0i32
         }
-        if next > 8i32 {
-            next = 8i32
+        if next > 10i32 {
+            next = 10i32
         }
         if next == self.chrome_hover {
             return false

@@ -253,7 +253,9 @@ pub fn build_global_bar_window(ed: &Editor, theme: &Theme, width: f32, x_shift: 
     let readonly_left = x_shift + top_readonly_left_ed(ed, win_w)
     let readonly_w = top_readonly_w(ed)
     let mut lk: Vec<Widget> = Vec::new()
-    lk.push(single(ui`<icon src="${if ed.readonly_mode { "lock" } else { "unlock" }}" size="${if labeled { 18.0f32 } else { 15.0f32 }}" text_color="${read_color}"/>`))
+    // 锁图标底部锁身墨迹较重，图文模式下视觉中心比文字低约 1pt，单独上移配平。
+    let lock_dy = if labeled { -1.0f32 } else { 0.0f32 }
+    lk.push(single(ui`<icon src="${if ed.readonly_mode { "lock" } else { "unlock" }}" size="${if labeled { 18.0f32 } else { 15.0f32 }}" offset_y="${lock_dy}" text_color="${read_color}"/>`))
     if labeled {
         lk.push(icon_label_widget("只读", read_color, 13.0f32))
     } else if ed.readonly_mode {
