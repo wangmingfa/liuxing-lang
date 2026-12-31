@@ -6,7 +6,7 @@ use @view::layout::in_sidebar_x
 use @view::layout::sidebar_items_top
 use @view::scroll::sidebar_scroll_height_ed
 use @view::sidebar::scm::sidebar_scm_row_count
-use @view::sidebar::scm::scm_list_top_pad
+use @view::sidebar::scm::scm_row_index_at_rel
 
 /// 坐标换算：侧栏可见行（文件树扁平行，含滚动偏移）。`height > 0` 时排除视口下方区域。
 pub fn sidebar_index_at_height(ed: &Editor, x: f32, y: f32, height: f32): i64 {
@@ -16,14 +16,14 @@ pub fn sidebar_index_at_height(ed: &Editor, x: f32, y: f32, height: f32): i64 {
     if height > 0.0f32 && y >= sidebar_items_top() + sidebar_scroll_height_ed(ed, height) {
         return -1i64
     }
-    let mut rows_top = sidebar_items_top()
-    if ed.sidebar_git && height > 0.0f32 {
-        rows_top = rows_top + scm_list_top_pad(ed, height)
-    }
+    let rows_top = sidebar_items_top()
     if y < rows_top {
         return -1i64
     }
     let rel = y - rows_top + ed.sidebar_scroll as f32
+    if ed.sidebar_git && height > 0.0f32 {
+        return scm_row_index_at_rel(ed, rel, height)
+    }
     if rel < 0.0f32 {
         return -1i64
     }

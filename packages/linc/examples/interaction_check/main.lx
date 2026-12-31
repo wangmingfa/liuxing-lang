@@ -90,6 +90,7 @@ use linc::palette::rank_commands
 use linc::palette::rank_paths
 use linc::palette::rank_paths_indexed
 use linc::git::count_conflict_markers
+use linc::git::GitFile
 use linc::git::git_dir_has_changes
 use linc::git::git_file_mark_at
 use linc::git::git_diff_lines
@@ -296,6 +297,7 @@ use linc::view::editor::input::inline_blame_gesture_is_click
 use linc::view::editor::input::INLINE_BLAME_CLICK_SLOP
 use linc::view::chrome::controls::SCM_TOGGLE_X
 use linc::view::sidebar::scm::SCM_FILE
+use linc::view::sidebar::scm::SCM_EMPTY
 use linc::view::sidebar::scm::SCM_COMMIT_PLACEHOLDER_SIZE
 use linc::view::sidebar::scm::SCM_SECTION_CHANGES
 use linc::view::sidebar::scm::SCM_SECTION_WORKTREES
@@ -304,7 +306,8 @@ use linc::view::sidebar::scm::SCM_WORKTREE
 use linc::view::sidebar::scm::SCM_ICON_COLUMN_PAD
 use linc::view::sidebar::scm::SCM_CHILD_ROW_PAD
 use linc::view::sidebar::scm::SCM_STASH
-use linc::view::sidebar::scm::scm_list_top_pad
+use linc::view::sidebar::scm::scm_middle_avail_height
+use linc::view::sidebar::scm::scm_bottom_sections_top
 use linc::view::sidebar::scm::scm_rows
 use linc::view::chrome::controls::SIDEBAR_VIEW_X
 use linc::view::chrome::controls::SIDEBAR_VIEW_SIZE
@@ -5400,24 +5403,24 @@ fn check_git_panels() {
         si = si + 1usize
     }
     assert(!has_wt_row && wt_hdr >= 0i64 && st_hdr == wt_hdr + 1i64)
-    let top_pad = scm_list_top_pad(&ed, h)
-    assert(top_pad > 0.0f32)
-    let rows_top = sidebar_items_top() + top_pad
-    assert(scm_commit_panel_top(&ed, h) - (rows_top + (srows.len() as f32) * SIDEBAR_ITEM_H) < 0.01f32)
-    match hit_test_in_height(&ed, 20.0f32, rows_top + SIDEBAR_ITEM_H * 0.5f32, w, h) {
+    // 「更改 N 个文件」固定在列表顶部；文件行紧随其后，工作树/储藏/最近提交仍贴底。
+    let list_top = sidebar_items_top()
+    match hit_test_in_height(&ed, 20.0f32, list_top + SIDEBAR_ITEM_H * 0.5f32, w, h) {
         HitTarget::ScmStatic => {},
         _ => { assert(false) },
     }
-    match hit_test_in_height(&ed, 20.0f32, rows_top + SIDEBAR_ITEM_H * 1.5f32, w, h) {
+    match hit_test_in_height(&ed, 20.0f32, list_top + SIDEBAR_ITEM_H * 1.5f32, w, h) {
         HitTarget::ScmFile(idx) => { assert(idx == 0usize) },
         _ => { assert(false) },
     }
-    // 折叠后的「工作树 / 储藏」分组头可点击命中并带折叠箭头。
-    match hit_test_in_height(&ed, 20.0f32, rows_top + ((wt_hdr as f32) + 0.5f32) * SIDEBAR_ITEM_H, w, h) {
+    let bottom_top = list_top + scm_bottom_sections_top(&ed, h)
+    let bottom_rows = srows.len() - (wt_hdr as usize)
+    assert(scm_commit_panel_top(&ed, h) - (bottom_top + (bottom_rows as f32) * SIDEBAR_ITEM_H) < 0.01f32)
+    match hit_test_in_height(&ed, 20.0f32, bottom_top + SIDEBAR_ITEM_H * 0.5f32, w, h) {
         HitTarget::ScmSection(kind) => { assert(kind == SCM_SECTION_WORKTREES) },
         _ => { assert(false) },
     }
-    match hit_test_in_height(&ed, 20.0f32, rows_top + ((st_hdr as f32) + 0.5f32) * SIDEBAR_ITEM_H, w, h) {
+    match hit_test_in_height(&ed, 20.0f32, bottom_top + SIDEBAR_ITEM_H * 1.5f32, w, h) {
         HitTarget::ScmSection(kind) => { assert(kind == SCM_SECTION_STASH) },
         _ => { assert(false) },
     }
@@ -5432,9 +5435,9 @@ fn check_git_panels() {
         wi = wi + 1usize
     }
     assert(has_wt)
-    let exp_pad = scm_list_top_pad(&ed, h)
-    assert(exp_pad < top_pad && scm_commit_panel_top(&ed, h) - (sidebar_items_top() + exp_pad + (wx.len() as f32) * SIDEBAR_ITEM_H) < 0.01f32)
-    match hit_test_in_height(&ed, 20.0f32, sidebar_items_top() + exp_pad + ((wt_hdr as f32) + 1.5f32) * SIDEBAR_ITEM_H, w, h) {
+    let bottom_top_exp = sidebar_items_top() + scm_bottom_sections_top(&ed, h)
+    assert(scm_commit_panel_top(&ed, h) - (bottom_top_exp + ((wx.len() - wt_hdr as usize) as f32) * SIDEBAR_ITEM_H) < 0.01f32)
+    match hit_test_in_height(&ed, 20.0f32, bottom_top_exp + SIDEBAR_ITEM_H * 1.5f32, w, h) {
         HitTarget::ScmWorktree(idx) => { assert(idx == 0usize) },
         _ => { assert(false) },
     }
@@ -5445,6 +5448,33 @@ fn check_git_panels() {
     // 工作树/储藏子项图标与最近提交、分组头箭头共用左侧对齐线，不再额外缩进 14pt。
     assert(SCM_ICON_COLUMN_PAD == 6.0f32)
     assert(SCM_CHILD_ROW_PAD == 24.0f32)
+    // 无更改时：「更改 0 个文件」固定在顶部，暂无待提交提示占用中部空白区域，底部分组贴提交框。
+    let mut saved_files: Vec<GitFile> = Vec::new()
+    let mut sfi = 0usize
+    while sfi < ed.git.files.len() {
+        saved_files.push(ed.git.files[sfi])
+        sfi = sfi + 1usize
+    }
+    ed.git.files = Vec::new()
+    let erows = scm_rows(&ed)
+    assert(erows.len() >= 3usize && erows[0].kind == SCM_SECTION_CHANGES && erows[1].kind == SCM_EMPTY)
+    match hit_test_in_height(&ed, 20.0f32, list_top + SIDEBAR_ITEM_H * 0.5f32, w, h) {
+        HitTarget::ScmStatic => {},
+        _ => { assert(false) },
+    }
+    let empty_mid = scm_middle_avail_height(&ed, h)
+    assert(empty_mid > SIDEBAR_ITEM_H)
+    match hit_test_in_height(&ed, 20.0f32, list_top + SIDEBAR_ITEM_H + empty_mid * 0.5f32, w, h) {
+        HitTarget::ScmStatic => {},
+        _ => { assert(false) },
+    }
+    let e_bottom = list_top + scm_bottom_sections_top(&ed, h)
+    assert(scm_commit_panel_top(&ed, h) - (e_bottom + ((erows.len() - 2usize) as f32) * SIDEBAR_ITEM_H) < 0.01f32)
+    match hit_test_in_height(&ed, 20.0f32, e_bottom + SIDEBAR_ITEM_H * 0.5f32, w, h) {
+        HitTarget::ScmSection(kind) => { assert(kind == SCM_SECTION_WORKTREES) },
+        _ => { assert(false) },
+    }
+    ed.git.files = saved_files
     // 侧栏视图切换参照 Winc：文件/Git 两个图标按钮并排，分别命中与切换视图。
     let files_cx = SIDEBAR_VIEW_X + SIDEBAR_VIEW_SIZE * 0.5f32
     let git_cx = SCM_TOGGLE_X + SIDEBAR_VIEW_SIZE * 0.5f32

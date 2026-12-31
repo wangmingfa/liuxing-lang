@@ -64,17 +64,80 @@ fn scm_row_content_w(ed: &Editor, pad_l: f32): f32 {
     return w
 }
 
-/// Source Control 行列表在视口内的顶部留白：内容不足一屏时把折叠后的分组贴在提交信息输入框上方。
-pub fn scm_list_top_pad(ed: &Editor, height: f32): f32 {
+/// 「更改 N 个文件」之后、工作树分组之前的可伸缩中部区域高度：
+/// 无更改时用于居中空状态，有更改时用于文件列表并在不足一屏时把底部分组贴到提交框上方。
+pub fn scm_middle_avail_height(ed: &Editor, height: f32): f32 {
     if !ed.sidebar_git {
         return 0.0f32
     }
     let view_h = sidebar_list_height(ed, height)
-    let content_h = (scm_rows(ed).len() as f32) * SIDEBAR_ITEM_H
-    if content_h < view_h {
-        return view_h - content_h
+    let rows = scm_rows(ed)
+    let bottom_start = scm_bottom_start_index(ed)
+    let bottom_rows = if rows.len() > bottom_start { rows.len() - bottom_start } else { 0usize }
+    let mut mid = view_h - SIDEBAR_ITEM_H - (bottom_rows as f32) * SIDEBAR_ITEM_H
+    if mid < 0.0f32 {
+        mid = 0.0f32
     }
-    return 0.0f32
+    return mid
+}
+
+/// 工作树分组首行在 `scm_rows` 中的下标（此前为「更改」头 + 文件/空状态行）。
+pub fn scm_bottom_start_index(ed: &Editor): usize {
+    if ed.git.files.len() == 0usize {
+        return 2usize
+    }
+    return 1usize + ed.git.files.len()
+}
+
+/// 工作树/储藏/最近提交基座顶部的相对 y（从侧栏列表视口顶部起算）。
+pub fn scm_bottom_sections_top(ed: &Editor, height: f32): f32 {
+    let mid = scm_middle_avail_height(ed, height)
+    let files_h = (ed.git.files.len() as f32) * SIDEBAR_ITEM_H
+    let mut used = mid
+    if files_h > used {
+        used = files_h
+    }
+    if ed.git.files.len() == 0usize && used < SIDEBAR_ITEM_H {
+        used = SIDEBAR_ITEM_H
+    }
+    return SIDEBAR_ITEM_H + used
+}
+
+/// 视口内相对 y（含滚动偏移）对应的 SCM 行下标；命中留白 spacer 时返回 -1。
+pub fn scm_row_index_at_rel(ed: &Editor, rel: f32, height: f32): i64 {
+    if rel < 0.0f32 {
+        return -1i64
+    }
+    let rows = scm_rows(ed)
+    if rows.len() == 0usize {
+        return -1i64
+    }
+    if rel < SIDEBAR_ITEM_H {
+        return 0i64
+    }
+    let bottom_start = scm_bottom_start_index(ed)
+    let bottom_top = scm_bottom_sections_top(ed, height)
+    if ed.git.files.len() == 0usize {
+        // 「暂无待提交的更改」占满中部空白区域。
+        if rel < bottom_top {
+            return 1i64
+        }
+    } else {
+        let files_h = (ed.git.files.len() as f32) * SIDEBAR_ITEM_H
+        if rel < SIDEBAR_ITEM_H + files_h {
+            return 1i64 + ((rel - SIDEBAR_ITEM_H) / SIDEBAR_ITEM_H) as i64
+        }
+        if rel < bottom_top {
+            // 文件与底部分组之间的留白 spacer。
+            return -1i64
+        }
+    }
+    let bi = ((rel - bottom_top) / SIDEBAR_ITEM_H) as i64
+    let idx = bottom_start as i64 + bi
+    if idx < 0i64 || idx >= rows.len() as i64 {
+        return -1i64
+    }
+    return idx
 }
 
 pub fn scm_rows(ed: &Editor): Vec<ScmRow> {
@@ -146,15 +209,18 @@ fn scm_stash_label(raw: str): str {
 }
 
 /// 左侧 Source Control 视图（参照 WebStorm）：更改列表、工作树、储藏与最近提交入口。
-pub fn build_scm_nodes(ed: &Editor, theme: &Theme): Vec<Widget> {
+pub fn build_scm_nodes(ed: &Editor, theme: &Theme, height: f32): Vec<Widget> {
     let mut nodes: Vec<Widget> = Vec::new()
     let rows = scm_rows(ed)
     let mut ri = 0usize
+    let mid_avail = scm_middle_avail_height(ed, height)
+    let has_files = ed.git.files.len() > 0usize
+    let mut spacer_added = false
     while ri < rows.len() {
         let row = rows[ri]
         let hovered = ed.sidebar_hover == ri as i32
         let mut row_bg: Color? = None
-        if hovered {
+        if hovered && row.kind != SCM_EMPTY {
             row_bg = Some(theme.foreground.alpha(0.06f32))
         }
         let mut kids: Vec<Widget> = Vec::new()
@@ -260,7 +326,23 @@ pub fn build_scm_nodes(ed: &Editor, theme: &Theme): Vec<Widget> {
             }
         }
         let pad_l = if row.kind == SCM_FILE { 14.0f32 } else if row.kind == SCM_WORKTREE || row.kind == SCM_STASH { SCM_CHILD_ROW_PAD } else { SCM_ICON_COLUMN_PAD }
-        nodes.push(single(ui`<container direction="row" w_fill h="${SIDEBAR_ITEM_H}" pl="${pad_l}" pr="${SIDEBAR_ROW_PAD_R}" gap="4" items_center rounded="6" bg="${row_bg}">...${kids}</container>`))
+        if row.kind == SCM_EMPTY {
+            let mut empty_h = mid_avail
+            if empty_h < SIDEBAR_ITEM_H {
+                empty_h = SIDEBAR_ITEM_H
+            }
+            nodes.push(single(ui`<container direction="row" w_fill h="${empty_h}" justify_center items_center rounded="6">...${kids}</container>`))
+        } else {
+            if row.kind == SCM_SECTION_WORKTREES && has_files && !spacer_added {
+                let files_h = (ed.git.files.len() as f32) * SIDEBAR_ITEM_H
+                let spacer = mid_avail - files_h
+                if spacer > 0.0f32 {
+                    nodes.push(Widget::container(Style::row().w_fill().h(spacer), Vec::new()))
+                }
+                spacer_added = true
+            }
+            nodes.push(single(ui`<container direction="row" w_fill h="${SIDEBAR_ITEM_H}" pl="${pad_l}" pr="${SIDEBAR_ROW_PAD_R}" gap="4" items_center rounded="6" bg="${row_bg}">...${kids}</container>`))
+        }
         ri = ri + 1usize
     }
     return nodes
