@@ -32,7 +32,7 @@ Linc 的编辑区入口是 `packages/linc/view/editor.lx::build_editor_pane`，�
   - 缩进对齐线层；
   - 选区背景层：每个可见行固定一个 `boxed` 节点，未选中时为零尺寸透明占位；选中时用 `selection_line_span` 算出一行唯一的 `x0..x1`，画一个矩形并按相邻行是否覆盖决定四角圆角；
   - 查找高亮层：当前通过 `canvas` + 全局 `find_paint_*` 回调画命中；
-  - 文本行层：每行一个 `rich-spans mono`，语法 token 转成 `TextSpan` 列表；
+  - 文本行层：每行一个 `rich-spans mono`，语法 token 转成 `TextSpan` 列表；语法 token 必须用 `SpanKind::Text`（只着色，不铺背景），不要用 `SpanKind::Code` 等行内装饰类型——它们会绘制 `theme.muted` 背景和内边距，盖住位于文本层下方的选区层并破坏等宽列对齐；
   - 插入符：独立绝对定位 `boxed`。
 - 文本度量在 `packages/linc/view/editor/metrics.lx`：`text_advance_width`、`col_at_x_in_line`、`selection_line_span` 都按 mono 口径累加 `grapheme_advance` 与 `squeeze_between`。
 - 行高 `LINE_HEIGHT = 20`、字号 `EDITOR_FONT_SIZE = 13`，但当前 `text_advance_width` / `col_at_x_in_line` 把字号 13 和 `scale=1` 写死，公共化时必须改为显式参数。

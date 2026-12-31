@@ -83,6 +83,7 @@ use lxui::theme::Theme
 use lxui::theme::ThemeRuntime
 use lxui::widget::Content
 use lxui::widget::SpanKind
+use lxui::widget::span_kind_code
 use lxui::text::graphemes
 use lxui::font::grapheme_advance
 use lxui::font::set_text_mono_metrics
@@ -2120,7 +2121,7 @@ fn gallery_code_props_synced(v: &CodeEditorInteraction, item: &GalleryItem, t: &
             let mut si = 0usize
             while si < src.len() {
                 let sp = &src[si]
-                spans.push(TextSpan { text: sp.text, color: sp.color, bold: false, underline: false, background: None, italic: false, strike: false, kind: SpanKind::Code })
+                spans.push(TextSpan { text: sp.text, color: sp.color, bold: false, underline: false, background: None, italic: false, strike: false, kind: SpanKind::Text })
                 joined = joined + sp.text
                 si = si + 1usize
             }
@@ -3036,6 +3037,7 @@ fn main() {
             let sp = &hl_rows[0][si_hl]
             if sp.text == "let" { kw_col = sp.color }
             if sp.text == "x" { id_col = sp.color }
+            assert(span_kind_code(&sp.kind) == 0u64)
             si_hl = si_hl + 1usize
         }
         assert(color_differs(kw_col, id_col))
@@ -3047,6 +3049,7 @@ fn main() {
                 assert(syn_props.rows[0].line == 0usize)
                 assert(syn_props.rows[0].spans.len() > 1usize)
                 assert(spans_text(&syn_props.rows[0].spans) == sel_item.code.split("\n").collect()[0])
+                assert(span_kind_code(&syn_props.rows[0].spans[0].kind) == 0u64)
             },
             None => { assert(false) },
         }

@@ -591,7 +591,7 @@ pub fn highlight_text(code: str, dark: bool): Vec<Vec<TextSpan>> {
             let mut ti = 0usize
             while ti < toks.len() {
                 let tk = toks[ti]
-                spans.push(TextSpan { text: tk.text, color: syntax_color(tk.kind, dark), bold: false, underline: false, background: None, italic: false, strike: false, kind: SpanKind::Code })
+                spans.push(TextSpan { text: tk.text, color: syntax_color(tk.kind, dark), bold: false, underline: false, background: None, italic: false, strike: false, kind: SpanKind::Text })
                 ti = ti + 1usize
             }
             out.push(spans)
