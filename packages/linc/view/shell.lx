@@ -507,7 +507,9 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
             // 文件树长名称被侧栏裁掉时，hover 行在遮挡内容上方浮出与行同高的 tooltip 完整名称，
             // 起点对齐文件名、向右越过侧栏边界覆盖编辑区（参考 JetBrains 项目树）。
             let idx = ed.sidebar_hover as usize
-            let name = ed.workspace.tree[idx].name
+            let ent = &ed.workspace.tree[idx]
+            let name = ent.name
+            let active = ed.has_active() && ed.workspace.active_path() == ent.path
             let vp_x = sidebar_tree_viewport_x()
             let list_top = sidebar_items_top()
             let list_h = sidebar_scroll_height_ed(ed, height)
@@ -531,6 +533,12 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
             if tw < 24.0f32 {
                 tw = 24.0f32
             }
+            // 浮层背景跟随被 hover 行：选中文件用选中背景色，其余用 hover 背景色；
+            // 先与面板底色合成为不透明色，避免浮层覆盖编辑区时下方代码文字透出。
+            let row_overlay = if active { theme.selection } else { theme.foreground.alpha(0.06f32) }
+            let base_bg = panel_background(&theme)
+            let oa = row_overlay.a
+            let tip_bg = Color::rgba(base_bg.r + (row_overlay.r - base_bg.r) * oa, base_bg.g + (row_overlay.g - base_bg.g) * oa, base_bg.b + (row_overlay.b - base_bg.b) * oa, 1.0f32)
             let tip_style = Style::row()
                 .absolute()
                 .left(tx)
@@ -541,6 +549,8 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
                 .pr(6.0f32)
                 .gap(0.0f32)
                 .items_center()
+                .bg(tip_bg)
+                .rounded(6.0f32)
             let mut tip_kids: Vec<Widget> = Vec::new()
             tip_kids.push(plain_span_widget(name, theme.foreground, 13.0f32))
             root_kids.push(Widget::container(tip_style, tip_kids))
