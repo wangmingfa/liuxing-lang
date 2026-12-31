@@ -1,0 +1,135 @@
+// 独立悬浮窗口（FloatingPanel / 多 Surface）离屏 + 真实窗口端到端冒烟。
+// 覆盖：离屏 Surface 渲染、真实独立面板创建/渲染/自动关闭、主窗口继续存活并退出清理。
+//
+// 运行方式（在仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/stage8_floating_window/main.lx
+//   ./target/debug/lx run packages/lxui/examples/stage8_floating_window/main.lx --offscreen
+
+use lx::hot::HotState
+use lxui::app_runtime::EventOutcome
+use lxui::app_runtime::FloatingPanelHandle
+use lxui::app_runtime::HostEvent
+use lxui::app_runtime::TickResult
+use lxui::app_runtime::WindowConfig
+use lxui::app_runtime::close_floating_panel
+use lxui::app_runtime::floating_panel_handle_valid
+use lxui::app_runtime::floating_panel_options
+use lxui::app_runtime::floating_panel_render_at
+use lxui::app_runtime::open_floating_panel
+use lxui::app_runtime::open_floating_panel_ex
+use lxui::app_runtime::open_floating_panel_offscreen
+use lxui::app_runtime::run_app_window
+use lxui::bitmap::Bitmap
+use lxui::color::Color
+use lxui::layout::BuildCtx
+use lxui::style::Style
+use lxui::theme::ThemeRuntime
+use lxui::widget::Widget
+
+#[derive(Hot)]
+struct PanelState {
+    count: i64,
+    start_ms: i64,
+}
+
+#[derive(Hot)]
+struct MainState {
+    opened: bool,
+    start_ms: i64,
+    panel_id: u64,
+}
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("floating_window: " + what)
+    }
+}
+
+fn panel_view(ctx: &mut BuildCtx, s: &mut PanelState, rt: &mut ThemeRuntime): Widget {
+    let fill = Color::hex(0x2f74f0)
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(Widget::boxed(Style::default().w(40.0f32).h(24.0f32).bg(fill)))
+    return Widget::container(Style::column()
+            .w(ctx.width)
+            .h(ctx.height)
+            .p(8.0f32)
+            .bg(Color::white()), kids)
+}
+
+fn panel_event(s: &mut PanelState, ev: &HostEvent): EventOutcome {
+    return EventOutcome { redraw: false, quit: false }
+}
+
+fn panel_tick(s: &mut PanelState, now_ms: i64): TickResult {
+    if s.start_ms == 0i64 {
+        s.start_ms = now_ms
+    }
+    if now_ms - s.start_ms > 180i64 {
+        return TickResult { redraw: false, quit: true, wait_ms: 16 }
+    }
+    return TickResult { redraw: false, quit: false, wait_ms: 16 }
+}
+
+fn main_view(ctx: &mut BuildCtx, s: &mut MainState, rt: &mut ThemeRuntime): Widget {
+    let kids: Vec<Widget> = Vec::new()
+    return Widget::container(Style::default()
+            .w(ctx.width)
+            .h(ctx.height)
+            .bg(Color::hex(0x202428)), kids)
+}
+
+fn main_event(s: &mut MainState, ev: &HostEvent): EventOutcome {
+    return EventOutcome { redraw: false, quit: false }
+}
+
+fn main_tick(s: &mut MainState, now_ms: i64): TickResult {
+    if s.start_ms == 0i64 {
+        s.start_ms = now_ms
+    }
+    if !s.opened {
+        s.opened = true
+        let mut opts = floating_panel_options(title = "lxui floating panel", width = 120, height = 80)
+        opts.borderless = true
+        opts.always_on_top = true
+        opts.focus_on_open = false
+        let pst = PanelState { count: 0i64, start_ms: 0i64 }
+        let h = open_floating_panel_ex(pst, panel_view, panel_event, panel_tick, opts)
+        if h.id == 0u64 {
+            panic("floating_window: native panel create failed")
+        }
+        s.panel_id = h.id
+    }
+    if now_ms - s.start_ms > 900i64 {
+        return TickResult { redraw: false, quit: true, wait_ms: 16 }
+    }
+    return TickResult { redraw: false, quit: false, wait_ms: 16 }
+}
+
+fn run_offscreen_checks() {
+    let mut opts = floating_panel_options(title = "offscreen", width = 120, height = 80)
+    opts.borderless = true
+    let pst = PanelState { count: 0i64, start_ms: 0i64 }
+    let h = open_floating_panel_offscreen(pst, panel_view, opts)
+    check(floating_panel_handle_valid(h), "offscreen handle valid")
+    let bmp = floating_panel_render_at(h, 120.0f32, 80.0f32, 1.0f32, 1000i64)
+    check(bmp.width == 120 && bmp.height == 80, "offscreen panel bitmap sized")
+    let p = bmp.get_raw(12, 12)
+    check(p.0 == 0x2fu8 && p.1 == 0x74u8 && p.2 == 0xf0u8, "offscreen panel pixel painted")
+    check(close_floating_panel(h), "offscreen panel closed")
+    check(!close_floating_panel(h), "closed panel handle invalid")
+    let _ = floating_panel_options(title = "unused", width = 10, height = 10)
+    println("floating_window_offscreen=ok")
+}
+
+fn main() {
+    let argv = args()
+    run_offscreen_checks()
+    if argv.len() > 0usize && argv[0] == "--offscreen" {
+        println("floating_window=ok")
+        return
+    }
+    let st = MainState { opened: false, start_ms: 0i64, panel_id: 0u64 }
+    let cfg = WindowConfig { title: "lxui floating panel host", width: 260 as i32, height: 160 as i32, x: None, y: None }
+    run_app_window(st, main_view, main_event, main_tick, cfg)
+    println("floating_window=ok")
+}

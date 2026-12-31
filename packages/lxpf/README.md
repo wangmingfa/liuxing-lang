@@ -96,3 +96,10 @@ let _ = window_destroy(window)
 ## 事件循环补充
 
 - macOS `lxpf_poll_event` / `lxpf_wait_event` 会把队列里连续到达的同类拖动/移动事件合并，只保留最新位置（`lxpf_coalesce_motion_event`），避免慢帧时滚动条/选区拖拽因事件积压而滞后；非运动事件（如 mouseUp、按键）放回队首保持顺序。
+
+## 独立窗口 / 悬浮面板
+
+- 多窗口扩展（macOS 已实现，其它平台 stub）：`window_create_panel(...)` 或 `window_create_ex_native_wrap(flags = ...)` 创建独立面板，样式位见 `WIN_FLAG_*`（无边框、可缩放/移动、置顶、非激活、透明、点击穿透、附着父窗、失活隐藏、打开聚焦、带系统标题栏、副窗）。
+- 窗口控制：`window_show/window_hide/window_focus/window_is_visible/window_set_size/window_set_always_on_top/window_set_ignores_mouse/window_level/window_is_main/window_is_borderless/window_is_transparent/window_has_focus/window_attach_parent/window_main`。
+- 多窗口事件：`wait_event_any(timeout_ms)` / `poll_event_any()` 返回任意窗口事件，`event_window()` / `event_owner` 给出事件源窗口；旧 `wait_event(window, timeout)` 仍可用。`EVENT_WINDOW_CLOSE` 表示副窗被原生关闭，宿主负责 `window_destroy`；关闭副窗不会清除主窗口状态。
+- 验证：`./target/debug/lx run packages/lxpf/examples/window_e2e/main.lx`（含主窗 + 独立面板属性/附着/显隐/销毁断言）。

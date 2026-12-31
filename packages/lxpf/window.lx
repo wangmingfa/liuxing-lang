@@ -52,6 +52,164 @@ pub fn window_create(
     return window_create_native(title, width, height, px, py, has_position)
 }
 
+/// 独立窗口/悬浮面板样式位（与 platform.c 的 LXPF_WIN_FLAG_* 对齐）。
+pub const WIN_FLAG_BORDERLESS: i32 = 1
+pub const WIN_FLAG_RESIZABLE: i32 = 2
+pub const WIN_FLAG_MOVABLE: i32 = 4
+pub const WIN_FLAG_ALWAYS_ON_TOP: i32 = 8
+pub const WIN_FLAG_NON_ACTIVATING: i32 = 16
+pub const WIN_FLAG_TRANSPARENT: i32 = 32
+pub const WIN_FLAG_IGNORES_MOUSE: i32 = 64
+pub const WIN_FLAG_ATTACHED_PARENT: i32 = 128
+pub const WIN_FLAG_HIDDEN_ON_DEACTIVATE: i32 = 256
+pub const WIN_FLAG_FOCUS_ON_OPEN: i32 = 512
+pub const WIN_FLAG_TITLED: i32 = 1024
+pub const WIN_FLAG_SECONDARY: i32 = 2048
+
+#[ffi(symbol = "lxpf_window_create_ex", borrow = ["title"])]
+pub extern fn window_create_ex_native(
+    title: str, width: i32, height: i32, x: i32, y: i32, has_position: i32,
+    flags: i32, min_width: i32, min_height: i32
+): Ptr<()>;
+
+/// 当前主窗口句柄；没有主窗口时返回 null。
+#[ffi(symbol = "lxpf_window_main")]
+pub extern fn window_main(): Ptr<()>;
+
+/// 把 `child` 附着为 `parent` 的子窗口（随父窗移动/隐藏；macOS addChildWindow）。
+#[ffi(symbol = "lxpf_window_attach_parent", borrow = ["child", "parent"])]
+pub extern fn window_attach_parent(child: Ptr<()>, parent: Ptr<()>): i32;
+
+/// 创建独立窗口/悬浮面板（多窗口扩展；主窗口仍用 window_create）。
+/// `flags` 由 `WIN_FLAG_*` 组合而成；`parent` 仅在 attached 时生效。
+pub fn window_create_ex_native_wrap(
+    title~: str = "Window",
+    width~: i32 = WINDOW_DEFAULT_WIDTH,
+    height~: i32 = WINDOW_DEFAULT_HEIGHT,
+    x~: i32?,
+    y~: i32?,
+    flags~: i32 = 0,
+    parent~: Ptr<()>? = None,
+    min_width~: i32 = 120,
+    min_height~: i32 = 80,
+): Ptr<()> {
+    let mut has_position = 0
+    let mut px = 0
+    let mut py = 0
+    match x {
+        Some(vx) => {
+            match y {
+                Some(vy) => {
+                    px = vx
+                    py = vy
+                    has_position = 1
+                },
+                None => {},
+            }
+        },
+        None => {},
+    }
+    let win = window_create_ex_native(title, width, height, px, py, has_position, flags, min_width, min_height)
+    match parent {
+        Some(p) => {
+            if win != null {
+                let _attached = window_attach_parent(win, p)
+            }
+        },
+        None => {},
+    }
+    return win
+}
+
+/// 创建独立悬浮/二级窗口（推荐入口；命名参数等价于 design v1 的 WindowOptions 常用项）。
+pub fn window_create_panel(
+    title~: str = "",
+    width~: i32 = 360,
+    height~: i32 = 240,
+    x~: i32?,
+    y~: i32?,
+    parent~: Ptr<()>? = None,
+    borderless~: bool = false,
+    resizable~: bool = true,
+    movable~: bool = true,
+    always_on_top~: bool = false,
+    non_activating~: bool = false,
+    transparent~: bool = false,
+    ignores_mouse~: bool = false,
+    attached~: bool = false,
+    hidden_on_deactivate~: bool = false,
+    focus_on_open~: bool = true,
+    titled~: bool = false,
+    min_width~: i32 = 120,
+    min_height~: i32 = 80,
+): Ptr<()> {
+    let mut flags = WIN_FLAG_SECONDARY
+    if borderless { flags = flags | WIN_FLAG_BORDERLESS }
+    if resizable { flags = flags | WIN_FLAG_RESIZABLE }
+    if movable { flags = flags | WIN_FLAG_MOVABLE }
+    if always_on_top { flags = flags | WIN_FLAG_ALWAYS_ON_TOP }
+    if non_activating { flags = flags | WIN_FLAG_NON_ACTIVATING }
+    if transparent { flags = flags | WIN_FLAG_TRANSPARENT }
+    if ignores_mouse { flags = flags | WIN_FLAG_IGNORES_MOUSE }
+    if attached { flags = flags | WIN_FLAG_ATTACHED_PARENT }
+    if hidden_on_deactivate { flags = flags | WIN_FLAG_HIDDEN_ON_DEACTIVATE }
+    if focus_on_open { flags = flags | WIN_FLAG_FOCUS_ON_OPEN }
+    if titled { flags = flags | WIN_FLAG_TITLED }
+    return window_create_ex_native_wrap(
+        title = title, width = width, height = height,
+        x = x, y = y, flags = flags, parent = parent,
+        min_width = min_width, min_height = min_height
+    )
+}
+
+/// 显示窗口（orderFront，不主动激活应用）。
+#[ffi(symbol = "lxpf_window_show", borrow = ["window"])]
+pub extern fn window_show(window: Ptr<()>): i32;
+
+/// 隐藏窗口（orderOut），保留窗口状态。
+#[ffi(symbol = "lxpf_window_hide", borrow = ["window"])]
+pub extern fn window_hide(window: Ptr<()>): i32;
+
+/// 激活应用并把该窗口置为 key（makeKeyAndOrderFront）。
+#[ffi(symbol = "lxpf_window_focus", borrow = ["window"])]
+pub extern fn window_focus(window: Ptr<()>): i32;
+
+/// 窗口是否可见。
+#[ffi(symbol = "lxpf_window_is_visible", borrow = ["window"])]
+pub extern fn window_is_visible(window: Ptr<()>): i32;
+
+/// 设置窗口内容区尺寸。
+#[ffi(symbol = "lxpf_window_set_size", borrow = ["window"])]
+pub extern fn window_set_size(window: Ptr<()>, width: i32, height: i32): i32;
+
+/// 设置/取消始终置顶（macOS level=NSFloatingWindowLevel / Normal）。
+#[ffi(symbol = "lxpf_window_set_always_on_top", borrow = ["window"])]
+pub extern fn window_set_always_on_top(window: Ptr<()>, on: i32): i32;
+
+/// 整窗点击穿透（macOS setIgnoresMouseEvents:）。
+#[ffi(symbol = "lxpf_window_set_ignores_mouse", borrow = ["window"])]
+pub extern fn window_set_ignores_mouse(window: Ptr<()>, ignore: i32): i32;
+
+/// 查询窗口层级（macOS NSPanel level；空窗口返回 -999）。
+#[ffi(symbol = "lxpf_window_level", borrow = ["window"])]
+pub extern fn window_level(window: Ptr<()>): i32;
+
+/// 是否为主窗口。
+#[ffi(symbol = "lxpf_window_is_main", borrow = ["window"])]
+pub extern fn window_is_main(window: Ptr<()>): i32;
+
+/// 是否为无边框窗口。
+#[ffi(symbol = "lxpf_window_is_borderless", borrow = ["window"])]
+pub extern fn window_is_borderless(window: Ptr<()>): i32;
+
+/// 是否为透明背景窗口。
+#[ffi(symbol = "lxpf_window_is_transparent", borrow = ["window"])]
+pub extern fn window_is_transparent(window: Ptr<()>): i32;
+
+/// 窗口当前是否为 key window。
+#[ffi(symbol = "lxpf_window_has_focus", borrow = ["window"])]
+pub extern fn window_has_focus(window: Ptr<()>): i32;
+
 /// 销毁窗口。返回 0 成功，-1 未实现。
 #[ffi(symbol = "lxpf_window_destroy", borrow = ["window"])]
 pub extern fn window_destroy(window: Ptr<()>): i32;

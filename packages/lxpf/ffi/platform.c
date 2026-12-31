@@ -1029,13 +1029,113 @@ static inline CGRect lxpf_msg_rect(id obj, SEL sel) {
 #endif
 }
 
-static void* g_last_event = NULL;
-static int32_t g_window_w = 0;
-static int32_t g_window_h = 0;
-/* 窗口 delegate：监听 NSWindowDidResizeNotification，避免上层每帧轮询尺寸。 */
-static void* g_window_delegate = NULL;
-static int32_t g_resize_pending = 0;
-static int32_t g_fullscreen_transition = 0;
+/* 每个原生窗口一份独立上下文（多窗口支持）。g_cur 指向当前正在处理的窗口，
+ * 下面用宏保留旧的单窗口字段名，避免大范围改写现有逻辑；所有跨窗口入口先
+ * 调用 lxpf_select_window() 切换到目标窗口。 */
+#define LXPF_MAX_WINDOWS 32
+typedef struct LxpfWinState {
+    void* window;
+    void* content_view;
+    void* delegate;
+    int32_t resize_pending;
+    int32_t fullscreen_transition;
+    int32_t window_w;
+    int32_t window_h;
+    int32_t window_closed;
+    void* deferred_event;
+    void* last_event;
+    int32_t content_left_dragging;
+    int32_t ime_in_interpret;
+    int32_t ime_changed;
+    char ime_marked[1024];
+    int32_t ime_marked_len;
+    int32_t ime_marked_utf16;
+    int32_t ime_cursor_bytes;
+    char ime_commit[1024];
+    int32_t ime_commit_len;
+    int32_t is_main;
+    int32_t is_borderless;
+    int32_t is_transparent;
+    int32_t always_on_top;
+    int32_t focus_policy;
+    int32_t ignores_mouse;
+    int32_t attached_to_parent;
+    int32_t hidden_on_deactivate;
+} LxpfWinState;
+static LxpfWinState g_win_states[LXPF_MAX_WINDOWS];
+static int32_t g_win_state_count = 0;
+static LxpfWinState* g_cur = &g_win_states[0];
+static void* g_event_window = NULL;
+
+static LxpfWinState* lxpf_find_state(void* window) {
+    if (!window) return NULL;
+    int32_t i = 0;
+    while (i < g_win_state_count) {
+        if (g_win_states[i].window == window) return &g_win_states[i];
+        i++;
+    }
+    return NULL;
+}
+
+static void lxpf_select_window(void* window) {
+    if (!window) return;
+    LxpfWinState* st = lxpf_find_state(window);
+    if (st) g_cur = st;
+}
+
+static void lxpf_select_from_view(void* view) {
+    if (!view) return;
+    void* w = (void*)((id(*)(id, SEL))objc_msgSend)((id)view, sel_registerName("window"));
+    if (w) lxpf_select_window(w);
+}
+
+static void lxpf_select_from_event(void* event) {
+    if (!event) return;
+    void* w = (void*)((id(*)(id, SEL))objc_msgSend)((id)event, sel_registerName("window"));
+    if (w) lxpf_select_window(w);
+}
+
+static void lxpf_select_from_notification(void* notification) {
+    if (!notification) return;
+    void* w = (void*)((id(*)(id, SEL))objc_msgSend)((id)notification, sel_registerName("object"));
+    if (w) lxpf_select_window(w);
+}
+
+static LxpfWinState* lxpf_register_window(void* window, int32_t is_main) {
+    LxpfWinState* st = lxpf_find_state(window);
+    if (!st) {
+        if (g_win_state_count >= LXPF_MAX_WINDOWS) return NULL;
+        st = &g_win_states[g_win_state_count];
+        g_win_state_count++;
+        memset(st, 0, sizeof(*st));
+        st->window = window;
+    }
+    st->is_main = is_main;
+    g_cur = st;
+    return st;
+}
+
+static void lxpf_release_state(void* window) {
+    int32_t i = 0;
+    while (i < g_win_state_count) {
+        if (g_win_states[i].window == window) {
+            int32_t j = i;
+            while (j + 1 < g_win_state_count) {
+                g_win_states[j] = g_win_states[j + 1];
+                j++;
+            }
+            g_win_state_count--;
+            memset(&g_win_states[g_win_state_count], 0, sizeof(LxpfWinState));
+            if (g_cur == &g_win_states[g_win_state_count] || g_cur->window == window) {
+                g_cur = g_win_state_count > 0 ? &g_win_states[0] : &g_win_states[0];
+            }
+            break;
+        }
+        i++;
+    }
+    if (g_event_window == window) g_event_window = NULL;
+}
+
 /* 自绘边缘缩放会话：AppKit 原生 live-resize 在跟踪循环里阻塞宿主事件循环，
  * 期间只能把旧位图按 contentsGravity="resize" 拉伸；改为自己跟踪鼠标拖动，
  * 每步 setFrame 后向上层投递 EVENT_RESIZE，让宿主按新尺寸重绘，内容不再拉伸。 */
@@ -1054,7 +1154,6 @@ static int32_t g_resize_edge = 0;
 static void* g_resize_window = NULL;
 static CGRect g_resize_start_frame;
 static CGPoint g_resize_start_mouse;
-static int32_t g_window_closed = 0;
 static id g_main_menu = NULL;
 static id g_current_menu = NULL;
 static id g_menu_delegate = NULL;
@@ -1100,7 +1199,7 @@ static void lxpf_traffic_light_apply(void* window) {
         ((void(*)(id, SEL, CGPoint))objc_msgSend)(btn, sel_registerName("setFrameOrigin:"), origin);
     }
 #else
-    (void)window;
+    lxpf_select_window(window);
 #endif
 }
 /* event_text 的 UTF-8 副本（lx 侧 FFI str 返回会立即深拷贝）。 */
@@ -1108,19 +1207,25 @@ static char g_event_text[1024];
 
 /* IME / NSTextInputClient 状态：marked（预编辑）与 commit（提交）UTF-8 缓冲。 */
 typedef struct { unsigned long location; unsigned long length; } LxpfNSRange;
-static void* g_content_view = NULL;
-/* 内容区内按下左键后进入拖拽捕获态，直到松开：这期间鼠标拖到窗口外
- * 仍属于同一次拖拽，必须继续投递给宿主（否则拖滚动条/选区出窗即断）。 */
-static int32_t g_content_left_dragging = 0;
-static void* g_deferred_event = NULL;
-static int32_t g_ime_in_interpret = 0;
-static int32_t g_ime_changed = 0;
-static char g_ime_marked[1024];
-static int32_t g_ime_marked_len = 0;
-static int32_t g_ime_marked_utf16 = 0;
-static int32_t g_ime_cursor_bytes = 0;
-static char g_ime_commit[1024];
-static int32_t g_ime_commit_len = 0;
+/* 以下字段按窗口隔离，宏映射到当前选中的 LxpfWinState。 */
+#define g_content_view (g_cur->content_view)
+#define g_content_left_dragging (g_cur->content_left_dragging)
+#define g_deferred_event (g_cur->deferred_event)
+#define g_ime_in_interpret (g_cur->ime_in_interpret)
+#define g_ime_changed (g_cur->ime_changed)
+#define g_ime_marked (g_cur->ime_marked)
+#define g_ime_marked_len (g_cur->ime_marked_len)
+#define g_ime_marked_utf16 (g_cur->ime_marked_utf16)
+#define g_ime_cursor_bytes (g_cur->ime_cursor_bytes)
+#define g_ime_commit (g_cur->ime_commit)
+#define g_ime_commit_len (g_cur->ime_commit_len)
+#define g_window_w (g_cur->window_w)
+#define g_window_h (g_cur->window_h)
+#define g_window_delegate (g_cur->delegate)
+#define g_resize_pending (g_cur->resize_pending)
+#define g_fullscreen_transition (g_cur->fullscreen_transition)
+#define g_window_closed (g_cur->window_closed)
+#define g_last_event (g_cur->last_event)
 
 static void lxpf_clear_marked(void) {
     g_ime_marked[0] = '\0';
@@ -1176,6 +1281,7 @@ static int32_t lxpf_ns_text_copy(void* obj, char* out, size_t cap, int32_t* out_
 
 static void lxpf_ime_set_marked(void* self, void* cmd, void* string,
                                 LxpfNSRange selected, LxpfNSRange replacement) {
+    lxpf_select_from_view(self);
     (void)self; (void)cmd; (void)replacement;
     int32_t u16 = 0;
     int32_t len = lxpf_ns_text_copy(string, g_ime_marked, sizeof(g_ime_marked), &u16);
@@ -1192,6 +1298,7 @@ static void lxpf_ime_set_marked(void* self, void* cmd, void* string,
 }
 
 static void lxpf_ime_insert_text(void* self, void* cmd, void* string, LxpfNSRange replacement) {
+    lxpf_select_from_view(self);
     (void)self; (void)cmd; (void)replacement;
     char tmp[1024];
     int32_t len = lxpf_ns_text_copy(string, tmp, sizeof(tmp), NULL);
@@ -1209,17 +1316,20 @@ static void lxpf_ime_insert_text(void* self, void* cmd, void* string, LxpfNSRang
 }
 
 static void lxpf_ime_unmark_text(void* self, void* cmd) {
+    lxpf_select_from_view(self);
     (void)self; (void)cmd;
     lxpf_clear_marked();
     g_ime_changed = 1;
 }
 
 static int32_t lxpf_ime_has_marked(void* self, void* cmd) {
+    lxpf_select_from_view(self);
     (void)self; (void)cmd;
     return g_ime_marked_len > 0 ? 1 : 0;
 }
 
 static LxpfNSRange lxpf_ime_marked_range(void* self, void* cmd) {
+    lxpf_select_from_view(self);
     (void)self; (void)cmd;
     LxpfNSRange r;
     if (g_ime_marked_len > 0) {
@@ -1233,6 +1343,7 @@ static LxpfNSRange lxpf_ime_marked_range(void* self, void* cmd) {
 }
 
 static LxpfNSRange lxpf_ime_selected_range(void* self, void* cmd) {
+    lxpf_select_from_view(self);
     (void)self; (void)cmd;
     LxpfNSRange r;
     r.location = 0;
@@ -1298,6 +1409,7 @@ static int32_t lxpf_ime_draws_vertically(void* self, void* cmd, NSUInteger index
 }
 
 static void lxpf_ime_do_command(void* self, void* cmd, void* selector) {
+    lxpf_select_from_view(self);
     (void)self; (void)cmd;
     if (selector && sel_isEqual((SEL)selector, sel_registerName("cancelOperation:"))) {
         if (g_ime_marked_len > 0) {
@@ -1313,6 +1425,7 @@ static int32_t lxpf_accepts_first_responder(void* self, void* cmd) {
 }
 
 static void lxpf_install_content_view(void* window, int32_t w, int32_t h) {
+    lxpf_select_window(window);
     Class base = objc_getClass("NSView");
     Class cls = objc_getClass("LxpfContentView");
     if (!cls && base) {
@@ -1377,6 +1490,7 @@ static void lxpf_install_content_view(void* window, int32_t w, int32_t h) {
 }
 
 static void lxpf_ime_interpret_key(void* event) {
+    lxpf_select_from_event(event);
     if (!g_content_view || !event) return;
     SEL sel_flags = sel_registerName("modifierFlags");
     unsigned long flags = ((unsigned long(*)(id, SEL))objc_msgSend)((id)event, sel_flags);
@@ -1395,7 +1509,7 @@ static void lxpf_ime_interpret_key(void* event) {
 static void lxpf_window_did_resize(void* self, void* cmd, void* notification) {
     (void)self;
     (void)cmd;
-    (void)notification;
+    lxpf_select_from_notification(notification);
     if (g_fullscreen_transition) return;
     /* 尺寸变化会触发 AppKit 重新布局标题栏，把交通灯拉回默认位置；这里重新应用自定义布局。 */
     lxpf_traffic_light_apply(g_main_window);
@@ -1405,7 +1519,7 @@ static void lxpf_window_did_resize(void* self, void* cmd, void* notification) {
 static void lxpf_window_will_fullscreen(void* self, void* cmd, void* notification) {
     (void)self;
     (void)cmd;
-    (void)notification;
+    lxpf_select_from_notification(notification);
     g_fullscreen_transition = 1;
     g_resize_pending = 0;
 }
@@ -1413,7 +1527,7 @@ static void lxpf_window_will_fullscreen(void* self, void* cmd, void* notificatio
 static void lxpf_window_did_fullscreen(void* self, void* cmd, void* notification) {
     (void)self;
     (void)cmd;
-    (void)notification;
+    lxpf_select_from_notification(notification);
     g_fullscreen_transition = 0;
     lxpf_traffic_light_apply(g_main_window);
     g_resize_pending = 1;
@@ -1424,7 +1538,7 @@ static void lxpf_window_did_fullscreen(void* self, void* cmd, void* notification
 static int32_t lxpf_window_should_close(void* self, void* cmd, void* sender) {
     (void)self;
     (void)cmd;
-    (void)sender;
+    lxpf_select_window(sender);
     g_window_closed = 1;
     return 0;
 }
@@ -1432,7 +1546,7 @@ static int32_t lxpf_window_should_close(void* self, void* cmd, void* sender) {
 static void lxpf_window_did_become_key(void* self, void* cmd, void* notification) {
     (void)self;
     (void)cmd;
-    (void)notification;
+    lxpf_select_from_notification(notification);
     lxpf_traffic_light_apply(g_main_window);
     lxpf_dbg("window: didBecomeKey");
 }
@@ -1440,7 +1554,7 @@ static void lxpf_window_did_become_key(void* self, void* cmd, void* notification
 static void lxpf_window_did_become_main(void* self, void* cmd, void* notification) {
     (void)self;
     (void)cmd;
-    (void)notification;
+    lxpf_select_from_notification(notification);
     lxpf_traffic_light_apply(g_main_window);
     lxpf_dbg("window: didBecomeMain");
 }
@@ -1448,19 +1562,20 @@ static void lxpf_window_did_become_main(void* self, void* cmd, void* notificatio
 static void lxpf_window_did_miniaturize(void* self, void* cmd, void* notification) {
     (void)self;
     (void)cmd;
-    (void)notification;
+    lxpf_select_from_notification(notification);
     lxpf_dbg("window: didMiniaturize");
 }
 
 static void lxpf_window_did_deminiaturize(void* self, void* cmd, void* notification) {
     (void)self;
     (void)cmd;
-    (void)notification;
+    lxpf_select_from_notification(notification);
     lxpf_traffic_light_apply(g_main_window);
     lxpf_dbg("window: didDeminiaturize");
 }
 
 static void lxpf_install_resize_delegate(void* window) {
+    lxpf_select_window(window);
     Class base = objc_getClass("NSObject");
     Class cls = objc_getClass("LxpfWindowDelegate");
     if (!cls && base) {
@@ -1825,12 +1940,12 @@ void lxpf_menu_end(void) {
 
 int32_t lxpf_event_menu_action(void* window) {
 #ifdef __APPLE__
-    (void)window;
+    lxpf_select_window(window);
     int32_t a = g_menu_action;
     g_menu_action = 0;
     return a;
 #else
-    (void)window;
+    lxpf_select_window(window);
     return 0;
 #endif
 }
@@ -1850,7 +1965,7 @@ void lxpf_menu_add_item(const char* title, int64_t title_len,
 void lxpf_menu_add_separator(void) {}
 void lxpf_menu_end(void) {}
 int32_t lxpf_event_menu_action(void* window) {
-    (void)window;
+    lxpf_select_window(window);
     return 0;
 }
 
@@ -2121,6 +2236,13 @@ void* lxpf_window_create(const char* title, int64_t title_len, int32_t width, in
     SEL sel_accepts = sel_registerName("setAcceptsMouseMovedEvents:");
     ((void(*)(id, SEL, BOOL))objc_msgSend)(windowInit, sel_accepts, 1);
 
+    LxpfWinState* main_st = lxpf_register_window(windowInit, 1);
+    if (!main_st) {
+        ((void(*)(id, SEL))objc_msgSend)(windowInit, sel_registerName("release"));
+        return NULL;
+    }
+    main_st->window_w = w;
+    main_st->window_h = h;
     lxpf_install_content_view(windowInit, w, h);
     if (has_position) {
         lxpf_set_window_position_raw(windowInit, (double)x, (double)y);
@@ -2154,6 +2276,344 @@ void* lxpf_window_create(const char* title, int64_t title_len, int32_t width, in
 #endif
 }
 
+/* 多窗口扩展：flags 位定义与 packages/lxpf/window.lx 的 WIN_FLAG_* 常量一致。 */
+#define LXPF_WIN_FLAG_BORDERLESS          1
+#define LXPF_WIN_FLAG_RESIZABLE           2
+#define LXPF_WIN_FLAG_MOVABLE             4
+#define LXPF_WIN_FLAG_ALWAYS_ON_TOP       8
+#define LXPF_WIN_FLAG_NON_ACTIVATING      16
+#define LXPF_WIN_FLAG_TRANSPARENT         32
+#define LXPF_WIN_FLAG_IGNORES_MOUSE       64
+#define LXPF_WIN_FLAG_ATTACHED_PARENT     128
+#define LXPF_WIN_FLAG_HIDDEN_ON_DEACTIVATE 256
+#define LXPF_WIN_FLAG_FOCUS_ON_OPEN       512
+#define LXPF_WIN_FLAG_TITLED              1024
+#define LXPF_WIN_FLAG_SECONDARY           2048
+
+static int32_t lxpf_panel_can_become_key(void* self, void* cmd) {
+    (void)self; (void)cmd;
+    return 1;
+}
+static int32_t lxpf_panel_can_become_main(void* self, void* cmd) {
+    (void)self; (void)cmd;
+    return 0;
+}
+
+static Class lxpf_floating_panel_class(void) {
+    Class base = objc_getClass("NSPanel");
+    if (!base) return objc_getClass("NSWindow");
+    Class cls = objc_getClass("LxpfPanel");
+    if (!cls) {
+        cls = objc_allocateClassPair(base, "LxpfPanel", 0);
+        if (cls) {
+            class_addMethod(cls, sel_registerName("canBecomeKeyWindow"),
+                            (IMP)lxpf_panel_can_become_key, "B@:");
+            class_addMethod(cls, sel_registerName("canBecomeMainWindow"),
+                            (IMP)lxpf_panel_can_become_main, "B@:");
+            objc_registerClassPair(cls);
+        }
+    }
+    return cls ? cls : base;
+}
+
+static void lxpf_window_ensure_app(id app) {
+    if (!app) return;
+    ((BOOL(*)(id, SEL, long))objc_msgSend)(app, sel_registerName("setActivationPolicy:"), 0L);
+    lxpf_install_app_delegate(app);
+    if (!g_app_finished_launching) {
+        g_app_finished_launching = 1;
+        ((void(*)(id, SEL))objc_msgSend)(app, sel_registerName("finishLaunching"));
+    }
+}
+
+void* lxpf_window_create_ex(const char* title, int64_t title_len,
+                            int32_t width, int32_t height,
+                            int32_t x, int32_t y, int32_t has_position,
+                            int32_t flags,
+                            int32_t min_width, int32_t min_height) {
+#ifdef __APPLE__
+    int32_t w = width > 0 ? width : 320;
+    int32_t h = height > 0 ? height : 200;
+    if (title && title_len > 0 && !g_main_window) lxpf_set_process_name_len(title, title_len);
+    Class appClass = objc_getClass("NSApplication");
+    id app = ((id(*)(Class, SEL))objc_msgSend)(appClass, sel_registerName("sharedApplication"));
+    lxpf_window_ensure_app(app);
+
+    int borderless = (flags & LXPF_WIN_FLAG_BORDERLESS) != 0;
+    int resizable = (flags & LXPF_WIN_FLAG_RESIZABLE) != 0;
+    int always_on_top = (flags & LXPF_WIN_FLAG_ALWAYS_ON_TOP) != 0;
+    int non_activating = (flags & LXPF_WIN_FLAG_NON_ACTIVATING) != 0;
+    int transparent = (flags & LXPF_WIN_FLAG_TRANSPARENT) != 0;
+    int ignores_mouse = (flags & LXPF_WIN_FLAG_IGNORES_MOUSE) != 0;
+    int attached = (flags & LXPF_WIN_FLAG_ATTACHED_PARENT) != 0;
+    int hidden_on_deactivate = (flags & LXPF_WIN_FLAG_HIDDEN_ON_DEACTIVATE) != 0;
+    int focus_on_open = (flags & LXPF_WIN_FLAG_FOCUS_ON_OPEN) != 0;
+    int movable = (flags & LXPF_WIN_FLAG_MOVABLE) != 0;
+    int titled = (flags & LXPF_WIN_FLAG_TITLED) != 0;
+
+    Class winClass = (borderless || non_activating || always_on_top)
+        ? lxpf_floating_panel_class() : objc_getClass("NSWindow");
+    id window = ((id(*)(Class, SEL))objc_msgSend)(winClass, sel_registerName("alloc"));
+    CGRect rect;
+    rect.origin.x = 0.0;
+    rect.origin.y = 0.0;
+    rect.size.width = (double)w;
+    rect.size.height = (double)h;
+    NSUInteger style = 0;
+    if (borderless) {
+        style = 0;
+        if (resizable) style |= NSResizableWindowMask;
+        if (non_activating) style |= (1UL << 7); /* NSWindowStyleMaskNonactivatingPanel */
+    } else {
+        style = NSTitledWindowMask | NSClosableWindowMask;
+        if (resizable) style |= NSResizableWindowMask | NSMiniaturizableWindowMask;
+        if (!titled) style |= NSFullSizeContentViewWindowMask;
+    }
+    id windowInit = ((id(*)(id, SEL, CGRect, NSUInteger, NSUInteger, BOOL))objc_msgSend)(
+        window, sel_registerName("initWithContentRect:styleMask:backing:defer:"),
+        rect, style, NSBackingStoreBuffered, 0);
+    if (!windowInit) return NULL;
+    ((void(*)(id, SEL, BOOL))objc_msgSend)(windowInit, sel_registerName("setReleasedWhenClosed:"), 0);
+    ((void(*)(id, SEL, BOOL))objc_msgSend)(windowInit, sel_registerName("setAcceptsMouseMovedEvents:"), 1);
+    if (!borderless && !titled) {
+        ((void(*)(id, SEL, BOOL))objc_msgSend)(windowInit, sel_registerName("setTitlebarAppearsTransparent:"), 1);
+        ((void(*)(id, SEL, long))objc_msgSend)(windowInit, sel_registerName("setTitleVisibility:"), 1);
+        SEL sel_sep = sel_registerName("setTitlebarSeparatorStyle:");
+        if (((BOOL(*)(id, SEL, SEL))objc_msgSend)(windowInit, sel_registerName("respondsToSelector:"), sel_sep)) {
+            ((void(*)(id, SEL, long))objc_msgSend)(windowInit, sel_sep, 0);
+        }
+    }
+    if (title) {
+        Class strClass = objc_getClass("NSString");
+        id titleStr = ((id(*)(Class, SEL, const char*))objc_msgSend)(
+            strClass, sel_registerName("stringWithUTF8String:"), title);
+        ((void(*)(id, SEL, id))objc_msgSend)(windowInit, sel_registerName("setTitle:"), titleStr);
+    }
+    if (min_width > 0 || min_height > 0) {
+        CGSize ms;
+        ms.width = (double)(min_width > 0 ? min_width : 80);
+        ms.height = (double)(min_height > 0 ? min_height : 60);
+        ((void(*)(id, SEL, CGSize))objc_msgSend)(windowInit, sel_registerName("setMinSize:"), ms);
+    }
+    LxpfWinState* st = lxpf_register_window(windowInit, 0);
+    if (!st) {
+        ((void(*)(id, SEL))objc_msgSend)(windowInit, sel_registerName("release"));
+        return NULL;
+    }
+    st->is_borderless = borderless;
+    st->is_transparent = transparent;
+    st->always_on_top = always_on_top;
+    st->focus_policy = non_activating ? 1 : (ignores_mouse ? 2 : 0);
+    st->ignores_mouse = ignores_mouse;
+    st->attached_to_parent = attached;
+    st->hidden_on_deactivate = hidden_on_deactivate;
+    st->window_w = w;
+    st->window_h = h;
+    lxpf_install_content_view(windowInit, w, h);
+    if (transparent) {
+        ((void(*)(id, SEL, BOOL))objc_msgSend)(windowInit, sel_registerName("setOpaque:"), 0);
+        Class colorClass = objc_getClass("NSColor");
+        id clear = ((id(*)(Class, SEL))objc_msgSend)(colorClass, sel_registerName("clearColor"));
+        ((void(*)(id, SEL, id))objc_msgSend)(windowInit, sel_registerName("setBackgroundColor:"), clear);
+        ((void(*)(id, SEL, BOOL))objc_msgSend)(windowInit, sel_registerName("setHasShadow:"), 0);
+    }
+    if (always_on_top) {
+        ((void(*)(id, SEL, long))objc_msgSend)(windowInit, sel_registerName("setLevel:"), 3L);
+    }
+    if (ignores_mouse) {
+        ((void(*)(id, SEL, BOOL))objc_msgSend)(windowInit, sel_registerName("setIgnoresMouseEvents:"), 1);
+    }
+    if (hidden_on_deactivate) {
+        ((void(*)(id, SEL, BOOL))objc_msgSend)(windowInit, sel_registerName("setHidesOnDeactivate:"), 1);
+    }
+    if (movable) {
+        ((void(*)(id, SEL, BOOL))objc_msgSend)(windowInit, sel_registerName("setMovable:"), 1);
+        ((void(*)(id, SEL, BOOL))objc_msgSend)(windowInit, sel_registerName("setMovableByWindowBackground:"), borderless ? 1 : 0);
+    } else {
+        ((void(*)(id, SEL, BOOL))objc_msgSend)(windowInit, sel_registerName("setMovable:"), 0);
+    }
+    lxpf_select_window(windowInit);
+    if (has_position) {
+        lxpf_set_window_position_raw(windowInit, (double)x, (double)y);
+    } else {
+        lxpf_center_window(windowInit);
+    }
+    lxpf_install_resize_delegate(windowInit);
+    lxpf_select_window(windowInit);
+    if (focus_on_open) {
+        if (non_activating) {
+            ((void(*)(id, SEL, id))objc_msgSend)((id)windowInit, sel_registerName("orderFront:"), app);
+        } else {
+            lxpf_activate_app(app);
+            ((void(*)(id, SEL, id))objc_msgSend)((id)windowInit, sel_registerName("makeKeyAndOrderFront:"), app);
+        }
+    } else {
+        ((void(*)(id, SEL, id))objc_msgSend)((id)windowInit, sel_registerName("orderFront:"), app);
+    }
+    return windowInit;
+#else
+    (void)title; (void)title_len; (void)width; (void)height; (void)x; (void)y;
+    (void)has_position; (void)flags; (void)min_width; (void)min_height;
+    return NULL;
+#endif
+}
+
+/* 返回当前主窗口句柄（无主窗口返回 NULL）。 */
+void* lxpf_window_main(void) {
+#ifdef __APPLE__
+    return g_main_window;
+#else
+    return NULL;
+#endif
+}
+
+int32_t lxpf_window_attach_parent(void* child, void* parent) {
+#ifdef __APPLE__
+    if (!child || !parent) return -1;
+    LxpfWinState* st = lxpf_find_state(child);
+    if (!st) return -1;
+    st->attached_to_parent = 1;
+    ((void(*)(id, SEL, id, long))objc_msgSend)((id)parent, sel_registerName("addChildWindow:ordered:"),
+                                               (id)child, 1L);
+    return 0;
+#else
+    (void)child; (void)parent; return -1;
+#endif
+}
+
+int32_t lxpf_window_show(void* window) {
+#ifdef __APPLE__
+    if (!window) return -1;
+    id app = ((id(*)(Class, SEL))objc_msgSend)(objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
+    ((void(*)(id, SEL, id))objc_msgSend)((id)window, sel_registerName("orderFront:"), app);
+    return 0;
+#else
+    (void)window; return -1;
+#endif
+}
+
+int32_t lxpf_window_hide(void* window) {
+#ifdef __APPLE__
+    if (!window) return -1;
+    ((void(*)(id, SEL, id))objc_msgSend)((id)window, sel_registerName("orderOut:"), NULL);
+    return 0;
+#else
+    (void)window; return -1;
+#endif
+}
+
+int32_t lxpf_window_focus(void* window) {
+#ifdef __APPLE__
+    if (!window) return -1;
+    lxpf_select_window(window);
+    id app = ((id(*)(Class, SEL))objc_msgSend)(objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
+    lxpf_activate_app(app);
+    ((void(*)(id, SEL, id))objc_msgSend)((id)window, sel_registerName("makeKeyAndOrderFront:"), app);
+    return 0;
+#else
+    (void)window; return -1;
+#endif
+}
+
+int32_t lxpf_window_is_visible(void* window) {
+#ifdef __APPLE__
+    if (!window) return 0;
+    return ((BOOL(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("isVisible")) ? 1 : 0;
+#else
+    (void)window; return 0;
+#endif
+}
+
+int32_t lxpf_window_set_size(void* window, int32_t width, int32_t height) {
+#ifdef __APPLE__
+    if (!window || width <= 0 || height <= 0) return -1;
+    lxpf_select_window(window);
+    CGSize sz;
+    sz.width = (double)width;
+    sz.height = (double)height;
+    ((void(*)(id, SEL, CGSize))objc_msgSend)((id)window, sel_registerName("setContentSize:"), sz);
+    g_window_w = width;
+    g_window_h = height;
+    return 0;
+#else
+    (void)window; (void)width; (void)height; return -1;
+#endif
+}
+
+int32_t lxpf_window_set_always_on_top(void* window, int32_t on) {
+#ifdef __APPLE__
+    if (!window) return -1;
+    lxpf_select_window(window);
+    ((void(*)(id, SEL, long))objc_msgSend)((id)window, sel_registerName("setLevel:"), on ? 3L : 0L);
+    if (g_cur && g_cur->window == window) g_cur->always_on_top = on ? 1 : 0;
+    return 0;
+#else
+    (void)window; (void)on; return -1;
+#endif
+}
+
+int32_t lxpf_window_set_ignores_mouse(void* window, int32_t ignore) {
+#ifdef __APPLE__
+    if (!window) return -1;
+    lxpf_select_window(window);
+    ((void(*)(id, SEL, BOOL))objc_msgSend)((id)window, sel_registerName("setIgnoresMouseEvents:"), ignore ? 1 : 0);
+    if (g_cur && g_cur->window == window) g_cur->ignores_mouse = ignore ? 1 : 0;
+    return 0;
+#else
+    (void)window; (void)ignore; return -1;
+#endif
+}
+
+int32_t lxpf_window_level(void* window) {
+#ifdef __APPLE__
+    if (!window) return -999;
+    return (int32_t)((long(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("level"));
+#else
+    (void)window; return -999;
+#endif
+}
+
+int32_t lxpf_window_is_main(void* window) {
+#ifdef __APPLE__
+    if (!window) return 0;
+    LxpfWinState* st = lxpf_find_state(window);
+    return (st && st->is_main) ? 1 : 0;
+#else
+    (void)window; return 0;
+#endif
+}
+
+int32_t lxpf_window_is_borderless(void* window) {
+#ifdef __APPLE__
+    if (!window) return 0;
+    LxpfWinState* st = lxpf_find_state(window);
+    return (st && st->is_borderless) ? 1 : 0;
+#else
+    (void)window; return 0;
+#endif
+}
+
+int32_t lxpf_window_is_transparent(void* window) {
+#ifdef __APPLE__
+    if (!window) return 0;
+    LxpfWinState* st = lxpf_find_state(window);
+    return (st && st->is_transparent) ? 1 : 0;
+#else
+    (void)window; return 0;
+#endif
+}
+
+int32_t lxpf_window_has_focus(void* window) {
+#ifdef __APPLE__
+    if (!window) return 0;
+    LxpfWinState* st = lxpf_find_state(window);
+    if (!st) return 0;
+    return ((BOOL(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("isKeyWindow")) ? 1 : 0;
+#else
+    (void)window; return 0;
+#endif
+}
+
 /* 打开/关闭原生标题栏拖动。沉浸式标题栏（NSFullSizeContentView）下，系统仍把内容区
  * 顶部当标题栏：若某个控件/浮层（如 Linc 的 FPS HUD）位于顶部热区，按下拖动会被系统
  * 同时当作拖窗口，即使应用自己已经接收并处理了鼠标事件。宿主自绘顶栏并自行调用
@@ -2166,7 +2626,7 @@ int32_t lxpf_window_set_movable(void* window, int32_t movable) {
     ((void(*)(id, SEL, BOOL))objc_msgSend)((id)window, sel_registerName("setMovableByWindowBackground:"), 0);
     return 0;
 #else
-    (void)window;
+    lxpf_select_window(window);
     (void)movable;
     return -1;
 #endif
@@ -2204,7 +2664,7 @@ int32_t lxpf_window_set_cursor(void* window, int32_t cursor) {
     ((void(*)(id, SEL))objc_msgSend)(cur, sel_registerName("set"));
     return 0;
 #else
-    (void)window;
+    lxpf_select_window(window);
     (void)cursor;
     return -1;
 #endif
@@ -2224,11 +2684,12 @@ int32_t lxpf_window_set_cursor_current(int32_t cursor) {
  * 必须在处理 EVENT_MOUSE 的 MOUSE_DOWN 期间调用；非 macOS 或没有按下事件返回 -1。 */
 int32_t lxpf_window_begin_drag(void* window) {
 #ifdef __APPLE__
+    lxpf_select_window(window);
     if (!window || !g_last_event) return -1;
     ((void(*)(id, SEL, id))objc_msgSend)((id)window, sel_registerName("performWindowDragWithEvent:"), g_last_event);
     return 0;
 #else
-    (void)window;
+    lxpf_select_window(window);
     return -1;
 #endif
 }
@@ -2249,7 +2710,7 @@ int32_t lxpf_window_set_traffic_lights(void* window, float x, float y, float spa
     lxpf_traffic_light_apply(window);
     return 0;
 #else
-    (void)window; (void)x; (void)y; (void)spacing;
+    lxpf_select_window(window); (void)x; (void)y; (void)spacing;
     return -1;
 #endif
 }
@@ -2288,37 +2749,39 @@ int32_t lxpf_app_set_icon(const char* path, int64_t path_len) {
 
 int32_t lxpf_window_destroy(void* window) {
 #ifdef __APPLE__
-    if (window) {
-        SEL sel_release = sel_registerName("release");
-        ((void(*)(id, SEL))objc_msgSend)((id)window, sel_release);
-    }
-    if (g_window_delegate) {
-        SEL sel_release = sel_registerName("release");
-        ((void(*)(id, SEL))objc_msgSend)((id)g_window_delegate, sel_release);
-        g_window_delegate = NULL;
-    }
-    if (g_deferred_event) {
-        SEL sel_release = sel_registerName("release");
-        ((void(*)(id, SEL))objc_msgSend)((id)g_deferred_event, sel_release);
-        g_deferred_event = NULL;
-    }
-    if (g_main_window == window) g_main_window = NULL;
+    if (!window) return 0;
+    lxpf_select_window(window);
+    LxpfWinState* st = lxpf_find_state(window);
+    int32_t was_main = (st && st->is_main) ? 1 : 0;
     if (g_traffic_window == window) {
         g_traffic_window = NULL;
         g_traffic_custom = 0;
     }
-    g_content_view = NULL;
-    g_content_left_dragging = 0;
-    lxpf_clear_marked();
-    g_ime_commit[0] = '\0';
-    g_ime_commit_len = 0;
-    g_ime_changed = 0;
-    g_resize_pending = 0;
-    g_fullscreen_transition = 0;
-    g_resize_edge = 0;
-    g_resize_window = NULL;
-    g_window_closed = 0;
-    g_menu_action = 0;
+    if (g_resize_window == window) {
+        g_resize_edge = 0;
+        g_resize_window = NULL;
+    }
+    lxpf_release_state(window);
+    if (was_main || g_win_state_count == 0) {
+        if (g_last_event) {
+            ((void(*)(id, SEL))objc_msgSend)((id)g_last_event, sel_registerName("release"));
+            g_last_event = NULL;
+        }
+        if (g_window_delegate) {
+            ((void(*)(id, SEL))objc_msgSend)((id)g_window_delegate, sel_registerName("release"));
+            g_window_delegate = NULL;
+        }
+        if (g_deferred_event) {
+            ((void(*)(id, SEL))objc_msgSend)((id)g_deferred_event, sel_registerName("release"));
+            g_deferred_event = NULL;
+        }
+    }
+    ((void(*)(id, SEL, id))objc_msgSend)((id)window, sel_registerName("orderOut:"), NULL);
+    ((void(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("release"));
+    if (was_main) {
+        g_main_window = NULL;
+        g_menu_action = 0;
+    }
     return 0;
 #else
     (void)window;
@@ -2342,32 +2805,34 @@ static int32_t lxpf_content_dim(void* window, int want_width) {
 
 int32_t lxpf_window_width(void* window) {
 #ifdef __APPLE__
+    lxpf_select_window(window);
     int32_t w = lxpf_content_dim(window, 1);
     if (w > 0) g_window_w = w;
     return w > 0 ? w : g_window_w;
 #else
-    (void)window;
+    lxpf_select_window(window);
     return 0;
 #endif
 }
 
 int32_t lxpf_window_resize_dragging(void* window) {
 #ifdef __APPLE__
-    (void)window;
+    lxpf_select_window(window);
     return g_resize_edge != 0 ? 1 : 0;
 #else
-    (void)window;
+    lxpf_select_window(window);
     return 0;
 #endif
 }
 
 int32_t lxpf_window_height(void* window) {
 #ifdef __APPLE__
+    lxpf_select_window(window);
     int32_t h = lxpf_content_dim(window, 0);
     if (h > 0) g_window_h = h;
     return h > 0 ? h : g_window_h;
 #else
-    (void)window;
+    lxpf_select_window(window);
     return 0;
 #endif
 }
@@ -2378,7 +2843,7 @@ int32_t lxpf_window_set_position(void* window, int32_t x, int32_t y) {
     lxpf_set_window_position_raw((id)window, (double)x, (double)y);
     return 0;
 #else
-    (void)window; (void)x; (void)y;
+    lxpf_select_window(window); (void)x; (void)y;
     return -1;
 #endif
 }
@@ -2389,7 +2854,7 @@ int32_t lxpf_window_x(void* window) {
     CGRect fr = lxpf_msg_rect((id)window, sel_registerName("frame"));
     return lxpf_round_i32(fr.origin.x);
 #else
-    (void)window;
+    lxpf_select_window(window);
     return 0;
 #endif
 }
@@ -2401,7 +2866,7 @@ int32_t lxpf_window_y(void* window) {
     CGRect fr = lxpf_msg_rect((id)window, sel_registerName("frame"));
     return lxpf_round_i32(screen_h - (fr.origin.y + fr.size.height));
 #else
-    (void)window;
+    lxpf_select_window(window);
     return 0;
 #endif
 }
@@ -2412,7 +2877,7 @@ int32_t lxpf_window_center(void* window) {
     lxpf_center_window((id)window);
     return 0;
 #else
-    (void)window;
+    lxpf_select_window(window);
     return -1;
 #endif
 }
@@ -2442,7 +2907,7 @@ float lxpf_window_scale(void* window) {
     if (scale > 8.0) scale = 8.0;
     return (float)scale;
 #else
-    (void)window;
+    lxpf_select_window(window);
     return 1.0f;
 #endif
 }
@@ -2527,6 +2992,7 @@ static int32_t lxpf_resize_edge_at(void* window, NSPoint p) {
 
 /* 按事件里的鼠标位置更新窗口 frame；返回 1 表示 frame 有变化。 */
 static int32_t lxpf_resize_apply(void* window, id event) {
+    lxpf_select_window(window);
     if (!window || !event || g_resize_edge == 0) return 0;
     NSPoint p = ((NSPoint(*)(id, SEL))objc_msgSend)(event, sel_registerName("locationInWindow"));
     CGRect now = lxpf_msg_rect((id)window, sel_registerName("frame"));
@@ -2630,6 +3096,7 @@ static int32_t lxpf_resize_step(void* window, id event) {
 
 static int lxpf_route_window_chrome_event(void* window, id event, unsigned long type) {
 #ifdef __APPLE__
+    lxpf_select_window(window);
     if (!window || !event || !g_content_view) return 0;
     if (!lxpf_event_is_mouse_button(type)) return 0;
     SEL sel_winNum = sel_registerName("windowNumber");
@@ -2672,7 +3139,7 @@ static int lxpf_route_window_chrome_event(void* window, id event, unsigned long 
     if (inside) {
         if (type == NSLeftMouseDown) {
             BOOL is_key = ((BOOL(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("isKeyWindow"));
-            if (!is_key) {
+            if (!is_key && !(g_cur && g_cur->focus_policy == 1)) {
                 lxpf_activate_app(app);
                 ((void(*)(id, SEL, id))objc_msgSend)((id)window, sel_registerName("makeKeyAndOrderFront:"), app);
             }
@@ -2693,7 +3160,7 @@ static int lxpf_route_window_chrome_event(void* window, id event, unsigned long 
         int32_t edge = lxpf_resize_edge_at(window, p);
         if (edge != 0) {
             BOOL is_key = ((BOOL(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("isKeyWindow"));
-            if (!is_key) {
+            if (!is_key && !(g_cur && g_cur->focus_policy == 1)) {
                 lxpf_activate_app(app);
                 ((void(*)(id, SEL, id))objc_msgSend)((id)window, sel_registerName("makeKeyAndOrderFront:"), app);
             }
@@ -2708,7 +3175,7 @@ static int lxpf_route_window_chrome_event(void* window, id event, unsigned long 
     ((void(*)(id, SEL, id))objc_msgSend)(app, sel_registerName("sendEvent:"), event);
     return 1;
 #else
-    (void)window; (void)event; (void)type;
+    lxpf_select_window(window); (void)event; (void)type;
     return 0;
 #endif
 }
@@ -2753,7 +3220,9 @@ static id lxpf_coalesce_motion_event(id event, unsigned long type) {
         id next = ((id(*)(id, SEL, NSUInteger, id, id, BOOL))objc_msgSend)(app, sel_next, NSAnyEventMask, past, mode, 1);
         if (!next) break;
         unsigned long nt = ((unsigned long(*)(id, SEL))objc_msgSend)(next, sel_type);
-        if (nt == type) {
+        id ev_win = ((id(*)(id, SEL))objc_msgSend)(event, sel_registerName("window"));
+        id nx_win = ((id(*)(id, SEL))objc_msgSend)(next, sel_registerName("window"));
+        if (nt == type && ev_win == nx_win) {
             ((void(*)(id, SEL))objc_msgSend)(event, sel_release);
             event = next;
             continue;
@@ -2766,212 +3235,166 @@ static id lxpf_coalesce_motion_event(id event, unsigned long type) {
 }
 #endif
 
-int32_t lxpf_poll_event(void* window) {
+#define PLATFORM_EVENT_WINDOW_CLOSE 10
+
 #ifdef __APPLE__
-    (void)window;
-    if (g_window_closed) {
-        g_window_closed = 0;
-        return PLATFORM_EVENT_QUIT;
-    }
-    if (g_menu_action != 0) {
-        return PLATFORM_EVENT_MENU;
-    }
-    if (g_resize_pending) {
-        g_resize_pending = 0;
-        return PLATFORM_EVENT_RESIZE;
-    }
-    g_ime_commit[0] = '\0';
-    g_ime_commit_len = 0;
-    id event = NULL;
-    if (g_deferred_event) {
-        event = g_deferred_event;
-        g_deferred_event = NULL;
-    } else {
-        Class appClass = objc_getClass("NSApplication");
-        SEL sel_sharedApp = sel_registerName("sharedApplication");
-        id app = ((id(*)(Class, SEL))objc_msgSend)(appClass, sel_sharedApp);
-
-        SEL sel_nextEvent = sel_registerName("nextEventMatchingMask:untilDate:inMode:dequeue:");
-        NSUInteger mask = NSAnyEventMask;
-        Class dateClass = objc_getClass("NSDate");
-        SEL sel_distantPast = sel_registerName("distantPast");
-        id untilDate = ((id(*)(Class, SEL))objc_msgSend)(dateClass, sel_distantPast);
-        Class strClass = objc_getClass("NSString");
-        SEL sel_strUTF8 = sel_registerName("stringWithUTF8String:");
-        id mode = ((id(*)(Class, SEL, const char*))objc_msgSend)(strClass, sel_strUTF8, "kCFRunLoopDefaultMode");
-
-        event = ((id(*)(id, SEL, NSUInteger, id, id, BOOL))objc_msgSend)(
-            app, sel_nextEvent, mask, untilDate, mode, 1);
-    }
-    if (g_menu_action != 0) {
-        if (event) {
-            if (g_deferred_event) {
-                ((void(*)(id, SEL))objc_msgSend)(g_deferred_event, sel_registerName("release"));
-                g_deferred_event = NULL;
-            }
-            g_deferred_event = ((id(*)(id, SEL))objc_msgSend)(event, sel_registerName("retain"));
+/* 扫描所有窗口的待处理状态事件（关闭/resize/IME/菜单）；返回 -1 表示无。 */
+static int32_t lxpf_take_pending_event(void** out_window) {
+    int32_t i = 0;
+    while (i < g_win_state_count) {
+        LxpfWinState* st = &g_win_states[i];
+        g_cur = st;
+        if (st->window_closed) {
+            st->window_closed = 0;
+            if (out_window) *out_window = st->window;
+            if (st->is_main) return PLATFORM_EVENT_QUIT;
+            return PLATFORM_EVENT_WINDOW_CLOSE;
         }
-        return PLATFORM_EVENT_MENU;
-    }
-    if (!event) {
-        if (g_ime_changed && !g_ime_in_interpret) {
-            g_ime_changed = 0;
-            return PLATFORM_EVENT_IME;
+        if (st->is_main && g_menu_action != 0) {
+            if (out_window) *out_window = st->window;
+            return PLATFORM_EVENT_MENU;
         }
-        return PLATFORM_EVENT_NONE;
-    }
-    if (g_resize_edge != 0) {
-        int32_t r = lxpf_resize_step(window, event);
-        if (r == 1) {
-            g_resize_pending = 0;
+        if (st->resize_pending) {
+            st->resize_pending = 0;
+            if (out_window) *out_window = st->window;
             return PLATFORM_EVENT_RESIZE;
         }
-        if (r == 0) return PLATFORM_EVENT_NONE;
-    }
-    if (g_ime_changed && !g_ime_in_interpret) {
-        g_deferred_event = ((id(*)(id, SEL))objc_msgSend)(event, sel_registerName("retain"));
-        g_ime_changed = 0;
-        return PLATFORM_EVENT_IME;
-    }
-
-    unsigned long type = ((unsigned long(*)(id, SEL))objc_msgSend)(event, sel_registerName("type"));
-    if (lxpf_forward_appkit_event(event, type)) return PLATFORM_EVENT_NONE;
-    if (lxpf_route_window_chrome_event(window, event, type)) {
-        return PLATFORM_EVENT_NONE;
-    }
-    event = lxpf_coalesce_motion_event(event, type);
-    if (g_last_event) {
-        SEL sel_release = sel_registerName("release");
-        ((void(*)(id, SEL))objc_msgSend)(g_last_event, sel_release);
-    }
-    g_last_event = event;
-
-    if (type == NSKeyDown && lxpf_event_is_cmd_q(event)) return PLATFORM_EVENT_QUIT;
-    if (type == NSKeyDown) {
-        lxpf_ime_interpret_key(event);
-        if (g_ime_commit_len > 0 || g_ime_changed || g_ime_marked_len > 0) {
-            g_ime_changed = 0;
+        if (st->ime_changed && !st->ime_in_interpret) {
+            st->ime_changed = 0;
+            if (out_window) *out_window = st->window;
             return PLATFORM_EVENT_IME;
         }
-        return PLATFORM_EVENT_KEY;
+        i++;
     }
-    if (type == NSFlagsChanged) return PLATFORM_EVENT_MODIFIER;
-    if (type == NSLeftMouseDown || type == NSLeftMouseUp ||
-        type == NSRightMouseDown || type == NSRightMouseUp ||
-        type == NSOtherMouseDown || type == NSOtherMouseUp ||
-        type == NSMouseMoved || type == NSLeftMouseDragged ||
-        type == NSRightMouseDragged || type == NSOtherMouseDragged)
-        return PLATFORM_EVENT_MOUSE;
-    if (type == NSScrollWheel) return PLATFORM_EVENT_SCROLL;
-    if (type == NSWindowBecomingKey) return PLATFORM_EVENT_FOCUS;
-    if (type == NSApplicationDefined) return PLATFORM_EVENT_QUIT;
-    return PLATFORM_EVENT_NONE;
-#else
-    (void)window;
-    return PLATFORM_EVENT_NONE;
-#endif
+    return -1;
 }
 
-int32_t lxpf_wait_event(void* window, int32_t timeout_ms) {
-#ifdef __APPLE__
-    (void)window;
-    static long long last_wait_enter = 0;
-    long long wait_t0 = lxpf_dbg_now_ms();
-    if (last_wait_enter != 0 && wait_t0 - last_wait_enter > 100) {
-        lxpf_dbg("wait_event: main thread gap %lldms", wait_t0 - last_wait_enter);
+static id lxpf_take_deferred_event(void** out_window) {
+    int32_t i = 0;
+    while (i < g_win_state_count) {
+        LxpfWinState* st = &g_win_states[i];
+        if (st->deferred_event) {
+            id ev = (id)st->deferred_event;
+            st->deferred_event = NULL;
+            if (out_window) *out_window = st->window;
+            g_cur = st;
+            return ev;
+        }
+        i++;
     }
-    last_wait_enter = wait_t0;
-    if (g_window_closed) {
-        g_window_closed = 0;
-        return PLATFORM_EVENT_QUIT;
-    }
-    if (g_menu_action != 0) {
-        return PLATFORM_EVENT_MENU;
-    }
-    if (g_resize_pending) {
-        g_resize_pending = 0;
-        return PLATFORM_EVENT_RESIZE;
-    }
-    g_ime_commit[0] = '\0';
-    g_ime_commit_len = 0;
-    id event = NULL;
-    if (g_deferred_event) {
-        event = g_deferred_event;
-        g_deferred_event = NULL;
-    } else {
-        Class appClass = objc_getClass("NSApplication");
-        SEL sel_sharedApp = sel_registerName("sharedApplication");
-        id app = ((id(*)(Class, SEL))objc_msgSend)(appClass, sel_sharedApp);
+    return NULL;
+}
 
+static void lxpf_defer_event_for(void* window, id event) {
+    if (!event) return;
+    LxpfWinState* st = lxpf_find_state(window);
+    if (!st) return;
+    id copied = ((id(*)(id, SEL))objc_msgSend)(event, sel_registerName("retain"));
+    if (st->deferred_event) {
+        ((void(*)(id, SEL))objc_msgSend)((id)st->deferred_event, sel_registerName("release"));
+    }
+    st->deferred_event = copied;
+}
+
+static void* lxpf_owner_for_event(id event) {
+    if (!event) return g_main_window;
+    void* w = (void*)((id(*)(id, SEL))objc_msgSend)(event, sel_registerName("window"));
+    if (w && lxpf_find_state(w)) return w;
+    return g_main_window;
+}
+#endif
+
+int32_t lxpf_wait_event_any(int32_t timeout_ms) {
+#ifdef __APPLE__
+    void* owner = NULL;
+    int32_t pending = lxpf_take_pending_event(&owner);
+    if (pending >= 0) {
+        g_event_window = owner;
+        return pending;
+    }
+    int32_t ci = 0;
+    while (ci < g_win_state_count) {
+        LxpfWinState* st = &g_win_states[ci];
+        st->ime_commit[0] = '\0';
+        st->ime_commit_len = 0;
+        ci++;
+    }
+    id event = lxpf_take_deferred_event(&owner);
+    if (!event) {
+        Class appClass = objc_getClass("NSApplication");
+        id app = ((id(*)(Class, SEL))objc_msgSend)(appClass, sel_registerName("sharedApplication"));
         SEL sel_nextEvent = sel_registerName("nextEventMatchingMask:untilDate:inMode:dequeue:");
         NSUInteger mask = NSAnyEventMask;
         Class dateClass = objc_getClass("NSDate");
         id untilDate;
         if (timeout_ms < 0) {
-            SEL sel_distantFuture = sel_registerName("distantFuture");
-            untilDate = ((id(*)(Class, SEL))objc_msgSend)(dateClass, sel_distantFuture);
+            untilDate = ((id(*)(Class, SEL))objc_msgSend)(dateClass, sel_registerName("distantFuture"));
+        } else if (timeout_ms == 0) {
+            untilDate = ((id(*)(Class, SEL))objc_msgSend)(dateClass, sel_registerName("distantPast"));
         } else {
-            SEL sel_dateWithInterval = sel_registerName("dateWithTimeIntervalSinceNow:");
-            double seconds = (double)timeout_ms / 1000.0;
-            untilDate = ((id(*)(Class, SEL, double))objc_msgSend)(dateClass, sel_dateWithInterval, seconds);
+            untilDate = ((id(*)(Class, SEL, double))objc_msgSend)(
+                dateClass, sel_registerName("dateWithTimeIntervalSinceNow:"), (double)timeout_ms / 1000.0);
         }
         Class strClass = objc_getClass("NSString");
-        SEL sel_strUTF8 = sel_registerName("stringWithUTF8String:");
-        id mode = ((id(*)(Class, SEL, const char*))objc_msgSend)(strClass, sel_strUTF8, "kCFRunLoopDefaultMode");
-
+        id mode = ((id(*)(Class, SEL, const char*))objc_msgSend)(
+            strClass, sel_registerName("stringWithUTF8String:"), "kCFRunLoopDefaultMode");
         event = ((id(*)(id, SEL, NSUInteger, id, id, BOOL))objc_msgSend)(
             app, sel_nextEvent, mask, untilDate, mode, 1);
     }
     if (g_menu_action != 0) {
         if (event) {
-            if (g_deferred_event) {
-                ((void(*)(id, SEL))objc_msgSend)(g_deferred_event, sel_registerName("release"));
-                g_deferred_event = NULL;
-            }
-            g_deferred_event = ((id(*)(id, SEL))objc_msgSend)(event, sel_registerName("retain"));
+            lxpf_defer_event_for(lxpf_owner_for_event(event), event);
         }
+        g_event_window = g_main_window;
         return PLATFORM_EVENT_MENU;
     }
     if (!event) {
-        long long waited = lxpf_dbg_now_ms() - wait_t0;
-        if (waited > 50) lxpf_dbg("wait_event: timeout after %lldms", waited);
-        if (g_resize_pending) {
-            g_resize_pending = 0;
-            return PLATFORM_EVENT_RESIZE;
+        pending = lxpf_take_pending_event(&owner);
+        if (pending >= 0) {
+            g_event_window = owner;
+            return pending;
         }
-        if (g_ime_changed && !g_ime_in_interpret) {
-            g_ime_changed = 0;
-            return PLATFORM_EVENT_IME;
-        }
+        g_event_window = NULL;
         return PLATFORM_EVENT_NONE;
     }
-    if (g_resize_edge != 0) {
-        int32_t r = lxpf_resize_step(window, event);
+    owner = lxpf_owner_for_event(event);
+    lxpf_select_window(owner);
+    if (g_resize_edge != 0 && g_resize_window) {
+        int32_t r = lxpf_resize_step(g_resize_window, event);
         if (r == 1) {
+            lxpf_select_window(g_resize_window);
             g_resize_pending = 0;
+            g_event_window = g_resize_window;
             return PLATFORM_EVENT_RESIZE;
         }
-        if (r == 0) return PLATFORM_EVENT_NONE;
+        if (r == 0) {
+            g_event_window = owner;
+            return PLATFORM_EVENT_NONE;
+        }
     }
     if (g_ime_changed && !g_ime_in_interpret) {
-        g_deferred_event = ((id(*)(id, SEL))objc_msgSend)(event, sel_registerName("retain"));
+        lxpf_defer_event_for(owner, event);
         g_ime_changed = 0;
+        g_event_window = owner;
         return PLATFORM_EVENT_IME;
     }
-
     unsigned long type = ((unsigned long(*)(id, SEL))objc_msgSend)(event, sel_registerName("type"));
-    if (type != 5) lxpf_dbg("wait_event: event type=%lu waited=%lldms", type, lxpf_dbg_now_ms() - wait_t0);
-    if (type == 13 || type == 14) lxpf_dbg_state("wait_event: system event");
-    if (lxpf_forward_appkit_event(event, type)) return PLATFORM_EVENT_NONE;
-    if (lxpf_route_window_chrome_event(window, event, type)) {
+    if (lxpf_forward_appkit_event(event, type)) {
+        g_event_window = owner;
+        return PLATFORM_EVENT_NONE;
+    }
+    if (lxpf_route_window_chrome_event(owner, event, type)) {
+        g_event_window = owner;
         return PLATFORM_EVENT_NONE;
     }
     event = lxpf_coalesce_motion_event(event, type);
+    owner = lxpf_owner_for_event(event);
+    lxpf_select_window(owner);
     if (g_last_event) {
-        SEL sel_release = sel_registerName("release");
-        ((void(*)(id, SEL))objc_msgSend)(g_last_event, sel_release);
+        ((void(*)(id, SEL))objc_msgSend)((id)g_last_event, sel_registerName("release"));
     }
     g_last_event = event;
+    g_event_window = owner;
 
     if (type == NSKeyDown && lxpf_event_is_cmd_q(event)) return PLATFORM_EVENT_QUIT;
     if (type == NSKeyDown) {
@@ -2994,45 +3417,59 @@ int32_t lxpf_wait_event(void* window, int32_t timeout_ms) {
     if (type == NSApplicationDefined) return PLATFORM_EVENT_QUIT;
     return PLATFORM_EVENT_NONE;
 #else
-    (void)window;
     (void)timeout_ms;
+    g_event_window = NULL;
     return PLATFORM_EVENT_NONE;
 #endif
 }
 
+int32_t lxpf_poll_event(void* window) {
+    lxpf_select_window(window);
+    return lxpf_wait_event_any(0);
+}
+
+int32_t lxpf_wait_event(void* window, int32_t timeout_ms) {
+    lxpf_select_window(window);
+    return lxpf_wait_event_any(timeout_ms);
+}
+
+void* lxpf_event_window(void) {
+    return g_event_window;
+}
+
 const char* lxpf_event_ime_preedit(void* window) {
 #ifdef __APPLE__
-    (void)window;
+    lxpf_select_window(window);
     return g_ime_marked;
 #else
-    (void)window;
+    lxpf_select_window(window);
     return "";
 #endif
 }
 
 const char* lxpf_event_ime_commit(void* window) {
 #ifdef __APPLE__
-    (void)window;
+    lxpf_select_window(window);
     return g_ime_commit;
 #else
-    (void)window;
+    lxpf_select_window(window);
     return "";
 #endif
 }
 
 int32_t lxpf_event_ime_cursor(void* window) {
 #ifdef __APPLE__
-    (void)window;
+    lxpf_select_window(window);
     return g_ime_cursor_bytes;
 #else
-    (void)window;
+    lxpf_select_window(window);
     return 0;
 #endif
 }
 
 int32_t lxpf_ime_cancel(void* window) {
 #ifdef __APPLE__
-    (void)window;
+    lxpf_select_window(window);
     if (g_content_view && g_ime_marked_len > 0) {
         ((void(*)(id, SEL))objc_msgSend)((id)g_content_view, sel_registerName("unmarkText"));
     }
@@ -3040,20 +3477,20 @@ int32_t lxpf_ime_cancel(void* window) {
     g_ime_changed = 0;
     return 0;
 #else
-    (void)window;
+    lxpf_select_window(window);
     return -1;
 #endif
 }
 
 int32_t lxpf_event_key(void* window) {
 #ifdef __APPLE__
-    (void)window;
+    lxpf_select_window(window);
     if (!g_last_event) return 0;
     unsigned long type = ((unsigned long(*)(id, SEL))objc_msgSend)(g_last_event, sel_registerName("type"));
     if (type != NSKeyDown) return 0;
     return (int32_t)((unsigned long(*)(id, SEL))objc_msgSend)(g_last_event, sel_registerName("keyCode"));
 #else
-    (void)window;
+    lxpf_select_window(window);
     return 0;
 #endif
 }
@@ -3061,7 +3498,7 @@ int32_t lxpf_event_key(void* window) {
 /* 上一次事件的修饰键位图（MOD_*，非修饰事件也返回当前 flags）。 */
 int32_t lxpf_event_modifiers(void* window) {
 #ifdef __APPLE__
-    (void)window;
+    lxpf_select_window(window);
     if (!g_last_event) return 0;
     SEL sel_flags = sel_registerName("modifierFlags");
     unsigned long flags = ((unsigned long(*)(id, SEL))objc_msgSend)(g_last_event, sel_flags);
@@ -3074,7 +3511,7 @@ int32_t lxpf_event_modifiers(void* window) {
     if (flags & (1UL << 23)) out |= PLATFORM_MOD_FN;
     return out;
 #else
-    (void)window;
+    lxpf_select_window(window);
     return 0;
 #endif
 }
@@ -3082,7 +3519,7 @@ int32_t lxpf_event_modifiers(void* window) {
 /* 上一次键盘事件的 UTF-8 文本（无文本/控制专用键/功能键返回空串）。 */
 const char* lxpf_event_text(void* window) {
 #ifdef __APPLE__
-    (void)window;
+    lxpf_select_window(window);
     g_event_text[0] = '\0';
     if (!g_last_event) return g_event_text;
     unsigned long type = ((unsigned long(*)(id, SEL))objc_msgSend)(g_last_event, sel_registerName("type"));
@@ -3104,7 +3541,7 @@ const char* lxpf_event_text(void* window) {
     g_event_text[len] = '\0';
     return g_event_text;
 #else
-    (void)window;
+    lxpf_select_window(window);
     return "";
 #endif
 }
@@ -3130,7 +3567,7 @@ int32_t lxpf_event_mouse_kind(void* window) {
     if (type == NSMouseMoved) return 4;
     return 0;
 #else
-    (void)window;
+    lxpf_select_window(window);
     return 0;
 #endif
 }
@@ -3143,7 +3580,7 @@ int32_t lxpf_event_mouse_button(void* window) {
     if (type == NSOtherMouseDown || type == NSOtherMouseUp || type == NSOtherMouseDragged) return 2;
     return 0;
 #else
-    (void)window;
+    lxpf_select_window(window);
     return 0;
 #endif
 }
@@ -3161,7 +3598,7 @@ int32_t lxpf_event_mouse_x(void* window) {
     if (w > 0 && x > w) x = w;
     return x;
 #else
-    (void)window;
+    lxpf_select_window(window);
     return 0;
 #endif
 }
@@ -3180,7 +3617,7 @@ int32_t lxpf_event_mouse_y(void* window) {
     if (h > 0 && y > h) y = h;
     return y;
 #else
-    (void)window;
+    lxpf_select_window(window);
     return 0;
 #endif
 }
@@ -3200,7 +3637,7 @@ int32_t lxpf_mouse_left_pressed(void) {
 
 int32_t lxpf_event_scroll_delta(void* window) {
 #ifdef __APPLE__
-    (void)window;
+    lxpf_select_window(window);
     if (!g_last_event) return 0;
     unsigned long type = ((unsigned long(*)(id, SEL))objc_msgSend)(g_last_event, sel_registerName("type"));
     if (type != NSScrollWheel) return 0;
@@ -3210,7 +3647,7 @@ int32_t lxpf_event_scroll_delta(void* window) {
     if (dy < 0.0) return (int32_t)(dy - 0.5);
     return 0;
 #else
-    (void)window;
+    lxpf_select_window(window);
     return 0;
 #endif
 }
@@ -3218,7 +3655,7 @@ int32_t lxpf_event_scroll_delta(void* window) {
 /* 滚轮/触摸板纵向增量（未取整，正数向上、负数向下；单位随设备：像素或行）。 */
 float lxpf_event_scroll_dy(void* window) {
 #ifdef __APPLE__
-    (void)window;
+    lxpf_select_window(window);
     if (!g_last_event) return 0.0f;
     unsigned long type = ((unsigned long(*)(id, SEL))objc_msgSend)(g_last_event, sel_registerName("type"));
     if (type != NSScrollWheel) return 0.0f;
@@ -3226,7 +3663,7 @@ float lxpf_event_scroll_dy(void* window) {
     double dy = ((double(*)(id, SEL))objc_msgSend)(g_last_event, sel_delta);
     return (float)dy;
 #else
-    (void)window;
+    lxpf_select_window(window);
     return 0.0f;
 #endif
 }
@@ -3234,7 +3671,7 @@ float lxpf_event_scroll_dy(void* window) {
 /* 滚轮/触摸板横向增量（未取整；当前 Linc 仅用纵向，保留给横向滚动/预览）。 */
 float lxpf_event_scroll_dx(void* window) {
 #ifdef __APPLE__
-    (void)window;
+    lxpf_select_window(window);
     if (!g_last_event) return 0.0f;
     unsigned long type = ((unsigned long(*)(id, SEL))objc_msgSend)(g_last_event, sel_registerName("type"));
     if (type != NSScrollWheel) return 0.0f;
@@ -3242,7 +3679,7 @@ float lxpf_event_scroll_dx(void* window) {
     double dx = ((double(*)(id, SEL))objc_msgSend)(g_last_event, sel_delta);
     return (float)dx;
 #else
-    (void)window;
+    lxpf_select_window(window);
     return 0.0f;
 #endif
 }
@@ -3250,7 +3687,7 @@ float lxpf_event_scroll_dx(void* window) {
 /* 当前滚轮事件是否来自触摸板/精确滚动设备（hasPreciseScrollingDeltas）。 */
 int32_t lxpf_event_scroll_precise(void* window) {
 #ifdef __APPLE__
-    (void)window;
+    lxpf_select_window(window);
     if (!g_last_event) return 0;
     unsigned long type = ((unsigned long(*)(id, SEL))objc_msgSend)(g_last_event, sel_registerName("type"));
     if (type != NSScrollWheel) return 0;
@@ -3258,7 +3695,7 @@ int32_t lxpf_event_scroll_precise(void* window) {
     BOOL precise = ((BOOL(*)(id, SEL))objc_msgSend)(g_last_event, sel_precise);
     return precise ? 1 : 0;
 #else
-    (void)window;
+    lxpf_select_window(window);
     return 0;
 #endif
 }
@@ -3347,7 +3784,7 @@ int32_t lxpf_present_frame(void* window, const uint8_t* data,
     if (color_owned) CGColorSpaceRelease(colorSpace);
     return 0;
 #else
-    (void)window; (void)data; (void)width; (void)height; (void)stride;
+    lxpf_select_window(window); (void)data; (void)width; (void)height; (void)stride;
     return -1;
 #endif
 }
@@ -3454,7 +3891,7 @@ int32_t lxpf_present_region_rgba(void* window, const uint8_t* data, int64_t data
     if (color_owned) CGColorSpaceRelease(colorSpace);
     return 0;
 #else
-    (void)window; (void)data; (void)data_len; (void)width; (void)height; (void)stride;
+    lxpf_select_window(window); (void)data; (void)data_len; (void)width; (void)height; (void)stride;
     (void)x; (void)y; (void)rw; (void)rh;
     return -1;
 #endif
@@ -3478,7 +3915,7 @@ int32_t lxpf_clear_frame(void* window, int32_t r, int32_t g, int32_t b) {
     ((void(*)(id, SEL, BOOL))objc_msgSend)(contentView, sel_setNeedsDisplay, 1);
     return 0;
 #else
-    (void)window; (void)r; (void)g; (void)b;
+    lxpf_select_window(window); (void)r; (void)g; (void)b;
     return -1;
 #endif
 }

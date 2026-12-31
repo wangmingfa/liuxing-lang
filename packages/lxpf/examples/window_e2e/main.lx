@@ -15,8 +15,21 @@ use lxui::widget::Widget
 use lxpf::present::clear_frame
 use lxpf::present::present_frame_rgba
 use lxpf::window::window_create
+use lxpf::window::window_create_panel
 use lxpf::window::window_destroy
 use lxpf::window::window_is_active
+use lxpf::window::window_is_main
+use lxpf::window::window_is_borderless
+use lxpf::window::window_is_visible
+use lxpf::window::window_level
+use lxpf::window::window_set_always_on_top
+use lxpf::window::window_set_ignores_mouse
+use lxpf::window::window_set_size
+use lxpf::window::window_attach_parent
+use lxpf::window::window_hide
+use lxpf::window::window_show
+use lxpf::window::window_width
+use lxpf::window::window_height
 
 fn check(ok: bool, what: str) {
     if !ok {
@@ -27,7 +40,10 @@ fn check(ok: bool, what: str) {
 fn main() {
     let theme = Theme::light()
     let red = Color::hex(0xdc3d3d)
-    let boxed = Widget::boxed(Style::default().w(40.0f32).h(20.0f32).bg(red))
+    let boxed = Widget::boxed(Style::default()
+            .w(40.0f32)
+            .h(20.0f32)
+            .bg(red))
     let children: Vec<Widget> = Vec::new()
     let root = Widget::container(Style::column().w(96.0f32).h(64.0f32).p(8.0f32), children).child(boxed)
 
@@ -44,6 +60,22 @@ fn main() {
         println("window_e2e=ok")
         return
     }
+    let panel = window_create_panel(title = "panel_e2e", width = 120, height = 80, borderless = true, always_on_top = true, resizable = true, focus_on_open = false)
+    check(panel != null, "panel created")
+    check(window_is_main(w) == 1, "main window flagged main")
+    check(window_is_main(panel) == 0, "panel not main")
+    check(window_is_borderless(panel) == 1, "panel borderless")
+    check(window_is_visible(panel) == 1, "panel visible")
+    check(window_level(panel) == 3, "panel always on top level")
+    check(window_attach_parent(panel, w) == 0, "panel attached to main")
+    let atop_off = window_set_always_on_top(panel, 0)
+    check(atop_off == 0 && window_level(panel) == 0, "always on top toggled off")
+    check(window_set_size(panel, 150, 100) == 0, "panel resized")
+    check(window_width(panel) == 150 && window_height(panel) == 100, "panel size updated")
+    check(window_set_ignores_mouse(panel, 1) == 0, "panel ignores mouse")
+    check(window_hide(panel) == 0 && window_is_visible(panel) == 0, "panel hidden")
+    check(window_show(panel) == 0 && window_is_visible(panel) == 1, "panel shown")
+    check(window_destroy(panel) == 0, "panel destroyed")
     let traffic = lxpf::window::window_set_traffic_lights(w, 7.0f32, 10.0f32, 20.0f32)
     let current = lxpf::window::window_set_traffic_lights_current(7.0f32, 10.0f32, 20.0f32)
     let traffic_null = lxpf::window::window_set_traffic_lights(null, 7.0f32, 10.0f32, 20.0f32)

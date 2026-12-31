@@ -355,3 +355,10 @@ pub fn floating_panel_handle(handle: SurfaceHandle) -> Ptr<()>   // 低层互操
 - **主窗口回归**：本改造会动 `window_create`/`poll_event`/`present_frame` 公共路径，现有 Linc 示例、`window_e2e`、`lxui` 全部回归必须保持通过。
 - **非激活/点击穿透**：`NON_ACTIVATING` 与 `NO_INPUT` 需要真实 macOS 窗口验证，不能只靠像素/状态机断言；Qt/CMD 测试在无 GUI CI 上按平台跳过真实窗口冒烟、保留逻辑测试。
 - **透明 alpha**：`present_frame` 输出 RGBA；macOS 透明窗口下需验证圆角外 alpha=0 不显示黑边，必要时调整 content layer `backgroundColor`/`opaque` 或预乘处理。
+
+## 10. 实现进度（2026-12-31，批次 1~3 完成）
+
+- **lxpf 原生层**（`packages/lxpf/ffi/platform.c`、`window.lx`、`input.lx`）：窗口状态改为按句柄注册表（最多 32 窗），resize/close/IME/延迟事件/内容视图/尺寸等按窗口隔离；新增 `lxpf_window_create_ex`、`window_create_panel`、窗口属性/控制（show/hide/focus/is_visible/set_size/set_always_on_top/set_ignores_mouse/level/is_main/is_borderless/is_transparent/has_focus/attach_parent）、`lxpf_window_main`，以及 `lxpf_wait_event_any` / `lxpf_event_window`。`NON_ACTIVATING` 面板点击内容区/缩放热区时不再激活应用；主窗销毁或全部窗口销毁时才释放全局 delegate/事件对象。`window_e2e` 已扩展覆盖独立面板创建/属性/附着/隐藏显示/销毁和主窗存活。
+- **lxui 多 Surface**（`packages/lxui/app_runtime.lx`）：新增 `FloatingPanelOptions`、`FloatingPanelHandle`（`copy`）、`open_floating_panel` / `_ex` / `_offscreen`、`close/set_visible/focus/move/resize/set_always_on_top/set_ignores_mouse/floating_panel_render_at`。`run_window_loop` 已接入面板 tick/渲染/呈现/事件路由/`EVENT_WINDOW_CLOSE`/resize/退出清理：主窗与面板通过 `wait_event_any` + `event_window()` 区分，面板拥有独立 `RuntimeSlot`/位图/输入/动画状态；自定义渲染路径不再误改主 slot 的 `animating`。
+- **验证入口**：`packages/lxpf/examples/window_e2e/main.lx`、`packages/lxui/examples/stage8_floating_window/main.lx`（先跑离屏断言，再启动真实主窗+独立无边框置顶面板，面板 180ms 自动关闭、主窗 900ms 后退出）。`lx check packages/lxpf`、`lx check packages/lxui`、`clang -fsyntax-only -std=c11 packages/lxpf/ffi/platform.c` 通过。
+- **剩余边界**：Linux/Windows 仍走原有 stub；透明窗口 alpha 合成、多屏坐标、IME 在独立面板中的真实交互尚未做专项真机测试；Linc 产品接入（批次 4）尚未开始。

@@ -245,3 +245,9 @@ let tree = layout_widget(&page[0], 320.0f32, 200.0f32)
 
 
 - **分段滑块徽标圆点独立槽位（2026-12-31）**：`segmented_slider.lx` 的 `badge_color` 圆点不再叠加在图标右上角，而是作为内容行内最后一个 5pt 圆点槽位排在图标/文字之后，并与前项保留 2pt 间距，避免遮挡原图标；`examples/segmented_slider_demo` 增加图文项徽标渲染像素断言。
+
+## 独立悬浮窗口（多 Surface）
+
+- `app_runtime.lx` 提供窗口外独立面板：`floating_panel_options(title~, width~, height~, x~, y~)`、`open_floating_panel`、`open_floating_panel_ex`（自定义事件/tick）、`open_floating_panel_offscreen`（无原生窗口，供 headless 测试）、`floating_panel_render_at`、`close_floating_panel`、`set_floating_panel_visible/focus/move/resize/set_always_on_top/set_ignores_mouse`。
+- `FloatingPanelOptions` 支持无边框/置顶/非激活/透明/点击穿透/附着主窗/失活隐藏/标题栏/独立 `Theme` 与最小尺寸；每个面板有独立 `RuntimeSlot`（布局、位图、输入、动画、tick），由统一 `run_window_loop` 与主窗口一起驱动，按 `event_window()` 路由原生事件，关闭面板不影响主窗口。
+- 示例：`./target/debug/lx run packages/lxui/examples/stage8_floating_window/main.lx`（离屏渲染断言 + 真实主窗与独立无边框置顶面板并存、自动关闭冒烟）。设计见 `docs/design/流星语言lxui独立悬浮窗口设计-v1.md`。

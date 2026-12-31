@@ -67,6 +67,7 @@ use lxpf::input::EVENT_NONE
 use lxpf::input::EVENT_QUIT
 use lxpf::input::EVENT_RESIZE
 use lxpf::input::EVENT_SCROLL
+use lxpf::input::EVENT_WINDOW_CLOSE
 use lxpf::input::MOUSE_BUTTON_LEFT
 use lxpf::input::MOUSE_BUTTON_RIGHT
 use lxpf::input::MOUSE_DOWN
@@ -89,6 +90,8 @@ use lxpf::input::event_scroll_dy
 use lxpf::input::event_scroll_precise
 use lxpf::input::event_text
 use lxpf::input::wait_event
+use lxpf::input::wait_event_any
+use lxpf::input::event_window
 use lxpf::input::ime_cancel
 use lxpf::input::mouse_left_pressed
 use lxpf::window::window_begin_drag
@@ -99,10 +102,20 @@ use lxpf::present::present_region_rgba
 use lxpf::window::MENU_ACTION_QUIT
 use lxpf::window::event_menu_action
 use lxpf::window::window_create
+use lxpf::window::window_create_panel
 use lxpf::window::window_destroy
+use lxpf::window::window_focus
 use lxpf::window::window_height
+use lxpf::window::window_hide
 use lxpf::window::window_is_active
+use lxpf::window::window_is_visible
+use lxpf::window::window_main
 use lxpf::window::window_scale
+use lxpf::window::window_set_always_on_top
+use lxpf::window::window_set_ignores_mouse
+use lxpf::window::window_set_position
+use lxpf::window::window_set_size
+use lxpf::window::window_show
 use lxpf::window::window_width
 
 /// 统一运行时的窗口配置：标题、初始逻辑尺寸与可选屏幕坐标。
@@ -405,7 +418,7 @@ fn window_config_from_slot(): WindowConfig {
     return WindowConfig { title: title, width: w, height: h, x: xv, y: yv }
 }
 
-fn register_app<S: HotState>(
+fn make_runtime_slot<S: HotState>(
     state: S,
     build: fn(&mut BuildCtx, &mut S, &mut ThemeRuntime): Widget,
     event_fn: (fn(&mut S, &HostEvent): EventOutcome)?,
@@ -413,7 +426,8 @@ fn register_app<S: HotState>(
     render_fn: (fn(&mut S, f32, f32, f32, i64, Theme, HudState, bool): Bitmap?)?,
     render_into_fn: (fn(&mut S, f32, f32, f32, i64, Theme, HudState, bool, &mut Bitmap): bool)?,
     window_cfg: WindowConfig,
-) {
+    theme_opt: Theme?,
+): RuntimeSlot {
     let title = window_cfg.title
     let cfg_w = window_cfg.width
     let cfg_h = window_cfg.height
@@ -436,10 +450,15 @@ fn register_app<S: HotState>(
         render_into_fn: render_into_fn,
     }
     let boxed: dyn App = Box::new(wrapper)
-    g_slots.push(RuntimeSlot {
+    let mut theme = Theme::light()
+    match theme_opt {
+        Some(t) => { theme = t }
+        None => {}
+    }
+    return RuntimeSlot {
         app: AppSlot { inner: boxed },
         input: InputState::new(),
-        theme: ThemeRuntime::new(Theme::light()),
+        theme: ThemeRuntime::new(theme),
         width: 800.0f32,
         height: 600.0f32,
         scale: 1.0f32,
@@ -475,7 +494,360 @@ fn register_app<S: HotState>(
         window_height: cfg_h,
         window_x: cfg_x,
         window_y: cfg_y,
+    }
+}
+
+fn register_app<S: HotState>(
+    state: S,
+    build: fn(&mut BuildCtx, &mut S, &mut ThemeRuntime): Widget,
+    event_fn: (fn(&mut S, &HostEvent): EventOutcome)?,
+    tick_fn: (fn(&mut S, i64): TickResult)?,
+    render_fn: (fn(&mut S, f32, f32, f32, i64, Theme, HudState, bool): Bitmap?)?,
+    render_into_fn: (fn(&mut S, f32, f32, f32, i64, Theme, HudState, bool, &mut Bitmap): bool)?,
+    window_cfg: WindowConfig,
+) {
+    let no_theme: Theme? = None
+    g_slots.push(make_runtime_slot(state, build, event_fn, tick_fn, render_fn, render_into_fn, window_cfg, no_theme))
+}
+
+/// 独立悬浮面板配置（独立原生窗口；窗口内浮层仍用 `floating_panel` / `<floating-panel>`）。
+pub struct FloatingPanelOptions {
+    pub title: str,
+    pub width: i32,
+    pub height: i32,
+    pub x: i32?,
+    pub y: i32?,
+    pub borderless: bool,
+    pub resizable: bool,
+    pub movable: bool,
+    pub always_on_top: bool,
+    pub non_activating: bool,
+    pub transparent: bool,
+    pub ignores_mouse: bool,
+    pub attached: bool,
+    pub hidden_on_deactivate: bool,
+    pub focus_on_open: bool,
+    pub titled: bool,
+    pub min_width: i32,
+    pub min_height: i32,
+    pub theme: Theme?,
+}
+
+/// 默认独立悬浮面板配置：360×240、隐藏标题栏、可缩放可移动、打开时聚焦。
+pub fn floating_panel_options(title~: str = "", width~: i32 = 360, height~: i32 = 240, x~: i32?, y~: i32?): FloatingPanelOptions {
+    return FloatingPanelOptions {
+        title: title,
+        width: width,
+        height: height,
+        x: x,
+        y: y,
+        borderless: false,
+        resizable: true,
+        movable: true,
+        always_on_top: false,
+        non_activating: false,
+        transparent: false,
+        ignores_mouse: false,
+        attached: false,
+        hidden_on_deactivate: false,
+        focus_on_open: true,
+        titled: false,
+        min_width: 120,
+        min_height: 80,
+        theme: None,
+    }
+}
+
+/// 独立悬浮面板句柄（0 表示无效）。
+pub copy struct FloatingPanelHandle {
+    pub id: u64,
+}
+
+pub fn floating_panel_handle_valid(h: FloatingPanelHandle): bool {
+    return h.id != 0u64
+}
+
+struct FloatingPanelSurface {
+    id: u64,
+    window: Ptr<()>,
+    slot: RuntimeSlot,
+    closed: bool,
+    dirty: bool,
+    mouse_left_down: bool,
+    mouse_last_x: f32,
+    mouse_last_y: f32,
+    quit_requested: bool,
+}
+
+let mut g_floating_panels: Vec<FloatingPanelSurface> = Vec::new()
+let mut g_next_floating_panel_id: u64 = 1u64
+
+fn floating_panel_index_by_id(id: u64): i32 {
+    let mut i = 0usize
+    while i < g_floating_panels.len() {
+        if g_floating_panels[i].id == id {
+            return i as i32
+        }
+        i = i + 1usize
+    }
+    return -1
+}
+
+fn open_floating_panel_core<S: HotState>(
+    state: S,
+    build: fn(&mut BuildCtx, &mut S, &mut ThemeRuntime): Widget,
+    event_fn: (fn(&mut S, &HostEvent): EventOutcome)?,
+    tick_fn: (fn(&mut S, i64): TickResult)?,
+    opts: FloatingPanelOptions,
+    create_native: bool,
+): FloatingPanelHandle {
+    let id = g_next_floating_panel_id
+    g_next_floating_panel_id = g_next_floating_panel_id + 1u64
+    let mut window: Ptr<()> = null
+    if create_native {
+        let mut parent_opt: Ptr<()>? = None
+        if opts.attached {
+            let main_w = window_main()
+            if main_w != null {
+                parent_opt = Some(main_w)
+            }
+        }
+        window = window_create_panel(
+            title = opts.title, width = opts.width, height = opts.height,
+            x = opts.x, y = opts.y, parent = parent_opt,
+            borderless = opts.borderless, resizable = opts.resizable, movable = opts.movable,
+            always_on_top = opts.always_on_top, non_activating = opts.non_activating,
+            transparent = opts.transparent, ignores_mouse = opts.ignores_mouse,
+            attached = opts.attached, hidden_on_deactivate = opts.hidden_on_deactivate,
+            focus_on_open = opts.focus_on_open, titled = opts.titled,
+            min_width = opts.min_width, min_height = opts.min_height
+        )
+        if window == null {
+            return FloatingPanelHandle { id: 0u64 }
+        }
+    }
+    let cfg = WindowConfig {
+        title: opts.title, width: opts.width, height: opts.height, x: None, y: None
+    }
+    let no_render: (fn(&mut S, f32, f32, f32, i64, Theme, HudState, bool): Bitmap?)? = None
+    let no_render_into: (fn(&mut S, f32, f32, f32, i64, Theme, HudState, bool, &mut Bitmap): bool)? = None
+    let mut slot = make_runtime_slot(state, build, event_fn, tick_fn, no_render, no_render_into, cfg, opts.theme)
+    let mut ww = opts.width
+    let mut wh = opts.height
+    let mut sc = 1.0f32
+    if window != null {
+        let dw = window_width(window)
+        let dh = window_height(window)
+        if dw > 0 { ww = dw }
+        if dh > 0 { wh = dh }
+        let ds = window_scale(window)
+        if ds > 0.0f32 { sc = ds }
+    }
+    slot.width = ww as f32
+    slot.height = wh as f32
+    slot.scale = sc
+    g_floating_panels.push(FloatingPanelSurface {
+        id: id,
+        window: window,
+        slot: slot,
+        closed: false,
+        dirty: true,
+        mouse_left_down: false,
+        mouse_last_x: 0.0f32,
+        mouse_last_y: 0.0f32,
+        quit_requested: false,
     })
+    return FloatingPanelHandle { id: id }
+}
+
+/// 打开独立悬浮面板（无自定义事件/tick 回调；内容仍可响应常规 lxui 控件输入）。
+pub fn open_floating_panel<S: HotState>(
+    state: S,
+    build: fn(&mut BuildCtx, &mut S, &mut ThemeRuntime): Widget,
+    opts: FloatingPanelOptions,
+): FloatingPanelHandle {
+    let no_event: (fn(&mut S, &HostEvent): EventOutcome)? = None
+    let no_tick: (fn(&mut S, i64): TickResult)? = None
+    return open_floating_panel_core(state, build, no_event, no_tick, opts, true)
+}
+
+/// 打开独立悬浮面板并接管宿主原生事件与 tick。
+pub fn open_floating_panel_ex<S: HotState>(
+    state: S,
+    build: fn(&mut BuildCtx, &mut S, &mut ThemeRuntime): Widget,
+    on_event: fn(&mut S, &HostEvent): EventOutcome,
+    on_tick: fn(&mut S, i64): TickResult,
+    opts: FloatingPanelOptions,
+): FloatingPanelHandle {
+    let ev: (fn(&mut S, &HostEvent): EventOutcome)? = Some(on_event)
+    let tk: (fn(&mut S, i64): TickResult)? = Some(on_tick)
+    return open_floating_panel_core(state, build, ev, tk, opts, true)
+}
+
+/// 离屏注册独立 Surface（不创建原生窗口；供 headless 测试/预览复用同一内容渲染管线）。
+pub fn open_floating_panel_offscreen<S: HotState>(
+    state: S,
+    build: fn(&mut BuildCtx, &mut S, &mut ThemeRuntime): Widget,
+    opts: FloatingPanelOptions,
+): FloatingPanelHandle {
+    let no_event: (fn(&mut S, &HostEvent): EventOutcome)? = None
+    let no_tick: (fn(&mut S, i64): TickResult)? = None
+    return open_floating_panel_core(state, build, no_event, no_tick, opts, false)
+}
+
+/// 修改独立悬浮面板的原生窗口可见性；隐藏后保留 Surface 状态，再显示不重建。
+pub fn set_floating_panel_visible(handle: FloatingPanelHandle, visible: bool): bool {
+    let idx = floating_panel_index_by_id(handle.id)
+    if idx < 0 {
+        return false
+    }
+    let p = &mut g_floating_panels[idx as usize]
+    if p.closed {
+        return false
+    }
+    if p.window == null {
+        return false
+    }
+    if visible {
+        let _ = window_show(p.window)
+    } else {
+        let _ = window_hide(p.window)
+    }
+    return true
+}
+
+/// 聚焦独立悬浮面板。
+pub fn focus_floating_panel(handle: FloatingPanelHandle): bool {
+    let idx = floating_panel_index_by_id(handle.id)
+    if idx < 0 {
+        return false
+    }
+    let p = &mut g_floating_panels[idx as usize]
+    if p.closed || p.window == null {
+        return false
+    }
+    let _ = window_focus(p.window)
+    return true
+}
+
+/// 移动独立悬浮面板（屏幕坐标，主屏左上角原点）。
+pub fn move_floating_panel(handle: FloatingPanelHandle, x: i32, y: i32): bool {
+    let idx = floating_panel_index_by_id(handle.id)
+    if idx < 0 {
+        return false
+    }
+    let p = &mut g_floating_panels[idx as usize]
+    if p.closed || p.window == null {
+        return false
+    }
+    return window_set_position(p.window, x, y) == 0
+}
+
+/// 调整独立悬浮面板内容区尺寸并重排重绘。
+pub fn resize_floating_panel(handle: FloatingPanelHandle, width: i32, height: i32): bool {
+    let idx = floating_panel_index_by_id(handle.id)
+    if idx < 0 {
+        return false
+    }
+    let p = &mut g_floating_panels[idx as usize]
+    if p.closed || p.window == null || width <= 0 || height <= 0 {
+        return false
+    }
+    let rc = window_set_size(p.window, width, height)
+    if rc != 0 {
+        return false
+    }
+    p.slot.width = width as f32
+    p.slot.height = height as f32
+    p.dirty = true
+    return true
+}
+
+/// 设置独立悬浮面板是否始终置顶。
+pub fn set_floating_panel_always_on_top(handle: FloatingPanelHandle, on: bool): bool {
+    let idx = floating_panel_index_by_id(handle.id)
+    if idx < 0 {
+        return false
+    }
+    let p = &mut g_floating_panels[idx as usize]
+    if p.closed || p.window == null {
+        return false
+    }
+    let v = if on { 1i32 } else { 0i32 }
+    return window_set_always_on_top(p.window, v) == 0
+}
+
+/// 设置独立悬浮面板整窗点击穿透。
+pub fn set_floating_panel_ignores_mouse(handle: FloatingPanelHandle, ignore: bool): bool {
+    let idx = floating_panel_index_by_id(handle.id)
+    if idx < 0 {
+        return false
+    }
+    let p = &mut g_floating_panels[idx as usize]
+    if p.closed || p.window == null {
+        return false
+    }
+    let v = if ignore { 1i32 } else { 0i32 }
+    return window_set_ignores_mouse(p.window, v) == 0
+}
+
+/// 关闭独立悬浮面板并销毁原生窗口（不影响主窗口/应用）。
+pub fn close_floating_panel(handle: FloatingPanelHandle): bool {
+    let idx = floating_panel_index_by_id(handle.id)
+    if idx < 0 {
+        return false
+    }
+    let p = &mut g_floating_panels[idx as usize]
+    if p.closed {
+        return false
+    }
+    p.closed = true
+    if p.window != null {
+        let _ = window_destroy(p.window)
+        p.window = null
+    }
+    return true
+}
+
+/// 查询独立悬浮面板是否绑定原生窗口（离屏 Surface / 已关闭返回 false）。
+pub fn floating_panel_is_native(handle: FloatingPanelHandle): bool {
+    let idx = floating_panel_index_by_id(handle.id)
+    if idx < 0 {
+        return false
+    }
+    let p = &g_floating_panels[idx as usize]
+    return !p.closed && p.window != null
+}
+
+/// 查询独立悬浮面板原生窗口当前可见性（离屏/已关闭返回 false）。
+pub fn floating_panel_is_visible(handle: FloatingPanelHandle): bool {
+    let idx = floating_panel_index_by_id(handle.id)
+    if idx < 0 {
+        return false
+    }
+    let p = &g_floating_panels[idx as usize]
+    if p.closed || p.window == null {
+        return false
+    }
+    return window_is_visible(p.window) != 0
+}
+
+/// 离屏渲染独立悬浮面板一帧并返回位图副本（headless 测试/预览；不送原生窗口）。
+pub fn floating_panel_render_at(handle: FloatingPanelHandle, width: f32, height: f32, scale: f32, now_ms: i64): Bitmap {
+    let idx = floating_panel_index_by_id(handle.id)
+    if idx < 0 {
+        return Bitmap::new(0, 0)
+    }
+    let p = &mut g_floating_panels[idx as usize]
+    if p.closed {
+        return Bitmap::new(0, 0)
+    }
+    if width > 0.0f32 { p.slot.width = width }
+    if height > 0.0f32 { p.slot.height = height }
+    if scale > 0.0f32 { p.slot.scale = scale }
+    let _ = render_slot_into(&mut p.slot, now_ms)
+    p.dirty = false
+    return bitmap_clone(&p.slot.frame_bmp)
 }
 
 /// 统一应用入口：注册根状态 `state` 与每帧构建函数 `build`。
@@ -741,7 +1113,7 @@ fn render_slot_full(slot: &mut RuntimeSlot, now_ms: i64): bool {
     let hud_on = slot.hud_enabled
     let custom = slot.app.render_custom_into(slot.width, slot.height, sc_custom, now_ms, theme_custom, hud_custom, hud_on, &mut slot.frame_bmp)
     if custom {
-        g_slots[0].animating = false
+        slot.animating = false
         return true
     }
     let mut ctx = BuildCtx::new(slot.width, slot.height)
@@ -1123,6 +1495,179 @@ fn slot_anim_region(slot: &RuntimeSlot): AnimRegion {
     return AnimRegion { x: x0, y: y0, w: rw, h: rh, ok: true }
 }
 
+struct PanelTickSummary {
+    wait_ms: i32,
+    any_animating: bool,
+}
+
+fn floating_panels_tick(now_ms: i64): PanelTickSummary {
+    let mut wait_ms = 100i32
+    let mut any_anim = false
+    let mut i = 0usize
+    while i < g_floating_panels.len() {
+        if !g_floating_panels[i].closed {
+            let tr = g_floating_panels[i].slot.app.on_tick(now_ms)
+            if tr.redraw {
+                g_floating_panels[i].dirty = true
+            }
+            if tr.quit {
+                g_floating_panels[i].quit_requested = true
+            }
+            if tr.wait_ms >= 0 && tr.wait_ms < wait_ms {
+                wait_ms = tr.wait_ms
+            }
+            if g_floating_panels[i].slot.animating {
+                any_anim = true
+                if wait_ms > 16 {
+                    wait_ms = 16
+                }
+            }
+        }
+        i = i + 1usize
+    }
+    let mut ci = 0usize
+    while ci < g_floating_panels.len() {
+        if !g_floating_panels[ci].closed && g_floating_panels[ci].quit_requested {
+            floating_panel_close_at(ci as i32)
+        }
+        ci = ci + 1usize
+    }
+    return PanelTickSummary { wait_ms: wait_ms, any_animating: any_anim }
+}
+
+fn floating_panels_render(now_ms: i64) {
+    let mut i = 0usize
+    while i < g_floating_panels.len() {
+        if !g_floating_panels[i].closed {
+            let p = &mut g_floating_panels[i]
+            let should_render = p.dirty || p.slot.animating
+            if should_render {
+                let redrawn = if p.dirty {
+                    render_slot_into(&mut p.slot, now_ms)
+                } else {
+                    render_slot_animation(&mut p.slot, now_ms)
+                }
+                p.dirty = false
+                if redrawn && p.window != null {
+                    let bw = p.slot.frame_bmp.width
+                    let bh = p.slot.frame_bmp.height
+                    if bw > 0 && bh > 0 {
+                        let _ = present_frame_rgba(p.window, &p.slot.frame_bmp.pixels[..], bw, bh, bw * 4)
+                    }
+                }
+            }
+        }
+        i = i + 1usize
+    }
+}
+
+/// 把原生事件转换为该 Surface 的 HostEvent/Event 队列并调用应用回调；
+/// 返回 true 表示应用请求关闭该面板。
+fn floating_panel_dispatch_event(p: &mut FloatingPanelSurface, ev: i32, owner: Ptr<()>): bool {
+    let mut he = HostEvent {
+        kind: ev,
+        key: 0,
+        text: "",
+        modifiers: 0,
+        mouse_kind: 0,
+        mouse_button: 0,
+        mouse_x: 0.0f32,
+        mouse_y: 0.0f32,
+        scroll_dx: 0.0f32,
+        scroll_dy: 0.0f32,
+        scroll_precise: false,
+        preedit: "",
+        commit: "",
+        ime_cursor: 0,
+        menu_action: 0,
+        width: p.slot.width,
+        height: p.slot.height,
+        scale: p.slot.scale,
+        focus: window_is_active(owner) != 0,
+    }
+    if ev == EVENT_MOUSE {
+        let mk = event_mouse_kind(owner)
+        he.mouse_kind = mk
+        he.mouse_button = event_mouse_button(owner)
+        he.mouse_x = event_mouse_x(owner) as f32
+        he.mouse_y = event_mouse_y(owner) as f32
+        he.modifiers = event_modifiers(owner)
+        if mk == MOUSE_DOWN && he.mouse_button == MOUSE_BUTTON_LEFT {
+            p.mouse_left_down = true
+        } else if mk == MOUSE_UP && he.mouse_button == MOUSE_BUTTON_LEFT {
+            p.mouse_left_down = false
+        }
+        if mk == MOUSE_DOWN || mk == MOUSE_UP || mk == MOUSE_MOVE || mk == MOUSE_DRAG {
+            p.mouse_last_x = he.mouse_x
+            p.mouse_last_y = he.mouse_y
+        }
+        let b = map_mouse_button(he.mouse_button)
+        if mk == MOUSE_DOWN {
+            p.slot.events.push(Event::Press { button: b, x: he.mouse_x, y: he.mouse_y, time: event_time_seconds() })
+        } else if mk == MOUSE_UP {
+            p.slot.events.push(Event::Release { button: b, x: he.mouse_x, y: he.mouse_y, time: event_time_seconds() })
+        } else if mk == MOUSE_MOVE || mk == MOUSE_DRAG {
+            p.slot.events.push(Event::Move { x: he.mouse_x, y: he.mouse_y, time: event_time_seconds() })
+        }
+    } else if ev == EVENT_SCROLL {
+        he.scroll_dx = event_scroll_dx(owner)
+        he.scroll_dy = event_scroll_dy(owner)
+        he.scroll_precise = event_scroll_precise(owner) != 0
+        he.mouse_x = event_mouse_x(owner) as f32
+        he.mouse_y = event_mouse_y(owner) as f32
+        he.modifiers = event_modifiers(owner)
+        p.slot.events.push(Event::Wheel { dx: he.scroll_dx, dy: he.scroll_dy })
+    } else if ev == EVENT_KEY {
+        he.key = event_key(owner)
+        he.text = event_text(owner)
+        he.modifiers = event_modifiers(owner)
+        if he.key != 0 {
+            p.slot.events.push(Event::KeyDown { key: map_key(he.key as u32) })
+        }
+    } else if ev == EVENT_IME {
+        he.preedit = event_ime_preedit(owner)
+        he.commit = event_ime_commit(owner)
+        he.ime_cursor = event_ime_cursor(owner)
+        if he.preedit.len() > 0 {
+            let mut c = 0usize
+            if he.ime_cursor > 0 {
+                c = he.ime_cursor as usize
+            }
+            p.slot.events.push(Event::Preedit { text: he.preedit, cursor: c })
+        } else if he.commit.len() > 0 {
+            p.slot.events.push(Event::Commit { text: he.commit })
+        }
+    } else if ev == EVENT_FOCUS {
+        he.focus = window_is_active(owner) != 0
+    }
+    let outcome = p.slot.app.on_host_event(&he)
+    if !p.slot.events.is_empty() || outcome.redraw {
+        p.dirty = true
+    }
+    if take_ime_cancel_request() {
+        let _ = ime_cancel(owner)
+    }
+    if take_window_drag_request() {
+        let _ = window_begin_drag(owner)
+    }
+    return outcome.quit || p.slot.quit_requested
+}
+
+fn floating_panel_close_at(idx: i32) {
+    if idx < 0 || (idx as usize) >= g_floating_panels.len() {
+        return
+    }
+    let p = &mut g_floating_panels[idx as usize]
+    if p.closed {
+        return
+    }
+    p.closed = true
+    if p.window != null {
+        let _ = window_destroy(p.window)
+        p.window = null
+    }
+}
+
 /// 统一窗口循环：lxpf 创建窗口并等待事件，应用回调处理原生事件，运行时负责
 /// resize / 高 DPI / 标准化事件 / 按需重绘送帧 / 退出清理。
 fn run_window_loop(cfg: WindowConfig) {
@@ -1166,7 +1711,11 @@ fn run_window_loop(cfg: WindowConfig) {
         if tick_res.quit {
             running = false
         }
+        let panel_tick = floating_panels_tick(now)
         let mut wait_ms = tick_res.wait_ms
+        if panel_tick.wait_ms < wait_ms {
+            wait_ms = panel_tick.wait_ms
+        }
         if wait_ms < 0 {
             wait_ms = 0
         }
@@ -1206,13 +1755,43 @@ fn run_window_loop(cfg: WindowConfig) {
                 wait_ms = 16
             }
         }
+        if running {
+            floating_panels_render(monotonic_ms())
+        }
         let mut ev = EVENT_NONE
         if running {
-            if wait_ms == 0 {
-                ev = poll_event(window)
-            } else {
-                ev = wait_event(window, wait_ms)
+            ev = wait_event_any(wait_ms)
+        }
+        let ev_win = event_window()
+        if ev != EVENT_NONE && ev_win != null && ev_win != window {
+            let mut pidx = -1i32
+            let mut pfind = 0usize
+            while pfind < g_floating_panels.len() {
+                if !g_floating_panels[pfind].closed && g_floating_panels[pfind].window == ev_win {
+                    pidx = pfind as i32
+                }
+                pfind = pfind + 1usize
             }
+            if pidx >= 0 {
+                if ev == EVENT_WINDOW_CLOSE {
+                    floating_panel_close_at(pidx)
+                } else if ev == EVENT_RESIZE {
+                    let nw = window_width(ev_win)
+                    let nh = window_height(ev_win)
+                    let ns = window_scale(ev_win)
+                    let p = &mut g_floating_panels[pidx as usize]
+                    if nw > 0 { p.slot.width = nw as f32 }
+                    if nh > 0 { p.slot.height = nh as f32 }
+                    if ns > 0.0f32 { p.slot.scale = ns }
+                    p.dirty = true
+                } else {
+                    let should_close = floating_panel_dispatch_event(&mut g_floating_panels[pidx as usize], ev, ev_win)
+                    if should_close {
+                        floating_panel_close_at(pidx)
+                    }
+                }
+            }
+            continue
         }
         if ev != EVENT_NONE {
             if ev == EVENT_RESIZE {
@@ -1420,6 +1999,11 @@ fn run_window_loop(cfg: WindowConfig) {
             }
             state_dirty = false
         }
+    }
+    let mut pi = 0usize
+    while pi < g_floating_panels.len() {
+        floating_panel_close_at(pi as i32)
+        pi = pi + 1usize
     }
     let _ = window_destroy(window)
 }
