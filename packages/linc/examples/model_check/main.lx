@@ -222,6 +222,56 @@ fn check_syntax() {
         if t.text == "// tail" && t.kind == TokenKind::Comment { tail_comment = true }
     }
     assert(tail_comment && !stc.tmpl)
+    // code 原始围栏：围栏内按 LX 代码着色，嵌套 ui 模板继续按 DSL 着色，闭围栏后恢复外层代码。
+    let mut st_code = syntax_state_new()
+    let mut code_ident = false
+    let mut open_fence = false
+    for t in tokenize_line_in("    let s = code```", &mut st_code) {
+        if t.text == "code" && t.kind == TokenKind::Identifier { code_ident = true }
+        if t.text == "```" && t.kind == TokenKind::StringLit { open_fence = true }
+    }
+    assert(code_ident && open_fence && st_code.raw_fence == 3)
+    let mut code_kw = false
+    let mut code_fn = false
+    for t in tokenize_line_in("        fn build_page(s: &PageState): Widget {", &mut st_code) {
+        if t.text == "fn" && t.kind == TokenKind::Keyword { code_kw = true }
+        if t.text == "build_page" && t.kind == TokenKind::Function { code_fn = true }
+    }
+    assert(code_kw && code_fn && st_code.raw_fence == 3)
+    let mut code_return = false
+    let mut code_call = false
+    for t in tokenize_line_in("            return single(ui`", &mut st_code) {
+        if t.text == "return" && t.kind == TokenKind::Keyword { code_return = true }
+        if t.text == "single" && t.kind == TokenKind::Function { code_call = true }
+    }
+    assert(code_return && code_call && st_code.raw_fence == 3 && st_code.tmpl && st_code.dsl)
+    let mut dsl_tag = false
+    let mut dsl_attr = false
+    let mut dsl_str = false
+    let mut dsl_interp = false
+    let mut dsl_if = false
+    let mut dsl_ident = false
+    for t in tokenize_line_in("                <custom key=\"63701\" revision=\"${if s.accent { 2u64 } else { 1u64 }}\" style=\"${custom_style}\"/>", &mut st_code) {
+        if t.text == "<custom" && t.kind == TokenKind::DslTag { dsl_tag = true }
+        if t.text == "key" && t.kind == TokenKind::DslAttr { dsl_attr = true }
+        if t.text == "\"63701\"" && t.kind == TokenKind::DslString { dsl_str = true }
+        if t.text == "${" && t.kind == TokenKind::DslInterp { dsl_interp = true }
+        if t.text == "if" && t.kind == TokenKind::Keyword { dsl_if = true }
+        if t.text == "custom_style" && t.kind == TokenKind::Identifier { dsl_ident = true }
+    }
+    assert(dsl_tag && dsl_attr && dsl_str && dsl_interp && dsl_if && dsl_ident && st_code.raw_fence == 3)
+    let mut ui_close = false
+    for t in tokenize_line_in("            `)", &mut st_code) {
+        if t.text == "`" && t.kind == TokenKind::StringLit { ui_close = true }
+    }
+    assert(ui_close && !st_code.tmpl && !st_code.dsl && st_code.raw_fence == 3)
+    let mut close_fence = false
+    let mut close_brace = false
+    for t in tokenize_line_in("    ``` }", &mut st_code) {
+        if t.text == "```" && t.kind == TokenKind::StringLit { close_fence = true }
+        if t.text == "}" && t.kind == TokenKind::Brace { close_brace = true }
+    }
+    assert(close_fence && close_brace && st_code.raw_fence == 0 && !st_code.tmpl)
 }
 
 fn check_file_roundtrip(path: str) {

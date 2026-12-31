@@ -454,6 +454,8 @@ pub struct Doc {
     pub imports: Vec<Import>,
     /// 局部量声明/引用表：let / 形参 / 模式绑定 / self 及其使用处，供局部跳转与 hover 用
     pub locals: crate::sema::LocalSyms,
+    /// `code` 原始围栏内嵌 lx 代码的局部量（刷新时合并回 `locals`，避免被模块展开结果清掉）
+    code_locals: crate::sema::LocalSyms,
     pub starts: Vec<usize>,
 }
 
@@ -599,12 +601,95 @@ fn template_inner_token_groups(tokens: &[Token]) -> Vec<Vec<Token>> {
     groups
 }
 
+#[derive(Default)]
+struct CodeFenceExtras {
+    tokens: Vec<Token>,
+    locals: crate::sema::LocalSyms,
+    imports: Vec<Import>,
+}
+
+fn merge_local_syms(dst: &mut crate::sema::LocalSyms, src: &crate::sema::LocalSyms) {
+    let base = dst.defs.len();
+    dst.defs.extend(src.defs.iter().cloned());
+    for (span, idx) in &src.refs {
+        dst.refs.push((*span, base + *idx));
+    }
+}
+
+/// 收集 `code` 原始围栏内嵌 lx 代码的 token、局部量和 `use`：
+/// 外层词法把整个围栏收成一个 `Tok::Template`，其内容不参与普通 token 流，
+/// 因此 hover/跳转/补全需要把内层代码按原文件绝对偏移重新词法化并补进来。
+fn collect_code_fence_extras(tokens: &[Token], out: &mut CodeFenceExtras, depth: usize) {
+    if depth > 8 {
+        return;
+    }
+    for t in tokens {
+        let Tok::Template {
+            raw,
+            content_start,
+            raw_fence: true,
+            ..
+        } = &t.tok
+        else {
+            continue;
+        };
+        let mut ignored = Vec::new();
+        let inner = lex_at(raw, *content_start, &mut ignored);
+        out.tokens.extend(inner.iter().cloned());
+        // 内嵌代码只取出 AST 与局部量；语法诊断已由外层 `expand_code_dsl` 按绝对偏移报过，
+        // 这里不再做语义诊断（示例代码常缺 import / 外部上下文）。
+        let mut parse_diags = Vec::new();
+        let items = crate::parser::parse_program_items_raw(&inner, &mut parse_diags);
+        let prog = crate::ast::Program {
+            items,
+            pkg_deps: Vec::new(),
+            pkg_prefixes: Vec::new(),
+        };
+        collect_uses(&prog.items, &mut out.imports);
+        let (_sema_diags, inner_locals) = crate::sema::check_with_locals(&prog);
+        let base = out.locals.defs.len();
+        out.locals.defs.extend(inner_locals.defs.iter().cloned());
+        for (span, idx) in &inner_locals.refs {
+            out.locals.refs.push((*span, base + *idx));
+        }
+        // 内嵌代码里的 `ui`/`xml` 模板 `${...}` 插值在 raw AST 里是 opaque Template，
+        // sema 不会登记其中的局部量引用；这里按名字补上最近声明，让 hover/跳转命中。
+        for group in template_inner_token_groups(&inner) {
+            for tok in &group {
+                let Tok::Ident(name) = &tok.tok else {
+                    continue;
+                };
+                let mut best: Option<(usize, usize)> = None;
+                for i in base..out.locals.defs.len() {
+                    let d = &out.locals.defs[i];
+                    if d.name == *name && d.decl_span.start <= tok.span.start {
+                        if best.map_or(true, |(ds, _)| d.decl_span.start >= ds) {
+                            best = Some((d.decl_span.start, i));
+                        }
+                    }
+                }
+                if let Some((_, idx)) = best
+                    && !out.locals.refs.iter().any(|(s, j)| {
+                        *j == idx && s.start == tok.span.start && s.end == tok.span.end
+                    })
+                {
+                    out.locals.refs.push((tok.span, idx));
+                }
+            }
+        }
+        collect_code_fence_extras(&inner, out, depth + 1);
+    }
+}
+
 pub fn analyze(src: &str) -> Doc {
     let mut diags = Vec::new();
     let tokens = lex(src, &mut diags);
     let prog = parse_program(&tokens, &mut diags);
-    let (sema_diags, locals) = crate::sema::check_with_locals(&prog);
+    let (sema_diags, mut locals) = crate::sema::check_with_locals(&prog);
     diags.extend(sema_diags);
+    let mut fence_extras = CodeFenceExtras::default();
+    collect_code_fence_extras(&tokens, &mut fence_extras, 0);
+    merge_local_syms(&mut locals, &fence_extras.locals);
     let mut idents: Vec<(String, Span)> = tokens
         .iter()
         .filter_map(|t| match &t.tok {
@@ -622,11 +707,25 @@ pub fn analyze(src: &str) -> Doc {
         }));
         paths.extend(qualified_paths(group));
     }
+    // code 原始围栏内嵌 lx 代码及其中的 ui/xml 插值同样参与符号索引。
+    idents.extend(fence_extras.tokens.iter().filter_map(|t| match &t.tok {
+        Tok::Ident(s) => Some((s.clone(), t.span)),
+        _ => None,
+    }));
+    paths.extend(qualified_paths(&fence_extras.tokens));
+    for group in &template_inner_token_groups(&fence_extras.tokens) {
+        idents.extend(group.iter().filter_map(|t| match &t.tok {
+            Tok::Ident(s) => Some((s.clone(), t.span)),
+            _ => None,
+        }));
+        paths.extend(qualified_paths(group));
+    }
     idents.sort_by_key(|(_, sp)| (sp.start, sp.end));
     paths.sort_by_key(|p| p.span.start);
     let syms = scan_symbols(src, &tokens);
     let mut imports = Vec::new();
     collect_uses(&prog.items, &mut imports);
+    imports.extend(fence_extras.imports);
     Doc {
         text: src.to_string(),
         version: 0,
@@ -636,6 +735,7 @@ pub fn analyze(src: &str) -> Doc {
         paths,
         imports,
         locals,
+        code_locals: fence_extras.locals,
         starts: line_starts(src),
     }
 }
@@ -690,6 +790,7 @@ fn config_analyze(src: &str) -> Doc {
         paths: Vec::new(),
         imports: Vec::new(),
         locals: crate::sema::LocalSyms::default(),
+        code_locals: crate::sema::LocalSyms::default(),
         starts: line_starts(src),
     }
 }
@@ -1742,7 +1843,8 @@ impl Server {
                 inner: self.resolver.as_ref(),
                 docs: &self.docs,
             };
-            let (diags, locals) = expanded_analysis(&text, &path, &overlay);
+            let (diags, mut locals) = expanded_analysis(&text, &path, &overlay);
+            merge_local_syms(&mut locals, &doc.code_locals);
             doc.diags = diags;
             doc.locals = locals;
             edited_path = Some(path);
@@ -4338,6 +4440,46 @@ mod tests {
             .unwrap_or(-1);
         assert_eq!(ch, attr_n as i64, "hover range 应落在插值内光标处的标识符");
     }
+    /// `code` 原始围栏内嵌 lx 代码（及其 `ui` 模板 `${…}` 插值）里的局部量：
+    /// hover 显示推断类型、跳转回到内嵌代码里的声明行，不能被外层文档分析吞掉。
+    #[test]
+    fn code_dsl_nested_ui_interp_definition_and_hover() {
+        let src = r#"fn main() {
+    let demo = code```
+        fn demo_fn(s: i32): i32 {
+            let x = s + 1
+            let w = ui`<text>${x}</text>`
+            return x
+        }
+    ```
+}
+"#;
+        let uri = "file:///code_dsl_ui_interp.lx";
+        let mut srv = Server::new();
+        open_at(&mut srv, uri, src);
+        let interp_line = src.lines().nth(4).unwrap();
+        let interp_x = (interp_line.find("${x}").unwrap() + 2) as u32;
+        let h = hover_value(srv.handle(&pos_at(uri, 4, "textDocument/hover", 4, interp_x)));
+        assert!(
+            h.contains("x: i32"),
+            "code 围栏内 ui 插值里的 x 应显示类型：{h}"
+        );
+        let (_, ln) =
+            definition_loc(srv.handle(&pos_at(uri, 4, "textDocument/definition", 4, interp_x)));
+        assert_eq!(ln, 3, "ui 插值里的 x 应跳到 code 围栏内 let x 声明行");
+
+        let use_line = src.lines().nth(3).unwrap();
+        let use_s = use_line.find("s +").unwrap() as u32;
+        let h = hover_value(srv.handle(&pos_at(uri, 3, "textDocument/hover", 3, use_s)));
+        assert!(
+            h.contains("s: i32"),
+            "code 围栏内局部引用 s 应显示类型：{h}"
+        );
+        let (_, ln) =
+            definition_loc(srv.handle(&pos_at(uri, 3, "textDocument/definition", 3, use_s)));
+        assert_eq!(ln, 2, "code 围栏内的 s 应跳到 demo_fn 形参声明行");
+    }
+
     fn open_at_reply(srv: &mut Server, uri: &str, version: i64, src: &str) -> Reply {
         let params = Json::obj(vec![(
             "textDocument",

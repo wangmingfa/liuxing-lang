@@ -42,7 +42,8 @@ pub copy struct Token {
     pub text: str,
 }
 
-/// 跨行语法状态：块注释嵌套深度、是否在三引号串/模板串/属性内及其深度。
+/// 跨行语法状态：块注释嵌套深度、是否在三引号串/模板串/属性内及其深度；
+/// `raw_fence` > 0 表示在 `code` 基座原始反引号围栏内（值为开围栏反引号数）。
 #[derive(Hot)]
 pub copy struct SyntaxState {
     pub block_depth: i32,
@@ -53,10 +54,11 @@ pub copy struct SyntaxState {
     pub dsl: bool,
     pub dsl_in_tag: bool,
     pub dsl_quote: u8,
+    pub raw_fence: i32,
 }
 
 pub fn syntax_state_new(): SyntaxState {
-    return SyntaxState { block_depth: 0i32, triple: false, tmpl: false, tmpl_depth: 0i32, attr_depth: 0i32, dsl: false, dsl_in_tag: false, dsl_quote: 0u8 }
+    return SyntaxState { block_depth: 0i32, triple: false, tmpl: false, tmpl_depth: 0i32, attr_depth: 0i32, dsl: false, dsl_in_tag: false, dsl_quote: 0u8, raw_fence: 0i32 }
 }
 
 fn utf8_width(b: u8): usize {
@@ -513,6 +515,59 @@ fn lex_dsl_literal(line: str, from: usize, n: usize, st: &mut SyntaxState, token
     return j
 }
 
+/// 在 `line[from..n]` 中找第一个长度达到 `fence` 的连续反引号串。
+/// 返回 `(是否找到, 起始位置, 长度)`；未找到时起始位置为 n、长度为 0。
+fn raw_fence_close(line: str, from: usize, n: usize, fence: i32): (bool, usize, usize) {
+    let mut j = from
+    let need = fence as usize
+    while j < n {
+        if line[j] == 96u8 {
+            let s = j
+            while j < n && line[j] == 96u8 {
+                j = j + 1
+            }
+            if j - s >= need {
+                return (true, s, j - s)
+            }
+        } else {
+            j = j + 1
+        }
+    }
+    return (false, n, 0usize)
+}
+
+fn reset_inner_syntax(st: &mut SyntaxState) {
+    st.block_depth = 0
+    st.triple = false
+    st.tmpl = false
+    st.tmpl_depth = 0
+    st.attr_depth = 0
+    st.dsl = false
+    st.dsl_in_tag = false
+    st.dsl_quote = 0u8
+}
+
+/// 扫描 `code` 原始围栏内的一行：内容按 LX 代码着色（嵌套 `ui`/`xml` 模板继续走 DSL 高亮），
+/// 遇到不短于开围栏的连续反引号时退出围栏，并继续把同行剩余部分按外层 LX 代码切分。
+fn lex_raw_fence_line(line: str, from: usize, n: usize, st: &mut SyntaxState, tokens: &mut Vec<Token>): usize {
+    let (closed, pos, run) = raw_fence_close(line, from, n, st.raw_fence)
+    if closed {
+        if pos > from {
+            lex_code_regular(line, from, pos, &mut * st, &mut * tokens, false)
+        }
+        push(&mut * tokens, TokenKind::StringLit, pos, pos + run, line)
+        let after = pos + run
+        st.raw_fence = 0
+        reset_inner_syntax(&mut * st)
+        if after < n {
+            lex_code_regular(line, after, n, &mut * st, &mut * tokens, true)
+        }
+        return n
+    }
+    lex_code_regular(line, from, n, &mut * st, &mut * tokens, false)
+    return n
+}
+
 /// 从 `from` 起扫描模板串剩余部分（普通模板或 `ui` / `xml` DSL 模板），返回闭合反引号之后的位置；
 /// 行内未闭合时返回 n 并保留跨行状态。
 fn lex_template_body(line: str, from: usize, n: usize, st: &mut SyntaxState, tokens: &mut Vec<Token>): usize {
@@ -582,7 +637,18 @@ fn lex_template_body(line: str, from: usize, n: usize, st: &mut SyntaxState, tok
 pub fn tokenize_line_in(line: str, st: &mut SyntaxState): Vec<Token> {
     let mut tokens: Vec<Token> = Vec::new()
     let n = line.len()
-    let mut i = 0usize
+    if st.raw_fence > 0 {
+        lex_raw_fence_line(line, 0usize, n, st, &mut tokens)
+        return tokens
+    }
+    lex_code_regular(line, 0usize, n, st, &mut tokens, true)
+    return tokens
+}
+
+/// 普通 LX 代码切分（`allow_raw_open` 为 false 时用于原始围栏内部，不再识别新的 raw 开围栏）。
+/// 返回时 `tokens` 追加完 `line[from..n]` 的全部 token。
+fn lex_code_regular(line: str, from: usize, n: usize, st: &mut SyntaxState, tokens: &mut Vec<Token>, allow_raw_open: bool) {
+    let mut i = from
     // 1) 延续态：嵌套块注释
     while st.block_depth > 0 && i < n {
         if line[i] == 47u8 && i + 1 < n && line[i + 1] == 42u8 {
@@ -597,12 +663,12 @@ pub fn tokenize_line_in(line: str, st: &mut SyntaxState): Vec<Token> {
             while i < n && !(line[i] == 42u8 && i + 1 < n && line[i + 1] == 47u8) && !(line[i] == 47u8 && i + 1 < n && line[i + 1] == 42u8) {
                 i = i + 1
             }
-            push(&mut tokens, TokenKind::Comment, start, i, line)
+            push(&mut * tokens, TokenKind::Comment, start, i, line)
         }
     }
     // 2) 延续态：三引号串
     if st.triple {
-        let start = 0usize
+        let start = i
         let mut j = i
         let mut closed = false
         while j < n {
@@ -614,36 +680,36 @@ pub fn tokenize_line_in(line: str, st: &mut SyntaxState): Vec<Token> {
             j = j + 1
         }
         if closed {
-            push(&mut tokens, TokenKind::StringLit, start, j, line)
+            push(&mut * tokens, TokenKind::StringLit, start, j, line)
             st.triple = false
             i = j
         } else {
-            push(&mut tokens, TokenKind::StringLit, start, n, line)
+            push(&mut * tokens, TokenKind::StringLit, start, n, line)
             i = n
         }
-        return tokens
+        return
     }
     // 3) 延续态：模板串（含 ui/xml DSL 模板）
     if st.tmpl {
-        let end = lex_template_body(line, 0usize, n, &mut * st, &mut tokens)
+        let end = lex_template_body(line, i, n, &mut * st, &mut * tokens)
         if end >= n {
-            return tokens
+            return
         }
         i = end
     }
     // 4) 延续态：属性
     if st.attr_depth > 0 {
         let k = scan_attr(line, i)
-        push(&mut tokens, TokenKind::Decorator, 0usize, k, line)
+        push(&mut * tokens, TokenKind::Decorator, i, k, line)
         if k < n {
             st.attr_depth = 0
             i = k
         } else {
             i = n
         }
-        return tokens
+        return
     }
-    // 5) 常规模式
+    // 5) 常规模式（后续全部替换 tokens 引用）
     while i < n {
         let b = line[i]
         if b == 32u8 || b == 9u8 {
@@ -651,13 +717,13 @@ pub fn tokenize_line_in(line: str, st: &mut SyntaxState): Vec<Token> {
             while i < n && (line[i] == 32u8 || line[i] == 9u8) {
                 i = i + 1
             }
-            push(&mut tokens, TokenKind::Whitespace, start, i, line)
+            push(&mut * tokens, TokenKind::Whitespace, start, i, line)
         } else if b == 47u8 && i + 1 < n && line[i + 1] == 47u8 {
             // `///` / `//!` 文档注释按文档着色，其余行注释。
             // 行尾正好是 `//` 时没有第三个字符，不能越界读取 `line[i + 2]`。
             let is_doc = i + 2 < n && (line[i + 2] == 47u8 || line[i + 2] == 33u8)
             let kind = if is_doc { TokenKind::DocComment } else { TokenKind::Comment }
-            push(&mut tokens, kind, i, n, line)
+            push(&mut * tokens, kind, i, n, line)
             i = n
         } else if b == 47u8 && i + 1 < n && line[i + 1] == 42u8 {
             st.block_depth = 1
@@ -674,7 +740,7 @@ pub fn tokenize_line_in(line: str, st: &mut SyntaxState): Vec<Token> {
                     i = i + 1
                 }
             }
-            push(&mut tokens, TokenKind::Comment, start, i, line)
+            push(&mut * tokens, TokenKind::Comment, start, i, line)
         } else if b == 35u8 && i + 1 < n && (line[i + 1] == 91u8 || (line[i + 1] == 33u8 && i + 2 < n && line[i + 2] == 91u8)) {
             let start = i
             i = i + 2
@@ -694,7 +760,7 @@ pub fn tokenize_line_in(line: str, st: &mut SyntaxState): Vec<Token> {
                     i = i + 1
                 }
             }
-            push(&mut tokens, TokenKind::Decorator, start, i, line)
+            push(&mut * tokens, TokenKind::Decorator, start, i, line)
         } else if b == 34u8 && i + 2 < n && line[i + 1] == 34u8 && line[i + 2] == 34u8 {
             let start = i
             i = i + 3
@@ -712,30 +778,30 @@ pub fn tokenize_line_in(line: str, st: &mut SyntaxState): Vec<Token> {
             } else {
                 st.triple = true
             }
-            push(&mut tokens, TokenKind::StringLit, start, i, line)
+            push(&mut * tokens, TokenKind::StringLit, start, i, line)
         } else if b == 96u8 {
-            st.dsl = prev_is_dsl_prefix(&tokens, i)
+            st.dsl = prev_is_dsl_prefix(& * tokens, i)
             st.tmpl = true
             st.tmpl_depth = 0
             st.dsl_in_tag = false
             st.dsl_quote = 0u8
-            push(&mut tokens, TokenKind::StringLit, i, i + 1, line)
-            i = lex_template_body(line, i + 1, n, &mut * st, &mut tokens)
+            push(&mut * tokens, TokenKind::StringLit, i, i + 1, line)
+            i = lex_template_body(line, i + 1, n, &mut * st, &mut * tokens)
         } else if b == 34u8 {
             let start = i
             i = scan_quoted(line, i, 34u8)
-            push(&mut tokens, TokenKind::StringLit, start, i, line)
+            push(&mut * tokens, TokenKind::StringLit, start, i, line)
         } else if b == 39u8 {
             let start = i
             i = scan_quoted(line, i, 39u8)
-            push(&mut tokens, TokenKind::CharLit, start, i, line)
+            push(&mut * tokens, TokenKind::CharLit, start, i, line)
         } else if is_digit(b) {
             let start = i
             i = i + 1
             while i < n && (is_ident_continue(line[i]) || line[i] == 46u8) {
                 i = i + 1
             }
-            push(&mut tokens, TokenKind::Number, start, i, line)
+            push(&mut * tokens, TokenKind::Number, start, i, line)
         } else if is_ident_start(b) || b >= 128u8 {
             let start = i
             while i < n {
@@ -775,7 +841,23 @@ pub fn tokenize_line_in(line: str, st: &mut SyntaxState): Vec<Token> {
             else if is_type(word) { TokenKind::Type }
             else if after_fn || before_call { TokenKind::Function }
             else { TokenKind::Identifier }
-            push(&mut tokens, kind, start, i, line)
+            push(&mut * tokens, kind, start, i, line)
+            if allow_raw_open && i < n && line[i] == 96u8 && word != "_" && !is_keyword(word) {
+                let mut fence = 1usize
+                while i + fence < n && line[i + fence] == 96u8 {
+                    fence = fence + 1
+                }
+                if fence >= 3 {
+                    push(&mut * tokens, TokenKind::StringLit, i, i + fence, line)
+                    i = i + fence
+                    st.raw_fence = fence as i32
+                    reset_inner_syntax(&mut * st)
+                    if i < n {
+                        let _ = lex_raw_fence_line(line, i, n, &mut * st, &mut * tokens)
+                    }
+                    return
+                }
+            }
         } else {
             let start = i
             if b >= 128u8 {
@@ -789,10 +871,10 @@ pub fn tokenize_line_in(line: str, st: &mut SyntaxState): Vec<Token> {
                 i = i + 1
             }
             let kind = if b == 123u8 || b == 125u8 { TokenKind::Brace } else { TokenKind::Punctuation }
-            push(&mut tokens, kind, start, i, line)
+            push(&mut * tokens, kind, start, i, line)
         }
     }
-    return tokens
+    return
 }
 
 /// 无状态单行包装：不含跨行构造时使用（行为与旧版一致）。
