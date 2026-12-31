@@ -108,6 +108,7 @@ use @tab_bar::TAB_MENU_KIND_GROUP
 use @tab_bar::TAB_MENU_KIND_GROUP_OPEN
 use @tab_bar::TAB_MENU_KIND_SEARCH
 use @tab_bar::TAB_MENU_W
+use @quick_open_bridge::request_show
 use @palette::collect_files
 use @palette::command_ids
 use @palette::command_title
@@ -2306,6 +2307,49 @@ impl Editor {
             i = i + 1usize
         }
         return out
+    }
+
+    /// Go to File 悬浮面板默认列表（最近打开的文件）；供 app.lx 构造独立面板状态。
+    fn quick_open_recent_items(&self): Vec<str> {
+        return self.recent_file_items()
+    }
+
+    /// 打开 Go to File 悬浮面板采纳的路径（相对工作区或绝对路径），可选定位到行列（1-based）。
+    fn quick_open_accept_path(&mut self, chosen: str, line: i64, col: i64): bool {
+        let mut full = join_path(self.workspace.root, chosen)
+        if chosen.starts_with("/") {
+            full = chosen
+        }
+        let mut line_idx = 0usize
+        let mut col_idx = 0usize
+        if line > 0i64 {
+            line_idx = (line - 1i64) as usize
+        }
+        if col > 0i64 {
+            col_idx = (col - 1i64) as usize
+        }
+        let existing = self.find_tab(full)
+        if existing >= 0i64 {
+            let idx = existing as usize
+            let _ = self.switch_to(idx)
+            if line > 0i64 {
+                let _ = self.click_at(line_idx, col_idx)
+            }
+            return true
+        }
+        let doc = Document::from_file(full) or { {
+                self.status = "Open failed: " + e
+                return true
+            } }
+        {
+            let path_copy = doc.path
+            let _ = self.add_loaded(doc)
+            if line > 0i64 {
+                let _ = self.click_at(line_idx, col_idx)
+            }
+            self.status = "Opened " + path_copy
+            return true
+        }
     }
 
     /// 把当前活动文档的预览视图状态写回文档，供切换标签/关闭标签后恢复。
@@ -10711,7 +10755,9 @@ impl Editor {
             return true
         }
         if action == "quick_open" {
-            return self.open_quick_open()
+            // Go to File 迁移到独立悬浮面板：编辑器仅登记请求，由主窗口 tick 打开面板。
+            request_show()
+            return true
         }
         if action == "command_palette" {
             return self.open_command_palette()

@@ -1,0 +1,737 @@
+// Go to File 独立悬浮面板：自包含查询/过滤/选择状态与渲染，不借用主窗口 Editor；
+// 通过 @quick_open_bridge 把采纳/取消结果交回主窗口 tick。
+//
+// 面板本身是 lxui 独立 Surface（无边框、置顶、可移动、打开聚焦），主窗口继续负责
+// 编辑器文档/标签/焦点；输入法提交与键盘/鼠标事件全部走面板自己的 Surface 事件回调。
+
+use @palette::collect_files
+use @palette::file_basename
+use @palette::parse_file_query
+use @palette::rank_paths_indexed
+use @quick_open_bridge::request_cancel
+use @quick_open_bridge::request_open
+use @textfont::ui_text_size
+use @view::widgets::ellipsize_px
+use @view::widgets::file_palette_placeholder_row_widget
+use @view::widgets::file_palette_row_widget
+use @view::widgets::plain_span_widget
+use lxpf::input::EVENT_IME
+use lxpf::input::EVENT_KEY
+use lxpf::input::EVENT_MOUSE
+use lxpf::input::EVENT_SCROLL
+use lxpf::input::MOD_ALT
+use lxpf::input::MOD_CMD
+use lxpf::input::MOD_CTRL
+use lxpf::input::MOD_SHIFT
+use lxpf::input::MOUSE_BUTTON_LEFT
+use lxpf::input::MOUSE_DOWN
+use lxpf::input::MOUSE_DRAG
+use lxpf::input::MOUSE_MOVE
+use lxpf::input::MOUSE_UP
+use lxui::app_runtime::EventOutcome
+use lxui::app_runtime::HostEvent
+use lxui::app_runtime::TickResult
+use lxui::color::Color
+use lxui::form_control::input_box_selected
+use lxui::form_control::input_config_theme
+use lxui::font::text_width
+use lxui::layout::BuildCtx
+use lxui::style::Style
+use lxui::dsl::single
+use lxui::dsl::boxed
+use lxui::dsl::container
+use lxui::theme::Theme
+use lxui::theme::ThemeRuntime
+use lxui::widget::Widget
+
+pub const QO_PANEL_WIDTH: i32 = 520i32
+pub const QO_PANEL_HEIGHT: i32 = 470i32
+const QO_ROOT_PAD: f32 = 12.0f32
+const QO_HEADER_H: f32 = 18.0f32
+const QO_GAP: f32 = 6.0f32
+const QO_INPUT_H: f32 = 30.0f32
+const QO_INPUT_PAD_LEFT: f32 = 8.0f32
+const QO_ROW_SPAN: f32 = 28.0f32
+const QO_ROW_H: f32 = 22.0f32
+const QO_MAX_ROWS: usize = 14usize
+const QO_BLINK_MS: i64 = 530i64
+
+fn qo_rows_top(): f32 {
+    return QO_ROOT_PAD + QO_HEADER_H + QO_GAP + QO_INPUT_H + QO_GAP
+}
+
+fn qo_input_top(): f32 {
+    return QO_ROOT_PAD + QO_HEADER_H + QO_GAP
+}
+
+fn qo_visible_rows(height: f32): usize {
+    let avail = height - qo_rows_top() - QO_ROOT_PAD
+    if avail <= 0.0f32 {
+        return 1usize
+    }
+    let mut r = ((avail + QO_GAP + 0.01f32) / QO_ROW_SPAN) as usize
+    if r < 1usize {
+        r = 1usize
+    }
+    if r > QO_MAX_ROWS {
+        r = QO_MAX_ROWS
+    }
+    return r
+}
+
+fn qo_list_height(rows: usize): f32 {
+    if rows == 0usize {
+        return 0.0f32
+    }
+    return (rows as f32) * QO_ROW_SPAN - QO_GAP
+}
+
+fn qo_utf8_next(s: str, pos: usize): usize {
+    let len = s.len()
+    if pos >= len {
+        return len
+    }
+    let mut i = pos + 1usize
+    while i < len && (s[i] & 192u8) == 128u8 {
+        i = i + 1usize
+    }
+    return i
+}
+
+fn qo_utf8_prev(s: str, pos: usize): usize {
+    if pos == 0usize {
+        return 0usize
+    }
+    let mut i = pos - 1usize
+    while i > 0usize && (s[i] & 192u8) == 128u8 {
+        i = i - 1usize
+    }
+    return i
+}
+
+fn qo_clamp_byte(s: str, pos: usize): usize {
+    let len = s.len()
+    let mut p = pos
+    if p > len {
+        p = len
+    }
+    while p > 0usize && p < len && (s[p] & 192u8) == 128u8 {
+        p = p - 1usize
+    }
+    return p
+}
+
+fn qo_selection_range(s: &QuickOpenPanelState): (usize, usize) {
+    let q = s.query
+    let mut a = qo_clamp_byte(q, s.sel_anchor)
+    let mut b = qo_clamp_byte(q, s.caret)
+    if a > b {
+        let t = a
+        a = b
+        b = t
+    }
+    return (a, b)
+}
+
+#[derive(Hot)]
+pub struct QuickOpenPanelState {
+    pub root: str,
+    pub query: str,
+    pub caret: usize,
+    pub sel_anchor: usize,
+    pub caret_on: bool,
+    pub items: Vec<str>,
+    pub recent: Vec<str>,
+    pub all: Vec<str>,
+    pub all_low: Vec<str>,
+    pub all_base_low: Vec<str>,
+    pub selected: usize,
+    pub hover: i32,
+    pub scroll_row: usize,
+    pub clear_hover: bool,
+    pub input_dragging: bool,
+    pub last_blink_ms: i64,
+}
+
+pub fn new_quick_open_state(root: str, recent: Vec<str>): QuickOpenPanelState {
+    let all = collect_files(root, 1000usize)
+    let mut all_low: Vec<str> = Vec::new()
+    let mut all_base_low: Vec<str> = Vec::new()
+    let mut i = 0usize
+    while i < all.len() {
+        let low = all[i].to_lower()
+        all_low.push(low)
+        all_base_low.push(file_basename(low))
+        i = i + 1usize
+    }
+    let mut s = QuickOpenPanelState {
+        root: root,
+        query: "",
+        caret: 0usize,
+        sel_anchor: 0usize,
+        caret_on: true,
+        items: Vec::new(),
+        recent: recent,
+        all: all,
+        all_low: all_low,
+        all_base_low: all_base_low,
+        selected: 0usize,
+        hover: -1i32,
+        scroll_row: 0usize,
+        clear_hover: false,
+        input_dragging: false,
+        last_blink_ms: 0i64,
+    }
+    quick_open_refresh(&mut s)
+    return s
+}
+
+fn quick_open_refresh(s: &mut QuickOpenPanelState) {
+    let q = s.query
+    let fq = parse_file_query(q)
+    let mut items: Vec<str> = Vec::new()
+    if fq.text.trim().len() == 0usize {
+        let mut i = 0usize
+        while i < s.recent.len() {
+            items.push(s.recent[i])
+            i = i + 1usize
+        }
+        if items.len() == 0usize {
+            let mut ai = 0usize
+            while ai < s.all.len() && items.len() < 200usize {
+                items.push(s.all[ai])
+                ai = ai + 1usize
+            }
+        }
+    } else {
+        items = rank_paths_indexed(&s.all, &s.all_low, &s.all_base_low, q, 200usize)
+    }
+    s.items = items
+    s.scroll_row = 0usize
+    let n = s.items.len()
+    if n == 0usize {
+        s.selected = 0usize
+    } else if s.selected >= n {
+        s.selected = n - 1usize
+    }
+    s.hover = -1i32
+    s.caret_on = true
+}
+
+fn quick_open_scroll_start(s: &QuickOpenPanelState, vis: usize): usize {
+    let n = s.items.len()
+    if n == 0usize {
+        return 0usize
+    }
+    let max_start = if n > vis { n - vis } else { 0usize }
+    let mut start = s.scroll_row
+    if start > max_start {
+        start = max_start
+    }
+    if s.selected < start {
+        start = s.selected
+    } else if s.selected >= start + vis {
+        start = s.selected + 1usize - vis
+    }
+    if start > max_start {
+        start = max_start
+    }
+    return start
+}
+
+fn quick_open_ensure_visible(s: &mut QuickOpenPanelState, vis: usize) {
+    let n = s.items.len()
+    if n == 0usize {
+        s.scroll_row = 0usize
+        return
+    }
+    let max_start = if n > vis { n - vis } else { 0usize }
+    let mut start = s.scroll_row
+    if start > max_start {
+        start = max_start
+    }
+    if s.selected < start {
+        start = s.selected
+    } else if s.selected >= start + vis {
+        start = s.selected + 1usize - vis
+    }
+    if start > max_start {
+        start = max_start
+    }
+    s.scroll_row = start
+}
+
+fn quick_open_set_caret(s: &mut QuickOpenPanelState, pos: usize, extend: bool) {
+    let q = s.query
+    let p = qo_clamp_byte(q, pos)
+    if extend {
+        if s.sel_anchor == s.caret {
+            s.sel_anchor = s.caret
+        }
+    } else {
+        s.sel_anchor = p
+    }
+    s.caret = p
+    s.caret_on = true
+}
+
+fn quick_open_type_text(s: &mut QuickOpenPanelState, text: str): bool {
+    if text.len() == 0usize {
+        return false
+    }
+    let (a, b) = qo_selection_range(& * s)
+    let q = s.query
+    let next = q[..a] + text + q[b..]
+    s.query = next
+    s.caret = a + text.len()
+    s.sel_anchor = s.caret
+    s.selected = 0usize
+    quick_open_refresh(&mut * s)
+    return true
+}
+
+fn quick_open_backspace(s: &mut QuickOpenPanelState): bool {
+    let (a, b) = qo_selection_range(& * s)
+    let q = s.query
+    if a != b {
+        let next = q[..a] + q[b..]
+        s.query = next
+        s.caret = a
+        s.sel_anchor = a
+        quick_open_refresh(&mut * s)
+        return true
+    }
+    if a == 0usize {
+        return false
+    }
+    let from = qo_utf8_prev(q, a)
+    let next = q[..from] + q[a..]
+    s.query = next
+    s.caret = from
+    s.sel_anchor = from
+    quick_open_refresh(&mut * s)
+    return true
+}
+
+fn quick_open_delete_forward(s: &mut QuickOpenPanelState): bool {
+    let (a, b) = qo_selection_range(& * s)
+    let q = s.query
+    if a != b {
+        let next = q[..a] + q[b..]
+        s.query = next
+        s.caret = a
+        s.sel_anchor = a
+        quick_open_refresh(&mut * s)
+        return true
+    }
+    if a >= q.len() {
+        return false
+    }
+    let to = qo_utf8_next(q, a)
+    let next = q[..a] + q[to..]
+    s.query = next
+    s.caret = a
+    s.sel_anchor = a
+    quick_open_refresh(&mut * s)
+    return true
+}
+
+fn quick_open_delete_all(s: &mut QuickOpenPanelState): bool {
+    if s.query.len() == 0usize && s.caret == 0usize && s.sel_anchor == 0usize {
+        return false
+    }
+    s.query = ""
+    s.caret = 0usize
+    s.sel_anchor = 0usize
+    s.selected = 0usize
+    quick_open_refresh(&mut * s)
+    return true
+}
+
+fn quick_open_move_selection(s: &mut QuickOpenPanelState, delta: i64, vis: usize): bool {
+    let n = s.items.len()
+    if n == 0usize {
+        return false
+    }
+    let mut next = (s.selected as i64) + delta
+    if next < 0i64 {
+        next = 0i64
+    }
+    if next >= n as i64 {
+        next = n as i64 - 1i64
+    }
+    let ni = next as usize
+    if ni == s.selected {
+        return false
+    }
+    s.selected = ni
+    quick_open_ensure_visible(s, vis)
+    return true
+}
+
+fn quick_open_accept(s: &mut QuickOpenPanelState): bool {
+    if s.selected >= s.items.len() {
+        request_cancel()
+        return true
+    }
+    let chosen = s.items[s.selected]
+    let fq = parse_file_query(s.query)
+    request_open(chosen, fq.line, fq.col)
+    return true
+}
+
+fn qo_input_x(width: f32): f32 {
+    return QO_ROOT_PAD + QO_INPUT_PAD_LEFT
+}
+
+fn qo_clear_hit(s: &QuickOpenPanelState, width: f32, x: f32, y: f32): bool {
+    if s.query.len() == 0usize {
+        return false
+    }
+    let left = QO_ROOT_PAD
+    let right = width - QO_ROOT_PAD
+    let top = qo_input_top()
+    return x >= right - 28.0f32 && x <= right - 2.0f32 && y >= top && y <= top + QO_INPUT_H
+}
+
+fn qo_input_hit(width: f32, x: f32, y: f32): bool {
+    let left = QO_ROOT_PAD
+    let right = width - QO_ROOT_PAD
+    let top = qo_input_top()
+    return x >= left && x <= right && y >= top - 2.0f32 && y <= top + QO_INPUT_H + 1.0f32
+}
+
+fn qo_caret_at_x(s: &QuickOpenPanelState, x: f32): usize {
+    let q = s.query
+    let qfs = ui_text_size(14.0f32)
+    let dx = x - qo_input_x(1.0f32)
+    if dx <= 0.0f32 || qfs <= 0.0f32 {
+        return 0usize
+    }
+    let mut prev = 0usize
+    let mut prev_w = 0.0f32
+    let mut cur = 0usize
+    while cur < q.len() {
+        let nxt = qo_utf8_next(q, cur)
+        let next_w = text_width(q[..nxt], qfs, 1.0f32)
+        let mid = (prev_w + next_w) * 0.5f32
+        if dx < mid {
+            return prev
+        }
+        prev = nxt
+        prev_w = next_w
+        cur = nxt
+    }
+    return q.len()
+}
+
+fn qo_row_at(s: &QuickOpenPanelState, width: f32, height: f32, x: f32, y: f32): i32 {
+    let n = s.items.len()
+    if n == 0usize {
+        return -1i32
+    }
+    let left = QO_ROOT_PAD
+    let right = width - QO_ROOT_PAD
+    if x < left || x >= right {
+        return -1i32
+    }
+    let rows_top = qo_rows_top()
+    let vis = qo_visible_rows(height)
+    let list_h = qo_list_height(vis)
+    if y < rows_top || y >= rows_top + list_h {
+        return -1i32
+    }
+    let rel = y - rows_top
+    let slot = (rel / QO_ROW_SPAN) as usize
+    if slot >= vis {
+        return -1i32
+    }
+    let in_row = rel - (slot as f32) * QO_ROW_SPAN
+    if in_row >= QO_ROW_H {
+        return -1i32
+    }
+    let start = quick_open_scroll_start(& * s, vis)
+    let idx = start + slot
+    if idx >= n {
+        return -1i32
+    }
+    return idx as i32
+}
+
+fn quick_input_widget(s: &QuickOpenPanelState, theme: &Theme): Widget {
+    let qfs = ui_text_size(14.0f32)
+    let mut cfg = input_config_theme(theme)
+    cfg.clearable = true
+    cfg.clear_visible = s.query.len() > 0usize
+    cfg.w = 0.0f32
+    cfg.h = QO_INPUT_H
+    cfg.radius = 4.0f32
+    cfg.border_w = 1.0f32
+    cfg.pad_left = QO_INPUT_PAD_LEFT
+    cfg.pad_right = 8.0f32
+    cfg.gap = 0.0f32
+    cfg.font_size = qfs
+    cfg.bg = theme.muted
+    cfg.hover_bg = theme.muted
+    cfg.focus_bg = theme.muted
+    cfg.border = theme.foreground.alpha(0.10f32)
+    cfg.hover_border = theme.foreground.alpha(0.16f32)
+    cfg.focus_border = theme.accent
+    cfg.text_color = theme.foreground
+    cfg.placeholder_color = theme.muted_foreground.alpha(0.70f32)
+    let q = s.query
+    let (a, b) = qo_selection_range(& * s)
+    let box_w = input_box_selected(&cfg, q, "Search files by name", "", false, true, a, b, s.clear_hover)
+    let cb = qo_clamp_byte(q, s.caret)
+    let caret_x = cfg.pad_left + text_width(q[..cb], qfs, 1.0f32)
+    let caret_top = (QO_INPUT_H - qfs) * 0.5f32
+    let mut caret_bg = theme.foreground
+    if !s.caret_on {
+        caret_bg = theme.foreground.alpha(0.0f32)
+    }
+    let mut stack_kids: Vec<Widget> = Vec::new()
+    stack_kids.push(box_w)
+    stack_kids.push(single(ui`
+        <boxed absolute left="${caret_x}" top="${caret_top}" w="1" h="${qfs}" bg="${caret_bg}"/>
+    `))
+    return single(ui`
+        <container direction="stack" w_fill h="${QO_INPUT_H}" gap="0">...${stack_kids}</container>
+    `)
+}
+
+pub fn build_view(ctx: &mut BuildCtx, s: &mut QuickOpenPanelState, rt: &mut ThemeRuntime): Widget {
+    let theme = rt.theme
+    let width = ctx.width
+    let height = ctx.height
+    let pw = width - QO_ROOT_PAD * 2.0f32
+    let n = s.items.len()
+    let title = "Go to File"
+    let mut header = title + "  ·  " + to_string(n as i64) + " results"
+    if parse_file_query(s.query).text.trim().len() == 0usize {
+        header = title + "  ·  Recent files (" + to_string(n as i64) + ")"
+    }
+    let header_shown = ellipsize_px(header, pw, ui_text_size(12.0f32))
+    let mut kids: Vec<Widget> = Vec::new()
+    let mut hkids: Vec<Widget> = Vec::new()
+    hkids.push(plain_span_widget(header_shown, theme.muted_foreground, 12.0f32))
+    kids.push(single(ui`
+        <container direction="row" w_fill h="${QO_HEADER_H}" items_center>...${hkids}</container>
+    `))
+    kids.push(quick_input_widget(& * s, &theme))
+
+    let vis = qo_visible_rows(height)
+    let start = quick_open_scroll_start(& * s, vis)
+    let row_w = width - 42.0f32
+    let mut list_kids: Vec<Widget> = Vec::new()
+    let mut slot = 0usize
+    while slot < vis {
+        let idx = start + slot
+        let mut slot_kids: Vec<Widget> = Vec::new()
+        if idx < n {
+            let item = s.items[idx]
+            let selected = idx == s.selected
+            let hovered = s.hover == idx as i32
+            slot_kids.push(file_palette_row_widget(item, s.query, selected, hovered, &theme, row_w))
+        } else {
+            let mut empty_label = ""
+            if n == 0usize && slot == 0usize {
+                empty_label = "No matches"
+            }
+            slot_kids.push(file_palette_placeholder_row_widget(empty_label, &theme, row_w))
+        }
+        list_kids.push(single(ui`
+            <container direction="column" w_fill h="${QO_ROW_SPAN}" p="0" gap="0">...${slot_kids}</container>
+        `))
+        slot = slot + 1usize
+    }
+    let list_h = qo_list_height(vis)
+    kids.push(single(ui`
+        <container direction="column" w_fill h="${list_h}" p="0" gap="0">...${list_kids}</container>
+    `))
+    return Widget::container(Style::column()
+            .w(width)
+            .h(height)
+            .p(QO_ROOT_PAD)
+            .gap(QO_GAP)
+            .bg(theme.background), kids)
+}
+
+pub fn on_event(s: &mut QuickOpenPanelState, ev: &HostEvent): EventOutcome {
+    let kind = ev.kind
+    let width = ev.width
+    let height = ev.height
+    if width <= 0.0f32 || height <= 0.0f32 {
+        return EventOutcome { redraw: false, quit: false }
+    }
+    let vis = qo_visible_rows(height)
+    if kind == EVENT_KEY {
+        let code = ev.key
+        let mods = ev.modifiers
+        let shift = (mods & MOD_SHIFT) != 0
+        let ctrl = (mods & MOD_CTRL) != 0
+        let alt = (mods & MOD_ALT) != 0
+        let cmd = (mods & MOD_CMD) != 0
+        s.caret_on = true
+        s.last_blink_ms = 0i64
+        if code == 53 {
+            request_cancel()
+            return EventOutcome { redraw: false, quit: true }
+        }
+        if code == 36 || code == 76 {
+            let _ = quick_open_accept(&mut * s)
+            return EventOutcome { redraw: false, quit: true }
+        }
+        if code == 126 {
+            return EventOutcome { redraw: quick_open_move_selection(&mut * s, -1i64, vis), quit: false }
+        }
+        if code == 125 {
+            return EventOutcome { redraw: quick_open_move_selection(&mut * s, 1i64, vis), quit: false }
+        }
+        if code == 116 {
+            return EventOutcome { redraw: quick_open_move_selection(&mut * s, -(vis as i64), vis), quit: false }
+        }
+        if code == 121 {
+            return EventOutcome { redraw: quick_open_move_selection(&mut * s, vis as i64, vis), quit: false }
+        }
+        if code == 123 {
+            let old = s.caret
+            let np = qo_utf8_prev(s.query, s.caret)
+            quick_open_set_caret(&mut * s, np, shift)
+            return EventOutcome { redraw: old != s.caret || shift, quit: false }
+        }
+        if code == 124 {
+            let old = s.caret
+            let np = qo_utf8_next(s.query, s.caret)
+            quick_open_set_caret(&mut * s, np, shift)
+            return EventOutcome { redraw: old != s.caret || shift, quit: false }
+        }
+        if code == 115 {
+            quick_open_set_caret(&mut * s, 0usize, shift)
+            return EventOutcome { redraw: true, quit: false }
+        }
+        if code == 119 {
+            let len = s.query.len()
+            quick_open_set_caret(&mut * s, len, shift)
+            return EventOutcome { redraw: true, quit: false }
+        }
+        if code == 51 {
+            if cmd || ctrl {
+                return EventOutcome { redraw: quick_open_delete_all(&mut * s), quit: false }
+            }
+            return EventOutcome { redraw: quick_open_backspace(&mut * s), quit: false }
+        }
+        if code == 117 {
+            return EventOutcome { redraw: quick_open_delete_forward(&mut * s), quit: false }
+        }
+        if (cmd || ctrl) && code == 0 {
+            s.sel_anchor = 0usize
+            s.caret = s.query.len()
+            s.caret_on = true
+            return EventOutcome { redraw: true, quit: false }
+        }
+        if !cmd && !ctrl && !alt && code != 48 && ev.text.len() > 0usize {
+            return EventOutcome { redraw: quick_open_type_text(&mut * s, ev.text), quit: false }
+        }
+        return EventOutcome { redraw: false, quit: false }
+    }
+    if kind == EVENT_IME {
+        let mut did = false
+        if ev.commit.len() > 0usize {
+            did = quick_open_type_text(&mut * s, ev.commit)
+        }
+        return EventOutcome { redraw: did, quit: false }
+    }
+    if kind == EVENT_SCROLL {
+        let n = s.items.len()
+        if n == 0usize {
+            return EventOutcome { redraw: false, quit: false }
+        }
+        let max_start = if n > vis { n - vis } else { 0usize }
+        let mut start = s.scroll_row
+        if ev.scroll_dy < 0.0f32 {
+            start = start + 1usize
+        } else if ev.scroll_dy > 0.0f32 && start > 0usize {
+            start = start - 1usize
+        }
+        if start > max_start {
+            start = max_start
+        }
+        if start == s.scroll_row {
+            return EventOutcome { redraw: false, quit: false }
+        }
+        s.scroll_row = start
+        return EventOutcome { redraw: true, quit: false }
+    }
+    if kind == EVENT_MOUSE {
+        let mk = ev.mouse_kind
+        let mx = ev.mouse_x
+        let my = ev.mouse_y
+        if mk == MOUSE_MOVE {
+            let mut changed = false
+            let ch = qo_clear_hit(& * s, width, mx, my)
+            if ch != s.clear_hover {
+                s.clear_hover = ch
+                changed = true
+            }
+            let hov = qo_row_at(& * s, width, height, mx, my)
+            if hov != s.hover {
+                s.hover = hov
+                changed = true
+            }
+            return EventOutcome { redraw: changed, quit: false }
+        }
+        if mk == MOUSE_DOWN && ev.mouse_button == MOUSE_BUTTON_LEFT {
+            if qo_clear_hit(& * s, width, mx, my) {
+                return EventOutcome { redraw: quick_open_delete_all(&mut * s), quit: false }
+            }
+            if qo_input_hit(width, mx, my) {
+                s.input_dragging = true
+                let pos = qo_caret_at_x(& * s, mx)
+                let shift = (ev.modifiers & MOD_SHIFT) != 0
+                quick_open_set_caret(&mut * s, pos, shift)
+                return EventOutcome { redraw: true, quit: false }
+            }
+            let row = qo_row_at(& * s, width, height, mx, my)
+            if row >= 0i32 {
+                s.selected = row as usize
+                let _ = quick_open_accept(&mut * s)
+                return EventOutcome { redraw: false, quit: true }
+            }
+            return EventOutcome { redraw: false, quit: false }
+        }
+        if mk == MOUSE_DRAG && s.input_dragging {
+            let pos = qo_caret_at_x(& * s, mx)
+            let old = s.caret
+            s.caret = pos
+            s.caret_on = true
+            s.input_dragging = s.input_dragging
+            return EventOutcome { redraw: pos != old, quit: false }
+        }
+        if mk == MOUSE_UP {
+            s.input_dragging = false
+            return EventOutcome { redraw: false, quit: false }
+        }
+    }
+    return EventOutcome { redraw: false, quit: false }
+}
+
+pub fn on_tick(s: &mut QuickOpenPanelState, now_ms: i64): TickResult {
+    if s.last_blink_ms == 0i64 {
+        s.last_blink_ms = now_ms
+        return TickResult { redraw: false, quit: false, wait_ms: 16 }
+    }
+    if now_ms - s.last_blink_ms >= QO_BLINK_MS {
+        s.last_blink_ms = now_ms
+        s.caret_on = !s.caret_on
+        return TickResult { redraw: true, quit: false, wait_ms: 16 }
+    }
+    let elapsed = now_ms - s.last_blink_ms
+    let mut wait = 16i32
+    if elapsed >= 0i64 && elapsed < QO_BLINK_MS {
+        let left = (QO_BLINK_MS - elapsed) as i32
+        if left < wait {
+            wait = left
+        }
+    }
+    return TickResult { redraw: false, quit: false, wait_ms: wait }
+}

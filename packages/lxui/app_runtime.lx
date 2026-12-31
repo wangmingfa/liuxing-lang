@@ -108,6 +108,7 @@ use lxpf::window::window_focus
 use lxpf::window::window_height
 use lxpf::window::window_hide
 use lxpf::window::window_is_active
+use lxpf::window::window_has_focus
 use lxpf::window::window_is_visible
 use lxpf::window::window_main
 use lxpf::window::window_scale
@@ -803,8 +804,15 @@ pub fn close_floating_panel(handle: FloatingPanelHandle): bool {
     }
     p.closed = true
     if p.window != null {
+        let had_focus = window_has_focus(p.window) != 0
         let _ = window_destroy(p.window)
         p.window = null
+        if had_focus {
+            let main_w = window_main()
+            if main_w != null {
+                let _ = window_focus(main_w)
+            }
+        }
     }
     return true
 }
@@ -1663,8 +1671,15 @@ fn floating_panel_close_at(idx: i32) {
     }
     p.closed = true
     if p.window != null {
+        let had_focus = window_has_focus(p.window) != 0
         let _ = window_destroy(p.window)
         p.window = null
+        if had_focus {
+            let main_w = window_main()
+            if main_w != null {
+                let _ = window_focus(main_w)
+            }
+        }
     }
 }
 

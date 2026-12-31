@@ -1809,7 +1809,8 @@ fn check_palette() {
     assert(ed.key_escape())
     assert(ed.palette_kind == PALETTE_NONE)
     // 面板打开时普通文本只进查询框，不改文档。
-    assert(ed.shortcut(true, false, 'p'))
+    // （Cmd+P 已迁移到独立悬浮 Go to File 面板；这里保留旧中心浮层输入路由回归，直接打开旧浮层。）
+    assert(ed.open_quick_open())
     assert(handle_key_event(&mut ed, 0, false, false, false, false, "palette"))
     assert(ed.palette_query == "palette" && ed.docs[0].text() == "abc")
     assert(ed.shortcut(true, false, 'p'))
