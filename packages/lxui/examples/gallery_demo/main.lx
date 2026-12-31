@@ -27,7 +27,10 @@ use lxui::hud::HUD_DEFAULT_LEFT
 use lxui::resource::request_window_drag
 use lxui::resource::take_window_drag_request
 use lxpf::window::window_set_movable_current
+use @lx_syntax::highlight_text
 use lxui::code_editor::CodeEditorColors
+use lxui::code_editor::CodeEditorProps
+use lxui::code_editor::code_editor
 use lxui::code_editor::code_editor_scrollbars
 use lxui::code_editor::CodeEditorMetrics
 use lxui::code_editor::code_editor_colors_theme
@@ -85,6 +88,7 @@ use lxui::font::grapheme_advance
 use lxui::font::set_text_mono_metrics
 use lxui::widget::TextSpan
 use lxui::widget::Widget
+use lxui::widget::spans_text
 use lxpf::font::font_destroy
 use lxpf::font::font_load
 use lxpf::font::font_load_system_family
@@ -116,6 +120,9 @@ let mut gallery_code_x: f32 = 0.0f32
 let mut gallery_code_y: f32 = 0.0f32
 let mut gallery_code_w: f32 = 0.0f32
 let mut gallery_code_h: f32 = 0.0f32
+/// 示例代码语法高亮缓存：按「item id + 明暗主题」缓存逐行 spans，避免每帧重复词法切分。
+let mut gallery_code_syntax_key: str = ""
+let mut gallery_code_syntax_lines: Vec<Vec<TextSpan>> = Vec::new()
 /// macOS 沉浸式标题栏交通灯占用的左上安全区；侧栏品牌区下移避让，避免重叠。
 const SIDEBAR_TOP_SAFE: f32 = 28.0f32
 const SIDEBAR_BRAND_H: f32 = 54.0f32
@@ -2086,6 +2093,53 @@ fn gallery_code_editor_visible_height(item: &GalleryItem): f32 {
     return gallery_code_editor_height(item)
 }
 
+fn gallery_code_theme_dark(t: &Theme): bool {
+    return t.background.r < 0.5f32
+}
+
+fn gallery_code_props_synced(v: &CodeEditorInteraction, item: &GalleryItem, t: &Theme): CodeEditorProps {
+    let mut props = v.build_props()
+    let dark = gallery_code_theme_dark(t)
+    let mut key = item.id + "|"
+    if dark {
+        key = key + "dark"
+    } else {
+        key = key + "light"
+    }
+    if key != gallery_code_syntax_key {
+        gallery_code_syntax_lines = highlight_text(item.code, dark)
+        gallery_code_syntax_key = key
+    }
+    let mut ri = 0usize
+    while ri < props.rows.len() {
+        let line_no = props.rows[ri].line
+        if line_no < gallery_code_syntax_lines.len() {
+            let mut spans: Vec<TextSpan> = Vec::new()
+            let src = &gallery_code_syntax_lines[line_no]
+            let mut joined = ""
+            let mut si = 0usize
+            while si < src.len() {
+                let sp = &src[si]
+                spans.push(TextSpan { text: sp.text, color: sp.color, bold: false, underline: false, background: None, italic: false, strike: false, kind: SpanKind::Code })
+                joined = joined + sp.text
+                si = si + 1usize
+            }
+            let mut plain = ""
+            plain = plain + props.rows[ri].text
+            if joined == plain {
+                props.rows[ri].spans = spans
+            }
+        }
+        ri = ri + 1usize
+    }
+    return props
+}
+
+fn gallery_code_editor_widget(v: &CodeEditorInteraction, item: &GalleryItem, t: &Theme): Widget {
+    let props = gallery_code_props_synced(v, item, t)
+    return code_editor(&props)
+}
+
 fn build_code_block(item: &GalleryItem, s: &GalleryState): Widget {
     return build_code_block_sized(item, s, 632.0f32, 1.0f32)
 }
@@ -2095,7 +2149,7 @@ fn build_code_block_sized(item: &GalleryItem, s: &GalleryState, code_w: f32, sca
     let copy_variant = if s.copy_copied { "success" } else { "default" }
     let copy_btn = with_size(state_button(Widget::button(copy_label, copy_variant), COPY_BTN_KEY, s), 72.0f32, 26.0f32)
     let header_right = Widget::row(10.0f32, 0.0f32, v2(
-            Widget::text(Style::default(), item.id, 11.0f32, c_muted()).mono(),
+            Widget::text(Style::default(), "LX", 11.0f32, c_muted()).mono(),
             copy_btn
         ))
     let header_row = Widget::container(Style::row().w_fill().justify_between().items_center(), v2(
@@ -2108,7 +2162,7 @@ fn build_code_block_sized(item: &GalleryItem, s: &GalleryState, code_w: f32, sca
     gallery_code_editor_sync(item, &t, code_w, code_h, scale)
     let code_widget = match gallery_code_ed {
         Some(v) => {
-            let mut cw = code_editor_interaction_widget(&v)
+            let mut cw = gallery_code_editor_widget(&v, item, &t)
             cw = cw.key(CODE_EDITOR_KEY)
             cw
         },
@@ -2971,6 +3025,31 @@ fn main() {
         // 示例代码块改用 lxui 代码编辑器控件：拖选跨行产生非空选区，且超长代码可滚动。
         let sel_item = item_at(item_index_of("button"))
         let _ = build_code_block(&sel_item, &state)
+        // 语法高亮：关键字/标识符/注释着色不同，逐行拼接仍与原文一致；代码块实际 props 带上 spans。
+        let hl_rows = highlight_text("let x = 42 // note\nfn main() {\n  return \"ok\"\n}", false)
+        assert(hl_rows.len() == 4usize)
+        assert(spans_text(&hl_rows[0]) == "let x = 42 // note")
+        let mut kw_col = Color::hex(0x000000u32)
+        let mut id_col = Color::hex(0x000000u32)
+        let mut si_hl = 0usize
+        while si_hl < hl_rows[0].len() {
+            let sp = &hl_rows[0][si_hl]
+            if sp.text == "let" { kw_col = sp.color }
+            if sp.text == "x" { id_col = sp.color }
+            si_hl = si_hl + 1usize
+        }
+        assert(color_differs(kw_col, id_col))
+        match gallery_code_ed {
+            Some(v) => {
+                let syn_props = gallery_code_props_synced(&v, &sel_item, &gallery_theme(false))
+                let nrows_syn = syn_props.rows.len()
+                assert(nrows_syn > 0usize)
+                assert(syn_props.rows[0].line == 0usize)
+                assert(syn_props.rows[0].spans.len() > 1usize)
+                assert(spans_text(&syn_props.rows[0].spans) == sel_item.code.split("\n").collect()[0])
+            },
+            None => { assert(false) },
+        }
         let _ = gallery_code_pointer_down(80.0f32, 9.0f32)
         let _ = gallery_code_pointer_move(190.0f32, 29.0f32)
         let _ = gallery_code_pointer_up(190.0f32, 29.0f32)
