@@ -3,6 +3,7 @@
 // 悬停只高亮底色/前景不移动滑块，以及真实渲染不崩溃。
 // 运行方式（仓库根目录）：./target/debug/lx run packages/lxui/examples/segmented_slider_demo/main.lx
 
+use lxui::color::Color
 use lxui::dsl::segmented_slider
 use lxui::dsl::segmented_slider_item
 use lxui::dsl::single
@@ -142,6 +143,30 @@ fn main() {
     let _ = layout_widget(&rtext, 120.0f32, 60.0f32)
     let bmp = render_widget(&rtext, 120.0f32, 60.0f32, theme.background, &theme, 1.0f32)
     check(bmp.width == 120i32 && bmp.height == 60i32, "render bitmap size")
+
+    // 徽标圆点作为独立槽位排在图标/文字之后，不叠压原图标；渲染后存在徽标颜色像素。
+    let mut badge_items: Vec<SegmentedSliderItem> = Vec::new()
+    badge_items.push(SegmentedSliderItem { icon: "files", label: "文件", badge_color: Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32) })
+    badge_items.push(SegmentedSliderItem { icon: "git_branch", label: "Git", badge_color: Color::rgba(38.0f32 / 255.0f32, 132.0f32 / 255.0f32, 255.0f32 / 255.0f32, 1.0f32) })
+    let bb_geom = segmented_slider_geom_new(52.0f32, 24.0f32)
+    let rb = slider_scene(1i64, -1i32, &badge_items, &bb_geom, &colors)
+    let tb = layout_widget(&rb, 120.0f32, 60.0f32)
+    check(tb.nodes.len() > t0.nodes.len(), "badge adds node")
+    let bbmp = render_widget(&rb, 120.0f32, 60.0f32, theme.background, &theme, 1.0f32)
+    let mut badge_px = 0i64
+    let mut biy = 0i32
+    while biy < bbmp.height {
+        let mut bix = 0i32
+        while bix < bbmp.width {
+            let oi = ((biy as i64 * bbmp.width as i64 + bix as i64) * 4i64) as usize
+            if bbmp.pixels[oi] == 38u8 && bbmp.pixels[oi + 1] == 132u8 && bbmp.pixels[oi + 2] == 255u8 {
+                badge_px = badge_px + 1i64
+            }
+            bix = bix + 1i32
+        }
+        biy = biy + 1i32
+    }
+    check(badge_px > 4i64, "badge dot rendered")
 
     // 6. ui DSL：<segmented-slider> + <segmented-slider-item> 子标签（图标项 / 图标+文字项 /
     //    纯文本项兜底），选中/悬停/滑块位置与手写构造一致。

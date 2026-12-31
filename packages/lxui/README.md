@@ -242,3 +242,6 @@ let tree = layout_widget(&page[0], 320.0f32, 200.0f32)
 
 
 - **输入框/文本域 placeholder 字号可定制（2026-12-31）**：`Widget` 新增 `placeholder_size: f32`（`<= 0` 沿用默认 14pt），`paint.lx::paint_input_text` 仅在无内容时按该字号绘制 placeholder；`text_area_control_widget_with_placeholder_size` 提供文本域封装，`ui` DSL `<textarea placeholder_size="…">` 同步支持；`examples/text_area_control_demo` 增加字段断言。Linc Source Control 提交信息框据此使用 12pt placeholder，与侧栏文本协调。
+
+
+- **分段滑块徽标圆点独立槽位（2026-12-31）**：`segmented_slider.lx` 的 `badge_color` 圆点不再叠加在图标右上角，而是作为内容行内最后一个 5pt 圆点槽位排在图标/文字之后，并与前项保留 2pt 间距，避免遮挡原图标；`examples/segmented_slider_demo` 增加图文项徽标渲染像素断言。

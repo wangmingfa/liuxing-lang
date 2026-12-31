@@ -518,7 +518,7 @@ pub fn git_dir_has_changes(st: &GitStatus, rel_dir: str): bool {
 
 /// 读取工作区状态；非仓库/命令失败返回 available=false。
 pub fn git_status(root: str): GitStatus {
-    let r = run_git(root, "status --porcelain=v1 -b") or { let _ = e; {
+    let r = run_git(root, "-c core.quotepath=false status --porcelain=v1 -b") or { let _ = e; {
             return empty_git_status()
         } }
     {
@@ -1314,7 +1314,7 @@ pub fn git_log_commits_with_target_command(root: str, branch: str, limit: i64, t
 
 /// 异步工作区状态（Source Control 侧栏切换时非阻塞刷新）。
 pub fn git_status_command(root: str): str {
-    return git_shell_command(root, "status --porcelain=v1 -b")
+    return git_shell_command(root, "-c core.quotepath=false status --porcelain=v1 -b")
 }
 
 pub fn parse_git_status_shell(text: str): GitStatus {

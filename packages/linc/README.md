@@ -481,3 +481,6 @@ EAD
 
 
 - **Source Control 空状态居中与更改头置顶（2026-12-31）**：列表首行「更改 N 个文件」固定在视口顶部；无更改时「暂无待提交的更改」占满中部剩余区域并水平、垂直居中，工作树/储藏/最近提交继续贴底位于提交框上方。新增 `scm_middle_avail_height`/`scm_bottom_sections_top`/`scm_row_index_at_rel`，命中换算同步支持可伸缩空状态区域；`interaction_check` 覆盖更改头置顶、空状态中部命中与底部分组贴底断言。
+
+
+- **Git 活动栏徽标不遮图标与中文路径显示（2026-12-31）**：侧栏视图分段滑块上的 Git 改动绿点改用 lxui 独立槽位（排在图标/文字之后，不再叠压 Git 图标）；`git.lx::git_status` 与 `git_status_command` 均加 `-c core.quotepath=false`，Source Control 侧栏中文文件名不再显示为八进制转义路径；`interaction_check` 增加命令参数与中文文件名断言。

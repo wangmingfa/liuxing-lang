@@ -1835,3 +1835,9 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 - 调整 Source Control 列表为三段布局：首行「更改 N 个文件」固定在列表顶部；中部为可伸缩区域，无更改时「暂无待提交的更改」/「加载中…」横向纵向居中占满空白，存在文件时容纳文件列表（不足一屏时插入底部留白）；工作树/储藏/最近提交继续贴底紧邻提交信息输入框。
 - 几何辅助更新：`scm_middle_avail_height` 计算中部可伸缩高度，`scm_bottom_sections_top` 计算底部分组顶部位置，`scm_row_index_at_rel` 统一视口行命中换算（空状态任意点命中静态行，留白 spacer 返回 -1），移除旧的 `scm_list_top_pad` 整体顶推。`interaction_check::check_scm_commit_panel` 增加空列表场景的置顶/居中/贴底断言。
+
+
+## 155. 2026-12-31 Git 徽标不遮图标与中文路径显示
+
+- `lxui::segmented_slider` 的 `badge_color` 圆点从“叠在图标右上角”改为内容行内独立槽位：圆点 5pt，排在图标/文字之后并留 2pt 间距，保证不遮挡原图标；图文项宽度仍可容纳（17+4+文字+4+5）。Linc Git 改动绿点随控件自动生效。
+- `git.lx::git_status` 与异步 `git_status_command` 调用 `git status` 时统一加 `-c core.quotepath=false`，中文文件名按 UTF-8 原样输出，Source Control 列表与后续 diff/暂存不再出现八进制转义名。

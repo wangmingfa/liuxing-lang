@@ -98,6 +98,7 @@ use linc::git::git_staged_count
 use linc::git::git_status_summary
 use linc::git::is_conflict_marker_line
 use linc::git::parse_git_status
+use linc::git::git_status_command
 use linc::git::parse_git_branch_menu_refs_shell
 use linc::git::run_shell
 use linc::git::git_branches
@@ -5022,6 +5023,19 @@ fn check_scm_commit_panel() {
     assert(ed.scm_commit_submit(true))
     pump_editor_async(&mut ed)
     let r = run_shell("cd '" + bare + "' && git log -1 --pretty=%s; echo __LINC_EXIT__$?") or { let _ = e; panic("unexpected error") }
+    // 中文文件名：同步/异步 git status 都关闭 core.quotepath，避免列表显示八进制转义路径。
+    assert(git_status_command(tmp).contains("core.quotepath=false"))
+    write_text(tmp + "/中文文件.md", "中文\n") or { let _ = e; panic("unexpected error") }
+    {}
+    ed.refresh_git()
+    pump_editor_async(&mut ed)
+    let mut zfound = false
+    let mut zfi = 0usize
+    while zfi < ed.git.files.len() {
+        if ed.git.files[zfi].path == "中文文件.md" { zfound = true }
+        zfi = zfi + 1usize
+    }
+    assert(zfound)
     run_shell("rm -rf '" + tmp + "' '" + bare + "'") or { let _ = e; panic("unexpected error") }
     {}
 }
