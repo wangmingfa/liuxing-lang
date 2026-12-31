@@ -3396,12 +3396,12 @@ fn check_theme_config() {
     assert(t_dark.background.r < 0.5f32 && t_light.background.r > 0.5f32)
     assert(t_light.foreground.r < 0.5f32)
     assert(t_hc.background.r == 0.0f32 && t_hc.foreground.r == 1.0f32)
-    // 暗色主题主色：稍暗的亮蓝 #1F73E0（比 #2684FF 略压暗），hover/active/ring/selection 同步。
-    assert(syntax_color_is(t_dark.accent.r, t_dark.accent.g, t_dark.accent.b, 0x1f73e0))
-    assert(syntax_color_is(t_dark.accent_hover.r, t_dark.accent_hover.g, t_dark.accent_hover.b, 0x3585e8))
-    assert(syntax_color_is(t_dark.accent_active.r, t_dark.accent_active.g, t_dark.accent_active.b, 0x185cb8))
-    assert(syntax_color_is(t_dark.ring.r, t_dark.ring.g, t_dark.ring.b, 0x1f73e0))
-    assert(syntax_color_is(t_dark.selection.r, t_dark.selection.g, t_dark.selection.b, 0x1f73e0))
+    // 暗色主题主色对齐上游 Winc「墨蓝」accent #548AF7，hover/active/ring/selection 同步。
+    assert(syntax_color_is(t_dark.accent.r, t_dark.accent.g, t_dark.accent.b, 0x548af7))
+    assert(syntax_color_is(t_dark.accent_hover.r, t_dark.accent_hover.g, t_dark.accent_hover.b, 0x6b9afa))
+    assert(syntax_color_is(t_dark.accent_active.r, t_dark.accent_active.g, t_dark.accent_active.b, 0x3f72d8))
+    assert(syntax_color_is(t_dark.ring.r, t_dark.ring.g, t_dark.ring.b, 0x548af7))
+    assert(syntax_color_is(t_dark.selection.r, t_dark.selection.g, t_dark.selection.b, 0x548af7))
     // 暗色控件边框提亮：默认按钮与多行文本框基础边框更清晰，hover 强边框同步一档。
     assert(syntax_color_is(t_dark.border.r, t_dark.border.g, t_dark.border.b, 0x3f3f46))
     assert(syntax_color_is(t_dark.border_strong.r, t_dark.border_strong.g, t_dark.border_strong.b, 0x52525b))

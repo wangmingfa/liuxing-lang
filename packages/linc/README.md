@@ -487,3 +487,6 @@ EAD
 
 
 - **暗色主色调暗一档（2026-12-31）**：`theme.lx::dark_theme()` 将暗色 `accent` 从 `#2684FF` 调整为 `#1F73E0`（略压暗避免刺眼），同步 `accent_hover=#3585E8`/`accent_active=#185CB8`/`ring`/`selection`；亮色与高对比度主题不变，`interaction_check::check_theme_config` 同步断言，设计稿见 §156。
+
+
+- **暗色主色对齐上游 Winc（2026-12-31）**：上游 `crates/winc-theme/src/palettes.rs` 暗色主题「墨蓝」主色 `accent=#548AF7`（细线/图标/文字）、填充色 `accent_fill=#3574F0`；Linc `dark_theme()` 将 `accent` 改为 `#548AF7`，同步 `accent_hover=#6B9AFA`/`accent_active=#3F72D8`/`ring`/`selection`，`interaction_check` 同步断言，设计稿见 §157。

@@ -1846,3 +1846,9 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 ## 156. 2026-12-31 暗色主题主色调暗一档
 
 - 用户反馈 `#2684FF` 偏亮，`theme.lx::dark_theme()` 将暗色主色改为 `#1F73E0`（同色相略压暗），并同步 `accent_hover=#3585E8`、`accent_active=#185CB8`、`ring=#1F73E0@40%`、`selection=#1F73E0@32%`；活动栏 Git 徽标、文件树改动标记、标签页修改状态与控件聚焦描边随 `theme.accent` 一起变化，亮色/高对比度主题不变。`interaction_check::check_theme_config` 更新颜色断言。
+
+
+## 157. 2026-12-31 暗色主色对齐上游 Winc
+
+- 核对上游仓库 `DEEIX-AI/Winc` 的 `crates/winc-theme/src/palettes.rs`：暗色主题「墨蓝」`accent=#548AF7`（给细线、图标和链接字用），填充强调色 `accent_fill=#3574F0`；亮色「晴空」`accent=#3574F0`。
+- Linc 当前只有单一 `theme.accent`，暗色主题改为采用 Winc 的 `accent=#548AF7`，并派生 `accent_hover=#6B9AFA`、`accent_active=#3F72D8`、`ring=#548AF7@40%`、`selection=#548AF7@32%`；活动栏 Git 徽标、文件树改动标记/蓝点、标签页修改状态、聚焦描边随之统一变化，亮色/高对比度主题不变。`interaction_check::check_theme_config` 同步断言。

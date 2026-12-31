@@ -139,18 +139,18 @@ pub fn panel_background(theme: &Theme): Color {
 }
 
 /// 暗色主题：在 lxui 暗色基底上调整主色与控件边框。
-/// 主色采用稍暗的亮蓝 `#1F73E0`（在 `#2684FF` 基础上压低亮度，避免暗色面板上过亮刺眼），
+/// 主色对齐上游 Winc「墨蓝」暗色主题的 `accent`（细线/图标/文字）`#548AF7`，
 /// 同步 hover/active/ring/selection，保证选中标签、聚焦描边与按钮观感统一；
 /// 默认按钮与多行文本框共用 `border`，整体提亮一档以增强控件轮廓辨识度。
 fn dark_theme(): Theme {
     let mut t = Theme::dark()
     t.border = Color::hex(0x3f3f46)
     t.border_strong = Color::hex(0x52525b)
-    t.accent = Color::hex(0x1f73e0)
-    t.accent_hover = Color::hex(0x3585e8)
-    t.accent_active = Color::hex(0x185cb8)
-    t.ring = Color::hex(0x1f73e0).alpha(0.4f32)
-    t.selection = Color::hex(0x1f73e0).alpha(0.32f32)
+    t.accent = Color::hex(0x548af7)
+    t.accent_hover = Color::hex(0x6b9afa)
+    t.accent_active = Color::hex(0x3f72d8)
+    t.ring = Color::hex(0x548af7).alpha(0.4f32)
+    t.selection = Color::hex(0x548af7).alpha(0.32f32)
     return t
 }
 
