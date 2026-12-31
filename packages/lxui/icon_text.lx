@@ -25,8 +25,8 @@ pub const ICON_TEXT_DEFAULT_FONT_SIZE: f32 = 12.0f32
 /// 图标与文字同时存在时的默认水平间距（逻辑像素）。
 pub const ICON_TEXT_DEFAULT_SPACING: f32 = 4.0f32
 /// 标签顶部补偿内边距：与相邻图标垂直居中后，把中文墨迹视觉中心下移到图标/行中心；
-/// 13pt 字号下 3.5pt 内边距对应净下移约 1.75pt，实测顶栏只读/设置图文中心与 24pt 按钮中心对齐。
-pub const ICON_TEXT_LABEL_TOP_PAD: f32 = 3.5f32
+/// 13pt 字号下实测取 2.3pt，图标与中文墨迹亮度重心偏差控制在约 0.15pt 内。
+pub const ICON_TEXT_LABEL_TOP_PAD: f32 = 2.3f32
 
 /// 构建图标+文字控件：返回按内容自适应大小的水平行，外层尺寸/底色/定位等由调用方
 /// 通过通用样式属性覆盖。`icon` 为空时只画文字；`label` 为空时只画图标。
