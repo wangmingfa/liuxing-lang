@@ -614,6 +614,464 @@ impl Document {
         self.preferred_active = true
     }
 
+    /// 取指定行列的字符；越界返回空格（按空白参与词移动）。
+    fn char_at_col(&self, line: usize, col: usize): char {
+        if line >= self.buffer.line_count() {
+            return ' '
+        }
+        let src = self.buffer.line(line)
+        let mut i = 0usize
+        for c in src.chars() {
+            if i == col {
+                return c
+            }
+            i = i + 1usize
+        }
+        return ' '
+    }
+
+    /// 按词向左定位：先跨过空白/换行，再退到当前词类连续段的起点。
+    fn prev_word_position(&self, pos: Position): Position {
+        let p = self.buffer.clamp_position(pos)
+        let mut line = p.line
+        let mut col = p.col
+        loop {
+            if col == 0usize {
+                if line == 0usize {
+                    return Position::zero()
+                }
+                line = line - 1usize
+                col = self.buffer.line_char_count(line)
+                if col == 0usize {
+                    continue
+                }
+            }
+            let c = self.char_at_col(line, col - 1usize)
+            let cls = word_class_of(c)
+            if cls == 0i32 {
+                col = col - 1usize
+                continue
+            }
+            let mut start = col - 1usize
+            while start > 0usize {
+                let pc = self.char_at_col(line, start - 1usize)
+                if word_char_same_class(pc, cls) {
+                    start = start - 1usize
+                } else {
+                    break
+                }
+            }
+            return Position::new(line, start)
+        }
+        return Position::zero()
+    }
+
+    /// 按词向右定位：先跨过空白/换行，再前进到当前词类连续段的末尾。
+    fn next_word_position(&self, pos: Position): Position {
+        let p = self.buffer.clamp_position(pos)
+        let count = self.buffer.line_count()
+        let mut line = p.line
+        let mut col = p.col
+        loop {
+            let len = self.buffer.line_char_count(line)
+            if col >= len {
+                if line + 1usize >= count {
+                    return self.buffer.end_position()
+                }
+                line = line + 1usize
+                col = 0usize
+                continue
+            }
+            let c = self.char_at_col(line, col)
+            let cls = word_class_of(c)
+            if cls == 0i32 {
+                col = col + 1usize
+                continue
+            }
+            col = col + 1usize
+            while col < len {
+                let nc = self.char_at_col(line, col)
+                if word_char_same_class(nc, cls) {
+                    col = col + 1usize
+                } else {
+                    break
+                }
+            }
+            return Position::new(line, col)
+        }
+        return self.buffer.end_position()
+    }
+
+    fn move_word_left(&mut self, extend: bool) {
+        if !extend && !self.selection.is_empty() {
+            let start = self.selection.start()
+            self.move_to(start, false)
+            return
+        }
+        let p = self.prev_word_position(self.selection.cursor)
+        self.move_to(p, extend)
+    }
+
+    fn move_word_right(&mut self, extend: bool) {
+        if !extend && !self.selection.is_empty() {
+            let end = self.selection.end()
+            self.move_to(end, false)
+            return
+        }
+        let p = self.next_word_position(self.selection.cursor)
+        self.move_to(p, extend)
+    }
+
+    fn move_line_start(&mut self, extend: bool) {
+        let line = self.selection.cursor.line
+        self.move_to(Position::new(line, 0usize), extend)
+    }
+
+    fn move_line_end(&mut self, extend: bool) {
+        let line = self.selection.cursor.line
+        let col = self.buffer.line_char_count(line)
+        self.move_to(Position::new(line, col), extend)
+    }
+
+    fn move_document_start(&mut self, extend: bool) {
+        self.move_to(Position::zero(), extend)
+    }
+
+    fn move_document_end(&mut self, extend: bool) {
+        let end = self.buffer.end_position()
+        self.move_to(end, extend)
+    }
+
+    /// 在已锁定的编辑类文档上把 [start,end) 替换为空并记录一条可撤销事务。
+    fn delete_range_edit(&mut self, start: Position, end: Position, before: Selection, after: Selection): bool {
+        if self.edit_locked() {
+            return false
+        }
+        if self.binary_preview {
+            return false
+        }
+        let removed = self.buffer.delete_raw(start, end)
+        if removed.len() == 0usize {
+            return false
+        }
+        let mut changes: Vec<Change> = Vec::new()
+        changes.push(Change { at: start, removed: removed, inserted: "" })
+        self.selection = after
+        self.preferred_active = false
+        self.history.push_undo(Transaction { changes: changes, before: before, after: after })
+        self.content_rev = self.content_rev + 1u64
+        self.refresh_metrics()
+        return true
+    }
+
+    fn delete_word_backward(&mut self): bool {
+        if self.edit_locked() || self.binary_preview {
+            return false
+        }
+        if !self.selection.is_empty() {
+            return self.delete_selection()
+        }
+        let before = self.selection
+        let cur = self.buffer.clamp_position(before.cursor)
+        let target = self.prev_word_position(cur)
+        if target.same(&cur) {
+            return false
+        }
+        return self.delete_range_edit(target, cur, before, Selection::caret(target))
+    }
+
+    fn delete_word_forward(&mut self): bool {
+        if self.edit_locked() || self.binary_preview {
+            return false
+        }
+        if !self.selection.is_empty() {
+            return self.delete_selection()
+        }
+        let before = self.selection
+        let cur = self.buffer.clamp_position(before.cursor)
+        let target = self.next_word_position(cur)
+        if target.same(&cur) {
+            return false
+        }
+        return self.delete_range_edit(cur, target, before, Selection::caret(cur))
+    }
+
+    fn delete_to_line_start(&mut self): bool {
+        if self.edit_locked() || self.binary_preview {
+            return false
+        }
+        if !self.selection.is_empty() {
+            return self.delete_selection()
+        }
+        let before = self.selection
+        let cur = self.buffer.clamp_position(before.cursor)
+        if cur.col == 0usize {
+            if cur.line == 0usize {
+                return false
+            }
+            let prev_len = self.buffer.line_char_count(cur.line - 1usize)
+            let start = Position::new(cur.line - 1usize, prev_len)
+            return self.delete_range_edit(start, cur, before, Selection::caret(start))
+        }
+        let start = Position::new(cur.line, 0usize)
+        return self.delete_range_edit(start, cur, before, Selection::caret(start))
+    }
+
+    fn delete_to_line_end(&mut self): bool {
+        if self.edit_locked() || self.binary_preview {
+            return false
+        }
+        if !self.selection.is_empty() {
+            return self.delete_selection()
+        }
+        let before = self.selection
+        let cur = self.buffer.clamp_position(before.cursor)
+        let len = self.buffer.line_char_count(cur.line)
+        if cur.col < len {
+            let end = Position::new(cur.line, len)
+            return self.delete_range_edit(cur, end, before, Selection::caret(cur))
+        }
+        if cur.line + 1usize >= self.buffer.line_count() {
+            return false
+        }
+        let end = Position::new(cur.line + 1usize, 0usize)
+        return self.delete_range_edit(cur, end, before, Selection::caret(cur))
+    }
+
+    /// 当前选区覆盖的整行范围（末行 col=0 时不把下一行算入）。
+    fn selected_line_block(&self): (usize, usize) {
+        let start = self.selection.start()
+        let end = self.selection.end()
+        let count = self.buffer.line_count()
+        let mut first = start.line
+        let mut last = end.line
+        if last > first && end.col == 0usize {
+            last = last - 1usize
+        }
+        if first >= count {
+            first = count - 1usize
+        }
+        if last >= count {
+            last = count - 1usize
+        }
+        if last < first {
+            last = first
+        }
+        return (first, last)
+    }
+
+    fn lines_to_text(lines: &Vec<str>): str {
+        let mut out = ""
+        let mut i = 0usize
+        while i < lines.len() {
+            if i > 0usize {
+                out = out + "\n"
+            }
+            out = out + lines[i]
+            i = i + 1usize
+        }
+        return out
+    }
+
+    /// 上下移动当前行/选中的整行；选区随行块移动并保持选择。
+    fn move_lines(&mut self, delta: i64): bool {
+        if self.edit_locked() || self.binary_preview {
+            return false
+        }
+        if delta != -1i64 && delta != 1i64 {
+            return false
+        }
+        let count = self.buffer.line_count()
+        let (first, last) = self.selected_line_block()
+        if delta < 0i64 && first == 0usize {
+            return false
+        }
+        if delta > 0i64 && last + 1usize >= count {
+            return false
+        }
+        let before = self.selection
+        let mut new_lines: Vec<str> = Vec::new()
+        if delta < 0i64 {
+            let mut i = 0usize
+            while i < first - 1usize {
+                new_lines.push(self.buffer.line(i))
+                i = i + 1usize
+            }
+            let mut b = first
+            while b <= last {
+                new_lines.push(self.buffer.line(b))
+                b = b + 1usize
+            }
+            new_lines.push(self.buffer.line(first - 1usize))
+            let mut r = last + 1usize
+            while r < count {
+                new_lines.push(self.buffer.line(r))
+                r = r + 1usize
+            }
+        } else {
+            let mut i = 0usize
+            while i < first {
+                new_lines.push(self.buffer.line(i))
+                i = i + 1usize
+            }
+            new_lines.push(self.buffer.line(last + 1usize))
+            let mut b = first
+            while b <= last {
+                new_lines.push(self.buffer.line(b))
+                b = b + 1usize
+            }
+            let mut r = last + 2usize
+            while r < count {
+                new_lines.push(self.buffer.line(r))
+                r = r + 1usize
+            }
+        }
+        let after = Selection::between(map_move_pos(before.anchor, first, last, delta, &new_lines), map_move_pos(before.cursor, first, last, delta, &new_lines))
+        let new_text = Document::lines_to_text(&new_lines)
+        return self.apply_text_edit(new_text, before, after)
+    }
+
+    /// 复制当前行/选中整行到下方，并把选区/光标落到副本上（便于连续重复）。
+    fn duplicate_lines(&mut self): bool {
+        if self.edit_locked() || self.binary_preview {
+            return false
+        }
+        let count = self.buffer.line_count()
+        let (first, last) = self.selected_line_block()
+        let block_len = last - first + 1usize
+        let before = self.selection
+        let mut new_lines: Vec<str> = Vec::new()
+        let mut i = 0usize
+        while i < count {
+            new_lines.push(self.buffer.line(i))
+            if i == last {
+                let mut b = first
+                while b <= last {
+                    new_lines.push(self.buffer.line(b))
+                    b = b + 1usize
+                }
+            }
+            i = i + 1usize
+        }
+        let after = Selection::between(map_duplicate_pos(before.anchor, first, block_len, &new_lines), map_duplicate_pos(before.cursor, first, block_len, &new_lines))
+        let new_text = Document::lines_to_text(&new_lines)
+        return self.apply_text_edit(new_text, before, after)
+    }
+
+    /// 删除当前行/选中的整行；光标落到删除位置后的行首（尽量保留列）。
+    fn delete_lines(&mut self): bool {
+        if self.edit_locked() || self.binary_preview {
+            return false
+        }
+        let count = self.buffer.line_count()
+        let (first, last) = self.selected_line_block()
+        let before = self.selection
+        let mut new_lines: Vec<str> = Vec::new()
+        let mut i = 0usize
+        while i < count {
+            if i < first || i > last {
+                new_lines.push(self.buffer.line(i))
+            }
+            i = i + 1usize
+        }
+        if new_lines.len() == 0usize {
+            new_lines.push("")
+        }
+        let mut after_line = first
+        if after_line >= new_lines.len() {
+            after_line = new_lines.len() - 1usize
+        }
+        let mut after_col = 0usize
+        if before.is_empty() {
+            after_col = before.cursor.col
+            let max_col = new_lines[after_line].len_chars()
+            if after_col > max_col {
+                after_col = max_col
+            }
+        }
+        let after = Selection::caret(Position::new(after_line, after_col))
+        let new_text = Document::lines_to_text(&new_lines)
+        return self.apply_text_edit(new_text, before, after)
+    }
+
+    /// 按扩展名选择行注释前缀；不支持的文档类型返回空串。
+    fn comment_prefix(&self): str {
+        let p = self.path
+        if p.ends_with(".lx") || p.ends_with(".rs") || p.ends_with(".js") || p.ends_with(".jsx") || p.ends_with(".ts") || p.ends_with(".tsx") || p.ends_with(".c") || p.ends_with(".h") || p.ends_with(".cc") || p.ends_with(".cpp") || p.ends_with(".hpp") || p.ends_with(".java") || p.ends_with(".go") || p.ends_with(".swift") || p.ends_with(".kt") || p.ends_with(".jsonc") {
+            return "//"
+        }
+        if p.ends_with(".py") || p.ends_with(".sh") || p.ends_with(".toml") || p.ends_with(".yaml") || p.ends_with(".yml") || p.ends_with(".rb") {
+            return "#"
+        }
+        return ""
+    }
+
+    /// 切换选中行/当前行的行注释（`//` 或 `#`）；空行跳过，整体作为一次可撤销编辑。
+    fn toggle_line_comment(&mut self): bool {
+        if self.edit_locked() || self.binary_preview {
+            return false
+        }
+        let prefix = self.comment_prefix()
+        if prefix.len() == 0usize {
+            return false
+        }
+        let count = self.buffer.line_count()
+        let (first, last) = self.selected_line_block()
+        let mut all_commented = true
+        let mut any_nonempty = false
+        let mut i = first
+        while i <= last {
+            let line = self.buffer.line(i)
+            if line.trim().len() > 0usize {
+                any_nonempty = true
+                let lead = leading_ws_count(line)
+                if !line[lead..].starts_with(prefix) {
+                    all_commented = false
+                }
+            }
+            i = i + 1usize
+        }
+        if !any_nonempty {
+            return false
+        }
+        let add_text = prefix + " "
+        let add_len = add_text.len_chars()
+        let prefix_len = prefix.len_chars()
+        let mut new_lines: Vec<str> = Vec::new()
+        let mut edit_at: Vec<usize> = Vec::new()
+        let mut edit_delta: Vec<i64> = Vec::new()
+        let mut li = 0usize
+        while li < count {
+            let line = self.buffer.line(li)
+            if li < first || li > last || line.trim().len() == 0usize {
+                new_lines.push(line)
+                edit_at.push(0usize)
+                edit_delta.push(0i64)
+            } else {
+                let lead = leading_ws_count(line)
+                let rest = line[lead..]
+                if all_commented {
+                    let mut removed = prefix_len
+                    if rest.len() > prefix_len && rest[prefix_len..].starts_with(" ") {
+                        removed = removed + 1usize
+                    }
+                    new_lines.push(line[..lead] + line[lead + removed..])
+                    edit_at.push(lead)
+                    edit_delta.push(-(removed as i64))
+                } else {
+                    new_lines.push(line[..lead] + add_text + rest)
+                    edit_at.push(lead)
+                    edit_delta.push(add_len as i64)
+                }
+            }
+            li = li + 1usize
+        }
+        let before = self.selection
+        let after = Selection::between(map_comment_pos(before.anchor, &new_lines, &edit_at, &edit_delta), map_comment_pos(before.cursor, &new_lines, &edit_at, &edit_delta))
+        let new_text = Document::lines_to_text(&new_lines)
+        return self.apply_text_edit(new_text, before, after)
+    }
+
     fn select_all(&mut self) {
         let end = self.buffer.end_position()
         self.selection = Selection::between(Position::zero(), end)
@@ -1096,6 +1554,73 @@ impl Document {
         self.refresh_metrics()
         return count
     }
+}
+
+fn map_move_pos(p: Position, first: usize, last: usize, delta: i64, new_lines: &Vec<str>): Position {
+    let mut line = p.line
+    let mut col = p.col
+    if line >= first && line <= last {
+        line = (line as i64 + delta) as usize
+    } else if delta < 0i64 && line == last + 1usize && col == 0usize {
+        line = last
+    } else if delta > 0i64 && line == last + 1usize && col == 0usize {
+        let boundary = last + 2usize
+        if boundary < new_lines.len() {
+            line = boundary
+            col = 0usize
+        } else {
+            line = last + 1usize
+            col = new_lines[line].len_chars()
+        }
+    }
+    if line >= new_lines.len() {
+        line = new_lines.len() - 1usize
+    }
+    let max_col = new_lines[line].len_chars()
+    if col > max_col {
+        col = max_col
+    }
+    return Position::new(line, col)
+}
+
+fn map_duplicate_pos(p: Position, first: usize, block_len: usize, new_lines: &Vec<str>): Position {
+    let mut line = p.line
+    if line >= first {
+        line = line + block_len
+    }
+    if line >= new_lines.len() {
+        line = new_lines.len() - 1usize
+    }
+    let max_col = new_lines[line].len_chars()
+    let mut col = p.col
+    if col > max_col {
+        col = max_col
+    }
+    return Position::new(line, col)
+}
+
+fn map_comment_pos(p: Position, new_lines: &Vec<str>, edit_at: &Vec<usize>, edit_delta: &Vec<i64>): Position {
+    if p.line >= new_lines.len() {
+        return p
+    }
+    let at = edit_at[p.line]
+    let d = edit_delta[p.line]
+    let mut col = p.col
+    if d > 0i64 && col > at {
+        col = col + (d as usize)
+    } else if d < 0i64 && col > at {
+        let rem = (-d) as usize
+        if col <= at + rem {
+            col = at
+        } else {
+            col = col - rem
+        }
+    }
+    let max_col = new_lines[p.line].len_chars()
+    if col > max_col {
+        col = max_col
+    }
+    return Position::new(p.line, col)
 }
 
 /// 行首连续空格/Tab 的字符数（ASCII 空白，字节偏移与字符数一致）。

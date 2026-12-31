@@ -71,6 +71,7 @@ use core::file::is_file
 use @keys::action_hint
 use @keys::apply_keymap_overrides
 use @keys::chord_from_shortcut
+use @keys::chord_from_event
 use @keys::default_keymap
 use @keys::find_action
 use @keys::is_known_action
@@ -132,6 +133,7 @@ use @palette::PALETTE_NONE
 use @palette::PALETTE_QUICK_OPEN
 use @palette::PALETTE_RENAME
 use @palette::PALETTE_SYMBOLS
+use @palette::PALETTE_GOTO_LINE
 use @search::ProjectHit
 use @search::LineMatch
 use @search::find_line_matches
@@ -1334,6 +1336,18 @@ pub struct Editor {
     pub plugin_host: PluginHost,
     pub remote: SftpClient,
     pub remote_hosts: Vec<str>,
+    /// 代码导航后退/前进历史（Cmd+[ / Cmd+] 等），三个并行数组保持等长。
+    pub nav_back_paths: Vec<str>,
+    pub nav_back_lines: Vec<usize>,
+    pub nav_back_cols: Vec<usize>,
+    pub nav_forward_paths: Vec<str>,
+    pub nav_forward_lines: Vec<usize>,
+    pub nav_forward_cols: Vec<usize>,
+    /// 异步 definition 请求发起时的源位置，响应落地后写入后退历史。
+    pub nav_pending_path: str,
+    pub nav_pending_line: usize,
+    pub nav_pending_col: usize,
+    pub nav_pending_set: bool,
 }
 
 /// Linc 的全局耗时任务队列：任务在后台执行，结果在主线程 `poll_async_jobs` 回调中落地。
@@ -2058,6 +2072,16 @@ impl Editor {
             plugin_host: plugin_host_new(),
             remote: sftp_new(),
             remote_hosts: Vec::new(),
+            nav_back_paths: Vec::new(),
+            nav_back_lines: Vec::new(),
+            nav_back_cols: Vec::new(),
+            nav_forward_paths: Vec::new(),
+            nav_forward_lines: Vec::new(),
+            nav_forward_cols: Vec::new(),
+            nav_pending_path: "",
+            nav_pending_line: 0usize,
+            nav_pending_col: 0usize,
+            nav_pending_set: false,
         }
         if git_repo_detect(root) {
             ed.schedule_git_status_refresh()
@@ -2358,6 +2382,10 @@ impl Editor {
         }
         if col > 0i64 {
             col_idx = (col - 1i64) as usize
+        }
+        let (nav_p, nav_l, nav_c) = self.nav_current()
+        if nav_p.len() > 0usize && (nav_p != full || (line > 0i64 && (nav_l != line_idx || nav_c != col_idx))) {
+            self.nav_record_prim(nav_p, nav_l, nav_c)
         }
         let existing = self.find_tab(full)
         if existing >= 0i64 {
@@ -5108,6 +5136,8 @@ impl Editor {
             self.search_hits = Vec::new()
         } else if self.palette_kind == PALETTE_NEW_BRANCH {
             self.search_hits = Vec::new()
+        } else if self.palette_kind == PALETTE_GOTO_LINE {
+            self.search_hits = Vec::new()
         } else if self.palette_kind == PALETTE_GIT_HISTORY {
             let ql = q.to_lower()
             let mut hi = 0usize
@@ -5728,6 +5758,9 @@ impl Editor {
             return false
         }
         let kind = self.palette_kind
+        if kind == PALETTE_GOTO_LINE {
+            return self.goto_line_apply()
+        }
         if kind == PALETTE_RENAME {
             let name = self.palette_query.trim()
             let _ = self.close_palette()
@@ -5863,6 +5896,10 @@ impl Editor {
             if fq.col > 0i64 {
                 col_idx = (fq.col - 1i64) as usize
             }
+            let (nav_p, nav_l, nav_c) = self.nav_current()
+            if nav_p.len() > 0usize && (nav_p != full || (fq.line > 0i64 && (nav_l != line_idx || nav_c != col_idx))) {
+                self.nav_record_prim(nav_p, nav_l, nav_c)
+            }
             let existing = self.find_tab(full)
             if existing >= 0i64 {
                 let idx = existing as usize
@@ -5897,6 +5934,10 @@ impl Editor {
             let hit = self.search_hits[self.palette_selected]
             let _ = self.close_palette()
             let full = join_path(self.workspace.root, hit.path)
+            let (nav_p, nav_l, nav_c) = self.nav_current()
+            if nav_p.len() > 0usize && (nav_p != full || nav_l != hit.line || nav_c != hit.col) {
+                self.nav_record_prim(nav_p, nav_l, nav_c)
+            }
             let existing = self.find_tab(full)
             if existing >= 0i64 {
                 let _ = self.switch_to(existing as usize)
@@ -8971,12 +9012,12 @@ impl Editor {
                 return true
             },
             Key::WordLeft => {
-                self.docs[idx].move_left(shift)
+                self.docs[idx].move_word_left(shift)
                 self.ensure_cursor_visible()
                 return true
             },
             Key::WordRight => {
-                self.docs[idx].move_right(shift)
+                self.docs[idx].move_word_right(shift)
                 self.ensure_cursor_visible()
                 return true
             },
@@ -10795,7 +10836,7 @@ impl Editor {
 
     /// 只读模式下需要拦截的动作（写入文档、保存、替换、LSP 改写、Git 写操作）。
     fn readonly_action_blocked(&self, action: str): bool {
-        return action == "save" || action == "save_as" || action == "undo" || action == "redo" || action == "cut" || action == "paste" || action == "replace" || action == "replace_all" || action == "project_replace" || action == "lsp_completion" || action == "lsp_rename" || action == "lsp_format" || action == "lsp_code_action" || action == "git_stage" || action == "git_commit"
+        return action == "save" || action == "save_as" || action == "undo" || action == "redo" || action == "cut" || action == "paste" || action == "replace" || action == "replace_all" || action == "project_replace" || action == "lsp_completion" || action == "lsp_rename" || action == "lsp_format" || action == "lsp_code_action" || action == "git_stage" || action == "git_commit" || action == "toggle_comment" || action == "duplicate_line" || action == "delete_line" || action == "move_line_up" || action == "move_line_down"
     }
 
     /// 切换只读模式：同步所有已打开文档的锁定标记，关闭 IME 与补全/Vim 插入态。
@@ -11071,6 +11112,73 @@ impl Editor {
         if action == "select_all" {
             return self.select_all()
         }
+        if action == "toggle_comment" {
+            if !self.has_active() || self.active_welcome() {
+                return false
+            }
+            let idx = self.workspace.active
+            let ok = self.docs[idx].toggle_line_comment()
+            if ok {
+                self.ensure_cursor_visible()
+                self.status = "Toggled line comment"
+            }
+            return ok
+        }
+        if action == "duplicate_line" {
+            if !self.has_active() || self.active_welcome() {
+                return false
+            }
+            let idx = self.workspace.active
+            let ok = self.docs[idx].duplicate_lines()
+            if ok {
+                self.ensure_cursor_visible()
+                self.status = "Duplicated line"
+            }
+            return ok
+        }
+        if action == "delete_line" {
+            if !self.has_active() || self.active_welcome() {
+                return false
+            }
+            let idx = self.workspace.active
+            let ok = self.docs[idx].delete_lines()
+            if ok {
+                self.ensure_cursor_visible()
+                self.status = "Deleted line"
+            }
+            return ok
+        }
+        if action == "move_line_up" {
+            if !self.has_active() || self.active_welcome() {
+                return false
+            }
+            let idx = self.workspace.active
+            let ok = self.docs[idx].move_lines(-1i64)
+            if ok {
+                self.ensure_cursor_visible()
+            }
+            return ok
+        }
+        if action == "move_line_down" {
+            if !self.has_active() || self.active_welcome() {
+                return false
+            }
+            let idx = self.workspace.active
+            let ok = self.docs[idx].move_lines(1i64)
+            if ok {
+                self.ensure_cursor_visible()
+            }
+            return ok
+        }
+        if action == "go_to_line" {
+            return self.open_goto_line_prompt()
+        }
+        if action == "navigate_back" {
+            return self.nav_navigate(true)
+        }
+        if action == "navigate_forward" {
+            return self.nav_navigate(false)
+        }
         if action == "cycle_theme" {
             return self.cycle_theme()
         }
@@ -11163,6 +11271,333 @@ impl Editor {
             return self.markdown_view_mode_action(2i32)
         }
         return false
+    }
+
+    /// 完整事件快捷键：支持方向键/退格等特殊键名（方向键改绑、行移动、前进后退）。
+    fn shortcut_event(&mut self, cmd: bool, ctrl: bool, alt: bool, shift: bool, key_name: str): bool {
+        let chord = chord_from_event(cmd, ctrl, alt, shift, key_name)
+        if chord.key.len() == 0usize {
+            return false
+        }
+        let panel_open = self.is_project_panel()
+        let action = find_action(&self.keymap, &chord, panel_open)
+        if action.len() == 0usize {
+            return false
+        }
+        return self.dispatch_action(action)
+    }
+
+    fn key_word_left(&mut self, shift: bool): bool {
+        if !self.has_active() || self.active_welcome() {
+            return false
+        }
+        let idx = self.workspace.active
+        self.docs[idx].move_word_left(shift)
+        self.ensure_cursor_visible()
+        return true
+    }
+
+    fn key_word_right(&mut self, shift: bool): bool {
+        if !self.has_active() || self.active_welcome() {
+            return false
+        }
+        let idx = self.workspace.active
+        self.docs[idx].move_word_right(shift)
+        self.ensure_cursor_visible()
+        return true
+    }
+
+    fn key_line_start(&mut self, shift: bool): bool {
+        if !self.has_active() || self.active_welcome() {
+            return false
+        }
+        let idx = self.workspace.active
+        self.docs[idx].move_line_start(shift)
+        self.ensure_cursor_visible()
+        return true
+    }
+
+    fn key_line_end(&mut self, shift: bool): bool {
+        if !self.has_active() || self.active_welcome() {
+            return false
+        }
+        let idx = self.workspace.active
+        self.docs[idx].move_line_end(shift)
+        self.ensure_cursor_visible()
+        return true
+    }
+
+    fn key_doc_start(&mut self, shift: bool): bool {
+        if !self.has_active() || self.active_welcome() {
+            return false
+        }
+        let idx = self.workspace.active
+        self.docs[idx].move_document_start(shift)
+        self.ensure_cursor_visible()
+        return true
+    }
+
+    fn key_doc_end(&mut self, shift: bool): bool {
+        if !self.has_active() || self.active_welcome() {
+            return false
+        }
+        let idx = self.workspace.active
+        self.docs[idx].move_document_end(shift)
+        self.ensure_cursor_visible()
+        return true
+    }
+
+    fn key_delete_word_backward(&mut self): bool {
+        if !self.has_active() || self.active_welcome() {
+            return false
+        }
+        if self.readonly_mode {
+            return self.readonly_blocked()
+        }
+        let idx = self.workspace.active
+        let ok = self.docs[idx].delete_word_backward()
+        self.ensure_cursor_visible()
+        return ok
+    }
+
+    fn key_delete_word_forward(&mut self): bool {
+        if !self.has_active() || self.active_welcome() {
+            return false
+        }
+        if self.readonly_mode {
+            return self.readonly_blocked()
+        }
+        let idx = self.workspace.active
+        let ok = self.docs[idx].delete_word_forward()
+        self.ensure_cursor_visible()
+        return ok
+    }
+
+    fn key_delete_line_start(&mut self): bool {
+        if !self.has_active() || self.active_welcome() {
+            return false
+        }
+        if self.readonly_mode {
+            return self.readonly_blocked()
+        }
+        let idx = self.workspace.active
+        let ok = self.docs[idx].delete_to_line_start()
+        self.ensure_cursor_visible()
+        return ok
+    }
+
+    fn key_delete_line_end(&mut self): bool {
+        if !self.has_active() || self.active_welcome() {
+            return false
+        }
+        if self.readonly_mode {
+            return self.readonly_blocked()
+        }
+        let idx = self.workspace.active
+        let ok = self.docs[idx].delete_to_line_end()
+        self.ensure_cursor_visible()
+        return ok
+    }
+
+    fn nav_current(&self): (str, usize, usize) {
+        if !self.has_active() || self.active_welcome() {
+            return ("", 0usize, 0usize)
+        }
+        let idx = self.workspace.active
+        let doc = &self.docs[idx]
+        if doc.path.len() == 0usize {
+            return ("", 0usize, 0usize)
+        }
+        let cur = doc.selection.cursor
+        return (doc.path, cur.line, cur.col)
+    }
+
+    fn nav_record_prim(&mut self, path: str, line: usize, col: usize) {
+        if path.len() == 0usize {
+            return
+        }
+        let n = self.nav_back_paths.len()
+        if n > 0usize {
+            if self.nav_back_paths[n - 1usize] == path && self.nav_back_lines[n - 1usize] == line && self.nav_back_cols[n - 1usize] == col {
+                return
+            }
+        }
+        self.nav_back_paths.push(path)
+        self.nav_back_lines.push(line)
+        self.nav_back_cols.push(col)
+        if self.nav_back_paths.len() > 100usize {
+            let _ = self.nav_back_paths.remove(0)
+            let _ = self.nav_back_lines.remove(0)
+            let _ = self.nav_back_cols.remove(0)
+        }
+        self.nav_forward_paths = Vec::new()
+        self.nav_forward_lines = Vec::new()
+        self.nav_forward_cols = Vec::new()
+    }
+
+    fn nav_record_current(&mut self) {
+        let (path, line, col) = self.nav_current()
+        self.nav_record_prim(path, line, col)
+    }
+
+    fn nav_goto_location(&mut self, path: str, line_in: usize, col_in: usize): bool {
+        if path.len() == 0usize {
+            return false
+        }
+        let mut idx = self.find_tab(path)
+        if idx < 0i64 {
+            let v = self.open_file(path) or { {
+                    self.status = "Go failed: " + e
+                    return false
+                } }
+            { idx = v as i64 }
+        }
+        if idx < 0i64 {
+            return false
+        }
+        let di = idx as usize
+        self.workspace.active = di
+        let lc = self.docs[di].buffer.line_count()
+        let mut line = line_in
+        if lc > 0usize && line >= lc {
+            line = lc - 1usize
+        }
+        let max_col = self.docs[di].buffer.line_char_count(line)
+        let mut col = col_in
+        if col > max_col {
+            col = max_col
+        }
+        self.docs[di].set_caret(Position::new(line, col))
+        self.center_cursor_visible()
+        return true
+    }
+
+    fn nav_push_forward(&mut self, path: str, line: usize, col: usize) {
+        if path.len() == 0usize {
+            return
+        }
+        let n = self.nav_forward_paths.len()
+        if n > 0usize {
+            if self.nav_forward_paths[n - 1usize] == path && self.nav_forward_lines[n - 1usize] == line && self.nav_forward_cols[n - 1usize] == col {
+                return
+            }
+        }
+        self.nav_forward_paths.push(path)
+        self.nav_forward_lines.push(line)
+        self.nav_forward_cols.push(col)
+        if self.nav_forward_paths.len() > 100usize {
+            let _ = self.nav_forward_paths.remove(0)
+            let _ = self.nav_forward_lines.remove(0)
+            let _ = self.nav_forward_cols.remove(0)
+        }
+    }
+
+    /// 后退/前进导航（Cmd+[ / Cmd+] 或 Cmd+Alt+←/→）。
+    fn nav_navigate(&mut self, back: bool): bool {
+        let mut target_path = ""
+        let mut target_line = 0usize
+        let mut target_col = 0usize
+        if back {
+            let n = self.nav_back_paths.len()
+            if n == 0usize {
+                self.status = "No previous location"
+                return false
+            }
+            target_path = self.nav_back_paths[n - 1usize]
+            target_line = self.nav_back_lines[n - 1usize]
+            target_col = self.nav_back_cols[n - 1usize]
+            let _ = self.nav_back_paths.remove(n - 1usize)
+            let _ = self.nav_back_lines.remove(n - 1usize)
+            let _ = self.nav_back_cols.remove(n - 1usize)
+            let (cur_path, cur_line, cur_col) = self.nav_current()
+            if cur_path.len() > 0usize && !(cur_path == target_path && cur_line == target_line && cur_col == target_col) {
+                self.nav_push_forward(cur_path, cur_line, cur_col)
+            }
+        } else {
+            let n = self.nav_forward_paths.len()
+            if n == 0usize {
+                self.status = "No next location"
+                return false
+            }
+            target_path = self.nav_forward_paths[n - 1usize]
+            target_line = self.nav_forward_lines[n - 1usize]
+            target_col = self.nav_forward_cols[n - 1usize]
+            let _ = self.nav_forward_paths.remove(n - 1usize)
+            let _ = self.nav_forward_lines.remove(n - 1usize)
+            let _ = self.nav_forward_cols.remove(n - 1usize)
+            let (cur_path, cur_line, cur_col) = self.nav_current()
+            if cur_path.len() > 0usize && !(cur_path == target_path && cur_line == target_line && cur_col == target_col) {
+                self.nav_record_prim(cur_path, cur_line, cur_col)
+            }
+        }
+        let ok = self.nav_goto_location(target_path, target_line, target_col)
+        if ok {
+            self.status = if back { "Go Back" } else { "Go Forward" }
+            return true
+        }
+        return false
+    }
+
+    fn open_goto_line_prompt(&mut self): bool {
+        if !self.has_active() || self.active_welcome() {
+            self.status = "No active editor"
+            return false
+        }
+        let _ = self.close_find_bar()
+        self.palette_kind = PALETTE_GOTO_LINE
+        self.palette_query = ""
+        self.palette_caret = 0usize
+        self.palette_sel_anchor = 0usize
+        self.palette_selected = 0usize
+        self.palette_all = Vec::new()
+        self.palette_items = Vec::new()
+        self.search_hits = Vec::new()
+        self.status = "Go to Line: type a line number and press Enter"
+        return true
+    }
+
+    fn goto_line_apply(&mut self): bool {
+        let q = self.palette_query.trim()
+        let mut n = 0i64
+        let mut valid = q.len() > 0usize
+        let mut i = 0usize
+        while i < q.len() {
+            let b = q[i]
+            if b < 48u8 || b > 57u8 {
+                valid = false
+                break
+            }
+            if n < 1000000i64 {
+                n = n * 10i64 + (b as i64 - 48i64)
+            }
+            i = i + 1usize
+        }
+        let _ = self.close_palette()
+        if !valid || n <= 0i64 {
+            self.status = "Go to Line: invalid line number"
+            return true
+        }
+        if !self.has_active() || self.active_welcome() {
+            self.status = "No active editor"
+            return false
+        }
+        let idx = self.workspace.active
+        let lc = self.docs[idx].buffer.line_count()
+        let mut line = (n - 1i64) as usize
+        if lc > 0usize && line >= lc {
+            line = lc - 1usize
+        }
+        let (cur_path, cur_line, cur_col) = self.nav_current()
+        if cur_path.len() > 0usize && (cur_line != line || cur_col != 0usize) {
+            self.nav_record_prim(cur_path, cur_line, cur_col)
+        }
+        let doc_line = self.docs[idx].buffer.line_count()
+        if doc_line > 0usize {
+            self.docs[idx].set_caret(Position::new(line, 0usize))
+            self.center_cursor_visible()
+        }
+        self.status = "Line: " + to_string((line + 1usize) as i64)
+        return true
     }
 
     fn shortcut(&mut self, cmd: bool, shift: bool, key: char): bool {
@@ -11834,6 +12269,11 @@ impl Editor {
             } }
         {
             self.lsp_push_pending(id, "definition", uri, "")
+            let (np, nl, nc) = self.nav_current()
+            self.nav_pending_path = np
+            self.nav_pending_line = nl
+            self.nav_pending_col = nc
+            self.nav_pending_set = true
             self.status = "LSP definition…"
             return true
         }
@@ -12392,11 +12832,13 @@ impl Editor {
 
     fn lsp_apply_definition(&mut self, msg: &Json): bool {
         let locs = parse_definition_response(msg) or { {
+                self.nav_pending_set = false
                 self.status = "LSP definition: " + e
                 return true
             } }
         {
             if locs.len() == 0usize {
+                self.nav_pending_set = false
                 self.status = "LSP definition: not found"
                 return true
             }
@@ -12405,9 +12847,15 @@ impl Editor {
             let line = loc.range.start.line
             let ch = loc.range.start.character
             if path.len() == 0 {
+                self.nav_pending_set = false
                 self.status = "LSP definition: invalid uri"
                 return true
             }
+            let had_pending = self.nav_pending_set
+            let pend_path = self.nav_pending_path
+            let pend_line = self.nav_pending_line
+            let pend_col = self.nav_pending_col
+            self.nav_pending_set = false
             let mut idx = self.find_tab(path)
             if idx < 0i64 {
                 let v = self.open_file(path) or { {
@@ -12422,6 +12870,9 @@ impl Editor {
                 let line_idx = if line < 0i64 { 0usize } else { line as usize }
                 let line_text = self.docs[di].buffer.line(line_idx)
                 let cp = cp_col_from_utf16(line_text, ch)
+                if had_pending && pend_path.len() > 0usize && !(pend_path == path && pend_line == line_idx && pend_col == cp) {
+                    self.nav_record_prim(pend_path, pend_line, pend_col)
+                }
                 self.docs[di].set_caret(Position::new(line_idx, cp))
                 self.center_cursor_visible()
                 self.status = "Definition: " + @workspace::short_name(path) + ":" + to_string(line + 1i64) + ":" + to_string(ch + 1i64)
@@ -12435,6 +12886,7 @@ impl Editor {
             self.status = "Diagnostic: invalid uri"
             return true
         }
+        let (nav_p, nav_l, nav_c) = self.nav_current()
         let mut idx = self.find_tab(path)
         if idx < 0i64 {
             let v = self.open_file(path) or { {
@@ -12453,6 +12905,9 @@ impl Editor {
             }
             let line_text = self.docs[di].buffer.line(line_idx)
             let cp = cp_col_from_utf16(line_text, character)
+            if nav_p.len() > 0usize && !(nav_p == path && nav_l == line_idx && nav_c == cp) {
+                self.nav_record_prim(nav_p, nav_l, nav_c)
+            }
             self.docs[di].set_caret(Position::new(line_idx, cp))
             self.center_cursor_visible()
             self.status = "Diagnostic " + to_string(index) + "/" + to_string(total) + ": " + message
@@ -12554,6 +13009,7 @@ impl Editor {
             self.status = "Symbol: missing location"
             return true
         }
+        let (nav_p, nav_l, nav_c) = self.nav_current()
         let mut idx = self.find_tab(path)
         if idx < 0i64 {
             let v = self.open_file(path) or { {
@@ -12575,6 +13031,9 @@ impl Editor {
             }
             let line_text = self.docs[di].buffer.line(line_idx)
             let cp = cp_col_from_utf16(line_text, sym.character)
+            if nav_p.len() > 0usize && !(nav_p == path && nav_l == line_idx && nav_c == cp) {
+                self.nav_record_prim(nav_p, nav_l, nav_c)
+            }
             self.docs[di].set_caret(Position::new(line_idx, cp))
             self.center_cursor_visible()
             self.status = "Symbol: " + sym.name

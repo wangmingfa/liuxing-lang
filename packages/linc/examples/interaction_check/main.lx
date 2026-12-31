@@ -119,6 +119,7 @@ use linc::palette::PALETTE_DIAGNOSTICS
 use linc::palette::PALETTE_GIT_DIFF
 use linc::palette::PALETTE_GIT_HISTORY
 use linc::palette::PALETTE_GIT_STATUS
+use linc::palette::PALETTE_GOTO_LINE
 use linc::palette::PALETTE_SYMBOLS
 use linc::palette::PALETTE_NONE
 use linc::palette::PALETTE_PROJECT_REPLACE
@@ -1794,7 +1795,7 @@ fn check_palette() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/cmd_a.lx", "abc")
     assert(ed.shortcut(true, true, 'a'))
-    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 53usize)
+    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 61usize)
     assert(ed.palette_type_text("sidebar"))
     assert(ed.palette_items.len() == 1usize && ed.palette_items[0] == "toggle_sidebar")
     let before_side = ed.show_sidebar
@@ -3615,7 +3616,7 @@ fn check_keymap_table() {
     assert(false)
 
     // 默认键位表：action 列表、提示与面板上下文。
-    assert(action_ids().len() == 60usize)
+    assert(action_ids().len() == 68usize)
     assert(is_known_action("terminal_toggle") && is_known_action("terminal_new") && is_known_action("terminal_close") && is_known_action("terminal_clear"))
     assert(is_known_action("vim_toggle") && is_known_action("remote_disconnect") && is_known_action("remote_reconnect"))
     assert(is_known_action("save") && is_known_action("panel_regex") && !is_known_action("bogus"))
@@ -8495,14 +8496,121 @@ fn check_syntax_colors() {
     assert(lk_contrast.r == contrast.accent.r && lk_contrast.g == contrast.accent.g && lk_contrast.b == contrast.accent.b && lk_contrast.a == contrast.accent.a)
 }
 
+/// 编辑快捷键回归：光标按词/行/文档导航、按词与按行删除、移动/复制/删除/注释行、
+/// Go to Line、代码导航后退/前进，以及特殊键改绑与双方案键位。
+fn check_editor_shortcuts() {
+    let mut ed = Editor::new(".")
+    let path_a = "/tmp/linc_shortcuts_a.lx"
+    let path_b = "/tmp/linc_shortcuts_b.lx"
+    let _ = write_text(path_b, "bee line\nsecond b\n") or { let _ = e; panic("unexpected error") }
+    ed.open_text(path_a, "alpha beta gamma\nsecond line\nthird line\nfourth line\n")
+    let da = ed.workspace.active
+    assert(action_hint(&ed.keymap, "toggle_comment") == "⌘/")
+    assert(action_hint(&ed.keymap, "duplicate_line") == "⌘D")
+    assert(action_hint(&ed.keymap, "delete_line") == "⌘⌫")
+    assert(action_hint(&ed.keymap, "move_line_up") == "⌥⇧↑")
+    assert(action_hint(&ed.keymap, "move_line_down") == "⌥⇧↓")
+    assert(action_hint(&ed.keymap, "go_to_line") == "⌘L")
+    assert(action_hint(&ed.keymap, "navigate_back") == "⌘[" || action_hint(&ed.keymap, "navigate_back") == "⌥⌘←")
+    let km_vs = scheme_keymap("vscode") or { let _ = e; panic("unexpected error") }
+    assert(action_hint(&km_vs, "move_line_up") == "⌥↑" && action_hint(&km_vs, "move_line_down") == "⌥↓")
+    assert(action_hint(&km_vs, "duplicate_line") == "⌥⇧↓" && action_hint(&km_vs, "delete_line") == "⇧⌘K")
+
+    // 光标导航：Cmd/Ctrl+←/→ 行首行尾、Cmd+↑/↓ 文首文末、Option+←/→ 按词，均支持 Shift 扩选。
+    ed.docs[da].set_caret(Position::new(0, 6))
+    assert(handle_key_event(&mut ed, 123, false, false, false, true, ""))
+    assert(ed.docs[da].selection.cursor.col == 0usize)
+    assert(handle_key_event(&mut ed, 124, false, false, false, true, ""))
+    assert(ed.docs[da].selection.cursor.col == 16usize)
+    assert(handle_key_event(&mut ed, 123, false, false, true, false, ""))
+    assert(ed.docs[da].selection.cursor.col == 11usize)
+    assert(handle_key_event(&mut ed, 124, true, false, true, false, ""))
+    assert(ed.docs[da].selection.start().col == 11usize && ed.docs[da].selection.end().col == 16usize)
+    assert(handle_key_event(&mut ed, 125, false, false, false, true, ""))
+    assert(ed.docs[da].selection.cursor.line == 4usize && ed.docs[da].selection.cursor.col == 0usize)
+    assert(handle_key_event(&mut ed, 126, false, false, false, true, ""))
+    assert(ed.docs[da].selection.cursor.line == 0usize && ed.docs[da].selection.cursor.col == 0usize)
+
+    // 按词删除：Option+Backspace / Option+Delete，整体可撤销为一步。
+    assert(handle_key_event(&mut ed, 124, false, false, false, true, ""))
+    assert(handle_key_event(&mut ed, 51, false, false, true, false, ""))
+    assert(ed.docs[da].buffer.line(0) == "alpha beta ")
+    assert(ed.undo())
+    assert(ed.docs[da].buffer.line(0) == "alpha beta gamma")
+    ed.docs[da].set_caret(Position::new(0, 0))
+    assert(handle_key_event(&mut ed, 117, false, false, true, false, ""))
+    assert(ed.docs[da].buffer.line(0) == " beta gamma")
+    assert(ed.undo())
+    assert(ed.docs[da].buffer.line(0) == "alpha beta gamma")
+
+    // 移动行：Shift+Alt+↑/↓ 跨行移动并保持光标列。
+    ed.docs[da].set_caret(Position::new(0, 2))
+    assert(handle_key_event(&mut ed, 125, true, false, true, false, ""))
+    assert(ed.docs[da].buffer.line(0) == "second line" && ed.docs[da].buffer.line(1) == "alpha beta gamma")
+    assert(ed.docs[da].selection.cursor.line == 1usize && ed.docs[da].selection.cursor.col == 2usize)
+    assert(handle_key_event(&mut ed, 126, true, false, true, false, ""))
+    assert(ed.docs[da].buffer.line(0) == "alpha beta gamma" && ed.docs[da].buffer.line(1) == "second line")
+    assert(ed.docs[da].selection.cursor.line == 0usize && ed.docs[da].selection.cursor.col == 2usize)
+
+    // 复制行 Cmd+D，复制后光标落到副本方便连续重复，撤销一步还原。
+    assert(handle_key_event(&mut ed, 2, false, false, false, true, ""))
+    assert(ed.docs[da].buffer.line(0) == "alpha beta gamma" && ed.docs[da].buffer.line(1) == "alpha beta gamma")
+    assert(ed.docs[da].selection.cursor.line == 1usize && ed.docs[da].selection.cursor.col == 2usize)
+    assert(ed.undo())
+    assert(ed.docs[da].buffer.line(1) == "second line")
+
+    // 切换行注释 Cmd+/：加 `// `，再按一次去掉，保持缩进。
+    ed.docs[da].set_caret(Position::new(1, 3))
+    assert(handle_key_event(&mut ed, 44, false, false, false, true, ""))
+    assert(ed.docs[da].buffer.line(1) == "// second line")
+    assert(handle_key_event(&mut ed, 44, false, false, false, true, ""))
+    assert(ed.docs[da].buffer.line(1) == "second line")
+
+    // 删除行 Cmd+Backspace（JetBrains 方案已绑定 delete_line），撤销恢复。
+    ed.docs[da].set_caret(Position::new(1, 0))
+    assert(handle_key_event(&mut ed, 51, false, false, false, true, ""))
+    assert(ed.docs[da].buffer.line_count() == 4usize && ed.docs[da].buffer.line(1) == "third line")
+    assert(ed.undo())
+    assert(ed.docs[da].buffer.line_count() == 5usize && ed.docs[da].buffer.line(1) == "second line")
+
+    // Go to Line：Cmd+L 打开输入型浮层，输入行号回车跳转并居中。
+    ed.docs[da].set_caret(Position::new(0, 0))
+    assert(handle_key_event(&mut ed, 37, false, false, false, true, ""))
+    assert(ed.palette_kind == PALETTE_GOTO_LINE)
+    assert(ed.palette_type_text("4"))
+    assert(ed.palette_accept())
+    assert(ed.palette_kind == PALETTE_NONE && ed.docs[da].selection.cursor.line == 3usize)
+
+    // 代码导航后退/前进回到跳转前位置与目标位置。
+    assert(ed.dispatch_action("navigate_back"))
+    assert(ed.docs[ed.workspace.active].path == path_a && ed.docs[ed.workspace.active].selection.cursor.line == 0usize)
+    assert(ed.dispatch_action("navigate_forward"))
+    assert(ed.docs[ed.workspace.active].path == path_a && ed.docs[ed.workspace.active].selection.cursor.line == 3usize)
+
+    // 跨文件 Go to File 后后退回到原文件，前进再回到新文件。
+    assert(ed.quick_open_accept_path(path_b, 2i64, 1i64))
+    assert(ed.docs[ed.workspace.active].path == path_b && ed.docs[ed.workspace.active].selection.cursor.line == 1usize)
+    assert(ed.dispatch_action("navigate_back"))
+    assert(ed.docs[ed.workspace.active].path == path_a)
+    assert(ed.dispatch_action("navigate_forward"))
+    assert(ed.docs[ed.workspace.active].path == path_b)
+
+    // 非法行号不移动光标，关闭浮层并提示。
+    assert(ed.dispatch_action("go_to_line"))
+    assert(ed.palette_type_text("abc"))
+    assert(ed.palette_accept())
+    assert(ed.palette_kind == PALETTE_NONE && ed.status.contains("invalid"))
+    let _ = run_shell("rm -f '" + path_a + "' '" + path_b + "'; echo __LINC_EXIT__$?") or { let _ = e; panic("unexpected error") }
+}
+
 /// 设置弹窗回归：⌘, 打开、模态只读、Esc/⌘W/点卡片外/关闭按钮退出、键盘与滚动条滚动、
 /// 几何居中与裁剪、只读不可编辑、遮罩/卡片渲染与滚动时标题栏/导航固定。
 fn check_settings_dialog() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/settings_a.lx", "fn main() {\n    let x = 1\n}\n")
     let km = default_keymap()
-    assert(km.bindings.len() == 52usize)
-    assert(action_ids().len() == 60usize)
+    assert(km.bindings.len() == 62usize)
+    assert(action_ids().len() == 68usize)
     assert(action_ids()[0] == "settings" && is_known_action("settings"))
     assert(action_hint(&km, "settings") == "⌘,")
     assert(settings_key_labels(&km, "settings").len() == 1usize && settings_key_labels(&km, "settings")[0] == "⌘,")
@@ -8528,12 +8636,12 @@ fn check_settings_dialog() {
         }
         gi = gi + 1usize
     }
-    assert(rows == 60usize && settings_row_count() == 60usize)
+    assert(rows == 68usize && settings_row_count() == 68usize)
     assert(settings_content_height() > 2000.0f32)
 
     // 命令面板：设置命令加入后总数 48，且命令面板能过滤到 settings。
     assert(ed.shortcut(true, true, 'a'))
-    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 53usize)
+    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 61usize)
     assert(ed.palette_type_text("settings"))
     assert(ed.palette_items.len() >= 1usize && ed.palette_items[0] == "settings")
     assert(ed.key_escape())
@@ -8552,7 +8660,7 @@ fn check_settings_dialog() {
     assert(!handle_key_event(&mut ed, 0, false, false, false, false, "zzz"))
     assert(!handle_key_event(&mut ed, 1, false, false, false, true, "s"))
     assert(ed.docs[0].text() == doc_before)
-    assert(ed.keymap.bindings.len() == 52usize)
+    assert(ed.keymap.bindings.len() == 62usize)
     // 设置打开时除 close 外的动作不执行（只读，不能触发快捷键修改/页面操作）。
     assert(!ed.dispatch_action("save"))
     assert(!ed.dispatch_action("command_palette"))
@@ -11385,6 +11493,7 @@ fn main() {
     check_palette()
     check_theme_config()
     check_settings_dialog()
+    check_editor_shortcuts()
     check_tab_context_menu()
     check_keymap_table()
     check_file_watch()

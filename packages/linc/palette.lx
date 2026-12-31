@@ -19,6 +19,7 @@ pub const PALETTE_GIT_DIFF: i32 = 10
 pub const PALETTE_COMMIT: i32 = 11
 pub const PALETTE_GIT_HISTORY: i32 = 12
 pub const PALETTE_NEW_BRANCH: i32 = 13
+pub const PALETTE_GOTO_LINE: i32 = 14
 
 pub const CMD_SETTINGS: str = "settings"
 pub const CMD_SAVE: str = "save"
@@ -73,6 +74,14 @@ pub const CMD_LX_RUN: str = "lx_run"
 pub const CMD_LX_CHECK: str = "lx_check"
 pub const CMD_WELCOME: str = "welcome"
 pub const CMD_INSTALL_CLI: str = "install_cli"
+pub const CMD_TOGGLE_COMMENT: str = "toggle_comment"
+pub const CMD_DUPLICATE_LINE: str = "duplicate_line"
+pub const CMD_DELETE_LINE: str = "delete_line"
+pub const CMD_MOVE_LINE_UP: str = "move_line_up"
+pub const CMD_MOVE_LINE_DOWN: str = "move_line_down"
+pub const CMD_GO_TO_LINE: str = "go_to_line"
+pub const CMD_NAVIGATE_BACK: str = "navigate_back"
+pub const CMD_NAVIGATE_FORWARD: str = "navigate_forward"
 
 pub fn command_ids(): Vec<str> {
     let mut out: Vec<str> = Vec::new()
@@ -129,6 +138,14 @@ pub fn command_ids(): Vec<str> {
     out.push(CMD_LX_CHECK)
     out.push(CMD_WELCOME)
     out.push(CMD_INSTALL_CLI)
+    out.push(CMD_TOGGLE_COMMENT)
+    out.push(CMD_DUPLICATE_LINE)
+    out.push(CMD_DELETE_LINE)
+    out.push(CMD_MOVE_LINE_UP)
+    out.push(CMD_MOVE_LINE_DOWN)
+    out.push(CMD_GO_TO_LINE)
+    out.push(CMD_NAVIGATE_BACK)
+    out.push(CMD_NAVIGATE_FORWARD)
     return out
 }
 
@@ -191,6 +208,14 @@ pub fn command_title(id: str): str {
         "lx_check" => "LX: Check File",
         "welcome" => "Welcome: Show Welcome Page",
         "install_cli" => "Shell Command: Install 'linc' Command to PATH",
+        "toggle_comment" => "Toggle Line Comment",
+        "duplicate_line" => "Duplicate Line",
+        "delete_line" => "Delete Line",
+        "move_line_up" => "Move Line Up",
+        "move_line_down" => "Move Line Down",
+        "go_to_line" => "Go to Line...",
+        "navigate_back" => "Go Back",
+        "navigate_forward" => "Go Forward",
         _ => id,
     }
 }
@@ -245,6 +270,14 @@ pub fn command_hint(id: str): str {
         "lx_check" => "Check active .lx",
         "welcome" => "",
         "install_cli" => "",
+        "toggle_comment" => "⌘/",
+        "duplicate_line" => "⌘D",
+        "delete_line" => "⌘⌫",
+        "move_line_up" => "⇧⌥↑",
+        "move_line_down" => "⇧⌥↓",
+        "go_to_line" => "⌘L",
+        "navigate_back" => "⌘[",
+        "navigate_forward" => "⌘]",
         _ => "",
     }
 }

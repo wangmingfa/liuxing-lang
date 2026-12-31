@@ -189,6 +189,9 @@ pub fn shortcut_groups(): Vec<ShortcutGroup> {
     general.push("theme_dark")
     general.push("theme_light")
     general.push("theme_contrast")
+    general.push("go_to_line")
+    general.push("navigate_back")
+    general.push("navigate_forward")
     out.push(ShortcutGroup { title: "常用", actions: general })
 
     let mut file: Vec<str> = Vec::new()
@@ -209,6 +212,11 @@ pub fn shortcut_groups(): Vec<ShortcutGroup> {
     edit.push("paste")
     edit.push("select_all")
     edit.push("replace_all")
+    edit.push("toggle_comment")
+    edit.push("duplicate_line")
+    edit.push("delete_line")
+    edit.push("move_line_up")
+    edit.push("move_line_down")
     edit.push("vim_toggle")
     out.push(ShortcutGroup { title: "编辑", actions: edit })
 
@@ -777,6 +785,14 @@ pub fn settings_action_title(action: str): str {
         "paste" => "粘贴",
         "select_all" => "全选",
         "replace_all" => "全部替换",
+        "toggle_comment" => "切换行注释",
+        "duplicate_line" => "复制当前行",
+        "delete_line" => "删除当前行",
+        "move_line_up" => "向上移动行",
+        "move_line_down" => "向下移动行",
+        "go_to_line" => "转到指定行...",
+        "navigate_back" => "后退",
+        "navigate_forward" => "前进",
         "vim_toggle" => "切换 Vim 模式",
         "find" => "查找...",
         "replace" => "替换...",

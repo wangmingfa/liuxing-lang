@@ -75,6 +75,26 @@ pub fn clipboard_action_for(ed: &Editor, code: i32, shift: bool, ctrl: bool, alt
     return CLIPBOARD_NONE
 }
 
+/// macOS 虚拟键码 → 键位表里的特殊键名（方向/翻页/退格/删除/回车等）。
+fn shortcut_key_name(code: i32): str {
+    return match code {
+        123 => "left",
+        124 => "right",
+        125 => "down",
+        126 => "up",
+        115 => "home",
+        119 => "end",
+        116 => "pageup",
+        121 => "pagedown",
+        51 => "backspace",
+        117 => "delete",
+        36 | 76 => "enter",
+        53 => "escape",
+        48 => "tab",
+        _ => "",
+    }
+}
+
 fn shortcut_key(code: i32): char {
     let s = mac_char(code)
     let mut out: char = '\0'
@@ -740,19 +760,27 @@ pub fn handle_key_event(
         }
         return ed.handle_key(&Key::Tab, false)
     }
-    // 快捷键优先：由当前键位表解析（Cmd/Ctrl 未命中不插入控制字符；
+    // 快捷键优先：由当前键位表解析（支持字符键与方向/退格等特殊键；
+    // Cmd/Ctrl 字符未命中不插入控制字符；特殊键未命中回落到固定导航路由，
     // Alt/Shift 未命中回落到普通文本输入或方向/Tab 等固定编辑路由）。
     if cmd || ctrl || alt || shift {
-        let sc_key = shortcut_key(code)
-        if sc_key != '\0' {
-            if ed.shortcut_ex(cmd, ctrl, alt, shift, sc_key) {
+        let key_name = shortcut_key_name(code)
+        if key_name.len() > 0usize {
+            if ed.shortcut_event(cmd, ctrl, alt, shift, key_name) {
                 return true
             }
-            if cmd || ctrl {
+        } else {
+            let sc_key = shortcut_key(code)
+            if sc_key != '\0' {
+                if ed.shortcut_ex(cmd, ctrl, alt, shift, sc_key) {
+                    return true
+                }
+                if cmd || ctrl {
+                    return false
+                }
+            } else if cmd || ctrl {
                 return false
             }
-        } else if cmd || ctrl {
-            return false
         }
     }
 
@@ -767,27 +795,63 @@ pub fn handle_key_event(
         return ed.key_escape()
     }
     if code == 51 {
+        if alt {
+            return ed.key_delete_word_backward()
+        }
+        if cmd || ctrl {
+            return ed.key_delete_line_start()
+        }
         return ed.key_backspace()
     }
     if code == 117 {
+        if alt {
+            return ed.key_delete_word_forward()
+        }
+        if cmd || ctrl {
+            return ed.key_delete_line_end()
+        }
         return ed.key_delete()
     }
     if code == 123 {
+        if cmd || ctrl {
+            return ed.key_line_start(shift)
+        }
+        if alt {
+            return ed.key_word_left(shift)
+        }
         return ed.key_left(shift)
     }
     if code == 124 {
+        if cmd || ctrl {
+            return ed.key_line_end(shift)
+        }
+        if alt {
+            return ed.key_word_right(shift)
+        }
         return ed.key_right(shift)
     }
     if code == 125 {
+        if cmd || ctrl {
+            return ed.key_doc_end(shift)
+        }
         return ed.key_down(shift)
     }
     if code == 126 {
+        if cmd || ctrl {
+            return ed.key_doc_start(shift)
+        }
         return ed.key_up(shift)
     }
     if code == 115 {
+        if cmd || ctrl {
+            return ed.key_doc_start(shift)
+        }
         return ed.key_home(shift)
     }
     if code == 119 {
+        if cmd || ctrl {
+            return ed.key_doc_end(shift)
+        }
         return ed.key_end(shift)
     }
     if code == 116 {

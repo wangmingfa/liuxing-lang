@@ -55,6 +55,14 @@ pub fn action_ids(): Vec<str> {
     out.push("select_all")
     out.push("cycle_theme")
     out.push("replace_all")
+    out.push("toggle_comment")
+    out.push("duplicate_line")
+    out.push("delete_line")
+    out.push("move_line_up")
+    out.push("move_line_down")
+    out.push("go_to_line")
+    out.push("navigate_back")
+    out.push("navigate_forward")
     out.push("panel_case")
     out.push("panel_word")
     out.push("panel_regex")
@@ -96,7 +104,7 @@ pub fn action_ids(): Vec<str> {
 
 pub fn is_known_action(action: str): bool {
     return match action {
-        "settings" | "save" | "close" | "reopen" | "undo" | "redo" | "find" | "replace" | "find_next" | "toggle_sidebar" | "toggle_readonly" | "quick_open" | "command_palette" | "project_search" | "project_replace" | "theme_dark" | "theme_light" | "theme_contrast" | "copy" | "cut" | "paste" | "select_all" | "cycle_theme" | "replace_all" | "panel_case" | "panel_word" | "panel_regex" | "lsp_completion" | "lsp_hover" | "lsp_definition" | "lsp_rename" | "lsp_format" | "lsp_code_action" | "lsp_cancel" | "lsp_next_diagnostic" | "lsp_prev_diagnostic" | "lsp_diagnostics" | "lsp_signature" | "lsp_document_symbols" | "lsp_workspace_symbols" | "lsp_inlay_hints" | "git_status" | "git_diff" | "git_stage" | "git_commit" | "git_history" | "git_log_toggle" | "git_source_control" | "preview_toggle" | "preview_refresh" | "terminal_toggle" | "terminal_new" | "terminal_close" | "terminal_clear" | "vim_toggle" | "remote_disconnect" | "remote_reconnect" | "git_refresh" | "lx_run" | "lx_check" => true,
+        "settings" | "save" | "close" | "reopen" | "undo" | "redo" | "find" | "replace" | "find_next" | "toggle_sidebar" | "toggle_readonly" | "quick_open" | "command_palette" | "project_search" | "project_replace" | "theme_dark" | "theme_light" | "theme_contrast" | "copy" | "cut" | "paste" | "select_all" | "cycle_theme" | "replace_all" | "toggle_comment" | "duplicate_line" | "delete_line" | "move_line_up" | "move_line_down" | "go_to_line" | "navigate_back" | "navigate_forward" | "panel_case" | "panel_word" | "panel_regex" | "lsp_completion" | "lsp_hover" | "lsp_definition" | "lsp_rename" | "lsp_format" | "lsp_code_action" | "lsp_cancel" | "lsp_next_diagnostic" | "lsp_prev_diagnostic" | "lsp_diagnostics" | "lsp_signature" | "lsp_document_symbols" | "lsp_workspace_symbols" | "lsp_inlay_hints" | "git_status" | "git_diff" | "git_stage" | "git_commit" | "git_history" | "git_log_toggle" | "git_source_control" | "preview_toggle" | "preview_refresh" | "terminal_toggle" | "terminal_new" | "terminal_close" | "terminal_clear" | "vim_toggle" | "remote_disconnect" | "remote_reconnect" | "git_refresh" | "lx_run" | "lx_check" => true,
         _ => false,
     }
 }
@@ -142,6 +150,14 @@ fn base_keymap(): Keymap {
     b.push(mk("select_all", true, false, false, "a"))
     b.push(mk("cycle_theme", true, true, false, "t"))
     b.push(mk("replace_all", true, false, true, "r"))
+    b.push(mk("toggle_comment", true, false, false, "/"))
+    b.push(mk("duplicate_line", true, false, false, "d"))
+    b.push(mk("delete_line", true, false, false, "backspace"))
+    b.push(mk("move_line_up", false, true, true, "up"))
+    b.push(mk("move_line_down", false, true, true, "down"))
+    b.push(mk("go_to_line", true, false, false, "l"))
+    b.push(mk("navigate_back", true, false, false, "["))
+    b.push(mk("navigate_forward", true, false, false, "]"))
     b.push(mk("panel_case", false, true, false, "c"))
     b.push(mk("panel_word", false, true, false, "w"))
     b.push(mk("panel_regex", false, true, false, "r"))
@@ -190,6 +206,19 @@ fn normalize_key(tok: str): str {
         "period" => ".",
         "leftbracket" => "[",
         "rightbracket" => "]",
+        "up" | "arrowup" => "up",
+        "down" | "arrowdown" => "down",
+        "left" | "arrowleft" => "left",
+        "right" | "arrowright" => "right",
+        "home" => "home",
+        "end" => "end",
+        "pageup" => "pageup",
+        "pagedown" => "pagedown",
+        "enter" | "return" => "enter",
+        "backspace" => "backspace",
+        "delete" | "del" => "delete",
+        "escape" | "esc" => "escape",
+        "tab" => "tab",
         _ => "",
     }
 }
@@ -290,7 +319,23 @@ pub fn chord_label(chord: &KeyChord): str {
     if chord.key == " " {
         return out + "Space"
     }
-    return out + chord.key.to_upper()
+    let key_label = match chord.key {
+        "up" => "↑",
+        "down" => "↓",
+        "left" => "←",
+        "right" => "→",
+        "home" => "Home",
+        "end" => "End",
+        "pageup" => "PageUp",
+        "pagedown" => "PageDown",
+        "enter" => "↵",
+        "backspace" => "⌫",
+        "delete" => "⌦",
+        "escape" => "Esc",
+        "tab" => "Tab",
+        _ => chord.key.to_upper(),
+    }
+    return out + key_label
 }
 
 /// 从字符键与修饰键位构造键位（供 Editor/Keymap 事件入口共用）。
@@ -305,6 +350,11 @@ pub fn chord_from_shortcut(cmd: bool, ctrl: bool, alt: bool, shift: bool, key: c
         k = str::from_chars(cs)
     }
     return KeyChord { mod_key: cmd || ctrl, alt: alt, shift: shift, key: k }
+}
+
+/// 从事件层解析出的规范键名与修饰键位构造键位（含方向/退格等特殊键）。
+pub fn chord_from_event(cmd: bool, ctrl: bool, alt: bool, shift: bool, key: str): KeyChord {
+    return KeyChord { mod_key: cmd || ctrl, alt: alt, shift: shift, key: key }
 }
 
 /// 按当前按键查 action；面板上下文仅在 `panel_open` 为真时参与匹配。
@@ -428,6 +478,12 @@ fn vscode_overrides(): Vec<(str, str)> {
     out.push(("lsp_diagnostics", "mod+shift+m"))
     out.push(("lsp_rename", "alt+shift+r"))
     out.push(("lsp_code_action", "mod+."))
+    out.push(("delete_line", "mod+shift+k"))
+    out.push(("move_line_up", "alt+up"))
+    out.push(("move_line_down", "alt+down"))
+    out.push(("duplicate_line", "shift+alt+down"))
+    out.push(("navigate_back", "mod+-"))
+    out.push(("navigate_forward", "mod+shift+-"))
     return out
 }
 
@@ -463,5 +519,8 @@ pub fn scheme_keymap(scheme: str): Keymap raise str {
     let mut bindings = km.bindings
     // JetBrains 方案主快捷键为 Cmd/Ctrl+Shift+O；保留 Cmd/Ctrl+P 作为同一动作的兼容入口。
     bindings.push(mk("quick_open", true, false, false, "p"))
+    // Winc/JetBrains 前进后退除 ⌘[ / ⌘] 外也支持 ⌥⌘← / ⌥⌘→。
+    bindings.push(mk("navigate_back", true, true, false, "left"))
+    bindings.push(mk("navigate_forward", true, true, false, "right"))
     return Keymap { bindings: bindings }
 }
