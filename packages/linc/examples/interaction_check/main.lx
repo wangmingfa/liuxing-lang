@@ -33,7 +33,9 @@ use linc::welcome::WELCOME_ACTION_KEYMAP_JETBRAINS
 use linc::welcome::WELCOME_ACTION_KEYMAP_VSCODE
 use linc::welcome::WELCOME_ACTION_UI_MODE_LABELED
 use linc::welcome::WELCOME_ACTION_UI_MODE_SIMPLE
+use linc::welcome::WELCOME_ACTION_THEME_DARK
 use linc::welcome::WELCOME_ACTION_THEME_LIGHT
+use linc::welcome::WELCOME_ACTION_OPEN_FOLDER
 use linc::welcome::WELCOME_VERSION
 use linc::view::panels::welcome::welcome_action_at_window
 use linc::editor::Editor
@@ -10403,6 +10405,22 @@ fn check_welcome_page() {
     assert(welcome_action_at(aw, ah, card.x + 4.0f32, card.y + 4.0f32) == "")
     let r_keymap = welcome_action_rect(aw, ah, WELCOME_ACTION_KEYMAP_VSCODE)
     assert(welcome_action_at(aw, ah, r_keymap.x + r_keymap.w * 0.5f32, r_keymap.y + r_keymap.h * 0.5f32) == WELCOME_ACTION_KEYMAP_VSCODE)
+    // 界面模式：内容区足够高时标题在上、两卡并排在下，高度与上方主题/键位卡一致，且不压住底部快捷入口。
+    let tall_card = welcome_card_rect(aw, 720.0f32)
+    let tall_simple = welcome_action_rect_in_card(tall_card, WELCOME_ACTION_UI_MODE_SIMPLE)
+    let tall_labeled = welcome_action_rect_in_card(tall_card, WELCOME_ACTION_UI_MODE_LABELED)
+    let tall_theme = welcome_action_rect_in_card(tall_card, WELCOME_ACTION_THEME_DARK)
+    let tall_keymap = welcome_action_rect_in_card(tall_card, WELCOME_ACTION_KEYMAP_JETBRAINS)
+    let tall_quick = welcome_action_rect_in_card(tall_card, WELCOME_ACTION_OPEN_FOLDER)
+    assert(tall_simple.h == 82.0f32 && tall_simple.h == tall_theme.h && tall_simple.h == tall_keymap.h && tall_labeled.h == tall_simple.h)
+    assert(tall_simple.w == tall_keymap.w && tall_simple.y == tall_labeled.y && tall_labeled.x > tall_simple.x + tall_simple.w)
+    assert(tall_simple.y >= tall_keymap.y + tall_keymap.h + 24.0f32)
+    assert(tall_quick.y >= tall_simple.y + tall_simple.h + 8.0f32)
+    assert(welcome_action_at(aw, 720.0f32, tall_simple.x + tall_simple.w * 0.5f32, tall_simple.y + tall_simple.h * 0.5f32) == WELCOME_ACTION_UI_MODE_SIMPLE)
+    // 矮窗口保持紧凑横排，不压住底部快捷入口。
+    let compact_simple = welcome_action_rect_in_card(card, WELCOME_ACTION_UI_MODE_SIMPLE)
+    let compact_quick = welcome_action_rect_in_card(card, WELCOME_ACTION_OPEN_FOLDER)
+    assert(compact_simple.h == 44.0f32 && compact_quick.y >= compact_simple.y + compact_simple.h)
     assert(ed.set_welcome_hover(WELCOME_ACTION_DEBUG))
     assert(ed.welcome_hover == WELCOME_ACTION_DEBUG)
     let wbmp = render_frame(&ed, ww, wh, 1.0f32)

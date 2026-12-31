@@ -27,12 +27,16 @@ pub const WELCOME_THEME_GAP: f32 = 16.0f32
 pub const WELCOME_KEYMAP_TOP: f32 = 226.0f32
 pub const WELCOME_KEYMAP_H: f32 = 82.0f32
 pub const WELCOME_KEYMAP_GAP: f32 = 16.0f32
-/// 界面模式区：位于键位方案下方（键位卡底 308 + 8 = 316），紧凑横排；
-/// 600pt 高窗口里底部快捷入口从 368 开始，此处 316..360 不与其重叠。
+/// 界面模式区：位于键位方案下方（键位卡底 308 + 8 = 316），标题在上、两张卡片在下；
+/// 卡片高度与上方主题/键位卡片一致（82pt）。窗口内容区较矮时退回紧凑横排，避免压住底部快捷入口。
 pub const WELCOME_UI_TOP: f32 = 316.0f32
-pub const WELCOME_UI_H: f32 = 44.0f32
+pub const WELCOME_UI_CARD_TOP: f32 = 340.0f32
+pub const WELCOME_UI_H: f32 = 82.0f32
+pub const WELCOME_UI_COMPACT_H: f32 = 44.0f32
 pub const WELCOME_UI_LABEL_W: f32 = 76.0f32
 pub const WELCOME_UI_GAP: f32 = 12.0f32
+/// 标题+两张 82pt 卡片（底 422）与底部快捷入口（相对卡片底 c.h-76）之间至少留 8pt。
+pub const WELCOME_UI_STACK_MIN_H: f32 = 506.0f32
 pub const WELCOME_ACTION_H: f32 = 32.0f32
 pub const WELCOME_ACTION_GAP: f32 = 10.0f32
 
@@ -180,15 +184,37 @@ pub fn welcome_keymap_card_rect(c: WelcomeRect, index: i32): WelcomeRect {
     }
 }
 
+/// 内容区高度足够时界面模式区采用「标题在上、两张卡片并排在下」的标准段落布局；
+/// 600pt 高窗口等矮内容区仍用旧的紧凑横排，避免与底部操作区重叠。
+pub fn welcome_ui_mode_stacked(c: WelcomeRect): bool {
+    return c.h >= WELCOME_UI_STACK_MIN_H
+}
+
+pub fn welcome_ui_mode_title_top(c: WelcomeRect): f32 {
+    if welcome_ui_mode_stacked(c) {
+        return WELCOME_UI_TOP
+    }
+    return WELCOME_UI_TOP + 14.0f32
+}
+
 pub fn welcome_ui_mode_card_rect(c: WelcomeRect, index: i32): WelcomeRect {
     let inner_w = c.w - WELCOME_PAD * 2.0f32
+    if welcome_ui_mode_stacked(c) {
+        let kw = (inner_w - WELCOME_UI_GAP) * 0.5f32
+        return WelcomeRect {
+            x: c.x + WELCOME_PAD + (index as f32) * (kw + WELCOME_UI_GAP),
+            y: c.y + WELCOME_UI_CARD_TOP,
+            w: kw,
+            h: WELCOME_UI_H,
+        }
+    }
     let cards_w = inner_w - WELCOME_UI_LABEL_W - WELCOME_UI_GAP
     let uw = (cards_w - WELCOME_UI_GAP) * 0.5f32
     return WelcomeRect {
         x: c.x + WELCOME_PAD + WELCOME_UI_LABEL_W + (index as f32) * (uw + WELCOME_UI_GAP),
         y: c.y + WELCOME_UI_TOP,
         w: uw,
-        h: WELCOME_UI_H,
+        h: WELCOME_UI_COMPACT_H,
     }
 }
 

@@ -33,6 +33,7 @@ use @welcome::welcome_keymap_name
 use @welcome::welcome_ui_mode_action
 use @welcome::welcome_ui_mode_card_rect
 use @welcome::welcome_ui_mode_name
+use @welcome::welcome_ui_mode_title_top
 use @welcome::welcome_quick_action
 use @welcome::welcome_theme_action
 use @welcome::welcome_theme_card_rect
@@ -208,6 +209,7 @@ fn keymap_card_widget(ed: &Editor, theme: &Theme, c: WelcomeRect, index: i32): W
 
 fn ui_mode_card_widget(ed: &Editor, theme: &Theme, c: WelcomeRect, index: i32): Widget {
     let r = welcome_ui_mode_card_rect(c, index)
+    let stacked = r.h >= 60.0f32
     let name = welcome_ui_mode_name(index)
     let action = welcome_ui_mode_action(index)
     let selected = normalize_ui_mode(ed.ui_mode) == name
@@ -221,22 +223,62 @@ fn ui_mode_card_widget(ed: &Editor, theme: &Theme, c: WelcomeRect, index: i32): 
     let name_color = if selected { theme.accent } else { theme.foreground }
     let desc_color = theme.muted_foreground.alpha(0.85f32)
     let mut kids: Vec<Widget> = Vec::new()
-    // 左侧预览图：当前主题实时绘制的迷你 Linc 窗口（简洁=仅图标，图文=图标+文字）
+    // 左侧预览图：当前主题实时绘制的迷你 Linc 窗口（简洁=仅图标，图文=图标+文字）。
+    // 标准卡片与上方主题/键位卡同高（82pt），标题/描述/底边高亮同步对齐；矮窗口紧凑横排保持原尺寸。
     let labeled = name == "labeled"
-    let prev_w = 58.0f32
-    let prev_h = 32.0f32
-    kids.push(single(ui`<container absolute left="6" top="6" w="${prev_w}" h="${prev_h}">...${one(ui_mode_preview_widget(labeled, prev_w, prev_h, theme))}</container>`))
-    kids.push(single(ui`<container absolute left="70" top="4" w="${r.w - 74.0f32}" h="16">...${one(status_span_widget(ui_mode_label(name), name_color, 12.5f32))}</container>`))
+    let mut prev_w = 58.0f32
+    let mut prev_h = 32.0f32
+    let mut prev_left = 6.0f32
+    let mut prev_top = 6.0f32
+    let mut text_x = 70.0f32
+    let mut title_top = 4.0f32
+    let mut title_size = 12.5f32
+    let mut desc_top = 22.0f32
+    let mut desc_size = 10.5f32
+    let mut desc_gap = 5.0f32
+    let mut underline_inset = 4.0f32
+    let mut corner = 8.0f32
+    if stacked {
+        prev_w = 88.0f32
+        if r.w < 300.0f32 {
+            prev_w = 64.0f32
+        }
+        if r.w < 200.0f32 {
+            prev_w = 0.0f32
+        }
+        prev_h = 50.0f32
+        prev_left = 14.0f32
+        prev_top = (r.h - prev_h) * 0.5f32
+        text_x = 14.0f32
+        if prev_w > 0.0f32 {
+            text_x = prev_left + prev_w + 12.0f32
+        }
+        title_top = 14.0f32
+        title_size = 14.0f32
+        desc_top = 44.0f32
+        desc_size = 11.0f32
+        desc_gap = 6.0f32
+        underline_inset = 10.0f32
+        corner = 10.0f32
+    }
+    if prev_w > 0.0f32 {
+        kids.push(single(ui`<container absolute left="${prev_left}" top="${prev_top}" w="${prev_w}" h="${prev_h}">...${one(ui_mode_preview_widget(labeled, prev_w, prev_h, theme))}</container>`))
+    }
+    let mut title_w = r.w - text_x - 10.0f32
+    if title_w < 20.0f32 {
+        title_w = 20.0f32
+    }
+    kids.push(single(ui`<container absolute left="${text_x}" top="${title_top}" w="${title_w}" h="20">...${one(status_span_widget(ui_mode_label(name), name_color, title_size))}</container>`))
     let mut desc_kids: Vec<Widget> = Vec::new()
-    desc_kids.push(status_span_widget(ui_mode_desc(name), desc_color, 10.5f32))
+    desc_kids.push(status_span_widget(ui_mode_desc(name), desc_color, desc_size))
     if selected {
-        desc_kids.push(status_span_widget("当前", theme.accent, 10.5f32))
+        desc_kids.push(status_span_widget("当前", theme.accent, desc_size))
     }
-    kids.push(single(ui`<container direction="row" absolute left="70" top="22" gap="5" items_center>...${desc_kids}</container>`))
+    kids.push(single(ui`<container direction="row" absolute left="${text_x}" top="${desc_top}" gap="${desc_gap}" items_center>...${desc_kids}</container>`))
     if selected {
-        kids.push(single(ui`<boxed absolute left="4" top="${r.h - 2.0f32}" w="${r.w - 8.0f32}" h="2" bg="${theme.accent}" rounded="1"/>`))
+        kids.push(single(ui`<boxed absolute left="${underline_inset}" top="${r.h - 2.0f32}" w="${r.w - underline_inset * 2.0f32}" h="2" bg="${theme.accent}" rounded="1"/>`))
     }
-    let style = Style::stack().absolute().left(r.x - c.x).top(r.y - c.y).w(r.w).h(r.h).rounded(8.0f32).bg(bg).overflow_hidden()
+    let style = Style::stack().absolute().left(r.x - c.x).top(r.y - c.y).w(r.w).h(r.h).rounded(corner).bg(bg).overflow_hidden()
     return single(ui`<container style="${style}">...${kids}</container>`)
 }
 
@@ -284,8 +326,9 @@ pub fn build_welcome_panel(ed: &Editor, area_w: f32, area_h: f32, theme: &Theme)
         ki = ki + 1i32
     }
 
-    // 界面模式：位于键位方案与底部快捷入口之间的紧凑预览卡片
-    card_kids.push(single(ui`<container direction="row" absolute left="${WELCOME_PAD}" top="${WELCOME_UI_TOP + 14.0f32}">...${one(status_span_widget(WELCOME_SECTION_UI_MODE, theme.muted_foreground, 11.5f32))}</container>`))
+    // 界面模式：标题在上、两张预览卡片并排在下（标准高度与上方主题/键位卡一致；矮窗口保持紧凑横排）。
+    let ui_title_top = welcome_ui_mode_title_top(card)
+    card_kids.push(single(ui`<container direction="row" absolute left="${WELCOME_PAD}" top="${ui_title_top}">...${one(status_span_widget(WELCOME_SECTION_UI_MODE, theme.muted_foreground, 11.5f32))}</container>`))
     let mut umi = 0i32
     while umi < 2i32 {
         card_kids.push(ui_mode_card_widget(ed, theme, card, umi))
