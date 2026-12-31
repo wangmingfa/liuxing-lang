@@ -1,0 +1,24 @@
+use @model::GalleryItem
+use lxui::dsl::single as dsl_single
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_text
+use @palette::c_white
+use @palette::c_line
+use @preview_common::v1
+use @preview_common::v2
+use @preview_common::fixed_w
+use @preview_common::state_button
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "single", name: "单根解包", desc: "用于 ui 模板单根子节点的解包辅助标签。", code: "use lxui::dsl::button\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<button label=\"保存\" variant=\"primary\"/>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let a = Widget::text(Style::default(), "single 从 ui 模板解包单根 Widget", 13.0f32, c_text())
+    let b = fixed_w(state_button(Widget::button("保存", "primary"), 63001u64, s), 80.0f32)
+    let packed = dsl_single(v2(a, b))
+    return Widget::container(Style::column().w(340.0f32).p(14.0f32).bg(c_white()).rounded(8.0f32).border(1.0f32, c_line()), v1(packed))
+}

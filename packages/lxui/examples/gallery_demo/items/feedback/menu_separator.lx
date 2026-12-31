@@ -1,0 +1,15 @@
+use @model::GalleryItem
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @preview_common::v1
+use @preview_common::with_size
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "menu_separator", name: "菜单分隔线", desc: "菜单项之间的 1px 水平分隔线。", code: "use lxui::dsl::menu_separator\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<menu-separator/>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let m = Widget::menu(v1(Widget::menu_separator()))
+    return with_size(m, 200.0f32, 16.0f32)
+}

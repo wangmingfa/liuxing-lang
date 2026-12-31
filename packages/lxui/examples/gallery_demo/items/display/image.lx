@@ -1,0 +1,19 @@
+use @model::GalleryItem
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_muted
+use @palette::c_line
+use @palette::c_blue
+use @palette::c_blue_soft
+use @preview_common::v2
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "image", name: "图片", desc: "按路径加载图片，支持 fit 与采样方式。", code: "use lxui::dsl::image\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<image src=\"cover.png\" w=\"220\" h=\"120\" fit=\"cover\"/>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let ico = Widget::icon("image", 28.0f32).text_color(c_blue())
+    return Widget::container(Style::column().w(220.0f32).h(120.0f32).gap(6.0f32).rounded(8.0f32).bg(c_blue_soft()).border(1.0f32, c_line()).items_center().justify_center(), v2(ico, Widget::text(Style::default(), "cover.png", 12.0f32, c_muted())))
+}

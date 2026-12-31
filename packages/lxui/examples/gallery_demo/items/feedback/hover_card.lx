@@ -1,0 +1,24 @@
+use @model::GalleryItem
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_text
+use @preview_common::v1
+use @preview_common::with_size
+use @preview_common::fixed_w
+use @preview_common::state_button
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "hover_card", name: "悬停卡片", desc: "悬停触发的信息卡片面板。", code: "use lxui::dsl::hover_card\nuse lxui::dsl::text\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<hover-card>\n  <text>悬停卡片内容</text>\n</hover-card>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let trig = fixed_w(state_button(Widget::button("悬停或点击卡片", "default"), 63403u64, s), 150.0f32)
+    let body = Widget::text(Style::default(), "悬停卡片内容", 13.0f32, c_text())
+    let h = Widget::hover_card(v1(body))
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(trig)
+    if s.ui_open || s.btn_hover_key == 63403u64 { kids.push(with_size(h, 260.0f32, 72.0f32)) }
+    return Widget::column(10.0f32, 0.0f32, kids)
+}

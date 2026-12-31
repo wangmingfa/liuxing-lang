@@ -1,0 +1,21 @@
+use @model::GalleryItem
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_muted
+use @palette::c_line
+use @palette::c_accent
+use @preview_common::v1
+use @preview_common::v2
+use @preview_common::paint_canvas_demo
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "canvas", name: "画布", desc: "自由绘制区域，通过 on_paint 回调绘制内容。", code: "use lxui::color::Color\nuse lxui::dsl::canvas\nuse lxui::dsl::single\nuse lxui::paint::painter_clear_queue\nuse lxui::paint::painter_draw_line\nuse lxui::paint::painter_draw_text\nuse lxui::paint::painter_fill_rect\nuse lxui::widget::Widget\n\nfn paint_demo() {\n    painter_clear_queue()\n    painter_fill_rect(0.0f32, 0.0f32, 220.0f32, 130.0f32, Color::hex(0xf0f7f3))\n    painter_fill_rect(18.0f32, 22.0f32, 78.0f32, 52.0f32, Color::hex(0x18a058))\n    painter_draw_line(18.0f32, 96.0f32, 198.0f32, 96.0f32, 2.0f32, Color::hex(0x18a058))\n    painter_draw_text(18.0f32, 104.0f32, \"Canvas 自绘\", 12.0f32, Color::hex(0x1f2225))\n}\n\nfn build_page(): Widget {\n    return single(ui`<canvas w=\"220\" h=\"130\" on_paint=\"${paint_demo}\"/>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let c = Widget::canvas(220.0f32, 130.0f32).on_paint(paint_canvas_demo)
+    let w = Widget::container(Style::column().w(222.0f32).h(132.0f32).rounded(8.0f32).border(1.0f32, if s.ui_i0 == 1i64 { c_accent() } else { c_line() }).overflow_hidden(), v1(c)).key(63601u64)
+    return Widget::column(6.0f32, 0.0f32, v2(w, Widget::text(Style::default(), `样式 ${s.ui_i0}（点击画布切换）`, 12.0f32, c_muted())))
+}

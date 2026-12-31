@@ -1,0 +1,17 @@
+use @model::GalleryItem
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_muted
+use @preview_common::v2
+use @preview_common::control_visual
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "time_input", name: "时间输入", desc: "按 HH:mm 格式输入或选择时间。", code: "use lxui::widget::Widget\n\nstruct PageState {\n    time: str\n}\n\nfn build_page(s: &PageState): Widget {\n    return Widget::time_input_value(s.time, \"选择时间\")\n}\n\nfn on_time_change(s: &mut PageState, time: str) {\n    s.time = time\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let w = control_visual(Widget::time_input_value(s.ui_text0, "选择时间").w_fill(), 62308u64, s).key(62308u64)
+    return Widget::container(Style::column().w(220.0f32).gap(6.0f32), v2(w, Widget::text(Style::default(), "点击后键入时间文本", 12.0f32, c_muted())))
+}

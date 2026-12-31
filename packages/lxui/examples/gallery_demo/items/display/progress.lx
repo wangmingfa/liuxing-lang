@@ -1,0 +1,17 @@
+use @model::GalleryItem
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_muted
+use @preview_common::v2
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "progress", name: "进度条", desc: "按 value/max 显示任务进度。", code: "use lxui::dsl::progress\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nstruct PageState {\n    progress: f32\n}\n\nfn build_page(s: &PageState): Widget {\n    return single(ui`<progress value=\"${s.progress}\" max=\"100\" w=\"300\"/>`)\n}\n\n// 点击或任务更新后写入新进度，再由宿主重建页面。\nfn on_progress(s: &mut PageState, value: f32) {\n    s.progress = value\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let pv = s.ui_i0 as f32
+    let w = Widget::progress(pv, 100.0f32, 300.0f32).key(64201u64)
+    return Widget::column(8.0f32, 0.0f32, v2(w, Widget::text(Style::default(), `${s.ui_i0} / 100（点击 +10）`, 12.0f32, c_muted())))
+}

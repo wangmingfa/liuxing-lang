@@ -1,0 +1,13 @@
+use @model::GalleryItem
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_text
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "heading", name: "大标题", desc: "页面或区块的大号标题。", code: "use lxui::dsl::heading\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<heading size=\"22\">Heading 标题</heading>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    return Widget::heading("Heading 标题", 22.0f32, c_text())
+}

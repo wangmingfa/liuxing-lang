@@ -1,0 +1,23 @@
+use @model::GalleryItem
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_text
+use @palette::c_muted
+use @palette::c_accent
+use @palette::c_blue
+use @preview_common::v6
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "icon", name: "图标", desc: "内置线性图标，可按尺寸与颜色渲染。", code: "use lxui::dsl::row\nuse lxui::dsl::icon\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<row gap=\"8\">\n  <icon src=\"search\" size=\"18\"/>\n  <icon src=\"settings\" size=\"18\"/>\n</row>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let a = Widget::icon("search", 20.0f32).text_color(c_text())
+    let b = Widget::icon("settings", 20.0f32).text_color(c_text())
+    let c = Widget::icon("git_branch", 20.0f32).text_color(c_accent())
+    let d = Widget::icon("files", 20.0f32).text_color(c_blue())
+    let e = Widget::icon("check", 20.0f32).text_color(c_accent())
+    let f = Widget::icon("close", 20.0f32).text_color(c_muted())
+    return Widget::row(16.0f32, 0.0f32, v6(a, b, c, d, e, f))
+}

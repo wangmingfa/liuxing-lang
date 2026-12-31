@@ -1,0 +1,15 @@
+use @model::GalleryItem
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @preview_common::v4
+use @preview_common::with_size
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "dropdown_menu", name: "下拉菜单", desc: "由按钮触发的下拉操作面板。", code: "use lxui::dsl::dropdown_menu\nuse lxui::dsl::menu_item\nuse lxui::dsl::menu_separator\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<dropdown-menu>\n  <menu-item label=\"编辑\"/>\n  <menu-item label=\"复制\"/>\n  <menu-separator/>\n  <menu-item label=\"删除\"/>\n</dropdown-menu>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let m = Widget::dropdown_menu(v4(Widget::menu_label("操作"), Widget::menu_item("编辑").key(63301u64), Widget::menu_item("复制").key(63302u64), Widget::menu_item("删除").key(63303u64)))
+    return with_size(m, 220.0f32, 136.0f32)
+}

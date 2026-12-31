@@ -1,0 +1,21 @@
+use @model::GalleryItem
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_muted
+use @palette::c_line
+use @palette::c_accent
+use @preview_common::v1
+use @preview_common::v2
+use @preview_common::paint_painter_demo
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "painter", name: "自绘画笔", desc: "使用 painter 命令队列绘制矢量图形与文字。", code: "use lxui::color::Color\nuse lxui::dsl::painter\nuse lxui::dsl::single\nuse lxui::paint::painter_clear_queue\nuse lxui::paint::painter_draw_text\nuse lxui::paint::painter_fill_rect\nuse lxui::widget::Widget\n\nfn paint_demo() {\n    painter_clear_queue()\n    painter_fill_rect(0.0f32, 0.0f32, 220.0f32, 130.0f32, Color::hex(0xf3f7ff))\n    painter_fill_rect(20.0f32, 22.0f32, 180.0f32, 18.0f32, Color::hex(0xbfd8ff))\n    painter_fill_rect(20.0f32, 50.0f32, 120.0f32, 18.0f32, Color::hex(0x2080f0))\n    painter_draw_text(20.0f32, 104.0f32, \"Painter 命令队列\", 12.0f32, Color::hex(0x1f2225))\n}\n\nfn build_page(): Widget {\n    return single(ui`<painter w=\"220\" h=\"130\" on_paint=\"${paint_demo}\"/>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let p = Widget::painter(220.0f32, 130.0f32).on_paint(paint_painter_demo)
+    let w = Widget::container(Style::column().w(222.0f32).h(132.0f32).rounded(8.0f32).border(1.0f32, if s.ui_i0 == 1i64 { c_accent() } else { c_line() }).overflow_hidden(), v1(p)).key(63602u64)
+    return Widget::column(6.0f32, 0.0f32, v2(w, Widget::text(Style::default(), `样式 ${s.ui_i0}（点击切换）`, 12.0f32, c_muted())))
+}

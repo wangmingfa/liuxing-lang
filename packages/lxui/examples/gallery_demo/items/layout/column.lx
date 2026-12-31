@@ -1,0 +1,20 @@
+use @model::GalleryItem
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_text
+use @palette::c_accent
+use @palette::c_accent_soft
+use @palette::c_blue
+use @palette::c_blue_soft
+use @palette::c_hover
+use @preview_common::v3
+use @preview_common::chip
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "column", name: "列布局", desc: "垂直排列子节点，适合表单与内容堆叠。", code: "use lxui::dsl::column\nuse lxui::dsl::text\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<column gap=\"10\">\n  <text>第一项</text>\n  <text>第二项</text>\n</column>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    return Widget::column(8.0f32, 0.0f32, v3(chip("第一项", c_accent_soft(), c_accent()), chip("第二项", c_blue_soft(), c_blue()), chip("第三项", c_hover(), c_text())))
+}

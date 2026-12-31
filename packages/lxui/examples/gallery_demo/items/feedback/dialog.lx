@@ -1,0 +1,27 @@
+use @model::GalleryItem
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_muted
+use @preview_common::v1
+use @preview_common::v2
+use @preview_common::with_size
+use @preview_common::fixed_w
+use @preview_common::row_buttons
+use @preview_common::state_button
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "dialog", name: "对话框", desc: "带标题、遮罩阴影与内容区的对话框。", code: "use lxui::dsl::dialog\nuse lxui::dsl::text\nuse lxui::dsl::row\nuse lxui::dsl::button\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nstruct PageState {\n    open: bool\n}\n\nfn build_page(s: &PageState): Widget {\n    if s.open {\n        return single(ui`<dialog title=\"确认操作\">\n  <text>确定要应用这些更改吗？</text>\n  <row gap=\"8\">\n    <button label=\"取消\" variant=\"default\"/>\n    <button label=\"确定\" variant=\"primary\"/>\n  </row>\n</dialog>`)\n    }\n    return single(ui`<text>对话框已关闭</text>`)\n}\n\nfn close_dialog(s: &mut PageState) {\n    s.open = false\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let mut kids: Vec<Widget> = Vec::new()
+    if s.ui_open {
+        let body = Widget::container(Style::column().gap(12.0f32), v2(Widget::text(Style::default(), "确定要应用这些更改吗？", 13.0f32, c_muted()), row_buttons("取消", "确定", s)))
+        kids.push(with_size(Widget::dialog("确认操作", v1(body)), 400.0f32, 170.0f32))
+    } else {
+        kids.push(fixed_w(state_button(Widget::button("打开对话框", "primary"), 63100u64, s), 140.0f32))
+    }
+    return Widget::column(10.0f32, 0.0f32, kids)
+}

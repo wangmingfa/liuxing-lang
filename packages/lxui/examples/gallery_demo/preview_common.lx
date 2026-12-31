@@ -1,0 +1,237 @@
+use lxui::color::Color
+use lxui::dsl::transition as dsl_transition
+use lxui::paint::painter_draw_line
+use lxui::paint::painter_draw_text
+use lxui::paint::painter_fill_rect
+use lxui::style::Style
+use lxui::submenu::MenuNode
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_text
+use @palette::c_muted
+use @palette::c_white
+use @palette::c_line
+use @palette::c_accent
+use @palette::c_accent_soft
+use @palette::c_blue
+
+// ---- 预览辅助 ----
+
+pub fn v1(a: Widget): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(a)
+    return v
+}
+pub fn v2(a: Widget, b: Widget): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(a)
+    v.push(b)
+    return v
+}
+pub fn v3(a: Widget, b: Widget, c: Widget): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    return v
+}
+pub fn v4(a: Widget, b: Widget, c: Widget, d: Widget): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    v.push(d)
+    return v
+}
+pub fn v5(a: Widget, b: Widget, c: Widget, d: Widget, e: Widget): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    v.push(d)
+    v.push(e)
+    return v
+}
+pub fn v6(a: Widget, b: Widget, c: Widget, d: Widget, e: Widget, f: Widget): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    v.push(d)
+    v.push(e)
+    v.push(f)
+    return v
+}
+
+pub fn with_size(w0: Widget, width: f32, height: f32): Widget {
+    let mut w = w0
+    let s = w.style.dup()
+    w.style = s.w(width).h(height)
+    return w
+}
+
+pub fn fixed_w(w0: Widget, width: f32): Widget {
+    return Widget::container(Style::row().w(width), v1(w0))
+}
+
+pub fn chip(label: str, bg: Color, fg: Color): Widget {
+    let st = Style::row().px(12.0f32).py(6.0f32).rounded(6.0f32).bg(bg).items_center().justify_center()
+    return Widget::container(st, v1(Widget::text(Style::default(), label, 12.5f32, fg)))
+}
+
+pub fn demo_transition(child: Widget, prop: str): Widget {
+    return dsl_transition(children = v1(child), prop = prop, duration = "200ms", easing = "ease-out", enter = "", exit = "", enter_duration = "", exit_duration = "", appear = false)
+}
+
+pub fn transition_scene(s: &GalleryState, key: u64, label: str, prop: str, body: Widget): Widget {
+    let hovered = s.btn_hover_key == key
+    let head = Widget::row(8.0f32, 0.0f32, v2(Widget::text(Style::default(), label, 12.5f32, c_text()).font_semibold(), Widget::text(Style::default(), prop, 10.5f32, c_muted()).mono()))
+    let card = Widget::container(Style::column().w(252.0f32).h(72.0f32).p(10.0f32).gap(6.0f32).bg(c_white()).rounded(8.0f32).border(1.0f32, if hovered { c_accent() } else { c_line() }), v2(head, body))
+    return card.key(key)
+}
+
+pub fn count_valid_transitions(w: &Widget): i64 {
+    let mut n = 0i64
+    match &w.transition {
+        Some(sp) => {
+            if sp.props != 0u32 {
+                n = n + 1i64
+            }
+        },
+        None => {}
+    }
+    let mut i: usize = 0usize
+    while i < w.children.len() {
+        n = n + count_valid_transitions(&w.children[i])
+        i = i + 1usize
+    }
+    return n
+}
+
+pub fn tile_box(label: str, w: f32, h: f32, bg: Color, fg: Color): Widget {
+    let st = Style::row().w(w).h(h).rounded(8.0f32).bg(bg).items_center().justify_center()
+    return Widget::container(st, v1(Widget::text(Style::default(), label, 13.0f32, fg).font_semibold()))
+}
+
+pub fn soft_card(w: f32, kids: Vec<Widget>): Widget {
+    return Widget::container(Style::column().w(w).gap(8.0f32).p(14.0f32).bg(c_white()).rounded(8.0f32).border(1.0f32, c_line()), kids)
+}
+
+pub fn avatar_dot(label: str, bg: Color): Widget {
+    let st = Style::row().w(42.0f32).h(42.0f32).rounded(21.0f32).bg(bg).items_center().justify_center()
+    return Widget::container(st, v1(Widget::text(Style::default(), label, 13.0f32, c_white()).font_semibold()))
+}
+
+pub fn file_row(name: str, meta: str, active: bool): Widget {
+    let st = Style::row().w_fill().h(36.0f32).px(12.0f32).items_center().justify_between().bg(if active { c_accent_soft() } else { Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32) })
+    return Widget::container(st, v2(Widget::text(Style::default(), name, 13.0f32, if active { c_accent() } else { c_text() }), Widget::text(Style::default(), meta, 12.0f32, c_muted())))
+}
+
+pub fn table_cell(txt: str, width: f32): Widget {
+    return Widget::text(Style::default().w(width), txt, 12.5f32, c_text())
+}
+
+pub fn table_row(a: str, b: str, c: str, active: bool): Widget {
+    let st = Style::row().w_fill().h(32.0f32).px(12.0f32).gap(8.0f32).items_center().bg(if active { c_accent_soft() } else { Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32) })
+    return Widget::container(st, v3(table_cell(a, 180.0f32), table_cell(b, 90.0f32), table_cell(c, 90.0f32)))
+}
+
+pub fn tc_row(txt: str, active: bool): Widget {
+    let st = Style::row().w_fill().h(30.0f32).px(12.0f32).items_center().bg(if active { c_accent_soft() } else { Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32) })
+    return Widget::container(st, v1(Widget::text(Style::default(), txt, 12.5f32, if active { c_accent() } else { c_text() })))
+}
+
+pub fn desc_row(k: str, val: str): Widget {
+    let st = Style::row().w_fill().h(34.0f32).px(12.0f32).gap(10.0f32).items_center()
+    let key_w = Widget::text(Style::default().w(96.0f32), k, 12.5f32, c_muted())
+    return Widget::container(st, v2(key_w, Widget::text(Style::default(), val, 12.5f32, c_text())))
+}
+
+pub fn seg_item(label: str, active: bool): Widget {
+    let bg = if active { c_accent_soft() } else { Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32) }
+    let fg = if active { c_accent() } else { c_text() }
+    let st = Style::row().h(32.0f32).px(14.0f32).items_center().justify_center().bg(bg)
+    return Widget::container(st, v1(Widget::text(Style::default(), label, 13.0f32, fg)))
+}
+
+pub fn step_row(label: str, active: bool): Widget {
+    let st = Style::row().h(36.0f32).px(8.0f32).items_center().rounded(6.0f32).bg(if active { c_accent_soft() } else { Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32) })
+    return Widget::container(st, v1(Widget::text(Style::default(), label, 13.0f32, if active { c_accent() } else { c_text() })))
+}
+
+pub fn crumb(label: str, active: bool): Widget {
+    let st = Style::row().px(6.0f32).py(4.0f32).rounded(4.0f32).bg(if active { c_accent_soft() } else { Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32) })
+    return Widget::container(st, v1(Widget::text(Style::default(), label, 13.0f32, if active { c_accent() } else { c_muted() })))
+}
+
+pub fn tab_item(label: str, active: bool): Widget {
+    let fg = if active { c_accent() } else { c_muted() }
+    let st = Style::row().px(14.0f32).py(8.0f32)
+    let t = Widget::text(Style::default(), label, 13.0f32, fg)
+    if active {
+        return Widget::container(st, v1(t.font_semibold()))
+    }
+    return Widget::container(st, v1(t))
+}
+
+pub fn acc_row(label: str, open: bool): Widget {
+    let st = Style::row().w_fill().h(38.0f32).px(12.0f32).items_center().bg(if open { c_accent_soft() } else { Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32) })
+    let prefix = if open { "▾ " } else { "▸ " }
+    return Widget::container(st, v1(Widget::text(Style::default(), prefix + label, 13.0f32, if open { c_accent() } else { c_text() })))
+}
+
+pub fn page_chip(label: str, active: bool, width: f32): Widget {
+    let bg = if active { c_accent_soft() } else { c_white() }
+    let fg = if active { c_accent() } else { c_text() }
+    let st = Style::row().w(width).h(30.0f32).rounded(6.0f32).bg(bg).border(1.0f32, c_line()).items_center().justify_center()
+    return Widget::container(st, v1(Widget::text(Style::default(), label, 12.5f32, fg)))
+}
+
+pub fn row_buttons(cancel: str, ok: str, s: &GalleryState): Widget {
+    let a = fixed_w(state_button(Widget::button(cancel, "default"), 60401u64, s), 88.0f32)
+    let b = fixed_w(state_button(Widget::button(ok, "primary"), 60402u64, s), 88.0f32)
+    return Widget::row(8.0f32, 0.0f32, v2(a, b))
+}
+
+pub fn demo_menu_nodes(): Vec<MenuNode> {
+    let mut nodes: Vec<MenuNode> = Vec::new()
+    nodes.push(MenuNode { label: "新建", enabled: true, checked: false, submenu: false, children: Vec::new() })
+    nodes.push(MenuNode { label: "打开", enabled: true, checked: false, submenu: false, children: Vec::new() })
+    return nodes
+}
+
+pub fn paint_canvas_demo() {
+    painter_fill_rect(0.0f32, 0.0f32, 220.0f32, 130.0f32, Color::hex(0xf0f7f3))
+    painter_fill_rect(18.0f32, 22.0f32, 78.0f32, 52.0f32, c_accent())
+    painter_fill_rect(108.0f32, 38.0f32, 90.0f32, 36.0f32, Color::hex(0x93d5b4))
+    painter_draw_line(18.0f32, 96.0f32, 198.0f32, 96.0f32, 2.0f32, c_accent())
+    painter_draw_text(18.0f32, 104.0f32, "Canvas 自绘", 12.0f32, c_text())
+}
+
+pub fn paint_painter_demo() {
+    painter_fill_rect(0.0f32, 0.0f32, 220.0f32, 130.0f32, Color::hex(0xf3f7ff))
+    painter_fill_rect(20.0f32, 22.0f32, 180.0f32, 18.0f32, Color::hex(0xbfd8ff))
+    painter_fill_rect(20.0f32, 50.0f32, 120.0f32, 18.0f32, c_blue())
+    painter_fill_rect(20.0f32, 78.0f32, 150.0f32, 18.0f32, Color::hex(0x93b8f5))
+    painter_draw_text(20.0f32, 104.0f32, "Painter 命令队列", 12.0f32, c_text())
+}
+
+pub fn control_visual(w0: Widget, key: u64, s: &GalleryState): Widget {
+    let mut w = w0
+    w.hovered = s.btn_hover_key == key
+    w.pressed = s.btn_pressed_key == key
+    w.focused = s.btn_focus_key == key
+    return w
+}
+
+pub fn state_button(w0: Widget, key: u64, s: &GalleryState): Widget {
+    return control_visual(w0.key(key), key, s)
+}
+
+pub fn choice_label(content: str): Widget {
+    // 13pt 中文墨迹在 15.6px 行框内的视觉中心比几何中心高约 1px；用固定 16px 高容器
+    // 加 1.5px 顶部内边距做光学下移，与 16px 复选框/单选框图标居中对齐（随 scale 缩放）。
+    let t = Widget::text(Style::default(), content, 13.0f32, c_text())
+    return Widget::container(Style::default().h(16.0f32).pt(1.5f32), v1(t))
+}

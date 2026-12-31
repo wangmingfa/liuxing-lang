@@ -1,0 +1,22 @@
+use @model::GalleryItem
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_white
+use @palette::c_line
+use @preview_common::v1
+use @preview_common::v2
+use @preview_common::tc_row
+use @preview_common::control_visual
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "table_column", name: "表格列", desc: "表格中的一列，可带列标题与排序。", code: "use lxui::dsl::text\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return Widget::table_column_titled(\"文件名\", ui`<text>main.lx</text><text>README.md</text>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let c0 = control_visual(tc_row("main.lx", s.ui_i0 == 0i64), 62931u64, s).key(62931u64)
+    let c1 = control_visual(tc_row("README.md", s.ui_i0 == 1i64), 62932u64, s).key(62932u64)
+    let c = Widget::table_column_titled("文件名", v2(c0, c1))
+    return Widget::container(Style::column().w(280.0f32).bg(c_white()).border(1.0f32, c_line()), v1(c))
+}

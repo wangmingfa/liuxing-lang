@@ -1,0 +1,18 @@
+use @model::GalleryItem
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @preview_common::with_size
+use @preview_common::fixed_w
+use @preview_common::state_button
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "toast", name: "轻提示", desc: "深色圆角底的轻量消息提示。", code: "use lxui::dsl::toast\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<toast message=\"文件已保存\"/>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(fixed_w(state_button(Widget::button(if s.ui_open { "隐藏轻提示" } else { "显示轻提示" }, "default"), 64101u64, s), 130.0f32))
+    if s.ui_open { kids.push(with_size(Widget::toast("文件已保存"), 300.0f32, 36.0f32)) }
+    return Widget::column(10.0f32, 0.0f32, kids)
+}

@@ -1,0 +1,18 @@
+use @model::GalleryItem
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_text
+use @palette::c_white
+use @palette::c_line
+use @preview_common::v1
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "available_width", name: "可用宽度容器", desc: "宽度填满父节点的测量容器。", code: "use lxui::color::Color\nuse lxui::dsl::available_width\nuse lxui::dsl::text\nuse lxui::dsl::single\nuse lxui::style::Style\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    let border_style = Style::default().border(1.0f32, Color::hex(0xefeff5))\n    return single(ui`<available-width style=\"${border_style}\">\n  <text>宽度跟随父容器</text>\n</available-width>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let inner = Widget::available_width(v1(Widget::text(Style::default().px(12.0f32).py(8.0f32), "宽度跟随父容器", 13.0f32, c_text())))
+    return Widget::container(Style::column().w(300.0f32).bg(c_white()).rounded(8.0f32).border(1.0f32, c_line()), v1(inner))
+}

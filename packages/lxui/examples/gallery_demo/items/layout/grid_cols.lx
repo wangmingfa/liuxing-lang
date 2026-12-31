@@ -1,0 +1,23 @@
+use @model::GalleryItem
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_accent
+use @palette::c_accent_soft
+use @preview_common::v1
+use @preview_common::tile_box
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "grid_cols", name: "等宽网格", desc: "等宽列网格，适合卡片或图标阵列。", code: "use lxui::color::Color\nuse lxui::dsl::grid_cols\nuse lxui::dsl::container\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    let gray = Color::hex(0xf3f4f6)\n    return single(ui`<grid-cols cols=\"3\">\n  <container h=\"40\" bg=\"${gray}\"/>\n  <container h=\"40\" bg=\"${gray}\"/>\n  <container h=\"40\" bg=\"${gray}\"/>\n</grid-cols>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let mut items: Vec<Widget> = Vec::new()
+    let mut i: i64 = 1
+    while i <= 6 {
+        items.push(tile_box(`${i}`, 88.0f32, 40.0f32, c_accent_soft(), c_accent()))
+        i = i + 1
+    }
+    return Widget::container(Style::column().w(280.0f32), v1(Widget::grid_cols(3u32, items)))
+}

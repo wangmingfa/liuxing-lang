@@ -1,0 +1,29 @@
+use @model::GalleryItem
+use lxui::color::Color
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_text
+use @palette::c_accent
+use @palette::c_accent_soft
+use @palette::c_blue
+use @palette::c_blue_soft
+use @palette::c_hover
+use @preview_common::v1
+use @preview_common::chip
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "flow", name: "流式布局", desc: "子节点按可用宽度自动换行。", code: "use lxui::dsl::flow\nuse lxui::dsl::button\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<flow gap=\"8\">\n  <button label=\"标签一\"/>\n  <button label=\"标签二\"/>\n  <button label=\"标签三\"/>\n</flow>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let mut items: Vec<Widget> = Vec::new()
+    items.push(chip("标签一", c_accent_soft(), c_accent()))
+    items.push(chip("标签二", c_blue_soft(), c_blue()))
+    items.push(chip("标签三", Color::hex(0xfff4e5), Color::hex(0xd97706)))
+    items.push(chip("标签四", Color::hex(0xf3e8ff), Color::hex(0x7c3aed)))
+    items.push(chip("标签五", c_hover(), c_text()))
+    items.push(chip("标签六", c_accent_soft(), c_accent()))
+    return Widget::container(Style::column().w(300.0f32), v1(Widget::flow(8.0f32, 0.0f32, items)))
+}

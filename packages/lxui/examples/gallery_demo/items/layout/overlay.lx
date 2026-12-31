@@ -1,0 +1,22 @@
+use @model::GalleryItem
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_white
+use @palette::c_line
+use @palette::c_accent
+use @palette::c_blue_soft
+use @preview_common::v1
+use @preview_common::v2
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "overlay", name: "叠加层", desc: "绝对定位覆盖在父容器之上的浮层节点。", code: "use lxui::color::Color\nuse lxui::dsl::stack\nuse lxui::dsl::container\nuse lxui::dsl::overlay\nuse lxui::dsl::badge\nuse lxui::dsl::single\nuse lxui::style::Style\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    let overlay_style = Style::default().absolute().right(12.0f32).top(12.0f32)\n    let gray = Color::hex(0xf3f4f6)\n    return single(ui`<stack w=\"240\" h=\"120\">\n  <container w_fill h_fill bg=\"${gray}\"/>\n  <overlay style=\"${overlay_style}\">\n    <badge>Overlay</badge>\n  </overlay>\n</stack>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let base = Widget::container(Style::column().w(260.0f32).h(120.0f32).rounded(10.0f32).bg(c_blue_soft()).border(1.0f32, c_line()), Vec::new())
+    let pill = Widget::container(Style::row().px(12.0f32).py(6.0f32).rounded(6.0f32).bg(c_accent()), v1(Widget::text(Style::default(), "Overlay 层", 12.0f32, c_white())))
+    let ov = Widget::overlay(v1(pill))
+    return Widget::stack(v2(base, ov))
+}

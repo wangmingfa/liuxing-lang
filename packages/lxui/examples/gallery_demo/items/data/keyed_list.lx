@@ -1,0 +1,22 @@
+use @model::GalleryItem
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_white
+use @palette::c_line
+use @preview_common::v1
+use @preview_common::v2
+use @preview_common::file_row
+use @preview_common::control_visual
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "keyed_list", name: "键控列表", desc: "按 key 复用子节点的列表。", code: "use lxui::dsl::keyed_list\nuse lxui::dsl::text\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<keyed-list>\n  <text>main.lx</text>\n  <text>README.md</text>\n</keyed-list>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let r0 = control_visual(file_row("main.lx", "1.2 KB", s.ui_i0 == 0i64), 62911u64, s).key(62911u64)
+    let r1 = control_visual(file_row("README.md", "3.4 KB", s.ui_i0 == 1i64), 62912u64, s).key(62912u64)
+    let l = Widget::keyed_list(v2(r0, r1))
+    return Widget::container(Style::column().w(360.0f32).bg(c_white()).rounded(8.0f32).border(1.0f32, c_line()), v1(l))
+}

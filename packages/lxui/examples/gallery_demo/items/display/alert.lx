@@ -1,0 +1,14 @@
+use @model::GalleryItem
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @preview_common::v3
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "alert", name: "警告条", desc: "信息、警告、错误三类提示条。", code: "use lxui::dsl::column\nuse lxui::dsl::alert\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<column gap=\"8\">\n  <alert level=\"info\">这是一条信息提示</alert>\n  <alert level=\"warning\">请注意配置变更</alert>\n  <alert level=\"error\">保存失败，请重试</alert>\n</column>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    return Widget::container(Style::column().w(460.0f32).gap(8.0f32), v3(Widget::alert("这是一条信息提示", "info"), Widget::alert("请注意配置变更", "warning"), Widget::alert("保存失败，请重试", "error")))
+}

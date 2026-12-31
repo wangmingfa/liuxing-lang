@@ -1,0 +1,16 @@
+use @model::GalleryItem
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @preview_common::v1
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "tree_item", name: "树节点", desc: "树中的单个节点，支持展开箭头与缩进层级。", code: "use lxui::widget::Widget\n\nfn build_page(): Widget {\n    let leaf = Widget::tree_item_label(\"packages\", false, 1u32, Vec::new())\n    let mut children: Vec<Widget> = Vec::new()\n    children.push(leaf)\n    return Widget::tree_item_label(\"lxui\", true, 0u32, children)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let leaf = Widget::tree_item_label("settings.lx", s.ui_i1 == 1i64, 1u32, Vec::new()).key(62832u64)
+    let root = Widget::tree_item_label("panels", true, 0u32, v1(leaf))
+    return Widget::container(Style::column().w(280.0f32), v1(root))
+}

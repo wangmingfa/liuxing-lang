@@ -1,0 +1,23 @@
+use @model::GalleryItem
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_white
+use @palette::c_line
+use @preview_common::v1
+use @preview_common::v3
+use @preview_common::file_row
+use @preview_common::control_visual
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "list", name: "列表", desc: "带项目分隔线的列表容器。", code: "use lxui::dsl::list\nuse lxui::dsl::text\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<list>\n  <text>main.lx</text>\n  <text>README.md</text>\n  <text>lx.toml</text>\n</list>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let r0 = control_visual(file_row("main.lx", "1.2 KB", s.ui_i0 == 0i64), 62901u64, s).key(62901u64)
+    let r1 = control_visual(file_row("README.md", "3.4 KB", s.ui_i0 == 1i64), 62902u64, s).key(62902u64)
+    let r2 = control_visual(file_row("lx.toml", "256 B", s.ui_i0 == 2i64), 62903u64, s).key(62903u64)
+    let l = Widget::list(v3(r0, r1, r2))
+    return Widget::container(Style::column().w(360.0f32).bg(c_white()).rounded(8.0f32).border(1.0f32, c_line()), v1(l))
+}

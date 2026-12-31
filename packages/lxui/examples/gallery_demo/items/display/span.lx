@@ -1,0 +1,19 @@
+use @model::GalleryItem
+use lxui::theme::Theme
+use lxui::widget::SpanKind
+use lxui::widget::TextSpan
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_accent
+use @palette::c_accent_soft
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "span", name: "富文本片段", desc: "富文本中的行内片段，可设置颜色、粗体与背景。", code: "use lxui::color::Color\nuse lxui::dsl::rich_spans\nuse lxui::dsl::span\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    let bg = Color::hex(0xe7f5ec)\n    let fg = Color::hex(0x18a058)\n    return single(ui`<rich-spans>\n  <span text=\"行内标签\" background=\"${bg}\" color=\"${fg}\"/>\n</rich-spans>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let s = TextSpan { text: "行内标签", color: c_accent(), bold: false, underline: false, background: Some(c_accent_soft()), italic: false, strike: false, kind: SpanKind::Tag }
+    let mut spans: Vec<TextSpan> = Vec::new()
+    spans.push(s)
+    return Widget::rich_spans(spans, 14.0f32, false, 0u32)
+}

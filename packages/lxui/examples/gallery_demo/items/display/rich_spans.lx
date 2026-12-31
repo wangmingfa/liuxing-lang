@@ -1,0 +1,26 @@
+use @model::GalleryItem
+use lxui::theme::Theme
+use lxui::widget::SpanKind
+use lxui::widget::TextSpan
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_text
+use @palette::c_blue
+use @palette::c_code
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "rich_spans", name: "多样式文本", desc: "用多个 span 组合粗体、代码与链接样式。", code: "use lxui::dsl::rich_spans\nuse lxui::dsl::span\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<rich-spans size=\"16\">\n  <span text=\"普通 \"/>\n  <span text=\"加粗\" bold/>\n  <span text=\"代码\" kind=\"code\"/>\n</rich-spans>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let s0 = TextSpan { text: "普通文本 ", color: c_text(), bold: false, underline: false, background: None, italic: false, strike: false, kind: SpanKind::Text }
+    let s1 = TextSpan { text: "加粗文本 ", color: c_text(), bold: true, underline: false, background: None, italic: false, strike: false, kind: SpanKind::Text }
+    let s2 = TextSpan { text: "code() ", color: c_code(), bold: false, underline: false, background: None, italic: false, strike: false, kind: SpanKind::Code }
+    let s3 = TextSpan { text: "查看文档", color: c_blue(), bold: false, underline: true, background: None, italic: false, strike: false, kind: SpanKind::Link }
+    let mut spans: Vec<TextSpan> = Vec::new()
+    spans.push(s0)
+    spans.push(s1)
+    spans.push(s2)
+    spans.push(s3)
+    return Widget::rich_spans(spans, 16.0f32, false, 0u32)
+}

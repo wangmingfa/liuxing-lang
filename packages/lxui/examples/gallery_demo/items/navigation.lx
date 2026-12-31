@@ -1,0 +1,50 @@
+use @model::GalleryItem
+use @model::GalleryState
+use lxui::theme::Theme
+use lxui::widget::Widget
+
+use @items::navigation::segmented::item as segmented_item
+use @items::navigation::steps::item as steps_item
+use @items::navigation::breadcrumb::item as breadcrumb_item
+use @items::navigation::tabs::item as tabs_item
+use @items::navigation::sidebar_item::item as sidebar_item_item
+use @items::navigation::collapsible::item as collapsible_item
+use @items::navigation::accordion::item as accordion_item
+use @items::navigation::form::item as form_item
+use @items::navigation::field::item as field_item
+use @items::navigation::segmented::preview as segmented_preview
+use @items::navigation::steps::preview as steps_preview
+use @items::navigation::breadcrumb::preview as breadcrumb_preview
+use @items::navigation::tabs::preview as tabs_preview
+use @items::navigation::sidebar_item::preview as sidebar_item_preview
+use @items::navigation::collapsible::preview as collapsible_preview
+use @items::navigation::accordion::preview as accordion_preview
+use @items::navigation::form::preview as form_preview
+use @items::navigation::field::preview as field_preview
+
+pub fn items(): Vec<GalleryItem> {
+    let mut items: Vec<GalleryItem> = Vec::new()
+    items.push(segmented_item())
+    items.push(steps_item())
+    items.push(breadcrumb_item())
+    items.push(tabs_item())
+    items.push(sidebar_item_item())
+    items.push(collapsible_item())
+    items.push(accordion_item())
+    items.push(form_item())
+    items.push(field_item())
+    return items
+}
+
+pub fn preview(id: str, t: &Theme, s: &GalleryState): Widget? {
+    if id == "segmented" { return Some(segmented_preview(t, s)) }
+    if id == "steps" { return Some(steps_preview(t, s)) }
+    if id == "breadcrumb" { return Some(breadcrumb_preview(t, s)) }
+    if id == "tabs" { return Some(tabs_preview(t, s)) }
+    if id == "sidebar_item" { return Some(sidebar_item_preview(t, s)) }
+    if id == "collapsible" { return Some(collapsible_preview(t, s)) }
+    if id == "accordion" { return Some(accordion_preview(t, s)) }
+    if id == "form" { return Some(form_preview(t, s)) }
+    if id == "field" { return Some(field_preview(t, s)) }
+    return None
+}

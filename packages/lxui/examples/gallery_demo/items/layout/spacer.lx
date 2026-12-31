@@ -1,0 +1,18 @@
+use @model::GalleryItem
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_accent
+use @palette::c_accent_soft
+use @palette::c_blue
+use @palette::c_blue_soft
+use @preview_common::v3
+use @preview_common::chip
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "spacer", name: "留白", desc: "在布局中占据固定空白空间，推开相邻节点。", code: "use lxui::dsl::row\nuse lxui::dsl::badge\nuse lxui::dsl::spacer\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<row gap=\"8\">\n  <badge>左</badge>\n  <spacer w=\"24\" h=\"16\"/>\n  <badge>右</badge>\n</row>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    return Widget::row(8.0f32, 0.0f32, v3(chip("左", c_accent_soft(), c_accent()), Widget::spacer(28.0f32, 16.0f32), chip("右", c_blue_soft(), c_blue())))
+}

@@ -1,0 +1,13 @@
+use @model::GalleryItem
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_text
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "title", name: "小标题", desc: "卡片、表单区块使用的标题。", code: "use lxui::dsl::title\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<title size=\"18\">Title 小标题</title>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    return Widget::title("Title 小标题", 18.0f32, c_text())
+}

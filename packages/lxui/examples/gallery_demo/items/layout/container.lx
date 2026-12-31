@@ -1,0 +1,17 @@
+use @model::GalleryItem
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_text
+use @palette::c_muted
+use @preview_common::v2
+use @preview_common::soft_card
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "container", name: "基础容器", desc: "最常用的布局容器，可设置背景、边框、圆角与内边距。", code: "use lxui::color::Color\nuse lxui::dsl::container\nuse lxui::dsl::text\nuse lxui::dsl::single\nuse lxui::style::Style\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    let box_style = Style::default().p(14.0f32).bg(Color::white()).rounded(8.0f32).border(1.0f32, Color::hex(0xefeff5))\n    return single(ui`<container style=\"${box_style}\">\n  <text>容器内容</text>\n</container>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    return soft_card(280.0f32, v2(Widget::heading("Container", 16.0f32, c_text()), Widget::text(Style::default(), "带背景、边框、圆角和内边距的布局容器。", 13.0f32, c_muted())))
+}

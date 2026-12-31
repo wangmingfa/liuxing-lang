@@ -1,0 +1,22 @@
+use @model::GalleryItem
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_muted
+use @palette::c_white
+use @palette::c_line
+use @palette::c_accent
+use @preview_common::v1
+use @preview_common::v2
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "resizable", name: "可调整大小容器", desc: "带调整柄的容器，用于可拖拽分栏区域。", code: "use lxui::color::Color\nuse lxui::dsl::resizable\nuse lxui::dsl::text\nuse lxui::dsl::single\nuse lxui::style::Style\nuse lxui::widget::Widget\n\nstruct PageState {\n    w: f32\n    h: f32\n}\n\nfn build_page(s: &PageState): Widget {\n    let box_style = Style::default().w(s.w).h(s.h).bg(Color::white()).border(1.0f32, Color::hex(0xefeff5))\n    return single(ui`<resizable style=\"${box_style}\">\n  <text>拖拽右下角调整大小</text>\n</resizable>`)\n}\n\n// 拖拽调整大小后，把新的宽高写回状态并重建页面。\nfn on_resize(s: &mut PageState, w: f32, h: f32) {\n    s.w = w\n    s.h = h\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let inner = Widget::container(Style::column().p(14.0f32), v2(Widget::text(Style::default(), "拖拽右下角调整大小", 13.0f32, c_muted()), Widget::text(Style::default(), `${s.ui_w as i64} × ${s.ui_h as i64}`, 12.0f32, c_accent())))
+    let r = Widget::resizable(v1(inner)).w_fill().h_fill()
+    let border_col = if s.ui_drag_key == 64001u64 || s.btn_focus_key == 64001u64 { c_accent() } else { c_line() }
+    return Widget::container(Style::column().w(s.ui_w).h(s.ui_h).bg(c_white()).rounded(8.0f32).border(1.0f32, border_col), v1(r)).key(64001u64)
+}

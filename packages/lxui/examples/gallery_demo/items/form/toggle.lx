@@ -1,0 +1,17 @@
+use @model::GalleryItem
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @preview_common::v2
+use @preview_common::fixed_w
+use @preview_common::state_button
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "toggle", name: "切换按钮", desc: "带选中态的按钮，适合筛选与开关场景。", code: "use lxui::dsl::row\nuse lxui::dsl::toggle\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nstruct PageState {\n    on_a: bool\n    on_b: bool\n}\n\nfn build_page(s: &PageState): Widget {\n    return single(ui`<row gap=\"8\">\n  <toggle on=\"${s.on_a}\" label=\"已开启\"/>\n  <toggle on=\"${s.on_b}\" label=\"已关闭\"/>\n</row>`)\n}\n\nfn toggle_a(s: &mut PageState) {\n    s.on_a = !s.on_a\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let a = fixed_w(state_button(Widget::toggle(s.ui_a, "已开启"), 62101u64, s), 110.0f32)
+    let b = fixed_w(state_button(Widget::toggle(s.ui_b, "已关闭"), 62102u64, s), 110.0f32)
+    return Widget::row(10.0f32, 0.0f32, v2(a, b))
+}

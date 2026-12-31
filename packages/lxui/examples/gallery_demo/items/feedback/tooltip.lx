@@ -1,0 +1,19 @@
+use @model::GalleryItem
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @preview_common::with_size
+use @preview_common::fixed_w
+use @preview_common::state_button
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "tooltip", name: "文字提示", desc: "悬停时显示的深色文字提示气泡。", code: "use lxui::dsl::tooltip\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<tooltip content=\"这是提示文字\"/>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let trig = fixed_w(state_button(Widget::button("显示提示", "default"), 63402u64, s), 110.0f32)
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(trig)
+    if s.ui_open || s.btn_hover_key == 63402u64 { kids.push(with_size(Widget::tooltip("这是提示文字"), 190.0f32, 24.0f32)) }
+    return Widget::column(10.0f32, 0.0f32, kids)
+}

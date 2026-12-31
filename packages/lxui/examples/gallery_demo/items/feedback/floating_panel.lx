@@ -1,0 +1,24 @@
+use @model::GalleryItem
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_muted
+use @preview_common::v1
+use @preview_common::with_size
+use @preview_common::fixed_w
+use @preview_common::state_button
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "floating_panel", name: "浮动面板", desc: "可拖动的浮动面板，可带标题栏。", code: "use lxui::dsl::floating_panel\nuse lxui::dsl::text\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<floating-panel>\n  <text>浮动面板内容</text>\n</floating-panel>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(fixed_w(state_button(Widget::button(if s.ui_open { "折叠面板" } else { "展开面板" }, "default"), 63501u64, s), 110.0f32))
+    if s.ui_open {
+        let body = Widget::container(Style::column().p(12.0f32), v1(Widget::text(Style::default(), "浮动面板内容", 13.0f32, c_muted())))
+        kids.push(with_size(Widget::floating_panel_title("Inspector", v1(body)), 280.0f32, 130.0f32))
+    }
+    return Widget::column(10.0f32, 0.0f32, kids)
+}

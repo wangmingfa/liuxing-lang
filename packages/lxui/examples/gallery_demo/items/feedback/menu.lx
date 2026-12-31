@@ -1,0 +1,15 @@
+use @model::GalleryItem
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @preview_common::v4
+use @preview_common::with_size
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "menu", name: "菜单", desc: "带边框、阴影与内边距的菜单容器。", code: "use lxui::dsl::menu\nuse lxui::dsl::menu_label\nuse lxui::dsl::menu_item\nuse lxui::dsl::menu_separator\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<menu>\n  <menu-label label=\"操作\"/>\n  <menu-item label=\"打开\"/>\n  <menu-separator/>\n  <menu-item label=\"关闭\"/>\n</menu>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let m = Widget::menu(v4(Widget::menu_label("操作"), Widget::menu_item("打开").key(63305u64), Widget::menu_separator(), Widget::menu_item("关闭").key(63306u64)))
+    return with_size(m, 220.0f32, 140.0f32)
+}

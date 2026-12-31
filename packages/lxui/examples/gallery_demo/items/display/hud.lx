@@ -1,0 +1,13 @@
+use @model::GalleryItem
+use lxui::hud::hud_embed
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "hud", name: "帧率浮层", desc: "实时 FPS 统计的悬浮或内嵌胶囊。", code: "use lxui::dsl::hud\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<hud text=\"60 FPS\"/>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    return hud_embed("60 FPS", t)
+}

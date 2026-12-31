@@ -1,0 +1,18 @@
+use lxui::dsl::icon_text
+use @model::GalleryItem
+use lxui::dsl::single as dsl_single
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_text
+use @palette::c_accent
+use @palette::c_accent_soft
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "icon_text", name: "图文组合", desc: "图标与文字统一排列、间距与视觉居中，支持纯图标或纯文字退化及外层样式覆盖。", code: "use lxui::dsl::icon_text\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<icon-text icon=\"files\" label=\"文件\" icon_size=\"16\" font_size=\"13\" spacing=\"4\" w=\"88\" h=\"32\" justify_center/>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let w = dsl_single(ui`<icon-text icon="files" label="文件" icon_size="16" font_size="13" spacing="4" color="${c_text()}" icon_color="${c_accent()}" w="96" h="32" justify_center rounded="6" bg="${c_accent_soft()}"/>`)
+    return w
+}

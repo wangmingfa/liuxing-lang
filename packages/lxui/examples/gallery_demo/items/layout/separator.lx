@@ -1,0 +1,16 @@
+use @model::GalleryItem
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_text
+use @preview_common::v3
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "separator", name: "分隔线", desc: "水平分隔线，用于区分内容区块。", code: "use lxui::dsl::column\nuse lxui::dsl::text\nuse lxui::dsl::separator\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<column gap=\"10\">\n  <text>上方内容</text>\n  <separator/>\n  <text>下方内容</text>\n</column>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let sep = Widget::separator().w_fill().measure(240.0f32, 1.0f32)
+    return Widget::container(Style::column().w(240.0f32).gap(10.0f32), v3(Widget::text(Style::default(), "上方内容", 13.0f32, c_text()), sep, Widget::text(Style::default(), "下方内容", 13.0f32, c_text())))
+}

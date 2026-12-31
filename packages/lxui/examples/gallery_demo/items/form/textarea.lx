@@ -1,0 +1,17 @@
+use @model::GalleryItem
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_muted
+use @preview_common::v2
+use @preview_common::control_visual
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "textarea", name: "多行输入", desc: "支持多行文本输入与高度配置。", code: "use lxui::widget::Widget\n\nstruct PageState {\n    description: str\n}\n\nfn build_page(s: &PageState): Widget {\n    return Widget::textarea_value(s.description, \"请输入描述\", 88.0f32)\n}\n\nfn on_description_change(s: &mut PageState, text: str) {\n    s.description = text\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let w = control_visual(Widget::textarea_value(s.ui_text0, "请输入描述", 88.0f32).w_fill(), 62303u64, s).key(62303u64)
+    return Widget::container(Style::column().w(320.0f32).gap(6.0f32), v2(w, Widget::text(Style::default(), "点击输入，Enter 换行", 12.0f32, c_muted())))
+}

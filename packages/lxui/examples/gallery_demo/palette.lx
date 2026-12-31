@@ -1,0 +1,23 @@
+use lxui::color::Color
+
+/// 当前构建采用的调色板模式。widget 构建期间由 `build_gallery` 按 `GalleryState.dark_mode` 同步，
+/// 让画廊既有硬编码浅色表面在深色模式下统一切换；渲染时颜色已写入 Widget 样式，不再依赖全局。
+let mut gallery_palette_dark: bool = false
+
+pub fn gallery_set_palette_dark(dark: bool) {
+    gallery_palette_dark = dark
+}
+
+pub fn c_text(): Color { if gallery_palette_dark { return Color::hex(0xf4f4f5) }; return Color::hex(0x1f2225) }
+pub fn c_muted(): Color { if gallery_palette_dark { return Color::hex(0xa1a1aa) }; return Color::hex(0x767c82) }
+pub fn c_page(): Color { if gallery_palette_dark { return Color::hex(0x18181b) }; return Color::hex(0xf7f8fa) }
+pub fn c_white(): Color { if gallery_palette_dark { return Color::hex(0x1f1f23) }; return Color::hex(0xffffff) }
+pub fn c_line(): Color { if gallery_palette_dark { return Color::hex(0x2e2e33) }; return Color::hex(0xefeff5) }
+pub fn c_accent(): Color { if gallery_palette_dark { return Color::hex(0x3ecf8e) }; return Color::hex(0x18a058) }
+pub fn c_accent_soft(): Color { if gallery_palette_dark { return Color::hex(0x163326) }; return Color::hex(0xe7f5ec) }
+pub fn c_blue(): Color { if gallery_palette_dark { return Color::hex(0x63a8ff) }; return Color::hex(0x2080f0) }
+pub fn c_blue_soft(): Color { if gallery_palette_dark { return Color::hex(0x1b2e47) }; return Color::hex(0xeaf2ff) }
+pub fn c_code(): Color { if gallery_palette_dark { return Color::hex(0xe6edf3) }; return Color::hex(0x24292f) }
+pub fn c_code_bg(): Color { if gallery_palette_dark { return Color::hex(0x161b22) }; return Color::hex(0xf6f8fa) }
+pub fn c_code_muted(): Color { if gallery_palette_dark { return Color::hex(0x7d8590) }; return Color::hex(0x9ca3af) }
+pub fn c_hover(): Color { if gallery_palette_dark { return Color::hex(0x27272a) }; return Color::hex(0xf3f4f6) }

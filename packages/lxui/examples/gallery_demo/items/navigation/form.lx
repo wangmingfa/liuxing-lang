@@ -1,0 +1,22 @@
+use @model::GalleryItem
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_muted
+use @preview_common::v1
+use @preview_common::v2
+use @preview_common::control_visual
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "form", name: "表单", desc: "垂直排列表单字段的容器。", code: "use lxui::dsl::form\nuse lxui::dsl::field\nuse lxui::dsl::text_input\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<form>\n  <field label=\"用户名\">\n    <text-input placeholder=\"请输入用户名\"/>\n  </field>\n  <field label=\"邮箱\">\n    <text-input placeholder=\"name@example.com\"/>\n  </field>\n</form>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let u1 = control_visual(Widget::text_input_value(s.ui_text0, "请输入").w_fill(), 62304u64, s).key(62304u64)
+    let u2 = control_visual(Widget::text_input_value(s.ui_text1, "name@example.com").w_fill(), 62305u64, s).key(62305u64)
+    let f1 = Widget::field("用户名", v1(u1))
+    let f2 = Widget::field("邮箱", v1(u2))
+    let f = Widget::form(v2(f1, f2))
+    return Widget::container(Style::column().w(340.0f32).gap(6.0f32), v2(f.w_fill(), Widget::text(Style::default(), "点击输入框后可直接键入", 12.0f32, c_muted())))
+}

@@ -1,0 +1,72 @@
+// gallery_demo 菜单数据与跨模块共享的界面状态。
+
+pub struct GalleryItem {
+    pub id: str
+    pub name: str
+    pub desc: str
+    pub code: str
+}
+
+pub struct GalleryCategory {
+    pub name: str
+    pub items: Vec<GalleryItem>
+}
+
+#[derive(Hot)]
+pub struct GalleryState {
+    pub selected: i64
+    /// 深色模式开关：false 为浅色主题，true 为深色主题。
+    pub dark_mode: bool
+    pub nav_scroll: f32
+    pub main_scroll: f32
+    pub hover: i64
+    /// 滚动条滑块悬停/拖拽高亮归属：0=无，1=侧栏导航，2=主内容。
+    pub scroll_hot: i32
+    /// 正在拖拽的滚动条：0=无，1=侧栏导航，2=主内容。
+    pub drag_bar: i32
+    /// 按下时指针距滑块顶部的抓取偏移（逻辑像素）。
+    pub drag_grab: f32
+    /// 示例代码复制按钮的当前命中矩形（逻辑窗口坐标，由真实布局结果刷新）。
+    pub copy_x: f32
+    pub copy_y: f32
+    pub copy_w: f32
+    pub copy_h: f32
+    /// 主区自绘预览/代码区中所有带显式 key 的 lxui 按钮交互态（0 表示无）。
+    pub btn_hover_key: u64
+    pub btn_pressed_key: u64
+    pub btn_focus_key: u64
+    pub copy_copied: bool
+    pub copy_copied_until_ms: i64
+    /// 表单示例控件的可交互状态（复选框/单选框/开关）。
+    pub check_remember: bool
+    pub check_autosave: bool
+    pub radio_a: bool
+    pub radio_b: bool
+    pub switch_a: bool
+    pub switch_b: bool
+    /// 通用交互状态：同一时间只展示一个示例页，不同示例复用这组字段。
+    pub ui_i0: i64
+    pub ui_i1: i64
+    pub ui_i2: i64
+    pub ui_a: bool
+    pub ui_b: bool
+    pub ui_c: bool
+    pub ui_d: bool
+    pub ui_open: bool
+    pub ui_text0: str
+    pub ui_text1: str
+    pub ui_text2: str
+    pub ui_text3: str
+    pub ui_focus_key: u64
+    pub ui_drag_key: u64
+    pub ui_drag_x0: f32
+    pub ui_drag_y0: f32
+    pub ui_drag_v0: f32
+    pub ui_drag_v1: f32
+    pub ui_w: f32
+    pub ui_h: f32
+    pub ui_w0: f32
+    pub ui_h0: f32
+    pub ui_feedback: str
+    pub ui_count: i64
+}

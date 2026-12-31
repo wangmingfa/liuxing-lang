@@ -1,0 +1,34 @@
+use @model::GalleryItem
+use lxui::form_control::input_box
+use lxui::form_control::input_config_theme
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_text
+use @palette::c_muted
+use @palette::c_white
+use @palette::c_line
+use @palette::c_accent
+use @preview_common::v2
+use @preview_common::control_visual
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "input_box", name: "搜索输入", desc: "可配置样式的输入框，支持前置图标与状态色。", code: "use lxui::dsl::input_box\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nstruct PageState {\n    text: str\n    focused: bool\n}\n\nfn build_page(s: &PageState): Widget {\n    return single(ui`<input-box text=\"${s.text}\" placeholder=\"搜索组件\" icon=\"search\" focused=\"${s.focused}\"/>`)\n}\n\nfn on_text_change(s: &mut PageState, text: str) {\n    s.text = text\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let mut cfg = input_config_theme(t)
+    cfg.w = 300.0f32
+    cfg.h = 34.0f32
+    cfg.bg = c_white()
+    cfg.hover_bg = c_white()
+    cfg.focus_bg = c_white()
+    cfg.border = c_line()
+    cfg.focus_border = c_accent()
+    cfg.placeholder_color = c_muted()
+    cfg.text_color = c_text()
+    cfg.icon_color = c_muted()
+    let w = control_visual(input_box(&cfg, s.ui_text0, "搜索组件", "search", false, true), 62306u64, s).key(62306u64)
+    return Widget::container(Style::column().w(320.0f32).gap(6.0f32), v2(w, Widget::text(Style::default(), "点击后键入搜索内容", 12.0f32, c_muted())))
+}

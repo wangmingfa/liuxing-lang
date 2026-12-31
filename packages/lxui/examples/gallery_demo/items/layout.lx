@@ -1,0 +1,74 @@
+use @model::GalleryItem
+use @model::GalleryState
+use lxui::theme::Theme
+use lxui::widget::Widget
+
+use @items::layout::row::item as row_item
+use @items::layout::column::item as column_item
+use @items::layout::flow::item as flow_item
+use @items::layout::grid::item as grid_item
+use @items::layout::grid_cols::item as grid_cols_item
+use @items::layout::stack::item as stack_item
+use @items::layout::container::item as container_item
+use @items::layout::boxed::item as boxed_item
+use @items::layout::card::item as card_item
+use @items::layout::resizable::item as resizable_item
+use @items::layout::scroll::item as scroll_item
+use @items::layout::overlay::item as overlay_item
+use @items::layout::separator::item as separator_item
+use @items::layout::spacer::item as spacer_item
+use @items::layout::available_width::item as available_width_item
+use @items::layout::row::preview as row_preview
+use @items::layout::column::preview as column_preview
+use @items::layout::flow::preview as flow_preview
+use @items::layout::grid::preview as grid_preview
+use @items::layout::grid_cols::preview as grid_cols_preview
+use @items::layout::stack::preview as stack_preview
+use @items::layout::container::preview as container_preview
+use @items::layout::boxed::preview as boxed_preview
+use @items::layout::card::preview as card_preview
+use @items::layout::resizable::preview as resizable_preview
+use @items::layout::scroll::preview as scroll_preview
+use @items::layout::overlay::preview as overlay_preview
+use @items::layout::separator::preview as separator_preview
+use @items::layout::spacer::preview as spacer_preview
+use @items::layout::available_width::preview as available_width_preview
+
+pub fn items(): Vec<GalleryItem> {
+    let mut items: Vec<GalleryItem> = Vec::new()
+    items.push(row_item())
+    items.push(column_item())
+    items.push(flow_item())
+    items.push(grid_item())
+    items.push(grid_cols_item())
+    items.push(stack_item())
+    items.push(container_item())
+    items.push(boxed_item())
+    items.push(card_item())
+    items.push(resizable_item())
+    items.push(scroll_item())
+    items.push(overlay_item())
+    items.push(separator_item())
+    items.push(spacer_item())
+    items.push(available_width_item())
+    return items
+}
+
+pub fn preview(id: str, t: &Theme, s: &GalleryState): Widget? {
+    if id == "row" { return Some(row_preview(t, s)) }
+    if id == "column" { return Some(column_preview(t, s)) }
+    if id == "flow" { return Some(flow_preview(t, s)) }
+    if id == "grid" { return Some(grid_preview(t, s)) }
+    if id == "grid_cols" { return Some(grid_cols_preview(t, s)) }
+    if id == "stack" { return Some(stack_preview(t, s)) }
+    if id == "container" { return Some(container_preview(t, s)) }
+    if id == "boxed" { return Some(boxed_preview(t, s)) }
+    if id == "card" { return Some(card_preview(t, s)) }
+    if id == "resizable" { return Some(resizable_preview(t, s)) }
+    if id == "scroll" { return Some(scroll_preview(t, s)) }
+    if id == "overlay" { return Some(overlay_preview(t, s)) }
+    if id == "separator" { return Some(separator_preview(t, s)) }
+    if id == "spacer" { return Some(spacer_preview(t, s)) }
+    if id == "available_width" { return Some(available_width_preview(t, s)) }
+    return None
+}

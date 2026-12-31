@@ -1,0 +1,58 @@
+use @model::GalleryItem
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_muted
+use @palette::c_white
+use @palette::c_line
+use @palette::c_accent
+use @palette::c_accent_soft
+use @palette::c_blue
+use @palette::c_blue_soft
+use @preview_common::v1
+use @preview_common::v2
+use @preview_common::v4
+use @preview_common::chip
+use @preview_common::demo_transition
+use @preview_common::transition_scene
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "transition", name: "过渡容器", desc: "声明式属性/入场/退场动画包装器。", code: "use lxui::color::Color\nuse lxui::dsl::column\nuse lxui::dsl::container\nuse lxui::dsl::single\nuse lxui::dsl::transition\nuse lxui::style::Style\nuse lxui::widget::Widget\n\nstruct PageState {\n    visible: bool\n}\n\nfn build_page(s: &PageState): Widget {\n    let fade_style = Style::default().w(120.0f32).h(28.0f32).rounded(6.0f32).bg(Color::hex(0x18a058u32)).opacity(if s.visible { 1.0f32 } else { 0.15f32 })\n    let width_style = Style::default().w(if s.visible { 220.0f32 } else { 96.0f32 }).h(14.0f32).rounded(7.0f32).bg(Color::hex(0x2080f0u32))\n    let bg_style = Style::default().w(120.0f32).h(24.0f32).rounded(6.0f32).bg(if s.visible { Color::hex(0x2080f0u32) } else { Color::hex(0x18a058u32) })\n    let slide_style = Style::default().w(120.0f32).h(24.0f32).rounded(6.0f32).bg(Color::hex(0xe7f5ecu32)).translate(if s.visible { 0.0f32 } else { 14.0f32 }, 0.0f32).opacity(if s.visible { 1.0f32 } else { 0.15f32 })\n    return single(ui`<column gap=\"10\">\n  <transition prop=\"opacity\" duration=\"200ms\" easing=\"ease-out\">\n    <container style=\"${fade_style}\"/>\n  </transition>\n  <transition prop=\"width\" duration=\"200ms\" easing=\"ease-out\">\n    <container style=\"${width_style}\"/>\n  </transition>\n  <transition prop=\"bg\" duration=\"200ms\" easing=\"ease-out\">\n    <container style=\"${bg_style}\"/>\n  </transition>\n  <transition prop=\"translate_x, opacity\" duration=\"200ms\" easing=\"ease-out\">\n    <container style=\"${slide_style}\"/>\n  </transition>\n</column>`)\n}\n\nfn toggle(s: &mut PageState) {\n    s.visible = !s.visible\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let a = chip("200ms", c_accent_soft(), c_accent())
+    let b = chip("ease-out", c_blue_soft(), c_blue())
+    let c = Widget::text(Style::default(), "属性过渡 / 入场 / 退场", 13.0f32, c_muted())
+    let hint = Widget::text(Style::default(), "点击场景卡片切换", 11.5f32, c_muted())
+    let summary = Widget::row(10.0f32, 0.0f32, v4(a, b, c, hint))
+
+    let fade_st = Style::row().w(128.0f32).h(24.0f32).rounded(6.0f32).bg(c_accent()).items_center().justify_center().opacity(if s.ui_a { 1.0f32 } else { 0.15f32 })
+    let fade_child = Widget::container(fade_st, v1(Widget::text(Style::default(), "淡入按钮", 12.0f32, c_white())))
+    let fade_body = Widget::container(Style::row().w_fill().h(26.0f32).items_center(), v1(demo_transition(fade_child, "opacity")))
+    let fade_scene = transition_scene(s, 63901u64, "淡入淡出", "opacity", fade_body)
+
+    let bw = if s.ui_b { 220.0f32 } else { 96.0f32 }
+    let width_child = Widget::container(Style::default().w(bw).h(12.0f32).rounded(6.0f32).bg(c_accent()), Vec::new())
+    let width_body = Widget::container(Style::row().w_fill().h(26.0f32).items_center(), v1(demo_transition(width_child, "width")))
+    let width_scene = transition_scene(s, 63902u64, "宽度伸缩", "width", width_body)
+
+    let bgc = if s.ui_c { c_blue() } else { c_accent() }
+    let bg_child = Widget::container(Style::default().w(128.0f32).h(24.0f32).rounded(6.0f32).bg(bgc), Vec::new())
+    let bg_body = Widget::container(Style::row().w_fill().h(26.0f32).items_center(), v1(demo_transition(bg_child, "bg")))
+    let bg_scene = transition_scene(s, 63903u64, "背景变色", "bg", bg_body)
+
+    let slide_x = if s.ui_open { 0.0f32 } else { 14.0f32 }
+    let slide_op = if s.ui_open { 1.0f32 } else { 0.15f32 }
+    let slide_st = Style::row().w(128.0f32).h(24.0f32).rounded(6.0f32).bg(c_accent_soft()).items_center().justify_center().translate(slide_x, 0.0f32).opacity(slide_op)
+    let slide_child = Widget::container(slide_st, v1(Widget::text(Style::default(), "位移淡入", 12.0f32, c_accent()).font_semibold()))
+    let slide_body = Widget::container(Style::row().w_fill().h(26.0f32).items_center(), v1(demo_transition(slide_child, "translate_x, opacity")))
+    let slide_scene = transition_scene(s, 63904u64, "位移淡入", "translate_x, opacity", slide_body)
+
+    let row1 = Widget::row(10.0f32, 0.0f32, v2(fade_scene, width_scene))
+    let row2 = Widget::row(10.0f32, 0.0f32, v2(bg_scene, slide_scene))
+    let more = Widget::text(Style::default(), "更多属性：height · scale · translate_y · p · gap · rounded · left / top", 11.0f32, c_muted())
+    let box = Widget::container(Style::column().w(560.0f32).p(14.0f32).gap(10.0f32).bg(c_white()).rounded(8.0f32).border(1.0f32, c_line()), v4(summary, row1, row2, more))
+    return box
+}

@@ -1,0 +1,24 @@
+use @model::GalleryItem
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_text
+use @preview_common::v1
+use @preview_common::with_size
+use @preview_common::fixed_w
+use @preview_common::state_button
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "popover", name: "弹出气泡", desc: "带边框与阴影的气泡面板。", code: "use lxui::dsl::column\nuse lxui::dsl::popover\nuse lxui::dsl::text\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nstruct PageState {\n    open: bool\n}\n\nfn build_page(s: &PageState): Widget {\n    if s.open {\n        return single(ui`<popover>\n  <text>Popover 内容</text>\n</popover>`)\n    }\n    return single(ui`<text>气泡已关闭（点击触发按钮时把 PageState.open 设为 true）</text>`)\n}\n\nfn close_popover(s: &mut PageState) {\n    s.open = false\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let body = Widget::container(Style::column().p(12.0f32), v1(Widget::text(Style::default(), "Popover 气泡内容", 13.0f32, c_text())))
+    let p = Widget::popover(v1(body))
+    let trig = fixed_w(state_button(Widget::button(if s.ui_open { "隐藏 Popover" } else { "显示 Popover" }, "default"), 63401u64, s), 150.0f32)
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(trig)
+    if s.ui_open { kids.push(with_size(p, 280.0f32, 72.0f32)) }
+    return Widget::column(10.0f32, 0.0f32, kids)
+}

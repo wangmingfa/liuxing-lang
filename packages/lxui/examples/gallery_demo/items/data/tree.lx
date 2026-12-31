@@ -1,0 +1,21 @@
+use @model::GalleryItem
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_muted
+use @preview_common::v1
+use @preview_common::v2
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "tree", name: "树", desc: "带左侧引导线的树形结构容器。", code: "use lxui::dsl::tree\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    let mut children: Vec<Widget> = Vec::new()\n    children.push(Widget::tree_item_label(\"packages\", false, 1u32, Vec::new()))\n    let root = Widget::tree_item_label(\"lxui\", true, 0u32, children)\n    return single(ui`<tree>\n  ...${[root]}\n</tree>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let leaf = Widget::tree_item_label("linc", false, 2u32, Vec::new()).key(62832u64)
+    let sub = Widget::tree_item_label("packages", s.ui_a == true, 1u32, if s.ui_a { v1(leaf) } else { Vec::new() }).key(62821u64)
+    let other = Widget::tree_item_label("lxui", s.ui_b, 1u32, Vec::new()).key(62822u64)
+    let root = Widget::tree_item_label("lxui", true, 0u32, v2(sub, other))
+    let tr = Widget::tree(v1(root))
+    return Widget::container(Style::column().w(280.0f32).gap(4.0f32), v2(tr, Widget::text(Style::default(), "点击 packages / lxui 切换展开", 12.0f32, c_muted())))
+}

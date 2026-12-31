@@ -1,0 +1,20 @@
+use @model::GalleryItem
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @preview_common::v1
+use @preview_common::v3
+use @preview_common::state_button
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "toggle_group", name: "按钮组", desc: "多个切换按钮共用一个外框与分隔线。", code: "use lxui::dsl::toggle_group\nuse lxui::dsl::toggle\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nstruct PageState {\n    selected: i64\n}\n\nfn build_page(s: &PageState): Widget {\n    let left_on = s.selected == 0i64\n    let middle_on = s.selected == 1i64\n    let right_on = s.selected == 2i64\n    return single(ui`<toggle-group>\n  <toggle on=\"${left_on}\" label=\"左\"/>\n  <toggle on=\"${middle_on}\" label=\"中\"/>\n  <toggle on=\"${right_on}\" label=\"右\"/>\n</toggle-group>`)\n}\n\nfn select_item(s: &mut PageState, index: i64) {\n    s.selected = index\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let a = state_button(Widget::toggle(s.ui_i0 == 0i64, "左"), 62111u64, s)
+    let b = state_button(Widget::toggle(s.ui_i0 == 1i64, "中"), 62112u64, s)
+    let c = state_button(Widget::toggle(s.ui_i0 == 2i64, "右"), 62113u64, s)
+    let g = Widget::toggle_group(v3(a, b, c))
+    return Widget::container(Style::column().w(280.0f32), v1(g.w_fill()))
+}

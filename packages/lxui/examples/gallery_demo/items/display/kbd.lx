@@ -1,0 +1,19 @@
+use @model::GalleryItem
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_muted
+use @preview_common::v1
+use @preview_common::v3
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "kbd", name: "键帽", desc: "展示快捷键的键盘键帽。", code: "use lxui::dsl::row\nuse lxui::dsl::kbd\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<row gap=\"4\">\n  <kbd key=\"⌘\"/>\n  <kbd key=\"K\"/>\n</row>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let k0 = Widget::container(Style::row().w(34.0f32).h(26.0f32), v1(Widget::kbd("⌘")))
+    let k1 = Widget::container(Style::row().w(34.0f32).h(26.0f32), v1(Widget::kbd("K")))
+    let note = Widget::text(Style::default(), "打开命令面板", 13.0f32, c_muted())
+    return Widget::row(8.0f32, 0.0f32, v3(k0, k1, note))
+}

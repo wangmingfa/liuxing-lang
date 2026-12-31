@@ -1,0 +1,21 @@
+use @model::GalleryItem
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_white
+use @palette::c_line
+use @palette::c_accent
+use @palette::c_blue_soft
+use @preview_common::v1
+use @preview_common::v2
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "stack", name: "堆叠布局", desc: "子节点可叠放在同一区域，配合 absolute 定位。", code: "use lxui::color::Color\nuse lxui::dsl::stack\nuse lxui::dsl::container\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    let gray = Color::hex(0xf3f4f6)\n    let green = Color::hex(0x18a058)\n    return single(ui`<stack w=\"240\" h=\"120\">\n  <container w_fill h_fill bg=\"${gray}\"/>\n  <container absolute right=\"12\" top=\"12\" w=\"24\" h=\"24\" bg=\"${green}\" rounded=\"6\"/>\n</stack>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let base = Widget::container(Style::column().w(250.0f32).h(120.0f32).rounded(10.0f32).bg(c_blue_soft()).border(1.0f32, c_line()), Vec::new())
+    let pill = Widget::container(Style::row().px(12.0f32).py(6.0f32).rounded(6.0f32).bg(c_accent()).absolute().right(14.0f32).bottom(14.0f32), v1(Widget::text(Style::default(), "Overlay", 12.0f32, c_white())))
+    return Widget::stack(v2(base, pill))
+}

@@ -1,0 +1,39 @@
+use @model::GalleryItem
+use lxui::color::Color
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_muted
+use @palette::c_accent
+use @palette::c_blue
+use @preview_common::v1
+use @preview_common::v2
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "color_picker", name: "颜色选择", desc: "显示并选择颜色色块。", code: "use lxui::color::Color\nuse lxui::dsl::row\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    let green = Widget::color_picker_color(36.0f32, 36.0f32, Color::hex(0x18a058))\n    let blue = Widget::color_picker_color(36.0f32, 36.0f32, Color::hex(0x2080f0))\n    return single(ui`<row gap=\"8\">\n  ...${[green, blue]}\n</row>`)\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let mut cols: Vec<Color> = Vec::new()
+    cols.push(c_accent())
+    cols.push(c_blue())
+    cols.push(Color::hex(0x7c3aed))
+    cols.push(Color::hex(0xf59e0b))
+    let mut keys: Vec<u64> = Vec::new()
+    keys.push(62203u64)
+    keys.push(62204u64)
+    keys.push(62205u64)
+    keys.push(62206u64)
+    let mut sw: Vec<Widget> = Vec::new()
+    let mut i: usize = 0usize
+    while i < 4usize {
+        let cp = Widget::color_picker_color(36.0f32, 36.0f32, cols[i])
+        let bcol = if s.ui_i0 == (i as i64) { c_accent() } else { Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32) }
+        let wrap = Widget::container(Style::default().p(3.0f32).rounded(9.0f32).border(2.0f32, bcol), v1(cp)).key(keys[i])
+        sw.push(wrap)
+        i = i + 1usize
+    }
+    let note = Widget::text(Style::default(), `已选颜色索引 ${s.ui_i0}`, 12.0f32, c_muted())
+    return Widget::column(8.0f32, 0.0f32, v2(Widget::row(10.0f32, 0.0f32, sw), note))
+}

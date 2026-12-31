@@ -1,0 +1,27 @@
+use @model::GalleryItem
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @model::GalleryState
+use @palette::c_text
+use @palette::c_muted
+use @preview_common::v1
+use @preview_common::v3
+use @preview_common::with_size
+use @preview_common::fixed_w
+use @preview_common::state_button
+
+pub fn item(): GalleryItem {
+    return GalleryItem { id: "drawer", name: "侧边抽屉", desc: "从侧边滑出的抽屉面板。", code: "use lxui::dsl::drawer\nuse lxui::dsl::container\nuse lxui::dsl::text\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nstruct PageState {\n    open: bool\n}\n\nfn build_page(s: &PageState): Widget {\n    if s.open {\n        return single(ui`<drawer>\n  <container p=\"16\">\n    <text>侧边抽屉内容</text>\n  </container>\n</drawer>`)\n    }\n    return single(ui`<text>侧边抽屉已关闭</text>`)\n}\n\nfn close_drawer(s: &mut PageState) {\n    s.open = false\n}\n" }
+}
+
+pub fn preview(t: &Theme, s: &GalleryState): Widget {
+    let mut kids: Vec<Widget> = Vec::new()
+    if s.ui_open {
+        let body = Widget::container(Style::column().p(18.0f32).gap(6.0f32), v3(Widget::text(Style::default(), "抽屉面板", 15.0f32, c_text()).font_semibold(), Widget::text(Style::default(), "从右侧滑出的抽屉", 13.0f32, c_muted()), fixed_w(state_button(Widget::button("关闭", "default"), 60403u64, s), 80.0f32)))
+        kids.push(with_size(Widget::drawer_side("right", v1(body)), 260.0f32, 180.0f32))
+    } else {
+        kids.push(fixed_w(state_button(Widget::button("打开右侧抽屉", "primary"), 63100u64, s), 140.0f32))
+    }
+    return Widget::column(10.0f32, 0.0f32, kids)
+}
