@@ -1,0 +1,242 @@
+// Linc 图片查看器视图：栅格图片（PNG/JPEG/GIF/BMP/WebP）打开后占满整个标签内容区。
+// 参考 WebStorm：左上角缩放工具条，右上角分辨率/格式/颜色位数/文件大小，中间图片居中缩放预览。
+
+use @editor::Editor
+use @preview::PREVIEW_IMAGE
+use @view::layout::CHROME_H
+use @view::layout::editor_origin_x
+use @view::layout::find_bar_dock_height
+use @view::layout::main_content_height
+use @view::layout::main_island_width
+use @view::widgets::plain_span_widget
+use lxui::dsl::container
+use lxui::dsl::icon
+use lxui::dsl::image
+use lxui::dsl::single
+use lxui::theme::Theme
+use lxui::widget::Widget
+
+pub const IMAGE_TOOLBAR_TOP: f32 = 4.0f32
+pub const IMAGE_TOOLBAR_H: f32 = 32.0f32
+pub const IMAGE_TOOLBAR_PAD_L: f32 = 10.0f32
+pub const IMAGE_TOOLBAR_PAD_R: f32 = 14.0f32
+pub const IMAGE_TOOLBAR_BTN: f32 = 26.0f32
+pub const IMAGE_TOOLBAR_GAP: f32 = 2.0f32
+pub const IMAGE_CANVAS_PAD_X: f32 = 20.0f32
+pub const IMAGE_CANVAS_PAD_Y: f32 = 16.0f32
+
+/// 图片查看器在窗口坐标下的尺寸（宽=主编辑岛宽，高=标签栏下方可用内容区）。
+pub fn image_viewer_size(ed: &Editor, width: f32, height: f32): (f32, f32) {
+    let w = main_island_width(ed, width)
+    let mut h = main_content_height(ed, height) - find_bar_dock_height(ed)
+    if h < 0.0f32 {
+        h = 0.0f32
+    }
+    return (w, h)
+}
+
+/// 适应窗口时的缩放比例：只缩小不放大（与 WebStorm 一致，小图保持 100%）。
+pub fn image_viewer_fit_scale(ed: &Editor, width: f32, height: f32): f32 {
+    let d = &ed.preview_doc
+    if d.image_width <= 0i64 || d.image_height <= 0i64 {
+        return 1.0f32
+    }
+    let sz = image_viewer_size(ed, width, height)
+    let avail_w = sz.0 - IMAGE_CANVAS_PAD_X * 2.0f32
+    let top = IMAGE_TOOLBAR_TOP + IMAGE_TOOLBAR_H
+    let avail_h = sz.1 - top - IMAGE_CANVAS_PAD_Y
+    if avail_w <= 1.0f32 || avail_h <= 1.0f32 {
+        return 1.0f32
+    }
+    let mut s = avail_w / (d.image_width as f32)
+    let sy = avail_h / (d.image_height as f32)
+    if sy < s {
+        s = sy
+    }
+    if s > 1.0f32 {
+        s = 1.0f32
+    }
+    if s < 0.05f32 {
+        s = 0.05f32
+    }
+    return s
+}
+
+/// 当前生效的显示比例：适应模式走实时窗口尺寸计算，其余用用户缩放值并钳制。
+pub fn image_viewer_scale(ed: &Editor, width: f32, height: f32): f32 {
+    if ed.image_zoom_fit {
+        return image_viewer_fit_scale(ed, width, height)
+    }
+    let mut z = ed.image_zoom
+    if z < 0.05f32 {
+        z = 0.05f32
+    }
+    if z > 8.0f32 {
+        z = 8.0f32
+    }
+    return z
+}
+
+/// 工具条命中：1=缩小、2=放大、3=适应窗口、4=1:1；无命中返回 0。
+pub fn image_toolbar_button_at(ed: &Editor, x: f32, y: f32, width: f32, height: f32): i32 {
+    if !image_viewer_active_for_hit(ed) {
+        return 0i32
+    }
+    let ox = editor_origin_x(ed)
+    let oy = CHROME_H + find_bar_dock_height(ed) + IMAGE_TOOLBAR_TOP
+    let lx = x - ox
+    let ly = y - oy
+    if ly < 0.0f32 || ly >= IMAGE_TOOLBAR_H {
+        return 0i32
+    }
+    if ly < (IMAGE_TOOLBAR_H - IMAGE_TOOLBAR_BTN) * 0.5f32 || ly >= (IMAGE_TOOLBAR_H + IMAGE_TOOLBAR_BTN) * 0.5f32 {
+        return 0i32
+    }
+    let mut i = 0i32
+    while i < 4i32 {
+        let bx = IMAGE_TOOLBAR_PAD_L + ((IMAGE_TOOLBAR_BTN + IMAGE_TOOLBAR_GAP) * (i as f32))
+        if lx >= bx && lx < bx + IMAGE_TOOLBAR_BTN {
+            return i + 1i32
+        }
+        i = i + 1i32
+    }
+    return 0i32
+}
+
+/// 图片查看器区域（含工具条与画布）命中判定。
+pub fn image_viewer_contains(ed: &Editor, x: f32, y: f32, width: f32, height: f32): bool {
+    if !image_viewer_active_for_hit(ed) {
+        return false
+    }
+    let sz = image_viewer_size(ed, width, height)
+    let ox = editor_origin_x(ed)
+    let oy = CHROME_H + find_bar_dock_height(ed)
+    return x >= ox && x < ox + sz.0 && y >= oy && y < oy + sz.1
+}
+
+fn image_viewer_active_for_hit(ed: &Editor): bool {
+    if !ed.has_active() || ed.active_welcome() {
+        return false
+    }
+    let doc = &ed.docs[ed.workspace.active]
+    if !doc.binary_preview || doc.path.len() == 0usize {
+        return false
+    }
+    let pv = &ed.preview_doc
+    return pv.kind == PREVIEW_IMAGE && pv.safe && pv.image_width > 0i64 && pv.image_height > 0i64 && pv.image_path.len() > 0usize
+}
+
+fn format_fixed2(v: f32): str {
+    let scaled = (v * 100.0f32 + 0.5f32) as i64
+    let ip = scaled / 100i64
+    let frac = scaled % 100i64
+    let mut fs = to_string(frac)
+    if frac < 10i64 {
+        fs = "0" + fs
+    }
+    return to_string(ip) + "." + fs
+}
+
+fn format_file_size(bytes: i64): str {
+    if bytes < 1024i64 {
+        return to_string(bytes) + " B"
+    }
+    if bytes < 1048576i64 {
+        return format_fixed2((bytes as f32) / 1024.0f32) + " kB"
+    }
+    return format_fixed2((bytes as f32) / 1048576.0f32) + " MB"
+}
+
+fn image_meta_text(ed: &Editor): str {
+    let d = &ed.preview_doc
+    let mut s = to_string(d.image_width) + "x" + to_string(d.image_height)
+    if d.format_name.len() > 0usize {
+        s = s + "  " + d.format_name
+    }
+    if d.color_bits > 0i64 {
+        s = s + " (" + to_string(d.color_bits) + " 位颜色)"
+    }
+    if d.file_size > 0i64 {
+        s = s + "  " + format_file_size(d.file_size)
+    }
+    return s
+}
+
+fn toolbar_icon_button(icon_name: str, hovered: bool, active: bool, theme: &Theme): Widget {
+    let mut bg = theme.foreground.alpha(0.0f32)
+    if hovered {
+        bg = theme.foreground.alpha(0.12f32)
+    } else if active {
+        bg = theme.foreground.alpha(0.07f32)
+    }
+    let mut color = theme.muted_foreground
+    if hovered || active {
+        color = theme.foreground
+    }
+    return single(ui`<container direction="row" w="${IMAGE_TOOLBAR_BTN}" h="${IMAGE_TOOLBAR_BTN}" justify_center items_center rounded="5" bg="${bg}"><icon src="${icon_name}" size="16" text_color="${color}"/></container>`)
+}
+
+fn toolbar_text_button(label: str, hovered: bool, active: bool, theme: &Theme): Widget {
+    let mut bg = theme.foreground.alpha(0.0f32)
+    if hovered {
+        bg = theme.foreground.alpha(0.12f32)
+    } else if active {
+        bg = theme.foreground.alpha(0.07f32)
+    }
+    let mut color = theme.muted_foreground
+    if hovered || active {
+        color = theme.foreground
+    }
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(plain_span_widget(label, color, 11.5f32))
+    return single(ui`<container direction="row" w="${IMAGE_TOOLBAR_BTN}" h="${IMAGE_TOOLBAR_BTN}" justify_center items_center rounded="5" bg="${bg}">...${kids}</container>`)
+}
+
+pub fn build_image_viewer(ed: &Editor, width: f32, height: f32, _scale: f32, th: &Theme): Widget {
+    let theme = *th
+    let doc = &ed.preview_doc
+    let sz = image_viewer_size(ed, width, height)
+    let pane_w = sz.0
+    let pane_h = sz.1
+    let scale = image_viewer_scale(ed, width, height)
+    let mut dw = (doc.image_width as f32) * scale
+    let mut dh = (doc.image_height as f32) * scale
+    if dw < 1.0f32 { dw = 1.0f32 }
+    if dh < 1.0f32 { dh = 1.0f32 }
+
+    // 左上角工具条：缩放操作 + 当前缩放百分比。
+    let mut left_kids: Vec<Widget> = Vec::new()
+    left_kids.push(toolbar_icon_button("zoom_out", ed.image_toolbar_hover == 1i32, false, &theme))
+    left_kids.push(toolbar_icon_button("zoom_in", ed.image_toolbar_hover == 2i32, false, &theme))
+    left_kids.push(toolbar_icon_button("maximize", ed.image_toolbar_hover == 3i32, ed.image_zoom_fit, &theme))
+    left_kids.push(toolbar_text_button("1:1", ed.image_toolbar_hover == 4i32, !ed.image_zoom_fit && scale > 0.999f32 && scale < 1.001f32, &theme))
+    let mut pct_kids: Vec<Widget> = Vec::new()
+    pct_kids.push(plain_span_widget(to_string(((scale * 100.0f32) + 0.5f32) as i64) + "%", theme.muted_foreground, 11.5f32))
+    left_kids.push(single(ui`<container direction="row" h="${IMAGE_TOOLBAR_BTN}" items_center pl="6">...${pct_kids}</container>`))
+    let left_row = single(ui`<container direction="row" absolute left="${IMAGE_TOOLBAR_PAD_L}" top="0" h="${IMAGE_TOOLBAR_H}" items_center gap="${IMAGE_TOOLBAR_GAP}">...${left_kids}</container>`)
+
+    let meta_w = plain_span_widget(image_meta_text(ed), theme.muted_foreground, 12.0f32)
+    let mut meta_kids: Vec<Widget> = Vec::new()
+    meta_kids.push(meta_w)
+    let meta_box = single(ui`<container direction="row" absolute right="${IMAGE_TOOLBAR_PAD_R}" top="0" h="${IMAGE_TOOLBAR_H}" items_center>...${meta_kids}</container>`)
+    let mut tb_kids: Vec<Widget> = Vec::new()
+    tb_kids.push(left_row)
+    tb_kids.push(meta_box)
+    let toolbar = single(ui`<container direction="stack" absolute left="0" top="${IMAGE_TOOLBAR_TOP}" w="${pane_w}" h="${IMAGE_TOOLBAR_H}" overflow_hidden>...${tb_kids}</container>`)
+
+    // 中间图片区域：画布占满工具条下方，图片按当前比例居中，超出画布时裁剪。
+    let canvas_top = IMAGE_TOOLBAR_TOP + IMAGE_TOOLBAR_H
+    let mut canvas_h = pane_h - canvas_top
+    if canvas_h < 0.0f32 { canvas_h = 0.0f32 }
+    let mut canvas_kids: Vec<Widget> = Vec::new()
+    let img_frag = ui`<image src="${doc.image_path}" w="${dw}" h="${dh}" fit="contain" sampling="bilinear"/>`
+    for iw in img_frag {
+        canvas_kids.push(iw)
+    }
+    let canvas = single(ui`<container direction="row" absolute left="0" top="${canvas_top}" w="${pane_w}" h="${canvas_h}" justify_center items_center overflow_hidden>...${canvas_kids}</container>`)
+
+    let mut root_kids: Vec<Widget> = Vec::new()
+    root_kids.push(canvas)
+    root_kids.push(toolbar)
+    return single(ui`<container direction="stack" w="${pane_w}" h="${pane_h}" overflow_hidden>...${root_kids}</container>`)
+}

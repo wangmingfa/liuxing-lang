@@ -76,6 +76,9 @@ pub struct PreviewDoc {
     pub image_path: str,
     pub image_width: i64,
     pub image_height: i64,
+    pub format_name: str,
+    pub color_bits: i64,
+    pub file_size: i64,
     pub safe: bool,
     pub warnings: Vec<str>,
 }
@@ -93,6 +96,9 @@ pub fn empty_preview(): PreviewDoc {
         image_path: "",
         image_width: 0i64,
         image_height: 0i64,
+        format_name: "",
+        color_bits: 0i64,
+        file_size: 0i64,
         safe: true,
         warnings: Vec::new(),
     }
@@ -1929,6 +1935,95 @@ fn webp_platform_animation(data: &Vec<u8>, cw: i32, ch: i32): Vec<Bitmap>? {
     return Some(out)
 }
 
+/// 图片颜色位数（对齐 WebStorm 图片信息栏）：PNG 按 IHDR 位深×通道数，BMP 取位深，
+/// JPEG 取 SOF 精度×分量数，GIF 取调色板位深，WebP 含 ALPH/VP8L 按 32 位、否则 24 位。
+fn image_color_bits(data: &[u8], fmt: str): i64 {
+    if fmt == "PNG" {
+        if data.len() >= 26usize {
+            let depth = data[24usize] as i64
+            let ct = data[25usize]
+            let mut channels = 1i64
+            if ct == 2u8 {
+                channels = 3i64
+            } else if ct == 4u8 {
+                channels = 2i64
+            } else if ct == 6u8 {
+                channels = 4i64
+            }
+            return depth * channels
+        }
+    } else if fmt == "BMP" {
+        if data.len() >= 30usize {
+            let bits = (data[28usize] as i64) | ((data[29usize] as i64) << 8)
+            if bits > 0i64 {
+                return bits
+            }
+        }
+    } else if fmt == "GIF" {
+        if data.len() >= 11usize {
+            return ((data[10usize] & 7u8) as i64) + 1i64
+        }
+    } else if fmt == "JPEG" {
+        let mut i = 2usize
+        while i + 1usize < data.len() {
+            if data[i] != 255u8 {
+                i = i + 1usize
+                continue
+            }
+            while i < data.len() && data[i] == 255u8 {
+                i = i + 1usize
+            }
+            if i >= data.len() {
+                break
+            }
+            let marker = data[i]
+            i = i + 1usize
+            if marker == 217u8 || marker == 218u8 {
+                break
+            }
+            if marker == 0u8 || marker == 1u8 || (marker >= 208u8 && marker <= 215u8) {
+                continue
+            }
+            if i + 1usize >= data.len() {
+                break
+            }
+            let seg_len = ((data[i] as usize) << 8) | (data[i + 1usize] as usize)
+            if seg_len < 2usize || i + seg_len > data.len() {
+                break
+            }
+            let is_sof = marker >= 192u8 && marker <= 207u8 && marker != 196u8 && marker != 200u8 && marker != 204u8
+            if is_sof {
+                if seg_len >= 8usize {
+                    let precision = data[i + 2usize] as i64
+                    let comps = data[i + 7usize] as i64
+                    return precision * comps
+                }
+            }
+            i = i + seg_len
+        }
+    } else if fmt == "WebP" {
+        let mut i = 12usize
+        while i + 7usize < data.len() {
+            let sz = (data[i + 4usize] as usize) | ((data[i + 5usize] as usize) << 8) | ((data[i + 6usize] as usize) << 16) | ((data[i + 7usize] as usize) << 24)
+            let is_alph = data[i] == 65u8 && data[i + 1usize] == 76u8 && data[i + 2usize] == 80u8 && data[i + 3usize] == 72u8
+            let is_vp8l = data[i] == 86u8 && data[i + 1usize] == 80u8 && data[i + 2usize] == 56u8 && data[i + 3usize] == 76u8
+            if is_alph || is_vp8l {
+                return 32i64
+            }
+            let mut next = i + 8usize + sz
+            if sz % 2usize == 1usize {
+                next = next + 1usize
+            }
+            if next <= i {
+                break
+            }
+            i = next
+        }
+        return 24i64
+    }
+    return 0i64
+}
+
 pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
     let kind = preview_kind_for_path(path)
     let ext = preview_extension(path)
@@ -1936,6 +2031,7 @@ pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
     doc.kind = kind
     doc.title = base_name(path)
     doc.subtitle = preview_kind_name(kind) + " · " + ext
+    doc.file_size = data.len() as i64
     if kind == PREVIEW_MARKDOWN {
         doc.lines = parse_markdown(text)
         doc.safe = true
@@ -1961,6 +2057,8 @@ pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
         doc.image_path = path
         doc.image_width = dims.0
         doc.image_height = dims.1
+        doc.format_name = fmt
+        doc.color_bits = image_color_bits(data, fmt)
         if !known {
             doc.lines.push(preview_line(PREVIEW_LINE_WARNING, "Image format ." + ext + " needs a decoder; PNG, BMP, GIF, JPEG and WebP lossless are rendered in this build."))
             doc.warnings.push("unsupported image decoder")

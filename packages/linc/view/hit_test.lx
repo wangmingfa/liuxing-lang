@@ -32,6 +32,7 @@ use @view::layout::CHROME_H
 use @view::layout::EDITOR_PAD
 use @view::layout::editor_origin_x
 use @view::layout::editor_pane_right
+use @view::layout::image_viewer_active
 use @view::layout::git_log_panel_hit
 use @view::layout::in_sidebar_x
 use @view::layout::island_gap_kind
@@ -49,6 +50,8 @@ use @view::layout::top_run_hit
 use @view::layout::top_settings_hit_ed
 use @view::layout::top_run_hit_ed
 use @view::panels::settings::settings_card_contains
+use @view::panels::image_viewer::image_toolbar_button_at
+use @view::panels::image_viewer::image_viewer_contains
 use @view::panels::settings::settings_close_hit
 use @view::panels::settings::settings_row_probe
 use @view::panels::settings::settings_scheme_hit
@@ -83,7 +86,7 @@ use @view::sidebar::scm::scm_commit_hover_at
 
 /// 鼠标坐标所在的滚动区域；仅当该区域确实有滚动溢出时返回对应区域，否则返回 0。
 pub fn scroll_hover_region_at(ed: &Editor, x: f32, y: f32, width: f32, height: f32): i32 {
-    if ed.settings_open || ed.active_welcome() {
+    if ed.settings_open || ed.active_welcome() || image_viewer_active(ed) {
         return SCROLL_HOVER_NONE
     }
     if git_log_panel_hit(ed, x, y, width, height) {
@@ -299,6 +302,15 @@ pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window
             }
         }
         return HitTarget::Sidebar(side as usize)
+    }
+    if window_width > 0.0f32 && window_height > 0.0f32 {
+        let img_btn = image_toolbar_button_at(ed, x, y, window_width, window_height)
+        if img_btn > 0i32 {
+            return HitTarget::ImageToolbar(img_btn)
+        }
+        if image_viewer_contains(ed, x, y, window_width, window_height) {
+            return HitTarget::ImageViewer
+        }
     }
     if window_width > 0.0f32 {
         let pw = preview_pane_width(ed, window_width)

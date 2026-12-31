@@ -1,6 +1,7 @@
 // Linc 视图模块 @view::layout：共享布局：窗口/岛/侧栏/编辑区几何与可见性计算，以及跨区域共享常量。
 
 use @editor::Editor
+use @preview::PREVIEW_IMAGE
 use @ui_mode::ui_mode_is_labeled
 use @find_bar::FIND_BAR_COLLAPSED_H
 use @find_bar::FIND_BAR_DOCK_TOP_GAP
@@ -731,8 +732,26 @@ pub fn git_log_panel_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32): 
     return x >= ISLAND_MARGIN && x < width - ISLAND_MARGIN && y >= top && y < bottom
 }
 
+/// 当前标签是否以整页图片查看器呈现（栅格图片二进制预览使用专用满页视图，
+/// 不再占用右侧预览分栏，也不在左侧留下空白正文区）。
+pub fn image_viewer_active(ed: &Editor): bool {
+    if !ed.has_active() || ed.active_welcome() {
+        return false
+    }
+    let doc = &ed.docs[ed.workspace.active]
+    if !doc.binary_preview || doc.path.len() == 0usize {
+        return false
+    }
+    let pv = &ed.preview_doc
+    return pv.kind == PREVIEW_IMAGE && pv.safe && pv.image_width > 0i64 && pv.image_height > 0i64 && pv.image_path.len() > 0usize
+}
+
 /// 预览分栏宽度：可用宽约 42%，钳制在 180–360，并给编辑区保留至少 260 像素。
+/// 图片查看器已占满编辑区，不再显示右侧预览分栏。
 pub fn preview_pane_width(ed: &Editor, width: f32): f32 {
+    if image_viewer_active(ed) {
+        return 0.0f32
+    }
     if !ed.preview_visible || !ed.has_active() || ed.active_welcome() {
         return 0.0f32
     }

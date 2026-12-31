@@ -1281,6 +1281,12 @@ pub struct Editor {
     /// M6 预览分栏：开关状态与当前文档的派生预览数据。
     pub preview_visible: bool,
     pub preview_doc: PreviewDoc,
+    /// 满页图片查看器的缩放状态：fit=true 时实时适应窗口，否则按 image_zoom 绝对比例显示。
+    pub image_zoom_fit: bool,
+    pub image_zoom: f32,
+    pub image_view_path: str,
+    /// 图片工具条悬停按钮（0 无，1 缩小，2 放大，3 适应窗口，4 1:1）。
+    pub image_toolbar_hover: i32,
     /// M7-1c 终端多标签与 M7-2 Vim 状态：每个终端标签一个独立 PTY 会话。
     pub terminals: Vec<TerminalPanel>,
     pub terminal_active: usize,
@@ -1987,6 +1993,10 @@ impl Editor {
             plugin_action_hover_y: 0.0f32,
             preview_visible: false,
             preview_doc: empty_preview(),
+            image_zoom_fit: true,
+            image_zoom: 1.0f32,
+            image_view_path: "",
+            image_toolbar_hover: 0i32,
             terminals: initial_terminals,
             terminal_active: 0usize,
             terminal_tab_hover: -1i32,
@@ -2270,6 +2280,7 @@ impl Editor {
 
     fn add_loaded(&mut self, mut doc: Document): usize {
         let path = doc.path
+        let binary_image = doc.binary_preview && preview_kind_for_path(path) == PREVIEW_IMAGE
         doc.readonly = self.readonly_mode
         self.docs.push(doc)
         let idx = self.docs.len() - 1usize
@@ -2288,7 +2299,7 @@ impl Editor {
         if self.lsp_enabled {
             let _ = self.lsp_sync_documents()
         }
-        if self.preview_visible {
+        if self.preview_visible || binary_image {
             self.refresh_preview()
         }
         if path.len() > 0usize {
@@ -2326,10 +2337,12 @@ impl Editor {
                     if is_binary_preview_kind(preview_kind_for_path(abs)) {
                         let _ = sftp_read_bytes(&mut self.remote, abs) or { let _ = e; let empty: Vec<u8> = Vec::new(); empty }
                         {
+                            let kind = preview_kind_for_path(abs)
                             let doc = Document::new_binary_preview(abs)
-                            // 二进制预览文件没有可编辑正文，打开时自动显示右侧预览分栏，
-                            // 否则标签只会显示空白占位行。
-                            self.preview_visible = true
+                            // 图片使用满页图片查看器；PDF/Office 等仍使用右侧预览分栏。
+                            if kind != PREVIEW_IMAGE {
+                                self.preview_visible = true
+                            }
                             let idx = self.add_loaded(doc)
                             self.status = "Preview only (remote) " + abs
                             return idx
@@ -2355,9 +2368,12 @@ impl Editor {
                 if is_binary_preview_kind(preview_kind_for_path(path)) {
                     let _ = read_bytes(path) or { let _ = e; let empty: Vec<u8> = Vec::new(); empty }
                     {
+                        let kind = preview_kind_for_path(path)
                         let doc = Document::new_binary_preview(path)
-                        // 图片/PDF/Office 等二进制预览文档正文为空，打开时自动打开预览分栏。
-                        self.preview_visible = true
+                        // 图片使用满页图片查看器；PDF/Office 等仍使用右侧预览分栏。
+                        if kind != PREVIEW_IMAGE {
+                            self.preview_visible = true
+                        }
                         let idx = self.add_loaded(doc)
                         self.status = "Preview only " + path
                         return idx
@@ -2898,11 +2914,16 @@ impl Editor {
             let find_select = self.find.focus != FIND_FOCUS_NONE
             let _ = self.find_bar_sync(false, find_select)
         }
-        if self.docs[index].binary_preview {
-            // 切回图片/PDF/Office 等二进制预览标签时也要显示预览，避免只剩空白正文区。
+        let target_binary = self.docs[index].binary_preview
+        let target_image = target_binary && preview_kind_for_path(self.docs[index].path) == PREVIEW_IMAGE
+        if target_binary && !target_image {
+            // 切回 PDF/Office 等二进制预览标签时显示右侧预览分栏，避免只剩空白正文区。
             self.preview_visible = true
         }
-        if self.preview_visible {
+        if target_image {
+            self.image_toolbar_hover = 0i32
+        }
+        if self.preview_visible || target_image {
             self.refresh_preview()
         }
         return true
@@ -10035,6 +10056,13 @@ impl Editor {
         }
         let idx = self.workspace.active
         let path = self.docs[idx].path
+        if self.image_view_path != path {
+            // 切到新图片时回到适应窗口，避免沿用上一张图片的缩放比例。
+            self.image_view_path = path
+            self.image_zoom_fit = true
+            self.image_zoom = 1.0f32
+            self.image_toolbar_hover = 0i32
+        }
         let text = self.docs[idx].text()
         let mut data: Vec<u8> = Vec::new()
         if path.len() > 0usize {
@@ -10055,9 +10083,64 @@ impl Editor {
         self.preview_doc = build_preview(path, text, &data[..])
     }
 
+    fn image_toolbar_action(&mut self, action: i32, fit_scale: f32): bool {
+        if action == 1i32 || action == 2i32 {
+            let mut base = fit_scale
+            if !self.image_zoom_fit {
+                base = self.image_zoom
+            }
+            if base < 0.01f32 {
+                base = 1.0f32
+            }
+            let mut nz = base
+            if action == 2i32 {
+                nz = base * 1.25f32
+            } else {
+                nz = base / 1.25f32
+            }
+            if nz < 0.05f32 {
+                nz = 0.05f32
+            }
+            if nz > 8.0f32 {
+                nz = 8.0f32
+            }
+            if !self.image_zoom_fit && nz == self.image_zoom {
+                return false
+            }
+            self.image_zoom_fit = false
+            self.image_zoom = nz
+            self.status = "Zoom " + to_string(((nz * 100.0f32) + 0.5f32) as i64) + "%"
+            return true
+        }
+        if action == 3i32 {
+            if self.image_zoom_fit {
+                return false
+            }
+            self.image_zoom_fit = true
+            self.status = "Zoom: 适应窗口"
+            return true
+        }
+        if action == 4i32 {
+            if !self.image_zoom_fit && self.image_zoom == 1.0f32 {
+                return false
+            }
+            self.image_zoom_fit = false
+            self.image_zoom = 1.0f32
+            self.status = "Zoom 100%"
+            return true
+        }
+        return false
+    }
+
     fn preview_toggle_action(&mut self): bool {
         if !self.has_active() {
             self.status = "No active document"
+            return false
+        }
+        let active_idx = self.workspace.active
+        if self.docs[active_idx].binary_preview && preview_kind_for_path(self.docs[active_idx].path) == PREVIEW_IMAGE {
+            // 图片一直使用满页查看器，不再切换右侧预览分栏。
+            self.status = "Image preview"
             return false
         }
         self.preview_visible = !self.preview_visible

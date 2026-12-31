@@ -229,6 +229,8 @@ use @git::git_abs_path
 use @view::hit_target::HitTarget
 use @palette::PALETTE_PROJECT_REPLACE
 use @palette::PALETTE_QUICK_OPEN
+use @view::panels::image_viewer::image_toolbar_button_at
+use @view::panels::image_viewer::image_viewer_fit_scale
 use @view::panels::palette::palette_input_clear_kind_at
 use @view::panels::palette::palette_input_kind_at
 use @view::panels::palette::palette_panel_contains
@@ -2452,6 +2454,16 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                             let _ = st.ed.set_tab_hover(-1i32)
                             changed = true
                         }
+                        HitTarget::ImageToolbar(action) => {
+                            st.dragging = false
+                            let fit = image_viewer_fit_scale(&st.ed, cur_w as f32, cur_h as f32)
+                            if st.ed.image_toolbar_action(action, fit) {
+                                changed = true
+                            }
+                        }
+                        HitTarget::ImageViewer => {
+                            st.dragging = false
+                        }
                         HitTarget::Welcome(action) => {
                             st.dragging = false
                             st.ed.editor_focused = true
@@ -2809,6 +2821,11 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             }
             let move_chrome = chrome_hover_at_window(&st.ed, mx, my, cur_w as f32)
             if st.ed.set_chrome_hover(move_chrome) {
+                changed = true
+            }
+            let move_img_btn = image_toolbar_button_at(&st.ed, mx, my, cur_w as f32, cur_h as f32)
+            if st.ed.image_toolbar_hover != move_img_btn {
+                st.ed.image_toolbar_hover = move_img_btn
                 changed = true
             }
             let mut move_palette_clear = 0i32

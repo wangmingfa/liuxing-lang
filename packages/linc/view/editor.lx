@@ -39,6 +39,8 @@ use @view::editor::metrics::editor_gutter_config
 use @view::editor::metrics::text_advance_width
 use @view::layout::EDITOR_PAD
 use @view::layout::LINE_HEIGHT
+use @view::layout::image_viewer_active
+use @view::panels::image_viewer::build_image_viewer
 use @view::layout::gutter_action_slot_width
 use @view::layout::find_bar_dock_height
 use @view::layout::main_content_height
@@ -89,6 +91,9 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
         line_nodes.push(plain_span_widget("No open editor", theme.muted_foreground, EDITOR_FONT_SIZE))
         let editor = single(ui`<container gap="0" p="${EDITOR_PAD}" w_fill="true" h_fill>...${line_nodes}</container>`)
         return editor
+    }
+    if image_viewer_active(ed) {
+        return build_image_viewer(ed, width, height, scale, &theme)
     }
     let editor_sel = editor_selection_color(ed.theme_name, &theme)
     let match_bg = theme.warning.alpha(0.45f32)

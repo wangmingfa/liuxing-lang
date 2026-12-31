@@ -9,6 +9,8 @@
 
 use @document::Document
 use @editor::Editor
+use @preview::preview_kind_for_path
+use @preview::PREVIEW_IMAGE
 use @fileio::read_text
 use @fileio::write_text
 use @selection::Position
@@ -429,7 +431,9 @@ pub fn session_restore(ed: &mut Editor, data_dir: str): bool {
     ed.viewport_frac_px = 0.0f32
     ed.ensure_cursor_visible()
     if restored > 0usize && ed.docs[active_target].binary_preview {
-        ed.preview_visible = true
+        if preview_kind_for_path(ed.docs[active_target].path) != PREVIEW_IMAGE {
+            ed.preview_visible = true
+        }
         ed.refresh_preview()
     }
     ed.status = "Restored " + to_string(restored as i64) + " tab(s)"

@@ -264,6 +264,13 @@ use linc::view::hit_test::hit_test_in
 use linc::view::hit_test::hit_test_in_height
 use linc::view::hit_test::global_menu_click_forwards
 use linc::view::layout::preview_pane_width
+use linc::view::layout::image_viewer_active
+use linc::view::panels::image_viewer::image_viewer_fit_scale
+use linc::view::panels::image_viewer::IMAGE_TOOLBAR_PAD_L
+use linc::view::panels::image_viewer::IMAGE_TOOLBAR_BTN
+use linc::view::panels::image_viewer::IMAGE_TOOLBAR_GAP
+use linc::view::panels::image_viewer::IMAGE_TOOLBAR_TOP
+use linc::view::panels::image_viewer::IMAGE_TOOLBAR_H
 use linc::view::layout::viewport_lines_for
 use linc::view::layout::viewport_lines_for_ed
 use linc::view::layout::git_log_panel_height
@@ -5773,20 +5780,38 @@ fn check_preview_integration() {
     }
     assert(has_added)
 
-    // PNG 文件预览（含图像组件渲染路径）与 HTML 不安全降级：
-    // 关闭预览后单独打开图片，应自动打开预览分栏而不是停在空白正文区。
+    // PNG 文件预览（满页图片查看器 + 图像渲染路径）与 HTML 不安全降级。
     assert(ed.shortcut_ex(true, false, false, true, 'v'))
     assert(!ed.preview_visible)
     let _ = ed.open_file(png_path) or { let _ = e; panic("open failed") }
-    assert(ed.preview_visible && ed.preview_doc.kind == PREVIEW_IMAGE && ed.preview_doc.image_width == 3i64)
+    assert(image_viewer_active(&ed))
+    assert(preview_pane_width(&ed, 960.0f32) == 0.0f32)
+    assert(ed.preview_doc.kind == PREVIEW_IMAGE && ed.preview_doc.image_width == 3i64)
+    assert(ed.preview_doc.format_name == "PNG" && ed.preview_doc.file_size == png.len() as i64)
     assert(ed.docs[ed.workspace.active].binary_preview)
     assert(!ed.insert_text("x"))
     assert(!ed.dispatch_action("save"))
     let ibmp = render_frame(&ed, 960.0f32, 600.0f32, 1.0f32)
     assert(ibmp.width == 960i32)
+    let ibx = editor_origin_x(&ed) + IMAGE_TOOLBAR_PAD_L + (IMAGE_TOOLBAR_BTN + IMAGE_TOOLBAR_GAP) * 2.0f32 + IMAGE_TOOLBAR_BTN * 0.5f32
+    let iby = CHROME_H + IMAGE_TOOLBAR_TOP + IMAGE_TOOLBAR_H * 0.5f32
+    let ihit = hit_test_in_height(&ed, ibx, iby, 960.0f32, 600.0f32)
+    match ihit {
+        HitTarget::ImageToolbar(a) => { assert(a == 3i32) },
+        _ => { panic("image toolbar fit button miss") }
+    }
+    let fit = image_viewer_fit_scale(&ed, 960.0f32, 600.0f32)
+    assert(fit > 0.0f32 && fit <= 1.0f32)
+    assert(ed.image_toolbar_action(2i32, fit))
+    assert(!ed.image_zoom_fit && ed.image_zoom > fit)
+    assert(ed.image_toolbar_action(3i32, fit))
+    assert(ed.image_zoom_fit)
+    assert(ed.image_toolbar_action(4i32, fit))
+    assert(!ed.image_zoom_fit && ed.image_zoom == 1.0f32)
     let html_path = tmp + "/bad.html"
     let _ = write_text(html_path, bad_html) or { let _ = e; panic("unexpected error") }
     let _ = ed.open_file(html_path) or { let _ = e; panic("open failed") }
+    assert(ed.shortcut_ex(true, false, false, true, 'v'))
     assert(ed.preview_doc.kind == PREVIEW_HTML && !ed.preview_doc.safe && ed.preview_doc.warnings.len() >= 2usize)
     let hbmp = render_frame(&ed, 960.0f32, 600.0f32, 1.0f32)
     assert(hbmp.width == 960i32)
