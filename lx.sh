@@ -121,10 +121,21 @@ fi
 
 # ---- 需要时重建 -----------------------------------------------------------
 # 0 = 需要构建；1 = 已是最新
+# lx 依赖 lx-dev-host / lx-bundle 以及仓库内 platform.c（lx-dev-host 构建脚本会编译），
+# 这些路径变化同样需要重建，不能只盯 crates/lx/src。
 needs_build() {
     [ -x "$BIN" ] || return 0
-    [ -n "$(find "$ROOT/crates/lx/src" "$ROOT/crates/lx/Cargo.toml" "$ROOT/Cargo.toml" \
-        -newer "$BIN" -print -quit 2>/dev/null)" ] && return 0
+    local path
+    for path in \
+        "$ROOT/Cargo.toml" "$ROOT/Cargo.lock" \
+        "$ROOT/crates/lx/Cargo.toml" "$ROOT/crates/lx/src" \
+        "$ROOT/crates/lx-dev-host/Cargo.toml" "$ROOT/crates/lx-dev-host/build.rs" \
+        "$ROOT/crates/lx-dev-host/src" "$ROOT/crates/lx-dev-host/include" \
+        "$ROOT/crates/lx-bundle/Cargo.toml" "$ROOT/crates/lx-bundle/src" \
+        "$ROOT/packages/lxpf/ffi/platform.c"; do
+        [ -e "$path" ] || continue
+        [ -n "$(find "$path" -newer "$BIN" -print -quit 2>/dev/null)" ] && return 0
+    done
     return 1
 }
 
