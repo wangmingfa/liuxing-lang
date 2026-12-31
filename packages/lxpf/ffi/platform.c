@@ -1046,6 +1046,10 @@ typedef struct LxpfWinState {
     double maximize_w;
     double maximize_h;
     double maximize_anim_until_ms;
+    double maximize_to_x;
+    double maximize_to_y;
+    double maximize_to_w;
+    double maximize_to_h;
     int32_t window_w;
     int32_t window_h;
     int32_t window_closed;
@@ -1520,6 +1524,9 @@ static void lxpf_window_did_resize(void* self, void* cmd, void* notification) {
     if (g_fullscreen_transition) return;
     /* 尺寸变化会触发 AppKit 重新布局标题栏，把交通灯拉回默认位置；这里重新应用自定义布局。 */
     lxpf_traffic_light_apply(g_main_window);
+    /* 最大化/还原动画期间不把中间帧投递给宿主重排，由收尾函数统一投递一次最终
+     * EVENT_RESIZE；否则每个动画帧都整窗重绘，动画会明显卡顿。 */
+    if (g_cur && g_cur->maximize_anim_until_ms > (double)lxpf_dbg_now_ms()) return;
     g_resize_pending = 1;
 }
 
@@ -2650,6 +2657,41 @@ int32_t lxpf_window_set_movable_current(int32_t movable) {
 #endif
 }
 
+/* 最大化/还原动画收尾与等待：返回 -1 表示动画刚结束并需要投递一次最终
+ * EVENT_RESIZE（out_window 输出窗口）；0 表示没有动画；>0 表示距动画结束的
+ * 建议等待毫秒数。动画中间帧的 windowDidResize 被抑制，避免宿主逐帧重排大窗口。 */
+static int32_t lxpf_maximize_wait_or_finish(void** out_window) {
+    double now = (double)lxpf_dbg_now_ms();
+    int32_t wait_ms = 0;
+    int32_t i = 0;
+    while (i < g_win_state_count) {
+        LxpfWinState* st = &g_win_states[i];
+        i++;
+        if (st->maximize_anim_until_ms <= 0.0) continue;
+        if (now < st->maximize_anim_until_ms) {
+            int32_t w = (int32_t)(st->maximize_anim_until_ms - now + 0.5);
+            if (w < 1) w = 1;
+            if (wait_ms == 0 || w < wait_ms) wait_ms = w;
+            continue;
+        }
+        st->maximize_anim_until_ms = 0.0;
+        if (st->window) {
+            CGRect fr;
+            fr.origin.x = st->maximize_to_x;
+            fr.origin.y = st->maximize_to_y;
+            fr.size.width = st->maximize_to_w;
+            fr.size.height = st->maximize_to_h;
+            lxpf_layer_set_gravity(st->window, "resize");
+            ((void(*)(id, SEL, CGRect, BOOL))objc_msgSend)((id)st->window, sel_registerName("setFrame:display:"), fr, 1);
+            lxpf_traffic_light_apply(st->window);
+            st->resize_pending = 0;
+        }
+        if (out_window) *out_window = st->window;
+        return -1;
+    }
+    return wait_ms;
+}
+
 /* 普通最大化/还原：用 AppKit 的窗口 animator 在 220ms 内缓动到本屏可用区域
  * （visibleFrame，保留菜单栏/Dock），不调用 toggleFullScreen，因此不进入 macOS 原生
  * 全屏 Space。窗口动画由系统渲染层执行，不依赖宿主重绘节奏；内容层保持 resize 重力，
@@ -2708,6 +2750,10 @@ int32_t lxpf_window_toggle_maximize(void* window) {
         return 0;
     }
     st->maximize_anim_until_ms = now + LXPF_MAXIMIZE_ANIM_MS;
+    st->maximize_to_x = target.origin.x;
+    st->maximize_to_y = target.origin.y;
+    st->maximize_to_w = target.size.width;
+    st->maximize_to_h = target.size.height;
     lxpf_layer_set_gravity(window, "resize");
     Class ctxClass = objc_getClass("NSAnimationContext");
     ((void(*)(Class, SEL))objc_msgSend)(ctxClass, sel_registerName("beginGrouping"));
@@ -2717,7 +2763,6 @@ int32_t lxpf_window_toggle_maximize(void* window) {
     ((void(*)(id, SEL, CGRect, BOOL))objc_msgSend)(animator, sel_registerName("setFrame:display:"), target, 1);
     ((void(*)(Class, SEL))objc_msgSend)(ctxClass, sel_registerName("endGrouping"));
     lxpf_traffic_light_apply(window);
-    st->resize_pending = 1;
     return 0;
 #else
     lxpf_select_window(window);
@@ -3406,6 +3451,16 @@ int32_t lxpf_wait_event_any(int32_t timeout_ms) {
         g_event_window = owner;
         return pending;
     }
+    void* anim_owner = NULL;
+    int32_t anim = lxpf_maximize_wait_or_finish(&anim_owner);
+    if (anim < 0) {
+        g_event_window = anim_owner;
+        return PLATFORM_EVENT_RESIZE;
+    }
+    if (anim > 0) {
+        int32_t cap = anim > 16 ? 16 : anim;
+        if (timeout_ms < 0 || cap < timeout_ms) timeout_ms = cap;
+    }
     int32_t ci = 0;
     while (ci < g_win_state_count) {
         LxpfWinState* st = &g_win_states[ci];
@@ -3443,6 +3498,12 @@ int32_t lxpf_wait_event_any(int32_t timeout_ms) {
         return PLATFORM_EVENT_MENU;
     }
     if (!event) {
+        anim_owner = NULL;
+        anim = lxpf_maximize_wait_or_finish(&anim_owner);
+        if (anim < 0) {
+            g_event_window = anim_owner;
+            return PLATFORM_EVENT_RESIZE;
+        }
         pending = lxpf_take_pending_event(&owner);
         if (pending >= 0) {
             g_event_window = owner;
