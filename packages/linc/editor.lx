@@ -2265,14 +2265,27 @@ impl Editor {
         return self.docs.len() > 0 && self.workspace.active < self.docs.len()
     }
 
+    /// 把工作区相对路径解析为绝对路径；缺省工作区（"."）按进程当前目录解析。
+    fn resolve_doc_path(&self, path: str): str {
+        if path.len() == 0usize || path.starts_with("/") {
+            return path
+        }
+        let root = recent_workspace_abs_root(self.workspace.root)
+        if root.len() == 0usize {
+            return path
+        }
+        return join_path(root, path)
+    }
+
     fn find_tab(&self, path: str): i64 {
         if path.len() == 0usize {
             // 未命名临时文档没有磁盘路径，不参与按路径去重。
             return -1i64
         }
+        let abs = self.resolve_doc_path(path)
         let mut i = 0usize
         while i < self.docs.len() {
-            if self.docs[i].path == path {
+            if self.docs[i].path == path || self.resolve_doc_path(self.docs[i].path) == abs {
                 return i as i64
             }
             i = i + 1
@@ -11351,7 +11364,7 @@ impl Editor {
         if path.len() == 0usize {
             return ""
         }
-        return uri_from_path(path)
+        return uri_from_path(self.resolve_doc_path(path))
     }
 
     fn lsp_cursor_line(&self): i64 {
@@ -11405,7 +11418,7 @@ impl Editor {
                 si = si + 1usize
             }
             if found < 0i64 {
-                let uri = uri_from_path(path)
+                let uri = uri_from_path(self.resolve_doc_path(path))
                 let params = did_open_params(uri, lang, 1i64, text)
                 self.lsp.send_notification("textDocument/didOpen", params) or { {
                         self.lsp_record_error("LSP didOpen", e)
@@ -11470,7 +11483,7 @@ impl Editor {
         if !self.lsp_enabled {
             return
         }
-        let uri = uri_from_path(path)
+        let uri = uri_from_path(self.resolve_doc_path(path))
         let params = did_save_params(uri)
         self.lsp.send_notification("textDocument/didSave", params) or { { self.lsp_record_error("LSP didSave", e) } }
         {}
@@ -12917,7 +12930,7 @@ impl Editor {
         if !self.lsp_enabled || !self.has_active() {
             return Vec::new()
         }
-        let uri = uri_from_path(self.docs[self.workspace.active].path)
+        let uri = uri_from_path(self.resolve_doc_path(self.docs[self.workspace.active].path))
         return self.lsp.diagnostics_for(uri)
     }
 
@@ -12926,7 +12939,7 @@ impl Editor {
         if !self.lsp_enabled || !self.has_active() {
             return 0i64
         }
-        let uri = uri_from_path(self.docs[self.workspace.active].path)
+        let uri = uri_from_path(self.resolve_doc_path(self.docs[self.workspace.active].path))
         let mut best = 0i64
         let mut ri = 0usize
         while ri < self.lsp.diagnostics.len() {
