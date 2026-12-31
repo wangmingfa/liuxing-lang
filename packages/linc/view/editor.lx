@@ -196,6 +196,43 @@ fn recolor_span_range(spans: &mut Vec<TextSpan>, start: usize, end: usize, color
     *spans = out
 }
 
+/// 仅替换命中区间的文字颜色，保留原有下划线等装饰；用于查找高亮时给亮色底提供高对比文字。
+fn recolor_span_text_range(spans: &mut Vec<TextSpan>, start: usize, end: usize, color: Color) {
+    if start >= end {
+        return
+    }
+    let mut out: Vec<TextSpan> = Vec::new()
+    let mut off = 0usize
+    while spans.len() > 0usize {
+        let removed = spans.remove(0)
+        match removed {
+            Some(sp) => {
+                let slen = sp.text.len()
+                let s0 = off
+                let s1 = off + slen
+                if slen == 0usize || s1 <= start || s0 >= end {
+                    out.push(sp)
+                } else {
+                    let a = if start > s0 { start - s0 } else { 0usize }
+                    let b = if end < s1 { end - s0 } else { slen }
+                    if a > 0usize {
+                        out.push(diagnostic_span_part(&sp, sp.text[..a], sp.color, sp.underline))
+                    }
+                    out.push(diagnostic_span_part(&sp, sp.text[a..b], color, sp.underline))
+                    if b < slen {
+                        out.push(diagnostic_span_part(&sp, sp.text[b..], sp.color, sp.underline))
+                    }
+                }
+                off = off + slen
+            },
+            None => {
+                return
+            },
+        }
+    }
+    *spans = out
+}
+
 /// 构建编辑区（绘制层委托 `lxui::code_editor`；Linc 负责构造可见行、token、折叠与装饰快照）。
 /// 从应用壳拆出：不包含预览分栏、滚动条与 Git 日志/终端面板。
 pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &Theme): Widget {
@@ -212,8 +249,8 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
         return build_image_viewer(ed, width, height, scale, &theme)
     }
     let editor_sel = editor_selection_color(ed.theme_name, &theme)
-    let match_bg = theme.warning.alpha(0.45f32)
-    let match_bg_current = theme.warning.alpha(0.68f32)
+    let match_bg = theme.warning.alpha(0.68f32)
+    let match_bg_current = theme.warning.alpha(0.88f32)
     let match_border_none = Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32)
     let match_border_current = theme.warning.alpha(0.95f32)
     let mut match_i = 0usize
@@ -449,6 +486,9 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
                     fborder = match_border_current
                 }
                 highlights.push(CodeEditorHighlight { line: li, start_col: fm.start_col, end_col: fm.end_col, background: fbg, border: fborder, kind: if is_current { 1u8 } else { 0u8 } })
+                let sb = doc.buffer.byte_col(li, fm.start_col)
+                let eb = doc.buffer.byte_col(li, fm.end_col)
+                recolor_span_text_range(&mut spans, sb, eb, theme.warning_foreground)
                 match_i = match_i + 1usize
             }
         }
