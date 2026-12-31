@@ -1233,13 +1233,26 @@ fn run_window_loop(cfg: WindowConfig) {
                 g_slots[0].scale = cur_scale
                 state_dirty = true
             }
-            // 窗口外松开鼠标时 macOS 可能不投递 mouseUp；轮询全局左键状态，在无平台事件时
-            // 用最后一次鼠标位置补发一次释放，避免拖选/拖滚动条/拖滑块卡在按下态。
+            // 窗口外松开鼠标时 macOS 可能不投递 mouseUp；轮询全局左键状态，在等待超时或
+            // 只收到鼠标移动/拖动事件时，用最后一次鼠标位置补发一次释放，避免拖选/拖滚动条/
+            // 拖滑块卡在按下态。真正的左键 mouseUp 或新的 mouseDown 仍按平台事件处理。
             let mut synthetic_up = false
-            if ev == EVENT_NONE && mouse_left_down && mouse_left_pressed() == 0 {
-                ev = EVENT_MOUSE
-                synthetic_up = true
-                state_dirty = true
+            if mouse_left_down && mouse_left_pressed() == 0 {
+                let mut allow_synth = ev == EVENT_NONE
+                if ev == EVENT_MOUSE {
+                    let mk0 = event_mouse_kind(window)
+                    let mb0 = event_mouse_button(window)
+                    if mk0 == MOUSE_MOVE || mk0 == MOUSE_DRAG {
+                        allow_synth = true
+                    } else if (mk0 == MOUSE_UP || mk0 == MOUSE_DOWN) && mb0 == MOUSE_BUTTON_LEFT {
+                        allow_synth = false
+                    }
+                }
+                if allow_synth {
+                    ev = EVENT_MOUSE
+                    synthetic_up = true
+                    state_dirty = true
+                }
             }
             let mut he = HostEvent {
                 kind: ev,
