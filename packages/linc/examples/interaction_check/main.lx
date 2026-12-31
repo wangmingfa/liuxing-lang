@@ -3016,6 +3016,10 @@ fn check_git_change_indicators() {
     let folder_blue = git_blue_pixels(&marked, 186i64, 203i64, top, top + 20i64)
     let folder_base = git_blue_pixels(&base, 186i64, 203i64, top, top + 20i64)
     assert(folder_blue > folder_base + 6i64)
+    // 含改动的祖先文件夹名称本身也使用主色变蓝（不仅右侧蓝点）。
+    let folder_name_blue = git_blue_pixels(&marked, 48i64, 180i64, top, top + 20i64)
+    let folder_name_base = git_blue_pixels(&base, 48i64, 180i64, top, top + 20i64)
+    assert(folder_name_blue > folder_name_base + 6i64)
     // 第 1 行修改文件（当前活动行带选中底色）：右侧 M 与文件名颜色相对基线均产生绘制差异。
     let m_changed = git_changed_pixels(&base, &marked, 186i64, 203i64, top + 24i64, top + 44i64)
     assert(m_changed > 4i64)

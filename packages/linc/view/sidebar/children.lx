@@ -83,9 +83,11 @@ pub fn build_sidebar_children(ed: &Editor, height: f32, scale: f32, theme: &Them
                     row_kids.push(single(ui`<icon src="${file_icon_name(ent.name)}" size="16" text_color="${file_icon_color(ent.name, theme)}"/>`))
                 }
             }
-            // 参考 Winc：Git 改动文件名与右侧状态字母使用状态色，非改动文件保持普通前景色。
+            // 参考 Winc：Git 改动文件名与右侧状态字母使用状态色，含改动的文件夹名称同步变色，其余保持普通前景色。
             let name_color = if mark.len() > 0usize {
                 git_mark_color(mark, theme)
+            } else if ent.is_dir && folder_changed {
+                theme.accent
             } else {
                 theme.foreground
             }

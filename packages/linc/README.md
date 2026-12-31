@@ -490,3 +490,6 @@ EAD
 
 
 - **暗色主色对齐上游 Winc（2026-12-31）**：上游 `crates/winc-theme/src/palettes.rs` 暗色主题「墨蓝」主色 `accent=#548AF7`（细线/图标/文字）、填充色 `accent_fill=#3574F0`；Linc `dark_theme()` 将 `accent` 改为 `#548AF7`，同步 `accent_hover=#6B9AFA`/`accent_active=#3F72D8`/`ring`/`selection`，`interaction_check` 同步断言，设计稿见 §157。
+
+
+- **文件树文件夹名称随改动变色（2026-12-31）**：`view/sidebar/children.lx` 对包含任意层 Git 改动的文件夹（`git_dir_has_changes`）将名称颜色设为 `theme.accent`，与右侧蓝点、子文件改动色一致；`interaction_check::check_git_change_indicators` 增加文件夹名称蓝色像素断言，设计稿见 §158。
