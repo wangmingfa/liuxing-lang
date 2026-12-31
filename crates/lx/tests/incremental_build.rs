@@ -78,6 +78,14 @@ fn second_build_hits_object_and_link_cache() {
     b1.arg("build").arg(&src).arg("-o").arg(&exe);
     with_build_env(&mut b1, &dir);
     let out1 = run_ok(&mut b1, "首次 build");
+    let build_stdout = String::from_utf8_lossy(&out1.stdout);
+    assert!(
+        build_stdout
+            .lines()
+            .last()
+            .is_some_and(|line| line.starts_with("总耗时 ")),
+        "lx build 最后一行应打印总耗时：\n{build_stdout}"
+    );
     let (h1, m1) = stats(&out1.stderr);
     assert!(m1 >= 1, "首次构建应有未命中，实际 hit={h1} miss={m1}");
     assert_eq!(run_exe(&exe), "hi\n");

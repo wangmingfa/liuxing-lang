@@ -3330,6 +3330,16 @@ impl Drop for BuildFinishGuard {
 }
 
 fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
+    let started = Instant::now();
+    let code = build_impl(args, run, prog_args);
+    // `lx run` 的 stdout 属于被运行的程序，不能混入耗时行；只有 `lx build` 打印。
+    if !run {
+        println!("总耗时 {}", fmt_elapsed_short(started.elapsed()));
+    }
+    code
+}
+
+fn build_impl(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     // 先声明收尾守卫、再声明构建租约：Rust 逆序 drop，保证先释放 shared 锁，
     // 再尝试 exclusive 清理。整个 build 期间持 shared 锁，任何进程的 GC 都
     // 无法在对象缓存命中与链接之间删掉正在使用的 `.o`。
