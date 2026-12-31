@@ -496,3 +496,6 @@ EAD
 
 
 - **文件树被 .gitignore 忽略项变灰（2026-12-31）**：对齐上游 Winc，`git.lx` 的状态命令增加 `--ignored=matching`，`GitStatus` 新增 `ignored` 路径列表，`parse_git_status` 将 `!! path` 行单独收集且不计入待提交文件；新增 `git_path_ignored` 支持命中自身或任意层祖先忽略目录。`view/sidebar/children.lx` 对忽略的文件/文件夹名称使用 `theme.muted_foreground`（改动色优先级更高），`interaction_check` 补充解析/匹配与渲染像素断言，设计稿见 §159。
+
+
+- **忽略路径含空格/特殊字符匹配修复（2026-12-31）**：`git status --porcelain` 会对含空格或特殊字符的路径加双引号并 C 转义（如 `!! "更换 LINQ logo 为相关图标.miora"`），此前直接比较导致这类被忽略文件不变灰、带空格改动文件路径也匹配不上。`git.lx` 新增 `unquote_git_path`，解析 `!!` 忽略项与普通状态路径时先还原引号/转义再去目录尾斜杠；`interaction_check` 补充含空格中文文件名、含空格目录及其子文件的解析与 `git_path_ignored` 断言，设计稿见 §160。

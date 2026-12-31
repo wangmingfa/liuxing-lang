@@ -4678,6 +4678,13 @@ fn check_git_integration() {
     assert(git_path_ignored(&ignored_st, "dist/app.js"))
     assert(!git_path_ignored(&ignored_st, "node_modules_x"))
     assert(!git_path_ignored(&ignored_st, "src/a.lx"))
+    // porcelain 对含空格/中文的路径会加双引号并转义，需还原后匹配忽略与改动状态。
+    let quoted_st = parse_git_status("## main\n!! \"更换 LINQ logo 为相关图标.miora\"\n!! \"node modules/\"\n M \"hello world.txt\"\n")
+    assert(quoted_st.ignored.len() == 2usize && quoted_st.ignored[0] == "更换 LINQ logo 为相关图标.miora")
+    assert(quoted_st.ignored[1] == "node modules")
+    assert(git_path_ignored(&quoted_st, "更换 LINQ logo 为相关图标.miora"))
+    assert(git_path_ignored(&quoted_st, "node modules/pkg/a.js"))
+    assert(quoted_st.files.len() == 1usize && quoted_st.files[0].path == "hello world.txt")
     assert(!git_dir_has_changes(&mark_dir_st, "sr") && !git_dir_has_changes(&mark_dir_st, "docs"))
     assert(!git_dir_has_changes(&st, "docs") && git_dir_has_changes(&st, ""))
 

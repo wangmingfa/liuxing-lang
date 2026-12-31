@@ -276,6 +276,21 @@ fn is_conflict_pair(x: str, y: str): bool {
     return (x == "U" && y == "U") || (x == "A" && y == "A") || (x == "D" && y == "D") || (x == "A" && y == "U") || (x == "U" && y == "A") || (x == "D" && y == "U") || (x == "U" && y == "D")
 }
 
+/// 还原 porcelain 输出中被双引号包裹/C 转义的路径（含空格、特殊字符的中文文件名等）。
+fn unquote_git_path(raw: str): str {
+    let s = raw.trim()
+    if s.len() < 2usize || !s.starts_with("\"") || !s.ends_with("\"") {
+        return s
+    }
+    let mut out = s[1usize..(s.len() - 1usize)]
+    out = out.replace("\\\"", "\"")
+    out = out.replace("\\\\", "\\")
+    out = out.replace("\\t", "\t")
+    out = out.replace("\\n", "\n")
+    out = out.replace("\\r", "\r")
+    return out
+}
+
 fn parse_status_line(line: str): GitFile? {
     if line.len() < 3usize {
         return None
@@ -294,6 +309,7 @@ fn parse_status_line(line: str): GitFile? {
     if arrow >= 0i64 {
         path = path[(arrow as usize + 4usize)..].trim()
     }
+    path = unquote_git_path(path)
     let conflicted = is_conflict_pair(x, y)
     let staged = !conflicted && x != " " && x != "?" && x != "!"
     let mut unstaged = false
@@ -355,7 +371,7 @@ pub fn parse_git_status(text: str): GitStatus {
             }
         } else if line.starts_with("!! ") {
             // 被忽略的项：只记忆路径用于文件树变灰，不计入待提交改动。
-            let mut ip = line[3..].trim()
+            let mut ip = unquote_git_path(line[3..].trim())
             while ip.len() > 1usize && ip.ends_with("/") {
                 ip = ip[..ip.len() - 1usize]
             }

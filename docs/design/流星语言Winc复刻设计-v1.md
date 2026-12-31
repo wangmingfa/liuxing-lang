@@ -1863,3 +1863,9 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 - 参考上游 Winc（`git status --ignored=matching` 收集忽略路径，文件树用 `text_dim` 绘制忽略项）：`packages/linc/git.lx` 的 `git_status` 与 `git_status_command` 增加 `--ignored=matching`；`GitStatus` 新增 `ignored: Vec<str>`，解析 `!! path` 行并去掉目录结尾 `/`，不计入 `files`；新增 `git_path_ignored(st, rel_path)` 判断路径自身或任意层父目录被忽略。
 - `packages/linc/view/sidebar/children.lx` 文件树名称着色优先级：Git 改动色（含含改动文件夹的 `theme.accent`）> 被忽略（`theme.muted_foreground` 灰）> 普通前景色；忽略目录内展开出的后代文件同样变灰。`interaction_check::check_git_change_indicators` 增加忽略文件夹/子文件渲染断言，并补充 `!!` 解析与祖先匹配断言。
+
+
+## 160. 2026-12-31 Git porcelain 引号路径还原
+
+- 问题：`git status --porcelain=v1` 即使带 `core.quotepath=false`，对含空格/特殊字符的路径仍会包裹双引号（例如 `!! "更换 LINQ logo 为相关图标.miora"`），导致 `git_path_ignored` 与 `rel_to_root` 路径不匹配、这类被忽略文件不变灰。
+- 修复：`packages/linc/git.lx` 新增 `unquote_git_path`，对 `!!` 忽略路径和普通状态路径（含重命名 `->` 右侧）先剥离双引号并还原常见 C 转义（`\"`、`\\`、`\t`、`\n`、`\r`），再去除忽略目录尾斜杠；`interaction_check` 增加中文+空格文件名、含空格忽略目录及子文件、带空格修改文件路径的解析与匹配断言。
