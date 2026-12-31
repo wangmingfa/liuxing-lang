@@ -1,6 +1,7 @@
 // Linc 视图模块 @view::sidebar::scm：Source Control 行模型/标签/节点构建。
 
 use @editor::Editor
+use @textfont::ui_text_size
 use lxui::color::Color
 use lxui::dsl::boxed
 use lxui::dsl::canvas
@@ -8,6 +9,7 @@ use lxui::dsl::column
 use lxui::dsl::container
 use lxui::dsl::hud
 use lxui::dsl::icon
+use lxui::dsl::icon_text
 use lxui::dsl::image
 use lxui::dsl::rich_spans
 use lxui::dsl::row
@@ -148,14 +150,14 @@ pub fn build_scm_nodes(ed: &Editor, theme: &Theme): Vec<Widget> {
             if wi < ed.git_worktrees.len() {
                 let wt = ed.git_worktrees[wi]
                 let icon_name = if wt.is_main { "git_branch" } else { "git_fork" }
-                kids.push(single(ui`<icon src="${icon_name}" size="13" text_color="${theme.muted_foreground}"/>`))
                 let mut label = wt.name
                 if wt.is_main {
                     label = "主工作树"
                 } else if wt.branch.len() > 0usize {
                     label = wt.branch
                 }
-                kids.push(status_span_widget(ellipsize_chars(label, 13usize), if wt.is_current { theme.foreground } else { theme.muted_foreground }, 11.5f32))
+                let wt_color = if wt.is_current { theme.foreground } else { theme.muted_foreground }
+                kids.push(single(ui`<icon-text icon="${icon_name}" label="${ellipsize_chars(label, 13usize)}" icon_size="13" font_size="${ui_text_size(11.5f32)}" spacing="4" color="${wt_color}" icon_color="${theme.muted_foreground}"/>`))
                 let mut tag = ""
                 if wt.prunable {
                     tag = "目录已不存在"
@@ -173,12 +175,10 @@ pub fn build_scm_nodes(ed: &Editor, theme: &Theme): Vec<Widget> {
         } else if row.kind == SCM_STASH {
             let si = row.index
             if si < ed.git_stashes.len() {
-                kids.push(single(ui`<icon src="history" size="13" text_color="${theme.muted_foreground}"/>`))
-                kids.push(status_span_widget(ellipsize_chars(scm_stash_label(ed.git_stashes[si]), 18usize), theme.muted_foreground, 11.0f32))
+                kids.push(single(ui`<icon-text icon="history" label="${ellipsize_chars(scm_stash_label(ed.git_stashes[si]), 18usize)}" icon_size="13" font_size="${ui_text_size(11.0f32)}" spacing="4" color="${theme.muted_foreground}"/>`))
             }
         } else if row.kind == SCM_COMMIT {
-            kids.push(single(ui`<icon src="git_commit" size="13" text_color="${theme.accent}"/>`))
-            kids.push(status_span_widget(ellipsize_chars(ed.git_latest.subject, 14usize), theme.foreground, 11.0f32))
+            kids.push(single(ui`<icon-text icon="git_commit" label="${ellipsize_chars(ed.git_latest.subject, 14usize)}" icon_size="13" font_size="${ui_text_size(11.0f32)}" spacing="4" color="${theme.foreground}" icon_color="${theme.accent}"/>`))
             kids.push(status_span_widget(ed.git_latest.date, theme.muted_foreground.alpha(0.8f32), 9.5f32))
         }
         let pad_l = if row.kind == SCM_FILE || row.kind == SCM_WORKTREE || row.kind == SCM_STASH { 14.0f32 } else { 6.0f32 }

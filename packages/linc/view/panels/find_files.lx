@@ -39,7 +39,7 @@ use @find_files::FF_INPUT_PAD_RIGHT
 use @find_files::find_files_basename
 use @view::widgets::ellipsize_px
 use lxui::dsl::rich_spans
-use @view::widgets::icon_label_widget
+use @view::widgets::ui_label_widget
 use @view::widgets::plain_mono_widget
 use @view::widgets::plain_span_widget
 use @view::widgets::status_span_widget
@@ -277,7 +277,7 @@ fn ff_checkbox_row(rect: &FindFilesRect, panel: &FindFilesRect, checked: bool, l
         bg = theme.foreground.alpha(0.06f32)
     }
     let cb = ff_checkbox_small(checked, theme)
-    let lbl = icon_label_widget(label, text_color, 11.5f32)
+    let lbl = ui_label_widget(label, text_color, 11.5f32)
     box_kids.push(cb)
     box_kids.push(lbl)
     let lx = rect.x - panel.x
@@ -303,7 +303,7 @@ fn ff_text_button(
         bg = theme.foreground.alpha(0.08f32)
         color = theme.foreground
     }
-    let lbl = icon_label_widget(label, color, fs)
+    let lbl = ui_label_widget(label, color, fs)
     let mut kids: Vec<Widget> = Vec::new()
     kids.push(lbl)
     let lx = rect.x - panel.x
@@ -370,7 +370,7 @@ fn ff_result_row_widget(
         let meta_shown = ellipsize_px(meta, meta_w, meta_fs)
         let meta_color = if selected { theme.foreground } else { theme.muted_foreground }
         let mut meta_kids: Vec<Widget> = Vec::new()
-        meta_kids.push(icon_label_widget(meta_shown, meta_color, meta_fs))
+        meta_kids.push(ui_label_widget(meta_shown, meta_color, meta_fs))
         let meta_style = Style::row().w(meta_w).h(row_h).justify_end().items_center()
         row_kids.push(single(ui`<container direction="row" style="${meta_style}">...${meta_kids}</container>`))
     }
@@ -569,7 +569,7 @@ pub fn build_find_files_panel(ed: &Editor, width: f32, height: f32, theme: &Them
             btn_bg = theme.accent_hover
         }
         let btn_label = if st.confirm_replace { "确认替换" } else { "全部替换" }
-        let btn_text = icon_label_widget(btn_label, Color::hex(0xffffff), 11.5f32)
+        let btn_text = ui_label_widget(btn_label, Color::hex(0xffffff), 11.5f32)
         let mut btn_kids: Vec<Widget> = Vec::new()
         btn_kids.push(btn_text)
         let blx = layout.replace_all.x - panel.x

@@ -3053,6 +3053,17 @@ fn icon_placement(paths: &Vec<IconPath>, side: f32, width: f32): IconPlacement {
     return IconPlacement { side: best_size * side, ox: best_ox, oy: best_oy }
 }
 
+/// 图标视觉中心纵向修正量（逻辑像素）：部分图标路径在 24×24 视图框内墨迹上下不对称，
+/// 直接按几何中心排版会显得偏下/偏上。由图文组合控件统一调用，调用点不再手写 offset_y。
+/// 当前内置图标中 lock 的锁身墨迹下探到 y=22（几何中心 13，比视图框中心 12 低 1 单位），
+/// 其余常用界面图标路径中心均已落在 12 附近。
+pub fn icon_optical_offset_y(name: str, size: f32): f32 {
+    if name == "lock" {
+        return -size / 24.0f32
+    }
+    return 0.0f32
+}
+
 /// 把命名图标按目标矩形等比描边画进位图；未知名字不画并返回 false。
 /// 线宽固定 2 个视图框单位（随图标尺寸缩放），颜色由调用方给出。
 const ICON_MASK_MIN: i32 = 12

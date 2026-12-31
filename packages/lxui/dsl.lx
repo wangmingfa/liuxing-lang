@@ -42,6 +42,7 @@ use @form_control::select_field as form_select_field
 use @form_control::select_menu as form_select_menu
 use @hud::hud_embed
 use @hud::hud_overlay
+use @icon_text::icon_text as icon_text_widget
 use @segmented_slider::SegmentedSliderColors
 use @segmented_slider::SegmentedSliderGeom
 use @segmented_slider::SegmentedSliderItem
@@ -1209,6 +1210,68 @@ pub fn painter(
     let st = style_attrs(base = Style::default().w(w).h(h), w_fill = w_fill, h_fill = h_fill, bg = bg, absolute = absolute, rounded = rounded, p = p, pl = pl, pr = pr, gap = gap, left = left, top = top, right = right, offset_x = offset_x, offset_y = offset_y, justify_center = justify_center, justify_self_center = justify_self_center, items_center = items_center, overflow_hidden = overflow_hidden, mono = mono, font_semibold = font_semibold, style = style)
     let wid = Widget { style: st, ..Widget::painter(w, h) }
     return widget_attrs(w = wid, text_color = text_color, scroll_both = scroll_both, scroll_x = scroll_x, scroll_y = scroll_y, on_paint = on_paint)
+}
+
+/// 图标+文字组合扩展标签（对应 `lxui::icon_text`）：统一处理图标与标签的排列、间距和
+/// 视觉居中，替代业务侧手写 container + icon + text。`icon` 为图标名（空串只显示文字），
+/// `label` 或纯文本子节点给出标签（空串只显示图标）；`icon_size`/`font_size` 为逻辑像素，
+/// `spacing` 为图标与文字间距，`color` 为文字色、`icon_color` 缺省同 `color`；
+/// `font_semibold` 使用半粗标签。其余 w/h/w_fill/h_fill/bg/rounded/pl/pr/justify_center/
+/// items_center/absolute/left/top/right/offset_x/offset_y/overflow_hidden 属性叠加到
+/// 控件外层行样式；`style` 逃生舱传入时覆盖默认行样式（保留图标/文字内部排列口径）。
+pub fn icon_text(
+    icon~: str = "",
+    label~: str = "",
+    content~: str = "",
+    icon_size~: f32 = 16.0f32,
+    font_size~: f32 = 12.0f32,
+    spacing~: f32 = 4.0f32,
+    font_semibold~: bool = false,
+    color?: Color,
+    icon_color?: Color,
+    w?: f32,
+    h?: f32,
+    w_fill?: bool,
+    h_fill?: bool,
+    bg?: Color,
+    absolute?: bool,
+    rounded?: f32,
+    p?: f32,
+    pl?: f32,
+    pr?: f32,
+    left?: f32,
+    top?: f32,
+    right?: f32,
+    offset_x?: f32,
+    offset_y?: f32,
+    justify_center?: bool,
+    justify_self_center?: bool,
+    items_center?: bool,
+    overflow_hidden?: bool,
+    style?: Style,
+): Widget {
+    let text = if label.len() > 0usize {
+        label
+    } else {
+        content
+    }
+    let fg = match color {
+        Some(c) => c,
+        None => Color::black(),
+    }
+    let ic_fg = match icon_color {
+        Some(c) => c,
+        None => fg,
+    }
+    let wid = icon_text_widget(icon, text, icon_size, font_size, fg, ic_fg, spacing, font_semibold)
+    let base = match style {
+        Some(custom) => custom,
+        None => wid.style.dup(),
+    }
+    let st = style_attrs(base = base, w = w, h = h, w_fill = w_fill, h_fill = h_fill, bg = bg, absolute = absolute, rounded = rounded, p = p, pl = pl, pr = pr, left = left, top = top, right = right, offset_x = offset_x, offset_y = offset_y, justify_center = justify_center, justify_self_center = justify_self_center, items_center = items_center, overflow_hidden = overflow_hidden)
+    let mut out = wid
+    out.style = st
+    return out
 }
 
 /// 分段滑块单项子标签（对应 `lxui::segmented_slider::SegmentedSliderItem`）：

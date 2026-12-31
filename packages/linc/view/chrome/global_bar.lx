@@ -3,12 +3,14 @@
 // 胶囊几何由本模块统一提供，供渲染、命中与窗口拖拽排除共用，避免两套数字漂移。
 
 use @editor::Editor
+use @textfont::ui_text_size
 use @tab_bar::TabMenuItem
 use @workspace::workspace_root_name
 use lxui::color::Color
 use lxui::dsl::boxed
 use lxui::dsl::container
 use lxui::dsl::icon
+use lxui::dsl::icon_text
 use lxui::dsl::rich_spans
 use lxui::dsl::single
 use lxui::dsl::span
@@ -38,7 +40,6 @@ use @view::layout::top_readonly_w
 use @view::layout::top_settings_left_ed
 use @view::layout::top_settings_w
 use @ui_mode::ui_mode_is_labeled
-use @view::widgets::icon_label_widget
 use @view::widgets::ellipsize_chars
 
 pub const GLOBAL_CHIP_H: f32 = 24.0f32
@@ -152,32 +153,8 @@ pub fn global_bar_chip_hit(ed: &Editor, x: f32, y: f32): i32 {
     return 0i32
 }
 
-fn global_chip_span(label: str, color: Color, semibold: bool): Widget {
-    let mut spans: Vec<TextSpan> = Vec::new()
-    let frag = ui`<span text="${label}" color="${color}"/>`
-    for sp in frag {
-        spans.push(sp)
-    }
-    if semibold {
-        return single(ui`<rich-spans size="${GLOBAL_CHIP_FONT}" wrap="false" font_semibold>...${spans}</rich-spans>`)
-    }
-    return single(ui`<rich-spans size="${GLOBAL_CHIP_FONT}" wrap="false">...${spans}</rich-spans>`)
-}
-
-fn global_chip_count_span(label: str, color: Color): Widget {
-    let mut spans: Vec<TextSpan> = Vec::new()
-    let frag = ui`<span text="${label}" color="${color}"/>`
-    for sp in frag {
-        spans.push(sp)
-    }
-    return single(ui`<rich-spans size="${GLOBAL_CHIP_MARGIN_FONT}" wrap="false">...${spans}</rich-spans>`)
-}
-
 fn global_chip_margin_badge(icon_name: str, count: i64, color: Color): Widget {
-    let mut kids: Vec<Widget> = Vec::new()
-    kids.push(single(ui`<icon src="${icon_name}" size="${GLOBAL_CHIP_MARGIN_ICON}" text_color="${color}"/>`))
-    kids.push(global_chip_count_span(to_string(count), color))
-    return single(ui`<container direction="row" gap="${GLOBAL_CHIP_MARGIN_GAP}" items_center>...${kids}</container>`)
+    return single(ui`<icon-text icon="${icon_name}" label="${to_string(count)}" icon_size="${GLOBAL_CHIP_MARGIN_ICON}" font_size="${GLOBAL_CHIP_MARGIN_FONT}" spacing="${GLOBAL_CHIP_MARGIN_GAP}" color="${color}"/>`)
 }
 
 fn global_chip_widget(label: str, icon_name: str, left: f32, w: f32, hovered: bool, semibold: bool, theme: &Theme, ahead: i64, behind: i64): Widget {
@@ -188,8 +165,7 @@ fn global_chip_widget(label: str, icon_name: str, left: f32, w: f32, hovered: bo
     let icon_color = if hovered { theme.foreground } else { theme.muted_foreground }
     let text_color = if hovered || semibold { theme.foreground } else { theme.muted_foreground }
     let mut kids: Vec<Widget> = Vec::new()
-    kids.push(single(ui`<icon src="${icon_name}" size="14" text_color="${icon_color}"/>`))
-    kids.push(global_chip_span(label, text_color, semibold))
+    kids.push(single(ui`<icon-text icon="${icon_name}" label="${label}" icon_size="14" font_size="${GLOBAL_CHIP_FONT}" spacing="${GLOBAL_CHIP_CHILD_GAP}" color="${text_color}" icon_color="${icon_color}" font_semibold="${semibold}"/>`))
     if ahead > 0i64 {
         kids.push(global_chip_margin_badge("arrow_up", ahead, theme.success))
     }
@@ -253,15 +229,14 @@ pub fn build_global_bar_window(ed: &Editor, theme: &Theme, width: f32, x_shift: 
     let readonly_left = x_shift + top_readonly_left_ed(ed, win_w)
     let readonly_w = top_readonly_w(ed)
     let mut lk: Vec<Widget> = Vec::new()
-    // 锁图标底部锁身墨迹较重，图文模式下视觉中心比文字低约 1pt，单独上移配平。
-    let lock_dy = if labeled { -1.0f32 } else { 0.0f32 }
-    lk.push(single(ui`<icon src="${if ed.readonly_mode { "lock" } else { "unlock" }}" size="${if labeled { 18.0f32 } else { 15.0f32 }}" offset_y="${lock_dy}" text_color="${read_color}"/>`))
-    if labeled {
-        lk.push(icon_label_widget("只读", read_color, 13.0f32))
-    } else if ed.readonly_mode {
+    let read_icon = if ed.readonly_mode { "lock" } else { "unlock" }
+    let read_label = if labeled { "只读" } else { "" }
+    // 图标光学校正（lock 下探）与中文标签基线补偿统一由 lxui icon_text 负责，调用点不再手写 offset_y。
+    lk.push(single(ui`<icon-text icon="${read_icon}" label="${read_label}" icon_size="${if labeled { 18.0f32 } else { 15.0f32 }}" font_size="${ui_text_size(13.0f32)}" spacing="4" color="${read_color}"/>`))
+    if !labeled && ed.readonly_mode {
         lk.push(single(ui`<boxed w="4" h="4" rounded="2" bg="${theme.accent}"/>`))
     }
-    kids.push(single(ui`<container direction="row" absolute left="${readonly_left}" top="${TOP_ACTION_TOP}" w="${readonly_w}" h="${TOP_ACTION_SIZE}" justify_center items_center gap="${if labeled { 4.0f32 } else { 2.0f32 }}" rounded="6" bg="${read_bg}">...${lk}</container>`))
+    kids.push(single(ui`<container direction="row" absolute left="${readonly_left}" top="${TOP_ACTION_TOP}" w="${readonly_w}" h="${TOP_ACTION_SIZE}" justify_center items_center gap="${if labeled { 0.0f32 } else { 2.0f32 }}" rounded="6" bg="${read_bg}">...${lk}</container>`))
     let settings_hover = ed.chrome_hover == CHROME_HOVER_SETTINGS
     let mut settings_bg: Color? = None
     if settings_hover {
@@ -270,12 +245,8 @@ pub fn build_global_bar_window(ed: &Editor, theme: &Theme, width: f32, x_shift: 
     let settings_color = if settings_hover { theme.foreground } else { theme.muted_foreground }
     let settings_left = x_shift + top_settings_left_ed(ed, win_w)
     let settings_w = top_settings_w(ed)
-    let mut sk: Vec<Widget> = Vec::new()
-    sk.push(single(ui`<icon src="gear" size="${if labeled { 18.0f32 } else { 15.0f32 }}" text_color="${settings_color}"/>`))
-    if labeled {
-        sk.push(icon_label_widget("设置", settings_color, 13.0f32))
-    }
-    kids.push(single(ui`<container direction="row" absolute left="${settings_left}" top="${TOP_ACTION_TOP}" w="${settings_w}" h="${TOP_ACTION_SIZE}" justify_center items_center gap="${if labeled { 4.0f32 } else { 0.0f32 }}" rounded="6" bg="${settings_bg}">...${sk}</container>`))
+    let settings_label = if labeled { "设置" } else { "" }
+    kids.push(single(ui`<icon-text icon="gear" label="${settings_label}" icon_size="${if labeled { 18.0f32 } else { 15.0f32 }}" font_size="${ui_text_size(13.0f32)}" spacing="4" color="${settings_color}" absolute left="${settings_left}" top="${TOP_ACTION_TOP}" w="${settings_w}" h="${TOP_ACTION_SIZE}" justify_center rounded="6" bg="${settings_bg}"/>`))
     if top_run_visible(ed) {
         let run_hover = ed.chrome_hover == CHROME_HOVER_RUN
         let mut run_bg: Color? = None
@@ -285,12 +256,8 @@ pub fn build_global_bar_window(ed: &Editor, theme: &Theme, width: f32, x_shift: 
         let run_color = if run_hover { theme.success } else { theme.success.mix(&theme.muted_foreground, 0.35f32) }
         let run_left = x_shift + top_run_left_ed(ed, win_w)
         let run_w = top_run_w(ed)
-        let mut rk: Vec<Widget> = Vec::new()
-        rk.push(single(ui`<icon src="play" size="${if labeled { 18.0f32 } else { 15.0f32 }}" text_color="${run_color}"/>`))
-        if labeled {
-            rk.push(icon_label_widget("运行", run_color, 13.0f32))
-        }
-        kids.push(single(ui`<container direction="row" absolute left="${run_left}" top="${TOP_ACTION_TOP}" w="${run_w}" h="${TOP_ACTION_SIZE}" justify_center items_center gap="${if labeled { 4.0f32 } else { 0.0f32 }}" rounded="6" bg="${run_bg}">...${rk}</container>`))
+        let run_label = if labeled { "运行" } else { "" }
+        kids.push(single(ui`<icon-text icon="play" label="${run_label}" icon_size="${if labeled { 18.0f32 } else { 15.0f32 }}" font_size="${ui_text_size(13.0f32)}" spacing="4" color="${run_color}" absolute left="${run_left}" top="${TOP_ACTION_TOP}" w="${run_w}" h="${TOP_ACTION_SIZE}" justify_center rounded="6" bg="${run_bg}"/>`))
     }
     return single(ui`<container direction="stack" absolute left="0" top="0" w="${width}" h="${GLOBAL_BAR_H}" overflow_hidden>...${kids}</container>`)
 }

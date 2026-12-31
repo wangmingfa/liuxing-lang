@@ -1,6 +1,7 @@
 // Linc 视图模块 @view::chrome：顶栏总装：build_chrome_at / build_chrome。
 
 use @editor::Editor
+use @textfont::ui_text_size
 use @git::git_file_mark_at
 use @git::rel_to_root
 use @fileicons::file_icon_color
@@ -14,6 +15,7 @@ use lxui::dsl::column
 use lxui::dsl::container
 use lxui::dsl::hud
 use lxui::dsl::icon
+use lxui::dsl::icon_text
 use lxui::dsl::image
 use lxui::dsl::rich_spans
 use lxui::dsl::row
@@ -40,7 +42,6 @@ use @view::chrome::controls::chrome_toggle_w
 use @view::chrome::controls::chrome_toggle_x
 use @view::chrome::controls::sidebar_view_item_w
 use @ui_mode::ui_mode_is_labeled
-use @view::widgets::icon_label_widget
 use @view::chrome::controls::SIDEBAR_VIEW_GAP
 use @view::chrome::controls::SIDEBAR_VIEW_PAD
 use @view::chrome::controls::SIDEBAR_VIEW_SIZE
@@ -74,12 +75,8 @@ pub fn build_chrome_at(ed: &Editor, theme: &Theme, x_shift: f32): Widget {
     let toggle_color = if toggle_hovered { theme.foreground } else { theme.muted_foreground }
     let labeled = ui_mode_is_labeled(ed.ui_mode)
     let toggle_w = chrome_toggle_w(ed)
-    let mut tk: Vec<Widget> = Vec::new()
-    tk.push(single(ui`<icon src="${toggle_icon}" size="${if labeled { 18.0f32 } else { CHROME_TOGGLE_ICON_SIZE }}" text_color="${toggle_color}"/>`))
-    if labeled {
-        tk.push(icon_label_widget("侧栏", toggle_color, 11.5f32))
-    }
-    kids.push(single(ui`<container direction="row" absolute left="${chrome_toggle_x(ed) + x_shift}" top="${toggle_top}" w="${toggle_w}" h="${CHROME_TOGGLE_H}" justify_center items_center gap="${if labeled { 4.0f32 } else { 0.0f32 }}" rounded="6" bg="${toggle_bg}">...${tk}</container>`))
+    let toggle_label = if labeled { "侧栏" } else { "" }
+    kids.push(single(ui`<icon-text icon="${toggle_icon}" label="${toggle_label}" icon_size="${if labeled { 18.0f32 } else { CHROME_TOGGLE_ICON_SIZE }}" font_size="${ui_text_size(11.5f32)}" spacing="4" color="${toggle_color}" absolute left="${chrome_toggle_x(ed) + x_shift}" top="${toggle_top}" w="${toggle_w}" h="${CHROME_TOGGLE_H}" justify_center rounded="6" bg="${toggle_bg}"/>`))
 
     // 侧栏视图切换：参照 Winc 活动栏的图标组，用「文件 / Git」两个并排图标在 EXPLORER 与
     // Source Control 之间切换，贴侧栏左缘；图标组随侧栏展开进度淡入，窄于 0.86 时不画。

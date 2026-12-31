@@ -16,7 +16,6 @@ use @view::layout::CHROME_H
 use @view::layout::editor_origin_x
 use @view::layout::main_content_height
 use @view::layout::main_island_width
-use @view::widgets::icon_label_widget
 use @view::widgets::plain_mono_widget
 use @view::widgets::status_span_widget
 use @view::ui_mode_preview::ui_mode_preview_widget
@@ -55,10 +54,12 @@ use @welcome::WELCOME_SECTION_THEME
 use @welcome::WELCOME_SECTION_KEYMAP
 use @welcome::WELCOME_SECTION_UI_MODE
 use @welcome::WELCOME_UI_TOP
+use @textfont::ui_text_size
 use lxui::color::Color
 use lxui::dsl::boxed
 use lxui::dsl::container
 use lxui::dsl::icon
+use lxui::dsl::icon_text
 use lxui::dsl::single
 use lxui::style::Style
 use lxui::theme::Theme
@@ -415,10 +416,7 @@ fn quick_button_widget(ed: &Editor, theme: &Theme, c: WelcomeRect, index: i32): 
     }
     let color = if hovered { theme.foreground } else { theme.foreground.alpha(0.90f32) }
     let icon_color = if hovered { theme.accent } else { theme.muted_foreground }
-    let mut kids: Vec<Widget> = Vec::new()
-    kids.push(single(ui`<icon src="${action_icon(action)}" size="14" text_color="${icon_color}"/>`))
-    kids.push(icon_label_widget(action_label(action), color, 12.5f32))
-    return single(ui`<container direction="row" absolute left="${rect.x - c.x}" top="${rect.y - c.y}" w="${rect.w}" h="${WELCOME_ACTION_H}" justify_center items_center gap="6" rounded="6" bg="${bg}">...${kids}</container>`)
+    return single(ui`<icon-text icon="${action_icon(action)}" label="${action_label(action)}" icon_size="14" font_size="${ui_text_size(12.5f32)}" spacing="6" color="${color}" icon_color="${icon_color}" absolute left="${rect.x - c.x}" top="${rect.y - c.y}" w="${rect.w}" h="${WELCOME_ACTION_H}" justify_center rounded="6" bg="${bg}"/>`)
 }
 
 pub fn build_welcome_panel(ed: &Editor, area_w: f32, area_h: f32, theme: &Theme): Widget {
@@ -471,13 +469,10 @@ pub fn build_welcome_panel(ed: &Editor, area_w: f32, area_h: f32, theme: &Theme)
 
     // 底部左侧：安装 linc 命令到 PATH
     let hovered_install = ed.welcome_hover == WELCOME_ACTION_INSTALL_CLI
-    let mut install_kids: Vec<Widget> = Vec::new()
     let install_color = if hovered_install { theme.accent } else { link_color(ed.theme_name, theme) }
-    install_kids.push(single(ui`<icon src="download" size="13" text_color="${install_color}"/>`))
-    install_kids.push(icon_label_widget(action_label(WELCOME_ACTION_INSTALL_CLI), install_color, 12.0f32))
     let install_bg = if hovered_install { theme.foreground.alpha(0.06f32) } else { theme.foreground.alpha(0.0f32) }
     let install_rect = welcome_action_rect_in_card(vp, WELCOME_ACTION_INSTALL_CLI)
-    footer_kids.push(single(ui`<container direction="row" absolute left="${install_rect.x - vp.x}" top="${install_rect.y - vp.y}" w="${install_rect.w}" h="${WELCOME_ACTION_H}" pl="8" pr="8" gap="6" items_center rounded="6" bg="${install_bg}">...${install_kids}</container>`))
+    footer_kids.push(single(ui`<icon-text icon="download" label="${action_label(WELCOME_ACTION_INSTALL_CLI)}" icon_size="13" font_size="${ui_text_size(12.0f32)}" spacing="6" color="${install_color}" absolute left="${install_rect.x - vp.x}" top="${install_rect.y - vp.y}" w="${install_rect.w}" h="${WELCOME_ACTION_H}" pl="8" pr="8" rounded="6" bg="${install_bg}"/>`))
 
     // 底部右侧：开始使用（主按钮）
     let hovered_dismiss = ed.welcome_hover == WELCOME_ACTION_DISMISS
@@ -487,8 +482,8 @@ pub fn build_welcome_panel(ed: &Editor, area_w: f32, area_h: f32, theme: &Theme)
     }
     let dismiss_fg = if ed.theme_name == THEME_CONTRAST { Color::hex(0x111111) } else { Color::white() }
     let dismiss_rect = welcome_action_rect_in_card(vp, WELCOME_ACTION_DISMISS)
-    // 按钮纯文字同样走 icon_label_widget 的 2pt 顶部内边距补偿，在居中容器里净下移 1pt，避免墨迹视觉偏上。
-    footer_kids.push(single(ui`<container direction="row" absolute left="${dismiss_rect.x - vp.x}" top="${dismiss_rect.y - vp.y}" w="${dismiss_rect.w}" h="${WELCOME_ACTION_H}" justify_center items_center rounded="6" bg="${dismiss_bg}">...${one(icon_label_widget(action_label(WELCOME_ACTION_DISMISS), dismiss_fg, 12.5f32))}</container>`))
+    // 纯文字按钮同样走 lxui icon_text（icon 为空），由控件统一补 2pt 顶部内边距，避免墨迹视觉偏上。
+    footer_kids.push(single(ui`<icon-text label="${action_label(WELCOME_ACTION_DISMISS)}" font_size="${ui_text_size(12.5f32)}" color="${dismiss_fg}" absolute left="${dismiss_rect.x - vp.x}" top="${dismiss_rect.y - vp.y}" w="${dismiss_rect.w}" h="${WELCOME_ACTION_H}" justify_center rounded="6" bg="${dismiss_bg}"/>`))
 
     // 上方固定竖排内容只在底部操作区上方的滚动视口内裁剪并整体上移；底部操作区独立固定。
     let content_top = -scroll

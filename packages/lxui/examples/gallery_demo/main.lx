@@ -46,6 +46,7 @@ use lxui::event::InputState
 use lxui::event::MouseButton
 use lxui::geom::Rect
 use lxui::dsl::custom as dsl_custom
+use lxui::dsl::icon_text
 use lxui::dsl::single as dsl_single
 use lxui::dsl::transition as dsl_transition
 use lxui::form_control::input_box
@@ -402,6 +403,7 @@ fn cat_items_6(): Vec<GalleryItem> {
     let mut items: Vec<GalleryItem> = Vec::new()
     items.push(GalleryItem { id: "canvas", name: "画布", desc: "自由绘制区域，通过 on_paint 回调绘制内容。", code: "use lxui::color::Color\nuse lxui::dsl::canvas\nuse lxui::dsl::single\nuse lxui::paint::painter_clear_queue\nuse lxui::paint::painter_draw_line\nuse lxui::paint::painter_draw_text\nuse lxui::paint::painter_fill_rect\nuse lxui::widget::Widget\n\nfn paint_demo() {\n    painter_clear_queue()\n    painter_fill_rect(0.0f32, 0.0f32, 220.0f32, 130.0f32, Color::hex(0xf0f7f3))\n    painter_fill_rect(18.0f32, 22.0f32, 78.0f32, 52.0f32, Color::hex(0x18a058))\n    painter_draw_line(18.0f32, 96.0f32, 198.0f32, 96.0f32, 2.0f32, Color::hex(0x18a058))\n    painter_draw_text(18.0f32, 104.0f32, \"Canvas 自绘\", 12.0f32, Color::hex(0x1f2225))\n}\n\nfn build_page(): Widget {\n    return single(ui`<canvas w=\"220\" h=\"130\" on_paint=\"${paint_demo}\"/>`)\n}\n" })
     items.push(GalleryItem { id: "painter", name: "自绘画笔", desc: "使用 painter 命令队列绘制矢量图形与文字。", code: "use lxui::color::Color\nuse lxui::dsl::painter\nuse lxui::dsl::single\nuse lxui::paint::painter_clear_queue\nuse lxui::paint::painter_draw_text\nuse lxui::paint::painter_fill_rect\nuse lxui::widget::Widget\n\nfn paint_demo() {\n    painter_clear_queue()\n    painter_fill_rect(0.0f32, 0.0f32, 220.0f32, 130.0f32, Color::hex(0xf3f7ff))\n    painter_fill_rect(20.0f32, 22.0f32, 180.0f32, 18.0f32, Color::hex(0xbfd8ff))\n    painter_fill_rect(20.0f32, 50.0f32, 120.0f32, 18.0f32, Color::hex(0x2080f0))\n    painter_draw_text(20.0f32, 104.0f32, \"Painter 命令队列\", 12.0f32, Color::hex(0x1f2225))\n}\n\nfn build_page(): Widget {\n    return single(ui`<painter w=\"220\" h=\"130\" on_paint=\"${paint_demo}\"/>`)\n}\n" })
+    items.push(GalleryItem { id: "icon_text", name: "图文组合", desc: "图标与文字统一排列、间距与视觉居中，支持纯图标或纯文字退化及外层样式覆盖。", code: "use lxui::dsl::icon_text\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<icon-text icon=\"files\" label=\"文件\" icon_size=\"16\" font_size=\"13\" spacing=\"4\" w=\"88\" h=\"32\" justify_center/>`)\n}\n" })
     items.push(GalleryItem { id: "segmented_slider_item", name: "滑块选项", desc: "分段滑块中的单项，支持图标与文字。", code: "use lxui::dsl::segmented_slider\nuse lxui::dsl::segmented_slider_item\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<segmented-slider selected=\"0\" hover=\"-1\" item_w=\"72\" item_h=\"28\">\n  <segmented-slider-item icon=\"files\" label=\"文件\"/>\n  <segmented-slider-item icon=\"git_branch\" label=\"Git\"/>\n</segmented-slider>`)\n}\n" })
     items.push(GalleryItem { id: "segmented_slider", name: "分段滑块", desc: "带滑动过渡动画的分段切换控件。", code: "use lxui::dsl::segmented_slider\nuse lxui::dsl::segmented_slider_item\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nstruct PageState {\n    selected: i64\n}\n\nfn build_page(s: &PageState): Widget {\n    return single(ui`<segmented-slider selected=\"${s.selected}\" hover=\"-1\" item_w=\"72\" item_h=\"28\">\n  <segmented-slider-item icon=\"files\" label=\"文件\"/>\n  <segmented-slider-item icon=\"git_branch\" label=\"Git\"/>\n</segmented-slider>`)\n}\n\nfn on_select(s: &mut PageState, index: i64) {\n    s.selected = index\n}\n" })
     items.push(GalleryItem { id: "custom", name: "自定义控件", desc: "Widget 枚举之外的第三方自绘逃生舱。", code: "use lxui::color::Color\nuse lxui::dsl::custom\nuse lxui::dsl::single\nuse lxui::style::Style\nuse lxui::widget::Widget\n\nstruct PageState {\n    accent: bool\n}\n\nfn build_page(s: &PageState): Widget {\n    let bg = if s.accent { Color::hex(0xe7f5ec) } else { Color::white() }\n    let border = if s.accent { Color::hex(0x18a058) } else { Color::hex(0xefeff5) }\n    let custom_style = Style::default().w(180.0f32).h(72.0f32).rounded(10.0f32).bg(bg).border(1.0f32, border)\n    return single(ui`<custom key=\"63701\" revision=\"${if s.accent { 2u64 } else { 1u64 }}\" style=\"${custom_style}\"/>`)\n}\n\nfn toggle_accent(s: &mut PageState) {\n    s.accent = !s.accent\n}\n" })
@@ -1872,6 +1874,10 @@ fn preview_for(id: str, t: &Theme, s: &GalleryState): Widget {
         let p = Widget::painter(220.0f32, 130.0f32).on_paint(paint_painter_demo)
         let w = Widget::container(Style::column().w(222.0f32).h(132.0f32).rounded(8.0f32).border(1.0f32, if s.ui_i0 == 1i64 { c_accent() } else { c_line() }).overflow_hidden(), v1(p)).key(63602u64)
         return Widget::column(6.0f32, 0.0f32, v2(w, Widget::text(Style::default(), `样式 ${s.ui_i0}（点击切换）`, 12.0f32, c_muted())))
+    }
+    if id == "icon_text" {
+        let w = dsl_single(ui`<icon-text icon="files" label="文件" icon_size="16" font_size="13" spacing="4" color="${c_text()}" icon_color="${c_accent()}" w="96" h="32" justify_center rounded="6" bg="${c_accent_soft()}"/>`)
+        return w
     }
     if id == "segmented_slider_item" {
         let mut items: Vec<SegmentedSliderItem> = Vec::new()

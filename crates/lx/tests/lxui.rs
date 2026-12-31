@@ -2871,6 +2871,11 @@ fn segmented_slider_demo_covers_slide_animation_and_hit_geometry() {
 }
 
 #[test]
+fn icon_text_demo_covers_dsl_and_optical_alignment() {
+    run_lxui_demo("icon_text_demo", &["icon_text_demo=ok"]);
+}
+
+#[test]
 fn async_job_demo_covers_nonblocking_standard() {
     run_lxui_demo("async_job_demo", &["async_job_demo=ok"]);
 }
@@ -2914,7 +2919,7 @@ fn gallery_demo_lists_all_controls_and_renders_previews() {
     );
     assert_eq!(
         stdout.trim_end(),
-        "gallery_demo=ok|count=95|categories=7|rendered=95",
+        "gallery_demo=ok|count=96|categories=7|rendered=96",
         "stderr:\n{stderr}"
     );
 

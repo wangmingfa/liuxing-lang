@@ -9,6 +9,7 @@ use lxui::color::Color
 use lxui::dsl::boxed
 use lxui::dsl::container
 use lxui::dsl::icon
+use lxui::dsl::icon_text
 use lxui::dsl::rich_spans
 use lxui::dsl::scroll
 use lxui::dsl::single
@@ -1084,10 +1085,7 @@ fn tab_menu_label_widget(text: str, color: Color, match_color: Color, tokens: &V
 
 /// 分支行的 ahead/behind 徽标：语义色箭头 + 数字（上行绿=待 push，下行蓝=有待 pull 的新提交）。
 fn tab_menu_margin_badge(icon_name: str, count: i64, color: Color): Widget {
-    let mut bk: Vec<Widget> = Vec::new()
-    bk.push(single(ui`<icon src="${icon_name}" size="11" text_color="${color}"/>`))
-    bk.push(tab_menu_span_widget(to_string(count), color, 11.0f32))
-    return single(ui`<container direction="row" gap="2" items_center>...${bk}</container>`)
+    return single(ui`<icon-text icon="${icon_name}" label="${to_string(count)}" icon_size="11" font_size="${ui_text_size(11.0f32)}" spacing="2" color="${color}"/>`)
 }
 
 /// 行尾删除按钮：悬停行显示 ×，指针落在按钮热区时用危险色反馈。
@@ -1151,12 +1149,10 @@ pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f3
             }
             let chev = if it.kind == TAB_MENU_KIND_GROUP_OPEN { "chevron_down" } else { "chevron_right" }
             let mut rk: Vec<Widget> = Vec::new()
-            // 分组标题箭头与右侧标题字号一致（12pt），并留 8pt 间距避免贴字。
-            rk.push(single(ui`<icon src="${chev}" size="12" text_color="${color}"/>`))
-            rk.push(tab_menu_span_widget(it.label, color, 11.5f32))
-            // 注意：DSL container 的 gap 默认值 0 会覆盖 style 上的 gap，间距必须显式写在 gap 属性上。
+            // 分组标题箭头与右侧标题统一走 lxui icon_text（间距 8pt，字号 12pt）。
+            rk.push(single(ui`<icon-text icon="${chev}" label="${it.label}" icon_size="12" font_size="${ui_text_size(11.5f32)}" spacing="8" color="${color}"/>`))
             let row_style = Style::row().items_center().pl(10.0f32).pr(10.0f32)
-            rows.push(single(ui`<container w_fill h="${TAB_MENU_ROW_H}" style="${row_style}" gap="8" rounded="6" bg="${bg}">...${rk}</container>`))
+            rows.push(single(ui`<container w_fill h="${TAB_MENU_ROW_H}" style="${row_style}" rounded="6" bg="${bg}">...${rk}</container>`))
         } else {
             let hovered = menu.hover >= 0i32 && i == (menu.hover as usize)
             let mut bg: Color? = None

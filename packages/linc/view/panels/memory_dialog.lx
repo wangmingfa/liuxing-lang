@@ -2,6 +2,7 @@
 // 卡片几何与命中由 @memory_inspect 提供，按钮复用 lxui Widget::button。
 
 use @editor::Editor
+use @textfont::ui_text_size
 use @memory_inspect::memory_dialog_cancel_label
 use @memory_inspect::memory_dialog_cancel_rect
 use @memory_inspect::memory_dialog_message
@@ -21,6 +22,7 @@ use lxui::color::Color
 use lxui::dsl::boxed
 use lxui::dsl::container
 use lxui::dsl::icon
+use lxui::dsl::icon_text
 use lxui::dsl::single
 use lxui::style::Style
 use lxui::theme::Theme
@@ -41,15 +43,10 @@ pub fn build_memory_dialog(ed: &Editor, width: f32, height: f32, theme: &Theme):
     let body_color = theme.foreground.mix(&theme.muted_foreground, 0.18f32)
 
     let mut kids: Vec<Widget> = Vec::new()
-    // 标题行：警告弹窗带警告图标
-    let title_label = status_span_widget(memory_dialog_title(kind), title_color, 15.0f32)
-    let mut title_kids: Vec<Widget> = Vec::new()
-    if kind == MEMORY_DIALOG_WARNING {
-        title_kids.push(single(ui`<icon src="warning" size="16" text_color="${theme.warning}"/>`))
-    }
-    title_kids.push(title_label)
-    let title_style = Style::row().absolute().left(MEMORY_DIALOG_PAD).top(18.0f32).w(card.w - MEMORY_DIALOG_PAD * 2.0f32).h(22.0f32).gap(8.0f32).items_center()
-    kids.push(Widget::container(title_style, title_kids))
+    // 标题行：警告弹窗带警告图标；图标+标题统一走 lxui icon_text（无图标时为纯文字标签）。
+    let title_icon = if kind == MEMORY_DIALOG_WARNING { "warning" } else { "" }
+    let title_icon_color = if kind == MEMORY_DIALOG_WARNING { theme.warning } else { title_color }
+    kids.push(single(ui`<icon-text icon="${title_icon}" label="${memory_dialog_title(kind)}" icon_size="16" font_size="${ui_text_size(15.0f32)}" spacing="8" color="${title_color}" icon_color="${title_icon_color}" absolute left="${MEMORY_DIALOG_PAD}" top="18" w="${card.w - MEMORY_DIALOG_PAD * 2.0f32}" h="22"/>`))
 
     // 正文（两行以内）
     let msg = memory_dialog_message(kind)

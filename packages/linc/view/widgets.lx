@@ -15,6 +15,7 @@ use lxui::dsl::column
 use lxui::dsl::container
 use lxui::dsl::hud
 use lxui::dsl::icon
+use lxui::dsl::icon_text
 use lxui::dsl::image
 use lxui::dsl::rich_spans
 use lxui::dsl::row
@@ -145,21 +146,15 @@ pub fn status_span_widget(text: str, color: Color, size: f32): Widget {
     return single(ui`<rich-spans size="${fs}" wrap="false" style="${fit}">...${spans}</rich-spans>`)
 }
 
-/// 图标旁文字：字体墨迹中心比行盒几何中心略偏上，顶部补 2pt 内边距在居中布局下净下移 1pt，与相邻图标视觉居中。
-pub fn icon_label_widget(text: str, color: Color, size: f32): Widget {
-    let mut spans: Vec<TextSpan> = Vec::new()
-    let frag = ui`<span text="${text}" color="${color}"/>`
-    for sp in frag {
-        spans.push(sp)
-    }
-    let fit = Style::default().pt(2.0f32)
-    let fs = ui_text_size(size)
-    return single(ui`<rich-spans size="${fs}" wrap="false" style="${fit}">...${spans}</rich-spans>`)
+/// 纯文字标签：统一走 lxui icon_text（icon 为空），由控件补 2pt 顶部内边距，
+/// 在居中布局下净下移 1pt，与相邻图标视觉居中；不再由 Linc 各自实现基线补偿。
+pub fn ui_label_widget(text: str, color: Color, size: f32): Widget {
+    return single(ui`<icon-text label="${text}" font_size="${ui_text_size(size)}" color="${color}"/>`)
 }
 
 /// 状态栏文本：与同排图标垂直居中的文字包装。
 pub fn status_bar_text_widget(text: str, color: Color, size: f32): Widget {
-    return icon_label_widget(text, color, size)
+    return ui_label_widget(text, color, size)
 }
 
 pub fn plain_mono_widget(text: str, color: Color, size: f32): Widget {

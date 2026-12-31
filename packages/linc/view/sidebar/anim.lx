@@ -1,6 +1,7 @@
 // Linc 视图模块 @view::sidebar::anim：侧栏开合快速动画缓存、预计算与动画帧渲染。
 
 use @editor::Editor
+use @textfont::ui_text_size
 use @palette::PALETTE_NONE
 use @theme::panel_background
 use @theme::theme_for
@@ -13,6 +14,7 @@ use lxui::dsl::column
 use lxui::dsl::container
 use lxui::dsl::hud
 use lxui::dsl::icon
+use lxui::dsl::icon_text
 use lxui::dsl::image
 use lxui::dsl::rich_spans
 use lxui::dsl::row
@@ -44,7 +46,6 @@ use @view::chrome::status::STATUS_SIDE_PAD
 use @view::chrome::status::STATUS_TERMINAL_SIZE
 use @view::chrome::status::status_git_log_w
 use @view::chrome::status::status_terminal_w
-use @view::widgets::icon_label_widget
 use @ui_mode::ui_mode_is_labeled
 use @view::chrome::status::status_git_log_shown
 use @view::chrome::status::status_path_text
@@ -393,19 +394,11 @@ fn build_anim_status_root(ed: &Editor, backing_w: f32, win_w: f32, height: f32, 
             git_btn_bg = Some(theme.foreground.alpha(0.08f32))
         }
         let git_btn_color = if ed.git_log_visible || git_btn_hover { theme.foreground } else { theme.muted_foreground }
-        let mut gk: Vec<Widget> = Vec::new()
-        gk.push(single(ui`<icon src="history" size="${if labeled { 16.0f32 } else { 14.0f32 }}" text_color="${git_btn_color}"/>`))
-        if labeled {
-            gk.push(icon_label_widget("Git 日志", git_btn_color, 11.0f32))
-        }
-        status_right_kids.push(single(ui`<container direction="row" w="${status_git_log_w(ed)}" h="${STATUS_GIT_LOG_SIZE}" justify_center items_center gap="${if labeled { 4.0f32 } else { 0.0f32 }}" rounded="6" bg="${git_btn_bg}">...${gk}</container>`))
+        let git_label = if labeled { "Git 日志" } else { "" }
+        status_right_kids.push(single(ui`<icon-text icon="history" label="${git_label}" icon_size="${if labeled { 16.0f32 } else { 14.0f32 }}" font_size="${ui_text_size(11.0f32)}" spacing="4" color="${git_btn_color}" w="${status_git_log_w(ed)}" h="${STATUS_GIT_LOG_SIZE}" justify_center rounded="6" bg="${git_btn_bg}"/>`))
     }
-    let mut tk: Vec<Widget> = Vec::new()
-    tk.push(single(ui`<icon src="terminal" size="${if labeled { 16.0f32 } else { 14.0f32 }}" text_color="${term_btn_color}"/>`))
-    if labeled {
-        tk.push(icon_label_widget("终端", term_btn_color, 11.0f32))
-    }
-    status_right_kids.push(single(ui`<container direction="row" w="${status_terminal_w(ed)}" h="${STATUS_TERMINAL_SIZE}" justify_center items_center gap="${if labeled { 4.0f32 } else { 0.0f32 }}" rounded="6" bg="${term_btn_bg}">...${tk}</container>`))
+    let term_label = if labeled { "终端" } else { "" }
+    status_right_kids.push(single(ui`<icon-text icon="terminal" label="${term_label}" icon_size="${if labeled { 16.0f32 } else { 14.0f32 }}" font_size="${ui_text_size(11.0f32)}" spacing="4" color="${term_btn_color}" w="${status_terminal_w(ed)}" h="${STATUS_TERMINAL_SIZE}" justify_center rounded="6" bg="${term_btn_bg}"/>`))
     kids.push(single(ui`<container direction="row" items_center gap="${STATUS_ICON_GAP}">...${status_right_kids}</container>`))
     let left_pad = oq + STATUS_SIDE_PAD
     let mut right_pad = backing_w - (oq + win_w) + STATUS_SIDE_PAD

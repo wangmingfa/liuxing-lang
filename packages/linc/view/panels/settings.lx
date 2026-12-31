@@ -113,6 +113,7 @@ use lxui::dsl::column
 use lxui::dsl::container
 use lxui::dsl::hud
 use lxui::dsl::icon
+use lxui::dsl::icon_text
 use lxui::dsl::image
 use lxui::dsl::rich_spans
 use lxui::dsl::row
@@ -638,10 +639,7 @@ fn settings_appearance_heading(title: str, w: f32, theme: &Theme): Widget {
 /// 外观页占位操作链接（“+ 导入 VS Code 配色主题…” / “+ 新建主题”），对齐 Winc ActionButton。
 fn settings_appearance_action(label: str, w: f32, theme: &Theme): Widget {
     let accent = theme.accent.alpha(0.55f32)
-    let mut kids: Vec<Widget> = Vec::new()
-    kids.push(single(ui`<icon src="plus" size="10" text_color="${accent}"/>`))
-    kids.push(status_span_widget(label, accent, 13.0f32))
-    return single(ui`<container direction="row" w="${w}" h="${SETTINGS_APP_LINK_H}" items_center pl="${SETTINGS_INSET}" gap="6">...${kids}</container>`)
+    return single(ui`<icon-text icon="plus" label="${label}" icon_size="10" font_size="${ui_text_size(13.0f32)}" spacing="6" color="${accent}" w="${w}" h="${SETTINGS_APP_LINK_H}" pl="${SETTINGS_INSET}"/>`)
 }
 
 /// 外观页通用行：左侧名称（可选小字说明）+ 右侧绝对定位控件。
@@ -1229,12 +1227,7 @@ pub fn build_settings_modal(ed: &Editor, width: f32, height: f32, theme: &Theme,
             nbg = theme.foreground.alpha(0.05f32)
         }
         let nav_color = if selected { theme.foreground } else { theme.muted_foreground }
-        let mut nav_kids: Vec<Widget> = Vec::new()
-        let mut nav_icon_kids: Vec<Widget> = Vec::new()
-        nav_icon_kids.push(single(ui`<icon src="${settings_page_icon(ni)}" size="16" text_color="${nav_color}"/>`))
-        nav_kids.push(single(ui`<container direction="row" w="16" h="16" justify_center items_center>...${nav_icon_kids}</container>`))
-        nav_kids.push(status_span_widget(settings_page_title(ni), nav_color, 13.0f32))
-        card_kids.push(single(ui`<container direction="row" absolute left="${nr.x - card.x}" top="${nr.y - card.y}" w="${nr.w}" h="${nr.h}" pl="8" gap="8" items_center rounded="${SETTINGS_RADIUS_TAB}" bg="${nbg}">...${nav_kids}</container>`))
+        card_kids.push(single(ui`<icon-text icon="${settings_page_icon(ni)}" label="${settings_page_title(ni)}" icon_size="16" font_size="${ui_text_size(13.0f32)}" spacing="8" color="${nav_color}" absolute left="${nr.x - card.x}" top="${nr.y - card.y}" w="${nr.w}" h="${nr.h}" pl="8" rounded="${SETTINGS_RADIUS_TAB}" bg="${nbg}"/>`))
         ni = ni + 1i32
     }
 

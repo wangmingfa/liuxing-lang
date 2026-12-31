@@ -2549,11 +2549,21 @@ PROGRESS 293 引入 `glyph_scaled_cache` 时键只有（码点, 目标字号桶�
 用户要求为 lxui 增加 gallery demo：参考 Naive UI 文档站样式，左侧组件分类菜单，右侧展示对应组件的基础用法预览与示例代码，覆盖 lxui 支持的全部控件。
 
 - **新增示例（`packages/lxui/examples/gallery_demo/`，`main.lx`/`lx.toml`/`lx.lock`）**：纯 lx 独立应用，依赖 `lxui` 与 `lxpf`；通过 `run_app_window` + `#[derive(Hot)] GalleryState`（`selected`/`nav_scroll`/`main_scroll`/`hover`）驱动窗口，事件回调手写侧栏命中、悬停高亮与滚轮双区滚动（视口 `overflow_hidden` + `scroll_to`），无需 GUI 时可 `--verify` 离屏渲染全部预览、`--shot <png> [id]` 输出单页截图。
-- **分类与数据（95 个 DSL 标签，7 大分类）**：布局（15：`row`…`available_width`）、文本与展示（17：`rich_text`…`empty`）、表单输入（22：`button`…`time_input`，含 `input_box`/`select_field`/`select_menu`）、导航与容器（9：`segmented`…`field`）、数据展示（8：`list`…`description_list`）、反馈与浮层（17：`popover`…`floating_panel`）、自绘与扩展（7：`canvas`/`painter`/`segmented_slider_item`/`segmented_slider`/`custom`/`single`/`transition`）；每项含中文名、说明与示例 DSL 代码（`GalleryItem`/`GalleryCategory` 静态数据函数）。
+- **分类与数据（96 个 DSL 标签，7 大分类）**：布局（15：`row`…`available_width`）、文本与展示（17：`rich_text`…`empty`）、表单输入（22：`button`…`time_input`，含 `input_box`/`select_field`/`select_menu`）、导航与容器（9：`segmented`…`field`）、数据展示（8：`list`…`description_list`）、反馈与浮层（17：`popover`…`floating_panel`）、自绘与扩展（7：`canvas`/`painter`/`segmented_slider_item`/`segmented_slider`/`custom`/`single`/`transition`）；每项含中文名、说明与示例 DSL 代码（`GalleryItem`/`GalleryCategory` 静态数据函数）。
 - **界面对齐 Naive 浅色风格**：主色 `#18a058`；左侧 268px 白色侧栏（`lxui` 徽标 + 标题 + 分类分组标题吸顶感样式、选中项浅绿底 `#e7f5ec` + 主色文字、hover 浅灰 `#f3f4f6`、选中项初始自动滚入视野）；右侧 56px 顶栏面包屑（`组件 / 分类 / 控件名`）+ 浅灰页面背景（`#f7f8fa`）可滚动内容区：标题 + `#id` 标签 + 说明、白色圆角预览卡片（「基础用法」+ `preview_for(id, &theme)` 返回的真实控件预览）、白色圆角代码卡片（示例代码 + 行号等宽代码块）。
 - **字体接入**：示例内置与 Linc `textfont.lx` 同口径的轻量系统字体初始化（`lxpf::font` 加载 SF Mono / 系统界面字体 / Hiragino Sans GB 中文回退并注册 `set_glyph_provider`），离屏截图与真实窗口都能正常渲染中文；非 macOS 或加载失败时静默回退 lxui 内置点阵/占位块。
-- **回归与验证**：`./target/debug/lx run packages/lxui/examples/gallery_demo/main.lx -- --verify` 输出 `gallery_demo=ok|count=95|categories=7|rendered=95`（逐个构建并离屏渲染 95 个预览）；`--shot` 输出 `gallery_demo=ok|shot=<path>|selected=<id>` 并写出 PNG；`crates/lx/tests/lxui.rs::gallery_demo_lists_all_controls_and_renders_previews` 回归。
+- **回归与验证**：`./target/debug/lx run packages/lxui/examples/gallery_demo/main.lx -- --verify` 输出 `gallery_demo=ok|count=96|categories=7|rendered=96`（逐个构建并离屏渲染 96 个预览）；`--shot` 输出 `gallery_demo=ok|shot=<path>|selected=<id>` 并写出 PNG；`crates/lx/tests/lxui.rs::gallery_demo_lists_all_controls_and_renders_previews` 回归。
 
+
+### 7.201b 图文组合控件 `icon_text` 与 Linc 全量迁移
+
+用户反馈 Linc 里图标+文字反复出现垂直不齐，希望 lxui 提供专用控件并把 Linc 全部替换过去。
+
+- **新增控件（`packages/lxui/icon_text.lx`）**：`icon_text(icon, label, icon_size, font_size, color, icon_color, spacing, font_semibold)` 返回自适应水平行 Widget；图标与文字同行居中，标签顶部补 `ICON_TEXT_LABEL_TOP_PAD=2pt`（居中后文字净下移 1pt 吸收中文墨迹偏上）；`icon` 为空退化纯文字、`label` 为空退化纯图标；`icon_size/font_size <= 0` 回退默认 16/12，`spacing` 默认 4。
+- **集中光学校正（`packages/lxui/icons.lx::icon_optical_offset_y`）**：按 24×24 路径包围盒中心计算修正量；当前 `lock` 锁身墨迹下探到 y=22（中心 13 比 12 低 1 单位），统一上移 `size / 24`；其它常用图标中心在 12 附近不偏。调用点不再手写 `offset_y`（`lock` 偏移因此从 Linc 各处的临时 -1pt/-0.5pt 收敛到同一口径）。
+- **DSL 绑定（`packages/lxui/dsl.lx::icon_text`）**：`<icon-text>` 标签支持 `icon/label/content/icon_size/font_size/spacing/color/icon_color/font_semibold` 与 `w/h/w_fill/h_fill/bg/rounded/p/pl/pr/justify_center/items_center/absolute/left/top/right/offset_x/offset_y/justify_self_center/overflow_hidden/style` 通用属性；标签总数 95 → 96（gallery 条目同步 95 → 96）。
+- **Linc 全量迁移（`packages/linc`）**：顶栏侧栏折叠/只读/设置/运行、状态栏只读徽标/Git 日志/终端、侧栏动画缓存的状态栏入口、欢迎页快捷入口/安装链接/开始使用、设置导航项与加号操作链接、全局项目/分支芯片及 ahead/behind 计数、标签菜单分组标题与计数、Git 日志标题/全部分支/文件行、Find in Files 纯文字标签、内存提示标题、Source Control 工作树/储藏/最近提交行均改为 `<icon-text>` 或经 `ui_label_widget`（纯文字也走同一控件，删除 Linc 本地 2pt 手写补偿 `icon_label_widget`）。文件树/标签页因含 monogram 文本图标、Git 标记、关闭按钮等复合结构保留专用行，但其中纯图标+文字段不再手写补偿。
+- **示例与回归**：`packages/lxui/examples/icon_text_demo/` 覆盖 DSL 构图、lock/unlock 光学会偏移对比、spacing/尺寸/绝对定位、纯图标与纯文字退化、真实渲染前景像素；`gallery_demo` 新增“图文组合”条目并更新计数断言为 96；`crates/lx/tests/lxui.rs::icon_text_demo_covers_dsl_and_optical_alignment` 回归。
 
 ### 7.202 gallery_demo 交通灯避让、滚动条与缩放滚动修复
 

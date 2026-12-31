@@ -11,7 +11,6 @@ use lxui::style::Style
 use lxui::widget::Widget
 use @view::layout::terminal_is_visible
 use @view::widgets::status_bar_text_widget
-use @view::widgets::icon_label_widget
 use @textfont::ui_text_size
 use @ui_mode::ui_mode_is_labeled
 use lxui::dsl::boxed
@@ -20,6 +19,7 @@ use lxui::dsl::column
 use lxui::dsl::container
 use lxui::dsl::hud
 use lxui::dsl::icon
+use lxui::dsl::icon_text
 use lxui::dsl::image
 use lxui::dsl::rich_spans
 use lxui::dsl::row
@@ -242,10 +242,7 @@ pub fn build_status_bar(ed: &Editor, th: &Theme): Widget {
     if ed.readonly_mode {
         let ro_hover = ed.status_hover == STATUS_HOVER_READONLY
         let ro_bg = if ro_hover { theme.accent.alpha(0.30f32) } else { theme.accent.alpha(0.18f32) }
-        let mut rk: Vec<Widget> = Vec::new()
-        rk.push(single(ui`<icon src="lock" size="${STATUS_READONLY_ICON}" offset_y="-0.5" text_color="${theme.accent}"/>`))
-        rk.push(icon_label_widget(status_readonly_label(ed), theme.accent, 11.5f32))
-        left_kids.push(single(ui`<container direction="row" w="${status_readonly_w(ed)}" h="${STATUS_READONLY_H}" pl="${STATUS_READONLY_PAD_X}" pr="${STATUS_READONLY_PAD_X}" gap="${STATUS_READONLY_GAP}" justify_center items_center rounded="6" bg="${ro_bg}">...${rk}</container>`))
+        left_kids.push(single(ui`<icon-text icon="lock" label="${status_readonly_label(ed)}" icon_size="${STATUS_READONLY_ICON}" font_size="${ui_text_size(11.5f32)}" spacing="${STATUS_READONLY_GAP}" color="${theme.accent}" w="${status_readonly_w(ed)}" h="${STATUS_READONLY_H}" pl="${STATUS_READONLY_PAD_X}" pr="${STATUS_READONLY_PAD_X}" justify_center rounded="6" bg="${ro_bg}"/>`))
     }
     status_kids.push(single(ui`<container direction="row" items_center gap="8">...${left_kids}</container>`))
     // 右侧：光标/格式文本 + 终端图标入口（参考 Winc 状态栏最右的终端图标，点击切换终端独立岛）。
@@ -268,19 +265,11 @@ pub fn build_status_bar(ed: &Editor, th: &Theme): Widget {
             git_btn_bg = Some(theme.foreground.alpha(0.08f32))
         }
         let git_btn_color = if ed.git_log_visible || git_btn_hover { theme.foreground } else { theme.muted_foreground }
-        let mut gk: Vec<Widget> = Vec::new()
-        gk.push(single(ui`<icon src="history" size="${if labeled { 16.0f32 } else { 14.0f32 }}" text_color="${git_btn_color}"/>`))
-        if labeled {
-            gk.push(icon_label_widget("Git 日志", git_btn_color, 11.0f32))
-        }
-        status_right_kids.push(single(ui`<container direction="row" w="${status_git_log_w(ed)}" h="${STATUS_GIT_LOG_SIZE}" justify_center items_center gap="${if labeled { 4.0f32 } else { 0.0f32 }}" rounded="6" bg="${git_btn_bg}">...${gk}</container>`))
+        let git_label = if labeled { "Git 日志" } else { "" }
+        status_right_kids.push(single(ui`<icon-text icon="history" label="${git_label}" icon_size="${if labeled { 16.0f32 } else { 14.0f32 }}" font_size="${ui_text_size(11.0f32)}" spacing="4" color="${git_btn_color}" w="${status_git_log_w(ed)}" h="${STATUS_GIT_LOG_SIZE}" justify_center rounded="6" bg="${git_btn_bg}"/>`))
     }
-    let mut tk: Vec<Widget> = Vec::new()
-    tk.push(single(ui`<icon src="terminal" size="${if labeled { 16.0f32 } else { 14.0f32 }}" text_color="${term_btn_color}"/>`))
-    if labeled {
-        tk.push(icon_label_widget("终端", term_btn_color, 11.0f32))
-    }
-    status_right_kids.push(single(ui`<container direction="row" w="${status_terminal_w(ed)}" h="${STATUS_TERMINAL_SIZE}" justify_center items_center gap="${if labeled { 4.0f32 } else { 0.0f32 }}" rounded="6" bg="${term_btn_bg}">...${tk}</container>`))
+    let term_label = if labeled { "终端" } else { "" }
+    status_right_kids.push(single(ui`<icon-text icon="terminal" label="${term_label}" icon_size="${if labeled { 16.0f32 } else { 14.0f32 }}" font_size="${ui_text_size(11.0f32)}" spacing="4" color="${term_btn_color}" w="${status_terminal_w(ed)}" h="${STATUS_TERMINAL_SIZE}" justify_center rounded="6" bg="${term_btn_bg}"/>`))
     status_kids.push(single(ui`<container direction="row" items_center gap="${STATUS_ICON_GAP}">...${status_right_kids}</container>`))
     let status_style = Style::row().justify_between().items_center().pl(STATUS_SIDE_PAD).pr(STATUS_SIDE_PAD)
     let status_bar = single(ui`<container style="${status_style}" w_fill h="${STATUS_HEIGHT}">...${status_kids}</container>`)
