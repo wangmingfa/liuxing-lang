@@ -45,8 +45,12 @@ use @view::layout::LINE_HEIGHT
 use @view::layout::image_viewer_active
 use @view::panels::image_viewer::build_image_viewer
 use @view::panels::empty_editor::build_empty_editor_pane
+use @view::panels::navigation_bar::build_navigation_bar
+use @view::layout::editor_origin_x
+use @view::layout::editor_pane_right
 use @view::layout::gutter_action_slot_width
 use @view::layout::find_bar_dock_height
+use @view::panels::navigation_bar::build_navigation_bar
 use @view::layout::main_content_height
 use @view::scroll::editor_scroll_width
 use @view::scroll::editor_text_viewport_width
@@ -197,15 +201,33 @@ fn recolor_span_range(spans: &mut Vec<TextSpan>, start: usize, end: usize, color
     *spans = out
 }
 
+/// 在编辑区内容上方叠加导航栏浮层（仅当用户通过 ⇧⌘↑ 打开导航栏时）。
+fn attach_navigation_bar(ed: &Editor, width: f32, height: f32, theme: &Theme, pane: Widget): Widget {
+    let _ = height
+    if !ed.navigation_bar_visible {
+        return pane
+    }
+    let mut pane_w = editor_pane_right(ed, width) - editor_origin_x(ed)
+    if pane_w < 0.0f32 {
+        pane_w = 0.0f32
+    }
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(build_navigation_bar(ed, pane_w, theme))
+    kids.push(pane)
+    return single(ui`
+        <container direction="column" gap="0" w_fill h_fill>...${kids}</container>
+    `)
+}
+
 /// 构建编辑区（绘制层委托 `lxui::code_editor`；Linc 负责构造可见行、token、折叠与装饰快照）。
 /// 从应用壳拆出：不包含预览分栏、滚动条与 Git 日志/终端面板。
 pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &Theme): Widget {
     let theme = *th
     if !ed.has_active() {
-        return build_empty_editor_pane(ed, &theme)
+        return attach_navigation_bar(ed, width, height, &theme, build_empty_editor_pane(ed, &theme))
     }
     if image_viewer_active(ed) {
-        return build_image_viewer(ed, width, height, scale, &theme)
+        return attach_navigation_bar(ed, width, height, &theme, build_image_viewer(ed, width, height, scale, &theme))
     }
     let editor_sel = editor_selection_color(ed.theme_name, &theme)
     let match_bg = theme.warning.alpha(0.24f32)
@@ -593,5 +615,5 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
     let editor = single(ui`
         <container gap="0" p="${EDITOR_PAD}" w_fill="true" h_fill>...${[code_view]}</container>
     `)
-    return editor
+    return attach_navigation_bar(ed, width, height, &theme, editor)
 }

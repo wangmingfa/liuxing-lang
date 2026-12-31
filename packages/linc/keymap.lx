@@ -671,6 +671,12 @@ pub fn handle_key_event(
     if ed.editor_menu.open {
         return handle_editor_menu_key(ed, code)
     }
+    // 导航栏浮层：Esc 关闭；其它按键由 app 层自动收起（见 linc_on_event）。
+    if ed.navigation_bar_visible && code == 53 && !cmd && !ctrl && !alt && !shift {
+        ed.navigation_bar_visible = false
+        ed.status = "Navigation bar hidden"
+        return true
+    }
     // Find in Files 悬浮窗口是模态：键盘优先交给窗口，不落到查找栏/palette/编辑区。
     if ed.find_files.open {
         return handle_find_files_key(ed, code, shift, ctrl, alt, cmd, text)

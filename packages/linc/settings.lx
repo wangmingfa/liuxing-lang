@@ -192,6 +192,7 @@ pub fn shortcut_groups(): Vec<ShortcutGroup> {
     general.push("go_to_line")
     general.push("navigate_back")
     general.push("navigate_forward")
+    general.push("toggle_navigation_bar")
     out.push(ShortcutGroup { title: "常用", actions: general })
 
     let mut file: Vec<str> = Vec::new()
@@ -793,6 +794,7 @@ pub fn settings_action_title(action: str): str {
         "go_to_line" => "转到指定行...",
         "navigate_back" => "后退",
         "navigate_forward" => "前进",
+        "toggle_navigation_bar" => "显示或隐藏导航栏",
         "vim_toggle" => "切换 Vim 模式",
         "find" => "查找...",
         "replace" => "替换...",

@@ -1,0 +1,69 @@
+// Linc 导航栏（⇧⌘↑）：WebStorm Navigation Bar 风格的顶部路径条，显示当前工作区/文件面包屑。
+// 作为停靠条放在编辑区顶部，占据布局高度，不覆盖正文首行。
+
+use @editor::Editor
+use @view::chrome::status::status_path_text
+use @view::widgets::status_span_widget
+use @workspace::workspace_root_name
+use lxui::dsl::boxed
+use lxui::dsl::container
+use lxui::dsl::single
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+
+/// 导航栏高度。
+pub const NAVIGATION_BAR_H: f32 = 30.0f32
+
+const NAV_PAD: f32 = 12.0f32
+const NAV_HINT: str = "Esc 关闭"
+
+/// 导航栏当前路径文本：有活动文档时显示已有状态栏面包屑，无文档时显示工作区根名。
+pub fn navigation_bar_text(ed: &Editor): str {
+    let path = status_path_text(ed)
+    if path.len() > 0usize {
+        return path
+    }
+    return workspace_root_name(ed.workspace.root)
+}
+
+/// 构建导航栏：左侧路径面包屑，右侧 Esc 关闭提示，底部 1px 分隔线。
+pub fn build_navigation_bar(ed: &Editor, width: f32, theme: &Theme): Widget {
+    let mut left_kids: Vec<Widget> = Vec::new()
+    left_kids.push(status_span_widget(navigation_bar_text(ed), theme.foreground.alpha(0.92f32), 12.5f32))
+    let mut right_kids: Vec<Widget> = Vec::new()
+    right_kids.push(status_span_widget(NAV_HINT, theme.muted_foreground.alpha(0.62f32), 11.0f32))
+    let left_style = Style::row().gap(6.0f32).items_center()
+    let right_style = Style::row().gap(0.0f32).items_center()
+    let left = single(ui`
+        <container style="${left_style}">...${left_kids}</container>
+    `)
+    let right = single(ui`
+        <container style="${right_style}">...${right_kids}</container>
+    `)
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(left)
+    kids.push(right)
+    let row_style = Style::row()
+        .w(width)
+        .h(NAVIGATION_BAR_H - 1.0f32)
+        .pl(NAV_PAD)
+        .pr(NAV_PAD)
+        .gap(8.0f32)
+        .items_center()
+        .justify_between()
+        .bg(theme.background.alpha(0.97f32))
+    let row = single(ui`
+        <container style="${row_style}">...${kids}</container>
+    `)
+    let line = single(ui`
+        <boxed w="${width}" h="1" bg="${theme.border.alpha(0.78f32)}"/>
+    `)
+    let col_style = Style::column()
+        .w(width)
+        .h(NAVIGATION_BAR_H)
+        .gap(0.0f32)
+    return single(ui`
+        <container style="${col_style}">...${[row, line]}</container>
+    `)
+}

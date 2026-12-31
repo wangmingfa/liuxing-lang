@@ -1801,7 +1801,7 @@ fn check_palette() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/cmd_a.lx", "abc")
     assert(ed.shortcut(true, true, 'a'))
-    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 61usize)
+    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 62usize)
     assert(ed.palette_type_text("sidebar"))
     assert(ed.palette_items.len() == 1usize && ed.palette_items[0] == "toggle_sidebar")
     let before_side = ed.show_sidebar
@@ -3622,7 +3622,7 @@ fn check_keymap_table() {
     assert(false)
 
     // 默认键位表：action 列表、提示与面板上下文。
-    assert(action_ids().len() == 68usize)
+    assert(action_ids().len() == 69usize)
     assert(is_known_action("terminal_toggle") && is_known_action("terminal_new") && is_known_action("terminal_close") && is_known_action("terminal_clear"))
     assert(is_known_action("vim_toggle") && is_known_action("remote_disconnect") && is_known_action("remote_reconnect"))
     assert(is_known_action("save") && is_known_action("panel_regex") && !is_known_action("bogus"))
@@ -6382,6 +6382,24 @@ fn check_empty_editor_state() {
     assert(handle_key_event(&mut ed, 14, false, false, false, true, "e"))
     let req = take_request()
     assert(req.kind == QO_REQUEST_SHOW)
+
+    // ⇧⌘↑ 切换导航栏浮层：显示后顶部路径条改变渲染，再次按下隐藏，Esc 也可关闭。
+    assert(action_hint(&ed.keymap, "toggle_navigation_bar") == "⇧⌘↑")
+    assert(!ed.navigation_bar_visible)
+    let plain_bmp = render_frame(&ed, w, h, 1.0f32)
+    assert(handle_key_event(&mut ed, 126, true, false, false, true, ""))
+    assert(ed.navigation_bar_visible)
+    let nav_bmp = render_frame(&ed, w, h, 1.0f32)
+    let bar_x = (editor_origin_x(&ed) + 24.0f32) as i64
+    let bar_y = (CHROME_H + 8.0f32) as i64
+    let bi = ((bar_y * w as i64 + bar_x) * 4i64) as usize
+    assert(nav_bmp.pixels[bi] != plain_bmp.pixels[bi] || nav_bmp.pixels[bi + 1usize] != plain_bmp.pixels[bi + 1usize] || nav_bmp.pixels[bi + 2usize] != plain_bmp.pixels[bi + 2usize])
+    assert(handle_key_event(&mut ed, 53, false, false, false, false, ""))
+    assert(!ed.navigation_bar_visible)
+    assert(handle_key_event(&mut ed, 126, true, false, false, true, ""))
+    assert(ed.navigation_bar_visible)
+    assert(handle_key_event(&mut ed, 126, true, false, false, true, ""))
+    assert(!ed.navigation_bar_visible)
 }
 
 fn check_immersive_chrome() {
@@ -8677,8 +8695,8 @@ fn check_settings_dialog() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/settings_a.lx", "fn main() {\n    let x = 1\n}\n")
     let km = default_keymap()
-    assert(km.bindings.len() == 62usize)
-    assert(action_ids().len() == 68usize)
+    assert(km.bindings.len() == 63usize)
+    assert(action_ids().len() == 69usize)
     assert(action_ids()[0] == "settings" && is_known_action("settings"))
     assert(action_hint(&km, "settings") == "⌘,")
     assert(settings_key_labels(&km, "settings").len() == 1usize && settings_key_labels(&km, "settings")[0] == "⌘,")
@@ -8704,12 +8722,12 @@ fn check_settings_dialog() {
         }
         gi = gi + 1usize
     }
-    assert(rows == 68usize && settings_row_count() == 68usize)
+    assert(rows == 69usize && settings_row_count() == 69usize)
     assert(settings_content_height() > 2000.0f32)
 
     // 命令面板：设置命令加入后总数 48，且命令面板能过滤到 settings。
     assert(ed.shortcut(true, true, 'a'))
-    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 61usize)
+    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 62usize)
     assert(ed.palette_type_text("settings"))
     assert(ed.palette_items.len() >= 1usize && ed.palette_items[0] == "settings")
     assert(ed.key_escape())
@@ -8728,7 +8746,7 @@ fn check_settings_dialog() {
     assert(!handle_key_event(&mut ed, 0, false, false, false, false, "zzz"))
     assert(!handle_key_event(&mut ed, 1, false, false, false, true, "s"))
     assert(ed.docs[0].text() == doc_before)
-    assert(ed.keymap.bindings.len() == 62usize)
+    assert(ed.keymap.bindings.len() == 63usize)
     // 设置打开时除 close 外的动作不执行（只读，不能触发快捷键修改/页面操作）。
     assert(!ed.dispatch_action("save"))
     assert(!ed.dispatch_action("command_palette"))

@@ -9,6 +9,7 @@ use @ui_mode::ui_mode_is_labeled
 use @find_bar::FIND_BAR_COLLAPSED_H
 use @find_bar::FIND_BAR_DOCK_TOP_GAP
 use @find_bar::FIND_BAR_EXPANDED_H
+use @view::panels::navigation_bar::NAVIGATION_BAR_H
 use @plugin_state::plugin_path_matches
 use lxpf::window::CURSOR_DEFAULT
 use lxpf::window::CURSOR_RESIZE_HORIZONTAL
@@ -554,9 +555,16 @@ pub fn lines_top(): f32 {
     return CHROME_H + EDITOR_PAD
 }
 
-/// 查找/替换面板停靠在标签栏与代码区之间时占用的编辑区纵向空间（面板高 + 顶部间距）；
-/// 关闭时为 0。面板挤压编辑区高度，但滚动位置由主循环以 keep_scroll 保持不动。
-pub fn find_bar_dock_height(ed: &Editor): f32 {
+/// 导航栏（⇧⌘↑）显示时占用的编辑区顶部高度；关闭时为 0。
+pub fn navigation_bar_dock_height(ed: &Editor): f32 {
+    if ed.navigation_bar_visible {
+        return NAVIGATION_BAR_H
+    }
+    return 0.0f32
+}
+
+/// 查找/替换面板单独占用的停靠高度（不含导航栏）；关闭时为 0。
+pub fn find_bar_only_dock_height(ed: &Editor): f32 {
     if !ed.find.open {
         return 0.0f32
     }
@@ -564,6 +572,12 @@ pub fn find_bar_dock_height(ed: &Editor): f32 {
         return FIND_BAR_DOCK_TOP_GAP + FIND_BAR_EXPANDED_H
     }
     return FIND_BAR_DOCK_TOP_GAP + FIND_BAR_COLLAPSED_H
+}
+
+/// 标签栏与代码区之间全部停靠占位：导航栏 + 查找/替换面板，关闭时为 0。
+/// 两者都挤压编辑区高度，不覆盖正文；滚动位置由主循环以 keep_scroll 保持不动。
+pub fn find_bar_dock_height(ed: &Editor): f32 {
+    return navigation_bar_dock_height(ed) + find_bar_only_dock_height(ed)
 }
 
 /// 正文首行顶部 y：顶栏 + 停靠的查找/替换面板占位 + 编辑区上内边距，
