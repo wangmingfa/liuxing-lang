@@ -91,7 +91,7 @@ pub fn navigation_bar_scrollbar_geom(ed: &Editor, width: f32, height: f32): Scro
     let content_h = (count as f32) * NAV_ROW_H
     let start = navigation_bar_scroll_start(ed)
     let scroll = (start as f32) * NAV_ROW_H
-    return scrollbar_geom_vertical(r.0 + 8.0f32, list_y, pw - 8.0f32, view_h, content_h, scroll)
+    return scrollbar_geom_vertical(r.0 + 8.0f32, list_y, pw - 10.0f32, view_h, content_h, scroll)
 }
 
 fn navigation_bar_set_scroll_from_offset(ed: &mut Editor, offset: f32): bool {
@@ -256,7 +256,7 @@ pub fn navigation_bar_row_at(ed: &Editor, x: f32, y: f32, width: f32, height: f3
     }
     let r = navigation_bar_panel_rect(ed, width, height)
     let list_x = r.0 + 8.0f32
-    let list_w = r.2 - 18.0f32
+    let list_w = r.2 - 20.0f32
     let list_y = r.1 + NAV_PAD + NAV_HEADER_H
     let rows = navigation_bar_visible_rows(ed)
     if x < list_x || x >= list_x + list_w {
@@ -375,7 +375,7 @@ pub fn build_navigation_bar_panel(ed: &Editor, width: f32, height: f32, theme: &
                     <icon src="${file_icon_name(name)}" size="16" text_color="${file_icon_color(name, theme)}"/>
                 `))
             }
-            let name_room = pw - 58.0f32
+            let name_room = pw - 60.0f32
             let name_shown = ellipsize_px(name, name_room, 12.5f32)
             row_kids.push(plain_span_widget(name_shown, theme.foreground, 12.5f32))
             let row_style = Style::row()
@@ -402,7 +402,7 @@ pub fn build_navigation_bar_panel(ed: &Editor, width: f32, height: f32, theme: &
         let content_h = (count as f32) * NAV_ROW_H
         let scroll_px = ((start as f32) * NAV_ROW_H * sc_scale + 0.5f32) as i32
         let mut sc_widget = single(ui`
-            <scroll absolute left="8" top="${list_y}" w="${pw - 8.0f32}" h="${view_h}" pr="10" gap="0" overflow_hidden scroll_both="false" scroll_x="0" scroll_y="${scroll_px}">...${sc_kids}</scroll>
+            <scroll absolute left="8" top="${list_y}" w="${pw - 10.0f32}" h="${view_h}" pr="10" gap="0" overflow_hidden scroll_both="false" scroll_x="0" scroll_y="${scroll_px}">...${sc_kids}</scroll>
         `)
         sc_widget = sc_widget.scroll_extent(0.0f32, content_h)
         sc_widget.scrollbar_hot = ed.navigation_bar_scroll_hot || ed.navigation_bar_scroll_dragging
