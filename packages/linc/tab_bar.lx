@@ -1177,7 +1177,7 @@ pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f3
                 // 勾选标记放在缩进留白内的固定 12pt 槽位，未勾选项保留同宽占位，保证所有文本左对齐。
                 let mut lk: Vec<Widget> = Vec::new()
                 if it.checked {
-                    lk.push(single(ui`<icon src="check" size="12" text_color="${color}"/>`))
+                    lk.push(single(ui`<container direction="row" w="12" h="12" justify_center items_center><icon src="check" size="12" text_color="${color}"/></container>`))
                 } else {
                     lk.push(single(ui`<boxed w="12" h="12"/>`))
                 }
@@ -1203,7 +1203,8 @@ pub fn tab_menu_overlay(items: &Vec<TabMenuItem>, menu: &TabMenuState, width: f3
                         rk.push(tab_menu_span_widget(it.hint, theme.muted_foreground, 11.0f32))
                     }
                     if it.checked {
-                        rk.push(single(ui`<icon src="check" size="12" text_color="${color}"/>`))
+                        // 勾选标记与行尾删除按钮共用同一 20×20 槽位并居中图标，悬停切换时勾/叉位置严格对齐。
+                        rk.push(single(ui`<container direction="row" w="${TAB_MENU_DELETE_W}" h="${TAB_MENU_DELETE_W}" justify_center items_center><icon src="check" size="12" text_color="${color}"/></container>`))
                     }
                 }
             }
