@@ -4055,8 +4055,24 @@ fn paint_calendar(bmp: &mut Bitmap, rect: &Rect, selected: i32, theme: &Theme, s
         while col < 7 {
             let cx = rect.x + pad + cw * (col as f32) + cw / 2.0f32
             let cy = rect.y + pad + ch * (row as f32) + ch / 2.0f32
-            let c = if idx == selected { theme.accent } else { theme.muted }
-            fill_rounded_rect(&mut * bmp, &Rect::new(cx - cell / 2.0f32, cy - cell / 2.0f32, cell, cell), cr, c)
+            // 一个月最多 31 天；第 32..42 格属于月末补位，未选中时不画空方块。
+            if idx <= 31 || idx == selected {
+                let is_sel = idx == selected
+                let c = if is_sel { theme.accent } else { theme.muted }
+                fill_rounded_rect(&mut * bmp, &Rect::new(cx - cell / 2.0f32, cy - cell / 2.0f32, cell, cell), cr, c)
+                // 日期数字：格子足够大时绘制（小尺寸日历保持纯色格，避免数字糊成一团）。
+                let fs = 12.0f32
+                let fpx = fs * scale
+                if cell >= fpx + 6.0f32 * scale {
+                    let label = to_string(idx as i64)
+                    let tw = text_width(label, fs, scale)
+                    let tr = Rect::new(cx - tw / 2.0f32, cy - fpx / 2.0f32, tw, fpx)
+                    if idx <= 31 {
+                        let tc = if is_sel { theme.accent_foreground } else { theme.foreground }
+                        paint_text(&mut * bmp, &tr, label, fs, tc, false, 0u32, &Align::Start, scale, 0.0f32, 0.0f32)
+                    }
+                }
+            }
             idx = idx + 1
             col = col + 1
         }

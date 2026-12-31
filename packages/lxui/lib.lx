@@ -261,7 +261,7 @@
 //!   `date_range_picker_range`/`calendar_selected`；固有尺寸均为 (0, 0)。
 //! - `lxui::paint`：`paint_color_picker` 画圆角色块 + 边框；`paint_date_picker` 画 surface 圆角框 +
 //!   日历图形 + 选中日 accent 指示点；`paint_date_range_picker` 画日历图形 + muted 轨道 +
-//!   accent 区间条与两端点；`paint_calendar` 画 surface 圆角框 + 6×7 日期格（选中格 accent，其余 muted）。
+//!   accent 区间条与两端点；`paint_calendar` 画 surface 圆角框 + 6×7 日期格（1..31 格带日期数字，选中格 accent 配 accent_foreground 数字，其余 muted 配 foreground 数字；32..42 月末补位未选中不画）。
 //! - `lxui::accessibility`：`ROLE_GRID`（14，Calendar）、`ROLE_TEXTBOX`（15，DatePicker/DateRangePicker），
 //!   ColorPicker 推断为 `ROLE_GRAPHIC`。
 //! - `lxui::frame::assertions`：`KIND_COLOR_PICKER`（14）/`KIND_DATE_PICKER`（15）/
