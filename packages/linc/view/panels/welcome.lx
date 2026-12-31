@@ -359,7 +359,8 @@ pub fn build_welcome_panel(ed: &Editor, area_w: f32, area_h: f32, theme: &Theme)
     }
     let dismiss_fg = if ed.theme_name == THEME_CONTRAST { Color::hex(0x111111) } else { Color::white() }
     let dismiss_rect = welcome_action_rect_in_card(card, WELCOME_ACTION_DISMISS)
-    card_kids.push(single(ui`<container direction="row" absolute left="${dismiss_rect.x - card.x}" top="${dismiss_rect.y - card.y}" w="${dismiss_rect.w}" h="${WELCOME_ACTION_H}" justify_center items_center rounded="6" bg="${dismiss_bg}">...${one(status_span_widget(action_label(WELCOME_ACTION_DISMISS), dismiss_fg, 12.5f32))}</container>`))
+    // 按钮纯文字同样走 icon_label_widget 的 2pt 顶部内边距补偿，在居中容器里净下移 1pt，避免墨迹视觉偏上。
+    card_kids.push(single(ui`<container direction="row" absolute left="${dismiss_rect.x - card.x}" top="${dismiss_rect.y - card.y}" w="${dismiss_rect.w}" h="${WELCOME_ACTION_H}" justify_center items_center rounded="6" bg="${dismiss_bg}">...${one(icon_label_widget(action_label(WELCOME_ACTION_DISMISS), dismiss_fg, 12.5f32))}</container>`))
 
     root_kids.push(single(ui`<container direction="stack" absolute left="${card.x}" top="${card.y}" w="${card.w}" h="${card.h}" overflow_hidden="true">...${card_kids}</container>`))
     return single(ui`<container direction="stack" w="${area_w}" h="${area_h}">...${root_kids}</container>`)

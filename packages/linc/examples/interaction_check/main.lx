@@ -28,6 +28,7 @@ use linc::welcome::welcome_quick_action
 use linc::welcome::welcome_action_at
 use linc::welcome::welcome_card_rect
 use linc::welcome::WELCOME_ACTION_DEBUG
+use linc::welcome::WELCOME_ACTION_DISMISS
 use linc::welcome::WELCOME_ACTION_INSTALL_CLI
 use linc::welcome::WELCOME_ACTION_KEYMAP_JETBRAINS
 use linc::welcome::WELCOME_ACTION_KEYMAP_VSCODE
@@ -10310,6 +10311,36 @@ fn welcome_action_icon_text_center_gap(b: &Bitmap, x0: i64, y0: i64, w: i64, h: 
     return gap
 }
 
+fn welcome_primary_button_text_center_gap(b: &Bitmap, x0: i64, y0: i64, w: i64, h: i64): f32 {
+    // 主按钮为蓝色实心底 + 白色文字：只取亮白墨迹上下边界，比较其中心与按钮几何中心。
+    let mut min_y = 100000i64
+    let mut max_y = -1i64
+    let mut y = 0i64
+    while y < h {
+        let mut x = 0i64
+        while x < w {
+            let px = frame_pixel_rgb(b, x0 + x, y0 + y)
+            let rr = (px / 65536i64) % 256i64
+            let gg = (px / 256i64) % 256i64
+            let bb = px % 256i64
+            if rr >= 190i64 && gg >= 190i64 && bb >= 190i64 {
+                if y < min_y { min_y = y }
+                if y > max_y { max_y = y }
+            }
+            x = x + 1i64
+        }
+        y = y + 1i64
+    }
+    assert(min_y <= max_y)
+    let ink_center = (min_y + max_y) as f32 * 0.5f32
+    let box_center = (h - 1i64) as f32 * 0.5f32
+    let gap = ink_center - box_center
+    if gap < 0.0f32 {
+        return -gap
+    }
+    return gap
+}
+
 fn check_welcome_page() {
     // 任何路径/工作区根都不显示 "." / ".."。
     assert(workspace_root_name(".") != "." && workspace_root_name(".") != ".." && workspace_root_name(".").len() > 0usize)
@@ -10435,6 +10466,10 @@ fn check_welcome_page() {
         assert(gap <= 1.5f32)
         wi = wi + 1i64
     }
+    // 主按钮「开始使用」纯文字垂直居中：白色墨迹中心与按钮几何中心偏差 <= 1pt。
+    let dismiss_rect = welcome_action_rect_in_card(card, WELCOME_ACTION_DISMISS)
+    let dismiss_gap = welcome_primary_button_text_center_gap(&wbmp, ox + (dismiss_rect.x as i64) + 8i64, oy + (dismiss_rect.y as i64) + 2i64, (dismiss_rect.w as i64) - 16i64, (dismiss_rect.h as i64) - 4i64)
+    assert(dismiss_gap <= 1.0f32)
     // 调试入口打开设置并切到调试页；关闭后回到欢迎页可用。
     assert(ed.welcome_action(WELCOME_ACTION_DEBUG))
     assert(ed.settings_open && ed.settings_page == 2i32)
