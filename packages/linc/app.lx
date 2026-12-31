@@ -151,6 +151,11 @@ use @view::layout::LINE_HEIGHT
 use @view::editor::metrics::CHAR_WIDTH
 use @view::scroll::editor_scrollbar_hit
 use @view::scroll::editor_hscrollbar_hit
+use @view::scroll::sidebar_hscrollbar_hit
+use @view::scroll::sidebar_hscrollbar_geom
+use @view::scroll::sidebar_h_max_scroll
+use @view::scroll::SCROLL_HOVER_SIDEBAR
+use @view::scroll::SCROLL_HOVER_SIDEBAR_H
 use @view::scroll::hscrollbar_grab_offset
 use @view::scroll::hscrollbar_offset_for_x
 use @view::scroll::scrollbar_grab_offset
@@ -1406,6 +1411,7 @@ fn find_mouse_should_capture(st: &LincState, ev: &HostEvent): bool {
 fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
     let now = monotonic_ms()
     let kind = ev.kind
+    let prev_modifiers = st.last_modifiers
     if kind == EVENT_MOUSE || kind == EVENT_SCROLL {
         st.last_mouse_x = ev.mouse_x
         st.last_mouse_y = ev.mouse_y
@@ -1422,6 +1428,11 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
     let mut render_needed = false
     let mut focus_changed = false
     let mut glide_deferred = false
+    // 导航栏是临时顶部浮层：点击任意位置关闭并继续处理本次点击。
+    if st.ed.navigation_bar_visible && kind == EVENT_MOUSE && ev.mouse_kind == MOUSE_DOWN {
+        st.ed.navigation_bar_visible = false
+        render_needed = true
+    }
     // 点击主窗口空白/内容区时关闭 Go to File 独立悬浮面板（与旧中心浮层点击外部关闭一致）。
     if st.quick_open_panel_id != 0u64 && kind == EVENT_MOUSE && ev.mouse_kind == MOUSE_DOWN {
         let qh = FloatingPanelHandle { id: st.quick_open_panel_id }
@@ -1545,6 +1556,9 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             let sb_max = sidebar_max_scroll(&st.ed, st.cur_h as f32)
             let sb_cur = st.ed.sidebar_scroll
             let _ = st.ed.set_sidebar_scroll(sb_cur, sb_max)
+            let sh_max = sidebar_h_max_scroll(&st.ed)
+            let sh_cur = st.ed.sidebar_h_scroll
+            let _ = st.ed.set_sidebar_h_scroll(sh_cur, sh_max)
             let _ = sync_terminal_island(&mut st.ed, st.cur_w as f32, st.cur_h as f32)
             // 拖动窗口边缘缩放时自动关闭 Find in Files 悬浮窗：查找结果列表/预览重排绘制开销大，
             // 关掉后每帧缩放可保持实时重排且不拉伸旧帧；需要查找时重新按快捷键打开。
@@ -1678,6 +1692,11 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         let alt = (mods & MOD_ALT) != 0
         let cmd = (mods & MOD_CMD) != 0
         let text = ev.text
+        let nav_toggle_key = (cmd || ctrl) && !alt && shift && code == 126
+        if st.ed.navigation_bar_visible && !nav_toggle_key {
+            st.ed.navigation_bar_visible = false
+            render_needed = true
+        }
         // 空态提示「随处搜索 双击 ⇧」：仅单独按下 Shift 才计入，其它按键打断连击窗口。
         let shift_only = code == 56 && shift && !ctrl && !alt && !cmd
         let mut double_shift = false
@@ -1772,7 +1791,17 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             render_needed = true
         }
     } else if kind == EVENT_MODIFIER {
-        let cmd_down = (ev.modifiers & MOD_CMD) != 0
+        let mods = ev.modifiers
+        let shift_down = (mods & MOD_SHIFT) != 0
+        let shift_was_down = (prev_modifiers & MOD_SHIFT) != 0
+        if shift_down && !shift_was_down && (mods & (MOD_CMD | MOD_CTRL | MOD_ALT)) == 0 {
+            if st.ed.double_shift_tap(now) {
+                render_needed = true
+            }
+        } else if (mods & (MOD_CMD | MOD_CTRL | MOD_ALT)) != 0 {
+            st.ed.clear_shift_tap()
+        }
+        let cmd_down = (mods & MOD_CMD) != 0
         let mut mh_line = -1i64
         let mut mh_col = -1i64
         if cmd_down {
@@ -2607,9 +2636,10 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                     false
                 }
                 let sb_bar_hit = if welcome_bar_hit { false } else { sidebar_scrollbar_hit(&st.ed, mx, my, cur_w as f32, cur_h as f32) }
-                let ed_bar_hit = if welcome_bar_hit || sb_bar_hit { false } else { editor_scrollbar_hit(&st.ed, mx, my, cur_w as f32, cur_h as f32) }
-                let ed_hbar_hit = if welcome_bar_hit || sb_bar_hit || ed_bar_hit { false } else { editor_hscrollbar_hit(&st.ed, mx, my, cur_w as f32, cur_h as f32) }
-                let git_bar_hit = if welcome_bar_hit || sb_bar_hit || ed_bar_hit || ed_hbar_hit { 0i32 } else { git_log_scrollbar_hit_at(&st.ed, mx, my, cur_w as f32, cur_h as f32) }
+                let sb_hbar_hit = if welcome_bar_hit || sb_bar_hit { false } else { sidebar_hscrollbar_hit(&st.ed, mx, my, cur_w as f32, cur_h as f32) }
+                let ed_bar_hit = if welcome_bar_hit || sb_bar_hit || sb_hbar_hit { false } else { editor_scrollbar_hit(&st.ed, mx, my, cur_w as f32, cur_h as f32) }
+                let ed_hbar_hit = if welcome_bar_hit || sb_bar_hit || sb_hbar_hit || ed_bar_hit { false } else { editor_hscrollbar_hit(&st.ed, mx, my, cur_w as f32, cur_h as f32) }
+                let git_bar_hit = if welcome_bar_hit || sb_bar_hit || sb_hbar_hit || ed_bar_hit || ed_hbar_hit { 0i32 } else { git_log_scrollbar_hit_at(&st.ed, mx, my, cur_w as f32, cur_h as f32) }
                 if welcome_bar_hit {
                     let waw = main_island_width(&st.ed, cur_w as f32)
                     let wah = main_content_height(&st.ed, cur_h as f32)
@@ -2631,6 +2661,21 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                     st.scroll_drag_mode = 1i32
                     let off = scrollbar_offset_for_y(&g, my, st.scroll_drag_grab)
                     if st.ed.set_sidebar_scroll(off, g.max_scroll) {
+                        changed = true
+                    }
+                    st.dragging = false
+                } else if sb_hbar_hit {
+                    let g = sidebar_hscrollbar_geom(&st.ed, cur_h as f32)
+                    st.scroll_drag_grab = hscrollbar_grab_offset(&g, mx)
+                    st.scroll_drag_mode = 10i32
+                    let off = hscrollbar_offset_for_x(&g, mx, st.scroll_drag_grab)
+                    if st.ed.set_sidebar_h_scroll(off, g.max_scroll) {
+                        changed = true
+                    }
+                    if st.ed.set_scroll_hover(SCROLL_HOVER_SIDEBAR) {
+                        changed = true
+                    }
+                    if st.ed.set_scrollbar_hover(SCROLL_HOVER_SIDEBAR_H) {
                         changed = true
                     }
                     st.dragging = false
@@ -3027,6 +3072,9 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                                     let sb_max = sidebar_max_scroll(&st.ed, cur_h as f32)
                                     let sb_cur = st.ed.sidebar_scroll
                                     let _ = st.ed.set_sidebar_scroll(sb_cur, sb_max)
+                                    let sh_max = sidebar_h_max_scroll(&st.ed)
+                                    let sh_cur = st.ed.sidebar_h_scroll
+                                    let _ = st.ed.set_sidebar_h_scroll(sh_cur, sh_max)
                                     if opened {
                                         st.ed.status = "Expanded " + ent_path
                                     } else {
@@ -3299,6 +3347,9 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 let sb_max = sidebar_max_scroll(&st.ed, hh)
                 let sb_cur = st.ed.sidebar_scroll
                 let _ = st.ed.set_sidebar_scroll(sb_cur, sb_max)
+                let sh_max = sidebar_h_max_scroll(&st.ed)
+                let sh_cur = st.ed.sidebar_h_scroll
+                let _ = st.ed.set_sidebar_h_scroll(sh_cur, sh_max)
                 let _ = sync_terminal_island(&mut st.ed, ww, hh);
                 changed = true
             }
@@ -3403,6 +3454,18 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 if welcome_scroll_set_area(&mut st.ed, waw, wah, off) {
                     let hover_now = welcome_action_at_window(&st.ed, mx, my, cur_w as f32, cur_h as f32)
                     let _ = st.ed.set_welcome_hover(hover_now)
+                    changed = true
+                }
+            } else if st.scroll_drag_mode == 10i32 {
+                if st.ed.set_scroll_hover(SCROLL_HOVER_SIDEBAR) {
+                    changed = true
+                }
+                if st.ed.set_scrollbar_hover(SCROLL_HOVER_SIDEBAR_H) {
+                    changed = true
+                }
+                let g = sidebar_hscrollbar_geom(&st.ed, cur_h as f32)
+                let off = hscrollbar_offset_for_x(&g, mx, st.scroll_drag_grab)
+                if st.ed.set_sidebar_h_scroll(off, g.max_scroll) {
                     changed = true
                 }
             } else {
@@ -3670,6 +3733,33 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 } else {
                     glide_target = GLIDE_TARGET_EDITOR_H
                     glide_delta_px = -wheel_line_px(wheel_dx, CHAR_WIDTH, alt_wheel)
+                }
+                v_delta_px = 0.0f32
+            } else if wheel_dx != 0.0f32 {
+                st.h_scroll_acc = 0.0f32
+            }
+        }
+        if wheel_region == WHEEL_REGION_SIDEBAR && !st.ed.sidebar_git {
+            // 侧栏文件树横向滚动：触控板横向双指滑动、Shift+滚轮或横向滚轮均可查看长文件名；
+            // 横向增量单独累计，不影响竖向滚轮滚动。
+            let h_max = sidebar_h_max_scroll(&st.ed)
+            let abs_dx = if wheel_dx < 0.0f32 { -wheel_dx } else { wheel_dx }
+            let abs_dy = if raw_dy < 0.0f32 { -raw_dy } else { raw_dy }
+            if shift_wheel && wheel_dx == 0.0f32 && !precise {
+                let delta = wheel_line_px(-raw_dy, CHAR_WIDTH, alt_wheel)
+                h_scrolled = st.ed.scroll_sidebar_horizontal_by(delta as i64, h_max)
+                v_delta_px = 0.0f32
+            } else if wheel_dx != 0.0f32 && abs_dx > abs_dy {
+                if precise {
+                    st.h_scroll_acc = st.h_scroll_acc + wheel_dx
+                    let mut hstep = st.h_scroll_acc as i64
+                    st.h_scroll_acc = st.h_scroll_acc - (hstep as f32)
+                    if hstep != 0 {
+                        h_scrolled = st.ed.scroll_sidebar_horizontal_by(-hstep, h_max)
+                    }
+                } else {
+                    let delta = -wheel_line_px(wheel_dx, CHAR_WIDTH, alt_wheel)
+                    h_scrolled = st.ed.scroll_sidebar_horizontal_by(delta as i64, h_max)
                 }
                 v_delta_px = 0.0f32
             } else if wheel_dx != 0.0f32 {

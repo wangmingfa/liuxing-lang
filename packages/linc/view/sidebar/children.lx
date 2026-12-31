@@ -35,8 +35,11 @@ use lxui::widget::Widget
 use @view::layout::SIDEBAR_ITEM_H
 use @view::layout::SIDEBAR_ROW_PAD_L
 use @view::layout::SIDEBAR_ROW_PAD_R
+use @view::scroll::sidebar_h_visible_scroll
 use @view::scroll::sidebar_scrollbar_geom
 use @view::scroll::sidebar_scroll_height_ed
+use @view::scroll::sidebar_tree_row_need_width
+use @view::scroll::sidebar_tree_viewport_width
 use @view::sidebar::scm::build_scm_nodes
 use @view::sidebar::scm::build_scm_commit_panel
 use @view::widgets::file_monogram_widget
@@ -49,6 +52,7 @@ pub fn build_sidebar_children(ed: &Editor, height: f32, scale: f32, theme: &Them
     if ed.sidebar_git {
         file_nodes = build_scm_nodes(ed, theme, height)
     } else {
+        let viewport_w = sidebar_tree_viewport_width(ed)
         let mut fi = 0usize
         while fi < ed.workspace.tree.len() {
             let ent = &ed.workspace.tree[fi]
@@ -71,9 +75,13 @@ pub fn build_sidebar_children(ed: &Editor, height: f32, scale: f32, theme: &Them
             if ent.is_dir {
                 let expanded = ed.workspace.is_expanded(ent.path)
                 let chevron = if expanded { "chevron_down" } else { "chevron_right" }
-                row_kids.push(single(ui`<icon src="${chevron}" size="16" text_color="${theme.muted_foreground}"/>`))
+                row_kids.push(single(ui`
+                    <icon src="${chevron}" size="16" text_color="${theme.muted_foreground}"/>
+                `))
                 // 文件夹图标区分展开（folder_open）与折叠（folder），与 Winc 文件树一致。
-                row_kids.push(single(ui`<icon src="${folder_icon_name(expanded)}" size="16" text_color="${folder_icon_color(theme)}"/>`))
+                row_kids.push(single(ui`
+                    <icon src="${folder_icon_name(expanded)}" size="16" text_color="${folder_icon_color(theme)}"/>
+                `))
             } else {
                 // 文件行留出与展开箭头等宽的占位，使文件图标与文件夹图标同列、名字同列。
                 row_pad = row_pad + 18.0f32
@@ -81,7 +89,9 @@ pub fn build_sidebar_children(ed: &Editor, height: f32, scale: f32, theme: &Them
                 if mono.len() > 0usize {
                     row_kids.push(file_monogram_widget(mono, file_icon_color(ent.name, theme)))
                 } else {
-                    row_kids.push(single(ui`<icon src="${file_icon_name(ent.name)}" size="16" text_color="${file_icon_color(ent.name, theme)}"/>`))
+                    row_kids.push(single(ui`
+                        <icon src="${file_icon_name(ent.name)}" size="16" text_color="${file_icon_color(ent.name, theme)}"/>
+                    `))
                 }
             }
             // 参考 Winc：Git 改动文件名与右侧状态字母使用状态色，含改动的文件夹名称同步变色，
@@ -95,7 +105,20 @@ pub fn build_sidebar_children(ed: &Editor, height: f32, scale: f32, theme: &Them
                 name_color = theme.muted_foreground
             }
             row_kids.push(status_span_widget(ent.name, name_color, 13.0f32))
-            let mut row_style = Style::row().w_fill().h(SIDEBAR_ITEM_H).pl(row_pad).pr(SIDEBAR_ROW_PAD_R).items_center().justify_between().rounded(6.0f32)
+            // 长文件名行按完整名称撑开宽度，短行至少与视口同宽（hover 底色铺满侧栏宽）；
+            // 横向滚动通过 scroll_x 平移整列子节点，短行也随之滚动。
+            let mut row_w = sidebar_tree_row_need_width(ed, fi)
+            if row_w < viewport_w {
+                row_w = viewport_w
+            }
+            let mut row_style = Style::row()
+                .w(row_w)
+                .h(SIDEBAR_ITEM_H)
+                .pl(row_pad)
+                .pr(SIDEBAR_ROW_PAD_R)
+                .items_center()
+                .justify_between()
+                .rounded(6.0f32)
             if active {
                 row_style = row_style.bg(theme.selection)
             } else if ed.sidebar_hover == fi as i32 {
@@ -103,10 +126,14 @@ pub fn build_sidebar_children(ed: &Editor, height: f32, scale: f32, theme: &Them
                 row_style = row_style.bg(theme.foreground.alpha(0.06f32))
             }
             let mut row_children: Vec<Widget> = Vec::new()
-            row_children.push(single(ui`<container direction="row" gap="2" items_center>...${row_kids}</container>`))
+            row_children.push(single(ui`
+                <container direction="row" gap="2" items_center>...${row_kids}</container>
+            `))
             if folder_changed {
                 // 祖先文件夹（含任意层后代改动）右侧显示蓝点。
-                row_children.push(single(ui`<boxed w="6" h="6" bg="${theme.accent}" rounded="3"/>`))
+                row_children.push(single(ui`
+                    <boxed w="6" h="6" bg="${theme.accent}" rounded="3"/>
+                `))
             } else if mark.len() > 0usize {
                 row_children.push(status_span_widget(mark, git_mark_color(mark, theme), 11.0f32))
             }
@@ -126,17 +153,26 @@ pub fn build_sidebar_children(ed: &Editor, height: f32, scale: f32, theme: &Them
         // Source Control：列表独立滚动，底部固定 WebStorm 风格提交区（输入框 + 提交/提交并推送）；
         // 行节点内部已按「顶部更改头 + 中部空状态/文件 + 底部分组」排布。
         let list_h = sidebar_scroll_height_ed(ed, height)
-        let side_content = single(ui`<container w_fill h="${list_h}" overflow_hidden scroll_both="true" scroll_x="0" scroll_y="${sb_offset_px}">...${file_nodes}</container>`)
+        let side_content = single(ui`
+            <container w_fill h="${list_h}" overflow_hidden scroll_both="true" scroll_x="0" scroll_y="${sb_offset_px}">...${file_nodes}</container>
+        `)
         let panel = build_scm_commit_panel(ed, height, theme)
         let mut col_kids: Vec<Widget> = Vec::new()
         col_kids.push(side_content)
         col_kids.push(panel)
-        side_children.push(single(ui`<container direction="column" w_fill h_fill gap="0">...${col_kids}</container>`))
+        side_children.push(single(ui`
+            <container direction="column" w_fill h_fill gap="0">...${col_kids}</container>
+        `))
     } else {
-        let side_content = single(ui`<container w_fill h_fill overflow_hidden scroll_both="true" scroll_x="0" scroll_y="${sb_offset_px}">...${file_nodes}</container>`)
+        let h_offset_px = (sidebar_h_visible_scroll(ed) as f32 * scale + 0.5f32) as i32
+        let side_content = single(ui`
+            <container w_fill h_fill overflow_hidden scroll_both="true" scroll_x="${h_offset_px}" scroll_y="${sb_offset_px}">...${file_nodes}</container>
+        `)
         let mut side_stack: Vec<Widget> = Vec::new()
         side_stack.push(side_content)
-        side_children.push(single(ui`<container direction="stack" w_fill h_fill>...${side_stack}</container>`))
+        side_children.push(single(ui`
+            <container direction="stack" w_fill h_fill>...${side_stack}</container>
+        `))
     }
 
     return side_children

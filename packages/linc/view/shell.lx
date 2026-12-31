@@ -81,6 +81,8 @@ use @view::layout::LINE_HEIGHT
 use @view::layout::LINE_TEXT_OFFSET
 use @view::layout::SEP_WIDTH
 use @view::layout::SIDEBAR_PAD
+use @view::layout::SIDEBAR_ITEM_H
+use @view::layout::sidebar_items_top
 use @view::layout::sidebar_width
 use @view::layout::STATUS_HEIGHT
 use @view::layout::terminal_panel_height
@@ -119,6 +121,7 @@ use @view::scroll::SCROLL_HOVER_GIT_BRANCH
 use @view::scroll::SCROLL_HOVER_GIT_COMMITS
 use @view::scroll::SCROLL_HOVER_GIT_DETAIL
 use @view::scroll::SCROLL_HOVER_SIDEBAR
+use @view::scroll::SCROLL_HOVER_SIDEBAR_H
 use @view::scroll::SCROLL_HOVER_TERMINAL
 use @view::scroll::editor_hscrollbar_geom
 use @view::scroll::editor_scroll_width
@@ -126,6 +129,12 @@ use @view::scroll::editor_scrollbar_geom
 use @view::scroll::editor_view_offset_px
 use @view::scroll::editor_visible_h_scroll
 use @view::scroll::sidebar_scrollbar_geom
+use @view::scroll::sidebar_scroll_height_ed
+use @view::scroll::sidebar_hscrollbar_geom
+use @view::scroll::sidebar_h_visible_scroll
+use @view::scroll::sidebar_hover_name_clipped
+use @view::scroll::sidebar_tree_name_offset
+use @view::scroll::sidebar_tree_viewport_x
 use @view::scroll::terminal_scrollbar_geom
 use @view::sidebar::children::build_sidebar_children
 use @view::widgets::ellipsize_chars
@@ -135,6 +144,7 @@ use @view::widgets::plain_mono_widget
 use @view::widgets::plain_span_widget
 use @view::widgets::status_bar_text_widget
 use @view::widgets::token_color
+use @textfont::ui_text_size
 
 pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     return build_shell_with_chrome(ed, width, height, scale, true)
@@ -314,6 +324,21 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
             <boxed absolute left="${sb_x}" top="${sb_geom.thumb_y}" w="${sb_w}" h="${sb_geom.thumb_h}" bg="${sb_color}" rounded="${sb_radius}"/>
         `))
     }
+    let sh_geom = sidebar_hscrollbar_geom(ed, height)
+    if sp >= 1.0f32 && ed.show_sidebar && !ed.sidebar_git && sh_geom.max_scroll > 0i32 && (ed.scroll_hover == SCROLL_HOVER_SIDEBAR || ed.scrollbar_hover == SCROLL_HOVER_SIDEBAR_H) {
+        let mut sh_h = SCROLLBAR_W
+        let mut sh_y = sh_geom.track_y
+        let mut sh_color = theme.border_strong
+        if ed.scrollbar_hover == SCROLL_HOVER_SIDEBAR_H {
+            sh_h = SCROLLBAR_HOVER_W
+            sh_y = sh_geom.track_y - (SCROLLBAR_HOVER_W - SCROLLBAR_W)
+            sh_color = theme.border_strong.mix(&theme.muted_foreground, SCROLLBAR_HOVER_MIX)
+        }
+        let sh_radius = sh_h * 0.5f32
+        ws_kids.push(single(ui`
+            <boxed absolute left="${sh_geom.thumb_x}" top="${sh_y}" w="${sh_geom.thumb_w}" h="${sh_h}" bg="${sh_color}" rounded="${sh_radius}"/>
+        `))
+    }
     if ed_geom.max_scroll > 0i32 && ed.scroll_hover == SCROLL_HOVER_EDITOR {
         let mut ed_w = SCROLLBAR_W
         let mut ed_x = ed_geom.track_x
@@ -475,6 +500,39 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
             } else {
                 root_kids.push(build_lsp_panel(ed, width, height, &theme))
             }
+        } else if sidebar_hover_name_clipped(ed) {
+            // 文件树长名称被侧栏裁掉时，hover 行在遮挡内容上方浮出与行同高的 tooltip 完整名称，
+            // 起点对齐文件名、向右越过侧栏边界覆盖编辑区（参考 JetBrains 项目树）。
+            let idx = ed.sidebar_hover as usize
+            let name = ed.workspace.tree[idx].name
+            let vp_x = sidebar_tree_viewport_x()
+            let list_top = sidebar_items_top()
+            let list_h = sidebar_scroll_height_ed(ed, height)
+            let row_y = list_top + (idx as f32) * SIDEBAR_ITEM_H - (ed.sidebar_scroll as f32)
+            let mut ty = row_y
+            if ty < list_top {
+                ty = list_top
+            }
+            if ty + SIDEBAR_ITEM_H > list_top + list_h {
+                ty = list_top + list_h - SIDEBAR_ITEM_H
+            }
+            let name_x = vp_x + sidebar_tree_name_offset(ed, idx) - (sidebar_h_visible_scroll(ed) as f32)
+            let mut tx = name_x - 6.0f32
+            if tx < vp_x {
+                tx = vp_x
+            }
+            let mut tw = text_width(name, ui_text_size(13.0f32), 1.0f32) + 12.0f32
+            if tx + tw > width - 6.0f32 {
+                tw = width - 6.0f32 - tx
+            }
+            if tw < 24.0f32 {
+                tw = 24.0f32
+            }
+            let tip_bg = theme.surface.mix(&theme.foreground, 0.10f32)
+            let tip_style = Style::row().absolute().left(tx).top(ty).w(tw).h(SIDEBAR_ITEM_H).pl(6.0f32).pr(6.0f32).gap(0.0f32).items_center().bg(tip_bg).rounded(6.0f32).border(1.0f32, theme.foreground.alpha(0.14f32))
+            let mut tip_kids: Vec<Widget> = Vec::new()
+            tip_kids.push(plain_span_widget(name, theme.foreground, 13.0f32))
+            root_kids.push(Widget::container(tip_style, tip_kids))
         }
     }
     return single(ui`

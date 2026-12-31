@@ -70,11 +70,14 @@ use @view::scroll::SCROLL_HOVER_GIT_COMMITS
 use @view::scroll::SCROLL_HOVER_GIT_DETAIL
 use @view::scroll::SCROLL_HOVER_NONE
 use @view::scroll::SCROLL_HOVER_SIDEBAR
+use @view::scroll::SCROLL_HOVER_SIDEBAR_H
 use @view::scroll::SCROLL_HOVER_TERMINAL
 use @view::scroll::editor_hscrollbar_geom
 use @view::scroll::editor_scroll_height
 use @view::scroll::editor_scrollbar_geom
 use @view::scroll::sidebar_max_scroll
+use @view::scroll::sidebar_h_max_scroll
+use @view::scroll::sidebar_hscrollbar_geom
 use @view::scroll::sidebar_scroll_height_ed
 use @view::scroll::sidebar_scrollbar_geom
 use @view::scroll::terminal_scroll_region_hit
@@ -110,7 +113,7 @@ pub fn scroll_hover_region_at(ed: &Editor, x: f32, y: f32, width: f32, height: f
         return SCROLL_HOVER_TERMINAL
     }
     if ed.show_sidebar && in_sidebar_x(ed, x) && y >= sidebar_items_top() && y < sidebar_items_top() + sidebar_scroll_height_ed(ed, height) {
-        if sidebar_max_scroll(ed, height) > 0i32 {
+        if sidebar_max_scroll(ed, height) > 0i32 || sidebar_h_max_scroll(ed) > 0i32 {
             return SCROLL_HOVER_SIDEBAR
         }
     }
@@ -154,6 +157,10 @@ pub fn scrollbar_thumb_hover_at(ed: &Editor, x: f32, y: f32, width: f32, height:
         let sg = sidebar_scrollbar_geom(ed, height)
         if sg.max_scroll > 0i32 && x >= sg.track_x - extra && x <= sg.track_x + SCROLLBAR_W && y >= sg.thumb_y && y <= sg.thumb_y + sg.thumb_h {
             return SCROLL_HOVER_SIDEBAR
+        }
+        let shg = sidebar_hscrollbar_geom(ed, height)
+        if shg.max_scroll > 0i32 && x >= shg.thumb_x && x <= shg.thumb_x + shg.thumb_w && y >= shg.track_y - extra && y <= shg.track_y + SCROLLBAR_W {
+            return SCROLL_HOVER_SIDEBAR_H
         }
     }
     let eg = editor_scrollbar_geom(ed, width, height)

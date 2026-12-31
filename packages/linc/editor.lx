@@ -1012,6 +1012,8 @@ pub struct Editor {
     pub sidebar_anim_start_ms: i64,
     /// 侧栏文件树滚动偏移（逻辑像素，0 = 顶部）。
     pub sidebar_scroll: i32,
+    /// 侧栏文件树横向滚动偏移（逻辑像素，0 = 最左）；长文件名行横向滚动查看右侧。
+    pub sidebar_h_scroll: i32,
     /// 鼠标悬停的侧栏树行索引（-1 = 无悬停）；仅在指针位于文件树视口内时有效。
     pub sidebar_hover: i32,
     /// 鼠标所在滚动区域：0=无，1=侧栏文件树，2=编辑区；只有悬停区域才显示滚动条滑块。
@@ -1061,6 +1063,8 @@ pub struct Editor {
     pub welcome_hover: str,
     /// 连续两次单独按下 Shift（双击 ⇧）的时间戳，用于空态「随处搜索」入口。
     pub last_shift_tap_ms: i64,
+    /// 导航栏浮层显隐状态（⇧⌘↑，WebStorm Navigation Bar 风格）。
+    pub navigation_bar_visible: bool,
     /// 欢迎页纵向滚动偏移（内容区相对可视区上移的像素）；窗口不够高时通过滚动条查看完整内容。
     pub welcome_scroll: f32,
     /// 欢迎页滚动条悬停高亮态。
@@ -1844,6 +1848,7 @@ impl Editor {
             sidebar_anim_to: 1.0f32,
             sidebar_anim_start_ms: 0i64,
             sidebar_scroll: 0i32,
+            sidebar_h_scroll: 0i32,
             sidebar_hover: -1i32,
             scroll_hover: 0i32,
             scrollbar_hover: 0i32,
@@ -1876,6 +1881,7 @@ impl Editor {
             settings_notice: "",
             welcome_hover: "",
             last_shift_tap_ms: 0i64,
+            navigation_bar_visible: false,
             welcome_scroll: 0.0f32,
             welcome_scrollbar_hover: false,
             welcome_version: 0i32,
@@ -8414,6 +8420,22 @@ impl Editor {
         return true
     }
 
+    /// 设置侧栏横向滚动偏移（逻辑像素），夹在 `0..=max_scroll`。
+    fn set_sidebar_h_scroll(&mut self, offset: i32, max_scroll: i32): bool {
+        let mut next = offset
+        if next < 0i32 {
+            next = 0i32
+        }
+        if next > max_scroll {
+            next = max_scroll
+        }
+        if next == self.sidebar_h_scroll {
+            return false
+        }
+        self.sidebar_h_scroll = next
+        return true
+    }
+
     /// 设置侧栏悬停行索引（-1 表示无悬停）；返回是否变化。
     fn set_sidebar_hover(&mut self, idx: i32): bool {
         let next = if idx < - 1i32 { -1i32 } else { idx }
@@ -8440,14 +8462,14 @@ impl Editor {
         return true
     }
 
-    /// 设置鼠标悬停的滚动条滑块区域（0=无，1=侧栏，2=编辑区纵向，3=编辑区横向，4/5/6=Git 日志三列，7=终端纵向）；返回是否变化。
+    /// 设置鼠标悬停的滚动条滑块区域（0=无，1=侧栏纵向，2=编辑区纵向，3=编辑区横向，4/5/6=Git 日志三列，7=终端纵向，8=侧栏横向）；返回是否变化。
     fn set_scrollbar_hover(&mut self, region: i32): bool {
         let mut next = region
         if next < 0i32 {
             next = 0i32
         }
-        if next > 7i32 {
-            next = 7i32
+        if next > 8i32 {
+            next = 8i32
         }
         if next == self.scrollbar_hover {
             return false
@@ -8553,6 +8575,28 @@ impl Editor {
     fn scroll_sidebar_by(&mut self, delta: i32, max_scroll: i32): bool {
         let next = self.sidebar_scroll + delta
         return self.set_sidebar_scroll(next, max_scroll)
+    }
+
+    /// 按逻辑像素增量横向滚动侧栏文件树（正数向右看，露出长文件名尾部）。
+    fn scroll_sidebar_horizontal_by(&mut self, delta: i64, max_scroll: i32): bool {
+        let mut max_s = max_scroll
+        if max_s < 0i32 {
+            max_s = 0i32
+        }
+        let target = (self.sidebar_h_scroll as i64) + delta
+        let mut next = target
+        if next < 0i64 {
+            next = 0i64
+        }
+        if next > max_s as i64 {
+            next = max_s as i64
+        }
+        let next_i = next as i32
+        if next_i == self.sidebar_h_scroll {
+            return false
+        }
+        self.sidebar_h_scroll = next_i
+        return true
     }
 
     fn scroll_by(&mut self, delta: i64): bool {
@@ -11012,6 +11056,11 @@ impl Editor {
         if action == "toggle_sidebar" {
             self.toggle_sidebar()
             self.status = if self.show_sidebar { "Sidebar shown" } else { "Sidebar hidden" }
+            return true
+        }
+        if action == "toggle_navigation_bar" {
+            self.navigation_bar_visible = !self.navigation_bar_visible
+            self.status = if self.navigation_bar_visible { "Navigation bar shown" } else { "Navigation bar hidden" }
             return true
         }
         if action == "quick_open" {

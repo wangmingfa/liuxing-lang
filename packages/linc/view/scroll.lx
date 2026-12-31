@@ -10,6 +10,8 @@ use @view::layout::LINE_HEIGHT
 use @view::layout::editor_gutter_width
 use @view::layout::SIDEBAR_ITEM_H
 use @view::layout::SIDEBAR_PAD
+use @view::layout::SIDEBAR_ROW_PAD_L
+use @view::layout::SIDEBAR_ROW_PAD_R
 use @view::layout::sidebar_width
 use @view::layout::TAB_BAR_HEIGHT
 use @view::layout::editor_origin_x
@@ -31,6 +33,11 @@ use @view::layout::terminal_island_width
 use @view::layout::terminal_top_for
 use @view::layout::workspace_height
 use @view::sidebar::scm::sidebar_scm_row_count
+use @git::git_dir_has_changes
+use @git::git_file_mark_at
+use @git::rel_to_root
+use lxui::font::text_width
+use @textfont::ui_text_size
 
 /// 滚动条滑块宽度（比旧 4px 加宽 2px），仅绘制滑块、不绘制轨道。
 pub const SCROLLBAR_W: f32 = 6.0f32
@@ -69,6 +76,9 @@ pub const SCROLL_HOVER_GIT_DETAIL: i32 = 6i32
 /// 终端正文纵向滚动条（悬停显示/加宽滑块与轨道）。
 pub const SCROLL_HOVER_TERMINAL: i32 = 7i32
 
+/// 侧栏文件树底部横向滚动条滑块悬停区域（仅用于 scrollbar_hover 加宽/变色）。
+pub const SCROLL_HOVER_SIDEBAR_H: i32 = 8i32
+
 /// 侧栏文件树滚动视口高度（不含底部 Git 日志独立岛让位；终端不收缩侧栏）。
 pub fn sidebar_scroll_height(height: f32): f32 {
     let main_h = workspace_height(height) - CHROME_H
@@ -99,6 +109,100 @@ pub fn sidebar_max_scroll(ed: &Editor, height: f32): i32 {
         return 0i32
     }
     return max.ceil() as i32
+}
+
+/// 侧栏文件树内容区左边界（窗口坐标）：外侧岛边距 + 侧栏内边距。
+pub fn sidebar_tree_viewport_x(): f32 {
+    return ISLAND_MARGIN + SIDEBAR_PAD
+}
+
+/// 侧栏文件树可见视口宽度（扣掉侧栏左右内边距）。
+pub fn sidebar_tree_viewport_width(ed: &Editor): f32 {
+    let mut w = sidebar_width(ed) - SIDEBAR_PAD * 2.0f32
+    if w < 0.0f32 {
+        w = 0.0f32
+    }
+    return w
+}
+
+/// 文件树单行中文件名起点（相对内容区左缘）：行左内边距 + 箭头/图标与间距。
+pub fn sidebar_tree_name_offset(ed: &Editor, idx: usize): f32 {
+    if idx >= ed.workspace.tree.len() {
+        return 0.0f32
+    }
+    let ent = &ed.workspace.tree[idx]
+    let base = SIDEBAR_ROW_PAD_L + (ent.depth as f32) * 12.0f32
+    if ent.is_dir {
+        return base + 16.0f32 + 2.0f32 + 16.0f32 + 2.0f32
+    }
+    return base + 18.0f32 + 16.0f32 + 2.0f32
+}
+
+/// 文件树单行完整展示所需最小宽度（文件名 + 图标 + 右侧 Git 状态标记/圆点 + 内边距）。
+pub fn sidebar_tree_row_need_width(ed: &Editor, idx: usize): f32 {
+    if idx >= ed.workspace.tree.len() {
+        return 0.0f32
+    }
+    let ent = &ed.workspace.tree[idx]
+    let rel_path = rel_to_root(ed.workspace.root, ent.path)
+    let mut right_w = 0.0f32
+    if ent.is_dir {
+        if git_dir_has_changes(&ed.git, rel_path) {
+            right_w = 6.0f32
+        }
+    } else {
+        let mark = git_file_mark_at(&ed.git, rel_path)
+        if mark.len() > 0usize {
+            right_w = text_width(mark, ui_text_size(11.0f32), 1.0f32)
+        }
+    }
+    let name_w = text_width(ent.name, ui_text_size(13.0f32), 1.0f32)
+    // +8 是名字与右侧标记之间的呼吸间距，避免长名紧贴状态字母。
+    return sidebar_tree_name_offset(ed, idx) + name_w + 8.0f32 + right_w + SIDEBAR_ROW_PAD_R
+}
+
+/// 文件树横向内容总宽度：至少等于视口宽，长文件名行按完整名称撑开。
+pub fn sidebar_tree_content_width(ed: &Editor): f32 {
+    let mut content_w = sidebar_tree_viewport_width(ed)
+    if ed.sidebar_git {
+        return content_w
+    }
+    let mut i = 0usize
+    while i < ed.workspace.tree.len() {
+        let need = sidebar_tree_row_need_width(ed, i)
+        if need > content_w {
+            content_w = need
+        }
+        i = i + 1usize
+    }
+    return content_w
+}
+
+/// 侧栏文件树横向最大滚动偏移（逻辑像素）；Source Control 视图自行省略文本，不启用横向滚动。
+pub fn sidebar_h_max_scroll(ed: &Editor): i32 {
+    if ed.sidebar_git || !ed.show_sidebar {
+        return 0i32
+    }
+    let view_w = sidebar_tree_viewport_width(ed)
+    let content_w = sidebar_tree_content_width(ed)
+    let max = content_w - view_w
+    if max <= 0.0f32 {
+        return 0i32
+    }
+    return max.ceil() as i32
+}
+
+/// 当前生效的侧栏横向滚动偏移（钳制到 0..max_scroll）。
+pub fn sidebar_h_visible_scroll(ed: &Editor): i32 {
+    let max = sidebar_h_max_scroll(ed)
+    let mut off = ed.sidebar_h_scroll
+    if off < 0i32 {
+        off = 0i32
+    }
+    if off > max {
+        off = max
+    }
+    return off
 }
 
 /// 编辑区行视口高度（扣掉顶栏、岛内边距、状态栏、终端独立岛与查找停靠面板占用）。
@@ -496,6 +600,86 @@ pub fn hscrollbar_offset_for_x(g: &HScrollbarGeom, x: f32, grab: f32): i32 {
     }
     let frac = (left - g.track_x) / travel
     return (frac * (g.max_scroll as f32) + 0.5f32) as i32
+}
+
+/// 侧栏文件树底部横向滚动条几何（按完整文件名内容宽/侧栏视口宽）。
+pub fn sidebar_hscrollbar_geom(ed: &Editor, height: f32): HScrollbarGeom {
+    let viewport = sidebar_tree_viewport_width(ed)
+    let content = sidebar_tree_content_width(ed)
+    let max_scroll = sidebar_h_max_scroll(ed)
+    let offset = sidebar_h_visible_scroll(ed)
+    let rect_y = sidebar_items_top()
+    let rect_h = sidebar_scroll_height_ed(ed, height)
+    let track_x = sidebar_tree_viewport_x() + SCROLLBAR_INSET
+    let mut track_w = viewport - SCROLLBAR_INSET * 2.0f32
+    if track_w < 0.0f32 {
+        track_w = 0.0f32
+    }
+    let track_h = SCROLLBAR_W
+    let mut track_y = rect_y + rect_h - SCROLLBAR_INSET - track_h
+    if track_y < rect_y {
+        track_y = rect_y
+    }
+    let mut thumb_w = track_w
+    if content > viewport && content > 0.0f32 && track_w > 0.0f32 {
+        thumb_w = track_w * viewport / content
+        if thumb_w < SCROLLBAR_MIN_THUMB {
+            thumb_w = SCROLLBAR_MIN_THUMB
+        }
+        if thumb_w > track_w {
+            thumb_w = track_w
+        }
+    }
+    let mut thumb_x = track_x
+    if max_scroll > 0i32 && track_w > thumb_w {
+        let frac = (offset as f32) / (max_scroll as f32)
+        thumb_x = track_x + (track_w - thumb_w) * frac
+    }
+    return HScrollbarGeom {
+        track_x: track_x,
+        track_y: track_y,
+        track_w: track_w,
+        track_h: track_h,
+        thumb_x: thumb_x,
+        thumb_w: thumb_w,
+        max_scroll: max_scroll,
+        offset: offset,
+    }
+}
+
+/// 坐标是否落在侧栏底部横向滚动条轨道上（有横向溢出时）。
+pub fn sidebar_hscrollbar_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32): bool {
+    if git_log_panel_hit(ed, x, y, width, height) {
+        return false
+    }
+    if !ed.show_sidebar || ed.sidebar_git || sidebar_progress(ed) < 1.0f32 {
+        return false
+    }
+    let g = sidebar_hscrollbar_geom(ed, height)
+    if g.max_scroll <= 0i32 {
+        return false
+    }
+    return x >= g.track_x - 2.0f32 && x <= g.track_x + g.track_w + 2.0f32 && y >= g.track_y - 2.0f32 && y <= g.track_y + g.track_h + 2.0f32
+}
+
+/// 当前 hover 的侧栏文件行名称是否被视口左右边缘裁掉（裁掉时才弹出完整名称浮层）。
+pub fn sidebar_hover_name_clipped(ed: &Editor): bool {
+    if !ed.show_sidebar || ed.sidebar_git || ed.sidebar_hover < 0i32 || ed.scrollbar_hover == SCROLL_HOVER_SIDEBAR_H {
+        return false
+    }
+    let idx = ed.sidebar_hover as usize
+    if idx >= ed.workspace.tree.len() {
+        return false
+    }
+    let name = ed.workspace.tree[idx].name
+    if name.len() == 0usize {
+        return false
+    }
+    let vp_x = sidebar_tree_viewport_x()
+    let vp_w = sidebar_tree_viewport_width(ed)
+    let name_x = vp_x + sidebar_tree_name_offset(ed, idx) - (sidebar_h_visible_scroll(ed) as f32)
+    let name_r = name_x + text_width(name, ui_text_size(13.0f32), 1.0f32)
+    return name_x < vp_x - 0.5f32 || name_r > vp_x + vp_w - 0.5f32
 }
 
 /// 坐标是否落在侧栏滚动条轨道上（有溢出时）。
