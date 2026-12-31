@@ -555,6 +555,14 @@ pub fn bitmap_blit_region(dst: &mut Bitmap, src: &Bitmap, dx: i32, dy: i32) {
         src.width, src.height, dx, dy)
 }
 
+/// 位图内指定矩形 `[x0,x1)×[y0,y1)` 垂直平移 `dy` 像素（dy>0 下移，dy<0 上移），空出条带保持原样。
+pub fn bitmap_scroll_rect(bmp: &mut Bitmap, x0: i32, y0: i32, x1: i32, y1: i32, dy: i32) {
+    if bmp.width <= 0 || bmp.height <= 0 || dy == 0 {
+        return
+    }
+    scroll_rect(&mut bmp.pixels[..], bmp.width, bmp.height, x0, y0, x1, y1, dy)
+}
+
 /// 位图内容垂直平移 `dy` 像素（dy>0 下移，dy<0 上移），空出的条带保持原样。
 pub fn bitmap_shift_vertical(bmp: &mut Bitmap, dy: i32) {
     if bmp.width <= 0 || bmp.height <= 0 || dy == 0 {
@@ -570,6 +578,9 @@ extern fn blit_rgba(dst: &mut [u8], src: &[u8], dst_w: i32, dst_h: i32,
 
 #[ffi(symbol = "lxui_bitmap_shift_vertical", borrow = ["pixels"])]
 extern fn shift_vertical(pixels: &mut [u8], w: i32, h: i32, dy: i32);
+
+#[ffi(symbol = "lxui_bitmap_scroll_rect", borrow = ["pixels"])]
+extern fn scroll_rect(pixels: &mut [u8], w: i32, h: i32, x0: i32, y0: i32, x1: i32, y1: i32, dy: i32);
 
 #[ffi(symbol = "lxui_copy_bytes", borrow = ["dst", "src"])]
 extern fn copy_bytes_fast(dst: &mut [u8], src: &[u8]);

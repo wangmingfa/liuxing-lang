@@ -6504,6 +6504,56 @@ fn paint_widget_run(bmp: &mut Bitmap, root: &Widget, tree: &LayoutTree, theme: &
     }
 }
 
+/// 裁剪绘制矩形（物理像素坐标，右/下边界开区间）。
+pub copy struct PaintClipRect {
+    pub x0: i32,
+    pub y0: i32,
+    pub x1: i32,
+    pub y1: i32,
+}
+
+/// 批量裁剪重绘：多个分离脏矩形共用同一份子树包围盒缓存与一次遍历准备，
+/// 避免每个脏矩形重复 `collect_subtree_bounds` 全树扫描。
+pub fn paint_widget_clipped_batch(bmp: &mut Bitmap, root: &Widget, tree: &LayoutTree, theme: &Theme, scale: f32, clips: &Vec<PaintClipRect>) {
+    let tw0 = monotonic_ms()
+    prof_provider_calls = 0
+    prof_provider_ms = 0
+    prof_layer_count = 0
+    prof_layer_ms = 0
+    prof_layer_px = 0
+    prof_round_ms = 0
+    prof_skip_layers = 0
+    prof_slow_nodes = Vec::new()
+    bmp.reset_clip()
+    if clips.len() == 0usize {
+        return
+    }
+    let mut bounds: Vec<Rect> = Vec::filled(tree.nodes.len(), Rect::zero())
+    let mut bcursor: usize = 0
+    let _ = collect_subtree_bounds(root, tree, &mut bcursor, scale, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, &mut bounds)
+    let mut ci = 0usize
+    while ci < clips.len() {
+        let cx0 = clips[ci].x0
+        let cy0 = clips[ci].y0
+        let cx1 = clips[ci].x1
+        let cy1 = clips[ci].y1
+        bmp.reset_clip()
+        let clip_hit = bmp.intersect_clip(cx0, cy0, cx1, cy1)
+        if clip_hit {
+            let mut cursor: usize = 0
+            paint_node(&mut * bmp, root, tree, &mut cursor, theme, scale, 0.0f32, 0.0f32, false, 400u16, 0i8, 0i8, 1.0f32, 0.0f32, 0.0f32, false, &bounds, true)
+            let mut oc: usize = 0
+            paint_control_overlays(&mut * bmp, root, tree, &mut oc, theme, scale)
+            bmp.reset_clip()
+        }
+        ci = ci + 1usize
+    }
+    let total = monotonic_ms() - tw0
+    if total >= 100i64 {
+        log("慢批量绘制 总" + to_string(total) + "ms 裁剪数" + to_string(clips.len() as i64))
+    }
+}
+
 /// 把已求解的布局树按值树绘制到 `bmp`（`scale` 为物理像素倍率，与 `layout_widget_scaled` 一致）。
 pub fn paint_widget(bmp: &mut Bitmap, root: &Widget, tree: &LayoutTree, theme: &Theme, scale: f32) {
     paint_widget_run(&mut * bmp, root, tree, theme, scale, false, 0, 0, 0, 0)

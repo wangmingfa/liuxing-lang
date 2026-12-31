@@ -4,6 +4,7 @@
 // 记为 0 并跳过重绘。
 
 use @bitmap::Bitmap
+use @bitmap::bitmap_scroll_rect
 use @bitmap::bitmap_diff_count
 use @bitmap::bitmap_diff_rect
 use @color::Color
@@ -14,6 +15,8 @@ use @layout::layout_widget_themed
 use @log::log
 use @paint::paint_widget
 use @paint::paint_widget_clipped
+use @paint::paint_widget_clipped_batch
+use @paint::PaintClipRect
 use @paint::spinner_phase_token
 use @paint::button_loading_phase_token
 use @paint::paint_skip_anim
@@ -1144,6 +1147,14 @@ fn damage_symdiff(dirty: &mut Vec<Rect>, damaged: &mut f32, a: &Rect, b: &Rect, 
 }
 
 pub fn render_frame(state: &mut FrameState, bmp: &mut Bitmap, root: &Widget, tree: &LayoutTree, width: f32, height: f32, theme: &Theme, scale: f32): FrameOutput {
+    return render_frame_hinted(state, bmp, root, tree, width, height, theme, scale, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0i32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+}
+
+/// 带滚动快路径的 damage 渲染：当整块 `[sx,sy,sw,sh)` 区域只发生纯纵向滚动 `dy` 像素
+/// （dy>0 内容下移、dy<0 内容上移）时，直接平移上一帧位图对应像素，仅重绘露出的条带；
+/// `rx,ry,rw,rh` 非空时额外把该区域标脏做一次完整修复（用于滚动结束兜底）。
+/// `ox..` 为不随纵向内容移动的当前覆盖层（如横向滚动条）矩形，`gx..` 为其旧像素被平移后的幽灵区。
+pub fn render_frame_hinted(state: &mut FrameState, bmp: &mut Bitmap, root: &Widget, tree: &LayoutTree, width: f32, height: f32, theme: &Theme, scale: f32, sx: f32, sy: f32, sw: f32, sh: f32, dy: i32, rx: f32, ry: f32, rw: f32, rh: f32, ox: f32, oy: f32, ow: f32, oh: f32, gx: f32, gy: f32, gw: f32, gh: f32): FrameOutput {
     let first = !state.has_frame
     let t0 = monotonic_ms()
     if first {
@@ -1193,14 +1204,94 @@ pub fn render_frame(state: &mut FrameState, bmp: &mut Bitmap, root: &Widget, tre
             i = i + 1
         }
     }
+    if !full && rw > 0.0f32 && rh > 0.0f32 {
+        damage_add(&mut dirty, &mut damaged, &Rect::new(rx, ry, rw, rh), 0.0f32)
+    }
     let redrawn = damaged > 0.0f32
     if redrawn {
         let tp = monotonic_ms()
+        if !full && dy != 0i32 && sw > 0.0f32 && sh > 0.0f32 && dirty.len() > 0usize {
+            let srect = Rect::new(sx, sy, sw, sh)
+            let sa = rect_area(&srect)
+            let mut best = -1i32
+            let mut best_ia = 0.0f32
+            let mut di2 = 0usize
+            while di2 < dirty.len() {
+                let d2 = dirty[di2]
+                let inter = d2.intersect(&srect)
+                let ia = rect_area(&inter)
+                if ia > best_ia {
+                    best_ia = ia
+                    best = di2 as i32
+                }
+                di2 = di2 + 1usize
+            }
+            if best >= 0i32 && sa > 0.0f32 && best_ia >= sa * 0.75f32 {
+                let dsel = dirty[best as usize]
+                let da = rect_area(&dsel)
+                if best_ia >= da * 0.8f32 {
+                    let mut px0 = (srect.x * scale).floor() as i32
+                    let mut py0 = (srect.y * scale).floor() as i32
+                    let mut px1 = (srect.right() * scale).ceil() as i32
+                    let mut py1 = (srect.bottom() * scale).ceil() as i32
+                    if px0 < 0 { px0 = 0 }
+                    if py0 < 0 { py0 = 0 }
+                    if px1 > bmp.width { px1 = bmp.width }
+                    if py1 > bmp.height { py1 = bmp.height }
+                    let abs_dy = if dy < 0 { -dy } else { dy }
+                    if px1 > px0 && py1 > py0 && abs_dy < (py1 - py0) {
+                        // 先快照其余脏矩形，移除主脏矩形后按平移量补幽灵区，避免下标漂移。
+                        let mut others: Vec<Rect> = Vec::new()
+                        let mut oi0 = 0usize
+                        while oi0 < dirty.len() {
+                            if oi0 != (best as usize) {
+                                others.push(dirty[oi0])
+                            }
+                            oi0 = oi0 + 1usize
+                        }
+                        bitmap_scroll_rect(&mut * bmp, px0, py0, px1, py1, dy)
+                        let _ = dirty.remove(best as usize)
+                        // 覆盖层（如纵向滚动条滑块）不在滚动内容内：若其脏矩形落在平移区中，
+                        // 旧像素会被一起搬走，额外补一块平移后的幽灵区供重绘擦除。
+                        let dy_lg = (dy as f32) / scale
+                        let mut oj = 0usize
+                        while oj < others.len() {
+                            let oo = others[oj]
+                            let oi = oo.intersect(&dsel)
+                            if rect_area(&oi) > 0.0f32 {
+                                dirty.push(Rect::new(oo.x, oo.y + dy_lg, oo.width, oo.height))
+                            }
+                            oj = oj + 1usize
+                        }
+                        // 横向滚动条等不随纵向内容移动的覆盖层：擦除旧像素被平移到的幽灵位置，
+                        // 并在原位置重绘当前覆盖层。
+                        if gw > 0.0f32 && gh > 0.0f32 {
+                            dirty.push(Rect::new(gx, gy, gw, gh))
+                        }
+                        if ow > 0.0f32 && oh > 0.0f32 {
+                            dirty.push(Rect::new(ox, oy, ow, oh))
+                        }
+                        // 新露出的条带（按物理像素行换算回逻辑坐标并留 2pt 覆盖取整误差）。
+                        let mut band_h = (abs_dy as f32) / scale + 2.0f32
+                        if band_h > srect.height {
+                            band_h = srect.height
+                        }
+                        if band_h > 0.0f32 {
+                            if dy > 0 {
+                                dirty.push(Rect::new(srect.x, srect.y, srect.width, band_h))
+                            } else {
+                                dirty.push(Rect::new(srect.x, srect.bottom() - band_h, srect.width, band_h))
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if full || theme.background.a < 0.999f32 {
             paint_widget(&mut * bmp, root, tree, theme, scale)
         } else {
-            // 每个脏矩形分别清成主题背景再裁剪重绘；多个分离区域不再合成整窗包围盒。
-            let mut painted_any = false
+            // 每个脏矩形各自清主题背景，再批量裁剪重绘（共享一次子树包围盒计算）。
+            let mut clips: Vec<PaintClipRect> = Vec::new()
             let mut di = 0usize
             while di < dirty.len() {
                 let dr = dirty[di]
@@ -1215,12 +1306,18 @@ pub fn render_frame(state: &mut FrameState, bmp: &mut Bitmap, root: &Widget, tre
                 if x1 > x0 && y1 > y0 {
                     bmp.reset_clip()
                     bmp.fill_solid_rect(x0, y0, x1, y1, theme.background)
-                    paint_widget_clipped(&mut * bmp, root, tree, theme, scale, x0, y0, x1, y1)
-                    painted_any = true
+                    clips.push(PaintClipRect { x0: x0, y0: y0, x1: x1, y1: y1 })
                 }
                 di = di + 1usize
             }
-            if !painted_any {
+            if clips.len() > 0usize {
+                if clips.len() == 1usize {
+                    let cs = clips[0]
+                    paint_widget_clipped(&mut * bmp, root, tree, theme, scale, cs.x0, cs.y0, cs.x1, cs.y1)
+                } else {
+                    paint_widget_clipped_batch(&mut * bmp, root, tree, theme, scale, &clips)
+                }
+            } else {
                 paint_widget(&mut * bmp, root, tree, theme, scale)
             }
         }

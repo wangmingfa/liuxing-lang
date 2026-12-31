@@ -11,6 +11,7 @@ use @theme::theme_for
 use lxui::bitmap::Bitmap
 use lxui::damage::frame_state
 use lxui::damage::render_frame as lxui_render_frame
+use lxui::damage::render_frame_hinted as lxui_render_frame_hinted
 use lxui::damage::FrameState
 use lxui::layout::layout_widget_themed
 use lxui::response::FrameOutput
@@ -46,6 +47,21 @@ use lxui::widget::Widget
 use @view::layout::hud_screen_x
 use @view::layout::hud_screen_y
 use @view::shell::build_shell
+use @view::layout::LINE_HEIGHT
+use @view::layout::image_viewer_active
+use @view::layout::lines_top_for
+use @view::layout::markdown_preview_only_active
+use @view::scroll::editor_scroll_height
+use @view::scroll::editor_scroll_width
+use @view::scroll::editor_scroll_x
+use @view::scroll::editor_view_offset_px
+use @view::scroll::editor_visible_h_scroll
+use @view::scroll::editor_hscrollbar_geom
+use @view::scroll::SCROLLBAR_W
+use @view::scroll::SCROLLBAR_HOVER_W
+use @view::scroll::SCROLL_HOVER_EDITOR
+use @view::scroll::SCROLL_HOVER_EDITOR_H
+use @view::editor::fold::fold_visible_first_line
 
 /// 在壳树最上层叠加全局悬浮 HUD：绝对定位在 ed 记录的悬浮坐标（默认右上、可拖到应用内任意位置），
 /// 不参与布局、不挤压任何区域；胶囊本身可按下拖动，胶囊外区域照常穿透。
@@ -77,11 +93,61 @@ pub struct ViewMotionState {
     prev: Widget?,
     trans: TransitionState,
     active: bool,
+    last_scroll_valid: bool,
+    last_doc_idx: usize,
+    last_doc_rev: u64,
+    last_cursor_line: usize,
+    last_cursor_col: usize,
+    last_sel_empty: bool,
+    last_fold_count: usize,
+    last_h_scroll: i32,
+    last_first: i64,
+    last_sy_px: i32,
+    last_lh_px: i32,
+    last_win_w: f32,
+    last_win_h: f32,
+    last_scale: f32,
+    last_rect_x: f32,
+    last_rect_y: f32,
+    last_rect_w: f32,
+    last_rect_h: f32,
+    repair_next: bool,
+    last_ov_x: f32,
+    last_ov_y: f32,
+    last_ov_w: f32,
+    last_ov_h: f32,
 }
 
 /// 新建壳过渡状态（无上一帧树、无轨道）。
 pub fn view_motion_state_new(): ViewMotionState {
-    return ViewMotionState { prev: None, trans: transition_state_new(), active: false }
+    return ViewMotionState {
+        prev: None,
+        trans: transition_state_new(),
+        active: false,
+        last_scroll_valid: false,
+        last_doc_idx: 0usize,
+        last_doc_rev: 0u64,
+        last_cursor_line: 0usize,
+        last_cursor_col: 0usize,
+        last_sel_empty: true,
+        last_fold_count: 0usize,
+        last_h_scroll: 0i32,
+        last_first: 0i64,
+        last_sy_px: 0i32,
+        last_lh_px: 0i32,
+        last_win_w: 0.0f32,
+        last_win_h: 0.0f32,
+        last_scale: 0.0f32,
+        last_rect_x: 0.0f32,
+        last_rect_y: 0.0f32,
+        last_rect_w: 0.0f32,
+        last_rect_h: 0.0f32,
+        repair_next: false,
+        last_ov_x: 0.0f32,
+        last_ov_y: 0.0f32,
+        last_ov_w: 0.0f32,
+        last_ov_h: 0.0f32,
+    }
 }
 
 /// 当前是否仍有在途过渡动画（宿主据此继续请求下一帧并缩短等待）。
@@ -93,14 +159,14 @@ pub fn view_motion_active(state: &ViewMotionState): bool {
 /// 帧末把当前值树交给下一帧 `prev`。节点出现/消失由 `<transition>` 声明驱动。
 /// `motion=false` 时所有在途过渡立即落到目标、不登记退场幽灵/入场动画（用于窗口
 /// 最大化/还原逐帧重排期间避免节点随布局变化反复触发过渡而重复渲染）。
-fn render_root_motion_cached(mut root: Widget, width: f32, height: f32, scale: f32, now_ms: i64, motion_state: &mut ViewMotionState, state: &mut FrameState, bmp: &mut Bitmap, theme: &Theme, motion: bool): FrameOutput {
+fn render_root_motion_cached(mut root: Widget, width: f32, height: f32, scale: f32, now_ms: i64, motion_state: &mut ViewMotionState, state: &mut FrameState, bmp: &mut Bitmap, theme: &Theme, motion: bool, hint_x: f32, hint_y: f32, hint_w: f32, hint_h: f32, hint_dy: i32, repair_x: f32, repair_y: f32, repair_w: f32, repair_h: f32, ov_x: f32, ov_y: f32, ov_w: f32, ov_h: f32, gh_x: f32, gh_y: f32, gh_w: f32, gh_h: f32): FrameOutput {
     let mut prev = match motion_state.prev {
         Some(p) => p,
         None => Widget::container(Style::default(), Vec::new()),
     }
     let active = apply_transitions(&mut motion_state.trans, &mut prev, &mut root, now_ms, motion)
     motion_state.active = active
-    let out = render_root_cached(&root, width, height, scale, state, bmp, theme)
+    let out = render_root_cached_hint(&root, width, height, scale, state, bmp, theme, hint_x, hint_y, hint_w, hint_h, hint_dy, repair_x, repair_y, repair_w, repair_h, ov_x, ov_y, ov_w, ov_h, gh_x, gh_y, gh_w, gh_h)
     motion_state.prev = Some(root)
     return out
 }
@@ -109,14 +175,144 @@ fn render_root_motion_cached(mut root: Widget, width: f32, height: f32, scale: f
 pub fn render_frame_motion_cached(ed: &Editor, width: f32, height: f32, scale: f32, now_ms: i64, motion_state: &mut ViewMotionState, state: &mut FrameState, bmp: &mut Bitmap): FrameOutput {
     let theme = theme_for(ed.theme_name)
     let root = build_shell(ed, width, height, scale)
-    return render_root_motion_cached(root, width, height, scale, now_ms, motion_state, state, bmp, &theme, true)
+    return render_root_motion_cached(root, width, height, scale, now_ms, motion_state, state, bmp, &theme, true, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0i32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
 }
 
 /// 带壳过渡动画与 HUD 的 damage 渲染：真实窗口主循环使用。
 pub fn render_frame_motion_cached_hud(ed: &Editor, width: f32, height: f32, scale: f32, now_ms: i64, motion_state: &mut ViewMotionState, state: &mut FrameState, bmp: &mut Bitmap, hud: &HudState): FrameOutput {
+    let mut hint_x = 0.0f32
+    let mut hint_y = 0.0f32
+    let mut hint_w = 0.0f32
+    let mut hint_h = 0.0f32
+    let mut hint_dy = 0i32
+    let mut repair_x = 0.0f32
+    let mut repair_y = 0.0f32
+    let mut repair_w = 0.0f32
+    let mut repair_h = 0.0f32
+    let mut ov_x = 0.0f32
+    let mut ov_y = 0.0f32
+    let mut ov_w = 0.0f32
+    let mut ov_h = 0.0f32
+    let mut gh_x = 0.0f32
+    let mut gh_y = 0.0f32
+    let mut gh_w = 0.0f32
+    let mut gh_h = 0.0f32
+    let mut ex = 0.0f32
+    let mut ey = 0.0f32
+    let mut ew = 0.0f32
+    let mut eh = 0.0f32
+    let mut eligible = false
+    if ed.has_active() && !ed.active_welcome() && !image_viewer_active(ed) && !markdown_preview_only_active(ed) && ed.ime_preedit.len() == 0usize {
+        let doc = &ed.docs[ed.workspace.active]
+        if doc.folded_starts.len() == 0usize {
+            ex = editor_scroll_x(ed)
+            ey = lines_top_for(ed)
+            ew = editor_scroll_width(ed, width)
+            eh = editor_scroll_height(ed, height)
+            if ew > 80.0f32 && eh > 60.0f32 && ex >= 0.0f32 && ey >= 0.0f32 {
+                eligible = true
+                let first = fold_visible_first_line(doc, ed.viewport_top) as i64
+                let mut sy_px = (editor_view_offset_px(ed) * scale + 0.5f32) as i32
+                if sy_px < 0 { sy_px = 0 }
+                let mut lh_px = (LINE_HEIGHT * scale + 0.5f32) as i32
+                if lh_px <= 0 { lh_px = 1 }
+                let hscroll = editor_visible_h_scroll(ed, width)
+                let cur_line = doc.selection.cursor.line
+                let cur_col = doc.selection.cursor.col
+                let sel_empty = doc.selection.is_empty()
+                let rev = doc.content_revision()
+                let same_prev = motion_state.last_scroll_valid && motion_state.last_doc_idx == ed.workspace.active && motion_state.last_doc_rev == rev && motion_state.last_cursor_line == cur_line && motion_state.last_cursor_col == cur_col && motion_state.last_sel_empty == sel_empty && motion_state.last_fold_count == doc.folded_starts.len() && motion_state.last_h_scroll == hscroll && motion_state.last_win_w == width && motion_state.last_win_h == height && motion_state.last_scale == scale && (motion_state.last_rect_x - ex).abs() < 0.01f32 && (motion_state.last_rect_y - ey).abs() < 0.01f32 && (motion_state.last_rect_w - ew).abs() < 0.01f32 && (motion_state.last_rect_h - eh).abs() < 0.01f32
+                if same_prev {
+                    let prev_off = motion_state.last_first * (motion_state.last_lh_px as i64) + (motion_state.last_sy_px as i64)
+                    let cur_off = first * (lh_px as i64) + (sy_px as i64)
+                    let delta = cur_off - prev_off
+                    let mut ad = delta
+                    if ad < 0i64 { ad = -ad }
+                    if delta != 0i64 && ad <= 240i64 {
+                        if ew > 100.0f32 && eh > 80.0f32 {
+                            hint_x = ex
+                            hint_y = ey
+                            hint_w = ew
+                            hint_h = eh
+                            hint_dy = -(delta as i32)
+                        }
+                    }
+                }
+                // 横向滚动条是覆盖层，不随纵向内容平移：记录上一帧与当前帧覆盖层矩形，
+                // 当前帧重绘、上一帧像素被搬走后的幽灵区擦除。
+                let mut cur_ov_x = 0.0f32
+                let mut cur_ov_y = 0.0f32
+                let mut cur_ov_w = 0.0f32
+                let mut cur_ov_h = 0.0f32
+                let hg = editor_hscrollbar_geom(ed, width, height)
+                if hg.max_scroll > 0i32 && (ed.scroll_hover == SCROLL_HOVER_EDITOR || ed.scrollbar_hover == SCROLL_HOVER_EDITOR_H) {
+                    let mut bar_h = SCROLLBAR_W
+                    let mut bar_y = hg.track_y
+                    if ed.scrollbar_hover == SCROLL_HOVER_EDITOR_H {
+                        bar_h = SCROLLBAR_HOVER_W
+                        bar_y = hg.track_y - (SCROLLBAR_HOVER_W - SCROLLBAR_W)
+                    }
+                    cur_ov_x = hg.thumb_x - 2.0f32
+                    cur_ov_y = bar_y - 2.0f32
+                    cur_ov_w = hg.thumb_w + 4.0f32
+                    cur_ov_h = bar_h + 4.0f32
+                }
+                if hint_dy != 0i32 {
+                    ov_x = cur_ov_x
+                    ov_y = cur_ov_y
+                    ov_w = cur_ov_w
+                    ov_h = cur_ov_h
+                    let dy_lg = (hint_dy as f32) / scale
+                    if motion_state.last_ov_w > 0.0f32 && motion_state.last_ov_h > 0.0f32 {
+                        gh_x = motion_state.last_ov_x
+                        gh_y = motion_state.last_ov_y + dy_lg
+                        gh_w = motion_state.last_ov_w
+                        gh_h = motion_state.last_ov_h
+                    }
+                }
+                motion_state.last_ov_x = cur_ov_x
+                motion_state.last_ov_y = cur_ov_y
+                motion_state.last_ov_w = cur_ov_w
+                motion_state.last_ov_h = cur_ov_h
+                motion_state.last_scroll_valid = true
+                motion_state.last_doc_idx = ed.workspace.active
+                motion_state.last_doc_rev = rev
+                motion_state.last_cursor_line = cur_line
+                motion_state.last_cursor_col = cur_col
+                motion_state.last_sel_empty = sel_empty
+                motion_state.last_fold_count = doc.folded_starts.len()
+                motion_state.last_h_scroll = hscroll
+                motion_state.last_first = first
+                motion_state.last_sy_px = sy_px
+                motion_state.last_lh_px = lh_px
+                motion_state.last_win_w = width
+                motion_state.last_win_h = height
+                motion_state.last_scale = scale
+                motion_state.last_rect_x = ex
+                motion_state.last_rect_y = ey
+                motion_state.last_rect_w = ew
+                motion_state.last_rect_h = eh
+            }
+        }
+    }
+    if !eligible {
+        motion_state.last_scroll_valid = false
+        motion_state.repair_next = false
+        motion_state.last_ov_w = 0.0f32
+        motion_state.last_ov_h = 0.0f32
+    }
+    if hint_dy != 0i32 {
+        motion_state.repair_next = true
+    } else if motion_state.repair_next && eligible {
+        repair_x = ex
+        repair_y = ey
+        repair_w = ew
+        repair_h = eh
+        motion_state.repair_next = false
+    }
     let theme = theme_for(ed.theme_name)
     let root = build_shell_hud(ed, width, height, scale, hud)
-    return render_root_motion_cached(root, width, height, scale, now_ms, motion_state, state, bmp, &theme, true)
+    return render_root_motion_cached(root, width, height, scale, now_ms, motion_state, state, bmp, &theme, true, hint_x, hint_y, hint_w, hint_h, hint_dy, repair_x, repair_y, repair_w, repair_h, ov_x, ov_y, ov_w, ov_h, gh_x, gh_y, gh_w, gh_h)
 }
 
 /// 带 HUD 的 damage 渲染，但本帧不推进/不新建壳过渡动画（稳态直出）。窗口最大化/
@@ -125,7 +321,7 @@ pub fn render_frame_motion_cached_hud(ed: &Editor, width: f32, height: f32, scal
 pub fn render_frame_motion_cached_hud_quiet(ed: &Editor, width: f32, height: f32, scale: f32, now_ms: i64, motion_state: &mut ViewMotionState, state: &mut FrameState, bmp: &mut Bitmap, hud: &HudState): FrameOutput {
     let theme = theme_for(ed.theme_name)
     let root = build_shell_hud(ed, width, height, scale, hud)
-    return render_root_motion_cached(root, width, height, scale, now_ms, motion_state, state, bmp, &theme, false)
+    return render_root_motion_cached(root, width, height, scale, now_ms, motion_state, state, bmp, &theme, false, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0i32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
 }
 
 pub fn render_frame(ed: &Editor, width: f32, height: f32, scale: f32): Bitmap {
@@ -155,13 +351,18 @@ pub fn frame_bitmap_new(): Bitmap {
 
 /// 带 damage 跟踪的渲染共享实现：按 root 求解布局并做帧间 damage 重绘。
 fn render_root_cached(root: &Widget, width: f32, height: f32, scale: f32, state: &mut FrameState, bmp: &mut Bitmap, theme: &Theme): FrameOutput {
+    return render_root_cached_hint(root, width, height, scale, state, bmp, theme, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0i32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+}
+
+fn render_root_cached_hint(root: &Widget, width: f32, height: f32, scale: f32, state: &mut FrameState, bmp: &mut Bitmap, theme: &Theme, hint_x: f32, hint_y: f32, hint_w: f32, hint_h: f32, hint_dy: i32, repair_x: f32, repair_y: f32, repair_w: f32, repair_h: f32, ov_x: f32, ov_y: f32, ov_w: f32, ov_h: f32, gh_x: f32, gh_y: f32, gh_w: f32, gh_h: f32): FrameOutput {
     let pw = (width * scale).ceil() as i32
     let ph = (height * scale).ceil() as i32
     let tree = layout_widget_themed(root, width, height, scale, theme)
     if bmp.width != pw || bmp.height != ph {
         *bmp = Bitmap::filled(pw, ph, theme.background)
     }
-    return lxui_render_frame(state, bmp, root, &tree, width, height, theme, scale)
+    let r = lxui_render_frame_hinted(state, bmp, root, &tree, width, height, theme, scale, hint_x, hint_y, hint_w, hint_h, hint_dy, repair_x, repair_y, repair_w, repair_h, ov_x, ov_y, ov_w, ov_h, gh_x, gh_y, gh_w, gh_h)
+    return r
 }
 
 /// 带 damage 跟踪的渲染：只有存在变化面积时才重新绘制位图（`redrawn=true`）；

@@ -166,6 +166,50 @@ void lxui_bitmap_blit_rgba(uint8_t *dst, int64_t dst_len,
     }
 }
 
+/* 位图内指定矩形垂直平移（不填充空出条带）：dy>0 内容下移，dy<0 内容上移。 */
+void lxui_bitmap_scroll_rect(uint8_t *pixels, int64_t pixels_len,
+                             int32_t w, int32_t h,
+                             int32_t x0, int32_t y0, int32_t x1, int32_t y1,
+                             int32_t dy) {
+    if (!pixels || w <= 0 || h <= 0 || dy == 0) return;
+    if ((int64_t)w * (int64_t)h * 4 > pixels_len) return;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > w) x1 = w;
+    if (y1 > h) y1 = h;
+    if (x0 >= x1 || y0 >= y1) return;
+    size_t stride = (size_t)w * 4u;
+    size_t row_bytes = (size_t)(x1 - x0) * 4u;
+    if (dy > 0) {
+        if (dy >= y1 - y0) return;
+        if (x0 == 0 && x1 == w) {
+            size_t bytes = (size_t)(y1 - y0 - dy) * stride;
+            memmove(pixels + ((size_t)(y0 + dy) * (size_t)w) * 4u,
+                    pixels + ((size_t)y0 * (size_t)w) * 4u, bytes);
+            return;
+        }
+        for (int32_t y = y1 - 1; y >= y0 + dy; y--) {
+            uint8_t *drow = pixels + ((size_t)y * (size_t)w + (size_t)x0) * 4u;
+            const uint8_t *srow = pixels + ((size_t)(y - dy) * (size_t)w + (size_t)x0) * 4u;
+            memmove(drow, srow, row_bytes);
+        }
+    } else {
+        int32_t s = -dy;
+        if (s >= y1 - y0) return;
+        if (x0 == 0 && x1 == w) {
+            size_t bytes = (size_t)(y1 - y0 - s) * stride;
+            memmove(pixels + ((size_t)y0 * (size_t)w) * 4u,
+                    pixels + ((size_t)(y0 + s) * (size_t)w) * 4u, bytes);
+            return;
+        }
+        for (int32_t y = y0; y < y1 - s; y++) {
+            uint8_t *drow = pixels + ((size_t)y * (size_t)w + (size_t)x0) * 4u;
+            const uint8_t *srow = pixels + ((size_t)(y + s) * (size_t)w + (size_t)x0) * 4u;
+            memmove(drow, srow, row_bytes);
+        }
+    }
+}
+
 /* 位图垂直平移（像素行移动，不填充空出条带）：dy>0 内容下移，dy<0 内容上移。 */
 void lxui_bitmap_shift_vertical(uint8_t *pixels, int64_t pixels_len,
                                 int32_t w, int32_t h, int32_t dy) {
