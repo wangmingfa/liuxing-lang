@@ -5850,7 +5850,21 @@ fn collect_subtree_bounds(w: &Widget, tree: &LayoutTree, cursor: &mut usize, sca
     return res
 }
 
-/// 对圆角裁剪离屏图层按覆盖率衰减 alpha。只扫描圆角所在的上下带状行和
+/// 按覆盖率缩放离屏图层的 premultiplied RGBA 像素。位图是预乘格式，
+/// 不能只衰减 alpha，否则 RGB 不变会在合成时被当成预乘色直接相加，
+/// 导致透明窗口圆角边缘出现一圈发白的亮边。
+fn scale_premul_pixel(layer: &mut Bitmap, di: usize, cov: f32) {
+    let mut i = 0usize
+    while i < 4usize {
+        let mut v = ((layer.pixels[di + i] as f32) * cov + 0.5f32) as i32
+        if v < 0 { v = 0 }
+        if v > 255 { v = 255 }
+        layer.pixels[di + i] = v as u8
+        i = i + 1usize
+    }
+}
+
+/// 对圆角裁剪离屏图层按覆盖率衰减 premultiplied RGBA。只扫描圆角所在的上下带状行和
 /// 左右直边的 1px 列（其余内部像素覆盖率恒为 1），避免大图层逐像素 SDF 求值。
 fn layer_round_mask(layer: &mut Bitmap, lrect: &Rect, radii: &Corners, scale: f32) {
     let rtl = radii.top_left * scale
@@ -5886,10 +5900,7 @@ fn layer_round_mask(layer: &mut Bitmap, lrect: &Rect, radii: &Corners, scale: f3
                     let cov = rounded_coverage(px, py, lrect, rr)
                     if cov < 1.0f32 {
                         let di = (((cy as i64) * (layer.width as i64) + (cx as i64)) * 4i64) as usize
-                        let mut na = ((layer.pixels[di + 3usize] as f32) * cov) as i32
-                        if na < 0 { na = 0 }
-                        if na > 255 { na = 255 }
-                        layer.pixels[di + 3usize] = na as u8
+                        scale_premul_pixel(layer, di, cov)
                     }
                 }
                 cx = cx + 1i32
@@ -5908,10 +5919,7 @@ fn layer_round_mask(layer: &mut Bitmap, lrect: &Rect, radii: &Corners, scale: f3
                     let cov = rounded_coverage(px, py, lrect, rtl)
                     if cov < 1.0f32 {
                         let di = (((cy as i64) * (layer.width as i64) + (cx as i64)) * 4i64) as usize
-                        let mut na = ((layer.pixels[di + 3usize] as f32) * cov) as i32
-                        if na < 0 { na = 0 }
-                        if na > 255 { na = 255 }
-                        layer.pixels[di + 3usize] = na as u8
+                        scale_premul_pixel(layer, di, cov)
                     }
                     cx = cx + 1i32
                 }
