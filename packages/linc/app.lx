@@ -2475,6 +2475,18 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                             let _ = st.ed.set_tab_hover(-1i32)
                             changed = true
                         }
+                        HitTarget::MarkdownView(mode) => {
+                            st.dragging = false
+                            if mode == 0i32 {
+                                let _ = st.ed.dispatch_action("markdown_view_edit")
+                            } else if mode == 1i32 {
+                                let _ = st.ed.dispatch_action("markdown_view_split")
+                            } else if mode == 2i32 {
+                                let _ = st.ed.dispatch_action("markdown_view_preview")
+                            }
+                            let _ = st.ed.set_chrome_hover(chrome_hover_at_window(&st.ed, mx, my, cur_w as f32))
+                            changed = true
+                        }
                         HitTarget::ImageToolbar(action) => {
                             st.dragging = false
                             let fit = image_viewer_fit_scale(&st.ed, cur_w as f32, cur_h as f32)

@@ -33,7 +33,7 @@ use lxui::dsl::transition
 use lxui::style::Style
 use lxui::widget::TextSpan
 use lxui::widget::Widget
-use @view::chrome::build_chrome_at
+use @view::chrome::build_chrome_at_width
 use @view::chrome::global_bar::build_global_bar
 use @view::chrome::global_bar::build_global_menu
 use @view::chrome::status::STATUS_GIT_LOG_SIZE
@@ -90,6 +90,7 @@ use @view::layout::find_bar_dock_height
 use @view::layout::git_log_reserve
 use @view::layout::main_content_height
 use @view::layout::main_island_width
+use @view::layout::markdown_preview_only_active
 use @view::layout::preview_pane_width
 use @view::layout::sidebar_progress
 use @view::layout::terminal_is_visible
@@ -169,13 +170,18 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
         <container direction="column" gap="0" w_fill h_fill>...${ed_col_kids}</container>
     `)
     let ed_geom = editor_scrollbar_geom(ed, width, height)
+    let preview_only = markdown_preview_only_active(ed)
     let mut main_children: Vec<Widget> = Vec::new()
-    main_children.push(editor_and_find)
+    if !preview_only {
+        main_children.push(editor_and_find)
+    }
     let pw = preview_pane_width(ed, width)
     if pw > 0.0f32 {
-        main_children.push(single(ui`
-            <container w="${SEP_WIDTH}" h_fill bg="${theme.border}"/>
-        `))
+        if !preview_only {
+            main_children.push(single(ui`
+                <container w="${SEP_WIDTH}" h_fill bg="${theme.border}"/>
+            `))
+        }
         main_children.push(build_preview_panel(ed, width, height, scale, &theme))
     }
     let main_row_content = single(ui`
@@ -355,7 +361,7 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
     }
     if include_chrome {
         let mut chrome_kids: Vec<Widget> = Vec::new()
-        chrome_kids.push(build_chrome_at(ed, &theme, 0.0f32))
+        chrome_kids.push(build_chrome_at_width(ed, &theme, 0.0f32, width))
         ws_kids.push(single(ui`
             <container absolute left="0" top="0" w="${width}" h="${CHROME_EVENT_H}">...${chrome_kids}</container>
         `))

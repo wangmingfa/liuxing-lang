@@ -265,8 +265,14 @@ use linc::view::hit_test::hit_test_in_height
 use linc::view::hit_test::global_menu_click_forwards
 use linc::view::layout::preview_divider_center_x
 use linc::view::layout::preview_divider_hit
+use linc::view::layout::preview_pane_left
 use linc::view::layout::preview_pane_width
 use linc::view::layout::preview_split_ratio_for_x
+use linc::view::chrome::markdown_toolbar::MD_VIEW_ITEM_W
+use linc::view::chrome::markdown_toolbar::markdown_toolbar_active
+use linc::view::chrome::markdown_toolbar::markdown_toolbar_hit
+use linc::view::chrome::markdown_toolbar::markdown_toolbar_left
+use linc::view::chrome::markdown_toolbar::markdown_toolbar_top
 use linc::view::panels::preview::preview_body_height
 use linc::view::layout::image_viewer_active
 use linc::view::panels::image_viewer::image_viewer_fit_scale
@@ -5755,14 +5761,38 @@ fn check_preview_integration() {
     let mut ed = Editor::new(tmp)
     let _ = ed.open_file(md_path) or { let _ = e; panic("open failed") }
     assert(!ed.preview_visible && preview_pane_width(&ed, 960.0f32) == 0.0f32)
+    // Markdown 标签栏右上角三态按钮：编辑 / 编辑和预览 / 预览。
+    let tw = 960.0f32
+    let island_w = main_island_width(&ed, tw)
+    let div_y = CHROME_H + 40.0f32
+    assert(markdown_toolbar_active(&ed))
+    let tb_left = markdown_toolbar_left(&ed, tw)
+    let tb_mid_y = markdown_toolbar_top() + 2.0f32 + MD_VIEW_ITEM_W * 0.5f32
+    let mut tbi = 0i32
+    while tbi < 3i32 {
+        let tbx = tb_left + 2.0f32 + (MD_VIEW_ITEM_W + 2.0f32) * (tbi as f32) + MD_VIEW_ITEM_W * 0.5f32
+        assert(markdown_toolbar_hit(&ed, tbx, tb_mid_y, tw) == tbi)
+        match hit_test_in_height(&ed, tbx, tb_mid_y, tw, 600.0f32) {
+            HitTarget::MarkdownView(v) => assert(v == tbi),
+            _ => { panic("markdown view toolbar hit miss") }
+        }
+        tbi = tbi + 1i32
+    }
+    assert(ed.dispatch_action("markdown_view_preview"))
+    assert(ed.preview_visible && ed.preview_only && preview_pane_width(&ed, tw) == island_w)
+    assert(preview_pane_left(&ed, tw) == editor_origin_x(&ed))
+    assert(!preview_divider_hit(&ed, tb_left, div_y, tw, 600.0f32))
+    let _ = render_frame(&ed, tw, 600.0f32, 1.0f32)
+    assert(ed.dispatch_action("markdown_view_split"))
+    assert(ed.preview_visible && !ed.preview_only && preview_pane_width(&ed, tw) > 0.0f32 && preview_pane_width(&ed, tw) < island_w)
+    assert(ed.dispatch_action("markdown_view_edit"))
+    assert(!ed.preview_visible && !ed.preview_only && preview_pane_width(&ed, tw) == 0.0f32)
     assert(ed.shortcut_ex(true, false, false, true, 'v'))
     assert(ed.preview_visible && ed.preview_doc.kind == PREVIEW_MARKDOWN && ed.preview_doc.lines.len() > 0usize)
     assert(ed.status.contains("Preview"))
-    let island_w = main_island_width(&ed, 960.0f32)
     let pw0 = preview_pane_width(&ed, 960.0f32)
     assert(pw0 > 0.0f32 && (pw0 - (island_w - SEP_WIDTH) * 0.5f32).abs() < 0.01f32)
     let div_cx = preview_divider_center_x(&ed, 960.0f32)
-    let div_y = CHROME_H + 40.0f32
     assert(preview_divider_hit(&ed, div_cx, div_y, 960.0f32, 600.0f32))
     match hit_test_in_height(&ed, div_cx, div_y, 960.0f32, 600.0f32) {
         HitTarget::PreviewResize => {},

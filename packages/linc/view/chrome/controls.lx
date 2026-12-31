@@ -2,6 +2,7 @@
 
 use @editor::Editor
 use @view::chrome::global_bar::global_bar_chip_hit
+use @view::chrome::markdown_toolbar::markdown_toolbar_hit
 use @view::chrome::tabs::new_tab_hit
 use @view::chrome::tabs::tab_index_at
 use @view::layout::CHROME_EVENT_H
@@ -66,6 +67,13 @@ pub const CHROME_HOVER_DEBUG_WARN: i32 = 9i32
 
 /// 右上角只读模式锁按钮 hover 区域。
 pub const CHROME_HOVER_READONLY: i32 = 10i32
+
+/// Markdown 标签栏右上角三态视图按钮（编辑 / 编辑和预览 / 预览）hover 区域。
+pub const CHROME_HOVER_MD_EDIT: i32 = 11i32
+
+pub const CHROME_HOVER_MD_SPLIT: i32 = 12i32
+
+pub const CHROME_HOVER_MD_PREVIEW: i32 = 13i32
 
 /// 侧栏视图切换按钮组（参照 Winc 活动栏图标）：文件与 Git 两个并排图标按钮，贴侧栏左缘。
 /// 侧栏岛左缘 ISLAND_MARGIN=6 + 内边距 SIDEBAR_PAD=4 + 胶囊内边距 2 → 首按钮左缘 12。
@@ -153,6 +161,10 @@ pub fn chrome_hover_at_window(ed: &Editor, x: f32, y: f32, width: f32): i32 {
     if top_run_hit(ed, x, y, width) {
         return CHROME_HOVER_RUN
     }
+    let md_btn = markdown_toolbar_hit(ed, x, y, width)
+    if md_btn >= 0i32 {
+        return CHROME_HOVER_MD_EDIT + md_btn
+    }
     return chrome_hover_at(ed, x, y)
 }
 
@@ -192,7 +204,7 @@ pub fn chrome_drag_at(ed: &Editor, x: f32, y: f32, width: f32): bool {
     if y < 0.0f32 || y >= CHROME_EVENT_H || x < 0.0f32 || (width > 0.0f32 && x >= width) {
         return false
     }
-    if global_bar_chip_hit(ed, x, y) != 0i32 || top_debug_warn_hit(ed, x, y, width) || top_readonly_hit_ed(ed, x, y, width) || top_settings_hit_ed(ed, x, y, width) || top_run_hit(ed, x, y, width) || chrome_toggle_hit(ed, x, y) || sidebar_files_toggle_hit(ed, x, y) || sidebar_scm_toggle_hit(ed, x, y) || new_tab_hit(ed, x, y) || tab_index_at(ed, x, y) >= 0i64 {
+    if global_bar_chip_hit(ed, x, y) != 0i32 || top_debug_warn_hit(ed, x, y, width) || top_readonly_hit_ed(ed, x, y, width) || top_settings_hit_ed(ed, x, y, width) || top_run_hit(ed, x, y, width) || chrome_toggle_hit(ed, x, y) || sidebar_files_toggle_hit(ed, x, y) || sidebar_scm_toggle_hit(ed, x, y) || new_tab_hit(ed, x, y) || tab_index_at(ed, x, y) >= 0i64 || markdown_toolbar_hit(ed, x, y, width) >= 0i32 {
         return false
     }
     return true

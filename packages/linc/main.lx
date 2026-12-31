@@ -360,6 +360,15 @@ fn run_script_step(ed: &mut Editor, k: str) {
         "PreviewRefresh" => {
             let _ = ed.dispatch_action("preview_refresh")
         },
+        "MarkdownEdit" => {
+            let _ = ed.dispatch_action("markdown_view_edit")
+        },
+        "MarkdownSplit" => {
+            let _ = ed.dispatch_action("markdown_view_split")
+        },
+        "MarkdownPreview" => {
+            let _ = ed.dispatch_action("markdown_view_preview")
+        },
         "TerminalToggle" => {
             let _ = ed.dispatch_action("terminal_toggle")
         },

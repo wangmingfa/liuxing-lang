@@ -4,6 +4,7 @@ use @editor::Editor
 use @open_project::open_project_dialog_hit_at
 use @settings::SETTINGS_PAGE_KEYS
 use @view::chrome::global_bar::global_bar_chip_hit
+use @view::chrome::markdown_toolbar::markdown_toolbar_hit
 use @view::chrome::controls::chrome_toggle_hit
 use @view::chrome::controls::sidebar_files_toggle_hit
 use @view::chrome::controls::sidebar_scm_toggle_hit
@@ -239,6 +240,12 @@ pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window
         }
         if top_run_hit_ed(ed, x, y, window_width) {
             return HitTarget::TopRun
+        }
+        if window_width > 0.0f32 {
+            let md_btn = markdown_toolbar_hit(ed, x, y, window_width)
+            if md_btn >= 0i32 {
+                return HitTarget::MarkdownView(md_btn)
+            }
         }
         if chrome_toggle_hit(ed, x, y) {
             return HitTarget::SidebarToggle

@@ -1,0 +1,85 @@
+// Linc 视图模块 @view::chrome::markdown_toolbar：Markdown 标签栏右上角三态视图切换按钮几何与命中。
+
+use @editor::Editor
+use @preview::PREVIEW_MARKDOWN
+use @preview::preview_kind_for_path
+use @view::layout::ISLAND_MARGIN
+use @view::layout::chrome_center_y
+
+/// 三个视图模式按钮：编辑 / 编辑和预览 / 预览。图标与 lxui `segmented-slider` 复用同一组几何。
+pub const MD_VIEW_EDIT: i64 = 0i64
+
+pub const MD_VIEW_SPLIT: i64 = 1i64
+
+pub const MD_VIEW_ONLY: i64 = 2i64
+
+pub const MD_VIEW_ITEM_W: f32 = 24.0f32
+
+pub const MD_VIEW_ITEM_H: f32 = 24.0f32
+
+pub const MD_VIEW_GAP: f32 = 2.0f32
+
+pub const MD_VIEW_PAD: f32 = 2.0f32
+
+pub const MD_VIEW_RIGHT_INSET: f32 = 8.0f32
+
+pub const MD_VIEW_GROUP_W: f32 = 80.0f32
+
+pub const MD_VIEW_GROUP_H: f32 = 28.0f32
+
+/// 分组滑块节点的稳定 transition key（与侧栏视图切换的 906 区分）。
+pub const MD_VIEW_SLIDER_KEY: u64 = 907u64
+
+/// 当前活动文档是否为 Markdown（只有 Markdown 标签显示三态视图按钮）。
+pub fn markdown_toolbar_active(ed: &Editor): bool {
+    if !ed.has_active() || ed.active_welcome() {
+        return false
+    }
+    let idx = ed.workspace.active
+    if idx >= ed.docs.len() {
+        return false
+    }
+    return preview_kind_for_path(ed.docs[idx].path) == PREVIEW_MARKDOWN
+}
+
+/// 当前 Markdown 视图模式：0=编辑，1=编辑和预览，2=预览。
+pub fn markdown_view_mode(ed: &Editor): i64 {
+    if !ed.preview_visible {
+        return MD_VIEW_EDIT
+    }
+    if ed.preview_only {
+        return MD_VIEW_ONLY
+    }
+    return MD_VIEW_SPLIT
+}
+
+/// 按钮组左上角（窗口坐标，右缘贴右岛内侧 8pt，与标签胶囊同一垂直中心）。
+pub fn markdown_toolbar_left(ed: &Editor, width: f32): f32 {
+    let _ = ed
+    return width - ISLAND_MARGIN - MD_VIEW_RIGHT_INSET - MD_VIEW_GROUP_W
+}
+
+pub fn markdown_toolbar_top(): f32 {
+    return chrome_center_y() - MD_VIEW_GROUP_H * 0.5f32
+}
+
+/// 命中三个视图按钮之一：返回 0/1/2；未命中（或当前非 Markdown / 无窗口宽）返回 -1。
+pub fn markdown_toolbar_hit(ed: &Editor, x: f32, y: f32, width: f32): i32 {
+    if width <= 0.0f32 || !markdown_toolbar_active(ed) {
+        return -1i32
+    }
+    let left = markdown_toolbar_left(ed, width)
+    let top = markdown_toolbar_top()
+    if y < top + MD_VIEW_PAD || y >= top + MD_VIEW_GROUP_H - MD_VIEW_PAD {
+        return -1i32
+    }
+    let mut i = 0i32
+    while i < 3i32 {
+        let bx = left + MD_VIEW_PAD + (MD_VIEW_ITEM_W + MD_VIEW_GAP) * (i as f32)
+        if x >= bx && x < bx + MD_VIEW_ITEM_W {
+            return i
+        }
+        i = i + 1i32
+    }
+    return -1i32
+}

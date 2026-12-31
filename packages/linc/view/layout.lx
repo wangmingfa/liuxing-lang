@@ -2,6 +2,8 @@
 
 use @editor::Editor
 use @preview::PREVIEW_IMAGE
+use @preview::PREVIEW_MARKDOWN
+use @preview::preview_kind_for_path
 use @ui_mode::ui_mode_is_labeled
 use @find_bar::FIND_BAR_COLLAPSED_H
 use @find_bar::FIND_BAR_DOCK_TOP_GAP
@@ -746,6 +748,17 @@ pub fn image_viewer_active(ed: &Editor): bool {
     return pv.kind == PREVIEW_IMAGE && pv.safe && pv.image_width > 0i64 && pv.image_height > 0i64 && pv.image_path.len() > 0usize
 }
 
+/// Markdown 仅预览模式：隐藏编辑区，预览占满主编辑岛宽度（无分隔线）。
+pub fn markdown_preview_only_active(ed: &Editor): bool {
+    if !ed.preview_only || !ed.preview_visible || !ed.has_active() || ed.active_welcome() {
+        return false
+    }
+    if image_viewer_active(ed) {
+        return false
+    }
+    return preview_kind_for_path(ed.docs[ed.workspace.active].path) == PREVIEW_MARKDOWN
+}
+
 /// 预览分栏宽度：按主编辑岛可用宽度乘 `Editor.preview_split_ratio`（默认 0.5，即左右各 50%），
 /// 钳制在预览最小 180、编辑区最小 `MAIN_EDITOR_MIN_W`；图片查看器已占满编辑区，不再显示右侧预览分栏。
 pub fn preview_pane_width(ed: &Editor, width: f32): f32 {
@@ -754,6 +767,13 @@ pub fn preview_pane_width(ed: &Editor, width: f32): f32 {
     }
     if !ed.preview_visible || !ed.has_active() || ed.active_welcome() {
         return 0.0f32
+    }
+    if markdown_preview_only_active(ed) {
+        let mut full = main_island_width(ed, width)
+        if full < 0.0f32 {
+            full = 0.0f32
+        }
+        return full
     }
     let island = main_island_width(ed, width)
     let avail = island - SEP_WIDTH
@@ -831,7 +851,7 @@ pub fn preview_divider_center_x(ed: &Editor, width: f32): f32 {
 
 /// 分隔线横向命中：中心左右各 5pt 热区，纵向覆盖右岛内容区。
 pub fn preview_divider_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32): bool {
-    if width <= 0.0f32 || height <= 0.0f32 || image_viewer_active(ed) {
+    if width <= 0.0f32 || height <= 0.0f32 || image_viewer_active(ed) || markdown_preview_only_active(ed) {
         return false
     }
     let pw = preview_pane_width(ed, width)
@@ -847,7 +867,7 @@ pub fn preview_divider_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32)
 
 /// 按鼠标所在 x（分隔线中心）换算预览分栏比例并钳制。
 pub fn preview_split_ratio_for_x(ed: &Editor, x: f32, width: f32): f32 {
-    if width <= 0.0f32 || !ed.preview_visible {
+    if width <= 0.0f32 || !ed.preview_visible || markdown_preview_only_active(ed) {
         return ed.preview_split_ratio
     }
     let island = main_island_width(ed, width)
@@ -862,6 +882,9 @@ pub fn preview_split_ratio_for_x(ed: &Editor, x: f32, width: f32): f32 {
 
 /// 编辑区窗格右边界（窗口坐标；右岛右缘留 ISLAND_MARGIN，打开预览分栏时再扣预览宽度与分隔线）。
 pub fn editor_pane_right(ed: &Editor, width: f32): f32 {
+    if markdown_preview_only_active(ed) {
+        return editor_origin_x(ed)
+    }
     let mut right = width - ISLAND_MARGIN
     if right < 0.0f32 {
         right = 0.0f32
@@ -875,6 +898,9 @@ pub fn editor_pane_right(ed: &Editor, width: f32): f32 {
 
 /// 预览分栏左边界（窗口坐标）；未打开预览时返回 width。
 pub fn preview_pane_left(ed: &Editor, width: f32): f32 {
+    if markdown_preview_only_active(ed) {
+        return editor_origin_x(ed)
+    }
     let pw = preview_pane_width(ed, width)
     if pw > 0.0f32 {
         return editor_pane_right(ed, width) + SEP_WIDTH

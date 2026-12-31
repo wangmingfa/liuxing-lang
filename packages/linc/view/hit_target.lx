@@ -18,6 +18,8 @@ pub copy enum HitTarget {
     Tab(usize),
     TabClose(usize),
     NewTab,
+    /// Markdown 标签栏右上角视图按钮：0=编辑，1=编辑和预览，2=预览。
+    MarkdownView(i32),
     Sidebar(usize),
     ScmFile(usize),
     ScmCommit,

@@ -32,6 +32,9 @@ use lxui::segmented_slider::SegmentedSliderItem
 use lxui::theme::Theme
 use lxui::widget::Widget
 use @view::chrome::controls::CHROME_HOVER_FILES
+use @view::chrome::controls::CHROME_HOVER_MD_EDIT
+use @view::chrome::controls::CHROME_HOVER_MD_PREVIEW
+use @view::chrome::controls::CHROME_HOVER_MD_SPLIT
 use @view::chrome::controls::CHROME_HOVER_NEW_TAB
 use @view::chrome::controls::CHROME_HOVER_SCM
 use @view::chrome::controls::CHROME_HOVER_TOGGLE
@@ -48,6 +51,15 @@ use @view::chrome::controls::SIDEBAR_VIEW_SIZE
 use @view::chrome::controls::SIDEBAR_VIEW_SLIDER_KEY
 use @view::chrome::controls::SIDEBAR_VIEW_X
 use @view::chrome::tabs::tabs_left
+use @view::chrome::markdown_toolbar::MD_VIEW_GAP
+use @view::chrome::markdown_toolbar::MD_VIEW_ITEM_H
+use @view::chrome::markdown_toolbar::MD_VIEW_ITEM_W
+use @view::chrome::markdown_toolbar::MD_VIEW_PAD
+use @view::chrome::markdown_toolbar::MD_VIEW_SLIDER_KEY
+use @view::chrome::markdown_toolbar::markdown_toolbar_active
+use @view::chrome::markdown_toolbar::markdown_toolbar_left
+use @view::chrome::markdown_toolbar::markdown_toolbar_top
+use @view::chrome::markdown_toolbar::markdown_view_mode
 use @view::layout::CHROME_EVENT_H
 use @view::layout::chrome_center_y
 use @view::layout::sidebar_progress
@@ -62,6 +74,10 @@ fn build_chrome(ed: &Editor, theme: &Theme): Widget {
 }
 
 pub fn build_chrome_at(ed: &Editor, theme: &Theme, x_shift: f32): Widget {
+    return build_chrome_at_width(ed, theme, x_shift, 0.0f32)
+}
+
+pub fn build_chrome_at_width(ed: &Editor, theme: &Theme, x_shift: f32, width: f32): Widget {
     let mut kids: Vec<Widget> = Vec::new()
     // 侧栏折叠/展开按钮：侧栏展开时贴侧栏岛右上角，收起后移到第二层顶栏最左侧（标签栏最左端）。
     let toggle_hovered = ed.chrome_hover == CHROME_HOVER_TOGGLE
@@ -76,7 +92,9 @@ pub fn build_chrome_at(ed: &Editor, theme: &Theme, x_shift: f32): Widget {
     let labeled = ui_mode_is_labeled(ed.ui_mode)
     let toggle_w = chrome_toggle_w(ed)
     let toggle_label = if labeled { "侧栏" } else { "" }
-    kids.push(single(ui`<icon-text icon="${toggle_icon}" label="${toggle_label}" icon_size="${if labeled { 18.0f32 } else { CHROME_TOGGLE_ICON_SIZE }}" font_size="${ui_text_size(11.5f32)}" spacing="4" color="${toggle_color}" absolute left="${chrome_toggle_x(ed) + x_shift}" top="${toggle_top}" w="${toggle_w}" h="${CHROME_TOGGLE_H}" justify_center rounded="6" bg="${toggle_bg}"/>`))
+    kids.push(single(ui`
+        <icon-text icon="${toggle_icon}" label="${toggle_label}" icon_size="${if labeled { 18.0f32 } else { CHROME_TOGGLE_ICON_SIZE }}" font_size="${ui_text_size(11.5f32)}" spacing="4" color="${toggle_color}" absolute left="${chrome_toggle_x(ed) + x_shift}" top="${toggle_top}" w="${toggle_w}" h="${CHROME_TOGGLE_H}" justify_center rounded="6" bg="${toggle_bg}"/>
+    `))
 
     // 侧栏视图切换：参照 Winc 活动栏的图标组，用「文件 / Git」两个并排图标在 EXPLORER 与
     // Source Control 之间切换，贴侧栏左缘；图标组随侧栏展开进度淡入，窄于 0.86 时不画。
@@ -109,7 +127,9 @@ pub fn build_chrome_at(ed: &Editor, theme: &Theme, x_shift: f32): Widget {
         let item_w = sidebar_view_item_w(ed)
         let icon_size = if labeled { 17.0f32 } else { 15.0f32 }
         let font_size = if labeled { 11.0f32 } else { 13.0f32 }
-        kids.push(single(ui`<segmented-slider selected="${view_selected}" hover="${view_hover}" items="${view_items}" item_w="${item_w}" item_h="${SIDEBAR_VIEW_SIZE}" gap="${SIDEBAR_VIEW_GAP}" pad="${SIDEBAR_VIEW_PAD}" icon_size="${icon_size}" font_size="${font_size}" theme="${*theme}" absolute left="${group_left + x_shift}" top="${group_top}" key="${SIDEBAR_VIEW_SLIDER_KEY}"/>`))
+        kids.push(single(ui`
+            <segmented-slider selected="${view_selected}" hover="${view_hover}" items="${view_items}" item_w="${item_w}" item_h="${SIDEBAR_VIEW_SIZE}" gap="${SIDEBAR_VIEW_GAP}" pad="${SIDEBAR_VIEW_PAD}" icon_size="${icon_size}" font_size="${font_size}" theme="${*theme}" absolute left="${group_left + x_shift}" top="${group_top}" key="${SIDEBAR_VIEW_SLIDER_KEY}"/>
+        `))
     }
 
     // 标签栏复用公共控件 tab_bar.lx：与终端面板同一套自适应宽度、胶囊渲染与“+”按钮。
@@ -155,5 +175,29 @@ pub fn build_chrome_at(ed: &Editor, theme: &Theme, x_shift: f32): Widget {
         twi = twi + 1usize
     }
 
-    return single(ui`<container direction="stack" w_fill h="${CHROME_EVENT_H}" overflow_hidden>...${kids}</container>`)
+    // Markdown 标签栏右上角三态视图按钮：编辑 / 编辑和预览 / 预览（参照 WebStorm）。
+    // 复用 lxui segmented-slider 原生控件，选中态平铺高亮，悬停项随 ed.chrome_hover 联动。
+    if markdown_toolbar_active(ed) && width > 0.0f32 {
+        let transparent = Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32)
+        let mut md_items: Vec<SegmentedSliderItem> = Vec::new()
+        md_items.push(SegmentedSliderItem { icon: "edit", label: "", badge_color: transparent })
+        md_items.push(SegmentedSliderItem { icon: "split_view", label: "", badge_color: transparent })
+        md_items.push(SegmentedSliderItem { icon: "eye", label: "", badge_color: transparent })
+        let mut md_hover = -1i32
+        if ed.chrome_hover == CHROME_HOVER_MD_EDIT {
+            md_hover = 0i32
+        } else if ed.chrome_hover == CHROME_HOVER_MD_SPLIT {
+            md_hover = 1i32
+        } else if ed.chrome_hover == CHROME_HOVER_MD_PREVIEW {
+            md_hover = 2i32
+        }
+        let md_selected = markdown_view_mode(ed)
+        kids.push(single(ui`
+            <segmented-slider selected="${md_selected}" hover="${md_hover}" items="${md_items}" item_w="${MD_VIEW_ITEM_W}" item_h="${MD_VIEW_ITEM_H}" gap="${MD_VIEW_GAP}" pad="${MD_VIEW_PAD}" icon_size="14.5" font_size="12" theme="${*theme}" absolute left="${markdown_toolbar_left(ed, width) + x_shift}" top="${markdown_toolbar_top()}" key="${MD_VIEW_SLIDER_KEY}"/>
+        `))
+    }
+
+    return single(ui`
+        <container direction="stack" w_fill h="${CHROME_EVENT_H}" overflow_hidden>...${kids}</container>
+    `)
 }

@@ -1282,6 +1282,8 @@ pub struct Editor {
     pub plugin_action_hover_y: f32,
     /// M6 预览分栏：开关状态与当前文档的派生预览数据。
     pub preview_visible: bool,
+    /// Markdown 仅预览模式（隐藏编辑区，预览占满主岛）；由标签栏右上角三态按钮控制。
+    pub preview_only: bool,
     pub preview_doc: PreviewDoc,
     /// Markdown 预览滚动偏移（逻辑像素，0=顶部）与左右分栏比例（默认 0.5=各占主岛一半）。
     pub preview_scroll_px: f32,
@@ -2000,6 +2002,7 @@ impl Editor {
             plugin_action_hover_x: 0.0f32,
             plugin_action_hover_y: 0.0f32,
             preview_visible: false,
+            preview_only: false,
             preview_doc: empty_preview(),
             preview_scroll_px: 0.0f32,
             preview_split_ratio: 0.5f32,
@@ -8072,14 +8075,14 @@ impl Editor {
         return true
     }
 
-    /// 设置沉浸式顶栏/全局顶栏 hover 区域（0=无，1=折叠，2=+，3/4=文件/Git，5/6=项目/分支，7=运行，8=设置，9=诊断警告，10=只读）。
+    /// 设置沉浸式顶栏/全局顶栏 hover 区域（0=无，1=折叠，2=+，3/4=文件/Git，5/6=项目/分支，7=运行，8=设置，9=诊断警告，10=只读，11/12/13=Markdown 编辑/分栏/预览）。
     fn set_chrome_hover(&mut self, region: i32): bool {
         let mut next = region
         if next < 0i32 {
             next = 0i32
         }
-        if next > 10i32 {
-            next = 10i32
+        if next > 13i32 {
+            next = 13i32
         }
         if next == self.chrome_hover {
             return false
@@ -10307,6 +10310,7 @@ impl Editor {
             return false
         }
         self.preview_visible = !self.preview_visible
+        self.preview_only = false
         self.preview_sync_editor_line = -1i64
         self.preview_sync_editor_frac = 0.0f32
         if self.preview_visible {
@@ -10315,6 +10319,37 @@ impl Editor {
             self.status = "Preview: " + k
         } else {
             self.status = "Preview hidden"
+        }
+        return true
+    }
+
+    /// Markdown 三态视图切换：0=编辑，1=编辑和预览，2=预览（仅预览占满主岛）。
+    fn markdown_view_mode_action(&mut self, mode: i32): bool {
+        if !self.has_active() {
+            return false
+        }
+        let idx = self.workspace.active
+        if preview_kind_for_path(self.docs[idx].path) != PREVIEW_MARKDOWN {
+            return false
+        }
+        let want_visible = mode != 0i32
+        let want_only = mode == 2i32
+        if self.preview_visible == want_visible && self.preview_only == want_only {
+            return false
+        }
+        self.preview_visible = want_visible
+        self.preview_only = want_only
+        self.preview_sync_editor_line = -1i64
+        self.preview_sync_editor_frac = 0.0f32
+        if want_visible {
+            self.refresh_preview()
+            if want_only {
+                self.status = "Markdown: 预览"
+            } else {
+                self.status = "Markdown: 编辑和预览"
+            }
+        } else {
+            self.status = "Markdown: 编辑"
         }
         return true
     }
@@ -10715,6 +10750,15 @@ impl Editor {
         }
         if action == "preview_refresh" {
             return self.preview_refresh_action()
+        }
+        if action == "markdown_view_edit" {
+            return self.markdown_view_mode_action(0i32)
+        }
+        if action == "markdown_view_split" {
+            return self.markdown_view_mode_action(1i32)
+        }
+        if action == "markdown_view_preview" {
+            return self.markdown_view_mode_action(2i32)
         }
         return false
     }
