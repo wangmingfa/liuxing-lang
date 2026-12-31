@@ -1,8 +1,8 @@
-// 呈现（L0 送帧）——extern 声明 + C shim（macOS CGImage + CALayer 已实现，其余平台 stub）。
+// 呈现（L0 送帧）——extern 声明 + C shim（macOS 双缓冲 IOSurface 共享呈现、CGImage 回退，其余平台 stub）。
 
 /// 送一帧 RGBA8 像素到窗口。stride = width * 4。返回 0 成功，-1 未实现。
 /// data 借用：调用期间 GC 保活像素缓冲。
-/// macOS：CGBitmapContext → CGImage → CALayer contents（data 为 null 返回 -1）。
+/// macOS：整帧拷入窗口级双缓冲 IOSurface 作为 CALayer contents（全屏避免每帧 CGImage 上传）；不可用时回退 CGBitmapContext → CGImage（data 为 null 返回 -1）。
 /// TODO(linux): cairo_image_surface_create_for_data
 /// TODO(windows): StretchDIBits
 #[ffi(symbol = "lxpf_present_frame", borrow = ["window", "data"])]

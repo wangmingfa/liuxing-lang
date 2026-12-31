@@ -2,7 +2,8 @@
  * lxpf platform FFI shim —— L0 系统绑定（设计稿 §6 / L0 薄层）。
  *
  * macOS 实现：Objective-C runtime（objc_msgSend）+ CoreGraphics + CoreText。
- * 窗口用 NSWindow（titled），呈现用 CGImage + CALayer contents，
+ * 窗口用 NSWindow（titled），呈现优先用双缓冲 IOSurface + CALayer contents（全屏零整帧上传），
+ * IOSurface 不可用时回退 CGImage + CALayer contents，
  * 字体用 CTFont，事件中 nextEventMatchingMask 轮询。
  *
  * 踩坑：x86_64 上 objc_msgSend 调用会覆盖寄存器里的参数——
@@ -1029,6 +1030,20 @@ static inline CGRect lxpf_msg_rect(id obj, SEL sel) {
 #endif
 }
 
+/* 每窗口呈现缓存：全屏窗口每帧把整张 RGBA 位图包成 CGImage 再 setContents 时，
+ * CoreAnimation 会在主线程同步拷贝/上传几十 MB（2× Retina 5120×2880 实测约 43ms），
+ * 导致全屏滚动掉到 20fps 以下。IOSurface 作为 layer.contents 时 GPU 直接共享表面，
+ * 更新只需一次内存拷贝 + 极轻的 setContents（<0.2ms），因此按窗口尺寸维护双缓冲
+ * IOSurface：CPU 写后缓冲、提交给 CoreAnimation 的始终是不再改写的另一张，避免撕裂。 */
+typedef struct LxpfPresentCache {
+    void* surfaces[2];
+    int32_t width;
+    int32_t height;
+    int32_t stride;
+    int32_t front;
+    int32_t unavailable;
+} LxpfPresentCache;
+
 /* 每个原生窗口一份独立上下文（多窗口支持）。g_cur 指向当前正在处理的窗口，
  * 下面用宏保留旧的单窗口字段名，避免大范围改写现有逻辑；所有跨窗口入口先
  * 调用 lxpf_select_window() 切换到目标窗口。 */
@@ -1072,6 +1087,7 @@ typedef struct LxpfWinState {
     int32_t ignores_mouse;
     int32_t attached_to_parent;
     int32_t hidden_on_deactivate;
+    LxpfPresentCache present;
 } LxpfWinState;
 static LxpfWinState g_win_states[LXPF_MAX_WINDOWS];
 static int32_t g_win_state_count = 0;
@@ -1126,10 +1142,113 @@ static LxpfWinState* lxpf_register_window(void* window, int32_t is_main) {
     return st;
 }
 
+/* IOSurface 通过 dlopen/dlsym 动态加载：platform.c 被多个示例/包的 lx.toml 直接编译，
+ * 避免要求所有包额外链接 -framework IOSurface（老系统或非 macOS SDK 缺失时自动回退 CGImage）。 */
+typedef void* (*lxpf_iosurface_create_fn)(CFDictionaryRef);
+typedef int32_t (*lxpf_iosurface_lock_fn)(void*, uint32_t, uint32_t*);
+typedef int32_t (*lxpf_iosurface_unlock_fn)(void*, uint32_t, uint32_t*);
+typedef void* (*lxpf_iosurface_base_fn)(void*);
+typedef size_t (*lxpf_iosurface_bpr_fn)(void*);
+static int32_t g_iosurface_loaded = 0;
+static int32_t g_iosurface_ok = 0;
+static lxpf_iosurface_create_fn g_iosurface_create = NULL;
+static lxpf_iosurface_lock_fn g_iosurface_lock = NULL;
+static lxpf_iosurface_unlock_fn g_iosurface_unlock = NULL;
+static lxpf_iosurface_base_fn g_iosurface_base = NULL;
+static lxpf_iosurface_bpr_fn g_iosurface_bpr = NULL;
+
+static int32_t lxpf_iosurface_load(void) {
+    if (g_iosurface_loaded) return g_iosurface_ok;
+    g_iosurface_loaded = 1;
+    void* lib = dlopen("/System/Library/Frameworks/IOSurface.framework/IOSurface", RTLD_LAZY | RTLD_LOCAL);
+    if (!lib) return 0;
+    g_iosurface_create = (lxpf_iosurface_create_fn)dlsym(lib, "IOSurfaceCreate");
+    g_iosurface_lock = (lxpf_iosurface_lock_fn)dlsym(lib, "IOSurfaceLock");
+    g_iosurface_unlock = (lxpf_iosurface_unlock_fn)dlsym(lib, "IOSurfaceUnlock");
+    g_iosurface_base = (lxpf_iosurface_base_fn)dlsym(lib, "IOSurfaceGetBaseAddress");
+    g_iosurface_bpr = (lxpf_iosurface_bpr_fn)dlsym(lib, "IOSurfaceGetBytesPerRow");
+    if (!g_iosurface_create || !g_iosurface_lock || !g_iosurface_unlock || !g_iosurface_base || !g_iosurface_bpr) {
+        return 0;
+    }
+    g_iosurface_ok = 1;
+    return 1;
+}
+
+static void lxpf_present_cache_free(LxpfWinState* st) {
+    if (!st) return;
+    if (st->window) {
+        id contentView = ((id(*)(id, SEL))objc_msgSend)((id)st->window, sel_registerName("contentView"));
+        id layer = contentView ? ((id(*)(id, SEL))objc_msgSend)(contentView, sel_registerName("layer")) : NULL;
+        if (layer) {
+            ((void(*)(id, SEL, id))objc_msgSend)(layer, sel_registerName("setContents:"), NULL);
+        }
+    }
+    int32_t i = 0;
+    while (i < 2) {
+        if (st->present.surfaces[i]) {
+            CFRelease(st->present.surfaces[i]);
+            st->present.surfaces[i] = NULL;
+        }
+        i++;
+    }
+    st->present.width = 0;
+    st->present.height = 0;
+    st->present.stride = 0;
+    st->present.front = -1;
+}
+
+static void lxpf_present_cache_init(LxpfWinState* st, int32_t width, int32_t height, int32_t stride) {
+    if (!st || width <= 0 || height <= 0 || stride < width * 4) return;
+    if (st->present.unavailable) return;
+    if (!lxpf_iosurface_load()) {
+        st->present.unavailable = 1;
+        return;
+    }
+    if (st->present.width == width && st->present.height == height && st->present.stride == stride && st->present.surfaces[0] && st->present.surfaces[1]) {
+        return;
+    }
+    lxpf_present_cache_free(st);
+    CFNumberRef wnum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &width);
+    CFNumberRef hnum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &height);
+    int32_t bpe = 4;
+    int32_t fmt = 0x52474241; /* 'RGBA'，与 lxui 位图内存字节序一致 */
+    int64_t alloc = (int64_t)stride * (int64_t)height;
+    CFNumberRef bpenum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &bpe);
+    CFNumberRef fmtnum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &fmt);
+    CFNumberRef stridenum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &stride);
+    CFNumberRef allocnum = CFNumberCreate(kCFAllocatorDefault, kCFNumberLongLongType, &alloc);
+    const void* keys[6] = {
+        CFSTR("IOSurfaceWidth"), CFSTR("IOSurfaceHeight"), CFSTR("IOSurfaceBytesPerElement"),
+        CFSTR("IOSurfaceBytesPerRow"), CFSTR("IOSurfacePixelFormat"), CFSTR("IOSurfaceAllocSize")
+    };
+    const void* vals[6] = { wnum, hnum, bpenum, stridenum, fmtnum, allocnum };
+    CFDictionaryRef props = CFDictionaryCreate(kCFAllocatorDefault, keys, vals, 6, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    int32_t i = 0;
+    while (i < 2) {
+        st->present.surfaces[i] = props ? g_iosurface_create(props) : NULL;
+        if (!st->present.surfaces[i]) {
+            st->present.unavailable = 1;
+            break;
+        }
+        i++;
+    }
+    if (props) CFRelease(props);
+    CFRelease(wnum); CFRelease(hnum); CFRelease(bpenum); CFRelease(stridenum); CFRelease(fmtnum); CFRelease(allocnum);
+    if (st->present.unavailable) {
+        lxpf_present_cache_free(st);
+        return;
+    }
+    st->present.width = width;
+    st->present.height = height;
+    st->present.stride = stride;
+    st->present.front = -1;
+}
+
 static void lxpf_release_state(void* window) {
     int32_t i = 0;
     while (i < g_win_state_count) {
         if (g_win_states[i].window == window) {
+            lxpf_present_cache_free(&g_win_states[i]);
             int32_t j = i;
             while (j + 1 < g_win_state_count) {
                 g_win_states[j] = g_win_states[j + 1];
@@ -3891,8 +4010,56 @@ static void lxpf_clear_region_layers(id layer) {
 int32_t lxpf_present_frame(void* window, const uint8_t* data,
                           int32_t width, int32_t height, int32_t stride) {
 #ifdef __APPLE__
-    if (!window || !data || width <= 0 || height <= 0) return -1;
+    if (!window || !data || width <= 0 || height <= 0 || stride < width * 4) return -1;
     int32_t w = width, h = height, s = stride;
+    SEL sel_contentView = sel_registerName("contentView");
+    id contentView = ((id(*)(id, SEL))objc_msgSend)((id)window, sel_contentView);
+    id layer = NULL;
+    if (contentView) {
+        ((void(*)(id, SEL, BOOL))objc_msgSend)(contentView, sel_registerName("setWantsLayer:"), 1);
+        layer = ((id(*)(id, SEL))objc_msgSend)(contentView, sel_registerName("layer"));
+    }
+    /* 快路径：整帧 RGBA 拷入按窗口尺寸缓存的双缓冲 IOSurface，作为 layer.contents 交给
+     * CoreAnimation 共享，避免每帧重新创建/上传整张 CGImage（全屏 5120×2880 约 43ms）。
+     * 仅当窗口有注册状态、IOSurface 可用且尺寸匹配时启用；否则回退原有 CGImage 路径。 */
+    LxpfWinState* st = lxpf_find_state(window);
+    if (layer && st) {
+        lxpf_present_cache_init(st, w, h, s);
+        if (st->present.surfaces[0] && st->present.surfaces[1] &&
+            st->present.width == w && st->present.height == h && st->present.stride == s) {
+            int32_t next = st->present.front < 0 ? 0 : (st->present.front ^ 1);
+            void* surface = st->present.surfaces[next];
+            int32_t lock_rc = g_iosurface_lock(surface, 0, NULL);
+            if (lock_rc == 0) {
+                void* dst = g_iosurface_base(surface);
+                size_t bpr = g_iosurface_bpr(surface);
+                if (dst && bpr >= (size_t)w * 4) {
+                    if (bpr == (size_t)s) {
+                        memcpy(dst, data, (size_t)s * (size_t)h);
+                    } else {
+                        int32_t row = 0;
+                        while (row < h) {
+                            memcpy((uint8_t*)dst + (size_t)row * bpr,
+                                   data + (size_t)row * (size_t)s, (size_t)w * 4);
+                            row++;
+                        }
+                    }
+                    g_iosurface_unlock(surface, 0, NULL);
+                    st->present.front = next;
+                    lxpf_clear_region_layers(layer);
+                    double scale = ((double(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("backingScaleFactor"));
+                    if (scale <= 0.0) scale = 1.0;
+                    ((void(*)(id, SEL, double))objc_msgSend)(layer, sel_registerName("setContentsScale:"), scale);
+                    Class strClass = objc_getClass("NSString");
+                    id gravity = ((id(*)(Class, SEL, const char*))objc_msgSend)(strClass, sel_registerName("stringWithUTF8String:"), "resize");
+                    ((void(*)(id, SEL, id))objc_msgSend)(layer, sel_registerName("setContentsGravity:"), gravity);
+                    ((void(*)(id, SEL, void*))objc_msgSend)(layer, sel_registerName("setContents:"), surface);
+                    return 0;
+                }
+                g_iosurface_unlock(surface, 0, NULL);
+            }
+        }
+    }
     // 用窗口自身的色彩空间创建位图，避免 CoreAnimation 在提交时对整张 9MB 位图做 ICC/vImage 色彩转换。
     CGColorSpaceRef colorSpace = NULL;
     int32_t color_owned = 0;
@@ -3918,12 +4085,7 @@ int32_t lxpf_present_frame(void* window, const uint8_t* data,
         return -1;
     }
 
-    SEL sel_contentView = sel_registerName("contentView");
-    id contentView = ((id(*)(id, SEL))objc_msgSend)((id)window, sel_contentView);
-    SEL sel_setWantsLayer = sel_registerName("setWantsLayer:");
-    ((void(*)(id, SEL, BOOL))objc_msgSend)(contentView, sel_setWantsLayer, 1);
-    SEL sel_layer = sel_registerName("layer");
-    id layer = ((id(*)(id, SEL))objc_msgSend)(contentView, sel_layer);
+    ((void(*)(id, SEL, BOOL))objc_msgSend)(contentView, sel_registerName("setWantsLayer:"), 1);
     if (layer) {
         lxpf_clear_region_layers(layer);
         double scale = ((double(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("backingScaleFactor"));

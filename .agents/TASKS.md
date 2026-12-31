@@ -15,6 +15,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| Linc 全屏滚动卡顿：`lxpf_present_frame` 新增窗口级双缓冲 IOSurface 快路径（dlopen IOSurface、RGBA 表面共享给 `CALayer.contents`，尺寸变化重建、失败回退 CGImage、窗口销毁释放），避免 Retina 全屏每帧 CGImage 上传约 43ms；2560×1327@2x 大窗口注入 60Hz 滚轮 HUD 61 FPS；补踩坑文档并跑 platform_ffi 快检 | wangmingfa | `perf/linc-fullscreen-scroll` | 12-31 | `packages/lxpf/ffi/platform.c`、`packages/lxpf/present.lx`、`docs/pitfalls/linc-fullscreen-scroll-iosurface-v1.md` |
 | Linc 安装脚本兼容运行中：`install-macos.sh` 检测 `/Applications/Linc.app` 进程，经 bundle id 发送标准 quit 并等待约 5 秒；未退出则取消安装保留旧版，退出后原子替换并重新打开；支持 `LINC_INSTALL_DST` 测试目标；补未运行/等待退出/拒绝退出三场景验证与 24.build 说明 | wangmingfa | `fix/linc-install-running` | 12-31 | `packages/linc/scripts/install-macos.sh`、`docs/tutorial/24.build.md` |
 | `lx build` 构建后钩子：`lx.toml` 支持 `[hooks] post_build` 与 `[hooks.post_build]`（default/macos/windows/linux），编译及打包成功后按宿主 OS 执行 argv 命令，传 `LX_BUILD_*`/`LX_BUNDLE_*` 环境变量，支持 `--no-hooks`、`--no-bundle` 跳过与 `LX0415` 失败诊断；同步单测、bundle_cli、24.build、SPEC、参考手册 | wangmingfa | `feat/build-post-hook` | 12-31 | `crates/lx/src/manifest.rs`、`crates/lx/src/main.rs`、`crates/lx-bundle/src/lib.rs`、`crates/lx/tests/bundle_cli.rs` |
 | Linc 内存诊断模式与重启：设置 → 调试「内存诊断模式」开关持久化到用户配置 `memory_inspect`，切换后重启提示（立即重启/稍后）；启动时读取配置调用 LX 内建 `inspect_enable()`，仅实际启用时右上角显示警告图标（hover 提示性能影响，点击弹窗可关闭并重启）；新增 `lxpf::process::proc_restart_self` 重启进程，运行时内建 `inspect_enable/inspect_active` 累计分配并在退出输出摘要；`interaction_check::check_memory_inspect_mode` 覆盖配置/命中/弹窗/HUD 让位/渲染 | wangmingfa | `feat/linc-memory-inspect-restart` | 12-31 | 本提交 |
