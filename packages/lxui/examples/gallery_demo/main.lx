@@ -112,7 +112,7 @@ const SIDEBAR_W: f32 = 268.0f32
 /// 示例代码区 lxui 代码编辑器控件的命中 key（不是按钮，用于布局后刷新滚动/选择交互矩形）。
 const CODE_EDITOR_KEY: u64 = 64100u64
 /// 示例代码区最大可视高度；超出后由内建滚动条滚动。
-const CODE_EDITOR_MAX_H: f32 = 220.0f32
+const CODE_EDITOR_MAX_H: f32 = 420.0f32
 
 let mut gallery_code_ed: CodeEditorInteraction? = None
 let mut gallery_code_ed_id: str = ""
