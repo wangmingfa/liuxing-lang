@@ -2559,7 +2559,7 @@ PROGRESS 293 引入 `glyph_scaled_cache` 时键只有（码点, 目标字号桶�
 
 用户反馈 Linc 里图标+文字反复出现垂直不齐，希望 lxui 提供专用控件并把 Linc 全部替换过去。
 
-- **新增控件（`packages/lxui/icon_text.lx`）**：`icon_text(icon, label, icon_size, font_size, color, icon_color, spacing, font_semibold)` 返回自适应水平行 Widget；图标与文字同行居中，标签顶部补 `ICON_TEXT_LABEL_TOP_PAD=2pt`（居中后文字净下移 1pt 吸收中文墨迹偏上）；`icon` 为空退化纯文字、`label` 为空退化纯图标；`icon_size/font_size <= 0` 回退默认 16/12，`spacing` 默认 4。
+- **新增控件（`packages/lxui/icon_text.lx`）**：`icon_text(icon, label, icon_size, font_size, color, icon_color, spacing, font_semibold)` 返回自适应水平行 Widget；图标与文字同行居中，标签顶部补 `ICON_TEXT_LABEL_TOP_PAD=3.5pt`（13pt 下居中后文字净下移约 1.75pt，吸收中文行框墨迹重心偏上，使文字视觉中心与图标/按钮中心一致）；`icon` 为空退化纯文字、`label` 为空退化纯图标；`icon_size/font_size <= 0` 回退默认 16/12，`spacing` 默认 4。
 - **图标源头居中（`packages/lxui/icons.lx`）**：`lock` 路径在 24×24 视图框内墨迹下探到 y=22（几何中心 13 比 12 低 1 单位），且下半截锁身墨迹重于上半截锁梁；已在图标路径源头将整套 y 坐标统一上移 2.4 单位，等效于原先 18pt 上移 1.8pt / 12pt 上移 1.2pt 的视觉居中结果。`icon_text` 不再按图标名维护特例偏移，所有使用 `lock` 的入口（图文按钮、独立图标、文件图标）同步受益；`icon_offset_x/y` 仅保留为调用方个别场景的手动微调。
 - **手动微调**：`icon_text(..., icon_offset_x, icon_offset_y)` 与 `<icon-text icon_offset_x="..." icon_offset_y="...">` 支持在默认自动视觉居中的基线上手动平移图标（逻辑像素，默认 0 保持自动居中）；增量只作用于图标节点，不改变标签位置和整行布局。通用样式 `offset_x`/`offset_y` 仍用于移动整个控件。
 - **DSL 绑定（`packages/lxui/dsl.lx::icon_text`）**：`<icon-text>` 标签支持 `icon/label/content/icon_size/font_size/spacing/icon_offset_x/icon_offset_y/color/icon_color/font_semibold` 与 `w/h/w_fill/h_fill/bg/rounded/p/pl/pr/justify_center/items_center/absolute/left/top/right/offset_x/offset_y/justify_self_center/overflow_hidden/style` 通用属性；标签总数 95 → 96（gallery 条目同步 95 → 96）。

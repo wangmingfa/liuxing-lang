@@ -46,7 +46,7 @@ fn main() {
     check(near(tl.rect_of(1).y, tu.rect_of(1).y), "icon layout baseline independent of glyph name")
     check(near(tu.rect_of(2).x - (tu.rect_of(1).x + tu.rect_of(1).width), 4.0f32), "spacing 4 between icon and label")
     check(tl.rect_of(2).x > tl.rect_of(1).x, "label after icon")
-    // 文字框顶部补 2pt：文字框高比同字号普通文本多 2pt 的逻辑由 pt 样式保证，可直接查布局高度差。
+    // 文字框顶部补 ICON_TEXT_LABEL_TOP_PAD：文字框高比同字号普通文本多出的顶部内边距由 pt 样式保证，可直接查布局位置差。
     let label_only = single(ui`
         <icon-text label="只读" font_size="13" color="${fg}"/>
     `)
