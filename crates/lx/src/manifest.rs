@@ -294,6 +294,21 @@ pub fn validate_const_key(key: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 可由命令行 / 环境覆盖的元数据内置变量：只作用于入口包，依赖包仍取各自 `lx.toml`。
+pub fn is_overridable_builtin_key(key: &str) -> bool {
+    matches!(key, "PKG_VERSION" | "PKG_NAME")
+}
+
+/// 内置元数据覆盖值永远按字符串处理（如 `-D PKG_VERSION=12345` 仍是 `"12345"`）。
+fn parse_builtin_override(raw: &str) -> ConstValue {
+    let t = raw.trim();
+    if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
+        ConstValue::Str(t[1..t.len() - 1].to_string())
+    } else {
+        ConstValue::Str(t.to_string())
+    }
+}
+
 /// 命令行 `-D` / 环境 `LX_DEFINE_<KEY>` 的值类型推断：
 /// 双引号包起来 → 字符串（保留原样）；裸 `true`/`false` → 布尔；裸整数 → `i64`；其余 → 字符串。
 pub fn parse_define_value(raw: &str) -> ConstValue {
@@ -320,18 +335,24 @@ pub fn parse_global_define(spec: &str) -> Result<(String, ConstValue), String> {
         ));
     };
     let key = k.trim().to_string();
+    if is_overridable_builtin_key(&key) {
+        return Ok((key, parse_builtin_override(v)));
+    }
     validate_const_key(&key)?;
     Ok((key, parse_define_value(v)))
 }
 
-/// 环境变量 `LX_DEFINE_<KEY>=VALUE` 提供的全局编译期变量（非法/内置名直接忽略，由命令行覆盖）。
+/// 环境变量 `LX_DEFINE_<KEY>=VALUE` 提供的全局编译期变量（非法/不可覆盖内置名直接忽略，由命令行覆盖）。
+/// `PKG_VERSION` / `PKG_NAME` 也允许（按字符串、只作用于入口包）。
 pub fn env_defines() -> BTreeMap<String, ConstValue> {
     let mut out = BTreeMap::new();
     for (name, value) in std::env::vars() {
         let Some(key) = name.strip_prefix("LX_DEFINE_") else {
             continue;
         };
-        if validate_const_key(key).is_ok() {
+        if is_overridable_builtin_key(key) {
+            out.insert(key.to_string(), parse_builtin_override(&value));
+        } else if validate_const_key(key).is_ok() {
             out.insert(key.to_string(), parse_define_value(&value));
         }
     }

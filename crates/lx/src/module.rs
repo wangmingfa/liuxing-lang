@@ -1225,11 +1225,29 @@ fn collect_const_refs(src: &str, out: &mut Vec<(String, Span)>) {
 
 /// 按 `LX_<KEY>` 解析当前包的一个编译期变量；`None` 表示不是已定义的编译期变量
 /// （留给后续语义检查，比如用户自己定义的同名常量或真正的未定义标识符）。
+fn override_as_str(v: &ConstValue) -> String {
+    match v {
+        ConstValue::Str(s) => s.clone(),
+        ConstValue::Int(n) => n.to_string(),
+        ConstValue::Bool(b) => b.to_string(),
+    }
+}
+
 fn resolve_compile_const(
     node: &crate::manifest::PkgNode,
     graph: &PackageGraph,
     key: &str,
+    is_root: bool,
 ) -> Option<Result<ConstValue, String>> {
+    // `-D PKG_VERSION=...` / `LX_DEFINE_PKG_VERSION` 只覆盖入口包（pkgs[0]）的版本元数据，
+    // 依赖包的 `LX_PKG_VERSION` 仍取各自 `lx.toml`；见 docs/tutorial/03.variables.md §3.5.1。
+    if is_root {
+        if (key == "PKG_VERSION" || key == "PKG_NAME")
+            && let Some(v) = graph.global_defs.get(key)
+        {
+            return Some(Ok(ConstValue::Str(override_as_str(v))));
+        }
+    }
     if key == "PKG_VERSION" {
         return Some(match &node.version {
             Some(v) => Ok(ConstValue::Str(v.to_string())),
@@ -1262,6 +1280,18 @@ fn resolve_compile_const(
         .and_then(|m| m.get(key))
         .or_else(|| node.consts.get(key));
     if let Some(rule) = rule {
+        // 入口包里 `{ pkg = "version" / "name" }` 跟随命令行/环境的同名内置覆盖
+        if is_root {
+            if let crate::manifest::ConstRule::Pkg { field } = rule {
+                let builtin_key = match field {
+                    crate::manifest::PkgField::Version => "PKG_VERSION",
+                    crate::manifest::PkgField::Name => "PKG_NAME",
+                };
+                if let Some(v) = graph.global_defs.get(builtin_key) {
+                    return Some(Ok(ConstValue::Str(override_as_str(v))));
+                }
+            }
+        }
         return Some(rule.eval(node));
     }
     // 只在别的 OS 小节里定义，当前目标没有默认值：给出比「未定义标识符」更明确的诊断
@@ -1348,7 +1378,7 @@ fn inject_compile_consts(
             let Some(key) = name.strip_prefix(CONST_PREFIX) else {
                 continue;
             };
-            match resolve_compile_const(node, graph, key) {
+            match resolve_compile_const(node, graph, key, node_idx == 0) {
                 None => {}
                 Some(Err(why)) => {
                     return Err(ModuleError::new(

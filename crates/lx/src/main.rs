@@ -227,6 +227,8 @@ lx — Liuxing 编译器（流星）
         --cc <编译器>     覆盖 CC 环境变量（交叉编译器前缀，如 aarch64-linux-gnu-gcc）
         -D KEY=VALUE     设置编译期变量 `LX_KEY`（也可 --define KEY=VALUE / --define=KEY=VALUE；可重复）
                          值推断：裸 true/false → bool、裸整数 → i64、其余 → str；覆盖 lx.toml [consts] 与 LX_DEFINE_*
+                         `-D PKG_VERSION=v1.2.3` / `-D PKG_NAME=...` 可覆盖入口包的 `LX_PKG_VERSION` / `LX_PKG_NAME`
+                         及 `{ pkg = \"version\" / \"name\" }`（恒按 str，依赖包仍取各自 lx.toml；OS/ARCH/TARGET 不可覆盖）
   run   [<文件|包目录>...] [-D KEY=VALUE]... [--split] [--bin <名字>] [--target <os-arch>] [--sysroot <路径>] [--cc <编译器>]
         生成 C99 → 调用 cc 编译到临时目录 → 运行 → 清理，透传程序退出码
         --split          按模块分别编译成 .o 再链接
@@ -301,7 +303,8 @@ lx — Liuxing 编译器（流星）
 环境变量：
   CC                 指定 C 编译器（默认 cc，macOS 上即 clang）；build/run 的 --cc 可覆盖
   LX_TARGET          目标平台（os / os-arch，别名 darwin→macos、win32→windows）；低于 --target；决定 LX_OS/LX_ARCH/LX_TARGET 与 [consts.<os>]
-  LX_DEFINE_<KEY>    全局编译期变量（源码里写 `LX_<KEY>`）；低于命令行 -D，高于 lx.toml [consts]
+  LX_DEFINE_<KEY>    全局编译期变量（源码里写 `LX_<KEY>`）；低于命令行 -D，高于 lx.toml [consts]；
+                     `LX_DEFINE_PKG_VERSION` / `LX_DEFINE_PKG_NAME` 同样可覆盖入口包元数据（仍按字符串）
   LX_OPT_LEVEL       生成 C 的 cc 优化级别 0/1/2/3/s（默认取 lx.toml [build] opt_level，未配则 1；白名单，乱填回退 1；环境变量优先）
   LX_JOBS            多文件检查/文档块/测试/构建并行度（默认 CPU 核数的 1/3，最小 1；1 = 串行）
   LX_CACHE_ROOT      所有缓存的统一根目录（默认 $XDG_CACHE_HOME/lx 或 ~/.cache/lx；与 cargo target-dir 解耦）
