@@ -571,6 +571,7 @@ use linc::view::chrome::global_bar::global_bar_branch_text
 use linc::view::chrome::global_bar::global_bar_chip_hit
 use linc::view::chrome::global_bar::global_bar_chip_rects
 use linc::view::chrome::global_bar::GLOBAL_CHIP_TOP
+use linc::view::chrome::global_bar::GLOBAL_PROJECT_X_FULLSCREEN
 use linc::view::chrome::global_bar::global_bar_project_text
 use linc::view::layout::CHROME_H
 use linc::view::layout::GLOBAL_BAR_CENTER_Y
@@ -4573,6 +4574,25 @@ fn check_lsp_editor_integration() {
     let cur = ed.docs[ed.workspace.active].selection.cursor
     assert(cur.line == 1usize && cur.col == 2usize)
     assert(ed.status.contains("Definition:"))
+
+    // 语义跳转视口定位：长文件中目标行应滚动到视口垂直居中，而不是贴在最底行。
+    let nav_path = "/tmp/linc_lsp_nav_center_" + stamp + ".lx"
+    let mut nav_text = ""
+    let mut nk = 0usize
+    while nk < 60usize {
+        nav_text = nav_text + "line " + to_string(nk as i64) + "\n"
+        nk = nk + 1usize
+    }
+    write_text(nav_path, nav_text) or { let _ = e; panic("unexpected error") }
+    {}
+    let mut nav_ed = Editor::new(".")
+    let _ = nav_ed.set_viewport_lines(20usize)
+    let nav_json = "{\"result\":{\"uri\":\"file://" + nav_path + "\",\"range\":{\"start\":{\"line\":40,\"character\":0},\"end\":{\"line\":40,\"character\":1}}}}"
+    let nav_resp = parse(nav_json) or { let _ = e; panic("unexpected error") }
+    assert(nav_ed.lsp_apply_definition(&nav_resp))
+    let nav_cur = nav_ed.docs[nav_ed.workspace.active].selection.cursor
+    assert(nav_cur.line == 40usize)
+    assert(nav_ed.viewport_top == 30usize && nav_ed.viewport_frac_px == 0.0f32)
 
     // 关闭目标标签：同步表移除并发送 didClose。
     let _ = ed.close_active()
@@ -9624,6 +9644,19 @@ fn check_global_bar() {
     let r = global_bar_chip_rects(&ed)
     assert(r.0 == 72.0f32 && r.2 >= 56.0f32 && r.2 <= 220.0f32)
     assert(r.3 >= r.0 + r.2 + 10.0f32 && r.5 >= 56.0f32 && r.5 <= 320.0f32)
+    // macOS 原生全屏隐藏交通灯：项目/分支胶囊整体左移回收留白，命中/悬停同步跟随。
+    let mut fs_ed = Editor::new("/tmp")
+    fs_ed.window_fullscreen = true
+    let fs_r = global_bar_chip_rects(&fs_ed)
+    assert(fs_r.0 == GLOBAL_PROJECT_X_FULLSCREEN && fs_r.0 == 12.0f32)
+    assert(fs_r.0 < r.0 && fs_r.3 < r.3)
+    let fs_proj_cx = fs_r.0 + fs_r.2 * 0.5f32
+    let fs_branch_cx = fs_r.3 + fs_r.5 * 0.5f32
+    assert(global_bar_chip_hit(&fs_ed, fs_proj_cx, GLOBAL_BAR_CENTER_Y) == 1i32)
+    assert(global_bar_chip_hit(&fs_ed, fs_branch_cx, GLOBAL_BAR_CENTER_Y) == 2i32)
+    assert(chrome_hover_at(&fs_ed, fs_proj_cx, GLOBAL_BAR_CENTER_Y) == CHROME_HOVER_GLOBAL_PROJECT)
+    assert(chrome_hover_at(&fs_ed, fs_branch_cx, GLOBAL_BAR_CENTER_Y) == CHROME_HOVER_GLOBAL_BRANCH)
+    assert(!chrome_drag_at(&fs_ed, fs_proj_cx, GLOBAL_BAR_CENTER_Y, 1200.0f32))
 
     // 分支 ahead/behind 解析：本地分支相对 upstream 的待 push / 待 pull 数量，
     // 最近分支沿用同本地分支的 ahead/behind，无 upstream 的分支保持 0。

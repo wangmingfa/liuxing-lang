@@ -987,6 +987,8 @@ pub struct Editor {
     pub cursor_blink_on: bool,
     /// 应用是否在前台且本窗口为 key window（`app.lx` 每轮用 lxpf 查询同步）。
     pub window_active: bool,
+    /// 主窗口是否处于 macOS 原生全屏：全屏隐藏交通灯，顶栏项目/分支胶囊左移回收留白。
+    pub window_fullscreen: bool,
     /// 键盘焦点是否在编辑区：点击编辑区或编辑类按键恢复 true，点击侧栏/终端转 false。
     pub editor_focused: bool,
     pub clipboard: str,
@@ -1810,6 +1812,7 @@ impl Editor {
             h_scroll_x: 0i32,
             cursor_blink_on: true,
             window_active: true,
+            window_fullscreen: false,
             editor_focused: true,
             clipboard: "",
             status: "",
@@ -8299,6 +8302,27 @@ impl Editor {
         }
     }
 
+    /// 语义跳转（定义/诊断/符号）后把目标行滚到视口垂直居中，避免贴在最底行。
+    fn center_cursor_visible(&mut self) {
+        if !self.has_active() {
+            self.viewport_top = 0usize
+            self.viewport_frac_px = 0.0f32
+            return
+        }
+        let idx = self.workspace.active
+        let cur_line = self.docs[idx].selection.cursor.line
+        let h = if self.viewport_lines == 0usize { 1usize } else { self.viewport_lines }
+        let lines = self.docs[idx].line_count()
+        let half = h / 2usize
+        let mut top = if cur_line > half { cur_line - half } else { 0usize }
+        let max_top = if lines > h { lines - h } else { 0usize }
+        if top > max_top {
+            top = max_top
+        }
+        self.viewport_top = top
+        self.viewport_frac_px = 0.0f32
+    }
+
     /// 设置侧栏滚动偏移（逻辑像素），夹在 `0..=max_scroll`。
     fn set_sidebar_scroll(&mut self, offset: i32, max_scroll: i32): bool {
         let mut next = offset
@@ -12374,9 +12398,7 @@ impl Editor {
                 let line_text = self.docs[di].buffer.line(line_idx)
                 let cp = cp_col_from_utf16(line_text, ch)
                 self.docs[di].set_caret(Position::new(line_idx, cp))
-                self.viewport_top = 0usize
-                self.viewport_frac_px = 0.0f32
-                self.ensure_cursor_visible()
+                self.center_cursor_visible()
                 self.status = "Definition: " + @workspace::short_name(path) + ":" + to_string(line + 1i64) + ":" + to_string(ch + 1i64)
             }
             return true
@@ -12407,9 +12429,7 @@ impl Editor {
             let line_text = self.docs[di].buffer.line(line_idx)
             let cp = cp_col_from_utf16(line_text, character)
             self.docs[di].set_caret(Position::new(line_idx, cp))
-            self.viewport_top = 0usize
-            self.viewport_frac_px = 0.0f32
-            self.ensure_cursor_visible()
+            self.center_cursor_visible()
             self.status = "Diagnostic " + to_string(index) + "/" + to_string(total) + ": " + message
         }
         return true
@@ -12531,9 +12551,7 @@ impl Editor {
             let line_text = self.docs[di].buffer.line(line_idx)
             let cp = cp_col_from_utf16(line_text, sym.character)
             self.docs[di].set_caret(Position::new(line_idx, cp))
-            self.viewport_top = 0usize
-            self.viewport_frac_px = 0.0f32
-            self.ensure_cursor_visible()
+            self.center_cursor_visible()
             self.status = "Symbol: " + sym.name
         }
         return true
