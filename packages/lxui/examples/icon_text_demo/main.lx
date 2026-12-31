@@ -5,7 +5,6 @@
 use lxui::color::Color
 use lxui::dsl::icon_text
 use lxui::dsl::single
-use lxui::icons::icon_optical_offset_y
 use lxui::layout::layout_widget
 use lxui::paint::render_widget
 use lxui::theme::Theme
@@ -33,12 +32,8 @@ fn main() {
     let fg = theme.foreground
     let accent = theme.accent
 
-    // 1. 图标光学校正集中在图标库：lock 兼顾包围盒偏下与下半锁身墨迹更重，合计上移 0.1*边长；其他图标默认不偏。
-    check(icon_optical_offset_y("lock", 18.0f32) < - 1.79f32 && icon_optical_offset_y("lock", 18.0f32) > - 1.81f32, "lock optical offset")
-    check(icon_optical_offset_y("lock", 12.0f32) < - 1.19f32 && icon_optical_offset_y("lock", 12.0f32) > - 1.21f32, "lock optical offset at 12")
-    check(icon_optical_offset_y("gear", 18.0f32) == 0.0f32, "gear no optical offset")
-
-    // 2. 图标+文字：DSL 标签构建容器行（根 0 + 图标 1 + 文字 2），图标按视觉中心上移。
+    // 1. lock 图标的视觉居中已在 icons 路径源头修正，控件层不再按图标名做特例偏移。
+    // 2. 图标+文字：DSL 标签构建容器行（根 0 + 图标 1 + 文字 2），lock 与 unlock 使用同一布局基准。
     let lock_w = single(ui`
         <icon-text icon="lock" label="只读" icon_size="18" font_size="13" spacing="4" color="${accent}" w="80" h="32" justify_center/>
     `)
@@ -48,7 +43,7 @@ fn main() {
         <icon-text icon="unlock" label="只读" icon_size="18" font_size="13" spacing="4" color="${fg}" w="80" h="32" justify_center/>
     `)
     let tu = layout_widget(&unlock_w, 80.0f32, 32.0f32)
-    check(tl.rect_of(1).y < tu.rect_of(1).y, "lock shifted up relative to unlock")
+    check(near(tl.rect_of(1).y, tu.rect_of(1).y), "icon layout baseline independent of glyph name")
     check(near(tu.rect_of(2).x - (tu.rect_of(1).x + tu.rect_of(1).width), 4.0f32), "spacing 4 between icon and label")
     check(tl.rect_of(2).x > tl.rect_of(1).x, "label after icon")
     // 文字框顶部补 2pt：文字框高比同字号普通文本多 2pt 的逻辑由 pt 样式保证，可直接查布局高度差。

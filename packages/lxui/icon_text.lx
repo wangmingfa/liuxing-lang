@@ -5,15 +5,14 @@
 // - 纯函数构建 Widget 值树，不持有状态；图标、文字、字号、间距与颜色均由调用方传入；
 // - 图标与文字都居中放在同一行；标签顶部补 2pt 内边距，在行内垂直居中后文字净下移 1pt，
 //   吸收中文字体墨迹中心偏上的几何差；
-// - 墨迹包围盒/视觉重心明显偏心的图标（当前为 lock）由 @icons::icon_optical_offset_y 集中修正，
-//   调用点不再手写 offset_y；
+// - 图标自身的视觉居中在 @icons 路径源头修正；控件不再按图标名写特例偏移，
+//   图标与文字共用同一行居中基准；
 // - `icon_offset_x`/`icon_offset_y` 是图标相对默认自动居中的手动微调增量（默认 0 即完全自动），
 //   用于个别图标在特定字号/配色下仍需再上/下/左/右挪一点的场景；
 // - icon 为空退化为纯文字标签；label 为空退化为纯图标；两者都为空返回空行；
 // - 外层样式由 dsl 绑定层叠加 `w`/`h`/`bg`/`rounded`/`justify_center` 等通用属性。
 
 use @color::Color
-use @icons::icon_optical_offset_y
 use @style::Style
 use @widget::SpanKind
 use @widget::TextSpan
@@ -57,8 +56,8 @@ pub fn icon_text(
         let mut ic = Widget::icon(icon, icon_px)
         ic.text_color = Some(icon_color)
         let dx = icon_offset_x
-        // 默认自动光学校正 + 调用方手动微调增量；两者均为 0 时保持图标控件默认居中样式。
-        let dy = icon_optical_offset_y(icon, icon_px) + icon_offset_y
+        // 默认 0 时保持图标控件默认居中样式；非 0 时仅平移图标节点。
+        let dy = icon_offset_y
         if dx != 0.0f32 || dy != 0.0f32 {
             let mut icon_style = Style::default().w(icon_px)
             icon_style = icon_style.h(icon_px)
