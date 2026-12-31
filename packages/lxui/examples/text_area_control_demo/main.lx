@@ -8,6 +8,8 @@ use lxui::text_area_control::text_area_byte_at
 use lxui::text_area_control::text_area_caret_xy
 use lxui::text_area_control::text_area_control_new
 use lxui::text_area_control::text_area_control_widget
+use lxui::text_area_control::text_area_control_widget_with_placeholder_size
+use lxui::dsl::textarea
 use lxui::theme::Theme
 use lxui::widget::Widget
 
@@ -100,6 +102,11 @@ fn main() {
     focused_ta.caret_on = false
     let blink_off = text_area_control_widget(&focused_ta, "提交信息", 180.0f32, 60.0f32, &theme)
     check(blink_off.children.len() == 1usize, "caret hidden when blink off")
+    // placeholder 字号可定制（0 用默认 14pt）；ui DSL 的 textarea 同步透传 placeholder_size。
+    let sized = text_area_control_widget_with_placeholder_size(&ta, "提交信息", 12.0f32, 180.0f32, 60.0f32, &theme)
+    check(sized.children[0usize].placeholder_size == 12.0f32, "placeholder size propagated")
+    let dsl_ta = textarea(placeholder = "提交信息", h = 60.0f32, placeholder_size = 12.0f32)
+    check(dsl_ta.placeholder_size == 12.0f32, "textarea dsl placeholder size")
 
     // 状态视觉内建在 lxui：输入框 focus/hover 描边与按钮 hover 提亮均由 paint 读取控件状态。
     focused_ta.caret_on = false

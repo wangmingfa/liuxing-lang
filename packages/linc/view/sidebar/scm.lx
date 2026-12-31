@@ -23,7 +23,7 @@ use lxui::dsl::tabs
 use lxui::dsl::text
 use lxui::dsl::transition
 use lxui::theme::Theme
-use lxui::text_area_control::text_area_control_widget
+use lxui::text_area_control::text_area_control_widget_with_placeholder_size
 use lxui::text_area_control::text_area_byte_at
 use lxui::style::Style
 use lxui::widget::Widget
@@ -36,12 +36,29 @@ use @view::layout::SCM_COMMIT_BTN_GAP
 use @view::layout::scm_commit_panel_top
 use @view::layout::scm_commit_input_rect
 use @view::layout::scm_commit_button_rects
+use @view::layout::sidebar_list_height
 use @view::layout::in_sidebar_x
 use @view::layout::SIDEBAR_ROW_PAD_R
 use @view::widgets::ellipsize_chars
 use @view::widgets::status_span_widget
 
 /// 左侧 Source Control 视图的扁平行列表（参照 WebStorm：更改/文件/工作树/储藏/最近提交，顶栏已显示分支故不重复分支行）。
+/// Source Control 提交信息输入框 placeholder 字号：与侧栏 11~12pt 文本协调，避免默认 14pt 显得突兀。
+pub const SCM_COMMIT_PLACEHOLDER_SIZE: f32 = 12.0f32
+
+/// Source Control 行列表在视口内的顶部留白：内容不足一屏时把折叠后的分组贴在提交信息输入框上方。
+pub fn scm_list_top_pad(ed: &Editor, height: f32): f32 {
+    if !ed.sidebar_git {
+        return 0.0f32
+    }
+    let view_h = sidebar_list_height(ed, height)
+    let content_h = (scm_rows(ed).len() as f32) * SIDEBAR_ITEM_H
+    if content_h < view_h {
+        return view_h - content_h
+    }
+    return 0.0f32
+}
+
 pub fn scm_rows(ed: &Editor): Vec<ScmRow> {
     let mut rows: Vec<ScmRow> = Vec::new()
     rows.push(ScmRow { kind: SCM_SECTION_CHANGES, index: ed.git.files.len() })
@@ -55,16 +72,20 @@ pub fn scm_rows(ed: &Editor): Vec<ScmRow> {
         }
     }
     rows.push(ScmRow { kind: SCM_SECTION_WORKTREES, index: ed.git_worktrees.len() })
-    let mut wi = 0usize
-    while wi < ed.git_worktrees.len() {
-        rows.push(ScmRow { kind: SCM_WORKTREE, index: wi })
-        wi = wi + 1usize
+    if !ed.scm_worktrees_collapsed {
+        let mut wi = 0usize
+        while wi < ed.git_worktrees.len() {
+            rows.push(ScmRow { kind: SCM_WORKTREE, index: wi })
+            wi = wi + 1usize
+        }
     }
     rows.push(ScmRow { kind: SCM_SECTION_STASH, index: ed.git_stashes.len() })
-    let mut si = 0usize
-    while si < ed.git_stashes.len() {
-        rows.push(ScmRow { kind: SCM_STASH, index: si })
-        si = si + 1usize
+    if !ed.scm_stash_collapsed {
+        let mut si = 0usize
+        while si < ed.git_stashes.len() {
+            rows.push(ScmRow { kind: SCM_STASH, index: si })
+            si = si + 1usize
+        }
     }
     if ed.git_latest.hash.len() > 0usize {
         rows.push(ScmRow { kind: SCM_COMMIT, index: 0usize })
@@ -144,6 +165,10 @@ pub fn build_scm_nodes(ed: &Editor, theme: &Theme): Vec<Widget> {
                 kids.push(status_span_widget(ellipsize_chars(f.path, 23usize), theme.foreground, 11.5f32))
             }
         } else if row.kind == SCM_SECTION_WORKTREES {
+            let chevron = if ed.scm_worktrees_collapsed { "chevron_right" } else { "chevron_down" }
+            kids.push(single(ui`
+                <icon src="${chevron}" size="14" text_color="${theme.muted_foreground}"/>
+            `))
             kids.push(status_span_widget("工作树  " + to_string(row.index as i64), theme.muted_foreground, 10.5f32))
         } else if row.kind == SCM_WORKTREE {
             let wi = row.index
@@ -171,6 +196,10 @@ pub fn build_scm_nodes(ed: &Editor, theme: &Theme): Vec<Widget> {
                 }
             }
         } else if row.kind == SCM_SECTION_STASH {
+            let chevron = if ed.scm_stash_collapsed { "chevron_right" } else { "chevron_down" }
+            kids.push(single(ui`
+                <icon src="${chevron}" size="14" text_color="${theme.muted_foreground}"/>
+            `))
             kids.push(status_span_widget("储藏  " + to_string(row.index as i64), theme.muted_foreground, 10.5f32))
         } else if row.kind == SCM_STASH {
             let si = row.index
@@ -231,7 +260,7 @@ pub fn build_scm_commit_panel(ed: &Editor, height: f32, theme: &Theme): Widget {
     let sep_style = Style::row().w_fill().h(1.0f32).bg(theme.foreground.alpha(0.08f32))
     panel_kids.push(Widget::container(sep_style, Vec::new()))
     let (ix, iy, iw, ih) = scm_commit_input_rect(ed, height)
-    let input = text_area_control_widget(&ed.scm_commit, "提交信息", iw, SCM_COMMIT_INPUT_H, theme)
+    let input = text_area_control_widget_with_placeholder_size(&ed.scm_commit, "提交信息", SCM_COMMIT_PLACEHOLDER_SIZE, iw, SCM_COMMIT_INPUT_H, theme)
     let (b1, b2) = scm_commit_button_rects(ed, height)
     let mut btns: Vec<Widget> = Vec::new()
     btns.push(scm_commit_button_widget("提交", b1.2, ed.scm_commit_hover == 2i32))

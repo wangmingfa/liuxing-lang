@@ -2539,6 +2539,18 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                                 changed = true
                             }
                         }
+                        HitTarget::ScmSection(kind) => {
+                            st.dragging = false
+                            st.ed.editor_focused = false
+                            st.ed.git_log_filter_focus = false
+                            if st.ed.scm_toggle_section(kind) {
+                                changed = true
+                            }
+                            let hover_now = sidebar_hover_index(&st.ed, mx, my, cur_w as f32, cur_h as f32)
+                            if st.ed.set_sidebar_hover(hover_now) {
+                                changed = true
+                            }
+                        }
                         HitTarget::ScmWorktree(_) | HitTarget::ScmStatic => {
                             st.dragging = false
                             changed = false

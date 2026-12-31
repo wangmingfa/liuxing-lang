@@ -240,3 +240,5 @@ let tree = layout_widget(&page[0], 320.0f32, 200.0f32)
 
 - **FPS HUD 左右内边距修复（2026-12-30）**：`widget.lx::text_intrinsic` 对 mono 文本补齐绘制期 `spacing + 1` 的 1px 字素间距，修复 HUD 胶囊宽度少算导致的文字偏右/右侧内边距不足；`hud.lx::hud_pill_size` 用 `text_width_spaced(..., 1.0)` 与布局同口径，`hud_demo` 增加左右 padding 对称断言。
 
+
+- **输入框/文本域 placeholder 字号可定制（2026-12-31）**：`Widget` 新增 `placeholder_size: f32`（`<= 0` 沿用默认 14pt），`paint.lx::paint_input_text` 仅在无内容时按该字号绘制 placeholder；`text_area_control_widget_with_placeholder_size` 提供文本域封装，`ui` DSL `<textarea placeholder_size="…">` 同步支持；`examples/text_area_control_demo` 增加字段断言。Linc Source Control 提交信息框据此使用 12pt placeholder，与侧栏文本协调。

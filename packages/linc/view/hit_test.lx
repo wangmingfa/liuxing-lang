@@ -84,6 +84,8 @@ use @view::sidebar::scm::SCM_COMMIT
 use @view::sidebar::scm::SCM_FILE
 use @view::sidebar::scm::SCM_WORKTREE
 use @view::sidebar::scm::scm_rows
+use @view::sidebar::scm::SCM_SECTION_WORKTREES
+use @view::sidebar::scm::SCM_SECTION_STASH
 use @view::sidebar::scm::scm_commit_hover_at
 
 /// 鼠标坐标所在的滚动区域；仅当该区域确实有滚动溢出时返回对应区域，否则返回 0。
@@ -305,6 +307,9 @@ pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window
                 }
                 if r.kind == SCM_WORKTREE {
                     return HitTarget::ScmWorktree(r.index)
+                }
+                if r.kind == SCM_SECTION_WORKTREES || r.kind == SCM_SECTION_STASH {
+                    return HitTarget::ScmSection(r.kind)
                 }
                 return HitTarget::ScmStatic
             }

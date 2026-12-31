@@ -509,8 +509,14 @@ impl TextAreaControl {
 /// 多行文本框控件（`textarea`）：复用 `Widget::textarea_value` 的输入框/选区/预编辑绘制，
 /// 焦点/悬停描边由 `paint_textarea` 按控件状态绘制，聚焦且光标亮显时叠加 1px 光标。
 pub fn text_area_control_widget(ctrl: &TextAreaControl, placeholder: str, w: f32, h: f32, theme: &Theme): Widget {
+    return text_area_control_widget_with_placeholder_size(ctrl, placeholder, 0.0f32, w, h, theme)
+}
+
+/// 可指定 placeholder 字号的多行文本控件封装（0 沿用默认 14pt）。
+pub fn text_area_control_widget_with_placeholder_size(ctrl: &TextAreaControl, placeholder: str, placeholder_size: f32, w: f32, h: f32, theme: &Theme): Widget {
     let input_w = if w < 0.0f32 { 0.0f32 } else { w }
     let mut ta = Widget::textarea_value(ctrl.text, placeholder, h)
+    ta.placeholder_size = placeholder_size
     ta.style = Style::default().w(input_w).h(h).rounded(6.0f32)
     ta.focused = ctrl.focused
     ta.hovered = ctrl.hovered && !ctrl.focused

@@ -1811,3 +1811,10 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **运行时诊断计数**：LX 运行时新增内建 `inspect_enable(): bool` / `inspect_active(): bool`（默认关闭）；开启后对 `malloc/calloc/realloc` 与 GC 分配路径做原子累计（次数与字节数），进程退出时向 stderr 输出一行 `lx inspect: allocs=... bytes=... gc_live=... gc_committed=... gc_peak=... gc_runs=...`。当前仅提供分配计数与 GC 汇总，按对象类型枚举堆与线程栈扫描为后续扩展。
 - **Linc 重启**：`lxpf::process::proc_restart_self(argv)` 通过 `fork` 子进程 `setsid` + `execv` 当前可执行文件和原用户参数启动新进程，返回新 pid（失败 -1 并写 `proc_last_error`）；Linc 正常退出路径写会话/备份并清理终端/插件/LSP 后置 sentinel `__LINC_RESTART__`，主入口据此调用 `proc_restart_self` 并结束旧窗口。
 - **回归**：`interaction_check::check_memory_inspect_mode` 覆盖配置解析与补丁式写回、调试页几何与命中、重启提示、警告弹窗动作、HUD 让位、开关/关闭状态机与弹窗渲染；同步 `docs/tutorial/22.reference.md`、`packages/linc/README.md`、`PROGRESS.md`、`.agents/TASKS.md`。
+
+
+## 151. 2026-12-31 Source Control 工作树/储藏折叠与提交信息 placeholder 字号
+
+- **折叠与贴底**：`Editor` 新增 `scm_worktrees_collapsed` / `scm_stash_collapsed`（默认均 `true`）；`view/sidebar/scm.lx::scm_rows` 仅在展开时生成子行；分组头增加 `chevron_right` / `chevron_down` 折叠箭头。`hit_test.lx` 新增 `HitTarget::ScmSection(kind)`，`app.lx` 点击分组头调用 `Editor::scm_toggle_section` 切换展开状态。`scm_list_top_pad(ed,height)` 在 SCM 内容不足一屏时返回 `sidebar_list_height - 内容高度`，`view/sidebar/children.lx` 在列表顶部插入同高占位，`view/sidebar/rows.lx` 命中同步扣除占位，使折叠后的分组紧贴提交信息输入框上方；内容超高时占位为 0，保持正常滚动。
+- **placeholder 字号**：`packages/lxui/widget.lx` 新增 `Widget.placeholder_size`（默认 0 = 14pt），`paint.lx::paint_input_text` 仅在为空时用定制字号绘制 placeholder；`text_area_control.lx` 新增 `text_area_control_widget_with_placeholder_size`，`dsl.lx::textarea` 同步支持 `placeholder_size`。Linc `SCM_COMMIT_PLACEHOLDER_SIZE = 12.0f32`，提交信息输入框 placeholder 改用 12pt，与侧栏 11~12pt 文本协调，输入后的正文仍为 14pt。
+- **回归**：`interaction_check::check_scm_commit_panel` 断言默认折叠、分组头 `ScmSection` 命中、展开/收起与行数变化、内容底部贴合提交区、展开后工作树行 `ScmWorktree` 命中、placeholder 常量；`text_area_control_demo` 断言 placeholder 字段透传与 DSL 写法；`lx check packages/linc --verify-output` 95 passed、`interaction_check=ok`、`text_area_control_demo=ok`。

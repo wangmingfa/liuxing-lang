@@ -469,3 +469,6 @@ EAD
 
 
 - **内存诊断模式与 Linc 重启（2026-12-31）**：设置 → 调试新增「内存诊断模式」开关并持久化到用户配置 `memory_inspect`；切换后若与当前进程实际状态不同，弹出「立即重启 / 稍后」提示，启动时早于 `Editor::new` 读取配置并调用 LX 运行时 `inspect_enable()`，仅当前进程实际开启时在右上角设置按钮左侧显示感叹号警告图标：hover 显示性能提示，点击弹出说明框，可关闭诊断模式并转入重启提示；`lxpf::process::proc_restart_self` 通过 `fork` + `setsid` + `execv` 以原参数启动新进程，Linc 主入口收到 `__LINC_RESTART__` 后拉起新进程并退出当前窗口（退出前写会话/备份并清理终端/LSP/插件）。新增 `memory_inspect.lx`、`view/panels/memory_dialog.lx`；`interaction_check::check_memory_inspect_mode` 覆盖配置读写、调试页命中、重启提示、警告弹窗、HUD 让位与渲染。
+
+
+- **Source Control 工作树/储藏折叠与提交信息 placeholder 字号（2026-12-31）**：侧栏「工作树」「储藏」分组头新增折叠箭头、默认折叠，点击切换展开；列表内容不足一屏时顶部留白，使折叠后的分组贴在提交信息输入框上方，展开后自动上移、超出时可滚动。提交信息输入框 placeholder 改用 lxui 新增的 `placeholder_size` 能力设为 12pt（与侧栏文本协调，输入正文仍 14pt）。回归见 `interaction_check::check_scm_commit_panel`，设计稿见 §151。

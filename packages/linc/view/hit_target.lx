@@ -27,6 +27,8 @@ pub copy enum HitTarget {
     ScmCommitButton,
     ScmCommitPushButton,
     ScmWorktree(usize),
+    /// 可折叠的 SCM 分组头（值为 SCM_SECTION_WORKTREES / SCM_SECTION_STASH）。
+    ScmSection(i32),
     ScmStatic,
     InlineBlame,
     /// 岛间隙拖拽：1=侧栏/编辑区间隙，2=编辑区/终端间隙，3=编辑区/Git 日志间隙。

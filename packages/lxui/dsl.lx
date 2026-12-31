@@ -885,9 +885,11 @@ pub fn text_input(placeholder~: str = "", style?: Style): Widget {
     return with_style(w = Widget::text_input(placeholder), style = style)
 }
 
-/// 多行文本域。
-pub fn textarea(placeholder~: str = "", h~: f32 = 80.0f32, style?: Style): Widget {
-    return with_style(w = Widget::textarea(placeholder, h), style = style)
+/// 多行文本域。`placeholder_size` 为 0 时沿用默认 14pt。
+pub fn textarea(placeholder~: str = "", h~: f32 = 80.0f32, placeholder_size~: f32 = 0.0f32, style?: Style): Widget {
+    let mut w = Widget::textarea(placeholder, h)
+    w.placeholder_size = placeholder_size
+    return with_style(w = w, style = style)
 }
 
 /// 下拉选择。

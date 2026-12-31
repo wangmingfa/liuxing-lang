@@ -38,6 +38,7 @@ use @view::scroll::sidebar_scrollbar_geom
 use @view::scroll::sidebar_scroll_height_ed
 use @view::sidebar::scm::build_scm_nodes
 use @view::sidebar::scm::build_scm_commit_panel
+use @view::sidebar::scm::scm_list_top_pad
 use @view::widgets::file_monogram_widget
 use @view::widgets::git_mark_color
 use @view::widgets::plain_span_widget
@@ -118,9 +119,20 @@ pub fn build_sidebar_children(ed: &Editor, height: f32, scale: f32, theme: &Them
     let sb_geom = sidebar_scrollbar_geom(ed, height)
     let sb_offset_px = (sb_geom.offset as f32 * scale + 0.5f32) as i32
     if ed.sidebar_git {
-        // Source Control：列表独立滚动，底部固定 WebStorm 风格提交区（输入框 + 提交/提交并推送）。
+        // Source Control：列表独立滚动，底部固定 WebStorm 风格提交区（输入框 + 提交/提交并推送）；
+        // 列表内容不足一屏时顶部留白，把折叠后的分组与提交区贴在一起。
         let list_h = sidebar_scroll_height_ed(ed, height)
-        let side_content = single(ui`<container w_fill h="${list_h}" overflow_hidden scroll_both="true" scroll_x="0" scroll_y="${sb_offset_px}">...${file_nodes}</container>`)
+        let top_pad = scm_list_top_pad(ed, height)
+        let mut scm_nodes: Vec<Widget> = Vec::new()
+        if top_pad > 0.0f32 {
+            scm_nodes.push(Widget::container(Style::row().w_fill().h(top_pad), Vec::new()))
+        }
+        let mut ni = 0usize
+        while ni < file_nodes.len() {
+            scm_nodes.push(file_nodes[ni])
+            ni = ni + 1usize
+        }
+        let side_content = single(ui`<container w_fill h="${list_h}" overflow_hidden scroll_both="true" scroll_x="0" scroll_y="${sb_offset_px}">...${scm_nodes}</container>`)
         let panel = build_scm_commit_panel(ed, height, theme)
         let mut col_kids: Vec<Widget> = Vec::new()
         col_kids.push(side_content)

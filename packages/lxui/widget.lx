@@ -579,6 +579,8 @@ pub struct Widget {
     pub letter_spacing: f32,
     /// 定制行高（逻辑像素，`<= 0` 用默认 `size * 1.2`；对齐 cpui `Text::line_height`）。
     pub line_height: f32,
+    /// 输入框/文本域 placeholder 字号（逻辑像素；`<= 0` 沿用默认 14pt）。
+    pub placeholder_size: f32,
     /// 表格排序绑定：为真时 sortable 列的表头可点击/键盘排序（对齐 cpui `Table::sort` 绑定）。
     pub sort_bound: bool,
     /// 表格当前排序状态（绑定后由 dispatch 更新；应用据此排序行）。
@@ -800,6 +802,7 @@ impl Widget {
             sel_end: 0usize,
             letter_spacing: 0.0f32,
             line_height: 0.0f32,
+            placeholder_size: 0.0f32,
             sort_bound: false,
             sort: None,
             sort_changed: false,

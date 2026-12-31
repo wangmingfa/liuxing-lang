@@ -1238,6 +1238,9 @@ pub struct Editor {
     pub git_branches: Vec<GitBranchInfo>,
     pub git_worktrees: Vec<GitWorktreeInfo>,
     pub git_stashes: Vec<str>,
+    /// Source Control 侧栏「工作树 / 储藏」折叠状态（默认折叠，折叠后贴在提交信息输入框上方）。
+    pub scm_worktrees_collapsed: bool,
+    pub scm_stash_collapsed: bool,
     pub git_latest: GitCommit,
     pub git_log_body: str,
     pub git_log_files: Vec<GitCommitFileInfo>,
@@ -1964,6 +1967,8 @@ impl Editor {
             git_branches: Vec::new(),
             git_worktrees: Vec::new(),
             git_stashes: Vec::new(),
+            scm_worktrees_collapsed: true,
+            scm_stash_collapsed: true,
             git_latest: GitCommit { hash: "", date: "", subject: "" },
             git_log_body: "",
             git_log_files: Vec::new(),
@@ -9505,6 +9510,19 @@ impl Editor {
         self.refresh_git_panels()
         self.status = "Git 日志"
         return true
+    }
+
+    /// 切换 Source Control 侧栏分组折叠状态；kind 为 SCM_SECTION_WORKTREES / SCM_SECTION_STASH。
+    fn scm_toggle_section(&mut self, kind: i32): bool {
+        if kind == 3i32 {
+            self.scm_worktrees_collapsed = !self.scm_worktrees_collapsed
+            return true
+        }
+        if kind == 5i32 {
+            self.scm_stash_collapsed = !self.scm_stash_collapsed
+            return true
+        }
+        return false
     }
 
     fn scm_commit_submit(&mut self, push: bool): bool {
