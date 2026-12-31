@@ -193,7 +193,7 @@ lx — Liuxing 编译器（流星）
                          error 用例退出码 1、warning 用例退出码 0（快照里声明），
                          符合算通过（汇总显示 `Snapshots N matched`）。
                          首次：先 touch `<文件>.lx.snap` 再 `lx check --update <文件>.lx`。
-  build [<文件.lx|包目录>] [-o <可执行>] [--emit-c] [--c <输出.c>] [--split] [--dev-module] [--no-bundle] [--locked] [--bin <名字>] [--target <os-arch>] [--sysroot <路径>] [--cc <编译器>]
+  build [<文件.lx|包目录>] [-o <可执行>] [--emit-c] [--c <输出.c>] [--split] [--dev-module] [--no-bundle] [--no-hooks] [--locked] [--bin <名字>] [--target <os-arch>] [--sysroot <路径>] [--cc <编译器>]
         生成可执行文件，默认放在源文件同目录、与源文件同名（Windows 上补 .exe）
         给目录（含 lx.toml）或什么都不给时按该目录的 [[bin]] 选入口（只有一个直接用，多个要 --bin）
         -o <名字>          指定可执行文件名或路径（别名 --out）
@@ -201,9 +201,12 @@ lx — Liuxing 编译器（流星）
         --c <路径>        同 --emit-c 并指定输出路径（与 --split 同用时是输出目录）
         --dev-module     产出共享库（.dylib/.so/.dll），只导出 #[export] 符号
         --no-bundle      即使 lx.toml 声明了 [bundle] 也只构建、不打包（--emit-c/--c/--dev-module 自动跳过打包）
+        --no-hooks       不执行 lx.toml 的 [hooks] post_build 构建后钩子
         若入口包 lx.toml 有 [bundle]，构建成功后按宿主 OS 自动生成 dmg / NSIS 安装器 exe / AppImage
         到 [bundle] out_dir（默认 <包根>/dist）；只支持宿主本机打包，跨目标请加 --no-bundle
         声明 [bundle] 的包未给 -o 时，默认可执行文件也输出到该 out_dir（dist/<bin>，-o 优先）
+        构建成功后可执行 [hooks] post_build 命令（按宿主 OS 选择 macos/windows/linux/default；
+        --no-bundle 跳过打包后置钩子；lx run/--emit-c/--dev-module 不执行）
         --split          每个模块单独出一个 .o 再链接（C14）：产物是
                          lx_rt.h/.c + lx_prog.h + 每模块一个 u_<模块>.c
                          与 --emit-c 同用时，--c <目录> 表示输出目录
@@ -2713,28 +2716,151 @@ fn bundle_default_output(path: &str, target: Option<&str>) -> Option<String> {
     Some(paths::join(&out_dir, &file_name))
 }
 
-/// 构建成功收尾时执行打包；成功打印产物路径，失败打印诊断并返回非零。
-fn run_bundle_stage(
-    plan: Option<&lx_bundle::BundleRequest>,
+/// `lx build` 的 `post_build` 钩子计划（清单解析后确定；执行时按宿主 OS 选命令）。
+struct PostBuildPlan {
+    package_dir: PathBuf,
+    hook: manifest::PostBuildHook,
+}
+
+fn prepare_post_build(
+    path: &str,
+    disabled: bool,
+    no_bundle: bool,
+) -> Result<Option<PostBuildPlan>, String> {
+    if disabled {
+        return Ok(None);
+    }
+    let Some((root, _)) = package_context(path) else {
+        return Ok(None);
+    };
+    let m = manifest::load_dir(&root)
+        .map_err(|e| format!("error[{}]: {}\n  --> {}\n", e.code, e.msg, e.path))?;
+    let Some(hook) = m.post_build else {
+        return Ok(None);
+    };
+    // `--no-bundle` 跳过打包包的后置动作；没有 [bundle] 的普通包不受影响。
+    if no_bundle && m.bundle.is_some() {
+        return Ok(None);
+    }
+    Ok(Some(PostBuildPlan {
+        package_dir: PathBuf::from(root),
+        hook,
+    }))
+}
+
+fn absolutize_path(path: &std::path::Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    }
+}
+
+fn run_post_build_hook(
+    plan: &PostBuildPlan,
+    bundle_plan: Option<&lx_bundle::BundleRequest>,
+    artifact: Option<&lx_bundle::BundleArtifact>,
     exe_path: &std::path::Path,
     main_path: &str,
 ) -> u8 {
-    let Some(plan) = plan else {
+    let host_os = std::env::consts::OS;
+    let Some(argv) = plan.hook.command_for(host_os) else {
         return 0;
     };
-    let mut req = plan.clone();
-    req.exe_path = exe_path.to_path_buf();
-    let manifest_path = paths::join(&req.package_dir.to_string_lossy(), "lx.toml");
-    match lx_bundle::bundle(&req) {
-        Ok(artifact) => {
-            println!("{main_path}: 已打包 → {}", artifact.path.display());
-            0
+    let Some((program, args)) = argv.split_first() else {
+        note!("error[LX0415]: post_build 命令为空");
+        return 1;
+    };
+    let package_dir = absolutize_path(&plan.package_dir);
+    let raw_program = std::path::Path::new(program);
+    // 相对路径程序（如 ./scripts/install.sh 或 scripts/install.sh）按包根解析；裸命令名走 PATH。
+    let program = if !raw_program.is_absolute()
+        && (program.contains('/') || program.contains('\\') || program.starts_with('.'))
+    {
+        package_dir.join(raw_program)
+    } else {
+        raw_program.to_path_buf()
+    };
+    let mut cmd = std::process::Command::new(&program);
+    cmd.args(args);
+    cmd.current_dir(&package_dir);
+    cmd.stdin(std::process::Stdio::inherit());
+    cmd.stdout(std::process::Stdio::inherit());
+    cmd.stderr(std::process::Stdio::inherit());
+    let exe_abs = absolutize_path(exe_path);
+    cmd.env("LX_PACKAGE_ROOT", &package_dir);
+    cmd.env("LX_BUILD_BIN", &exe_abs);
+    if let Some(parent) = exe_abs.parent() {
+        cmd.env("LX_BUILD_OUT_DIR", parent);
+    } else {
+        cmd.env_remove("LX_BUILD_OUT_DIR");
+    }
+    match (artifact, bundle_plan) {
+        (Some(artifact), Some(req)) => {
+            cmd.env("LX_BUNDLE_ARTIFACT", absolutize_path(&artifact.path));
+            cmd.env(
+                "LX_BUNDLE_KIND",
+                match artifact.platform {
+                    "macos" => "dmg",
+                    "windows" => "exe",
+                    _ => "AppImage",
+                },
+            );
+            cmd.env("LX_BUNDLE_APP", absolutize_path(&req.staged_app_dir()));
+        }
+        _ => {
+            cmd.env_remove("LX_BUNDLE_ARTIFACT");
+            cmd.env_remove("LX_BUNDLE_KIND");
+            cmd.env_remove("LX_BUNDLE_APP");
+        }
+    }
+    let shown = argv.join(" ");
+    println!("{main_path}: 执行 post_build（{host_os}）→ {shown}");
+    match cmd.status() {
+        Ok(status) if status.success() => 0,
+        Ok(status) => {
+            note!("error[LX0415]: post_build 命令失败（{status}）：{shown}");
+            1
         }
         Err(e) => {
-            note!("{}", lx_bundle::render_error(&e, &manifest_path).trim_end());
+            note!(
+                "error[LX0415]: 无法执行 post_build 命令 `{}`：{e}",
+                program.display()
+            );
             1
         }
     }
+}
+
+/// 构建成功收尾：先按需打包，再执行 post_build 钩子；任一步失败返回非零。
+fn finish_build(
+    bundle_plan: Option<&lx_bundle::BundleRequest>,
+    post_plan: Option<&PostBuildPlan>,
+    exe_path: &std::path::Path,
+    main_path: &str,
+) -> u8 {
+    let mut artifact: Option<lx_bundle::BundleArtifact> = None;
+    if let Some(plan) = bundle_plan {
+        let mut req = plan.clone();
+        req.exe_path = exe_path.to_path_buf();
+        let manifest_path = paths::join(&req.package_dir.to_string_lossy(), "lx.toml");
+        match lx_bundle::bundle(&req) {
+            Ok(built) => {
+                println!("{main_path}: 已打包 → {}", built.path.display());
+                artifact = Some(built);
+            }
+            Err(e) => {
+                note!("{}", lx_bundle::render_error(&e, &manifest_path).trim_end());
+                return 1;
+            }
+        }
+    }
+    if let Some(plan) = post_plan {
+        return run_post_build_hook(plan, bundle_plan, artifact.as_ref(), exe_path, main_path);
+    }
+    0
 }
 
 fn build_split_files(
@@ -2752,6 +2878,7 @@ fn build_split_files(
     opt: &str,
     prebuilt_objs: &[std::path::PathBuf],
     bundle_plan: Option<&lx_bundle::BundleRequest>,
+    post_build_plan: Option<&PostBuildPlan>,
 ) -> u8 {
     let src_path = std::path::Path::new(path);
     let stem = src_path
@@ -3064,7 +3191,7 @@ fn build_split_files(
         return 0;
     }
     println!("{path}: 已生成可执行 → {}", exe_path.display());
-    run_bundle_stage(bundle_plan, &exe_path, path)
+    finish_build(bundle_plan, post_build_plan, &exe_path, path)
 }
 
 /// 单元键 → 文件名：`""` = 包根，`*inst`/`*entry` 去掉 `*`
@@ -3139,6 +3266,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     let mut dev_module = false; // 热模块：链接为共享库并导出 #[export] 符号
     let mut split = false; // C14：每个模块单独出 .o
     let mut no_bundle = false; // --no-bundle：即使 lx.toml 有 [bundle] 也不打包
+    let mut no_hooks = false; // --no-hooks：不执行 [hooks] post_build
     let mut locked = false; // C16：只校验 lx.lock，不自动更新
     let mut bin: Option<String> = None; // 选 [[bin]] 里的哪个入口
     let mut target: Option<String> = None; // --target：FFI 目标三元组（优先于 LX_TARGET）
@@ -3155,6 +3283,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
             "--split" => split = true,
             "--dev-module" => dev_module = true,
             "--no-bundle" => no_bundle = true,
+            "--no-hooks" => no_hooks = true,
             "--locked" => locked = true,
             "--c" => {
                 emit_c = true;
@@ -3317,6 +3446,14 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
             return 2;
         }
     };
+    let post_build_plan =
+        match prepare_post_build(path, no_hooks || run || emit_c || dev_module, no_bundle) {
+            Ok(v) => v,
+            Err(msg) => {
+                note!("{}", msg.trim_end());
+                return 2;
+            }
+        };
     // `[bundle]` 包默认把可执行文件也放进 out_dir（如 dist/linc），与 dmg/AppImage 等
     // 安装包同目录；显式 `-o` 仍然优先。`--no-bundle` 只跳过打包，不改产物目录。
     if !explicit_out && !run && !emit_c && !dev_module {
@@ -3399,6 +3536,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
                 opt,
                 &prebuilt_objs,
                 bundle_plan.as_ref(),
+                post_build_plan.as_ref(),
             );
         }
     }
@@ -3496,6 +3634,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
                     opt,
                     &prebuilt_objs,
                     bundle_plan.as_ref(),
+                    post_build_plan.as_ref(),
                 )
             });
         }
@@ -3733,7 +3872,12 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
             return 0;
         }
         println!("{path}: 已生成可执行文件 → {}", exe_path.display());
-        run_bundle_stage(bundle_plan.as_ref(), &exe_path, path)
+        finish_build(
+            bundle_plan.as_ref(),
+            post_build_plan.as_ref(),
+            &exe_path,
+            path,
+        )
     }
 }
 

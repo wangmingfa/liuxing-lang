@@ -156,6 +156,18 @@ impl BundleRequest {
             .join(self.target_os.as_str())
     }
 
+    /// staging 里可直接复制/安装的成品目录（macOS `<Name>.app`、Windows `app`、
+    /// Linux `<Name>.AppDir`），供 `post_build` 钩子通过环境变量拿到。
+    pub fn staged_app_dir(&self) -> PathBuf {
+        let staging = self.staging_dir();
+        match self.target_os.as_str() {
+            "macos" => staging.join(format!("{}.app", self.display_name())),
+            "windows" => staging.join("app"),
+            "linux" => staging.join(format!("{}.AppDir", self.display_name().replace(' ', "_"))),
+            _ => staging,
+        }
+    }
+
     pub fn artifact_path(&self) -> PathBuf {
         let ext = match self.target_os.as_str() {
             "macos" => "dmg",
@@ -426,6 +438,23 @@ mod tests {
             r.staging_dir(),
             PathBuf::from("/tmp/pkg/dist/.lx-bundle").join(host_os())
         );
+        r.target_os = "macos".into();
+        assert_eq!(
+            r.staged_app_dir(),
+            PathBuf::from("/tmp/pkg/dist/.lx-bundle/macos/Linc.app")
+        );
+        r.target_os = "windows".into();
+        assert_eq!(
+            r.staged_app_dir(),
+            PathBuf::from("/tmp/pkg/dist/.lx-bundle/windows/app")
+        );
+        r.target_os = "linux".into();
+        r.config.name = "Hello App".into();
+        assert_eq!(
+            r.staged_app_dir(),
+            PathBuf::from("/tmp/pkg/dist/.lx-bundle/linux/Hello_App.AppDir")
+        );
+        r.config.name = "Linc".into();
         r.config.name.clear();
         assert_eq!(r.display_name(), "linc");
         r.config.identifier.clear();

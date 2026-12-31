@@ -46,3 +46,8 @@ desktop_shortcut = true
 [bundle.linux]
 icon = "assets/linc.png"
 categories = ["Development", "IDE"]
+
+# macOS 本地开发体验：lx build packages/linc 打包成功后自动把 staging Linc.app
+# 安装到 /Applications；不需要自动安装时加 --no-hooks（或 --no-bundle）。
+[hooks.post_build]
+macos = ["./scripts/install-macos.sh"]

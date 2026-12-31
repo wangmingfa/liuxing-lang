@@ -1611,3 +1611,4 @@ Source → Lexer → Parser → AST
 | LX0412 | 打包图标/资源不存在，或扩展名/尺寸不受支持 | 24.build §24.2 |
 | LX0413 | 打包所需外部工具找不到（hdiutil/codesign/makensis/appimagetool 等） | 24.build §24.2 |
 | LX0414 | 外部打包工具执行失败或产物未生成 | 24.build §24.2 |
+| LX0415 | `post_build` 钩子命令无法启动或返回非零 | 24.build §24.2 |

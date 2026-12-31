@@ -122,6 +122,28 @@ pub struct Bin {
     pub path: String,
 }
 
+/// `lx build` 成功后的命令钩子：按宿主 OS 选择 argv，未配置对应平台时回退 `default`。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PostBuildHook {
+    pub default: Option<Vec<String>>,
+    pub macos: Option<Vec<String>>,
+    pub windows: Option<Vec<String>>,
+    pub linux: Option<Vec<String>>,
+}
+
+impl PostBuildHook {
+    /// 当前宿主 OS 对应的命令；缺省回退 `default`，都没有返回 `None`。
+    pub fn command_for(&self, os: &str) -> Option<&[String]> {
+        let specific = match os {
+            "macos" => self.macos.as_deref(),
+            "windows" => self.windows.as_deref(),
+            "linux" => self.linux.as_deref(),
+            _ => None,
+        };
+        specific.or(self.default.as_deref())
+    }
+}
+
 /// 包清单。
 #[derive(Debug, Clone, Default)]
 pub struct Manifest {
@@ -146,6 +168,8 @@ pub struct Manifest {
     pub build_opt_level: Option<String>,
     /// `[bundle]`：桌面应用打包配置（opt-in；存在时 `lx build` 成功后自动按宿主 OS 打包）。
     pub bundle: Option<lx_bundle::BundleConfig>,
+    /// `[hooks] post_build` / `[hooks.post_build]`：`lx build` 成功后的命令钩子。
+    pub post_build: Option<PostBuildHook>,
 }
 
 impl Manifest {
@@ -247,6 +271,8 @@ fn parent_dir(path: &str) -> String {
 pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestError> {
     let mut m = Manifest::default();
     let mut section = String::new();
+    let mut post_build_shorthand = false;
+    let mut post_build_table = false;
     for (lineno, raw) in text.lines().enumerate() {
         let line = strip_comment(raw).trim().to_string();
         if line.is_empty() {
@@ -758,6 +784,103 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
                     }
                 }
             }
+            // 构建完成钩子：`[hooks] post_build = [...]` 简写或
+            // `[hooks.post_build] default/macos/windows/linux = [...]` 平台分派表。
+            "hooks" => match key.as_str() {
+                "post_build" => {
+                    if post_build_table {
+                        return Err(ManifestError::new(
+                            "LX0278",
+                            path,
+                            "`[hooks] post_build` 不能与 `[hooks.post_build]` 同时使用".to_string(),
+                        ));
+                    }
+                    if post_build_shorthand {
+                        return Err(ManifestError::new(
+                            "LX0278",
+                            path,
+                            "`[hooks] post_build` 只能写一次".to_string(),
+                        ));
+                    }
+                    let arr = parse_hook_command(v.trim()).ok_or_else(|| {
+                        ManifestError::new(
+                            "LX0278",
+                            path,
+                            format!(
+                                "第 {} 行 `[hooks] post_build` 必须是非空字符串数组（命令 argv），如 `[\"./scripts/post.sh\"]`：{v}",
+                                lineno + 1
+                            ),
+                        )
+                    })?;
+                    let hook = m.post_build.get_or_insert_with(PostBuildHook::default);
+                    hook.default = Some(arr);
+                    post_build_shorthand = true;
+                }
+                other => {
+                    return Err(ManifestError::new(
+                        "LX0278",
+                        path,
+                        format!(
+                            "第 {} 行 `[hooks]` 有未知字段 `{other}`（只认 post_build）",
+                            lineno + 1
+                        ),
+                    ));
+                }
+            },
+            "hooks.post_build" => {
+                if post_build_shorthand {
+                    return Err(ManifestError::new(
+                        "LX0278",
+                        path,
+                        "`[hooks.post_build]` 不能与 `[hooks] post_build` 同时使用".to_string(),
+                    ));
+                }
+                if !matches!(key.as_str(), "default" | "macos" | "windows" | "linux") {
+                    return Err(ManifestError::new(
+                        "LX0278",
+                        path,
+                        format!(
+                            "第 {} 行 `[hooks.post_build]` 有未知字段 `{key}`（只认 default / macos / windows / linux）",
+                            lineno + 1
+                        ),
+                    ));
+                }
+                let arr = parse_hook_command(v.trim()).ok_or_else(|| {
+                    ManifestError::new(
+                        "LX0278",
+                        path,
+                        format!(
+                            "第 {} 行 `[hooks.post_build] {key}` 必须是非空字符串数组（命令 argv），如 `[\"./scripts/install.sh\"]`：{v}",
+                            lineno + 1
+                        ),
+                    )
+                })?;
+                let hook = m.post_build.get_or_insert_with(PostBuildHook::default);
+                let slot = match key.as_str() {
+                    "default" => &mut hook.default,
+                    "macos" => &mut hook.macos,
+                    "windows" => &mut hook.windows,
+                    _ => &mut hook.linux,
+                };
+                if slot.is_some() {
+                    return Err(ManifestError::new(
+                        "LX0278",
+                        path,
+                        format!("第 {} 行 `[hooks.post_build] {key}` 重复配置", lineno + 1),
+                    ));
+                }
+                *slot = Some(arr);
+                post_build_table = true;
+            }
+            sec if sec.starts_with("hooks.") => {
+                return Err(ManifestError::new(
+                    "LX0278",
+                    path,
+                    format!(
+                        "不支持的 hooks 子节 `[{sec}]`（只支持 `[hooks] post_build` 或 `[hooks.post_build]` 平台表）"
+                    ),
+                ));
+            }
             _ => {}
         }
     }
@@ -932,6 +1055,12 @@ fn inline_pair(text: &str) -> Option<(String, String)> {
     }
     let (k, v) = t.split_once('=')?;
     Some((unquote(k.trim()), unquote(v.trim())))
+}
+
+/// `post_build` 的命令：必须是非空字符串数组（argv，不做 shell 拆分）。
+fn parse_hook_command(text: &str) -> Option<Vec<String>> {
+    let arr = parse_array(text)?;
+    (!arr.is_empty()).then_some(arr)
 }
 
 /// 解析字符串数组字面量 `["a", "b"]` → `["a", "b"]`。空数组合法。
@@ -1870,6 +1999,133 @@ ldflags = ["-lgtk-4"]
         assert!(bad_field.msg.contains("未知字段"));
         let bad_arr = parse("[bundle]\nresources = \"assets\"\n", "/p/lx.toml", "/p").unwrap_err();
         assert_eq!(bad_arr.code, "LX0410");
+    }
+
+    #[test]
+    fn parses_hooks_post_build_shorthand_and_platform_table() {
+        let m = parse(
+            "[hooks]\npost_build = [\"./scripts/post.sh\", \"--flag\"]\n",
+            "/p/lx.toml",
+            "/p",
+        )
+        .unwrap();
+        let h = m.post_build.expect("应解析出 post_build 简写");
+        let want = vec!["./scripts/post.sh".to_string(), "--flag".to_string()];
+        assert_eq!(h.command_for("macos"), Some(want.as_slice()));
+        assert_eq!(h.command_for("windows"), Some(want.as_slice()));
+        assert_eq!(h.command_for("linux"), Some(want.as_slice()));
+        assert_eq!(h.command_for("freebsd"), Some(want.as_slice()));
+
+        let m = parse(
+            "[hooks.post_build]\n\
+             default = [\"./scripts/all.sh\"]\n\
+             macos = [\"./scripts/macos.sh\"]\n\
+             windows = [\"powershell\", \"-File\", \"scripts/install.ps1\"]\n\
+             linux = [\"./scripts/linux.sh\"]\n",
+            "/p/lx.toml",
+            "/p",
+        )
+        .unwrap();
+        let h = m.post_build.expect("应解析出平台 post_build");
+        assert_eq!(
+            h.command_for("macos"),
+            Some(&["./scripts/macos.sh".to_string()][..])
+        );
+        assert_eq!(
+            h.command_for("windows"),
+            Some(
+                &[
+                    "powershell".to_string(),
+                    "-File".to_string(),
+                    "scripts/install.ps1".to_string()
+                ][..]
+            )
+        );
+        assert_eq!(
+            h.command_for("linux"),
+            Some(&["./scripts/linux.sh".to_string()][..])
+        );
+        assert_eq!(
+            h.command_for("freebsd"),
+            Some(&["./scripts/all.sh".to_string()][..])
+        );
+
+        // 只配了 macos：其他平台没有 default 时跳过（None）
+        let m = parse(
+            "[hooks.post_build]\nmacos = [\"./mac.sh\"]\n",
+            "/p/lx.toml",
+            "/p",
+        )
+        .unwrap();
+        let h = m.post_build.unwrap();
+        assert_eq!(h.command_for("macos"), Some(&["./mac.sh".to_string()][..]));
+        assert_eq!(h.command_for("windows"), None);
+        assert_eq!(h.command_for("linux"), None);
+    }
+
+    #[test]
+    fn rejects_bad_or_conflicting_hooks_post_build() {
+        let bad_type = parse("[hooks]\npost_build = \"./x.sh\"\n", "/p/lx.toml", "/p").unwrap_err();
+        assert_eq!(bad_type.code, "LX0278");
+        assert!(bad_type.msg.contains("字符串数组"), "{}", bad_type.msg);
+
+        let empty = parse("[hooks]\npost_build = []\n", "/p/lx.toml", "/p").unwrap_err();
+        assert_eq!(empty.code, "LX0278");
+        assert!(empty.msg.contains("非空"), "{}", empty.msg);
+
+        let unknown_hook = parse("[hooks]\nfoo = [\"./x.sh\"]\n", "/p/lx.toml", "/p").unwrap_err();
+        assert_eq!(unknown_hook.code, "LX0278");
+        assert!(
+            unknown_hook.msg.contains("只认 post_build"),
+            "{}",
+            unknown_hook.msg
+        );
+
+        let unknown_os = parse(
+            "[hooks.post_build]\nios = [\"./x.sh\"]\n",
+            "/p/lx.toml",
+            "/p",
+        )
+        .unwrap_err();
+        assert_eq!(unknown_os.code, "LX0278");
+        assert!(
+            unknown_os
+                .msg
+                .contains("只认 default / macos / windows / linux"),
+            "{}",
+            unknown_os.msg
+        );
+
+        let empty_plat =
+            parse("[hooks.post_build]\nwindows = []\n", "/p/lx.toml", "/p").unwrap_err();
+        assert_eq!(empty_plat.code, "LX0278");
+        assert!(empty_plat.msg.contains("非空"), "{}", empty_plat.msg);
+
+        let conflict = parse(
+            "[hooks]\npost_build = [\"./a.sh\"]\n[hooks.post_build]\nmacos = [\"./b.sh\"]\n",
+            "/p/lx.toml",
+            "/p",
+        )
+        .unwrap_err();
+        assert_eq!(conflict.code, "LX0278");
+        assert!(conflict.msg.contains("不能与"), "{}", conflict.msg);
+
+        let conflict_rev = parse(
+            "[hooks.post_build]\nmacos = [\"./b.sh\"]\n[hooks]\npost_build = [\"./a.sh\"]\n",
+            "/p/lx.toml",
+            "/p",
+        )
+        .unwrap_err();
+        assert_eq!(conflict_rev.code, "LX0278");
+        assert!(conflict_rev.msg.contains("不能与"), "{}", conflict_rev.msg);
+
+        let bad_sub = parse("[hooks.post_build.x]\nrun = []\n", "/p/lx.toml", "/p").unwrap_err();
+        assert_eq!(bad_sub.code, "LX0278");
+        assert!(
+            bad_sub.msg.contains("不支持的 hooks 子节"),
+            "{}",
+            bad_sub.msg
+        );
     }
 
     #[test]

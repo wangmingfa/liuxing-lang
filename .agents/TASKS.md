@@ -15,6 +15,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| `lx build` 构建后钩子：`lx.toml` 支持 `[hooks] post_build` 与 `[hooks.post_build]`（default/macos/windows/linux），编译及打包成功后按宿主 OS 执行 argv 命令，传 `LX_BUILD_*`/`LX_BUNDLE_*` 环境变量，支持 `--no-hooks`、`--no-bundle` 跳过与 `LX0415` 失败诊断；同步单测、bundle_cli、24.build、SPEC、参考手册 | wangmingfa | `feat/build-post-hook` | 12-31 | `crates/lx/src/manifest.rs`、`crates/lx/src/main.rs`、`crates/lx-bundle/src/lib.rs`、`crates/lx/tests/bundle_cli.rs` |
 | Linc 内存诊断模式与重启：设置 → 调试「内存诊断模式」开关持久化到用户配置 `memory_inspect`，切换后重启提示（立即重启/稍后）；启动时读取配置调用 LX 内建 `inspect_enable()`，仅实际启用时右上角显示警告图标（hover 提示性能影响，点击弹窗可关闭并重启）；新增 `lxpf::process::proc_restart_self` 重启进程，运行时内建 `inspect_enable/inspect_active` 累计分配并在退出输出摘要；`interaction_check::check_memory_inspect_mode` 覆盖配置/命中/弹窗/HUD 让位/渲染 | wangmingfa | `feat/linc-memory-inspect-restart` | 12-31 | 本提交 |
 | LX 作为 Linc 内置语言能力：Config.lsp_set 区分未配置/显式关闭；GUI 对 lx.toml/.lx 项目自动启动内置 lx lsp --stdio；run_exe 注入 LX_BIN；项目切换重算 LSP；interaction_check + 真实 GUI 验证；同步 Winc §148 / README / PROGRESS 448 | wangmingfa | main | 12-30 | 本提交 |
 | FPS HUD 左右内边距不一致：mono 普通文本固有宽度计入绘制期 +1px 字素间距，hud_pill_size/hud_pill_w 用 text_width_spaced(...,1.0)；hud_demo 断言文本宽度与胶囊左右对称；同步设计稿 §7.217 / Winc §147 / README / PROGRESS 447 | wangmingfa | main | 12-30 | 本提交 |

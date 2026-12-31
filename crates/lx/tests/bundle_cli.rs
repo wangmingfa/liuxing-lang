@@ -130,6 +130,33 @@ fn no_bundle_skips_preflight_and_packaging() {
 }
 
 #[test]
+fn no_bundle_skips_post_build_hook() {
+    let dir = temp_dir("nobundle-hook");
+    let pkg = dir.join("pkg");
+    write_pkg(
+        &pkg,
+        "[package]\nname = \"plain\"\nversion = \"0.1.0\"\n[[bin]]\nname = \"plain\"\npath = \"main.lx\"\n[bundle]\nname = \"Plain\"\n[hooks]\npost_build = [\"definitely-not-a-real-post-build-command\"]\n",
+        "fn main() {}\n",
+    );
+    let out = run_lx(
+        &dir,
+        &["build", pkg.to_str().unwrap(), "--no-bundle"],
+        &[
+            ("LX_HDIUTIL", "/definitely/missing/hdiutil"),
+            ("LX_CODESIGN", "/definitely/missing/codesign"),
+            ("LX_SIPS", "/definitely/missing/sips"),
+            ("LX_ICONUTIL", "/definitely/missing/iconutil"),
+            ("LX_MAKENSIS", "/definitely/missing/makensis"),
+            ("LX_APPIMAGETOOL", "/definitely/missing/appimagetool"),
+        ],
+    );
+    assert!(out.status.success(), "stderr:\n{}", stderr(&out));
+    let so = stdout(&out);
+    assert!(!so.contains("post_build"), "stdout:\n{so}");
+    assert!(!so.contains("已打包"), "stdout:\n{so}");
+}
+
+#[test]
 fn explicit_out_overrides_bundle_dist_default() {
     let dir = temp_dir("explicit-out");
     let pkg = dir.join("pkg");
@@ -181,6 +208,137 @@ fn missing_bundle_tool_reports_lx0413() {
     assert!(err.contains("LX0413"), "stderr:\n{err}");
 }
 
+#[test]
+fn post_build_does_not_run_for_emit_c_or_run() {
+    let dir = temp_dir("hook-skip-modes");
+    let pkg = dir.join("pkg");
+    write_pkg(
+        &pkg,
+        "[package]\nname = \"modes\"\nversion = \"0.1.0\"\n[[bin]]\nname = \"modes\"\npath = \"main.lx\"\n[hooks]\npost_build = [\"definitely-not-a-real-post-build-command\"]\n",
+        "fn main() { println(\"run-ok\") }\n",
+    );
+
+    let out = run_lx(&dir, &["build", pkg.to_str().unwrap(), "--emit-c"], &[]);
+    assert!(out.status.success(), "stderr:\n{}", stderr(&out));
+    assert!(
+        !stdout(&out).contains("post_build") && !stderr(&out).contains("LX0415"),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+
+    let out = run_lx(&dir, &["run", pkg.to_str().unwrap()], &[]);
+    assert!(out.status.success(), "stderr:\n{}", stderr(&out));
+    assert!(stdout(&out).contains("run-ok"), "stdout:\n{}", stdout(&out));
+    assert!(
+        !stdout(&out).contains("post_build") && !stderr(&out).contains("LX0415"),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn post_build_dispatches_host_os_passes_env_and_can_be_disabled_or_fails() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = temp_dir("post-hook");
+    let pkg = dir.join("pkg");
+    fs::create_dir_all(&pkg).unwrap();
+    let host = if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    };
+    let host_cmd = format!("{host} = [\"sh\", \"./hook.sh\", \"{host}\"]");
+    let toml = format!(
+        "[package]\nname = \"hooktest\"\nversion = \"0.1.0\"\n\
+         [[bin]]\nname = \"hooktest\"\npath = \"main.lx\"\n\
+         [hooks.post_build]\n\
+         default = [\"definitely-not-a-real-default-hook\"]\n\
+         windows = [\"definitely-not-a-real-windows-hook\"]\n\
+         {host_cmd}\n"
+    );
+    write_pkg(&pkg, &toml, "fn main() {}\n");
+    let hook = pkg.join("hook.sh");
+    fs::write(
+        &hook,
+        "#!/bin/sh\n\
+         if [ \"${LX_TEST_HOOK_FAIL:-0}\" = \"1\" ]; then exit 7; fi\n\
+         {\n\
+           printf '%s\\n' \"$1\"\n\
+           printf '%s\\n' \"$LX_PACKAGE_ROOT\"\n\
+           printf '%s\\n' \"$LX_BUILD_BIN\"\n\
+           printf '%s\\n' \"$LX_BUILD_OUT_DIR\"\n\
+           printf '%s\\n' \"${LX_BUNDLE_ARTIFACT:-unset}\"\n\
+           printf '%s\\n' \"${LX_BUNDLE_KIND:-unset}\"\n\
+           printf '%s\\n' \"${LX_BUNDLE_APP:-unset}\"\n\
+           pwd\n\
+         } > \"$LX_TEST_HOOK_LOG\"\n",
+    )
+    .unwrap();
+    let mut perms = fs::metadata(&hook).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&hook, perms).unwrap();
+    let log = dir.join("hook.log");
+    let log_s = log.to_string_lossy().into_owned();
+
+    // 非零退出：build 失败并报 LX0415，不写日志
+    let out = run_lx(
+        &dir,
+        &["build", pkg.to_str().unwrap()],
+        &[
+            ("LX_TEST_HOOK_LOG", log_s.as_str()),
+            ("LX_TEST_HOOK_FAIL", "1"),
+        ],
+    );
+    assert_eq!(out.status.code(), Some(1), "stderr:\n{}", stderr(&out));
+    assert!(stderr(&out).contains("LX0415"), "stderr:\n{}", stderr(&out));
+    assert!(!log.exists());
+
+    // 正常执行：只选宿主 OS 的命令，落在包根并传入绝对产物路径
+    let out = run_lx(
+        &dir,
+        &["build", pkg.to_str().unwrap()],
+        &[("LX_TEST_HOOK_LOG", log_s.as_str())],
+    );
+    assert!(out.status.success(), "stderr:\n{}", stderr(&out));
+    let so = stdout(&out);
+    assert!(
+        so.contains(&format!("执行 post_build（{host}）")),
+        "stdout:\n{so}"
+    );
+    let logged = fs::read_to_string(&log).unwrap();
+    let lines: Vec<&str> = logged.lines().collect();
+    assert_eq!(lines.len(), 8, "hook log:\n{logged}");
+    assert_eq!(lines[0], host);
+    let pkg_abs = fs::canonicalize(&pkg).unwrap();
+    assert_eq!(fs::canonicalize(lines[1]).unwrap(), pkg_abs);
+    let bin = Path::new(lines[2]);
+    assert!(bin.is_absolute() && bin.is_file(), "bin={}", bin.display());
+    assert_eq!(fs::canonicalize(lines[3]).unwrap(), pkg_abs);
+    assert_eq!(lines[4], "unset");
+    assert_eq!(lines[5], "unset");
+    assert_eq!(lines[6], "unset");
+    assert_eq!(fs::canonicalize(lines[7]).unwrap(), pkg_abs);
+
+    // --no-hooks：跳过钩子
+    fs::remove_file(&log).unwrap();
+    let out = run_lx(
+        &dir,
+        &["build", pkg.to_str().unwrap(), "--no-hooks"],
+        &[("LX_TEST_HOOK_LOG", log_s.as_str())],
+    );
+    assert!(out.status.success(), "stderr:\n{}", stderr(&out));
+    assert!(!log.exists(), "--no-hooks 不应执行命令");
+    assert!(
+        !stdout(&out).contains("post_build"),
+        "stdout:\n{}",
+        stdout(&out)
+    );
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_bundle_builds_dmg_and_runtime_detects_resources_root() {
@@ -228,6 +386,9 @@ desktop_shortcut = true
 
 [bundle.linux]
 categories = ["Development", "IDE"]
+
+[hooks.post_build]
+macos = ["./hook.sh"]
 "#,
         r#"fn main() {
     match env("LX_PACKAGE_ROOT") {
@@ -237,6 +398,27 @@ categories = ["Development", "IDE"]
 }
 "#,
     );
+    let hook = pkg.join("hook.sh");
+    fs::write(
+        &hook,
+        "#!/bin/sh\n\
+         {\n\
+           printf '%s\\n' \"$LX_BUNDLE_ARTIFACT\"\n\
+           printf '%s\\n' \"$LX_BUNDLE_APP\"\n\
+           printf '%s\\n' \"$LX_BUNDLE_KIND\"\n\
+           printf '%s\\n' \"$LX_PACKAGE_ROOT\"\n\
+           printf '%s\\n' \"$LX_BUILD_BIN\"\n\
+           printf '%s\\n' \"$LX_BUILD_OUT_DIR\"\n\
+           pwd\n\
+         } > \"$LX_TEST_HOOK_LOG\"\n",
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&hook).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&hook, perms).unwrap();
+    }
 
     let tools = dir.join("tools");
     fs::create_dir_all(&tools).unwrap();
@@ -271,12 +453,15 @@ categories = ["Development", "IDE"]
     }
     let log = dir.join("codesign.log");
     let log_s = log.to_string_lossy().into_owned();
+    let hook_log = dir.join("hook.log");
+    let hook_log_s = hook_log.to_string_lossy().into_owned();
     let envs = [
         ("LX_HDIUTIL", fake_hdiutil.to_str().unwrap()),
         ("LX_CODESIGN", fake_codesign.to_str().unwrap()),
         ("LX_SIPS", fake_sips.to_str().unwrap()),
         ("LX_ICONUTIL", fake_iconutil.to_str().unwrap()),
         ("LX_TEST_LOG", log_s.as_str()),
+        ("LX_TEST_HOOK_LOG", hook_log_s.as_str()),
     ];
     let out = run_lx(&dir, &["build", pkg.to_str().unwrap()], &envs);
     assert!(out.status.success(), "stderr:\n{}", stderr(&out));
@@ -307,6 +492,27 @@ categories = ["Development", "IDE"]
     assert!(sign_log.contains("--sign -"), "{sign_log}");
     assert!(sign_log.contains("Hello App.app"), "{sign_log}");
     assert!(app.join("Contents/MacOS/hello").is_file());
+
+    // post_build 在打包成功之后执行，拿到最终 dmg、staging .app 与构建产物路径
+    let hook_out = fs::read_to_string(&hook_log).expect("post_build 应已执行");
+    let lines: Vec<&str> = hook_out.lines().collect();
+    assert_eq!(lines.len(), 7, "hook log:\n{hook_out}");
+    let pkg_abs = fs::canonicalize(&pkg).unwrap();
+    let dmg_abs = fs::canonicalize(&dmg).unwrap();
+    let app_abs = fs::canonicalize(&app).unwrap();
+    assert_eq!(fs::canonicalize(lines[0]).unwrap(), dmg_abs);
+    assert_eq!(fs::canonicalize(lines[1]).unwrap(), app_abs);
+    assert_eq!(lines[2], "dmg");
+    assert_eq!(fs::canonicalize(lines[3]).unwrap(), pkg_abs);
+    assert_eq!(
+        fs::canonicalize(lines[4]).unwrap(),
+        fs::canonicalize(pkg_abs.join("dist/hello")).unwrap()
+    );
+    assert_eq!(
+        fs::canonicalize(lines[5]).unwrap(),
+        fs::canonicalize(pkg_abs.join("dist")).unwrap()
+    );
+    assert_eq!(fs::canonicalize(lines[6]).unwrap(), pkg_abs);
 
     // 直接运行打包后的可执行文件（不设 LX_PACKAGE_ROOT），应自动探测到 Contents/Resources
     let run = Command::new(app.join("Contents/MacOS/hello"))
