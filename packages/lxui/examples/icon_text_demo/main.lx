@@ -59,6 +59,15 @@ fn main() {
     check(tlo.nodes.len() == 2usize, "label-only nodes")
     check(near(tlo.rect_of(1).y - tu.rect_of(2).y + (tu.rect_of(2).height - tlo.rect_of(1).height) * 0.5f32, 0.0f32), "label optical pad consistent")
 
+    // 2b. 手动微调：icon_offset_x/icon_offset_y 以默认自动视觉居中为基线叠加，只移动图标，不改文字位置。
+    let tuned = single(ui`
+        <icon-text icon="lock" label="只读" icon_size="18" font_size="13" spacing="4" icon_offset_x="2" icon_offset_y="-3" color="${accent}" w="80" h="32" justify_center/>
+    `)
+    let tt = layout_widget(&tuned, 80.0f32, 32.0f32)
+    check(near(tt.rect_of(1).x - tl.rect_of(1).x, 2.0f32), "manual icon_offset_x")
+    check(near(tt.rect_of(1).y - tl.rect_of(1).y, -3.0f32), "manual icon_offset_y")
+    check(near(tt.rect_of(2).x, tl.rect_of(2).x) && near(tt.rect_of(2).y, tl.rect_of(2).y), "manual icon offset leaves label untouched")
+
     // 3. 纯图标退化：只有一个图标节点，布局尺寸等于 icon_size。
     let icon_only = single(ui`
         <icon-text icon="gear" icon_size="18" color="${fg}"/>

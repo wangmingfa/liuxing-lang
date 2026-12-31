@@ -5,8 +5,10 @@
 // - 纯函数构建 Widget 值树，不持有状态；图标、文字、字号、间距与颜色均由调用方传入；
 // - 图标与文字都居中放在同一行；标签顶部补 2pt 内边距，在行内垂直居中后文字净下移 1pt，
 //   吸收中文字体墨迹中心偏上的几何差；
-// - 墨迹包围盒明显偏心的图标（当前为 lock）由 @icons::icon_optical_offset_y 集中修正，
+// - 墨迹包围盒/视觉重心明显偏心的图标（当前为 lock）由 @icons::icon_optical_offset_y 集中修正，
 //   调用点不再手写 offset_y；
+// - `icon_offset_x`/`icon_offset_y` 是图标相对默认自动居中的手动微调增量（默认 0 即完全自动），
+//   用于个别图标在特定字号/配色下仍需再上/下/左/右挪一点的场景；
 // - icon 为空退化为纯文字标签；label 为空退化为纯图标；两者都为空返回空行；
 // - 外层样式由 dsl 绑定层叠加 `w`/`h`/`bg`/`rounded`/`justify_center` 等通用属性。
 
@@ -37,6 +39,8 @@ pub fn icon_text(
     icon_color: Color,
     spacing: f32,
     font_semibold: bool,
+    icon_offset_x: f32,
+    icon_offset_y: f32,
 ): Widget {
     let mut kids: Vec<Widget> = Vec::new()
     let has_icon = icon.len() > 0usize
@@ -52,9 +56,14 @@ pub fn icon_text(
     if has_icon {
         let mut ic = Widget::icon(icon, icon_px)
         ic.text_color = Some(icon_color)
-        let dy = icon_optical_offset_y(icon, icon_px)
-        if dy != 0.0f32 {
-            ic.style = Style::default().w(icon_px).h(icon_px).offset(0.0f32, dy)
+        let dx = icon_offset_x
+        // 默认自动光学校正 + 调用方手动微调增量；两者均为 0 时保持图标控件默认居中样式。
+        let dy = icon_optical_offset_y(icon, icon_px) + icon_offset_y
+        if dx != 0.0f32 || dy != 0.0f32 {
+            let mut icon_style = Style::default().w(icon_px)
+            icon_style = icon_style.h(icon_px)
+            icon_style = icon_style.offset(dx, dy)
+            ic.style = icon_style
         }
         kids.push(ic)
     }

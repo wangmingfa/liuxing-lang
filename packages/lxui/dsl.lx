@@ -1216,7 +1216,10 @@ pub fn painter(
 /// 视觉居中，替代业务侧手写 container + icon + text。`icon` 为图标名（空串只显示文字），
 /// `label` 或纯文本子节点给出标签（空串只显示图标）；`icon_size`/`font_size` 为逻辑像素，
 /// `spacing` 为图标与文字间距，`color` 为文字色、`icon_color` 缺省同 `color`；
-/// `font_semibold` 使用半粗标签。其余 w/h/w_fill/h_fill/bg/rounded/pl/pr/justify_center/
+/// `font_semibold` 使用半粗标签；`icon_offset_x`/`icon_offset_y` 是图标相对默认自动视觉居中的
+/// 手动微调增量（逻辑像素，默认 0 即保持控件自动居中），只移动图标、不影响文字与外层行。
+/// 注意与通用样式 `offset_x`/`offset_y`（移动整个控件）区分。
+/// 其余 w/h/w_fill/h_fill/bg/rounded/pl/pr/justify_center/
 /// items_center/absolute/left/top/right/offset_x/offset_y/overflow_hidden 属性叠加到
 /// 控件外层行样式；`style` 逃生舱传入时覆盖默认行样式（保留图标/文字内部排列口径）。
 pub fn icon_text(
@@ -1227,6 +1230,8 @@ pub fn icon_text(
     font_size~: f32 = 12.0f32,
     spacing~: f32 = 4.0f32,
     font_semibold~: bool = false,
+    icon_offset_x~: f32 = 0.0f32,
+    icon_offset_y~: f32 = 0.0f32,
     color?: Color,
     icon_color?: Color,
     w?: f32,
@@ -1263,7 +1268,7 @@ pub fn icon_text(
         Some(c) => c,
         None => fg,
     }
-    let wid = icon_text_widget(icon, text, icon_size, font_size, fg, ic_fg, spacing, font_semibold)
+    let wid = icon_text_widget(icon, text, icon_size, font_size, fg, ic_fg, spacing, font_semibold, icon_offset_x, icon_offset_y)
     let base = match style {
         Some(custom) => custom,
         None => wid.style.dup(),
