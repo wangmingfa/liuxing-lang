@@ -125,7 +125,7 @@ impl AsyncHttpStream {
             raise "HTTP: 连接已关闭"
         }
         if self.quiesced {
-            return ()
+            return
         }
         net_shutdown_fd(self.fd) or { raise e }
         {
@@ -136,7 +136,7 @@ impl AsyncHttpStream {
 
     fn close(&mut self) raise str {
         if self.closed {
-            return ()
+            return
         }
         self.closed = true
         let _ = net_tls_close_fd(self.tls)

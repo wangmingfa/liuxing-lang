@@ -274,7 +274,7 @@ impl HttpConn {
 
     fn close(&mut self) raise str {
         if self.closed {
-            return ()
+            return
         }
         self.closed = true
         let _ = net_tls_close_fd(self.tls)
@@ -985,7 +985,7 @@ impl HttpRequest {
             raise "HTTP: 请求方法非法"
         }
         self.method = method
-        return ()
+        return
     }
 
     fn set_header(&mut self, name: str, value: str) raise str {
@@ -999,7 +999,7 @@ impl HttpRequest {
             raise "HTTP: 不允许自定义托管请求头 " + name
         }
         self.headers.push((name, value))
-        return ()
+        return
     }
 
     fn set_timeout_ms(&mut self, ms: i64) raise str {
@@ -1007,7 +1007,7 @@ impl HttpRequest {
             raise "HTTP: 超时不能为负"
         }
         self.timeout_ms = ms
-        return ()
+        return
     }
 
     fn set_follow_redirects(&mut self, max: i64) raise str {
@@ -1015,7 +1015,7 @@ impl HttpRequest {
             raise "HTTP: 重定向次数必须在 0..10"
         }
         self.max_redirects = max
-        return ()
+        return
     }
 
     // 指定通过 Unix domain socket 路径连接（忽略 URL 的 host/port 作为连接地址，
@@ -1025,7 +1025,7 @@ impl HttpRequest {
             raise "HTTP: Unix socket 路径不能为空"
         }
         self.unix_socket = path
-        return ()
+        return
     }
 
     // 清除 Unix socket 配置，恢复按 URL host/port 走 TCP 连接。

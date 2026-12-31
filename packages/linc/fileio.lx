@@ -17,7 +17,7 @@ pub fn write_bytes(path: str, data: &[u8]) raise str {
     let mut f: File = File::create(path) or { { raise e } }
     defer f.close()
     f.write(data) or { { raise e } }
-    { return () }
+    { return }
 }
 
 pub fn read_bytes(path: str): Vec<u8> raise str {

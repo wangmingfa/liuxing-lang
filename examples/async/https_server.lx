@@ -77,7 +77,7 @@ fn offline() {
 async fn serve(cert: str, key: str, ca: str) raise str {
     if cert.len() <= 0 {
         offline()
-        return ()
+        return
     }
     let has_ca = ca.len() > 0
     let c0 = TlsServerConfig::new(cert, key)
@@ -107,7 +107,7 @@ async fn serve(cert: str, key: str, ca: str) raise str {
         Some(x) => x,
         None => {
             println("connection closed before request")
-            return ()
+            return
         },
     }
     println("https req " + req.method + " " + req.target + " alpn='" + conn.tls_alpn_selected() + "'")

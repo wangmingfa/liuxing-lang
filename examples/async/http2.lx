@@ -14,7 +14,7 @@ fn show(label: str, r: core::http::HttpResponse?) {
 
 async fn try_real(url: str) raise str {
     if url.len() == 0 {
-        return ()
+        return
     }
     let r_opt: core::http::HttpResponse? = get(url).await or { println(`http2: ERR ${e}`); let nr: core::http::HttpResponse? = None; nr }
     show("http2", r_opt)

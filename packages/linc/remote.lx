@@ -902,7 +902,7 @@ pub fn sftp_write_text(c: &mut SftpClient, path: str, text: str) raise str {
         pos = end
     }
     rm_close_handle(&mut * c, handle);
-    return ()
+    return
 }
 
 pub fn sftp_mkdir(c: &mut SftpClient, path: str) raise str {
@@ -919,7 +919,7 @@ pub fn sftp_mkdir(c: &mut SftpClient, path: str) raise str {
         raise c.last_error
     }
     rm_expect_response(&mut * c, id, 2000) or { { raise e } }
-    { return () }
+    { return }
 }
 
 pub fn sftp_remove(c: &mut SftpClient, path: str) raise str {
@@ -935,7 +935,7 @@ pub fn sftp_remove(c: &mut SftpClient, path: str) raise str {
         raise c.last_error
     }
     rm_expect_response(&mut * c, id, 2000) or { { raise e } }
-    { return () }
+    { return }
 }
 
 pub fn sftp_rename(c: &mut SftpClient, old_path: str, new_path: str) raise str {
@@ -952,7 +952,7 @@ pub fn sftp_rename(c: &mut SftpClient, old_path: str, new_path: str) raise str {
         raise c.last_error
     }
     rm_expect_response(&mut * c, id, 2000) or { { raise e } }
-    { return () }
+    { return }
 }
 
 // ============================================================================

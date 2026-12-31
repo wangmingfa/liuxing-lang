@@ -94,7 +94,7 @@ impl HttpServerResponse {
             raise "HTTP: 不允许自定义托管响应头 " + name
         }
         self.headers.push((name, value))
-        return ()
+        return
     }
 
     // 替换响应体；content_type 非空时新增或覆盖 Content-Type
@@ -379,7 +379,7 @@ fn validate_http1_alpn(config: &core::net::TlsServerConfig) raise str {
         }
         i = i + 1
     }
-    return ()
+    return
 }
 
 // ---------------- 连接 ----------------
@@ -566,7 +566,7 @@ impl HttpServerConn {
         {}
         self.pending_response = false
         self.close_after = !keep
-        return ()
+        return
     }
 
     // 协议级异步收尾：半关闭写方向并标记完成；已关闭返回 Err；已 quiesce 幂等返回 Ok。
@@ -575,19 +575,19 @@ impl HttpServerConn {
             raise "HttpServerConn: 已关闭"
         }
         if self.quiesced {
-            return ()
+            return
         }
         self.stream.quiesce().await or { let qe_sock = e; { raise listener_err("HttpServerConn:", qe_sock) } }
         {
             self.quiesced = true
-            return ()
+            return
         }
     }
 
     // 同步幂等关闭：未完成 quiesce 返回 Err 且不释放（drop 兜底释放）；成功后幂等返回 Ok。
     fn close(&mut self) raise str {
         if self.closed {
-            return ()
+            return
         }
         if !self.quiesced {
             raise "HttpServerConn: 未完成 quiesce"
@@ -595,7 +595,7 @@ impl HttpServerConn {
         self.stream.close() or { { raise listener_err("HttpServerConn:", e) } }
         {
             self.closed = true
-            return ()
+            return
         }
     }
 
@@ -679,7 +679,7 @@ impl HttpListener {
 
     fn close(&mut self) raise str {
         if self.closed {
-            return ()
+            return
         }
         self.closed = true
         self.inner.close() or { raise listener_err("HttpListener:", e) }
@@ -732,7 +732,7 @@ impl HttpsListener {
 
     fn close(&mut self) raise str {
         if self.closed {
-            return ()
+            return
         }
         self.closed = true
         self.inner.close() or { raise listener_err("HttpsListener:", e) }

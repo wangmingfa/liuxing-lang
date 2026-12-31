@@ -12,7 +12,7 @@ fn serve(port: i32) raise str {
     listener.set_timeout(5000)
     println("listening " + to_string(actual))
     if port == 0 {
-        return ()
+        return
     }
     let mut conn = listener.accept()
     defer conn.close()
@@ -21,7 +21,7 @@ fn serve(port: i32) raise str {
         conn.send(&data[..])
         conn.shutdown()
     }
-    return ()
+    return
 }
 
 fn main() {

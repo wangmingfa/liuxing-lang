@@ -239,7 +239,7 @@ async fn runFirst(conn: &mut HttpServerConn): () raise str {{
         Some(x1) => x1,
         None => {{
             println("unexpected-none")
-            return ()
+            return
         }},
     }}
     logReq(&req1)
@@ -253,7 +253,7 @@ async fn runFirst(conn: &mut HttpServerConn): () raise str {{
         Some(x2) => x2,
         None => {{
             println("unexpected-none")
-            return ()
+            return
         }},
     }}
     logReq(&req2)
@@ -267,7 +267,7 @@ async fn runFirst(conn: &mut HttpServerConn): () raise str {{
         Some(x3) => x3,
         None => {{
             println("unexpected-none")
-            return ()
+            return
         }},
     }}
     logReq(&req3)
@@ -281,7 +281,7 @@ async fn runFirst(conn: &mut HttpServerConn): () raise str {{
         Some(x4) => x4,
         None => {{
             println("unexpected-none")
-            return ()
+            return
         }},
     }}
     logReq(&req4)
@@ -295,7 +295,7 @@ async fn runFirst(conn: &mut HttpServerConn): () raise str {{
         Some(x5) => x5,
         None => {{
             println("unexpected-none")
-            return ()
+            return
         }},
     }}
     logReq(&req5)
@@ -309,7 +309,7 @@ async fn runFirst(conn: &mut HttpServerConn): () raise str {{
         Some(x6) => x6,
         None => {{
             println("unexpected-none")
-            return ()
+            return
         }},
     }}
     logReq(&req6)
@@ -336,7 +336,7 @@ async fn runHttp10(conn: &mut HttpServerConn): () raise str {{
         Some(x) => x,
         None => {{
             println("unexpected-http10")
-            return ()
+            return
         }},
     }}
     println("http10 " + req.method + " " + req.target + " keep=" + to_string(req.keep_alive()))
@@ -627,7 +627,7 @@ async fn serve(): () raise str {{
         Some(x1) => x1,
         None => {{
             println("unexpected-get")
-            return ()
+            return
         }},
     }}
     println("https req " + req1.method + " " + req1.path + "?" + req1.query + " alpn='" + c1.tls_alpn_selected() + "'")
@@ -661,7 +661,7 @@ async fn serve(): () raise str {{
         Some(x2) => x2,
         None => {{
             println("unexpected-mtls")
-            return ()
+            return
         }},
     }}
     println("mtls req " + req2.method + " " + req2.target)

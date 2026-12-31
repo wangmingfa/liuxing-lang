@@ -386,7 +386,7 @@ impl Document {
             self.saved_text = text
             self.dirty = false
             self.refresh_max_line()
-            return ()
+            return
         }
     }
 
@@ -407,7 +407,7 @@ impl Document {
             self.saved_text = text
             self.dirty = false
             self.refresh_max_line()
-            return ()
+            return
         }
     }
 

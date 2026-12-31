@@ -1849,7 +1849,7 @@ impl LspClient {
             self.error = msg
             raise msg
         }
-        return ()
+        return
     }
 
     /// 发送请求并分配自增 id。

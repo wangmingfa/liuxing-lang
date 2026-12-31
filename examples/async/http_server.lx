@@ -38,7 +38,7 @@ async fn serve() raise str {
         Some(x) => x,
         None => {
             println("connection closed before request")
-            return ()
+            return
         },
     }
     let mut host = ""

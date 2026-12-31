@@ -15,7 +15,7 @@ impl Conn {
     // §6.1：同步、`&mut self`、返回 `Result<(), E>`；§6.3：必须幂等
     fn close(&mut self) raise str {
         if self.closed {
-            return ()
+            return
         }
         if self.fd < 0 {
             raise "bad fd"

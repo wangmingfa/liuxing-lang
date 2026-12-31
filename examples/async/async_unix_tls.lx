@@ -58,7 +58,7 @@ fn offline() {
 async fn serve(cert: str, key: str, ca: str) raise str {
     if cert.len() <= 0 {
         offline()
-        return ()
+        return
     }
     let path = "/tmp/lx_async_unix_tls_demo.sock"
     clean(path)

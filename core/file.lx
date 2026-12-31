@@ -130,7 +130,7 @@ pub fn read_to_string(path: str): str raise str {
 /// 以 UTF-8 文本覆盖写入整个文件；成功返回 `Ok(())`，失败返回 `Err(消息)`。
 pub fn write_string(path: str, text: str) raise str {
     write_file(path, text) or { { raise e } }
-    { return () }
+    { return }
 }
 
 /// 读取整个文件为原始字节（不做 UTF-8 校验）。
@@ -183,7 +183,7 @@ pub fn create_dir(path: str) raise str {
 pub fn create_dir_all(path: str) raise str {
     let p = core::path::clean(path)
     if is_dir(p) {
-        return ()
+        return
     }
     let parent = core::path::dirname(p)
     if parent != "." && parent != p {
@@ -196,11 +196,11 @@ pub fn create_dir_all(path: str) raise str {
     }
     file_mkdir(p) or { {
             if is_dir(p) {
-                return ()
+                return
             }
             raise e
         } }
-    { return () }
+    { return }
 }
 
 /// 删除普通文件；不存在或失败返回 `Err(消息)`。
@@ -288,7 +288,7 @@ impl File {
     // 幂等关闭；已关闭直接 Ok；之后 read/write 返回已关闭错误
     fn close(&mut self) raise str {
         if self.closed {
-            return ()
+            return
         }
         self.closed = true
         let fd = self.fd

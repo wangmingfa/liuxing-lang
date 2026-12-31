@@ -17,7 +17,7 @@ struct Sink { name: str, closed: bool }
 
 impl Sink {
     fn close(&mut self) raise FlushError {
-        if self.closed { return () }
+        if self.closed { return }
         self.closed = true
         println(`close-${self.name}`)
         ()

@@ -212,7 +212,7 @@ impl TcpStream {
     // 幂等关闭：已关闭直接 Ok；成功后标记 closed，drop 不再重复关闭
     fn close(&mut self) raise str {
         if self.closed {
-            return ()
+            return
         }
         self.closed = true
         let _ = net_tls_close_fd(self.tls)
@@ -292,7 +292,7 @@ impl TcpListener {
     // 幂等关闭：已关闭直接 Ok；成功后标记 closed，drop 不再重复关闭
     fn close(&mut self) raise str {
         if self.closed {
-            return ()
+            return
         }
         self.closed = true
         net_close_fd(self.fd)
@@ -361,7 +361,7 @@ impl AsyncTcpListener {
     // 幂等关闭：已关闭直接 Ok；成功后标记 closed，drop 不再重复关闭
     fn close(&mut self) raise str {
         if self.closed {
-            return ()
+            return
         }
         let fd = self.fd
         self.closed = true
@@ -538,7 +538,7 @@ impl AsyncTcpStream {
             raise "AsyncTcpStream: 已关闭"
         }
         if self.quiesced {
-            return ()
+            return
         }
         let _ = net_tls_shutdown_fd(self.tls)
         net_shutdown_fd(self.fd) or { raise e }
@@ -551,7 +551,7 @@ impl AsyncTcpStream {
     // 同步幂等收尾：未完成 quiesce 返回 Err 且不关闭（drop 兜底释放 fd）
     fn close(&mut self) raise str {
         if self.closed {
-            return ()
+            return
         }
         if !self.quiesced {
             raise "AsyncTcpStream: 未完成 quiesce"
@@ -802,7 +802,7 @@ impl UdpSocket {
 
     fn close(&mut self) raise str {
         if self.closed {
-            return ()
+            return
         }
         let fd = self.fd
         self.closed = true
@@ -1010,7 +1010,7 @@ impl AsyncUdpSocket {
 
     fn close(&mut self) raise str {
         if self.closed {
-            return ()
+            return
         }
         let fd = self.fd
         self.closed = true
@@ -1235,7 +1235,7 @@ impl UnixStream {
     // 幂等关闭：已关闭直接 Ok；不删除绑定的 socket 文件
     fn close(&mut self) raise str {
         if self.closed {
-            return ()
+            return
         }
         self.closed = true
         let _ = net_tls_close_fd(self.tls)
@@ -1293,7 +1293,7 @@ impl UnixListener {
     // 幂等关闭：不删除 socket 路径
     fn close(&mut self) raise str {
         if self.closed {
-            return ()
+            return
         }
         self.closed = true
         let fd = self.fd
@@ -1362,7 +1362,7 @@ impl UnixTlsListener {
     // 幂等关闭监听 fd 与服务端 SSL_CTX；不删除 socket 文件，也不关闭已接受连接
     fn close(&mut self) raise str {
         if self.closed {
-            return ()
+            return
         }
         self.closed = true
         let fd = self.fd
@@ -1551,7 +1551,7 @@ impl AsyncUnixStream {
             raise "AsyncUnixStream: 已关闭"
         }
         if self.quiesced {
-            return ()
+            return
         }
         net_shutdown_fd(self.fd) or { raise e }
         {
@@ -1563,7 +1563,7 @@ impl AsyncUnixStream {
     // 同步幂等收尾：未完成 quiesce 返回 Err 且不关闭（drop 兜底释放 fd）
     fn close(&mut self) raise str {
         if self.closed {
-            return ()
+            return
         }
         if !self.quiesced {
             raise "AsyncUnixStream: 未完成 quiesce"
@@ -1611,7 +1611,7 @@ impl AsyncUnixListener {
 
     fn close(&mut self) raise str {
         if self.closed {
-            return ()
+            return
         }
         let fd = self.fd
         self.closed = true
@@ -1798,7 +1798,7 @@ impl UnixDatagram {
     // 幂等关闭；不删除绑定的 socket 文件
     fn close(&mut self) raise str {
         if self.closed {
-            return ()
+            return
         }
         self.closed = true
         let fd = self.fd
@@ -1977,7 +1977,7 @@ impl AsyncUnixDatagram {
 
     fn close(&mut self) raise str {
         if self.closed {
-            return ()
+            return
         }
         let fd = self.fd
         self.closed = true
@@ -2032,7 +2032,7 @@ impl AsyncUnixTlsListener {
     // 幂等关闭监听 fd 与服务端 SSL_CTX；不删除 socket 文件，也不关闭已接受连接
     fn close(&mut self) raise str {
         if self.closed {
-            return ()
+            return
         }
         let fd = self.fd
         let ctx = self.ctx
@@ -2251,7 +2251,7 @@ impl TlsListener {
     // 幂等关闭监听 fd 与服务端 SSL_CTX；不关闭已接受连接
     fn close(&mut self) raise str {
         if self.closed {
-            return ()
+            return
         }
         self.closed = true
         let fd = self.fd
@@ -2332,7 +2332,7 @@ impl AsyncTlsListener {
 
     fn close(&mut self) raise str {
         if self.closed {
-            return ()
+            return
         }
         let fd = self.fd
         let ctx = self.ctx

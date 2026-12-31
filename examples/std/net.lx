@@ -19,7 +19,7 @@ fn run(host: str, port: i32) raise str {
         println("recv " + to_string(data.len()) + " bytes")
     }
     stream.shutdown()
-    return ()
+    return
 }
 
 fn main() {

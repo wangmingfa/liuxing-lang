@@ -30,7 +30,7 @@ impl Conn {
     // §6.1：同步、`&mut self`、`raise E`；§6.3：幂等
     fn close(&mut self) raise Fail {
         if self.closed {
-            return ()
+            return
         }
         self.closed = true
         if self.fd == 7 {

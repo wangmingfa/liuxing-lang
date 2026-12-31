@@ -643,7 +643,7 @@ pub fn git_stage(root: str, rel: str) raise str {
     let r = run_git(root, "add -- " + sh_quote(rel)) or { { raise e } }
     {
         if r.code == 0i64 {
-            return ()
+            return
         }
         raise r.output
     }
@@ -653,13 +653,13 @@ pub fn git_unstage(root: str, rel: str) raise str {
     let r = run_git(root, "reset -q HEAD -- " + sh_quote(rel)) or { { raise e } }
     {
         if r.code == 0i64 {
-            return ()
+            return
         }
         // 尚未有 HEAD（首次提交前）时用 rm --cached 取消暂存。
         let r2 = run_git(root, "rm --cached -q -- " + sh_quote(rel)) or { { raise e } }
         {
             if r2.code == 0i64 {
-                return ()
+                return
             }
             raise r2.output
         }
@@ -674,7 +674,7 @@ pub fn git_commit(root: str, message: str) raise str {
     let r = run_git(root, "commit -m " + sh_quote(trimmed)) or { { raise e } }
     {
         if r.code == 0i64 {
-            return ()
+            return
         }
         raise r.output
     }
