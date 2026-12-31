@@ -132,6 +132,14 @@ fn raise_poly_tail_run() {
 }
 
 #[test]
+fn raise_remaining_run() {
+    assert_eq!(
+        run_core("raise_remaining.lx"),
+        "5\n8\n-1\n10\n18\n3\n10\n-4\n4\n-6\n3\n-1\n101\n-12\n6\n-2\n9\n-14\n7\n7\n"
+    );
+}
+
+#[test]
 fn async_timeout_inner_run() {
     assert_eq!(
         run_core("async_timeout_inner.lx"),

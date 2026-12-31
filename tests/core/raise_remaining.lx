@@ -1,0 +1,87 @@
+fn pure(x: i32): i32 { x + 1 }
+fn bad(x: i32): i32 raise str {
+    if x < 0 { raise "neg" }
+    x * 2
+}
+
+struct Holder { cb: fn(i32): i32 raise? }
+fn call_holder(h: &Holder, x: i32): i32 {
+    h.cb(x) or { let _ = e; -1 }
+}
+
+type Step = fn(i32): i32 raise?
+fn apply_step(f: Step, x: i32): i32 raise? { f(x) }
+
+enum Handlers {
+    Pair(fn(i32): i32 raise str),
+    Named { cb: fn(i32): i32 raise str },
+}
+
+trait Work {
+    fn run(&self, x: i32): i32 raise str;
+    fn tag(&self, x: i32): i32 raise str {
+        if x < 0 { raise "def" }
+        x + 100
+    }
+}
+struct Job {}
+impl Work for Job {
+    fn run(&self, x: i32): i32 raise str {
+        if x < 0 { raise "job" }
+        x * 3
+    }
+}
+fn via_dyn(w: &dyn Work, x: i32): i32 {
+    w.run(x) or { let _ = e; -2 }
+}
+fn invoke<W: Work>(w: &W, x: i32): i32 raise str { w.run(x) }
+
+fn main() {
+    let hp = Holder { cb: pure }
+    let hb = Holder { cb: bad }
+    println(call_holder(&hp, 4))
+    println(call_holder(&hb, 4))
+    println(call_holder(&hb, -2))
+    let hm = Holder { cb: pure }
+    println(call_holder(&hm, 9))
+    let hn = Holder { cb: bad }
+    println(call_holder(&hn, 9))
+    println(apply_step(pure, 2))
+    println(apply_step(bad, 5) or { let _ = e; -3 })
+    println(apply_step(bad, -5) or { let _ = e; -4 })
+    let e1 = Handlers::Pair(bad)
+    let e2 = Handlers::Named { cb: pure }
+    match e1 {
+        Handlers::Pair(cb) => {
+            println(cb(2) or { let _ = e; -5 })
+            println(cb(-2) or { let _ = e; -6 })
+        }
+        Handlers::Named { cb } => {
+            println(cb(2) or { let _ = e; -7 })
+        }
+    }
+    match e2 {
+        Handlers::Pair(cb) => {
+            println(cb(2) or { let _ = e; -8 })
+        }
+        Handlers::Named { cb } => {
+            println(cb(2) or { let _ = e; -9 })
+            println(cb(-2) or { let _ = e; -10 })
+        }
+    }
+    let job = Job {}
+    println(job.tag(1) or { let _ = e; -11 })
+    println(job.tag(-1) or { let _ = e; -12 })
+    println(via_dyn(&job, 2))
+    println(via_dyn(&job, -1))
+    println(invoke(&job, 3) or { let _ = e; -13 })
+    println(invoke(&job, -3) or { let _ = e; -14 })
+    let cb = pure
+    let hs = Holder { cb }
+    println(call_holder(&hs, 6))
+    let gs = Handlers::Named { cb }
+    match gs {
+        Handlers::Named { cb } => println(cb(6) or { let _ = e; -15 }),
+        Handlers::Pair(cb) => println(cb(6) or { let _ = e; -16 }),
+    }
+}

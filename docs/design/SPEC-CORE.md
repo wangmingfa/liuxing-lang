@@ -1,5 +1,7 @@
 # Liuxing 核心语言规范：语法与类型系统
 
+v1.55（错误路径 `T raise E` 剩余位置收口：trait 方法可声明具体 `raise E`，`&dyn Trait`/拥有式 `dyn` 方法调用按效应自动上抛或由 `or`/`catch` 消费，trait 默认方法与泛型 trait 约束分派同样生效；`subst_ty` 保留枚举具名字段/泛型实例函数类型中的 `raise E`，不再静默降级为纯函数；`raise?` 在类型别名形参回调、结构体字段与局部变量注解中按构造点/初值具体化，结构体字段预扫覆盖直接函数路径与简单局部函数值绑定，支持简写字段 `S { cb }` 及枚举具名变体简写输出参数适配，同字段多处构造冲突只报一次 `LX0352`；类型别名隐藏的返回位置内嵌 `raise?` 统一报 `LX0354`，`extern` 的 `raise?` 只保留一条范围提示；回归见 `tests/core/raise_remaining.lx` 与 `raise_polymorphism.rs`）
+
 v1.54（泛型 `async fn` 与泛型 `impl` 的 `async` 方法落地：泛型自由函数按实参单态化为独立状态机/poll，泛型 `impl` 目标的固有/关联/自身泛型 async 方法及 async trait impl/默认 async 方法按实例登记并延迟生成 poll；泛型 async 调用返回替换后的 `Future<T>`，支持 `.await`、真挂起、`spawn`/`with_timeout`、`raise E`；trait 声明中方法自身带类型参数的 async 方法、内建类型（含 `Vec`/`Map`/`Set`）上的 async 方法仍报 `LX0301`。新增 `tests/core/generic_async.lx` 与 `crates/lx/tests/generic_async.rs`（5 例含 `--split` 与负向诊断），教程 19、trait 异步方法设计稿同步）
 
 v1.53（同一类型支持实现同一泛型 trait 的多个实参实例：`impl Convert<i64> for X` 与 `impl Convert<str> for X` 可共存，方法身份按 `(目标类型, trait 实例键, 方法名)` 区分；具体调用按实参类型 probe 选择，无参方法按期望返回类型消歧，多候选均匹配报 `LX0262`，同一实例重复实现报 `LX0231`；默认方法体绑定当前实例并支持父 trait 方法回落，泛型约束多实例、`&dyn Trait<...>` vtable、泛型 impl 模板与泛型 trait 的泛型方法按完整实参键分派；泛型 trait 实例符号追加 `__tr_<实例键>`，fcache 格式扩 Lowered::MethodTrait 并升至 `LXFEC012`/`LXFEZ012`；新增 `tests/core/trait_multi_instance.lx` 与 `crates/lx/tests/trait_multi_instance.rs`，教程 12、trait 泛型设计稿、SPEC 与 `22.reference.md` 同步）

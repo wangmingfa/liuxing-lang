@@ -924,6 +924,10 @@ pub struct Checker {
     future_errs: HashMap<usize, Ty>,
     /// P3 收尾：结构体字段 `fn(...): T raise?` 在构造点定下的具体错误效应
     poly_field_errs: HashMap<(String, String), Eff>,
+    /// 结构体字段 `raise?` 具体化为 `raise E` 后，纯初值构造点需要补 RaiseAdapter
+    poly_field_pure_inits: Vec<(Span, String, String)>,
+    /// 同一字段的 `raise?` 构造冲突只报一次 LX0352（预扫 + 正检各会看到）
+    poly_field_conflict_reported: std::collections::HashSet<(String, String)>,
     /// P4 `raise?` 调用点 span -> 该点解析出的具体效应
     poly_calls: HashMap<(usize, usize), PolyCall>,
     /// `raise?` 声明 span -> 函数体内具体 `raise E` / 具体可失败调用给出的约束
@@ -1678,6 +1682,7 @@ fn rewrite_poly_struct_fields(
     items: &mut [Item],
     prefix: &[String],
     map: &HashMap<(String, String), Eff>,
+    poly_aliases: &crate::lower::PolyAliasMap,
 ) {
     for it in items {
         match it {
@@ -1688,6 +1693,7 @@ fn rewrite_poly_struct_fields(
                     format!("{}::{}", prefix.join("::"), s.name)
                 };
                 for f in &mut s.fields {
+                    crate::lower::expand_poly_alias_ty(&mut f.ty, poly_aliases);
                     if type_has_poly_ast(&f.ty) {
                         if let Some(eff) = map.get(&(key.clone(), f.name.clone())) {
                             let opt = match eff {
@@ -1703,7 +1709,7 @@ fn rewrite_poly_struct_fields(
                 if let Some(items) = &mut m.items {
                     let mut p = prefix.to_vec();
                     p.push(m.name.clone());
-                    rewrite_poly_struct_fields(items, &p, map);
+                    rewrite_poly_struct_fields(items, &p, map, poly_aliases);
                 }
             }
             _ => {}
@@ -1717,9 +1723,21 @@ fn finish_lower(prog: &Program, mut c: Checker) -> (Program, Vec<Diag>) {
         return (prog.clone(), diags);
     }
     let mut out = prog.clone();
+    // 非泛型 `raise?` 函数类型别名：lower 需要看穿别名才能做多态实例化与字段具体化。
+    let mut poly_aliases: crate::lower::PolyAliasMap = HashMap::new();
+    for (k, a) in &c.type_aliases {
+        if a.generics.is_empty() && type_has_poly_ast(&a.ty) {
+            poly_aliases.insert(k.clone(), a.ty.clone());
+            if let Some(short) = k.rsplit("::").next() {
+                poly_aliases
+                    .entry(short.to_string())
+                    .or_insert_with(|| a.ty.clone());
+            }
+        }
+    }
     // 结构体字段的 `raise?` 已由构造点定下具体效应（纯/具体 E）：先把字段
     // AST 的具体效应落进 lowering 产物，后续 codegen 才能按 Result 约定处理。
-    rewrite_poly_struct_fields(&mut out.items, &[], &c.poly_field_errs);
+    rewrite_poly_struct_fields(&mut out.items, &[], &c.poly_field_errs, &poly_aliases);
     let mut table = std::mem::take(&mut c.lowered);
     let let_types = std::mem::take(&mut c.inferred_let_types);
     let global_types = std::mem::take(&mut c.inferred_global_types);
@@ -1729,7 +1747,13 @@ fn finish_lower(prog: &Program, mut c: Checker) -> (Program, Vec<Diag>) {
     let poly_closures = std::mem::take(&mut c.poly_closures);
     let closure_param_types = std::mem::take(&mut c.closure_param_types);
     let _ = std::mem::take(&mut c.poly_body_constraints);
-    let plan = crate::lower::prepare_poly(&mut out, &poly_calls, &poly_invokes, &raise_sites);
+    let plan = crate::lower::prepare_poly(
+        &mut out,
+        &poly_calls,
+        &poly_invokes,
+        &raise_sites,
+        &poly_aliases,
+    );
     crate::lower::lower_calls(&mut out, &mut table, &let_types, &raise_sites);
     crate::lower::lower_raise_model(
         &mut out,
@@ -1870,6 +1894,8 @@ impl Checker {
             async_call_effects: HashMap::new(),
             future_errs: HashMap::new(),
             poly_field_errs: HashMap::new(),
+            poly_field_pure_inits: Vec::new(),
+            poly_field_conflict_reported: std::collections::HashSet::new(),
             poly_calls: HashMap::new(),
             poly_body_constraints: HashMap::new(),
             cur_poly_decl: None,
@@ -2017,6 +2043,8 @@ impl Checker {
         self.or_probe_depth = 0;
         self.future_errs.clear();
         self.poly_field_errs.clear();
+        self.poly_field_pure_inits.clear();
+        self.poly_field_conflict_reported.clear();
         self.local_syms = LocalSyms::default();
         self.scopes = vec![HashMap::new()];
         self.scope_locals = vec![0];
@@ -2105,7 +2133,7 @@ impl Checker {
         lap!("lower_aliases");
         self.signatures(prog);
         lap!("signatures");
-        for (span, msg) in collect_poly_scope_diags(prog) {
+        for (span, msg) in collect_poly_scope_diags(prog, &self.type_aliases) {
             self.diags.push(Diag::new("LX0354", msg, span));
         }
         lap!("check_raise_poly_scope");
@@ -2125,10 +2153,12 @@ impl Checker {
         lap!("drop_analysis");
         self.infer_globals(prog);
         lap!("infer_globals");
+        self.prescan_poly_struct_fields(prog);
         match cache.as_deref_mut() {
             Some(fc) => self.bodies_cached(prog, fc),
             None => self.bodies(prog),
         }
+        self.finalize_poly_field_adapters();
         lap!("bodies");
         self.check_dyn_traits();
         lap!("check_dyn_traits");
@@ -6397,10 +6427,6 @@ impl Checker {
             f.span,
             &format!("函数 `{}` 的返回类型", f.name),
         );
-        let poly_sig = matches!(decl_eff, Eff::Poly)
-            || f.params
-                .iter()
-                .any(|p| p.ty.as_ref().is_some_and(type_has_poly_ast));
         if impl_target.is_some() && f.attrs.iter().any(|a| a.name == "export") {
             self.err_at(
                 "LX0320",
@@ -6454,14 +6480,6 @@ impl Checker {
         let saved_generics = std::mem::replace(&mut self.cur_generics, generics.clone());
         let saved_poly_decl = self.cur_poly_decl.take();
         let saved_fn_decl = self.cur_fn_decl.replace((f.span.start, f.span.end));
-        if poly_sig {
-            self.cur_poly_decl = Some((f.span.start, f.span.end));
-            // 泛型/多态声明可能有多个调用点：先登记空约束表方便调用点查
-            self.poly_body_constraints
-                .entry((f.span.start, f.span.end))
-                .or_default();
-        }
-        self.cur_span = f.span;
 
         let fn_local_start = self.locals.len();
         self.scope_locals.push(self.locals.len());
@@ -6476,6 +6494,7 @@ impl Checker {
             .cloned();
 
         // 参数
+        let mut param_tys: Vec<Ty> = Vec::new();
         for p in &f.params {
             let self_kind = match p.self_kind {
                 Some(_) if builtin_self.is_some() => Some(SelfKind::Value),
@@ -6519,10 +6538,22 @@ impl Checker {
                         Some(t) => self.lower_ty(t, &generics, f.span),
                         None => Ty::Error,
                     };
+                    param_tys.push(ty.clone());
                     self.declare_local(&name, ty, p.is_mut, false, p.span);
                 }
             }
         }
+        // 按已降级的形参类型判断多态声明：直接写 `fn(...): T raise?` 与经类型别名
+        // `type F = fn(...): T raise?` 走同一口径（AST 查别名的 `raise?` 会漏）。
+        let poly_sig = matches!(decl_eff, Eff::Poly) || param_tys.iter().any(Self::ty_has_poly_fn);
+        if poly_sig {
+            self.cur_poly_decl = Some((f.span.start, f.span.end));
+            // 泛型/多态声明可能有多个调用点：先登记空约束表方便调用点查
+            self.poly_body_constraints
+                .entry((f.span.start, f.span.end))
+                .or_default();
+        }
+        self.cur_span = f.span;
         // 默认值必须在形参声明之后检查：它可以引用**前面的**形参（P3=A），
         // 但不得引用自身/后续形参、不得出现 return/defer，且被引用的形参必须 Copy。
         self.check_param_defaults(f, &generics);
@@ -12506,15 +12537,22 @@ impl Checker {
         let Some(want) = expected else {
             return;
         };
+        self.record_raise_adapter_at(e.span, got, want, true);
+    }
+
+    /// 在表达式 span 处记录纯函数 → `raise E` 函数值的适配闭包。
+    /// `report_reverse` 为 false 时只做正向适配（用于编译后补字段 `raise?` 的纯初值）。
+    fn record_raise_adapter_at(&mut self, span: Span, got: &Ty, want: &Ty, report_reverse: bool) {
         // 反向（raise E 函数值传到只接受纯回调的位置）不允许：C 层会把
         // `Result<T,E>` 当 `T` 读，运行期直接崩；按设计稿报 LX0351 类错误。
-        if let (
-            Ty::Fn { err: Eff::Pure, .. },
-            Ty::Fn {
-                err: Eff::Raise(err),
-                ..
-            },
-        ) = (want, got)
+        if report_reverse
+            && let (
+                Ty::Fn { err: Eff::Pure, .. },
+                Ty::Fn {
+                    err: Eff::Raise(err),
+                    ..
+                },
+            ) = (want, got)
             && self.compatible(got, want)
         {
             self.err_at(
@@ -12524,7 +12562,7 @@ impl Checker {
                     err.render(),
                     err.render()
                 ),
-                e.span,
+                span,
             );
             return;
         }
@@ -12564,7 +12602,7 @@ impl Checker {
         let Some(err_ty) = ty_to_ast(err) else {
             return;
         };
-        let key = (e.span.start, e.span.end);
+        let key = (span.start, span.end);
         if matches!(
             self.lowered.get(&key),
             Some(crate::lower::Lowered::RaiseAdapter { .. })
@@ -20432,11 +20470,12 @@ impl Checker {
                 None => Ty::Error,
             });
         }
-        let ret = sig
-            .ret
-            .as_ref()
-            .map(|t| self.lower_ty(t, &call_generics, sig.span))
-            .unwrap_or(Ty::Unit);
+        let (ret, ret_err) = self.split_ret_ann(
+            sig.ret.as_ref(),
+            &call_generics,
+            sig.span,
+            &format!("trait `{decl_tr}` 方法 `{name}` 的返回类型"),
+        );
         self.cur_self_param = saved_self;
         self.cur_assoc = saved_assoc;
         let (param_names, param_labels, param_defaults) = param_meta(&sig.params);
@@ -20455,7 +20494,7 @@ impl Checker {
             param_labels,
             param_defaults,
             ret,
-            err: Eff::Pure,
+            err: ret_err,
             span: sig.span,
             is_blocking: sig.is_blocking,
             is_async: sig.is_async,
@@ -21097,6 +21136,289 @@ impl Checker {
         }
     }
 
+    /// 为结构体字面量的简写字段（`S { cb }`）生成一个不会与真实源码 span 冲突的
+    /// 合成 span：sema 用它记录适配闭包，lower 把简写展开成同 span 的显式路径表达式后
+    /// 就能复用既有 RaiseAdapter 改写。由字面量 span 与字段名确定性派生。
+    fn shorthand_field_span(lit: Span, fname: &str) -> Span {
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in fname.bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        for b in lit
+            .start
+            .to_le_bytes()
+            .iter()
+            .chain(lit.end.to_le_bytes().iter())
+        {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        let tag = ((h as usize) & 0x0fff_ffff) * 2;
+        let start = (usize::MAX / 4).saturating_add(16).saturating_add(tag);
+        Span::new(start, start.saturating_add(1))
+    }
+
+    /// 记录结构体字段 `raise?` 在某个构造点得到的初值效应；同一字段多个构造点
+    /// 必须兼容（纯并入任意具体错误；不同具体错误报一次 LX0352）。
+    fn note_poly_field_effect(&mut self, name: &str, fname: &str, ge: &Eff, span: Span) {
+        let key = (name.to_string(), fname.to_string());
+        let old = self.poly_field_errs.get(&key).cloned();
+        let merged = match (old.as_ref(), ge) {
+            (None, e) => e.clone(),
+            (Some(Eff::Pure), e) => e.clone(),
+            (Some(e), Eff::Pure) => e.clone(),
+            (Some(Eff::Raise(a)), Eff::Raise(b)) => {
+                if !self.compatible(a, b) && self.poly_field_conflict_reported.insert(key.clone()) {
+                    self.err_at(
+                        "LX0352",
+                        format!(
+                            "字段 `{}.{}` 的 `raise?` 在不同构造点得到不同错误类型：{} 与 {}",
+                            name,
+                            fname,
+                            a.render(),
+                            b.render()
+                        ),
+                        span,
+                    );
+                }
+                Eff::Raise(a.clone())
+            }
+            (Some(e), _) => e.clone(),
+        };
+        self.poly_field_errs.insert(key, merged);
+    }
+
+    /// 体检查前的轻量预扫：收集全程序结构体字面量里直接引用函数名的字段初值效应，
+    /// 使字段 `raise?` 的绑定不依赖「构造点在使用点之前」的源码顺序。
+    fn prescan_poly_struct_fields(&mut self, prog: &Program) {
+        let saved = self.mod_path.clone();
+        self.prescan_poly_items(&prog.items, &mut Vec::new());
+        self.mod_path = saved;
+    }
+
+    fn prescan_poly_items(&mut self, items: &[Item], base: &mut Vec<String>) {
+        for it in items {
+            match it {
+                Item::Fn(f) => {
+                    if let Some(b) = &f.body {
+                        let saved = std::mem::replace(&mut self.mod_path, base.clone());
+                        self.prescan_poly_block(b);
+                        self.mod_path = saved;
+                    }
+                }
+                Item::Struct(st) => {
+                    for m in &st.methods {
+                        if let Some(b) = &m.body {
+                            let saved = std::mem::replace(&mut self.mod_path, base.clone());
+                            self.prescan_poly_block(b);
+                            self.mod_path = saved;
+                        }
+                    }
+                }
+                Item::Impl(imp) => {
+                    for m in &imp.methods {
+                        if let Some(b) = &m.body {
+                            let saved = std::mem::replace(&mut self.mod_path, base.clone());
+                            self.prescan_poly_block(b);
+                            self.mod_path = saved;
+                        }
+                    }
+                }
+                Item::Trait(t) => {
+                    for m in &t.methods {
+                        if let Some(b) = &m.body {
+                            let saved = std::mem::replace(&mut self.mod_path, base.clone());
+                            self.prescan_poly_block(b);
+                            self.mod_path = saved;
+                        }
+                    }
+                }
+                Item::Mod(m) => {
+                    if let Some(inner) = &m.items {
+                        base.push(m.name.clone());
+                        self.prescan_poly_items(inner, base);
+                        base.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn prescan_poly_block(&mut self, b: &Block) {
+        let mut locals = HashMap::new();
+        self.prescan_poly_stmts(&b.stmts, &mut locals);
+    }
+
+    fn prescan_poly_stmts(
+        &mut self,
+        stmts: &[crate::ast::Stmt],
+        locals: &mut HashMap<String, Eff>,
+    ) {
+        for s in stmts {
+            match &s.kind {
+                crate::ast::StmtKind::Let { pat, init, .. } => {
+                    self.prescan_poly_expr(init, locals);
+                    if let crate::ast::Pat::Binding(name, _) = pat
+                        && let Some(eff) = self.prescan_value_effect(init, locals)
+                    {
+                        locals.insert(name.clone(), eff);
+                    }
+                }
+                crate::ast::StmtKind::Defer(e) | crate::ast::StmtKind::ErrDefer(e) => {
+                    self.prescan_poly_expr(e, locals);
+                }
+                crate::ast::StmtKind::Assign { place, value, .. } => {
+                    self.prescan_poly_expr(place, locals);
+                    self.prescan_poly_expr(value, locals);
+                }
+                crate::ast::StmtKind::Return(e) | crate::ast::StmtKind::Break { value: e, .. } => {
+                    if let Some(e) = e {
+                        self.prescan_poly_expr(e, locals);
+                    }
+                }
+                crate::ast::StmtKind::While { cond, body, .. } => {
+                    self.prescan_poly_expr(cond, locals);
+                    let mut inner = locals.clone();
+                    self.prescan_poly_stmts(&body.stmts, &mut inner);
+                }
+                crate::ast::StmtKind::Loop { body, .. } => {
+                    let mut inner = locals.clone();
+                    self.prescan_poly_stmts(&body.stmts, &mut inner);
+                }
+                crate::ast::StmtKind::For { iter, body, .. } => {
+                    self.prescan_poly_expr(iter, locals);
+                    let mut inner = locals.clone();
+                    self.prescan_poly_stmts(&body.stmts, &mut inner);
+                }
+                crate::ast::StmtKind::Expr { expr, .. } => {
+                    self.prescan_poly_expr(expr, locals);
+                }
+                crate::ast::StmtKind::Continue { .. } => {}
+            }
+        }
+    }
+
+    fn prescan_poly_expr(&mut self, e: &Expr, locals: &HashMap<String, Eff>) {
+        let mut exprs: Vec<Expr> = Vec::new();
+        crate::lower::walk_ro(e, &mut |ex| exprs.push(ex.clone()), &mut |_| {});
+        for ex in &exprs {
+            let ExprKind::StructLit { path, fields, .. } = &ex.kind else {
+                continue;
+            };
+            let Some(key) = (if path.len() == 1 {
+                self.struct_key_of(&path[0])
+            } else {
+                self.path_keys(path)
+                    .into_iter()
+                    .find(|k| self.structs.contains_key(k))
+            }) else {
+                continue;
+            };
+            let Some(info) = self.structs.get(&key).cloned() else {
+                continue;
+            };
+            for f in fields {
+                let Some(i) = info.fields.iter().position(|(n, _)| *n == f.name) else {
+                    continue;
+                };
+                if fn_poly_effect_of(&info.fields[i].1) != Some(true) {
+                    continue;
+                }
+                let (eff, span) = match &f.value {
+                    Some(v) => {
+                        let Some(eff) = self.prescan_value_effect(v, locals) else {
+                            continue;
+                        };
+                        (eff, v.span)
+                    }
+                    None => {
+                        let Some(eff) = locals.get(&f.name).cloned() else {
+                            continue;
+                        };
+                        (eff, Self::shorthand_field_span(ex.span, &f.name))
+                    }
+                };
+                if matches!(eff, Eff::Poly) {
+                    continue;
+                }
+                self.note_poly_field_effect(&key, &info.fields[i].0, &eff, span);
+                if matches!(eff, Eff::Pure) {
+                    self.poly_field_pure_inits
+                        .push((span, key.clone(), info.fields[i].0.clone()));
+                }
+            }
+        }
+    }
+
+    /// 预扫识别直接函数路径与简单的局部函数值绑定；闭包/条件表达式等复杂初值
+    /// 仍由正常体检查动态补记（那时若使用点在构造点之前，会报 LX0352 提示）。
+    fn prescan_fn_value_effect(&self, e: &Expr) -> Option<Eff> {
+        let ExprKind::Path(p) = &e.kind else {
+            return None;
+        };
+        let info = if p.len() == 1 {
+            self.fn_of(&p[0]).cloned()
+        } else {
+            self.resolve_path(p).and_then(|k| self.fns.get(&k).cloned())
+        };
+        info.map(|i| i.err)
+    }
+
+    fn prescan_value_effect(&self, e: &Expr, locals: &HashMap<String, Eff>) -> Option<Eff> {
+        match &e.kind {
+            ExprKind::Group(inner) => self.prescan_value_effect(inner, locals),
+            ExprKind::Path(p) if p.len() == 1 => locals
+                .get(&p[0])
+                .cloned()
+                .or_else(|| self.prescan_fn_value_effect(e)),
+            _ => self.prescan_fn_value_effect(e),
+        }
+    }
+
+    /// 所有函数体检查完后：字段 `raise?` 若最终定在具体 `raise E`，之前以纯函数
+    /// 构造该字段的初值要补 RaiseAdapter，否则 codegen 会把纯函数指针当返回 Result 调用。
+    fn finalize_poly_field_adapters(&mut self) {
+        let inits = std::mem::take(&mut self.poly_field_pure_inits);
+        let mut seen = std::collections::HashSet::new();
+        for (span, sname, fname) in inits {
+            if span.start == 0 && span.end == 0 || !seen.insert((span.start, span.end)) {
+                continue;
+            }
+            let Some(eff @ Eff::Raise(_)) = self
+                .poly_field_errs
+                .get(&(sname.clone(), fname.clone()))
+                .cloned()
+            else {
+                continue;
+            };
+            let Some(info) = self.structs.get(&sname).cloned() else {
+                continue;
+            };
+            let Some((_, ft)) = info.fields.iter().find(|(n, _)| *n == fname) else {
+                continue;
+            };
+            let mut want = ft.clone();
+            apply_poly_effect(&mut want, &eff);
+            let got = match &want {
+                Ty::Fn {
+                    is_mut,
+                    params,
+                    ret,
+                    ..
+                } => Ty::Fn {
+                    is_mut: *is_mut,
+                    params: params.clone(),
+                    ret: ret.clone(),
+                    err: Eff::Pure,
+                },
+                _ => continue,
+            };
+            self.record_raise_adapter_at(span, &got, &want, false);
+        }
+    }
+
     fn struct_lit(
         &mut self,
         path: &Path,
@@ -21147,6 +21469,7 @@ impl Checker {
                 return Ty::Error;
             };
             let span = self.cur_span;
+            let lit_span = span;
             if !self.require_visible(&key, span, "类型") {
                 return Ty::Error;
             }
@@ -21167,7 +21490,7 @@ impl Checker {
                 _ => None,
             };
             // 先把每个字段的初值类型求出来，再据此推断泛型实参
-            let mut got: Vec<(usize, Ty)> = Vec::new();
+            let mut got: Vec<(usize, Ty, Span)> = Vec::new();
             for f in fields {
                 match info.fields.iter().position(|(n, _)| *n == f.name) {
                     Some(i) => {
@@ -21175,6 +21498,10 @@ impl Checker {
                         let want = match &expected_args {
                             Some(ea) => substitute(&info.generics, ea, &info.fields[i].1),
                             None => info.fields[i].1.clone(),
+                        };
+                        let vspan = match &f.value {
+                            Some(v) => v.span,
+                            None => Self::shorthand_field_span(lit_span, &f.name),
                         };
                         let g = match &f.value {
                             Some(v) => self.expr(v, Some(&want)),
@@ -21187,7 +21514,7 @@ impl Checker {
                                 }
                             }
                         };
-                        got.push((i, g));
+                        got.push((i, g, vspan));
                     }
                     None => self.err("LX0213", format!("结构体 `{name}` 没有字段 `{}`", f.name)),
                 }
@@ -21201,38 +21528,19 @@ impl Checker {
                     }
                 }
             }
-            for (i, g) in &got {
+            for (i, g, gspan) in &got {
                 unify(&info.fields[*i].1, g, &mut inferred);
                 // 字段 `raise?` 的效应由构造点的初值具体化；同一结构体多处构造
                 // 必须兼容（纯函数可并入任意具体错误，不同具体错误报 LX0352）。
-                if fn_poly_effect_of(&info.fields[*i].1) == Some(true) {
-                    if let Ty::Fn { err: ge, .. } = g {
-                        if !matches!(ge, Eff::Poly) {
-                            let key = (name.clone(), info.fields[*i].0.clone());
-                            let old = self.poly_field_errs.get(&key).cloned();
-                            let merged = match (old.as_ref(), ge) {
-                                (None, e) => e.clone(),
-                                (Some(Eff::Pure), e) => e.clone(),
-                                (Some(e), Eff::Pure) => e.clone(),
-                                (Some(Eff::Raise(a)), Eff::Raise(b)) => {
-                                    if !self.compatible(a, b) {
-                                        self.err(
-                                            "LX0352",
-                                            format!(
-                                                "字段 `{}.{}` 的 `raise?` 在不同构造点得到不同错误类型：{} 与 {}",
-                                                name,
-                                                info.fields[*i].0,
-                                                a.render(),
-                                                b.render()
-                                            ),
-                                        );
-                                    }
-                                    Eff::Raise(a.clone())
-                                }
-                                (Some(e), _) => e.clone(),
-                            };
-                            self.poly_field_errs.insert(key, merged);
-                        }
+                if fn_poly_effect_of(&info.fields[*i].1) == Some(true)
+                    && let Ty::Fn { err: ge, .. } = g
+                    && !matches!(ge, Eff::Poly)
+                {
+                    let fname = info.fields[*i].0.clone();
+                    self.note_poly_field_effect(&name, &fname, ge, *gspan);
+                    if matches!(ge, Eff::Pure) {
+                        self.poly_field_pure_inits
+                            .push((*gspan, name.clone(), fname));
                     }
                 }
             }
@@ -21279,20 +21587,43 @@ impl Checker {
                     }
                 }
             }
-            for (i, g) in &got {
+            for (i, g, _) in &got {
                 let want = substitute(&info.generics, &args, &info.fields[*i].1);
                 self.eq_or_report(g, &want, "字段初值类型不匹配");
             }
+            // 简写字段 `S { cb }` 之前直接 read_local，没有走 expr 的适配钩子；
+            // 这里给非多态字段补纯函数→具体 raise E 的适配（多态字段由 finalize 统一补）。
+            for (i, g, gspan) in &got {
+                if !fields
+                    .iter()
+                    .any(|f| f.name == info.fields[*i].0 && f.value.is_none())
+                {
+                    continue;
+                }
+                if fn_poly_effect_of(&info.fields[*i].1) == Some(true) {
+                    continue;
+                }
+                let want = substitute(&info.generics, &args, &info.fields[*i].1);
+                self.record_raise_adapter_at(*gspan, g, &want, false);
+            }
             // P14=B：缺字段但有默认值时注入默认值表达式（泛型实参已解析，可做替换）。
             // 注入的默认值也走类型检查，与显式提供的字段同一口径。
-            // 有注入时把完整字段列表存入 self.lowered，供 lower 阶段替换 AST。
+            // 简写字段统一展开成同合成 span 的显式路径表达式，使适配闭包能落到该字段上。
+            // 改写后的完整字段列表存入 self.lowered，供 lower 阶段替换 AST。
+            let has_shorthand = fields.iter().any(|f| f.value.is_none());
             let mut injected_fields: Option<Vec<FieldInit>> = None;
             if rest.is_none() {
                 let mut complete: Vec<FieldInit> = fields
                     .iter()
                     .map(|f| FieldInit {
                         name: f.name.clone(),
-                        value: f.value.clone(),
+                        value: match &f.value {
+                            Some(v) => Some(v.clone()),
+                            None => Some(Expr::new(
+                                ExprKind::Path(vec![f.name.clone()]),
+                                Self::shorthand_field_span(lit_span, &f.name),
+                            )),
+                        },
                     })
                     .collect();
                 for (i, (n, _)) in info.fields.iter().enumerate() {
@@ -21301,9 +21632,10 @@ impl Checker {
                     }
                     if let Some(d) = info.field_defaults.get(i).and_then(|d| d.clone()) {
                         let want = substitute(&info.generics, &args, &info.fields[i].1);
+                        let dspan = d.span;
                         let g = self.expr(&d, Some(&want));
                         self.eq_or_report(&g, &want, "字段默认值类型不匹配");
-                        got.push((i, g));
+                        got.push((i, g, dspan));
                         complete.push(FieldInit {
                             name: n.clone(),
                             value: Some(*d),
@@ -21312,13 +21644,29 @@ impl Checker {
                         self.err("LX0212", format!("构造 `{name}` 缺少字段 `{n}`"));
                     }
                 }
-                if complete.len() > fields.len() {
+                if complete.len() > fields.len() || has_shorthand {
                     injected_fields = Some(complete);
                 }
+            } else if has_shorthand {
+                injected_fields = Some(
+                    fields
+                        .iter()
+                        .map(|f| FieldInit {
+                            name: f.name.clone(),
+                            value: match &f.value {
+                                Some(v) => Some(v.clone()),
+                                None => Some(Expr::new(
+                                    ExprKind::Path(vec![f.name.clone()]),
+                                    Self::shorthand_field_span(lit_span, &f.name),
+                                )),
+                            },
+                        })
+                        .collect(),
+                );
             }
             if let Some(complete) = injected_fields {
                 self.lowered.insert(
-                    (self.cur_span.start, self.cur_span.end),
+                    (lit_span.start, lit_span.end),
                     crate::lower::Lowered::Fields(complete),
                 );
             }
@@ -21345,6 +21693,7 @@ impl Checker {
             return Ty::Error;
         };
         let span = self.cur_span;
+        let lit_span = span;
         if !self.require_visible(&name, span, "类型") {
             return Ty::Error;
         }
@@ -21373,6 +21722,8 @@ impl Checker {
                             if let Some(idx) = self.lookup_local(&f.name) {
                                 let got = self.read_local(idx, false);
                                 self.eq_or_report(&got, &want, "字段初值类型不匹配");
+                                let vspan = Self::shorthand_field_span(lit_span, &f.name);
+                                self.record_raise_adapter_at(vspan, &got, &want, false);
                             } else {
                                 self.err("LX0206", format!("未定义的名字 `{}`", f.name));
                             }
@@ -21381,6 +21732,25 @@ impl Checker {
                 }
                 None => self.err("LX0213", format!("变体 `{vname}` 没有字段 `{}`", f.name)),
             }
+        }
+        if fields.iter().any(|f| f.value.is_none()) {
+            let complete: Vec<FieldInit> = fields
+                .iter()
+                .map(|f| FieldInit {
+                    name: f.name.clone(),
+                    value: match &f.value {
+                        Some(v) => Some(v.clone()),
+                        None => Some(Expr::new(
+                            ExprKind::Path(vec![f.name.clone()]),
+                            Self::shorthand_field_span(lit_span, &f.name),
+                        )),
+                    },
+                })
+                .collect();
+            self.lowered.insert(
+                (lit_span.start, lit_span.end),
+                crate::lower::Lowered::Fields(complete),
+            );
         }
         for (i, (n, _)) in fs.iter().enumerate() {
             if !used[i] {
@@ -24346,30 +24716,83 @@ fn type_has_poly_ast(t: &Type) -> bool {
 }
 
 /// 顶层 `raise?` 标注位置白名单（设计稿 §5.2）：
-/// 函数/方法签名顶层返回类型，或形参位置的直接函数类型返回标注；
-/// 其余位置（trait/dyn/extern、字段、类型别名、局部变量、返回值内嵌函数类型）→ LX0354。
+/// 函数/方法签名顶层返回类型、形参位置的直接函数类型返回标注、局部变量注解、
+/// 结构体字段与类型别名；其余位置（trait/dyn/extern、枚举字段、常量/全局、
+/// 返回值内嵌函数类型）→ LX0354。
+fn alias_ast_has_poly(t: &Type, aliases: &HashMap<String, AliasInfo>, depth: usize) -> bool {
+    if depth > 16 {
+        return false;
+    }
+    match t {
+        Type::Path { path, args } => {
+            if args
+                .iter()
+                .any(|a| alias_ast_has_poly(a, aliases, depth + 1))
+            {
+                return true;
+            }
+            if path.len() == 1 {
+                let name = &path[0];
+                if let Some(info) = aliases
+                    .iter()
+                    .find(|(k, _)| *k == name || k.ends_with(&format!("::{name}")))
+                    .map(|(_, v)| v)
+                {
+                    return alias_ast_has_poly(&info.ty, aliases, depth + 1);
+                }
+            } else {
+                let joined = path.join("::");
+                if let Some(info) = aliases.get(&joined) {
+                    return alias_ast_has_poly(&info.ty, aliases, depth + 1);
+                }
+            }
+            type_has_poly_ast(t)
+        }
+        Type::Slice(i) | Type::Array { elem: i, .. } => alias_ast_has_poly(i, aliases, depth + 1),
+        Type::Tuple(ts) => ts.iter().any(|x| alias_ast_has_poly(x, aliases, depth + 1)),
+        Type::Fn { params, ret, .. } => {
+            params
+                .iter()
+                .any(|x| alias_ast_has_poly(x, aliases, depth + 1))
+                || ret
+                    .as_deref()
+                    .is_some_and(|x| alias_ast_has_poly(x, aliases, depth + 1))
+        }
+        Type::Raise { base, err } => {
+            matches!(err, RaiseAnn::Poly) || alias_ast_has_poly(base, aliases, depth + 1)
+        }
+        Type::Ref { inner, .. } => alias_ast_has_poly(inner, aliases, depth + 1),
+        Type::Dyn(_) | Type::Never => type_has_poly_ast(t),
+    }
+}
+
 fn poly_scope_check_params(
     name: &str,
     params: &[Param],
     ret: &Option<Type>,
     allow_top: bool,
+    fn_span: Span,
+    aliases: &HashMap<String, AliasInfo>,
     out: &mut Vec<(Span, String)>,
 ) {
     let msg = |where_: &str| {
         format!(
-            "`raise?` 不允许出现在 {where_}（函数 `{name}`）的位置；`raise?` 只支持顶层函数、关联函数、impl 方法和函数形参的回调类型，请改写为具体的 `raise E` 或纯函数类型"
+            "`raise?` 不允许出现在 {where_}（函数 `{name}`）的位置；`raise?` 只支持函数/方法返回、函数形参的回调类型、局部变量注解、结构体字段与类型别名，请改写为具体的 `raise E` 或纯函数类型"
         )
     };
     if let Some(r) = ret {
         match r {
             Type::Raise { base, err } if matches!(err, RaiseAnn::Poly) => {
                 if !allow_top {
-                    out.push((r.span_or_sig(), msg("trait/extern 签名")));
+                    out.push((fn_span, msg("trait/extern 签名")));
                 } else if type_has_poly_ast(base) {
-                    out.push((r.span_or_sig(), msg("嵌套函数类型")));
+                    out.push((fn_span, msg("嵌套函数类型")));
                 }
             }
-            _ if type_has_poly_ast(r) => out.push((r.span_or_sig(), msg("返回类型内嵌"))),
+            _ if type_has_poly_ast(r) => out.push((fn_span, msg("返回类型内嵌"))),
+            _ if allow_top && alias_ast_has_poly(r, aliases, 0) => {
+                out.push((fn_span, msg("返回类型内嵌（经类型别名）")))
+            }
             _ => {}
         }
     }
@@ -24497,21 +24920,31 @@ fn poly_scope_walk_expr(e: &Expr, out: &mut Vec<(Span, String)>) {
     }
 }
 
-fn collect_poly_scope_diags(prog: &Program) -> Vec<(Span, String)> {
+fn collect_poly_scope_diags(
+    prog: &Program,
+    aliases: &HashMap<String, AliasInfo>,
+) -> Vec<(Span, String)> {
     let mut out = Vec::new();
-    fn walk_items(items: &[Item], out: &mut Vec<(Span, String)>) {
+    fn walk_items(
+        items: &[Item],
+        aliases: &HashMap<String, AliasInfo>,
+        out: &mut Vec<(Span, String)>,
+    ) {
         for it in items {
             match it {
                 Item::Fn(f) => {
-                    let allow = !f.is_extern;
-                    poly_scope_check_params(&f.name, &f.params, &f.ret, allow, out);
-                    if f.is_extern
-                        && (type_has_poly_ast_opt(&f.ret)
+                    if f.is_extern {
+                        if type_has_poly_ast_opt(&f.ret)
                             || f.params
                                 .iter()
-                                .any(|p| p.ty.as_ref().is_some_and(type_has_poly_ast)))
-                    {
-                        out.push((f.span, format!("`extern fn {}` 不允许使用 `raise?`；跨 C ABI 请写具体 `raise E` 或不抛", f.name)));
+                                .any(|p| p.ty.as_ref().is_some_and(type_has_poly_ast))
+                        {
+                            out.push((f.span, format!("`extern fn {}` 不允许使用 `raise?`；跨 C ABI 请写具体 `raise E` 或不抛", f.name)));
+                        }
+                    } else {
+                        poly_scope_check_params(
+                            &f.name, &f.params, &f.ret, true, f.span, aliases, out,
+                        );
                     }
                     if let Some(b) = &f.body {
                         poly_scope_walk_block(b, out);
@@ -24524,20 +24957,24 @@ fn collect_poly_scope_diags(prog: &Program) -> Vec<(Span, String)> {
                 }
                 Item::Struct(s) => {
                     for m in &s.methods {
-                        poly_scope_check_params(&m.name, &m.params, &m.ret, !m.is_extern, out);
-                        if m.is_extern
-                            && (type_has_poly_ast_opt(&m.ret)
+                        if m.is_extern {
+                            if type_has_poly_ast_opt(&m.ret)
                                 || m.params
                                     .iter()
-                                    .any(|p| p.ty.as_ref().is_some_and(type_has_poly_ast)))
-                        {
-                            out.push((
-                                m.span,
-                                format!(
-                                    "`extern fn {}` 不允许使用 `raise?`；请写具体 `raise E` 或不抛",
-                                    m.name
-                                ),
-                            ));
+                                    .any(|p| p.ty.as_ref().is_some_and(type_has_poly_ast))
+                            {
+                                out.push((
+                                    m.span,
+                                    format!(
+                                        "`extern fn {}` 不允许使用 `raise?`；请写具体 `raise E` 或不抛",
+                                        m.name
+                                    ),
+                                ));
+                            }
+                        } else {
+                            poly_scope_check_params(
+                                &m.name, &m.params, &m.ret, true, m.span, aliases, out,
+                            );
                         }
                         if let Some(b) = &m.body {
                             poly_scope_walk_block(b, out);
@@ -24598,16 +25035,18 @@ fn collect_poly_scope_diags(prog: &Program) -> Vec<(Span, String)> {
                             {
                                 out.push((m.span, format!("trait impl 方法 `{}` 不允许使用 `raise?`；请与 trait 声明一致写具体 `raise E`", m.name)));
                             }
-                        } else {
-                            poly_scope_check_params(&m.name, &m.params, &m.ret, !m.is_extern, out);
-                            if m.is_extern
-                                && (type_has_poly_ast_opt(&m.ret)
-                                    || m.params
-                                        .iter()
-                                        .any(|p| p.ty.as_ref().is_some_and(type_has_poly_ast)))
+                        } else if m.is_extern {
+                            if type_has_poly_ast_opt(&m.ret)
+                                || m.params
+                                    .iter()
+                                    .any(|p| p.ty.as_ref().is_some_and(type_has_poly_ast))
                             {
                                 out.push((m.span, format!("`extern fn {}` 不允许使用 `raise?`；请写具体 `raise E` 或不抛", m.name)));
                             }
+                        } else {
+                            poly_scope_check_params(
+                                &m.name, &m.params, &m.ret, true, m.span, aliases, out,
+                            );
                         }
                         if let Some(b) = &m.body {
                             poly_scope_walk_block(b, out);
@@ -24629,7 +25068,7 @@ fn collect_poly_scope_diags(prog: &Program) -> Vec<(Span, String)> {
                 }
                 Item::Mod(m) => {
                     if let Some(items) = &m.items {
-                        walk_items(items, out);
+                        walk_items(items, aliases, out);
                     }
                 }
                 Item::TypeAlias(_) => {}
@@ -24647,7 +25086,7 @@ fn collect_poly_scope_diags(prog: &Program) -> Vec<(Span, String)> {
             }
         }
     }
-    walk_items(&prog.items, &mut out);
+    walk_items(&prog.items, aliases, &mut out);
     out
 }
 
@@ -26432,12 +26871,15 @@ fn subst_ty(ty: &Ty, bound: &HashMap<String, Ty>) -> Ty {
             is_mut,
             params,
             ret,
-            ..
+            err,
         } => Ty::Fn {
             is_mut: *is_mut,
             params: params.iter().map(|t| subst_ty(t, bound)).collect(),
             ret: Box::new(subst_ty(ret, bound)),
-            err: Eff::Pure,
+            err: match err {
+                Eff::Raise(e) => Eff::Raise(Box::new(subst_ty(e, bound))),
+                other => other.clone(),
+            },
         },
         other => other.clone(),
     }

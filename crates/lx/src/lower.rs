@@ -661,37 +661,130 @@ fn resolve_poly_ast_ty(t: &mut Type, effect: &Option<Ty>) {
     }
 }
 
-fn decl_has_poly(f: &FnDecl) -> bool {
-    let ty_poly = |t: &Type| -> bool {
-        fn has(t: &Type) -> bool {
-            match t {
-                Type::Raise { base, err } => {
-                    matches!(err, RaiseAnn::Poly)
-                        || has(base)
-                        || matches!(err, RaiseAnn::Concrete(e) if has(e))
-                }
-                Type::Path { args, .. } => args.iter().any(has),
-                Type::Ref { inner, .. } => has(inner),
-                Type::Array { elem, .. } => has(elem),
-                Type::Slice(inner) => has(inner),
-                Type::Tuple(ts) => ts.iter().any(has),
-                Type::Fn { params, ret, .. } => {
-                    params.iter().any(has)
-                        || match ret {
-                            Some(r) => has(r),
-                            None => false,
-                        }
-                }
-                Type::Dyn(parts) => parts
-                    .iter()
-                    .any(|p| p.args.iter().any(has) || p.bindings.iter().any(|(_, t)| has(t))),
-                Type::Never => false,
-            }
+/// 非泛型函数类型别名 → 定义体。`raise?` 别名在 sema 侧允许出现在函数形参回调与
+/// 结构体字段里；lower 阶段需要看穿别名才能识别/克隆多态声明与具体化字段。
+pub(crate) type PolyAliasMap = HashMap<String, Type>;
+
+fn lookup_poly_alias<'a>(aliases: &'a PolyAliasMap, path: &[String]) -> Option<&'a Type> {
+    if path.is_empty() {
+        return None;
+    }
+    aliases
+        .get(&path.join("::"))
+        .or_else(|| path.last().and_then(|n| aliases.get(n)))
+}
+
+/// 把 `raise?` 函数类型别名在类型 AST 里就地展开（只在 sema 白名单允许的槽位调用）。
+pub(crate) fn expand_poly_alias_ty(t: &mut Type, aliases: &PolyAliasMap) {
+    fn go(t: &mut Type, aliases: &PolyAliasMap, depth: usize) {
+        if depth > 16 {
+            return;
         }
-        has(t)
-    };
-    f.ret.as_ref().is_some_and(ty_poly)
-        || f.params.iter().any(|p| p.ty.as_ref().is_some_and(ty_poly))
+        match t {
+            Type::Path { path, args } => {
+                if args.is_empty()
+                    && let Some(body) = lookup_poly_alias(aliases, path)
+                {
+                    let mut rep = body.clone();
+                    go(&mut rep, aliases, depth + 1);
+                    *t = rep;
+                    return;
+                }
+                for a in args.iter_mut() {
+                    go(a, aliases, depth + 1);
+                }
+            }
+            Type::Raise { base, err } => {
+                go(base, aliases, depth + 1);
+                if let RaiseAnn::Concrete(e) = err {
+                    go(e, aliases, depth + 1);
+                }
+            }
+            Type::Ref { inner, .. } => go(inner, aliases, depth + 1),
+            Type::Array { elem, .. } => go(elem, aliases, depth + 1),
+            Type::Slice(inner) => go(inner, aliases, depth + 1),
+            Type::Tuple(ts) => {
+                for x in ts.iter_mut() {
+                    go(x, aliases, depth + 1);
+                }
+            }
+            Type::Fn { params, ret, .. } => {
+                for p in params.iter_mut() {
+                    go(p, aliases, depth + 1);
+                }
+                if let Some(r) = ret {
+                    go(r, aliases, depth + 1);
+                }
+            }
+            Type::Dyn(parts) => {
+                for part in parts.iter_mut() {
+                    for a in part.args.iter_mut() {
+                        go(a, aliases, depth + 1);
+                    }
+                    for (_, bt) in part.bindings.iter_mut() {
+                        go(bt, aliases, depth + 1);
+                    }
+                }
+            }
+            Type::Never => {}
+        }
+    }
+    go(t, aliases, 0)
+}
+
+fn ty_has_poly_with_aliases(t: &Type, aliases: &PolyAliasMap, depth: usize) -> bool {
+    if depth > 16 {
+        return false;
+    }
+    match t {
+        Type::Raise { base, err } => {
+            matches!(err, RaiseAnn::Poly)
+                || ty_has_poly_with_aliases(base, aliases, depth + 1)
+                || matches!(err, RaiseAnn::Concrete(e) if ty_has_poly_with_aliases(e, aliases, depth + 1))
+        }
+        Type::Path { path, args } => {
+            if args.is_empty()
+                && let Some(body) = lookup_poly_alias(aliases, path)
+            {
+                return ty_has_poly_with_aliases(body, aliases, depth + 1);
+            }
+            args.iter()
+                .any(|a| ty_has_poly_with_aliases(a, aliases, depth + 1))
+        }
+        Type::Ref { inner, .. } => ty_has_poly_with_aliases(inner, aliases, depth + 1),
+        Type::Array { elem, .. } => ty_has_poly_with_aliases(elem, aliases, depth + 1),
+        Type::Slice(inner) => ty_has_poly_with_aliases(inner, aliases, depth + 1),
+        Type::Tuple(ts) => ts
+            .iter()
+            .any(|x| ty_has_poly_with_aliases(x, aliases, depth + 1)),
+        Type::Fn { params, ret, .. } => {
+            params
+                .iter()
+                .any(|p| ty_has_poly_with_aliases(p, aliases, depth + 1))
+                || ret
+                    .as_ref()
+                    .is_some_and(|r| ty_has_poly_with_aliases(r, aliases, depth + 1))
+        }
+        Type::Dyn(parts) => parts.iter().any(|p| {
+            p.args
+                .iter()
+                .any(|a| ty_has_poly_with_aliases(a, aliases, depth + 1))
+                || p.bindings
+                    .iter()
+                    .any(|(_, bt)| ty_has_poly_with_aliases(bt, aliases, depth + 1))
+        }),
+        Type::Never => false,
+    }
+}
+
+fn decl_has_poly(f: &FnDecl, aliases: &PolyAliasMap) -> bool {
+    f.ret
+        .as_ref()
+        .is_some_and(|t| ty_has_poly_with_aliases(t, aliases, 0))
+        || f.params.iter().any(|p| {
+            p.ty.as_ref()
+                .is_some_and(|t| ty_has_poly_with_aliases(t, aliases, 0))
+        })
 }
 
 #[derive(Clone)]
@@ -721,12 +814,21 @@ fn effect_key(eff: &Option<Ty>) -> String {
     }
 }
 
-fn clone_fn_decl(orig: &FnDecl, name: String, effect: &Option<Ty>) -> FnDecl {
+fn clone_fn_decl(
+    orig: &FnDecl,
+    name: String,
+    effect: &Option<Ty>,
+    aliases: &PolyAliasMap,
+) -> FnDecl {
     let mut d = orig.clone();
     d.name = name;
-    resolve_poly_ast_ty_opt(&mut d.ret, effect);
+    if let Some(t) = &mut d.ret {
+        expand_poly_alias_ty(t, aliases);
+        resolve_poly_ast_ty(t, effect);
+    }
     for p in d.params.iter_mut() {
         if let Some(t) = &mut p.ty {
+            expand_poly_alias_ty(t, aliases);
             resolve_poly_ast_ty(t, effect);
         }
     }
@@ -865,15 +967,17 @@ pub fn prepare_poly(
     poly_calls: &HashMap<LowerKey, PolyCall>,
     poly_invokes: &HashMap<(usize, usize), HashSet<LowerKey>>,
     raise_sites: &HashMap<LowerKey, Ty>,
+    poly_aliases: &PolyAliasMap,
 ) -> PolyPlan {
     fn scan_items(
         items: &[Item],
         place: ClonePlace,
         out: &mut Vec<((usize, usize), String, FnDecl, ClonePlace)>,
+        poly_aliases: &PolyAliasMap,
     ) {
         for it in items {
             match it {
-                Item::Fn(f) if decl_has_poly(f) => {
+                Item::Fn(f) if decl_has_poly(f, poly_aliases) => {
                     out.push((
                         (f.span.start, f.span.end),
                         f.name.clone(),
@@ -883,7 +987,7 @@ pub fn prepare_poly(
                 }
                 Item::Struct(s) => {
                     for m in &s.methods {
-                        if decl_has_poly(m) {
+                        if decl_has_poly(m, poly_aliases) {
                             out.push((
                                 (m.span.start, m.span.end),
                                 m.name.clone(),
@@ -895,7 +999,7 @@ pub fn prepare_poly(
                 }
                 Item::Impl(i) => {
                     for m in &i.methods {
-                        if decl_has_poly(m) {
+                        if decl_has_poly(m, poly_aliases) {
                             out.push((
                                 (m.span.start, m.span.end),
                                 m.name.clone(),
@@ -907,7 +1011,12 @@ pub fn prepare_poly(
                 }
                 Item::Mod(m) => {
                     if let Some(items) = &m.items {
-                        scan_items(items, ClonePlace::Mod((m.span.start, m.span.end)), out);
+                        scan_items(
+                            items,
+                            ClonePlace::Mod((m.span.start, m.span.end)),
+                            out,
+                            poly_aliases,
+                        );
                     }
                 }
                 _ => {}
@@ -915,7 +1024,7 @@ pub fn prepare_poly(
         }
     }
     let mut found = Vec::new();
-    scan_items(&prog.items, ClonePlace::Root, &mut found);
+    scan_items(&prog.items, ClonePlace::Root, &mut found, poly_aliases);
     let decl_map: HashMap<(usize, usize), (String, FnDecl, ClonePlace)> = found
         .into_iter()
         .map(|(k, n, f, p)| (k, (n, f, p)))
@@ -949,7 +1058,7 @@ pub fn prepare_poly(
                 m
             }
         };
-        let decl = clone_fn_decl(orig_decl, cname.clone(), &call.effect);
+        let decl = clone_fn_decl(orig_decl, cname.clone(), &call.effect, poly_aliases);
         pending.push(PendingClone {
             place: place.clone(),
             decl,
@@ -960,26 +1069,26 @@ pub fn prepare_poly(
     // 调用点改名
     rewrite_poly_calls_in_items(&mut prog.items, poly_calls, &names);
     // 移除原多态声明（所有 clone 已生成；未调用的也移除，避免 codegen 遇到 raise?）
-    remove_poly_decls(&mut prog.items);
+    remove_poly_decls(&mut prog.items, poly_aliases);
     PolyPlan { pending, overrides }
 }
 
-fn remove_poly_decls(items: &mut Vec<Item>) {
+fn remove_poly_decls(items: &mut Vec<Item>, aliases: &PolyAliasMap) {
     let mut out = Vec::with_capacity(items.len());
     for mut it in items.drain(..) {
         match &mut it {
-            Item::Fn(f) if decl_has_poly(f) => {}
+            Item::Fn(f) if decl_has_poly(f, aliases) => {}
             Item::Struct(s) => {
-                s.methods.retain(|m| !decl_has_poly(m));
+                s.methods.retain(|m| !decl_has_poly(m, aliases));
                 out.push(it);
             }
             Item::Impl(i) => {
-                i.methods.retain(|m| !decl_has_poly(m));
+                i.methods.retain(|m| !decl_has_poly(m, aliases));
                 out.push(it);
             }
             Item::Mod(m) => {
                 if let Some(inner) = &mut m.items {
-                    remove_poly_decls(inner);
+                    remove_poly_decls(inner, aliases);
                 }
                 out.push(it);
             }
