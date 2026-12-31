@@ -238,8 +238,8 @@ pub fn build_navigation_bar_panel(ed: &Editor, width: f32, height: f32, theme: &
 
     // 条目溢出时在列表右侧绘制细滚动条，提示当前位置并支持滚轮浏览。
     if count > NAV_VISIBLE_ROWS {
-        let track_x = px + pw - 10.0f32
-        let track_y = py + list_y + 2.0f32
+        let track_x = pw - 11.0f32
+        let track_y = list_y + 2.0f32
         let track_h = (NAV_VISIBLE_ROWS as f32) * NAV_ROW_H - 4.0f32
         let mut thumb_h = track_h * (NAV_VISIBLE_ROWS as f32) / (count as f32)
         if thumb_h < 18.0f32 {
@@ -256,19 +256,19 @@ pub fn build_navigation_bar_panel(ed: &Editor, width: f32, height: f32, theme: &
             .absolute()
             .left(track_x)
             .top(track_y)
-            .w(4.0f32)
+            .w(5.0f32)
             .h(track_h)
-            .rounded(2.0f32)
-            .bg(theme.foreground.alpha(0.06f32))
+            .rounded(2.5f32)
+            .bg(theme.foreground.alpha(0.08f32))
         kids.push(Widget::container(track_style, Vec::new()))
         let thumb_style = Style::stack()
             .absolute()
             .left(track_x)
             .top(thumb_y)
-            .w(4.0f32)
+            .w(5.0f32)
             .h(thumb_h)
-            .rounded(2.0f32)
-            .bg(theme.foreground.alpha(0.30f32))
+            .rounded(2.5f32)
+            .bg(theme.foreground.alpha(0.36f32))
         kids.push(Widget::container(thumb_style, Vec::new()))
     }
 
