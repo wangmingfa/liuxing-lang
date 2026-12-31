@@ -1106,6 +1106,9 @@ typedef struct LxpfWinState {
     int32_t attached_to_parent;
     int32_t hidden_on_deactivate;
     LxpfPresentCache present;
+    /* 动画逐帧位图各自独占一张 IOSurface（尺寸与当帧图层完全一致），动画结束后统一释放。 */
+    void* anim_pool[64];
+    int32_t anim_pool_n;
 } LxpfWinState;
 static LxpfWinState g_win_states[LXPF_MAX_WINDOWS];
 static int32_t g_win_state_count = 0;
@@ -1262,11 +1265,45 @@ static void lxpf_present_cache_init(LxpfWinState* st, int32_t width, int32_t hei
     st->present.front = -1;
 }
 
+static void lxpf_anim_pool_clear(LxpfWinState* st) {
+    if (!st) return;
+    int32_t i = 0;
+    while (i < st->anim_pool_n) {
+        if (st->anim_pool[i]) CFRelease(st->anim_pool[i]);
+        st->anim_pool[i] = NULL;
+        i++;
+    }
+    st->anim_pool_n = 0;
+}
+
+static void* lxpf_create_rgba_surface(int32_t width, int32_t height, int32_t stride) {
+    int32_t bpe = 4;
+    int32_t fmt = 0x52474241;
+    int64_t alloc = (int64_t)stride * (int64_t)height;
+    CFNumberRef wnum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &width);
+    CFNumberRef hnum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &height);
+    CFNumberRef bpenum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &bpe);
+    CFNumberRef fmtnum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &fmt);
+    CFNumberRef stridenum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &stride);
+    CFNumberRef allocnum = CFNumberCreate(kCFAllocatorDefault, kCFNumberLongLongType, &alloc);
+    const void* keys[6] = {
+        CFSTR("IOSurfaceWidth"), CFSTR("IOSurfaceHeight"), CFSTR("IOSurfaceBytesPerElement"),
+        CFSTR("IOSurfaceBytesPerRow"), CFSTR("IOSurfacePixelFormat"), CFSTR("IOSurfaceAllocSize")
+    };
+    const void* vals[6] = { wnum, hnum, bpenum, stridenum, fmtnum, allocnum };
+    CFDictionaryRef props = CFDictionaryCreate(kCFAllocatorDefault, keys, vals, 6, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    void* surf = props ? g_iosurface_create(props) : NULL;
+    if (props) CFRelease(props);
+    CFRelease(wnum); CFRelease(hnum); CFRelease(bpenum); CFRelease(stridenum); CFRelease(fmtnum); CFRelease(allocnum);
+    return surf;
+}
+
 static void lxpf_release_state(void* window) {
     int32_t i = 0;
     while (i < g_win_state_count) {
         if (g_win_states[i].window == window) {
             lxpf_present_cache_free(&g_win_states[i]);
+            lxpf_anim_pool_clear(&g_win_states[i]);
             int32_t j = i;
             while (j + 1 < g_win_state_count) {
                 g_win_states[j] = g_win_states[j + 1];
@@ -2847,7 +2884,7 @@ static CGRect lxpf_screen_visible_frame(id window) {
 /* 把已计算好的目标外框真正落到窗口并刷新显示。正常情况下由 lxpf_present_frame
  * 在提交新一帧内容的同一次 CoreAnimation 事务里调用，保证窗口尺寸与重排画面同时
  * 生效（不会先露出空白或旧内容）；只有宿主未 present 的异常路径才会在动画步进里兜底。 */
-static void lxpf_apply_maximize_pending_frame(LxpfWinState* st) {
+static void lxpf_apply_maximize_pending_frame_inner(LxpfWinState* st) {
     if (!st || !st->maximize_frame_pending || !st->window) return;
     CGRect fr;
     fr.origin.x = st->maximize_frame_x;
@@ -2855,8 +2892,8 @@ static void lxpf_apply_maximize_pending_frame(LxpfWinState* st) {
     fr.size.width = st->maximize_frame_w_f;
     fr.size.height = st->maximize_frame_h_f;
     lxpf_layer_set_gravity(st->window, "resize");
-    /* display:NO：内容已由调用方（present）准备好，不让 AppKit 再触发一次空 drawRect
-     * 把 layer.contents 清成空白；几何与内容统一由末尾 CATransaction flush 提交。 */
+    /* display:NO：不让 AppKit 再触发一次空 drawRect。注意 setFrame 仍可能把
+     * layer.contents 清掉，所以调用方必须在 setFrame 之后、flush 之前再写新内容。 */
     ((void(*)(id, SEL, CGRect, BOOL))objc_msgSend)((id)st->window, sel_registerName("setFrame:display:"), fr, 0);
     lxpf_traffic_light_apply(st->window);
     lxpf_layer_set_gravity(st->window, "resize");
@@ -2868,8 +2905,34 @@ static void lxpf_apply_maximize_pending_frame(LxpfWinState* st) {
         /* 最后一帧动画按 1x 提交，再请求一次 EVENT_RESIZE 让宿主恢复真实 scale 重绘清晰画面。 */
         st->resize_pending = 1;
     }
+}
+
+static void lxpf_catransaction_flush(void) {
     Class txClass = objc_getClass("CATransaction");
     if (txClass) ((void(*)(Class, SEL))objc_msgSend)(txClass, sel_registerName("flush"));
+}
+
+/* 独立 CALayer 的 frame/contents 变化默认会走 0.25s 隐式动画（内容交叉淡入、
+ * 位置/尺寸缓动），逐帧动画里会表现为旧画面拖影或整窗发空。所有 present 更新都
+ * 放进关闭隐式动画的显式事务，结束立即 commit + flush。 */
+static void lxpf_catransaction_begin_noanim(void) {
+    Class txClass = objc_getClass("CATransaction");
+    if (!txClass) return;
+    ((void(*)(Class, SEL))objc_msgSend)(txClass, sel_registerName("begin"));
+    ((void(*)(Class, SEL, BOOL))objc_msgSend)(txClass, sel_registerName("setDisableActions:"), 1);
+}
+
+static void lxpf_catransaction_end(void) {
+    Class txClass = objc_getClass("CATransaction");
+    if (txClass) ((void(*)(Class, SEL))objc_msgSend)(txClass, sel_registerName("commit"));
+    lxpf_catransaction_flush();
+}
+
+static void lxpf_apply_maximize_pending_frame(LxpfWinState* st) {
+    if (!st || !st->maximize_frame_pending || !st->window) return;
+    lxpf_catransaction_begin_noanim();
+    lxpf_apply_maximize_pending_frame_inner(st);
+    lxpf_catransaction_end();
 }
 
 /* 推进最大化/还原动画一帧：到帧时间就算出下一帧外框并挂到 pending，返回 1 让宿主
@@ -3297,6 +3360,49 @@ static int lxpf_event_is_mouse_button(unsigned long type) {
            type == NSOtherMouseDown || type == NSOtherMouseUp ||
            type == NSLeftMouseDragged || type == NSRightMouseDragged ||
            type == NSOtherMouseDragged;
+}
+
+/* 内容帧承载子层：AppKit 的 NSView backing layer 在窗口改尺寸时会清空
+ * layer.contents（AppKit 认为该层由视图自己绘制），导致最大化/缩放动画每一帧都
+ * 只剩背景色。把整窗位图放在内容视图 layer 下的独立 CALayer 里，AppKit 不会碰它；
+ * 区域叠加层仍加在它上方。 */
+static id lxpf_frame_sublayer(id parent) {
+    if (!parent) return NULL;
+    Class strClass = objc_getClass("NSString");
+    if (!strClass) return NULL;
+    id want = ((id(*)(Class, SEL, const char*))objc_msgSend)(
+        strClass, sel_registerName("stringWithUTF8String:"), "lxpf_frame");
+    id subs = ((id(*)(id, SEL))objc_msgSend)(parent, sel_registerName("sublayers"));
+    if (subs) {
+        NSUInteger n = ((NSUInteger(*)(id, SEL))objc_msgSend)(subs, sel_registerName("count"));
+        NSUInteger i = 0;
+        while (i < n) {
+            id sub = ((id(*)(id, SEL, NSUInteger))objc_msgSend)(
+                subs, sel_registerName("objectAtIndex:"), i);
+            id nm = ((id(*)(id, SEL))objc_msgSend)(sub, sel_registerName("name"));
+            if (nm && ((BOOL(*)(id, SEL, id))objc_msgSend)(nm, sel_registerName("isEqualToString:"), want)) {
+                return sub;
+            }
+            i++;
+        }
+    }
+    Class layerClass = objc_getClass("CALayer");
+    if (!layerClass) return NULL;
+    id alloced = ((id(*)(id, SEL))objc_msgSend)((id)layerClass, sel_registerName("alloc"));
+    id sub = ((id(*)(id, SEL))objc_msgSend)(alloced, sel_registerName("init"));
+    if (!sub) return NULL;
+    ((void(*)(id, SEL, id))objc_msgSend)(sub, sel_registerName("setName:"), want);
+    ((void(*)(id, SEL, BOOL))objc_msgSend)(sub, sel_registerName("setMasksToBounds:"), 0);
+    ((void(*)(id, SEL, id, unsigned int))objc_msgSend)(parent, sel_registerName("insertSublayer:atIndex:"), sub, (unsigned int)0);
+    ((void(*)(id, SEL))objc_msgSend)(sub, sel_registerName("release"));
+    return sub;
+}
+
+/* 置顶承载子层到父层完整 bounds，与整窗位图尺寸对齐。 */
+static void lxpf_frame_sublayer_fit(id parent, id frameLayer) {
+    if (!parent || !frameLayer) return;
+    CGRect b = lxpf_msg_rect(parent, sel_registerName("bounds"));
+    ((void(*)(id, SEL, CGRect))objc_msgSend)(frameLayer, sel_registerName("setFrame:"), b);
 }
 
 /* 设置内容视图 layer 的 contentsGravity（"resize" 拉伸 / "topLeft" 不缩放）。 */
@@ -4191,7 +4297,47 @@ int32_t lxpf_present_frame(void* window, const uint8_t* data,
      * CoreAnimation 共享，避免每帧重新创建/上传整张 CGImage（全屏 5120×2880 约 43ms）。
      * 仅当窗口有注册状态、IOSurface 可用且尺寸匹配时启用；否则回退原有 CGImage 路径。 */
     LxpfWinState* st = lxpf_find_state(window);
-    if (layer && st) {
+    /* 最大化/还原动画每帧尺寸都不同：为当帧分配独立 IOSurface 并保留到动画结束后
+     * 统一释放（图层尺寸与 surface 完全一致）；普通缓存期间不重建。 */
+    if (layer && st && st->maximize_animating && st->anim_pool_n < 64 && lxpf_iosurface_load()) {
+        void* surface = lxpf_create_rgba_surface(w, h, s);
+        if (surface) {
+            int32_t lock_rc = g_iosurface_lock(surface, 0, NULL);
+            if (lock_rc == 0) {
+                void* dst = g_iosurface_base(surface);
+                size_t bpr = g_iosurface_bpr(surface);
+                if (dst && bpr >= (size_t)w * 4) {
+                    int32_t row = 0;
+                    while (row < h) {
+                        memcpy((uint8_t*)dst + (size_t)row * bpr,
+                               data + (size_t)row * (size_t)s, (size_t)w * 4);
+                        row++;
+                    }
+                    g_iosurface_unlock(surface, 0, NULL);
+                    st->anim_pool[st->anim_pool_n] = surface;
+                    st->anim_pool_n++;
+                    double scale = lxpf_present_contents_scale(st, window, w);
+                    lxpf_catransaction_begin_noanim();
+                    if (st->maximize_frame_pending) lxpf_apply_maximize_pending_frame_inner(st);
+                    id flayer = lxpf_frame_sublayer(layer);
+                    if (!flayer) flayer = layer;
+                    lxpf_clear_region_layers(layer);
+                    if (flayer != layer) lxpf_frame_sublayer_fit(layer, flayer);
+                    ((void(*)(id, SEL, double))objc_msgSend)(flayer, sel_registerName("setContentsScale:"), scale);
+                    Class strClass = objc_getClass("NSString");
+                    id gravity = ((id(*)(Class, SEL, const char*))objc_msgSend)(strClass, sel_registerName("stringWithUTF8String:"), "resize");
+                    ((void(*)(id, SEL, id))objc_msgSend)(flayer, sel_registerName("setContentsGravity:"), gravity);
+                    ((void(*)(id, SEL, void*))objc_msgSend)(flayer, sel_registerName("setContents:"), surface);
+                    if (!st->is_transparent) lxpf_layer_set_bg_from_frame(st, layer, data, w, h, s);
+                    lxpf_catransaction_end();
+                    return 0;
+                }
+                g_iosurface_unlock(surface, 0, NULL);
+            }
+            CFRelease(surface);
+        }
+    }
+    if (layer && st && !st->maximize_animating) {
         lxpf_present_cache_init(st, w, h, s);
         if (st->present.surfaces[0] && st->present.surfaces[1] &&
             st->present.width == w && st->present.height == h && st->present.stride == s) {
@@ -4214,15 +4360,24 @@ int32_t lxpf_present_frame(void* window, const uint8_t* data,
                     }
                     g_iosurface_unlock(surface, 0, NULL);
                     st->present.front = next;
-                    lxpf_clear_region_layers(layer);
+                    /* 先算本帧 scale（依赖 pending 帧的目标尺寸），再落外框，最后写内容：
+                     * setFrame 可能清空 layer.contents，必须先落外框再重新 setContents，
+                     * 然后统一 flush，保证外框和新画面在同一事务里提交。 */
                     double scale = lxpf_present_contents_scale(st, window, w);
-                    ((void(*)(id, SEL, double))objc_msgSend)(layer, sel_registerName("setContentsScale:"), scale);
+                    lxpf_catransaction_begin_noanim();
+                    if (st->maximize_frame_pending) lxpf_apply_maximize_pending_frame_inner(st);
+                    id flayer = lxpf_frame_sublayer(layer);
+                    if (!flayer) flayer = layer;
+                    lxpf_clear_region_layers(layer);
+                    if (flayer != layer) lxpf_frame_sublayer_fit(layer, flayer);
+                    ((void(*)(id, SEL, double))objc_msgSend)(flayer, sel_registerName("setContentsScale:"), scale);
                     Class strClass = objc_getClass("NSString");
                     id gravity = ((id(*)(Class, SEL, const char*))objc_msgSend)(strClass, sel_registerName("stringWithUTF8String:"), "resize");
-                    ((void(*)(id, SEL, id))objc_msgSend)(layer, sel_registerName("setContentsGravity:"), gravity);
-                    ((void(*)(id, SEL, void*))objc_msgSend)(layer, sel_registerName("setContents:"), surface);
+                    ((void(*)(id, SEL, id))objc_msgSend)(flayer, sel_registerName("setContentsGravity:"), gravity);
+                    ((void(*)(id, SEL, void*))objc_msgSend)(flayer, sel_registerName("setContents:"), surface);
                     if (!st->is_transparent) lxpf_layer_set_bg_from_frame(st, layer, data, w, h, s);
-                    lxpf_apply_maximize_pending_frame(st);
+                    lxpf_catransaction_end();
+                    lxpf_anim_pool_clear(st);
                     return 0;
                 }
                 g_iosurface_unlock(surface, 0, NULL);
@@ -4257,20 +4412,27 @@ int32_t lxpf_present_frame(void* window, const uint8_t* data,
     ((void(*)(id, SEL, BOOL))objc_msgSend)(contentView, sel_registerName("setWantsLayer:"), 1);
     LxpfWinState* pst = lxpf_find_state(window);
     if (layer) {
-        lxpf_clear_region_layers(layer);
         double scale = pst ? lxpf_present_contents_scale(pst, window, w) : 1.0;
         if (!pst) {
             scale = ((double(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("backingScaleFactor"));
             if (scale <= 0.0) scale = 1.0;
         }
-        ((void(*)(id, SEL, double))objc_msgSend)(layer, sel_registerName("setContentsScale:"), scale);
+        lxpf_catransaction_begin_noanim();
+        if (pst && pst->maximize_frame_pending) lxpf_apply_maximize_pending_frame_inner(pst);
+        id flayer = lxpf_frame_sublayer(layer);
+        if (!flayer) flayer = layer;
+        lxpf_clear_region_layers(layer);
+        if (flayer != layer) lxpf_frame_sublayer_fit(layer, flayer);
+        ((void(*)(id, SEL, double))objc_msgSend)(flayer, sel_registerName("setContentsScale:"), scale);
         Class strClass = objc_getClass("NSString");
         id gravity = ((id(*)(Class, SEL, const char*))objc_msgSend)(strClass, sel_registerName("stringWithUTF8String:"), "resize");
-        ((void(*)(id, SEL, id))objc_msgSend)(layer, sel_registerName("setContentsGravity:"), gravity);
+        ((void(*)(id, SEL, id))objc_msgSend)(flayer, sel_registerName("setContentsGravity:"), gravity);
         SEL sel_setContents = sel_registerName("setContents:");
-        ((void(*)(id, SEL, CGImageRef))objc_msgSend)(layer, sel_setContents, image);
+        ((void(*)(id, SEL, CGImageRef))objc_msgSend)(flayer, sel_setContents, image);
         if (pst && !pst->is_transparent) lxpf_layer_set_bg_from_frame(pst, layer, data, w, h, s);
-        if (pst) lxpf_apply_maximize_pending_frame(pst);
+        lxpf_catransaction_end();
+        /* 本帧已由 CGImage 承载，旧的动画 IOSurface 都已不再显示，可立即回收。 */
+        if (pst) lxpf_anim_pool_clear(pst);
     }
     CGImageRelease(image);
     if (color_owned) CGColorSpaceRelease(colorSpace);
