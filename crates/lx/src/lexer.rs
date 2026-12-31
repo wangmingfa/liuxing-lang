@@ -40,6 +40,12 @@ pub enum Tok {
     Char(char),
     /// `b'x'`：单字节字面量，值域 `0..=255`，类型 `u8`。
     Byte(u8),
+    /// 正则字面量 `/pattern/flags`：`pattern` 保留原始转义（不含两侧 `/`），
+    /// `flags` 为结束 `/` 之后连续的 ASCII 字母串。
+    Regex {
+        pattern: String,
+        flags: String,
+    },
     /// 循环标签 `'outer`：与字符字面量 `'x'` 靠「标识符后是否紧跟闭引号」消歧。
     Label(String),
 
@@ -164,6 +170,7 @@ impl Tok {
             Tok::Template { .. } => "模板字符串".to_string(),
             Tok::Char(_) => "字符字面量".to_string(),
             Tok::Byte(_) => "字节字面量".to_string(),
+            Tok::Regex { .. } => "正则字面量".to_string(),
             Tok::Label(s) => format!("循环标签 `'{s}`"),
             Tok::Newline => "换行".to_string(),
             Tok::Eof => "文件结尾".to_string(),
@@ -271,6 +278,7 @@ impl Tok {
             Template { .. } => "模板字符串",
             Char(_) => "字符",
             Byte(_) => "字节",
+            Regex { .. } => "正则字面量",
         }
     }
 }
@@ -380,6 +388,33 @@ impl Lexer<'_, '_> {
 
     /// fmt 会把长链式调用折成下一行以 `.method` 开头；当上一枚 token 能结束
     /// 一个表达式时，这种换行视为链式调用的续行而不是语句分隔符。
+    fn prev_can_end_expr(&self) -> bool {
+        matches!(
+            self.tokens.last().map(|t| &t.tok),
+            Some(
+                Tok::Ident(_)
+                    | Tok::SelfKw
+                    | Tok::True
+                    | Tok::False
+                    | Tok::RParen
+                    | Tok::RBracket
+                    | Tok::RBrace
+                    | Tok::Question
+                    | Tok::Str(_)
+                    | Tok::Template { .. }
+                    | Tok::Char(_)
+                    | Tok::Byte(_)
+                    | Tok::Regex { .. }
+                    | Tok::Int { .. }
+                    | Tok::Float { .. }
+            )
+        )
+    }
+
+    fn can_start_regex(&self) -> bool {
+        !self.prev_can_end_expr()
+    }
+
     fn leading_dot_chain_continues(&self) -> bool {
         let prev_can_end_expr = matches!(
             self.tokens.last().map(|t| &t.tok),
@@ -395,6 +430,7 @@ impl Lexer<'_, '_> {
                     | Tok::Template { .. }
                     | Tok::Char(_)
                     | Tok::Byte(_)
+                    | Tok::Regex { .. }
                     | Tok::Int { .. }
                     | Tok::Float { .. }
             )
@@ -470,6 +506,10 @@ impl Lexer<'_, '_> {
             };
 
             let start = self.pos;
+            if b == b'/' && self.peek_at(1) != Some(b'=') && self.can_start_regex() {
+                self.regex_lit(start);
+                continue;
+            }
             match b {
                 b'"' => {
                     if self.peek_at(1) == Some(b'"') && self.peek_at(2) == Some(b'"') {
@@ -494,6 +534,83 @@ impl Lexer<'_, '_> {
                 _ => self.punct(start),
             }
         }
+    }
+
+    fn regex_lit(&mut self, start: usize) {
+        // 起始 `/` 已由 `peek` 确认，pos 停在 `/` 上（`start == pos`）。
+        self.pos += 1;
+        let body_start = self.pos;
+        let mut in_class = false;
+        let mut escaped = false;
+        loop {
+            match self.peek() {
+                None | Some(b'\n') | Some(b'\r') => {
+                    let span = self.sp(start, self.pos);
+                    self.diags.push(Diag::new(
+                        "LX1011",
+                        "正则字面量未闭合（缺少结束的 `/`）",
+                        span,
+                    ));
+                    // 已经报过未闭合错误；用空模式恢复，避免校验器再刷一条模式诊断。
+                    self.add(
+                        Tok::Regex {
+                            pattern: String::new(),
+                            flags: String::new(),
+                        },
+                        start,
+                    );
+                    return;
+                }
+                Some(b'\\') => {
+                    if escaped {
+                        escaped = false;
+                    } else {
+                        escaped = true;
+                    }
+                    self.pos += 1;
+                }
+                Some(b'/') => {
+                    if escaped {
+                        escaped = false;
+                        self.pos += 1;
+                    } else if in_class {
+                        self.pos += 1;
+                    } else {
+                        break;
+                    }
+                }
+                Some(b'[') => {
+                    if !escaped && !in_class {
+                        in_class = true;
+                    }
+                    escaped = false;
+                    self.pos += 1;
+                }
+                Some(b']') => {
+                    if !escaped && in_class {
+                        in_class = false;
+                    }
+                    escaped = false;
+                    self.pos += 1;
+                }
+                Some(_) => {
+                    escaped = false;
+                    self.pos += 1;
+                }
+            }
+        }
+        let pattern = self.src[body_start..self.pos].to_string();
+        self.pos += 1; // 结束 `/`
+        let flags_start = self.pos;
+        while let Some(b) = self.peek() {
+            if b.is_ascii_alphabetic() {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+        let flags = self.src[flags_start..self.pos].to_string();
+        self.add(Tok::Regex { pattern, flags }, start);
     }
 
     fn block_comment(&mut self) {

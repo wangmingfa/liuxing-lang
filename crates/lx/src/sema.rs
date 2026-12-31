@@ -2500,6 +2500,17 @@ impl Checker {
         if floor > 0 && matches!(name, "Result" | "Option") {
             out.push(name.to_string());
         }
+        // `Regex` 进入 prelude：静态方法 `Regex::compile` 也无需 import；
+        // 用户自定义同名类型优先（前面的用户键存在时不再追加）。
+        if name == "Regex"
+            && !out.iter().any(|k| {
+                self.structs.contains_key(k)
+                    || self.enums.contains_key(k)
+                    || self.type_aliases.contains_key(k)
+            })
+        {
+            out.push("core::regex::Regex".to_string());
+        }
         out
     }
 
@@ -8394,6 +8405,14 @@ impl Checker {
                         span,
                     );
                     return Ty::Error;
+                }
+                // 正则表达式类型 `Regex` 进入 prelude：可直接写 `let r: Regex = /\d+/`，
+                // 无需 import；用户若自定义了同名类型，上面的用户类型查找先命中。
+                if name == "Regex" && args.is_empty() {
+                    return Ty::Named {
+                        name: "core::regex::Regex".into(),
+                        args: Vec::new(),
+                    };
                 }
                 self.err_at("LX0207", format!("未知类型 `{name}`"), span);
                 Ty::Error

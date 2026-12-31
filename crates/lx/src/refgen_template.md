@@ -47,6 +47,7 @@ true false         // bool
 'A' '\n'           // char，1 字节
 "hello\n"          // 普通字符串，支持转义
 `hi ${name}`       // 模板字符串，支持插值
+/\d+/g             // 正则字面量（表达式起始位置；i/m/s/g 标志）
 d`
     <html>
 `                  // 编译期 dedent 模板

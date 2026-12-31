@@ -607,6 +607,41 @@ impl Parser<'_, '_> {
         self.diags.push(Diag::new(code, msg, span));
     }
 
+    /// 校验正则字面量 `/pattern/flags`；失败报 LX1011 并把 span 映射到模式/标志字符。
+    fn check_regex_literal(&mut self, sp: Span, pattern: &str, flags: &str) {
+        let Err(e) = crate::regex_literal::validate(pattern, flags) else {
+            return;
+        };
+        let (start, end, msg) = if e.in_flags {
+            let flag_start = sp.start + 1 + pattern.len() + 1;
+            let s = flag_start + e.offset;
+            let ch_len = flags[e.offset..]
+                .chars()
+                .next()
+                .map(|c| c.len_utf8())
+                .unwrap_or(1);
+            (
+                s,
+                s + ch_len,
+                format!("正则字面量标志错误（偏移 {}）: {}", e.offset, e.message),
+            )
+        } else {
+            let s = sp.start + 1 + e.offset;
+            let ch_len = pattern[e.offset..]
+                .chars()
+                .next()
+                .map(|c| c.len_utf8())
+                .unwrap_or(1);
+            (
+                s,
+                s + ch_len,
+                format!("模式内偏移 {}: {}", e.offset, e.message),
+            )
+        };
+        self.diags
+            .push(Diag::new("LX1011", msg, Span::new(start, end)));
+    }
+
     fn expect(&mut self, t: Tok, what: &str) -> PResult<Token> {
         if self.at(&t) {
             Ok(self.bump())
@@ -3344,6 +3379,31 @@ impl Parser<'_, '_> {
                 let sp = self.span();
                 self.bump();
                 Ok(Expr::new(ExprKind::Byte(b), sp))
+            }
+            Tok::Regex { pattern, flags } => {
+                let sp = self.span();
+                self.bump();
+                self.check_regex_literal(sp, &pattern, &flags);
+                // 降级为内部构造调用 core::regex::regex_literal(pattern, flags)：
+                // 字面量模式已在编译期校验，不产生 raise 效应；运行期由纯 lx 引擎编译执行。
+                let callee = Expr::new(
+                    ExprKind::Path(vec![
+                        "core".to_string(),
+                        "regex".to_string(),
+                        "regex_literal".to_string(),
+                    ]),
+                    sp,
+                );
+                let pat_arg = Expr::new(ExprKind::Str(pattern), sp);
+                let flags_arg = Expr::new(ExprKind::Str(flags), sp);
+                Ok(Expr::new(
+                    ExprKind::Call {
+                        callee: Box::new(callee),
+                        args: vec![pat_arg, flags_arg],
+                        labels: vec![None, None],
+                    },
+                    sp,
+                ))
             }
             Tok::True => {
                 let sp = self.span();

@@ -415,6 +415,7 @@ pub const CORE_FILES: &[(&str, &str)] = &[
     ("ffi", include_str!("../../../core/ffi.lx")),
     ("json", include_str!("../../../core/json.lx")),
     ("xml", include_str!("../../../core/xml.lx")),
+    ("regex", include_str!("../../../core/regex.lx")),
     ("sync", include_str!("../../../core/sync.lx")),
     ("file", include_str!("../../../core/file.lx")),
     ("net", include_str!("../../../core/net.lx")),
@@ -480,6 +481,12 @@ pub const CORE_NET: &[&str] = &["net", "http", "http_async", "http2", "http_serv
 
 /// 热重载快照层：`lx::hot` / `core::hot`，只在热构建与手写快照测试里用到。
 pub const CORE_HOT: &[&str] = &["hot"];
+
+/// 正则层：`core/regex.lx`（字面量降级与 `Regex` 运行时），只在正则示例/用户程序里用到。
+pub const CORE_REGEX: &[&str] = &["regex"];
+
+/// 同步原语层：`core/sync.lx`，只在并发/同步示例用到。
+pub const CORE_SYNC: &[&str] = &["sync"];
 
 /// 预置标准库的 inline 形式：`mod core { mod str { … } … }`。
 /// `lx check <file.md>` 这种直接走 lexer/parser/sema 的入口拿它拼在源码后面，

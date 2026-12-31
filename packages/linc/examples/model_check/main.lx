@@ -272,6 +272,36 @@ fn check_syntax() {
         if t.text == "}" && t.kind == TokenKind::Brace { close_brace = true }
     }
     assert(close_fence && close_brace && st_code.raw_fence == 0 && !st_code.tmpl)
+    // 正则字面量整体按字面量着色，字符类内 `//` 不误判为注释；除法仍按标点切分。
+    let mut saw_regex = false
+    for t in tokenize_line("let r = /[//]+\\d/g") {
+        if t.kind == TokenKind::StringLit && t.text == "/[//]+\\d/g" {
+            saw_regex = true
+        }
+        assert(!(t.kind == TokenKind::Comment))
+    }
+    assert(saw_regex)
+    let mut saw_div_string = false
+    for t in tokenize_line("let x = (a + b) / 2") {
+        if t.kind == TokenKind::StringLit {
+            saw_div_string = true
+        }
+    }
+    assert(!saw_div_string)
+    let mut saw_after_ident = false
+    for t in tokenize_line("let x = a / b") {
+        if t.kind == TokenKind::StringLit {
+            saw_after_ident = true
+        }
+    }
+    assert(!saw_after_ident)
+    let mut saw_line_comment = false
+    for t in tokenize_line("// /not regex/") {
+        if t.kind == TokenKind::Comment && t.text == "// /not regex/" {
+            saw_line_comment = true
+        }
+    }
+    assert(saw_line_comment)
 }
 
 fn check_file_roundtrip(path: str) {

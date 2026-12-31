@@ -48,6 +48,8 @@ fn base_layer_is_closed() {
     let json = str_table(&module, "CORE_JSON");
     let net = str_table(&module, "CORE_NET");
     let hot = str_table(&module, "CORE_HOT");
+    let regex = str_table(&module, "CORE_REGEX");
+    let sync = str_table(&module, "CORE_SYNC");
 
     // 1. 分层表要覆盖 core/ 里所有模块，新增模块必须挂到某一层
     let mut on_disk: Vec<String> = std::fs::read_dir(repo_root().join("core"))
@@ -64,13 +66,15 @@ fn base_layer_is_closed() {
         .chain(&json)
         .chain(&net)
         .chain(&hot)
+        .chain(&regex)
+        .chain(&sync)
         .cloned()
         .collect();
     tiered.sort();
     tiered.dedup();
     assert_eq!(
         on_disk, tiered,
-        "core/ 下的模块与 module.rs 的分层表不一致：新增模块记得挂到 CORE_BASE/CORE_JSON/CORE_NET"
+        "core/ 下的模块与 module.rs 的分层表不一致：新增模块记得挂到 CORE_BASE/CORE_JSON/CORE_NET/CORE_HOT/CORE_REGEX/CORE_SYNC"
     );
 
     // 2. 基础层文件之间的 `core::x::` 引用必须落在基础层内（否则基础层自己就缺名字）

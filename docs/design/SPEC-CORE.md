@@ -1,5 +1,7 @@
 # Liuxing 核心语言规范：语法与类型系统
 
+v1.56（正则表达式进入编译器与核心标准库：新增 JS 风格正则字面量 `/pattern/flags`（表达式起始位置按正则扫描，`//`/`/*` 仍为注释；`i`/`m`/`s`/`g` 标志不得重复或未知），编译期由 Rust 校验器检查模式语法/标志并把模式偏移映射到源码（`LX1011`），合法字面量降级为 `core::regex::regex_literal(pattern, flags)`；新增纯 lx 核心模块 `core/regex.lx`（递归下降模式解析器 + Thompson NFA + 有序线程 Pike VM，线性时间无回溯，UTF-8 字节偏移、捕获组/非捕获组/惰性量词/字符类/`\b`/`\B`/替换模板 `$0`/`$1`/`${12}`/`$$`），`Regex` 进入 sema prelude（无需 import），提供 `Regex::compile`/`compile_flags`/`pattern`/`flags`/`is_global`/`escape`/`test`/`exec`/`find_all`/`find_all_limit`/`replace`/`replace_all`/`split`/`splitn`；`g` 仅影响 `replace` 首处/全部，`exec`/`test` 无状态；模式语法限制：括号嵌套 64、捕获组 64、量词上界 1024、NFA 指令 32768，不支持环视/反向引用/`(?i)`/`\p{...}`；`lx fmt` 将字面量作为 opaque literal 保留原文；Linc `search.lx` 迁移到 `core::regex`，`syntax.lx` 识别正则字面量；新增 `crates/lx/tests/regex_literal.rs`，SPEC §2.4/§6.25/§17、教程 5.16、README 同步）
+
 v1.55（错误路径 `T raise E` 剩余位置收口：trait 方法可声明具体 `raise E`，`&dyn Trait`/拥有式 `dyn` 方法调用按效应自动上抛或由 `or`/`catch` 消费，trait 默认方法与泛型 trait 约束分派同样生效；`subst_ty` 保留枚举具名字段/泛型实例函数类型中的 `raise E`，不再静默降级为纯函数；`raise?` 在类型别名形参回调、结构体字段与局部变量注解中按构造点/初值具体化，结构体字段预扫覆盖直接函数路径与简单局部函数值绑定，支持简写字段 `S { cb }` 及枚举具名变体简写输出参数适配，同字段多处构造冲突只报一次 `LX0352`；类型别名隐藏的返回位置内嵌 `raise?` 统一报 `LX0354`，`extern` 的 `raise?` 只保留一条范围提示；回归见 `tests/core/raise_remaining.lx` 与 `raise_polymorphism.rs`）
 
 v1.54（泛型 `async fn` 与泛型 `impl` 的 `async` 方法落地：泛型自由函数按实参单态化为独立状态机/poll，泛型 `impl` 目标的固有/关联/自身泛型 async 方法及 async trait impl/默认 async 方法按实例登记并延迟生成 poll；泛型 async 调用返回替换后的 `Future<T>`，支持 `.await`、真挂起、`spawn`/`with_timeout`、`raise E`；trait 声明中方法自身带类型参数的 async 方法、内建类型（含 `Vec`/`Map`/`Set`）上的 async 方法仍报 `LX0301`。新增 `tests/core/generic_async.lx` 与 `crates/lx/tests/generic_async.rs`（5 例含 `--split` 与负向诊断），教程 19、trait 异步方法设计稿同步）
@@ -264,6 +266,7 @@ true  false  self   as      or      catch
 | 字符串 | `"hello"`、`"a\nb"` | `str` |
 | 模板字符串 | `` `hello ${name}` `` | `str`，支持 `${expr}` 插值与跨行 |
 | dedent 模板 | `d\`...\`` | `str`，parser 阶段去缩进，支持 `${expr}` |
+| 正则 | `/\d+/`、`/[a-z]+/gi` | `core::regex::Regex`（预置类型 `Regex`）；标志 `i`/`m`/`s`/`g`，见 §6.25 |
 
 普通字符串转义：`\n`、`\r`、`\t`、`\\`、`\"`、`\'`、`\0`、`\u{...}`。反引号模板字符串保留原始文本，支持 `${expr}` 插值，`\`` / `\${` 可转义反引号和插值起始符；`d` 前缀模板在 parser 阶段做编译期 dedent，插值表达式结果不参与缩进删除。模板插值在语法层展开为 `str + to_string(expr)`。
 
@@ -1068,6 +1071,17 @@ let n = { let t = read(path)?; parse(t)? } catch { 0 }
 
 **内建与运行库**：语义检查与代码生成通过 `lx_sync_builtin_*` 内建完成锁/条件变量/OnceLock/原子操作与 `Condvar::wait_until_timeout` 所需的毫秒时钟；运行时内嵌 `lx_sync_obj`（pthread mutex/读写计数 + payload）、Guard header 与常驻 GC 根表，跨线程共享句柄复制安全。
 
+## 6.25 正则表达式 `core::regex`
+
+正则作为**编译器/核心标准库能力**提供，不引入独立 `packages/regex` 包（语法与语义细则见 `docs/design/流星语言正则表达式设计-v2.md`）。
+
+1. **字面量**：表达式起始位置写 `/pattern/flags`，词法层用「前一个记号能否结束表达式」判定 `/` 是正则还是除法：标识符/字面量/`)`/`]`/`}`/`?` 后的 `/` 是除法，其余位置（`=`/`(`/`,`/语句开头等）开始正则。`//` 与 `/*` 始终是注释，因此不能写空正则字面量（用 `/(?:)/` 或 `Regex::compile("")`）。模式不跨行，转义 `\/` 和字符类 `[...]` 内的 `/` 不结束字面量；结束 `/` 后连续 ASCII 字母是标志，重复或未知标志报 `LX1011`。
+2. **编译期校验**：解析器调用 Rust 校验器（`crates/lx/src/regex_literal.rs`）检查模式语法/标志，出错报 `LX1011` 并把模式内字节偏移映射到源码（`字面量起点 + 1 + 偏移`）；合法字面量降级为 `core::regex::regex_literal(pattern, flags)` 调用表达式，无 `raise` 效应，不需要调用方 `or`/`catch`。运行时由 `core/regex.lx` 的同语法解析器再解析（两套错误偏移/文案一致）。
+3. **类型与标志**：字面量类型为 `core::regex::Regex`，sema 单名类型 `Regex` 自动解析到它（用户同名类型优先）；`i` 为 ASCII 大小写不敏感，`m` 让 `^`/`$` 匹配行首/行尾，`s` 让 `.` 包含 `\n`，`g` 只影响 `replace`（有 `g` 全部替换，无 `g` 首处）；`exec`/`test` 每次从头匹配、无 JS `lastIndex` 状态，`find_all` 总是全部匹配。
+4. **模式语法 v1**：字面量、`.`、`^`/`$`、`\b`/`\B`、字符类/范围/否定类、`\d`/`\w`/`\s` 及大写反向类（均为 ASCII 定义）、交替 `|`、捕获组 `(...)`、非捕获组 `(?:...)`、量词 `* + ? {m} {m,} {m,n}` 与惰性后缀 `?`。不支持环视、反向引用、原子组/占有量词、内联标志 `(?i)`、Unicode 属性类 `\p{...}`。上限：括号嵌套 64、捕获组 64、单量词上界 1024、NFA 指令 32768（超限报错/动态返回 `RegexError`）。
+5. **匹配语义与 API**：按 Unicode 码点解码（非法 UTF-8 字节按 U+FFFD 单字节推进），结果 `RegexMatch { start, end, text, groups }` 的 `start`/`end` 是 UTF-8 字节偏移且落在码点边界；`RegexGroup { matched, start, end, text }`；最左优先，Pike VM 有序线程按 pc 去重，线性时间无回溯（`(a+)+$` 不卡死）；零宽匹配 `find_all`/`replace` 按码点推进并在末尾最多记录一次，`split`/`splitn` 跳过零宽分隔符。方法：`Regex::compile(pattern)`、`Regex::compile_flags(pattern, flags)`（失败 `raise RegexError { offset, message }`，`describe()` 得 `"偏移 N: 消息"`）、`pattern()`、`flags()`、`is_global()`、`escape(text)`、`test(text)`、`exec(text): RegexMatch?`、`find_all(text)`、`find_all_limit(text, limit)`、`replace(text, replacement)`、`replace_all(text, replacement)`、`split(text)`、`splitn(text, limit)`；替换模板支持 `$0`/`$1`/`${12}`/`$$`，替换文本保留 UTF-8 字节。
+6. **工具链**：`lx fmt` 将正则字面量作为 opaque literal 保留原文（不把内部 `//` 当注释、不改写转义）；Linc `syntax.lx` 将 `/pattern/flags` 整体按字面量着色，除法与注释不回归；Linc `search.lx` 迁移到 `core::regex`（逐行匹配、码点列换算、整词过滤、零宽过滤与替换行为保持）。
+
 ## 7.1 `let`
 
 ```lx
@@ -1591,6 +1605,7 @@ Source → Lexer → Parser → AST
 | LX0372 | 全局变量类型非法（借用 / 切片 / Future / Unit/Never / 拥有式 trait object 等不能作静态全局存储） | §10 第 6 条 |
 | LX0373 | 全局变量初始化形成循环依赖 | §10 第 6 条 |
 | LX0374 | 不能从全局变量按值移出非 Copy 类型的值 | §10 第 6 条 |
+| LX1011 | 正则字面量模式语法/标志错误，或正则字面量未闭合 | §2.4、§6.25 |
 | LX0410 | `[bundle]` 配置错误：未知字段/类型不对、缺 `[package] version`、name/identifier 非法 | 24.build §24.2 |
 | LX0411 | `[bundle]` 目标平台不是宿主（交叉打包） | 24.build §24.2 |
 | LX0412 | 打包图标/资源不存在，或扩展名/尺寸不受支持 | 24.build §24.2 |

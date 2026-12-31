@@ -376,7 +376,12 @@ fn line_end_at(src: &str, pos: usize) -> usize {
 
 fn opaque_ranges(toks: &[Token]) -> Vec<Range> {
     toks.iter()
-        .filter(|t| matches!(t.tok, Tok::Str(_) | Tok::Template { .. } | Tok::Char(_)))
+        .filter(|t| {
+            matches!(
+                t.tok,
+                Tok::Str(_) | Tok::Template { .. } | Tok::Char(_) | Tok::Regex { .. }
+            )
+        })
         .map(|t| Range {
             start: t.span.start,
             end: t.span.end,
@@ -547,7 +552,7 @@ fn kind_of(t: &Tok) -> Kind {
         Tok::ColonColon => Kind::PathSep,
         Tok::Dot => Kind::Dot,
         Tok::DotDot | Tok::DotDotEq => Kind::RangeDots,
-        Tok::Int { .. } | Tok::Float { .. } | Tok::Char(_) => Kind::Literal,
+        Tok::Int { .. } | Tok::Float { .. } | Tok::Char(_) | Tok::Regex { .. } => Kind::Literal,
         Tok::Question => Kind::Question,
         Tok::Tilde => Kind::Tilde,
         Tok::Pub => Kind::Pub,

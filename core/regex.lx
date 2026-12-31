@@ -1,0 +1,1554 @@
+// lx 核心标准库 · 正则表达式（`core` 是编译器预置模块，无需 import）
+//
+// 正则字面量 `/pattern/flags` 由编译器在编译期校验语法后降级为
+// `regex_literal(pattern, flags)`；动态构造走 `Regex::compile` /
+// `Regex::compile_flags`。本模块是纯 lx 实现：模式解析器 + Thompson NFA
+// 编译器 + Pike VM（有序线程 + 每步按 pc 去重，线性时间、无回溯）。
+//
+// 支持语法与限制见 docs/design/流星语言正则表达式设计-v2.md。
+
+// ---------------------------------------------------------------------------
+// 公开类型
+// ---------------------------------------------------------------------------
+
+pub struct Regex {
+    pattern: str,
+    flags: str,
+    global: bool,
+    icase: bool,
+    multiline: bool,
+    dotall: bool,
+    group_count: usize,
+    prog: Vec<Inst>,
+    classes: Vec<CharClass>
+}
+
+pub struct RegexGroup {
+    pub matched: bool,
+    pub start: usize,
+    pub end: usize,
+    pub text: str
+}
+
+pub struct RegexMatch {
+    pub start: usize,
+    pub end: usize,
+    pub text: str,
+    pub groups: Vec<RegexGroup>
+}
+
+pub struct RegexError {
+    pub offset: usize,
+    pub message: str
+}
+
+impl RegexError {
+    fn describe(&self): str {
+        return "偏移 " + to_string(self.offset) + ": " + self.message
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 内部表示
+// ---------------------------------------------------------------------------
+
+struct RxChar {
+    cp: char,
+    start: usize
+}
+
+struct RxRange {
+    lo: u32,
+    hi: u32
+}
+
+struct CharClass {
+    negate: bool,
+    ranges: Vec<RxRange>,
+    digit: bool,
+    not_digit: bool,
+    word: bool,
+    not_word: bool,
+    space: bool,
+    not_space: bool
+}
+
+enum Node {
+    Empty,
+    Char(u32),
+    Any,
+    Class(usize),
+    AnchorStart,
+    AnchorEnd,
+    WordBoundary(bool),
+    Seq(Vec<Node>),
+    Alt(Vec<Node>),
+    Group(Vec<Node>, usize),
+    Repeat(Vec<Node>, usize, i64, bool)
+}
+
+enum Inst {
+    Char(u32),
+    Any,
+    Skip,
+    Class(usize),
+    Split(usize, usize),
+    Jump(usize),
+    Save(usize),
+    AssertStart,
+    AssertEnd,
+    AssertWordBoundary(bool),
+    Match
+}
+
+struct Thread {
+    pc: usize,
+    caps: Vec<i64>
+}
+
+struct Work {
+    pc: usize,
+    caps: Vec<i64>
+}
+
+struct Found {
+    start: usize,
+    end: usize,
+    caps: Vec<i64>
+}
+
+struct RxParser {
+    pattern: str,
+    chars: Vec<char>,
+    starts: Vec<usize>,
+    pos: usize,
+    groups: usize,
+    depth: usize,
+    expansions: usize,
+    classes: Vec<CharClass>
+}
+
+// ---------------------------------------------------------------------------
+// UTF-8 解码
+// ---------------------------------------------------------------------------
+
+fn is_cont_byte(b: u8): bool {
+    return b >= 0x80 && b <= 0xBF
+}
+
+fn decode_chars(s: str): Vec<RxChar> {
+    let mut out: Vec<RxChar> = Vec::new()
+    let mut i: usize = 0
+    let n = s.len()
+    while i < n {
+        let b0 = s[i]
+        let b0v = b0 as u32
+        if b0v < 0x80 {
+            out.push(RxChar { cp: b0v as char, start: i })
+            i = i + 1
+        } else if b0v >= 0xC2 && b0v <= 0xDF && i + 1 < n && is_cont_byte(s[i + 1]) {
+            let cp = ((b0v - 0xC0) << 6) | ((s[i + 1] as u32) - 0x80)
+            out.push(RxChar { cp: cp as char, start: i })
+            i = i + 2
+        } else if b0v >= 0xE0 && b0v <= 0xEF && i + 2 < n && is_cont_byte(s[i + 1]) && is_cont_byte(s[i + 2]) {
+            let cp = (((b0v - 0xE0) << 12) | (((s[i + 1] as u32) - 0x80) << 6) | ((s[i + 2] as u32) - 0x80))
+            if cp >= 0x800 && !(cp >= 0xD800 && cp <= 0xDFFF) {
+                out.push(RxChar { cp: cp as char, start: i })
+                i = i + 3
+            } else {
+                out.push(RxChar { cp: '\u{FFFD}', start: i })
+                i = i + 1
+            }
+        } else if b0v >= 0xF0 && b0v <= 0xF4 && i + 3 < n && is_cont_byte(s[i + 1]) && is_cont_byte(s[i + 2]) && is_cont_byte(s[i + 3]) {
+            let cp = (((b0v - 0xF0) << 18) | (((s[i + 1] as u32) - 0x80) << 12) | (((s[i + 2] as u32) - 0x80) << 6) | ((s[i + 3] as u32) - 0x80))
+            if cp >= 0x10000 && cp <= 0x10FFFF {
+                out.push(RxChar { cp: cp as char, start: i })
+                i = i + 4
+            } else {
+                out.push(RxChar { cp: '\u{FFFD}', start: i })
+                i = i + 1
+            }
+        } else {
+            out.push(RxChar { cp: '\u{FFFD}', start: i })
+            i = i + 1
+        }
+    }
+    return out
+}
+
+fn byte_of(chars: &Vec<RxChar>, pos: usize, text_len: usize): usize {
+    if pos < chars.len() {
+        return chars[pos].start
+    }
+    return text_len
+}
+
+// ---------------------------------------------------------------------------
+// ASCII 字符判定（协议口径）
+// ---------------------------------------------------------------------------
+
+fn cp_is_digit(cp: char): bool {
+    let v = cp as u32
+    return v >= 48 && v <= 57
+}
+
+fn cp_is_word(cp: char): bool {
+    let v = cp as u32
+    return (v >= 48 && v <= 57) || (v >= 65 && v <= 90) || (v >= 97 && v <= 122) || v == 95
+}
+
+fn cp_is_space(cp: char): bool {
+    let v = cp as u32
+    return v == 32 || v == 9 || v == 10 || v == 13 || v == 12 || v == 11
+}
+
+fn cp_fold(cp: char): char {
+    let v = cp as u32
+    if v >= 65 && v <= 90 {
+        return (v + 32) as char
+    }
+    return cp
+}
+
+fn cp_swap_case(cp: char): char {
+    let v = cp as u32
+    if v >= 65 && v <= 90 {
+        return (v + 32) as char
+    }
+    if v >= 97 && v <= 122 {
+        return (v - 32) as char
+    }
+    return cp
+}
+
+// ---------------------------------------------------------------------------
+// 模式解析器
+// ---------------------------------------------------------------------------
+
+fn node_is_anchor(n: &Node): bool {
+    match n {
+        Node::AnchorStart => true,
+        Node::AnchorEnd => true,
+        _ => false
+    }
+}
+
+impl RxParser {
+    fn offset_at(&self, pos: usize): usize {
+        if pos < self.starts.len() {
+            return self.starts[pos]
+        }
+        return self.pattern.len()
+    }
+
+    fn err_at(&self, pos: usize, msg: str): RegexError {
+        return RegexError { offset: self.offset_at(pos), message: msg }
+    }
+
+    fn peek(&self): char? {
+        if self.pos < self.chars.len() {
+            return Some(self.chars[self.pos])
+        }
+        return None
+    }
+
+    fn peek_at(&self, off: usize): char? {
+        let i = self.pos + off
+        if i < self.chars.len() {
+            return Some(self.chars[i])
+        }
+        return None
+    }
+
+    fn parse_alt(&mut self): Node raise RegexError {
+        let mut branches: Vec<Node> = Vec::new()
+        branches.push(self.parse_seq())
+        while self.pos < self.chars.len() && self.chars[self.pos] == '|' {
+            self.pos = self.pos + 1
+            branches.push(self.parse_seq())
+        }
+        if branches.len() == 1 {
+            return branches[0]
+        }
+        return Node::Alt(branches)
+    }
+
+    fn parse_seq(&mut self): Node raise RegexError {
+        let mut items: Vec<Node> = Vec::new()
+        while self.pos < self.chars.len() {
+            let c = self.chars[self.pos]
+            if c == '|' || c == ')' {
+                break
+            }
+            items.push(self.parse_repeat())
+        }
+        if items.len() == 0 {
+            return Node::Empty
+        }
+        if items.len() == 1 {
+            return items[0]
+        }
+        return Node::Seq(items)
+    }
+
+    fn parse_repeat(&mut self): Node raise RegexError {
+        let atom = self.parse_atom()
+        if self.pos >= self.chars.len() {
+            return atom
+        }
+        let q = self.chars[self.pos]
+        let qpos = self.pos
+        let mut minv: usize = 0
+        let mut maxv: i64 = -1
+        let mut has_q = true
+        if q == '*' {
+            minv = 0
+            maxv = -1
+            self.pos = self.pos + 1
+        } else if q == '+' {
+            minv = 1
+            maxv = -1
+            self.pos = self.pos + 1
+        } else if q == '?' {
+            minv = 0
+            maxv = 1
+            self.pos = self.pos + 1
+        } else if q == '{' {
+            let bounds = self.parse_bounds()
+            minv = bounds.0
+            maxv = bounds.1
+        } else {
+            has_q = false
+        }
+        if !has_q {
+            return atom
+        }
+        if node_is_anchor(&atom) {
+            raise self.err_at(qpos, "锚点不能使用量词")
+        }
+        let mut lazy = false
+        if self.pos < self.chars.len() && self.chars[self.pos] == '?' {
+            lazy = true
+            self.pos = self.pos + 1
+        }
+        if self.pos < self.chars.len() {
+            let nxt = self.chars[self.pos]
+            if nxt == '*' || nxt == '+' || nxt == '?' || nxt == '{' {
+                raise self.err_at(self.pos, "量词后不能再接量词")
+            }
+        }
+        // 粗略累计展开量，防止编译后程序超限
+        let add: usize = if maxv < 0 { minv + 1 } else { maxv as usize }
+        self.expansions = self.expansions + add
+        if self.expansions > 32768 {
+            raise self.err_at(qpos, "正则程序过长：量词展开超过上限 32768")
+        }
+        let mut one: Vec<Node> = Vec::new()
+        one.push(atom)
+        return Node::Repeat(one, minv, maxv, lazy)
+    }
+
+    fn parse_bounds(&mut self): (usize, i64) raise RegexError {
+        let start_pos = self.pos
+        self.pos = self.pos + 1
+        if self.pos >= self.chars.len() || !cp_is_digit(self.chars[self.pos]) {
+            raise self.err_at(start_pos, "非法量词：{ 后需要数字")
+        }
+        let mut m: usize = 0
+        while self.pos < self.chars.len() && cp_is_digit(self.chars[self.pos]) {
+            m = m * 10 + ((self.chars[self.pos] as u32) - 48) as usize
+            if m > 1024 {
+                raise self.err_at(start_pos, "量词上界不能超过 1024")
+            }
+            self.pos = self.pos + 1
+        }
+        let mut nval: i64 = m as i64
+        if self.pos < self.chars.len() && self.chars[self.pos] == ',' {
+            self.pos = self.pos + 1
+            if self.pos < self.chars.len() && cp_is_digit(self.chars[self.pos]) {
+                let mut n: i64 = 0
+                while self.pos < self.chars.len() && cp_is_digit(self.chars[self.pos]) {
+                    n = n * 10 + ((self.chars[self.pos] as u32) - 48) as i64
+                    if n > 1024 {
+                        raise self.err_at(start_pos, "量词上界不能超过 1024")
+                    }
+                    self.pos = self.pos + 1
+                }
+                nval = n
+            } else {
+                nval = -1
+            }
+        }
+        if self.pos >= self.chars.len() || self.chars[self.pos] != '}' {
+            raise self.err_at(start_pos, "非法量词：缺少 }")
+        }
+        self.pos = self.pos + 1
+        if nval >= 0 && (m as i64) > nval {
+            raise self.err_at(start_pos, "量词下界不能大于上界")
+        }
+        return (m, nval)
+    }
+
+    fn parse_atom(&mut self): Node raise RegexError {
+        if self.pos >= self.chars.len() {
+            return Node::Empty
+        }
+        let c = self.chars[self.pos]
+        let start_pos = self.pos
+        if c == '(' {
+            self.pos = self.pos + 1
+            self.depth = self.depth + 1
+            if self.depth > 64 {
+                raise self.err_at(start_pos, "括号嵌套超过上限 64")
+            }
+            let mut gid: usize = 0
+            if self.pos < self.chars.len() && self.chars[self.pos] == '?' {
+                if self.pos + 1 < self.chars.len() && self.chars[self.pos + 1] == ':' {
+                    self.pos = self.pos + 2
+                } else {
+                    raise self.err_at(start_pos, "不支持的正则扩展语法")
+                }
+            } else {
+                self.groups = self.groups + 1
+                if self.groups > 64 {
+                    raise self.err_at(start_pos, "捕获组数量超过上限 64")
+                }
+                gid = self.groups
+            }
+            let inner = self.parse_alt()
+            if self.pos >= self.chars.len() || self.chars[self.pos] != ')' {
+                raise self.err_at(start_pos, "缺少匹配的 ')'")
+            }
+            self.pos = self.pos + 1
+            self.depth = self.depth - 1
+            let mut one: Vec<Node> = Vec::new()
+            one.push(inner)
+            return Node::Group(one, gid)
+        }
+        if c == '[' {
+            return self.parse_class()
+        }
+        if c == '\\' {
+            return self.parse_escape()
+        }
+        if c == '^' {
+            self.pos = self.pos + 1
+            return Node::AnchorStart
+        }
+        if c == '$' {
+            self.pos = self.pos + 1
+            return Node::AnchorEnd
+        }
+        if c == '.' {
+            self.pos = self.pos + 1
+            return Node::Any
+        }
+        if c == '*' || c == '+' || c == '?' {
+            raise self.err_at(start_pos, "量词前面缺少可重复的表达式")
+        }
+        if c == '{' || c == '}' {
+            raise self.err_at(start_pos, "非法量词或未转义的 '}'")
+        }
+        if c == ']' {
+            raise self.err_at(start_pos, "未匹配的 ']'")
+        }
+        self.pos = self.pos + 1
+        return Node::Char(c as u32)
+    }
+
+    fn push_class(&mut self, cc: CharClass): usize {
+        self.classes.push(cc)
+        return self.classes.len() - 1
+    }
+
+    fn parse_escape(&mut self): Node raise RegexError {
+        let esc_pos = self.pos
+        self.pos = self.pos + 1
+        if self.pos >= self.chars.len() {
+            raise self.err_at(esc_pos, "转义符后缺少字符")
+        }
+        let c = self.chars[self.pos]
+        self.pos = self.pos + 1
+        let v = c as u32
+        if c == 'd' || c == 'D' || c == 'w' || c == 'W' || c == 's' || c == 'S' {
+            let cc = CharClass {
+                negate: false, ranges: Vec::new(),
+                digit: c == 'd' || c == 'D',
+                not_digit: c == 'D',
+                word: c == 'w' || c == 'W',
+                not_word: c == 'W',
+                space: c == 's' || c == 'S',
+                not_space: c == 'S'
+            }
+            let idx = self.push_class(cc)
+            return Node::Class(idx)
+        }
+        if c == 'b' {
+            return Node::WordBoundary(true)
+        }
+        if c == 'B' {
+            return Node::WordBoundary(false)
+        }
+        if c == 'n' {
+            return Node::Char(10)
+        }
+        if c == 'r' {
+            return Node::Char(13)
+        }
+        if c == 't' {
+            return Node::Char(9)
+        }
+        if c == 'f' {
+            return Node::Char(12)
+        }
+        if c == 'v' {
+            return Node::Char(11)
+        }
+        if c == '0' {
+            return Node::Char(0)
+        }
+        if c == 'x' {
+            let cp = self.parse_hex(2, esc_pos)
+            return Node::Char(cp)
+        }
+        if c == 'u' {
+            let cp = self.parse_u(esc_pos)
+            return Node::Char(cp)
+        }
+        if v >= 49 && v <= 57 {
+            raise self.err_at(esc_pos, "不支持反向引用")
+        }
+        if (v >= 65 && v <= 90) || (v >= 97 && v <= 122) {
+            raise self.err_at(esc_pos, "未知转义序列: \\" + to_string(c))
+        }
+        return Node::Char(v)
+    }
+
+    fn parse_hex(&mut self, count: usize, esc_pos: usize): u32 raise RegexError {
+        let mut v: u32 = 0
+        let mut i: usize = 0
+        while i < count {
+            if self.pos >= self.chars.len() {
+                raise self.err_at(esc_pos, "十六进制转义长度不足")
+            }
+            let d = hex_val(self.chars[self.pos])
+            if d < 0 {
+                raise self.err_at(self.pos, "非法十六进制数字")
+            }
+            v = v * 16 + (d as u32)
+            self.pos = self.pos + 1
+            i = i + 1
+        }
+        return v
+    }
+
+    fn parse_u(&mut self, esc_pos: usize): u32 raise RegexError {
+        let mut v: u32 = 0
+        if self.pos < self.chars.len() && self.chars[self.pos] == '{' {
+            self.pos = self.pos + 1
+            let mut ndig: usize = 0
+            while self.pos < self.chars.len() && self.chars[self.pos] != '}' {
+                let d = hex_val(self.chars[self.pos])
+                if d < 0 {
+                    raise self.err_at(self.pos, "非法十六进制数字")
+                }
+                v = v * 16 + (d as u32)
+                ndig = ndig + 1
+                if ndig > 6 || v > 0x10FFFF {
+                    raise self.err_at(esc_pos, "Unicode 码点超出范围")
+                }
+                self.pos = self.pos + 1
+            }
+            if ndig == 0 || self.pos >= self.chars.len() || self.chars[self.pos] != '}' {
+                raise self.err_at(esc_pos, "非法 \\u{...} 转义")
+            }
+            self.pos = self.pos + 1
+        } else {
+            v = self.parse_hex(4, esc_pos)
+        }
+        if v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF) {
+            raise self.err_at(esc_pos, "Unicode 码点超出范围")
+        }
+        return v
+    }
+
+    fn parse_class(&mut self): Node raise RegexError {
+        let start_pos = self.pos
+        self.pos = self.pos + 1
+        let mut cc = CharClass {
+            negate: false, ranges: Vec::new(),
+            digit: false, not_digit: false, word: false, not_word: false,
+            space: false, not_space: false
+        }
+        if self.pos < self.chars.len() && self.chars[self.pos] == '^' {
+            cc.negate = true
+            self.pos = self.pos + 1
+        }
+        let mut first = true
+        let mut closed = false
+        while self.pos < self.chars.len() {
+            let c = self.chars[self.pos]
+            if c == ']' && !first {
+                self.pos = self.pos + 1
+                closed = true
+                break
+            }
+            first = false
+            // 解析一个端点；特殊类转义（\d 等）直接写入 cc
+            let mut special = false
+            let mut lo: u32 = 0
+            if c == '\\' {
+                let esc_pos = self.pos
+                self.pos = self.pos + 1
+                if self.pos >= self.chars.len() {
+                    raise self.err_at(esc_pos, "转义符后缺少字符")
+                }
+                let e = self.chars[self.pos]
+                self.pos = self.pos + 1
+                let ev = e as u32
+                if e == 'd' {
+                    cc.digit = true
+                    special = true
+                } else if e == 'D' {
+                    cc.not_digit = true
+                    special = true
+                } else if e == 'w' {
+                    cc.word = true
+                    special = true
+                } else if e == 'W' {
+                    cc.not_word = true
+                    special = true
+                } else if e == 's' {
+                    cc.space = true
+                    special = true
+                } else if e == 'S' {
+                    cc.not_space = true
+                    special = true
+                } else if e == 'n' {
+                    lo = 10
+                } else if e == 'r' {
+                    lo = 13
+                } else if e == 't' {
+                    lo = 9
+                } else if e == 'f' {
+                    lo = 12
+                } else if e == 'v' {
+                    lo = 11
+                } else if e == '0' {
+                    lo = 0
+                } else if e == 'x' {
+                    lo = self.parse_hex(2, esc_pos)
+                } else if e == 'u' {
+                    lo = self.parse_u(esc_pos)
+                } else if ev >= 49 && ev <= 57 {
+                    raise self.err_at(esc_pos, "不支持反向引用")
+                } else if (ev >= 65 && ev <= 90) || (ev >= 97 && ev <= 122) {
+                    raise self.err_at(esc_pos, "未知转义序列: \\" + to_string(e))
+                } else {
+                    lo = ev
+                }
+            } else {
+                lo = c as u32
+                self.pos = self.pos + 1
+            }
+            if special {
+                continue
+            }
+            // 范围：lo-hi（- 后若紧跟 ] 或结尾则按字面 - 处理）
+            if self.pos < self.chars.len() && self.chars[self.pos] == '-' && self.pos + 1 < self.chars.len() && self.chars[self.pos + 1] != ']' {
+                self.pos = self.pos + 1
+                let hc = self.chars[self.pos]
+                let mut hi: u32 = 0
+                let mut hspecial = false
+                if hc == '\\' {
+                    let esc_pos = self.pos
+                    self.pos = self.pos + 1
+                    if self.pos >= self.chars.len() {
+                        raise self.err_at(esc_pos, "转义符后缺少字符")
+                    }
+                    let e = self.chars[self.pos]
+                    self.pos = self.pos + 1
+                    let ev = e as u32
+                    if e == 'd' || e == 'D' || e == 'w' || e == 'W' || e == 's' || e == 'S' {
+                        hspecial = true
+                    } else if e == 'n' {
+                        hi = 10
+                    } else if e == 'r' {
+                        hi = 13
+                    } else if e == 't' {
+                        hi = 9
+                    } else if e == 'f' {
+                        hi = 12
+                    } else if e == 'v' {
+                        hi = 11
+                    } else if e == '0' {
+                        hi = 0
+                    } else if e == 'x' {
+                        hi = self.parse_hex(2, esc_pos)
+                    } else if e == 'u' {
+                        hi = self.parse_u(esc_pos)
+                    } else if ev >= 49 && ev <= 57 {
+                        raise self.err_at(esc_pos, "不支持反向引用")
+                    } else if (ev >= 65 && ev <= 90) || (ev >= 97 && ev <= 122) {
+                        raise self.err_at(esc_pos, "未知转义序列: \\" + to_string(e))
+                    } else {
+                        hi = ev
+                    }
+                } else {
+                    hi = hc as u32
+                    self.pos = self.pos + 1
+                }
+                if hspecial {
+                    raise self.err_at(self.pos - 1, "字符类范围的端点不能是特殊类")
+                }
+                if hi < lo {
+                    raise self.err_at(self.pos - 1, "字符类范围反转")
+                }
+                cc.ranges.push(RxRange { lo: lo, hi: hi })
+            } else {
+                cc.ranges.push(RxRange { lo: lo, hi: lo })
+            }
+        }
+        if !closed {
+            raise self.err_at(start_pos, "字符类未闭合")
+        }
+        let idx = self.push_class(cc)
+        return Node::Class(idx)
+    }
+}
+
+fn hex_val(c: char): i32 {
+    let v = c as u32
+    if v >= 48 && v <= 57 {
+        return (v - 48) as i32
+    }
+    if v >= 97 && v <= 102 {
+        return (v - 97 + 10) as i32
+    }
+    if v >= 65 && v <= 70 {
+        return (v - 65 + 10) as i32
+    }
+    return -1
+}
+
+fn parse_pattern(pattern: str, flags: str): (Node, usize, Vec<CharClass>) raise RegexError {
+    // 校验 flags
+    let mut icase = false
+    let mut multiline = false
+    let mut dotall = false
+    let mut global = false
+    let mut fi: usize = 0
+    let fchars = decode_chars(flags)
+    while fi < fchars.len() {
+        let c = fchars[fi].cp
+        if c == 'i' {
+            if icase {
+                raise RegexError { offset: fchars[fi].start, message: "重复的标志: i" }
+            }
+            icase = true
+        } else if c == 'm' {
+            if multiline {
+                raise RegexError { offset: fchars[fi].start, message: "重复的标志: m" }
+            }
+            multiline = true
+        } else if c == 's' {
+            if dotall {
+                raise RegexError { offset: fchars[fi].start, message: "重复的标志: s" }
+            }
+            dotall = true
+        } else if c == 'g' {
+            if global {
+                raise RegexError { offset: fchars[fi].start, message: "重复的标志: g" }
+            }
+            global = true
+        } else {
+            raise RegexError { offset: fchars[fi].start, message: "未知的正则标志: " + to_string(c) }
+        }
+        fi = fi + 1
+    }
+    let decoded = decode_chars(pattern)
+    let mut chars: Vec<char> = Vec::new()
+    let mut starts: Vec<usize> = Vec::new()
+    let mut di: usize = 0
+    while di < decoded.len() {
+        chars.push(decoded[di].cp)
+        starts.push(decoded[di].start)
+        di = di + 1
+    }
+    let mut p = RxParser {
+        pattern: pattern, chars: chars, starts: starts, pos: 0,
+        groups: 0, depth: 0, expansions: 0, classes: Vec::new()
+    }
+    let root = p.parse_alt()
+    if p.pos < p.chars.len() {
+        raise p.err_at(p.pos, "多余的 ')'")
+    }
+    return (root, p.groups, p.classes)
+}
+
+// ---------------------------------------------------------------------------
+// NFA 编译
+// ---------------------------------------------------------------------------
+
+fn emit(prog: &mut Vec<Inst>, inst: Inst) {
+    prog.push(inst)
+}
+
+fn compile_node(node: &Node, classes: &Vec<CharClass>, prog: &mut Vec<Inst>) raise RegexError {
+    match node {
+        Node::Empty => {},
+        Node::Char(cp) => { prog.push(Inst::Char(cp)) },
+        Node::Any => { prog.push(Inst::Any) },
+        Node::Class(idx) => { prog.push(Inst::Class(idx)) },
+        Node::AnchorStart => { prog.push(Inst::AssertStart) },
+        Node::AnchorEnd => { prog.push(Inst::AssertEnd) },
+        Node::WordBoundary(positive) => { prog.push(Inst::AssertWordBoundary(positive)) },
+        Node::Seq(items) => {
+            let mut i: usize = 0
+            while i < items.len() {
+                compile_node(&items[i], classes, &mut * prog)
+                i = i + 1
+            }
+        },
+        Node::Alt(branches) => {
+            if branches.len() == 0 {
+                return
+            }
+            let mut jumps: Vec<usize> = Vec::new()
+            let mut bi: usize = 0
+            while bi < branches.len() {
+                if bi + 1 < branches.len() {
+                    let split_idx = prog.len()
+                    prog.push(Inst::Split(0, 0))
+                    let branch_start = prog.len()
+                    compile_node(&branches[bi], classes, &mut * prog)
+                    let jump_idx = prog.len()
+                    prog.push(Inst::Jump(0))
+                    let next_start = prog.len()
+                    prog[split_idx] = Inst::Split(branch_start, next_start)
+                    jumps.push(jump_idx)
+                } else {
+                    compile_node(&branches[bi], classes, &mut * prog)
+                }
+                bi = bi + 1
+            }
+            let end = prog.len()
+            let mut ji: usize = 0
+            while ji < jumps.len() {
+                prog[jumps[ji]] = Inst::Jump(end)
+                ji = ji + 1
+            }
+        },
+        Node::Group(inner, gid) => {
+            if gid > 0 {
+                prog.push(Inst::Save(gid * 2))
+            }
+            let mut i: usize = 0
+            while i < inner.len() {
+                compile_node(&inner[i], classes, &mut * prog)
+                i = i + 1
+            }
+            if gid > 0 {
+                prog.push(Inst::Save(gid * 2 + 1))
+            }
+        },
+        Node::Repeat(inner, minv, maxv, lazy) => {
+            let mut k: usize = 0
+            while k < minv {
+                let mut i: usize = 0
+                while i < inner.len() {
+                    compile_node(&inner[i], classes, &mut * prog)
+                    i = i + 1
+                }
+                k = k + 1
+            }
+            if maxv < 0 {
+                // 星号（剩余次数不限）
+                let l1 = prog.len()
+                prog.push(Inst::Split(0, 0))
+                let l2 = prog.len()
+                let mut i: usize = 0
+                while i < inner.len() {
+                    compile_node(&inner[i], classes, &mut * prog)
+                    i = i + 1
+                }
+                prog.push(Inst::Jump(l1))
+                let l3 = prog.len()
+                if lazy {
+                    prog[l1] = Inst::Split(l3, l2)
+                } else {
+                    prog[l1] = Inst::Split(l2, l3)
+                }
+            } else {
+                let extra = (maxv as usize) - minv
+                let mut kk: usize = 0
+                while kk < extra {
+                    let split_idx = prog.len()
+                    prog.push(Inst::Split(0, 0))
+                    let body_start = prog.len()
+                    let mut i: usize = 0
+                    while i < inner.len() {
+                        compile_node(&inner[i], classes, &mut * prog)
+                        i = i + 1
+                    }
+                    let after = prog.len()
+                    if lazy {
+                        prog[split_idx] = Inst::Split(after, body_start)
+                    } else {
+                        prog[split_idx] = Inst::Split(body_start, after)
+                    }
+                    kk = kk + 1
+                }
+            }
+        }
+    }
+    if prog.len() > 32768 {
+        raise RegexError { offset: 0, message: "正则程序过长：编译后指令数超过上限 32768" }
+    }
+}
+
+fn compile_internal(pattern: str, flags: str): Regex raise RegexError {
+    let parsed = parse_pattern(pattern, flags)
+    let root = parsed.0
+    let group_count = parsed.1
+    let classes = parsed.2
+    // flags 再解析一次拿布尔字段
+    let mut global = false
+    let mut icase = false
+    let mut multiline = false
+    let mut dotall = false
+    let mut i: usize = 0
+    while i < flags.len() {
+        let b = flags[i]
+        if b == b'g' { global = true }
+        if b == b'i' { icase = true }
+        if b == b'm' { multiline = true }
+        if b == b's' { dotall = true }
+        i = i + 1
+    }
+    let mut prog: Vec<Inst> = Vec::new()
+    // l0: split(pattern_start, loop_start)
+    prog.push(Inst::Split(0, 0))
+    let pat_start = prog.len()
+    prog.push(Inst::Save(0))
+    compile_node(&root, &classes, &mut prog)
+    prog.push(Inst::Save(1))
+    prog.push(Inst::Match)
+    let loop_start = prog.len()
+    prog.push(Inst::Skip)
+    prog.push(Inst::Jump(0))
+    prog[0] = Inst::Split(pat_start, loop_start)
+    prog[loop_start + 1] = Inst::Jump(0)
+    if prog.len() > 32768 {
+        raise RegexError { offset: 0, message: "正则程序过长：编译后指令数超过上限 32768" }
+    }
+    return Regex {
+        pattern: pattern, flags: flags, global: global, icase: icase,
+        multiline: multiline, dotall: dotall,
+        group_count: group_count, prog: prog, classes: classes
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 字符类与断言
+// ---------------------------------------------------------------------------
+
+fn class_single_match(cc: &CharClass, cp: char, icase: bool): bool {
+    let v = cp as u32
+    if cc.digit && cp_is_digit(cp) { return true }
+    if cc.word && cp_is_word(cp) { return true }
+    if cc.space && cp_is_space(cp) { return true }
+    if cc.not_digit && !cp_is_digit(cp) { return true }
+    if cc.not_word && !cp_is_word(cp) { return true }
+    if cc.not_space && !cp_is_space(cp) { return true }
+    let mut hit = false
+    let alt = cp_swap_case(cp)
+    let av = alt as u32
+    let mut i: usize = 0
+    while i < cc.ranges.len() {
+        let r = &cc.ranges[i]
+        if (v >= r.lo && v <= r.hi) || (icase && (av >= r.lo && av <= r.hi)) {
+            hit = true
+            break
+        }
+        i = i + 1
+    }
+    return hit
+}
+
+fn class_match(cc: &CharClass, cp: char, icase: bool): bool {
+    let hit = class_single_match(cc, cp, icase)
+    if cc.negate {
+        return !hit
+    }
+    return hit
+}
+
+fn cp_eq(a: char, b: char, icase: bool): bool {
+    if icase {
+        return cp_fold(a) == cp_fold(b)
+    }
+    return a == b
+}
+
+fn is_word_at(chars: &Vec<RxChar>, pos: i64): bool {
+    if pos < 0 || pos >= chars.len() as i64 {
+        return false
+    }
+    return cp_is_word(chars[pos as usize].cp)
+}
+
+fn assert_ok(inst: &Inst, chars: &Vec<RxChar>, pos: usize, multiline: bool, icase: bool): bool {
+    match inst {
+        Inst::AssertStart => {
+            if pos == 0 {
+                return true
+            }
+            if multiline && chars[pos - 1].cp == '\n' {
+                return true
+            }
+            return false
+        },
+        Inst::AssertEnd => {
+            if pos >= chars.len() {
+                return true
+            }
+            if multiline && chars[pos].cp == '\n' {
+                return true
+            }
+            return false
+        },
+        Inst::AssertWordBoundary(positive) => {
+            let left = is_word_at(chars, pos as i64 - 1)
+            let right = is_word_at(chars, pos as i64)
+            let boundary = left != right
+            if positive {
+                return boundary
+            }
+            return !boundary
+        },
+        _ => {
+            let _ = icase
+            return false
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pike VM
+// ---------------------------------------------------------------------------
+
+fn copy_caps(c: &Vec<i64>): Vec<i64> {
+    let mut o: Vec<i64> = Vec::new()
+    let mut i: usize = 0
+    while i < c.len() {
+        o.push(c[i])
+        i = i + 1
+    }
+    return o
+}
+
+fn add_thread(
+    list: &mut Vec<Thread>,
+    prog: &Vec<Inst>,
+    start_pc: usize,
+    start_caps: Vec<i64>,
+    pos: usize,
+    chars: &Vec<RxChar>,
+    icase: bool,
+    multiline: bool,
+    seen: &mut Vec<i64>,
+    gen: i64,
+    best: &mut Vec<i64>,
+    found: &mut bool
+): bool {
+    let mut stack: Vec<Work> = Vec::new()
+    stack.push(Work { pc: start_pc, caps: start_caps })
+    let mut hit = false
+    while stack.len() > 0 {
+        let w = match stack.pop() {
+            Some(x) => x,
+            None => Work { pc: prog.len(), caps: Vec::new() }
+        }
+        let pc = w.pc
+        let caps = w.caps
+        if pc >= prog.len() {
+            continue
+        }
+        if seen[pc] == gen {
+            continue
+        }
+        seen[pc] = gen
+        match &prog[pc] {
+            Inst::Jump(target) => {
+                stack.push(Work { pc: target, caps: caps })
+            },
+            Inst::Split(a, b) => {
+                let c2 = copy_caps(&caps)
+                stack.push(Work { pc: b, caps: c2 })
+                stack.push(Work { pc: a, caps: caps })
+            },
+            Inst::Save(slot) => {
+                let mut c = caps
+                let si = slot
+                if si < c.len() {
+                    c[si] = pos as i64
+                }
+                stack.push(Work { pc: pc + 1, caps: c })
+            },
+            Inst::AssertStart | Inst::AssertEnd | Inst::AssertWordBoundary(_) => {
+                if assert_ok(&prog[pc], chars, pos, multiline, icase) {
+                    stack.push(Work { pc: pc + 1, caps: caps })
+                }
+            },
+            Inst::Match => {
+                *found = true
+                *best = caps
+                hit = true
+                break
+            },
+            _ => {
+                list.push(Thread { pc: pc, caps: caps })
+            }
+        }
+    }
+    return hit
+}
+
+fn run_search(re: &Regex, chars: &Vec<RxChar>, start_cp: usize, text_len: usize): Found? {
+    let nslots = (re.group_count + 1) * 2
+    let mut init: Vec<i64> = Vec::new()
+    let mut si: usize = 0
+    while si < nslots {
+        init.push(-1)
+        si = si + 1
+    }
+    let mut seen: Vec<i64> = Vec::new()
+    let mut pi: usize = 0
+    while pi < re.prog.len() {
+        seen.push(0)
+        pi = pi + 1
+    }
+    let mut gen: i64 = 1
+    let mut clist: Vec<Thread> = Vec::new()
+    let mut matched = false
+    let mut best: Vec<i64> = copy_caps(&init)
+    let mut pos = start_cp
+    add_thread(&mut clist, &re.prog, 0, init, pos, chars, re.icase, re.multiline,
+        &mut seen, gen, &mut best, &mut matched)
+    let n = chars.len()
+    while pos < n {
+        if clist.len() == 0 {
+            break
+        }
+        gen = gen + 1
+        let cp = chars[pos].cp
+        let mut nlist: Vec<Thread> = Vec::new()
+        let mut i: usize = 0
+        let mut stop = false
+        while i < clist.len() {
+            if stop {
+                break
+            }
+            let pc = clist[i].pc
+            let mut consumes = false
+            match &re.prog[pc] {
+                Inst::Char(ccp) => {
+                    if cp_eq(cp, ccp as char, re.icase) {
+                        consumes = true
+                    }
+                },
+                Inst::Any => {
+                    if re.dotall || cp != '\n' {
+                        consumes = true
+                    }
+                },
+                Inst::Skip => {
+                    consumes = true
+                },
+                Inst::Class(idx) => {
+                    let cls = &re.classes[idx]
+                    if class_match(cls, cp, re.icase) {
+                        consumes = true
+                    }
+                },
+                _ => {}
+            }
+            if consumes {
+                let caps = copy_caps(&clist[i].caps)
+                let hit = add_thread(&mut nlist, &re.prog, pc + 1, caps, pos + 1, chars,
+                    re.icase, re.multiline, &mut seen, gen, &mut best, &mut matched)
+                if hit {
+                    matched = true
+                    stop = true
+                }
+            }
+            i = i + 1
+        }
+        if nlist.len() == 0 {
+            break
+        }
+        clist = nlist
+        pos = pos + 1
+    }
+    if !matched {
+        return None
+    }
+    if best.len() == 0 || best[0] < 0 || best[1] < 0 {
+        return None
+    }
+    let mstart = best[0] as usize
+    let mend = best[1] as usize
+    let _ = text_len
+    return Some(Found { start: mstart, end: mend, caps: best })
+}
+
+fn caps_to_match(input: str, chars: &Vec<RxChar>, found: &Found, group_count: usize): RegexMatch {
+    let tlen = input.len()
+    let mut groups: Vec<RegexGroup> = Vec::new()
+    let mut gi: usize = 0
+    while gi <= group_count {
+        let a = found.caps[gi * 2]
+        let b = found.caps[gi * 2 + 1]
+        if a >= 0 && b >= 0 {
+            let sa = byte_of(chars, a as usize, tlen)
+            let sb = byte_of(chars, b as usize, tlen)
+            groups.push(RegexGroup {
+                matched: true, start: sa, end: sb, text: input[sa..sb]
+            })
+        } else {
+            groups.push(RegexGroup { matched: false, start: 0, end: 0, text: "" })
+        }
+        gi = gi + 1
+    }
+    let ms = byte_of(chars, found.start, tlen)
+    let me = byte_of(chars, found.end, tlen)
+    return RegexMatch {
+        start: ms, end: me, text: input[ms..me], groups: groups
+    }
+}
+
+fn first_match_from(input: str, chars: &Vec<RxChar>, re: &Regex, start_cp: usize): RegexMatch? {
+    let found = run_search(re, chars, start_cp, input.len())
+    match found {
+        Some(f) => Some(caps_to_match(input, chars, &f, re.group_count)),
+        None => None
+    }
+}
+
+fn cp_index_of_byte(chars: &Vec<RxChar>, byte: usize, text_len: usize): usize {
+    if byte >= text_len {
+        return chars.len()
+    }
+    let mut i: usize = 0
+    while i < chars.len() {
+        if chars[i].start == byte {
+            return i
+        }
+        if chars[i].start > byte {
+            return i
+        }
+        i = i + 1
+    }
+    return chars.len()
+}
+
+fn expand_replacement(repl: str, m: &RegexMatch): str {
+    let mut out = ""
+    let n = repl.len()
+    let mut i: usize = 0
+    let mut seg: usize = 0
+    while i < n {
+        if repl[i] == b'$' {
+            if seg < i {
+                out = out + repl[seg..i]
+            }
+            if i + 1 < n {
+                let nb = repl[i + 1]
+                if nb == b'$' {
+                    out = out + "$"
+                    i = i + 2
+                    seg = i
+                    continue
+                }
+                if nb >= b'0' && nb <= b'9' {
+                    let gidx = (nb - 48) as usize
+                    out = out + group_text(m, gidx)
+                    i = i + 2
+                    seg = i
+                    continue
+                }
+                if nb == b'{' {
+                    let mut j = i + 2
+                    let mut gid: usize = 0
+                    let mut ndig: usize = 0
+                    while j < n && repl[j] >= b'0' && repl[j] <= b'9' {
+                        gid = gid * 10 + ((repl[j] - 48) as usize)
+                        ndig = ndig + 1
+                        j = j + 1
+                    }
+                    if ndig > 0 && j < n && repl[j] == b'}' {
+                        out = out + group_text(m, gid)
+                        i = j + 1
+                        seg = i
+                        continue
+                    }
+                }
+            }
+            out = out + "$"
+            i = i + 1
+            seg = i
+        } else {
+            i = i + 1
+        }
+    }
+    if seg < n {
+        out = out + repl[seg..n]
+    }
+    return out
+}
+
+fn group_text(m: &RegexMatch, gidx: usize): str {
+    if gidx < m.groups.len() {
+        if m.groups[gidx].matched {
+            return m.groups[gidx].text
+        }
+    }
+    return ""
+}
+
+// ---------------------------------------------------------------------------
+// 公开 API
+// ---------------------------------------------------------------------------
+
+/// 编译器内部入口：把已通过编译期校验的正则字面量降级到这里；不是面向用户的公开 API，不应直接调用。
+pub fn regex_literal(pattern: str, flags: str): Regex {
+    return compile_internal(pattern, flags) or {
+        panic("正则字面量内部错误: " + e.describe())
+    }
+}
+
+impl Regex {
+    /// 动态编译模式（无标志）；语法错误以 `RegexError` 返回。
+    fn compile(pattern: str): Regex raise RegexError {
+        return compile_internal(pattern, "")
+    }
+
+    /// 动态编译模式并指定标志（`i`/`m`/`s`/`g`，不得重复）；错误以 `RegexError` 返回。
+    fn compile_flags(pattern: str, flags: str): Regex raise RegexError {
+        return compile_internal(pattern, flags)
+    }
+
+    /// 当前正则的原始模式串。
+    fn pattern(&self): str {
+        return self.pattern
+    }
+
+    /// 当前正则的标志串。
+    fn flags(&self): str {
+        return self.flags
+    }
+
+    /// 是否带 `g` 标志（只影响 `replace` 的首处/全部替换）。
+    fn is_global(&self): bool {
+        return self.global
+    }
+
+    /// 把普通文本转义成可安全拼入正则模式的字面量。
+    fn escape(text: str): str {
+        let mut out = ""
+        let mut i: usize = 0
+        let n = text.len()
+        while i < n {
+            let c = text[i]
+            if c == b'\\' || c == b'.' || c == b'*' || c == b'+' || c == b'?' || c == b'(' || c == b')' || c == b'[' || c == b']' || c == b'{' || c == b'}' || c == b'|' || c == b'^' || c == b'$' || c == b'/' {
+                out = out + "\\" + to_string(c as char)
+            } else if c == b'\n' {
+                out = out + "\\n"
+            } else if c == b'\r' {
+                out = out + "\\r"
+            } else if c == b'\t' {
+                out = out + "\\t"
+            } else if c == 12 {
+                out = out + "\\f"
+            } else if c == 11 {
+                out = out + "\\v"
+            } else if c == 0 {
+                out = out + "\\0"
+            } else {
+                out = out + to_string(c as char)
+            }
+            i = i + 1
+        }
+        return out
+    }
+
+    /// 文本中是否至少存在一处匹配。
+    fn test(&self, text: str): bool {
+        let chars = decode_chars(text)
+        let f = run_search(self, &chars, 0, text.len())
+        match f {
+            Some(_) => true,
+            None => false
+        }
+    }
+
+    /// 返回最左最先匹配及其捕获组；无匹配返回 `None`。
+    fn exec(&self, text: str): RegexMatch? {
+        let chars = decode_chars(text)
+        return first_match_from(text, &chars, self, 0)
+    }
+
+    /// 返回文本中全部非重叠匹配（零宽匹配按码点推进）。
+    fn find_all(&self, text: str): Vec<RegexMatch> {
+        return self.find_all_impl(text, 0)
+    }
+
+    /// 最多返回 `limit` 个匹配；`0` 返回空。
+    fn find_all_limit(&self, text: str, limit: usize): Vec<RegexMatch> {
+        if limit == 0 {
+            let mut empty: Vec<RegexMatch> = Vec::new()
+            return empty
+        }
+        return self.find_all_impl(text, limit)
+    }
+
+    fn find_all_impl(&self, text: str, limit: usize): Vec<RegexMatch> {
+        let mut out: Vec<RegexMatch> = Vec::new()
+        let chars = decode_chars(text)
+        let ncp = chars.len()
+        let mut start_cp: usize = 0
+        while start_cp <= ncp {
+            if limit > 0 && out.len() >= limit {
+                break
+            }
+            let f = run_search(self, &chars, start_cp, text.len())
+            if f.is_none() {
+                break
+            }
+            let found = f.unwrap_or(Found { start: 0, end: 0, caps: Vec::new() })
+            let m = caps_to_match(text, &chars, &found, self.group_count)
+            out.push(RegexMatch { start: m.start, end: m.end, text: m.text, groups: m.groups })
+            if found.end > found.start {
+                start_cp = found.end
+            } else {
+                if found.end >= ncp {
+                    break
+                }
+                start_cp = found.end + 1
+            }
+        }
+        return out
+    }
+
+    /// 替换首处匹配；带 `g` 时替换全部；替换文本支持 `$0`/`$1`/`${12}`/`$$`。
+    fn replace(&self, text: str, replacement: str): str {
+        if self.global {
+            return self.replace_impl(text, replacement, 0)
+        }
+        return self.replace_impl(text, replacement, 1)
+    }
+
+    /// 替换全部匹配（忽略 `g`）。
+    fn replace_all(&self, text: str, replacement: str): str {
+        return self.replace_impl(text, replacement, 0)
+    }
+
+    fn replace_impl(&self, text: str, replacement: str, limit: usize): str {
+        let chars = decode_chars(text)
+        let ncp = chars.len()
+        let tlen = text.len()
+        let mut out = ""
+        let mut copy_byte: usize = 0
+        let mut search_cp: usize = 0
+        let mut count: usize = 0
+        while search_cp <= ncp {
+            if limit > 0 && count >= limit {
+                break
+            }
+            let f = run_search(self, &chars, search_cp, tlen)
+            if f.is_none() {
+                break
+            }
+            let found = f.unwrap_or(Found { start: 0, end: 0, caps: Vec::new() })
+            let m = caps_to_match(text, &chars, &found, self.group_count)
+            if m.start >= copy_byte {
+                out = out + text[copy_byte..m.start]
+            }
+            out = out + expand_replacement(replacement, &m)
+            copy_byte = m.end
+            count = count + 1
+            if found.end > found.start {
+                search_cp = found.end
+            } else {
+                if found.end >= ncp {
+                    break
+                }
+                search_cp = found.end + 1
+            }
+        }
+        if copy_byte <= tlen {
+            out = out + text[copy_byte..tlen]
+        }
+        return out
+    }
+
+    /// 按匹配切分文本（零宽匹配跳过，不产生空段）。
+    fn split(&self, text: str): Vec<str> {
+        return self.split_impl(text, 0)
+    }
+
+    /// 最多切成 `limit` 段（`0` 返回空，`1` 返回整段）。
+    fn splitn(&self, text: str, limit: usize): Vec<str> {
+        if limit == 0 {
+            let empty: Vec<str> = Vec::new()
+            return empty
+        }
+        return self.split_impl(text, limit)
+    }
+
+    fn split_impl(&self, text: str, limit: usize): Vec<str> {
+        let mut out: Vec<str> = Vec::new()
+        if limit == 1 {
+            out.push(text)
+            return out
+        }
+        let chars = decode_chars(text)
+        let ncp = chars.len()
+        let tlen = text.len()
+        let mut search_cp: usize = 0
+        let mut last_byte: usize = 0
+        while search_cp <= ncp {
+            if limit > 0 && out.len() + 1 >= limit {
+                break
+            }
+            let f = run_search(self, &chars, search_cp, tlen)
+            if f.is_none() {
+                break
+            }
+            let found = f.unwrap_or(Found { start: 0, end: 0, caps: Vec::new() })
+            if found.start == found.end {
+                // 零宽分隔符：跳过，不产生空段
+                if found.end >= ncp {
+                    break
+                }
+                search_cp = found.end + 1
+                continue
+            }
+            let ms = byte_of(&chars, found.start, tlen)
+            let me = byte_of(&chars, found.end, tlen)
+            if ms >= last_byte {
+                out.push(text[last_byte..ms])
+            }
+            last_byte = me
+            search_cp = found.end
+            if search_cp >= ncp && limit == 0 {
+                // 末尾还要补最后一段
+            }
+        }
+        if last_byte <= tlen {
+            out.push(text[last_byte..tlen])
+        }
+        return out
+    }
+}

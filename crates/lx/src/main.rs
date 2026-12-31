@@ -42,6 +42,7 @@ mod paths;
 mod pcache;
 mod prelude;
 mod refgen;
+mod regex_literal;
 mod sema;
 mod semver;
 
