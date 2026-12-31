@@ -30,6 +30,7 @@ pub const CMD_FIND: str = "find"
 pub const CMD_REPLACE: str = "replace"
 pub const CMD_FIND_NEXT: str = "find_next"
 pub const CMD_TOGGLE_SIDEBAR: str = "toggle_sidebar"
+pub const CMD_TOGGLE_READONLY: str = "toggle_readonly"
 pub const CMD_QUICK_OPEN: str = "quick_open"
 pub const CMD_COMMAND_PALETTE: str = "command_palette"
 pub const CMD_PROJECT_SEARCH: str = "project_search"
@@ -85,6 +86,7 @@ pub fn command_ids(): Vec<str> {
     out.push(CMD_REPLACE)
     out.push(CMD_FIND_NEXT)
     out.push(CMD_TOGGLE_SIDEBAR)
+    out.push(CMD_TOGGLE_READONLY)
     out.push(CMD_QUICK_OPEN)
     out.push(CMD_COMMAND_PALETTE)
     out.push(CMD_PROJECT_SEARCH)
@@ -146,6 +148,7 @@ pub fn command_title(id: str): str {
         "replace" => "Replace...",
         "find_next" => "Find Next",
         "toggle_sidebar" => "Toggle Sidebar",
+        "toggle_readonly" => "切换只读模式",
         "quick_open" => "Go to File...",
         "command_palette" => "Command Palette...",
         "project_search" => "Search in Project...",
@@ -203,6 +206,7 @@ pub fn command_hint(id: str): str {
         "replace" => "⌘R",
         "find_next" => "⌘G",
         "toggle_sidebar" => "⌘B",
+        "toggle_readonly" => "⇧⌘L",
         "quick_open" => "⇧⌘O",
         "command_palette" => "⇧⌘A",
         "project_search" => "⇧⌘F",

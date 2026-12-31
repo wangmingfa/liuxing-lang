@@ -5,12 +5,14 @@ use @git::git_repo_detect
 use @workspace::breadcrumb
 use @view::layout::STATUS_HEIGHT
 use lxui::color::Color
+use lxui::font::text_width
 use lxui::dsl::single
 use lxui::style::Style
 use lxui::widget::Widget
 use @view::layout::terminal_is_visible
 use @view::widgets::status_bar_text_widget
 use @view::widgets::icon_label_widget
+use @textfont::ui_text_size
 use @ui_mode::ui_mode_is_labeled
 use lxui::dsl::boxed
 use lxui::dsl::canvas
@@ -67,6 +69,52 @@ pub const STATUS_HOVER_TERMINAL: i32 = 1i32
 
 pub const STATUS_HOVER_GIT_LOG: i32 = 2i32
 
+pub const STATUS_HOVER_READONLY: i32 = 3i32
+
+/// 状态栏只读徽标尺寸与左右内边距。
+pub const STATUS_READONLY_H: f32 = 20.0f32
+
+pub const STATUS_READONLY_PAD_X: f32 = 6.0f32
+
+pub const STATUS_READONLY_ICON: f32 = 12.0f32
+
+pub const STATUS_READONLY_GAP: f32 = 4.0f32
+
+/// 只读徽标文案：有未保存修改时附带提示。
+pub fn status_readonly_label(ed: &Editor): str {
+    if !ed.readonly_mode {
+        return ""
+    }
+    if ed.readonly_dirty_count() > 0i64 {
+        return "只读 · 有未保存修改"
+    }
+    return "只读"
+}
+
+pub fn status_readonly_w(ed: &Editor): f32 {
+    let label = status_readonly_label(ed)
+    if label.len() == 0usize {
+        return 0.0f32
+    }
+    return STATUS_READONLY_PAD_X * 2.0f32 + STATUS_READONLY_ICON + STATUS_READONLY_GAP + text_width(label, ui_text_size(11.5f32), 1.0f32)
+}
+
+/// 只读徽标左缘：紧邻状态栏左侧路径面包屑。
+pub fn status_readonly_left(ed: &Editor): f32 {
+    let pw = text_width(status_path_text(ed), ui_text_size(12.0f32), 1.0f32)
+    return STATUS_SIDE_PAD + pw + 8.0f32
+}
+
+/// 状态栏只读徽标命中：仅只读模式显示并可点击退出。
+pub fn status_readonly_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32): bool {
+    if width <= 0.0f32 || height <= 0.0f32 || !ed.readonly_mode {
+        return false
+    }
+    let left = status_readonly_left(ed)
+    let top = height - STATUS_HEIGHT + (STATUS_HEIGHT - STATUS_READONLY_H) * 0.5f32
+    return x >= left && x < left + status_readonly_w(ed) && y >= top && y < top + STATUS_READONLY_H
+}
+
 /// 状态栏终端图标入口的命中矩形（窗口坐标；状态栏最右侧）。
 pub fn status_terminal_hit(x: f32, y: f32, width: f32, height: f32): bool {
     if width <= 0.0f32 || height <= 0.0f32 {
@@ -121,6 +169,9 @@ pub fn status_hover_at(x: f32, y: f32, width: f32, height: f32): i32 {
 
 /// 带编辑器状态的状态栏 hover 区域（Git 日志图标、终端图标）。
 pub fn status_hover_at_ed(ed: &Editor, x: f32, y: f32, width: f32, height: f32): i32 {
+    if status_readonly_hit(ed, x, y, width, height) {
+        return STATUS_HOVER_READONLY
+    }
     if status_git_log_hit(ed, x, y, width, height) {
         return STATUS_HOVER_GIT_LOG
     }
@@ -186,7 +237,17 @@ pub fn build_status_bar(ed: &Editor, th: &Theme): Widget {
     let theme = *th
     let labeled = ui_mode_is_labeled(ed.ui_mode)
     let mut status_kids: Vec<Widget> = Vec::new()
-    status_kids.push(status_bar_text_widget(status_path_text(ed), theme.muted_foreground, 12.0f32))
+    let mut left_kids: Vec<Widget> = Vec::new()
+    left_kids.push(status_bar_text_widget(status_path_text(ed), theme.muted_foreground, 12.0f32))
+    if ed.readonly_mode {
+        let ro_hover = ed.status_hover == STATUS_HOVER_READONLY
+        let ro_bg = if ro_hover { theme.accent.alpha(0.30f32) } else { theme.accent.alpha(0.18f32) }
+        let mut rk: Vec<Widget> = Vec::new()
+        rk.push(single(ui`<icon src="lock" size="${STATUS_READONLY_ICON}" text_color="${theme.accent}"/>`))
+        rk.push(icon_label_widget(status_readonly_label(ed), theme.accent, 11.5f32))
+        left_kids.push(single(ui`<container direction="row" w="${status_readonly_w(ed)}" h="${STATUS_READONLY_H}" pl="${STATUS_READONLY_PAD_X}" pr="${STATUS_READONLY_PAD_X}" gap="${STATUS_READONLY_GAP}" justify_center items_center rounded="6" bg="${ro_bg}">...${rk}</container>`))
+    }
+    status_kids.push(single(ui`<container direction="row" items_center gap="8">...${left_kids}</container>`))
     // 右侧：光标/格式文本 + 终端图标入口（参考 Winc 状态栏最右的终端图标，点击切换终端独立岛）。
     let term_btn_hover = ed.status_hover == STATUS_HOVER_TERMINAL
     let mut term_btn_bg: Color? = None

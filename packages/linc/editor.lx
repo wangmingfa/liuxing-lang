@@ -1056,6 +1056,8 @@ pub struct Editor {
     pub open_project_mode: str,
     /// 界面模式（配置 ui_mode）：simple 简洁（仅图标）/ labeled 图文（图标放大 + 文字标签）。
     pub ui_mode: str,
+    /// 只读模式（会话级，不持久化）：开启后所有文档缓冲、保存与工作区写操作被锁定。
+    pub readonly_mode: bool,
     /// 打开项目确认框状态（仿 WebStorm：取消 / 新窗口 / 此窗口 / 不再询问）。
     pub open_project_dialog_open: bool,
     pub open_project_dialog_root: str,
@@ -1822,6 +1824,7 @@ impl Editor {
             welcome_version: 0i32,
             open_project_mode: "ask",
             ui_mode: UI_MODE_SIMPLE,
+            readonly_mode: false,
             open_project_dialog_open: false,
             open_project_dialog_root: "",
             open_project_dialog_remember: false,
@@ -2265,8 +2268,9 @@ impl Editor {
         return out
     }
 
-    fn add_loaded(&mut self, doc: Document): usize {
+    fn add_loaded(&mut self, mut doc: Document): usize {
         let path = doc.path
+        doc.readonly = self.readonly_mode
         self.docs.push(doc)
         let idx = self.docs.len() - 1usize
         if path.len() == 0usize {
@@ -2401,7 +2405,8 @@ impl Editor {
             }
             i = i + 1usize
         }
-        let doc = Document::new_welcome()
+        let mut doc = Document::new_welcome()
+        doc.readonly = self.readonly_mode
         let mut pos = self.docs.len()
         if self.has_active() && self.workspace.active < self.docs.len() {
             pos = self.workspace.active + 1usize
@@ -2839,7 +2844,8 @@ impl Editor {
                 n = n + 1usize
             }
         }
-        let doc = Document::new_untitled(name)
+        let mut doc = Document::new_untitled(name)
+        doc.readonly = self.readonly_mode
         let mut pos = self.docs.len()
         if self.has_active() && self.workspace.active < self.docs.len() {
             pos = self.workspace.active + 1usize
@@ -3014,7 +3020,7 @@ impl Editor {
         out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_CLOSE_RIGHT, label: "关闭右侧标签", hint: "", enabled: idx + 1usize < count, checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
         out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_CLOSE_ALL, label: "关闭全部标签", hint: "", enabled: count > 0usize, checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
         out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: TAB_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
-        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_SAVE, label: "保存", hint: save_hint, enabled: !binary, checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
+        out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_SAVE, label: "保存", hint: save_hint, enabled: !binary && !self.readonly_mode, checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
         out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_COPY_PATH, label: "复制路径", hint: "", enabled: has_path, checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
         out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: TAB_MENU_ACT_COPY_REL_PATH, label: "复制相对路径", hint: "", enabled: has_path, checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
         out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: TAB_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
@@ -3235,12 +3241,12 @@ impl Editor {
 
         // 1. 编辑：撤销/重做 + 剪切/复制/粘贴/全选（二进制预览整组隐藏）。
         if can_edit {
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_UNDO, label: "撤销", hint: self.tab_menu_hint("undo"), enabled: self.docs[idx].history.can_undo(), checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_REDO, label: "重做", hint: self.tab_menu_hint("redo"), enabled: self.docs[idx].history.can_redo(), checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_UNDO, label: "撤销", hint: self.tab_menu_hint("undo"), enabled: self.docs[idx].history.can_undo() && !self.readonly_mode, checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_REDO, label: "重做", hint: self.tab_menu_hint("redo"), enabled: self.docs[idx].history.can_redo() && !self.readonly_mode, checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
             out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: EDITOR_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_CUT, label: "剪切", hint: self.tab_menu_hint("cut"), enabled: has_sel, checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_CUT, label: "剪切", hint: self.tab_menu_hint("cut"), enabled: has_sel && !self.readonly_mode, checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
             out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_COPY, label: "复制", hint: self.tab_menu_hint("copy"), enabled: has_sel, checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_PASTE, label: "粘贴", hint: self.tab_menu_hint("paste"), enabled: self.clipboard.len() > 0usize, checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_PASTE, label: "粘贴", hint: self.tab_menu_hint("paste"), enabled: self.clipboard.len() > 0usize && !self.readonly_mode, checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
             out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_SELECT_ALL, label: "全选", hint: self.tab_menu_hint("select_all"), enabled: true, checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
         }
 
@@ -3251,9 +3257,9 @@ impl Editor {
                 out.push(TabMenuItem { kind: TAB_MENU_KIND_SEP, action: EDITOR_MENU_ACT_NONE, label: "", hint: "", enabled: false, checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
             }
             out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_LSP_DEFINITION, label: "转到定义", hint: self.tab_menu_hint("lsp_definition"), enabled: self.lsp.caps.definition, checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_LSP_RENAME, label: "重命名符号", hint: self.tab_menu_hint("lsp_rename"), enabled: self.lsp.caps.rename, checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_LSP_FORMAT, label: "格式化文档", hint: self.tab_menu_hint("lsp_format"), enabled: self.lsp.caps.formatting, checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
-            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_LSP_CODE_ACTION, label: "代码操作", hint: self.tab_menu_hint("lsp_code_action"), enabled: self.lsp.caps.code_action, checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_LSP_RENAME, label: "重命名符号", hint: self.tab_menu_hint("lsp_rename"), enabled: self.lsp.caps.rename && !self.readonly_mode, checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_LSP_FORMAT, label: "格式化文档", hint: self.tab_menu_hint("lsp_format"), enabled: self.lsp.caps.formatting && !self.readonly_mode, checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
+            out.push(TabMenuItem { kind: TAB_MENU_KIND_ITEM, action: EDITOR_MENU_ACT_LSP_CODE_ACTION, label: "代码操作", hint: self.tab_menu_hint("lsp_code_action"), enabled: self.lsp.caps.code_action && !self.readonly_mode, checked: false, ahead: 0i64, behind: 0i64, delete_action: 0i32 })
         }
 
         // 3. 折叠：仅当右键行本身可折叠时显示，文案随当前折叠状态切换。
@@ -3933,6 +3939,9 @@ impl Editor {
 
     /// 异步执行「更新项目」（git pull，不阻塞 UI 线程）。
     fn schedule_global_project_update(&mut self): bool {
+        if self.readonly_mode {
+            return self.readonly_blocked()
+        }
         if !git_repo_detect(self.workspace.root) {
             self.status = "当前目录不是 Git 仓库"
             return false
@@ -3946,6 +3955,9 @@ impl Editor {
 
     /// 异步执行「推送」（git push，不阻塞 UI 线程）。
     fn schedule_global_project_push(&mut self): bool {
+        if self.readonly_mode {
+            return self.readonly_blocked()
+        }
         if !git_repo_detect(self.workspace.root) {
             self.status = "当前目录不是 Git 仓库"
             return false
@@ -3959,6 +3971,9 @@ impl Editor {
 
     /// 异步执行 git checkout（不阻塞 UI 线程）；结果在 `poll_async_jobs` 中落地。
     fn schedule_git_checkout(&mut self, branch: str, create: bool): bool {
+        if self.readonly_mode {
+            return self.readonly_blocked()
+        }
         if !git_repo_detect(self.workspace.root) || branch.len() == 0usize {
             self.status = "当前目录不是 Git 仓库"
             return false
@@ -3976,6 +3991,9 @@ impl Editor {
 
     /// 打开新建分支输入浮层（复用提交信息的输入型 palette）。
     fn open_new_branch_prompt(&mut self): bool {
+        if self.readonly_mode {
+            return self.readonly_blocked()
+        }
         if !git_repo_detect(self.workspace.root) {
             self.status = "当前目录不是 Git 仓库"
             return false
@@ -4965,6 +4983,9 @@ impl Editor {
     }
 
     fn open_rename_prompt(&mut self): bool {
+        if self.readonly_mode {
+            return self.readonly_blocked()
+        }
         if !self.lsp_enabled {
             self.status = "LSP not running"
             return false
@@ -5453,6 +5474,9 @@ impl Editor {
     }
 
     fn replace_project_all(&mut self): bool {
+        if self.readonly_mode {
+            return self.readonly_blocked()
+        }
         let q = self.palette_query
         let repl = self.replace_text
         if q.len() == 0 {
@@ -5713,6 +5737,9 @@ impl Editor {
         if !self.has_active() || self.active_welcome() {
             return false
         }
+        if self.readonly_mode {
+            return self.readonly_blocked()
+        }
         let idx = self.workspace.active
         if self.docs[idx].is_untitled() {
             // 未命名临时文档首次保存：弹原生另存为对话框选路径，取消则保持未命名。
@@ -5775,6 +5802,9 @@ impl Editor {
         if !self.has_active() || self.active_welcome() {
             return false
         }
+        if self.readonly_mode {
+            return self.readonly_blocked()
+        }
         let idx = self.workspace.active
         self.docs[idx].save_as(path) or { {
                 self.status = "Save failed: " + e
@@ -5809,6 +5839,9 @@ impl Editor {
         if !self.has_active() || self.active_welcome() {
             return false
         }
+        if self.readonly_mode {
+            return self.readonly_blocked()
+        }
         let idx = self.workspace.active
         let ok = self.docs[idx].insert_text(text)
         self.ensure_cursor_visible()
@@ -5817,6 +5850,13 @@ impl Editor {
 
     /// 应用一次 IME 事件：先提交落字（若有），再更新预编辑文本与光标（UTF-8 字节偏移）。
     fn apply_ime(&mut self, preedit: str, commit: str, cursor: i32): bool {
+        if self.readonly_mode {
+            let _ = self.clear_ime()
+            if commit.len() > 0usize || preedit.len() > 0usize {
+                return self.readonly_blocked()
+            }
+            return false
+        }
         if self.active_welcome() {
             return self.clear_ime()
         }
@@ -5865,6 +5905,9 @@ impl Editor {
         if !self.has_active() || self.active_welcome() {
             return false
         }
+        if self.readonly_mode {
+            return self.readonly_blocked()
+        }
         let idx = self.workspace.active
         let ok = self.docs[idx].indent()
         self.ensure_cursor_visible()
@@ -5876,6 +5919,9 @@ impl Editor {
         if !self.has_active() || self.active_welcome() {
             return false
         }
+        if self.readonly_mode {
+            return self.readonly_blocked()
+        }
         let idx = self.workspace.active
         let ok = self.docs[idx].outdent()
         self.ensure_cursor_visible()
@@ -5885,6 +5931,9 @@ impl Editor {
     fn backspace(&mut self): bool {
         if !self.has_active() || self.active_welcome() {
             return false
+        }
+        if self.readonly_mode {
+            return self.readonly_blocked()
         }
         let idx = self.workspace.active
         let ok = self.docs[idx].delete_backward()
@@ -5896,6 +5945,9 @@ impl Editor {
         if !self.has_active() || self.active_welcome() {
             return false
         }
+        if self.readonly_mode {
+            return self.readonly_blocked()
+        }
         let idx = self.workspace.active
         let ok = self.docs[idx].delete_forward()
         self.ensure_cursor_visible()
@@ -5906,6 +5958,9 @@ impl Editor {
         if !self.has_active() || self.active_welcome() {
             return false
         }
+        if self.readonly_mode {
+            return self.readonly_blocked()
+        }
         let idx = self.workspace.active
         let ok = self.docs[idx].undo()
         self.ensure_cursor_visible()
@@ -5915,6 +5970,9 @@ impl Editor {
     fn redo(&mut self): bool {
         if !self.has_active() || self.active_welcome() {
             return false
+        }
+        if self.readonly_mode {
+            return self.readonly_blocked()
         }
         let idx = self.workspace.active
         let ok = self.docs[idx].redo()
@@ -6126,6 +6184,10 @@ impl Editor {
         if !self.has_active() {
             return ""
         }
+        if self.readonly_mode {
+            let _ = self.readonly_blocked()
+            return ""
+        }
         let idx = self.workspace.active
         let text = self.docs[idx].selected_text()
         if text.len() == 0 {
@@ -6195,6 +6257,10 @@ impl Editor {
 
     fn replace_all(&mut self, replacement: str): usize {
         if !self.has_active() {
+            return 0usize
+        }
+        if self.readonly_mode {
+            let _ = self.readonly_blocked()
             return 0usize
         }
         let idx = self.workspace.active
@@ -6763,6 +6829,9 @@ impl Editor {
         if !self.find.open {
             return false
         }
+        if self.readonly_mode {
+            return self.readonly_blocked()
+        }
         let _ = self.find_bar_sync(true, false)
         let n = self.find.matches.len()
         if n == 0usize {
@@ -6798,6 +6867,9 @@ impl Editor {
     fn find_bar_replace_all(&mut self): bool {
         if !self.find.open || !self.has_active() {
             return false
+        }
+        if self.readonly_mode {
+            return self.readonly_blocked()
         }
         let _ = self.find_bar_sync(true, false)
         if self.find.matches.len() == 0usize {
@@ -7650,6 +7722,9 @@ impl Editor {
     fn find_files_do_replace_all(&mut self): bool {
         if !self.find_files.open || self.find_files.query.len() == 0usize {
             return false
+        }
+        if self.readonly_mode {
+            return self.readonly_blocked()
         }
         let query = self.find_files.query
         let repl = self.find_files.replace_text
@@ -9244,6 +9319,9 @@ impl Editor {
     }
 
     fn scm_commit_submit(&mut self, push: bool): bool {
+        if self.readonly_mode {
+            return self.readonly_blocked()
+        }
         let msg = self.scm_commit.text.trim()
         if msg.len() == 0usize {
             self.status = "Commit message is empty"
@@ -9409,6 +9487,9 @@ impl Editor {
     }
 
     fn open_commit_prompt(&mut self): bool {
+        if self.readonly_mode {
+            return self.readonly_blocked()
+        }
         if !git_repo_detect(self.workspace.root) {
             self.status = "Not a git repository"
             return false
@@ -9421,6 +9502,10 @@ impl Editor {
     }
 
     fn start_git_commit(&mut self, message: str, from_palette: bool, from_scm: bool, push: bool) {
+        if self.readonly_mode {
+            let _ = self.readonly_blocked()
+            return
+        }
         let msg = message.trim()
         if msg.len() == 0usize {
             self.status = "Commit message is empty"
@@ -9483,6 +9568,9 @@ impl Editor {
     }
 
     fn git_stage_selected(&mut self): bool {
+        if self.readonly_mode {
+            return self.readonly_blocked()
+        }
         if !git_repo_detect(self.workspace.root) {
             self.status = "Not a git repository"
             return false
@@ -9997,6 +10085,52 @@ impl Editor {
         return true
     }
 
+    /// 只读拦截统一提示：返回 false 供各写入入口直接 return。
+    fn readonly_blocked(&mut self): bool {
+        self.status = "只读模式：编辑已锁定，点击状态栏「只读」可退出"
+        return false
+    }
+
+    /// 当前是否有未保存修改（只读徽标提示用）。
+    fn readonly_dirty_count(&self): i64 {
+        let mut n = 0i64
+        let mut i = 0usize
+        while i < self.docs.len() {
+            if !self.docs[i].welcome_page && self.docs[i].is_dirty() {
+                n = n + 1i64
+            }
+            i = i + 1usize
+        }
+        return n
+    }
+
+    /// 只读模式下需要拦截的动作（写入文档、保存、替换、LSP 改写、Git 写操作）。
+    fn readonly_action_blocked(&self, action: str): bool {
+        return action == "save" || action == "save_as" || action == "undo" || action == "redo" || action == "cut" || action == "paste" || action == "replace" || action == "replace_all" || action == "project_replace" || action == "lsp_completion" || action == "lsp_rename" || action == "lsp_format" || action == "lsp_code_action" || action == "git_stage" || action == "git_commit"
+    }
+
+    /// 切换只读模式：同步所有已打开文档的锁定标记，关闭 IME 与补全/Vim 插入态。
+    fn toggle_readonly(&mut self): bool {
+        self.readonly_mode = !self.readonly_mode
+        let on = self.readonly_mode
+        let mut i = 0usize
+        while i < self.docs.len() {
+            self.docs[i].readonly = on
+            i = i + 1usize
+        }
+        if on {
+            let _ = self.clear_ime()
+            let _ = self.lsp_close_completion()
+            if self.vim_enabled {
+                vim_state_reset(&mut self.vim)
+            }
+            self.status = "只读模式已开启"
+        } else {
+            self.status = "已退出只读模式"
+        }
+        return true
+    }
+
     fn dispatch_action(&mut self, action: str): bool {
         // 设置弹窗为模态只读浮层：打开时拦截其它 action（Cmd+W 按 Winc 习惯关闭设置本身）。
         if self.settings_open {
@@ -10007,6 +10141,9 @@ impl Editor {
         }
         if action == "settings" {
             return self.open_settings()
+        }
+        if action == "toggle_readonly" {
+            return self.toggle_readonly()
         }
         // 查找/替换栏输入框聚焦时，原生菜单（Cmd+A/C/X/V 等）直接分发动作也要路由到输入框，
         // 不能落到编辑区全选/复制/粘贴或文档撤销。
@@ -10064,6 +10201,9 @@ impl Editor {
                 return self.open_find_bar(true)
             }
             return false
+        }
+        if self.readonly_mode && self.readonly_action_blocked(action) {
+            return self.readonly_blocked()
         }
         if self.active_welcome() {
             if action == "welcome" {
@@ -10192,12 +10332,15 @@ impl Editor {
             }
             return ok
         }
-        // 插件命令（动态合并进命令面板）
+        // 插件命令（动态合并进命令面板）；插件命令可能写工作区，只读模式下命中时拦截。
         let mut pci = 0usize
         while pci < self.plugin_host.plugins.len() {
             let mut ck = 0usize
             while ck < self.plugin_host.plugins[pci].contributes.len() {
                 if self.plugin_host.plugins[pci].contributes[ck].id == action {
+                    if self.readonly_mode {
+                        return self.readonly_blocked()
+                    }
                     self.plugin_host.pending_command = action
                     self.plugin_host.pending_command_args = ""
                     self.plugin_host.pending_command_context = ""
@@ -10209,6 +10352,9 @@ impl Editor {
             ck = 0usize
             while ck < self.plugin_host.plugins[pci].commands.len() {
                 if self.plugin_host.plugins[pci].commands[ck].id == action {
+                    if self.readonly_mode {
+                        return self.readonly_blocked()
+                    }
                     self.plugin_host.pending_command = action
                     self.plugin_host.pending_command_args = ""
                     self.plugin_host.pending_command_context = ""
@@ -10530,11 +10676,18 @@ impl Editor {
             return false
         }
         let mut sent = false
+        let lx_only = self.lsp.caps.server_name == "lx"
         let mut di = 0usize
         while di < self.docs.len() {
             let path = self.docs[di].path
             if path.len() == 0usize {
                 // 未命名临时文档没有真实路径，不发 LSP 同步，保存为真实文件后再 didOpen。
+                di = di + 1usize
+                continue
+            }
+            if lx_only && !path.ends_with(".lx") && !path.ends_with("lx.dsl.toml") {
+                // 内置 LX LSP 只处理 LX 文档；其它语言标签若也同步，服务端分析大 .lx 文档期间
+                // 客户端管道写会阻塞整个 UI 线程。
                 di = di + 1usize
                 continue
             }
@@ -10647,6 +10800,9 @@ impl Editor {
     }
 
     fn lsp_request_completion(&mut self): bool {
+        if self.readonly_mode {
+            return self.readonly_blocked()
+        }
         let cap_ok = self.lsp.caps.completion
         if !self.lsp_require(cap_ok, "completion") {
             return false
@@ -10835,6 +10991,9 @@ impl Editor {
     }
 
     fn lsp_request_rename(&mut self, new_name: str): bool {
+        if self.readonly_mode {
+            return self.readonly_blocked()
+        }
         let cap_ok = self.lsp.caps.rename
         if !self.lsp_require(cap_ok, "rename") {
             return false
@@ -10864,6 +11023,9 @@ impl Editor {
     }
 
     fn lsp_request_formatting_mode(&mut self, save_after: bool): bool {
+        if self.readonly_mode {
+            return self.readonly_blocked()
+        }
         let cap_ok = self.lsp.caps.formatting
         if !self.lsp_require(cap_ok, "formatting") {
             return false
@@ -10997,6 +11159,9 @@ impl Editor {
     }
 
     fn lsp_request_code_action(&mut self): bool {
+        if self.readonly_mode {
+            return self.readonly_blocked()
+        }
         let cap_ok = self.lsp.caps.code_action
         if !self.lsp_require(cap_ok, "codeAction") {
             return false
@@ -11188,6 +11353,9 @@ impl Editor {
 
     /// 把 WorkspaceEdit 应用到已打开文档或磁盘文件；返回修改的文件数。
     fn lsp_apply_workspace_edits(&mut self, edits: &Vec<LspFileEdit>): i64 raise str {
+        if self.readonly_mode {
+            return 0i64
+        }
         let mut count = 0i64
         let mut i = 0usize
         while i < edits.len() {
@@ -11221,6 +11389,10 @@ impl Editor {
     }
 
     fn lsp_apply_rename(&mut self, msg: &Json): bool {
+        if self.readonly_mode {
+            let _ = self.readonly_blocked()
+            return true
+        }
         let file_edits = parse_rename_response(msg) or { {
                 self.status = "LSP rename: " + e
                 return true
@@ -11239,6 +11411,10 @@ impl Editor {
     }
 
     fn lsp_apply_formatting(&mut self, msg: &Json, save_after: bool): bool {
+        if self.readonly_mode {
+            let _ = self.readonly_blocked()
+            return true
+        }
         let edits = parse_formatting_response(msg) or { {
                 self.status = "LSP formatting: " + e
                 return true

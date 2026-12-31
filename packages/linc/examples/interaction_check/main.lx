@@ -610,6 +610,9 @@ use linc::view::layout::main_content_height
 use linc::view::scroll::editor_scroll_height
 use linc::view::chrome::status::STATUS_SIDE_PAD
 use linc::view::chrome::status::status_terminal_hit
+use linc::view::layout::top_readonly_w
+use linc::view::layout::top_readonly_left_ed
+use linc::view::layout::top_readonly_hit_ed
 use linc::view::layout::top_settings_hit
 use linc::view::layout::top_settings_hit_ed
 use linc::view::layout::top_settings_left
@@ -632,6 +635,7 @@ use linc::view::layout::TOP_ACTION_GAP
 use linc::lxui::hud::HUD_HEIGHT
 use linc::editor::run_kind_for_path
 use linc::view::chrome::controls::CHROME_HOVER_DEBUG_WARN
+use linc::view::chrome::controls::CHROME_HOVER_READONLY
 use linc::view::chrome::controls::CHROME_HOVER_RUN
 use linc::view::chrome::controls::CHROME_HOVER_SETTINGS
 use linc::view::chrome::controls::chrome_hover_at_window
@@ -644,6 +648,15 @@ use linc::view::chrome::status::STATUS_ICON_GAP
 use linc::view::chrome::status::STATUS_HOVER_NONE
 use linc::view::chrome::status::STATUS_HOVER_TERMINAL
 use linc::view::chrome::status::STATUS_HOVER_GIT_LOG
+use linc::view::chrome::status::STATUS_HOVER_READONLY
+use linc::view::chrome::status::STATUS_READONLY_H
+use linc::view::chrome::status::status_readonly_label
+use linc::view::chrome::status::status_readonly_w
+use linc::view::chrome::status::status_readonly_left
+use linc::view::chrome::status::status_readonly_hit
+use linc::vim::vim_feed_key
+use linc::vim_state::VIM_INSERT
+use linc::vim_state::VIM_NORMAL
 use linc::view::panels::settings::settings_font_control_at
 use linc::view::chrome::tabs::tab_x_at
 use linc::view::chrome::tabs::tab_width_at
@@ -1746,7 +1759,7 @@ fn check_palette() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/cmd_a.lx", "abc")
     assert(ed.shortcut(true, true, 'a'))
-    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 52usize)
+    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 53usize)
     assert(ed.palette_type_text("sidebar"))
     assert(ed.palette_items.len() == 1usize && ed.palette_items[0] == "toggle_sidebar")
     let before_side = ed.show_sidebar
@@ -3554,7 +3567,7 @@ fn check_keymap_table() {
     assert(false)
 
     // 默认键位表：action 列表、提示与面板上下文。
-    assert(action_ids().len() == 59usize)
+    assert(action_ids().len() == 60usize)
     assert(is_known_action("terminal_toggle") && is_known_action("terminal_new") && is_known_action("terminal_close") && is_known_action("terminal_clear"))
     assert(is_known_action("vim_toggle") && is_known_action("remote_disconnect") && is_known_action("remote_reconnect"))
     assert(is_known_action("save") && is_known_action("panel_regex") && !is_known_action("bogus"))
@@ -7359,8 +7372,8 @@ fn check_top_actions_and_hud_hover() {
     assert(!top_run_hit(&ed, run_x, top_y, w))
     assert(top_settings_hit(settings_x, top_y, w))
     assert(top_settings_left(w) == w - TOP_ACTION_MARGIN - TOP_ACTION_SIZE)
-    assert(top_run_left(w) == top_settings_left(w) - TOP_ACTION_GAP - TOP_ACTION_SIZE)
-    assert(top_hud_right(&ed) == TOP_ACTION_MARGIN + TOP_ACTION_SIZE + TOP_ACTION_GAP)
+    assert(top_run_left(w) == top_settings_left(w) - TOP_ACTION_GAP - TOP_ACTION_SIZE - TOP_ACTION_GAP - TOP_ACTION_SIZE)
+    assert(top_hud_right(&ed) == TOP_ACTION_MARGIN + TOP_ACTION_SIZE + TOP_ACTION_GAP + TOP_ACTION_SIZE + TOP_ACTION_GAP)
 
     // 图文模式设置按钮：整块「图标+文字」宽度都可命中/悬停，hover 文字区域也有背景反馈。
     ed.ui_mode = "labeled"
@@ -7398,7 +7411,7 @@ fn check_top_actions_and_hud_hover() {
         _ => assert(false),
     }
     // 运行按钮出现后 HUD 再左让一格，且两者互不遮挡。
-    assert(top_hud_right(&ed) == TOP_ACTION_MARGIN + TOP_ACTION_SIZE + TOP_ACTION_GAP + TOP_ACTION_SIZE + TOP_ACTION_GAP)
+    assert(top_hud_right(&ed) == TOP_ACTION_MARGIN + TOP_ACTION_SIZE + TOP_ACTION_GAP + TOP_ACTION_SIZE + TOP_ACTION_GAP + TOP_ACTION_SIZE + TOP_ACTION_GAP)
     let mut hx = hud_screen_x(&ed, w)
     let mut hy = hud_screen_y(&ed, h)
     assert(hud_hit_at(&ed, hx + 3.0f32, hy + 3.0f32, w, h))
@@ -7551,7 +7564,7 @@ fn check_hud_overlay() {
     assert(ed.hud_visible)
     // 浮层贴右上角但让开右上角设置按钮（右距 40），基础常量保持 HUD_RIGHT=10 / HUD_TOP=7。
     assert(HUD_RIGHT == 10.0f32 && HUD_TOP == 7.0f32)
-    assert(top_hud_right(&ed) == TOP_ACTION_MARGIN + TOP_ACTION_SIZE + TOP_ACTION_GAP)
+    assert(top_hud_right(&ed) == TOP_ACTION_MARGIN + TOP_ACTION_SIZE + TOP_ACTION_GAP + TOP_ACTION_SIZE + TOP_ACTION_GAP)
 }
 
 /// 底部面板展开/收起导致编辑区高度变化时保持代码位置不动：只更新可见行数，不滚动拉回光标；
@@ -8108,8 +8121,8 @@ fn check_settings_dialog() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/settings_a.lx", "fn main() {\n    let x = 1\n}\n")
     let km = default_keymap()
-    assert(km.bindings.len() == 51usize)
-    assert(action_ids().len() == 59usize)
+    assert(km.bindings.len() == 52usize)
+    assert(action_ids().len() == 60usize)
     assert(action_ids()[0] == "settings" && is_known_action("settings"))
     assert(action_hint(&km, "settings") == "⌘,")
     assert(settings_key_labels(&km, "settings").len() == 1usize && settings_key_labels(&km, "settings")[0] == "⌘,")
@@ -8135,12 +8148,12 @@ fn check_settings_dialog() {
         }
         gi = gi + 1usize
     }
-    assert(rows == 59usize && settings_row_count() == 59usize)
+    assert(rows == 60usize && settings_row_count() == 60usize)
     assert(settings_content_height() > 2000.0f32)
 
     // 命令面板：设置命令加入后总数 48，且命令面板能过滤到 settings。
     assert(ed.shortcut(true, true, 'a'))
-    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 52usize)
+    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 53usize)
     assert(ed.palette_type_text("settings"))
     assert(ed.palette_items.len() >= 1usize && ed.palette_items[0] == "settings")
     assert(ed.key_escape())
@@ -8159,7 +8172,7 @@ fn check_settings_dialog() {
     assert(!handle_key_event(&mut ed, 0, false, false, false, false, "zzz"))
     assert(!handle_key_event(&mut ed, 1, false, false, false, true, "s"))
     assert(ed.docs[0].text() == doc_before)
-    assert(ed.keymap.bindings.len() == 51usize)
+    assert(ed.keymap.bindings.len() == 52usize)
     // 设置打开时除 close 外的动作不执行（只读，不能触发快捷键修改/页面操作）。
     assert(!ed.dispatch_action("save"))
     assert(!ed.dispatch_action("command_palette"))
@@ -10751,7 +10764,7 @@ fn check_memory_inspect_mode() {
     let top_y = TOP_ACTION_TOP + TOP_ACTION_SIZE * 0.5f32
     assert(top_debug_warn_hit(&ed, warn_x, top_y, ww))
     assert(chrome_hover_at_window(&ed, warn_x, top_y, ww) == CHROME_HOVER_DEBUG_WARN)
-    assert(top_hud_right(&ed) == TOP_ACTION_MARGIN + TOP_ACTION_SIZE + TOP_ACTION_GAP + TOP_ACTION_SIZE + TOP_ACTION_GAP)
+    assert(top_hud_right(&ed) == TOP_ACTION_MARGIN + TOP_ACTION_SIZE + TOP_ACTION_GAP + TOP_ACTION_SIZE + TOP_ACTION_GAP + TOP_ACTION_SIZE + TOP_ACTION_GAP)
     // 点击警告图标弹窗：主按钮关闭配置并转入重启提示，当前进程仍保持 active。
     assert(ed.memory_inspect_warning_open())
     assert(ed.memory_inspect_dialog == MEMORY_DIALOG_WARNING)
@@ -10774,8 +10787,160 @@ fn check_memory_inspect_mode() {
     // 重启后 active 跟随配置：警告图标消失。
     ed.memory_inspect_active = false
     assert(!top_debug_warn_hit(&ed, warn_x, top_y, ww))
-    assert(top_hud_right(&ed) == TOP_ACTION_MARGIN + TOP_ACTION_SIZE + TOP_ACTION_GAP)
+    assert(top_hud_right(&ed) == TOP_ACTION_MARGIN + TOP_ACTION_SIZE + TOP_ACTION_GAP + TOP_ACTION_SIZE + TOP_ACTION_GAP)
     let _ = run_shell("rm -f '" + cfg_path + "'; echo __LINC_EXIT__$?") or { let _ = e; panic("unexpected error") }
+}
+
+/// 只读模式回归：顶栏/状态栏入口、会话级会话态、所有编辑与写盘入口拦截、
+/// 导航/查找/复制保留、脏文档冻结与退出恢复、外部重载、Vim 只读命令拦截。
+fn check_readonly_mode() {
+    let base = "/tmp/linc_readonly_check"
+    let _ = run_shell("rm -rf '" + base + "' && mkdir -p '" + base + "'") or { let _ = e; panic("unexpected error") }
+    let fa = base + "/a.lx"
+    let fb = base + "/b.lx"
+    write_text(fa, "alpha\nbeta\n") or { let _ = e; panic("unexpected error") }
+    write_text(fb, "second\n") or { let _ = e; panic("unexpected error") }
+    let mut ed = Editor::new(base)
+    ed.open_text(fa, "alpha\nbeta\n")
+    let da = ed.workspace.active
+    assert(!ed.readonly_mode && !ed.docs[da].readonly)
+    assert(action_hint(&ed.keymap, "toggle_readonly") == "⇧⌘L")
+
+    // 顶栏锁按钮与状态栏徽标：只在只读模式显示命中与悬停；点击/快捷键/命令动作都能切换。
+    let w = 900.0f32
+    let h = 640.0f32
+    let rx = top_readonly_left_ed(&ed, w) + top_readonly_w(&ed) * 0.5f32
+    let ty = TOP_ACTION_TOP + TOP_ACTION_SIZE * 0.5f32
+    assert(!status_readonly_hit(&ed, 40.0f32, h - 14.0f32, w, h))
+    assert(top_readonly_hit_ed(&ed, rx, ty, w))
+    assert(chrome_hover_at_window(&ed, rx, ty, w) == CHROME_HOVER_READONLY)
+    assert(ed.dispatch_action("toggle_readonly"))
+    assert(ed.readonly_mode && ed.docs[da].readonly)
+    assert(status_readonly_label(&ed) == "只读")
+    assert(status_readonly_w(&ed) > 40.0f32)
+    let sx = status_readonly_left(&ed) + status_readonly_w(&ed) * 0.5f32
+    let sy = h - 14.0f32
+    assert(status_readonly_hit(&ed, sx, sy, w, h))
+    assert(status_hover_at_ed(&ed, sx, sy, w, h) == STATUS_HOVER_READONLY)
+    match hit_test_in_height(&ed, rx, ty, w, h) {
+        HitTarget::TopReadonly => {},
+        _ => assert(false),
+    }
+    match hit_test_in_height(&ed, sx, sy, w, h) {
+        HitTarget::StatusReadonly => {},
+        _ => assert(false),
+    }
+    let _ro_frame = render_frame(&ed, w, h, 1.0f32)
+    // 图文模式下锁按钮热区扩展为整块图标+文字。
+    ed.ui_mode = "labeled"
+    assert(top_readonly_w(&ed) == 64.0f32)
+    assert(top_readonly_hit_ed(&ed, top_readonly_left_ed(&ed, w) + 56.0f32, ty, w))
+    ed.ui_mode = "simple"
+
+    // 所有编辑入口被拦截，缓冲区与撤销栈不变，并给出统一提示。
+    let before = ed.docs[da].text()
+    assert(!ed.insert_text("X"))
+    assert(!ed.backspace())
+    assert(!ed.delete_forward())
+    assert(!ed.indent())
+    assert(!ed.outdent())
+    assert(!ed.undo())
+    assert(!ed.redo())
+    assert(ed.cut_selection() == "")
+    assert(!ed.dispatch_action("paste"))
+    assert(!ed.apply_ime("", "你", 0))
+    assert(!ed.dispatch_action("undo") && !ed.dispatch_action("save") && !ed.dispatch_action("save_as"))
+    assert(ed.docs[da].text() == before)
+    assert(ed.status.starts_with("只读模式"))
+    assert(!ed.save_active())
+
+    // 查找、选择、复制等阅读能力保留；替换/项目替换被拦截。
+    assert(ed.dispatch_action("select_all"))
+    assert(!ed.docs[da].selection.is_empty())
+    assert(ed.dispatch_action("find"))
+    assert(ed.find.open)
+    ed.query = "alpha"
+    assert(ed.find_next())
+    assert(!ed.find_bar_replace_current())
+    assert(!ed.find_bar_replace_all())
+    assert(!ed.replace_project_all())
+    assert(!ed.find_files_do_replace_all())
+    assert(ed.docs[da].text() == before)
+    assert(ed.key_escape())
+
+    // Git 写操作拦截；只读查询面板不拦截。
+    assert(!ed.dispatch_action("git_stage"))
+    assert(!ed.dispatch_action("git_commit"))
+    assert(!ed.open_commit_prompt())
+    assert(!ed.scm_commit_submit(false))
+    assert(!ed.schedule_git_checkout("main", false))
+    assert(!ed.schedule_global_project_update())
+    assert(!ed.schedule_global_project_push())
+    assert(!ed.open_new_branch_prompt())
+    ed.git_commit_pending = false
+    ed.start_git_commit("msg", false, false, false)
+    assert(!ed.git_commit_pending)
+
+    // LSP 写请求拦截；补全/格式化/重命名/代码操作不进入等待。
+    assert(!ed.lsp_request_completion())
+    assert(!ed.lsp_request_rename("x"))
+    assert(!ed.lsp_request_formatting_mode(false))
+    assert(!ed.lsp_request_code_action())
+    assert(!ed.open_rename_prompt())
+
+    // 只读期间新打开的文档也继承锁定；退出后全部恢复可编辑。
+    ed.open_text(fb, "second\n")
+    let db = ed.workspace.active
+    assert(ed.readonly_mode && ed.docs[db].readonly)
+    assert(!ed.insert_text("Y"))
+    assert(ed.docs[db].text() == "second\n")
+    assert(ed.shortcut_ex(true, false, false, true, 'l'))
+    assert(!ed.readonly_mode && !ed.docs[da].readonly && !ed.docs[db].readonly)
+    assert(ed.insert_text("Z"))
+    assert(ed.docs[db].text() == "Zsecond\n")
+
+    // Vim：只读模式下禁止进入插入态与编辑命令，移动仍可用。
+    ed.vim_enabled = true
+    assert(ed.dispatch_action("toggle_readonly"))
+    let vbefore = ed.docs[db].text()
+    assert(vim_feed_key(&mut ed, &mut ed.vim, "i", false))
+    assert(ed.vim.mode == VIM_NORMAL)
+    assert(vim_feed_key(&mut ed, &mut ed.vim, "x", false))
+    assert(vim_feed_key(&mut ed, &mut ed.vim, "d", false))
+    assert(ed.vim.mode == VIM_NORMAL)
+    assert(ed.docs[db].text() == vbefore)
+    let col_before = ed.docs[db].selection.cursor.col
+    assert(vim_feed_key(&mut ed, &mut ed.vim, "l", false))
+    assert(ed.docs[db].selection.cursor.col == col_before + 1usize)
+    assert(ed.dispatch_action("toggle_readonly"))
+    assert(ed.insert_text("Q"))
+    ed.vim_enabled = false
+    let dirty_text = ed.docs[db].text()
+    assert(dirty_text != vbefore)
+
+    // 脏文档进入只读：不丢弃、不保存，保存/撤销被拦截；退出后恢复保存。
+    assert(ed.docs[db].is_dirty())
+    assert(ed.dispatch_action("toggle_readonly"))
+    assert(status_readonly_label(&ed) == "只读 · 有未保存修改")
+    assert(!ed.save_active())
+    assert((read_text(fb) or { let _ = e; "" }) == "second\n")
+    assert(!ed.undo())
+    assert(ed.docs[db].text() == dirty_text)
+    assert(ed.dispatch_action("toggle_readonly"))
+    assert(ed.save_active())
+    assert((read_text(fb) or { let _ = e; "" }) == dirty_text)
+
+    // 干净文档在只读期间可随外部磁盘变化重载，且保持只读锁定。
+    ed.switch_to(da)
+    assert(ed.docs[da].text() == "alpha\nbeta\n")
+    assert(ed.dispatch_action("toggle_readonly"))
+    write_text(fa, "external\n") or { let _ = e; panic("unexpected error") }
+    assert(ed.docs[da].reload_from_disk())
+    assert(ed.docs[da].text() == "external\n" && ed.docs[da].readonly)
+    assert(!ed.docs[da].insert_text("!"))
+    assert(ed.docs[da].text() == "external\n")
+
+    let _ = run_shell("rm -rf '" + base + "'; echo __LINC_EXIT__$?") or { let _ = e; panic("unexpected error") }
 }
 
 fn main() {
@@ -10797,6 +10962,7 @@ fn main() {
     check_wheel_hover_regions()
     check_git_log_status_button()
     check_top_actions_and_hud_hover()
+    check_readonly_mode()
     check_hud_overlay()
     check_code_folding_and_indent_guides()
     check_gutter_line_number_colors()

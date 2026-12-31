@@ -188,6 +188,7 @@ use @view::chrome::status::status_terminal_hit_ed
 use @view::chrome::status::status_git_log_hit
 use @view::chrome::status::status_hover_at_ed
 use @view::chrome::status::STATUS_HOVER_NONE
+use @view::layout::top_readonly_hit_ed
 use @view::layout::top_settings_hit_ed
 use @view::layout::top_run_hit_ed
 use @view::layout::top_debug_warn_hit
@@ -2103,6 +2104,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             let down_git_status = status_git_log_hit(&st.ed, mx, my, cur_w as f32, cur_h as f32)
             let down_term_status = status_terminal_hit_ed(&st.ed, mx, my, cur_w as f32, cur_h as f32)
             let down_top_warn = top_debug_warn_hit(&st.ed, mx, my, cur_w as f32)
+            let down_top_readonly = top_readonly_hit_ed(&st.ed, mx, my, cur_w as f32)
             let down_top_settings = top_settings_hit_ed(&st.ed, mx, my, cur_w as f32)
             let down_top_run = top_run_hit_ed(&st.ed, mx, my, cur_w as f32)
             let down_term_visible = terminal_is_visible(&st.ed)
@@ -2115,6 +2117,10 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 if st.ed.memory_inspect_warning_open() {
                     changed = true
                 }
+            } else if down_top_readonly {
+                st.dragging = false
+                let _ = st.ed.dispatch_action("toggle_readonly")
+                changed = true
             } else if down_top_settings {
                 st.dragging = false
                 let _ = st.ed.dispatch_action("settings")
@@ -2400,6 +2406,11 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                                 changed = true
                             }
                         },
+                        HitTarget::TopReadonly => {
+                            st.dragging = false
+                            let _ = st.ed.dispatch_action("toggle_readonly")
+                            changed = true
+                        }
                         HitTarget::TopSettings => {
                             st.dragging = false
                             let _ = st.ed.dispatch_action("settings")
@@ -2418,6 +2429,11 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                         HitTarget::StatusTerminal => {
                             st.dragging = false
                             let _ = st.ed.dispatch_action("terminal_toggle")
+                            changed = true
+                        }
+                        HitTarget::StatusReadonly => {
+                            st.dragging = false
+                            let _ = st.ed.dispatch_action("toggle_readonly")
                             changed = true
                         }
                         HitTarget::SidebarScmToggle => {
@@ -2620,8 +2636,12 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                         HitTarget::NewTab => {
                             st.dragging = false
                             st.ed.git_log_filter_focus = false
-                            let _ = st.ed.new_untitled()
-                            st.ed.editor_focused = true
+                            if st.ed.readonly_mode {
+                                let _ = st.ed.readonly_blocked()
+                            } else {
+                                let _ = st.ed.new_untitled()
+                                st.ed.editor_focused = true
+                            }
                             changed = true
                         }
                         HitTarget::Sidebar(idx) => {

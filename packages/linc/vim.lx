@@ -2327,6 +2327,46 @@ pub fn vim_feed_key(ed: &mut Editor, v: &mut VimState, key: str, ctrl: bool): bo
     if !ed.vim_enabled {
         return false
     }
+    // 只读模式：Vim 只保留移动/选择/复制/搜索，编辑命令在进入前拦截并提示。
+    if ed.readonly_mode {
+        if v.mode == VIM_INSERT {
+            if key != "<Esc>" && !(ctrl && key == "[") {
+                let _ = ed.readonly_blocked()
+                return true
+            }
+        } else if v.mode == VIM_NORMAL {
+            let mut_blocked = key == "i" || key == "a" || key == "I" || key == "A" || key == "o" || key == "O" || key == "s" || key == "S" || key == "C" || key == "D" || key == "d" || key == "c" || key == ">" || key == "<" || key == "=" || key == "x" || key == "X" || key == "p" || key == "P" || key == "u" || key == "r" || key == "R" || key == "." || key == "J" || key == "~" || key == "<Delete>" || key == "<Backspace>"
+            if mut_blocked {
+                let _ = ed.readonly_blocked()
+                vn_clear_pending(&mut * v)
+                return true
+            }
+        } else if v.mode == VIM_VISUAL || v.mode == VIM_VISUAL_LINE || v.mode == VIM_VISUAL_BLOCK {
+            let mut_blocked = key == "d" || key == "c" || key == "s" || key == "S" || key == "C" || key == "D" || key == "x" || key == "X" || key == "p" || key == "P" || key == "r" || key == "R" || key == "~" || key == "u" || key == "U" || key == "I" || key == "A" || key == "o" || key == "O" || key == "J" || key == ">" || key == "<" || key == "=" || key == "<Delete>" || key == "<Backspace>"
+            if mut_blocked {
+                let _ = ed.readonly_blocked()
+                return true
+            }
+        } else if v.mode == VIM_COMMAND && key == "<Enter>" && v.command_kind == ":" {
+            let raw = v.command_line.trim()
+            let mut digits_only = raw.len() > 0usize
+            let mut di = 0usize
+            while di < raw.len() {
+                if raw[di] < 48u8 || raw[di] > 57u8 {
+                    digits_only = false
+                    break
+                }
+                di = di + 1usize
+            }
+            if !digits_only && raw != "noh" && raw != "nohlsearch" && raw != "q" && raw != "q!" {
+                let _ = ed.readonly_blocked()
+                v.command_line = ""
+                v.command_kind = ""
+                v.mode = VIM_NORMAL
+                return true
+            }
+        }
+    }
     if v.recording && v.macro_depth == 0i32 && v.mode == VIM_NORMAL && key == "q" && v.pending_op.len() == 0 && v.pending_prefix.len() == 0 && !v.waiting_register && !v.waiting_macro && !v.waiting_macro_exec {
         v.recording = false
         let reg = v.record_reg

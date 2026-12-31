@@ -115,6 +115,14 @@ pub fn top_run_w(ed: &Editor): f32 {
     return TOP_ACTION_SIZE
 }
 
+/// 右上角只读模式锁按钮宽度（图文模式为图标 + 「只读」文字整块热区）。
+pub fn top_readonly_w(ed: &Editor): f32 {
+    if ui_mode_is_labeled(ed.ui_mode) {
+        return TOP_ACTION_LABELED_W
+    }
+    return TOP_ACTION_SIZE
+}
+
 /// 右上角设置按钮左缘（窗口坐标）。
 pub fn top_settings_left(width: f32): f32 {
     return width - TOP_ACTION_MARGIN - TOP_ACTION_SIZE
@@ -125,14 +133,27 @@ pub fn top_settings_left_ed(ed: &Editor, width: f32): f32 {
     return width - TOP_ACTION_MARGIN - top_settings_w(ed)
 }
 
+/// 右上角只读模式按钮左缘（窗口坐标；紧邻设置按钮左侧）。
+pub fn top_readonly_left_ed(ed: &Editor, width: f32): f32 {
+    return top_settings_left_ed(ed, width) - TOP_ACTION_GAP - top_readonly_w(ed)
+}
+
+/// 右上角只读模式按钮命中（窗口坐标）。
+pub fn top_readonly_hit_ed(ed: &Editor, x: f32, y: f32, width: f32): bool {
+    if width <= 0.0f32 {
+        return false
+    }
+    return top_action_hit_at(x, y, top_readonly_left_ed(ed, width), top_readonly_w(ed))
+}
+
 /// 右上角内存诊断警告图标是否显示：仅当前进程实际以诊断模式启动时显示。
 pub fn top_debug_warn_visible(ed: &Editor): bool {
     return ed.memory_inspect_active
 }
 
-/// 右上角内存诊断警告图标左缘（窗口坐标；紧邻设置按钮左侧）。
+/// 右上角内存诊断警告图标左缘（窗口坐标；紧邻只读模式按钮左侧）。
 pub fn top_debug_warn_left(ed: &Editor, width: f32): f32 {
-    return top_settings_left_ed(ed, width) - TOP_ACTION_GAP - TOP_ACTION_SIZE
+    return top_readonly_left_ed(ed, width) - TOP_ACTION_GAP - TOP_ACTION_SIZE
 }
 
 /// 右上角内存诊断警告图标命中（窗口坐标）。
@@ -144,9 +165,9 @@ pub fn top_debug_warn_hit(ed: &Editor, x: f32, y: f32, width: f32): bool {
     return top_action_hit_at(x, y, top_debug_warn_left(ed, width), width)
 }
 
-/// 右上角运行按钮左缘（无警告图标时；位于设置按钮左侧）。
+/// 右上角运行按钮左缘（无警告图标时；位于只读模式按钮左侧）。
 pub fn top_run_left(width: f32): f32 {
-    return top_settings_left(width) - TOP_ACTION_GAP - TOP_ACTION_SIZE
+    return top_settings_left(width) - TOP_ACTION_GAP - TOP_ACTION_SIZE - TOP_ACTION_GAP - TOP_ACTION_SIZE
 }
 
 /// 右上角运行按钮左缘（窗口坐标，按当前界面模式取按钮宽度；诊断警告图标会占一格）。
@@ -154,7 +175,7 @@ pub fn top_run_left_ed(ed: &Editor, width: f32): f32 {
     if top_debug_warn_visible(ed) {
         return top_debug_warn_left(ed, width) - TOP_ACTION_GAP - top_run_w(ed)
     }
-    return top_settings_left_ed(ed, width) - TOP_ACTION_GAP - top_run_w(ed)
+    return top_readonly_left_ed(ed, width) - TOP_ACTION_GAP - top_run_w(ed)
 }
 
 /// 当前活动文件是否支持运行（仅 .sh / .js）。
@@ -201,7 +222,7 @@ pub fn top_run_hit_ed(ed: &Editor, x: f32, y: f32, width: f32): bool {
 
 /// HUD 距窗口右缘的偏移：默认让开设置按钮，诊断警告与运行按钮各再让开一格。
 pub fn top_hud_right(ed: &Editor): f32 {
-    let mut r = TOP_ACTION_MARGIN + top_settings_w(ed) + TOP_ACTION_GAP
+    let mut r = TOP_ACTION_MARGIN + top_settings_w(ed) + TOP_ACTION_GAP + top_readonly_w(ed) + TOP_ACTION_GAP
     if top_debug_warn_visible(ed) {
         r = r + TOP_ACTION_SIZE + TOP_ACTION_GAP
     }

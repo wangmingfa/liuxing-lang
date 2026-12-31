@@ -784,7 +784,10 @@ pub fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme, 
                 if ed.palette_kind == PALETTE_GIT_DIFF {
                     kids.push(git_diff_row_widget(prefix, item, selected, theme, row_w))
                 } else {
-                    let label = if ed.palette_kind == PALETTE_COMMANDS { command_title(item) } else { item }
+                    let mut label = if ed.palette_kind == PALETTE_COMMANDS { command_title(item) } else { item }
+                    if ed.palette_kind == PALETTE_COMMANDS && ed.readonly_mode && ed.readonly_action_blocked(item) {
+                        label = label + "（只读不可用）"
+                    }
                     let hint = if ed.palette_kind == PALETTE_COMMANDS { ed.action_hint(item) } else { "" }
                     kids.push(palette_row_widget(prefix, label, hint, selected, theme, row_w))
                 }

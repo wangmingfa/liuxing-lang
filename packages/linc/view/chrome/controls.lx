@@ -11,6 +11,7 @@ use @view::layout::chrome_center_y
 use @view::layout::sidebar_progress
 use @view::layout::sidebar_width
 use @view::layout::top_debug_warn_hit
+use @view::layout::top_readonly_hit_ed
 use @view::layout::top_run_hit
 use @view::layout::top_settings_hit_ed
 use @ui_mode::ui_mode_is_labeled
@@ -62,6 +63,9 @@ pub const CHROME_HOVER_SETTINGS: i32 = 8i32
 
 /// 右上角内存诊断警告图标 hover 区域。
 pub const CHROME_HOVER_DEBUG_WARN: i32 = 9i32
+
+/// 右上角只读模式锁按钮 hover 区域。
+pub const CHROME_HOVER_READONLY: i32 = 10i32
 
 /// 侧栏视图切换按钮组（参照 Winc 活动栏图标）：文件与 Git 两个并排图标按钮，贴侧栏左缘。
 /// 侧栏岛左缘 ISLAND_MARGIN=6 + 内边距 SIDEBAR_PAD=4 + 胶囊内边距 2 → 首按钮左缘 12。
@@ -140,6 +144,9 @@ pub fn chrome_hover_at_window(ed: &Editor, x: f32, y: f32, width: f32): i32 {
     if top_debug_warn_hit(ed, x, y, width) {
         return CHROME_HOVER_DEBUG_WARN
     }
+    if top_readonly_hit_ed(ed, x, y, width) {
+        return CHROME_HOVER_READONLY
+    }
     if top_settings_hit_ed(ed, x, y, width) {
         return CHROME_HOVER_SETTINGS
     }
@@ -185,7 +192,7 @@ pub fn chrome_drag_at(ed: &Editor, x: f32, y: f32, width: f32): bool {
     if y < 0.0f32 || y >= CHROME_EVENT_H || x < 0.0f32 || (width > 0.0f32 && x >= width) {
         return false
     }
-    if global_bar_chip_hit(ed, x, y) != 0i32 || top_debug_warn_hit(ed, x, y, width) || top_settings_hit_ed(ed, x, y, width) || top_run_hit(ed, x, y, width) || chrome_toggle_hit(ed, x, y) || sidebar_files_toggle_hit(ed, x, y) || sidebar_scm_toggle_hit(ed, x, y) || new_tab_hit(ed, x, y) || tab_index_at(ed, x, y) >= 0i64 {
+    if global_bar_chip_hit(ed, x, y) != 0i32 || top_debug_warn_hit(ed, x, y, width) || top_readonly_hit_ed(ed, x, y, width) || top_settings_hit_ed(ed, x, y, width) || top_run_hit(ed, x, y, width) || chrome_toggle_hit(ed, x, y) || sidebar_files_toggle_hit(ed, x, y) || sidebar_scm_toggle_hit(ed, x, y) || new_tab_hit(ed, x, y) || tab_index_at(ed, x, y) >= 0i64 {
         return false
     }
     return true

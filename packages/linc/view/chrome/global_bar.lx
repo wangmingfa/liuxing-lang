@@ -20,6 +20,7 @@ use @view::chrome::controls::CHROME_HOVER_GLOBAL_BRANCH
 use @view::chrome::controls::CHROME_HOVER_GLOBAL_PROJECT
 use @view::chrome::controls::CHROME_HOVER_DEBUG_WARN
 use @view::chrome::controls::CHROME_HOVER_RUN
+use @view::chrome::controls::CHROME_HOVER_READONLY
 use @view::chrome::controls::CHROME_HOVER_SETTINGS
 use @view::layout::GLOBAL_BAR_H
 use @view::layout::GLOBAL_BAR_CENTER_Y
@@ -32,6 +33,8 @@ use @view::layout::top_debug_warn_visible
 use @view::layout::top_run_left_ed
 use @view::layout::top_run_visible
 use @view::layout::top_run_w
+use @view::layout::top_readonly_left_ed
+use @view::layout::top_readonly_w
 use @view::layout::top_settings_left_ed
 use @view::layout::top_settings_w
 use @ui_mode::ui_mode_is_labeled
@@ -232,13 +235,37 @@ pub fn build_global_bar_window(ed: &Editor, theme: &Theme, width: f32, x_shift: 
             <icon src="warning" size="15" text_color="${theme.warning}"/>
         </container>`))
     }
+    let readonly_hover = ed.chrome_hover == CHROME_HOVER_READONLY
+    let labeled = ui_mode_is_labeled(ed.ui_mode)
+    let mut read_bg: Color? = None
+    if ed.readonly_mode {
+        read_bg = Some(theme.accent.alpha(if readonly_hover { 0.32f32 } else { 0.20f32 }))
+    } else if readonly_hover {
+        read_bg = Some(theme.foreground.alpha(0.08f32))
+    }
+    let read_color = if ed.readonly_mode {
+        theme.accent
+    } else if readonly_hover {
+        theme.foreground
+    } else {
+        theme.muted_foreground
+    }
+    let readonly_left = x_shift + top_readonly_left_ed(ed, win_w)
+    let readonly_w = top_readonly_w(ed)
+    let mut lk: Vec<Widget> = Vec::new()
+    lk.push(single(ui`<icon src="${if ed.readonly_mode { "lock" } else { "unlock" }}" size="${if labeled { 18.0f32 } else { 15.0f32 }}" text_color="${read_color}"/>`))
+    if labeled {
+        lk.push(icon_label_widget("只读", read_color, 13.0f32))
+    } else if ed.readonly_mode {
+        lk.push(single(ui`<boxed w="4" h="4" rounded="2" bg="${theme.accent}"/>`))
+    }
+    kids.push(single(ui`<container direction="row" absolute left="${readonly_left}" top="${TOP_ACTION_TOP}" w="${readonly_w}" h="${TOP_ACTION_SIZE}" justify_center items_center gap="${if labeled { 4.0f32 } else { 2.0f32 }}" rounded="6" bg="${read_bg}">...${lk}</container>`))
     let settings_hover = ed.chrome_hover == CHROME_HOVER_SETTINGS
     let mut settings_bg: Color? = None
     if settings_hover {
         settings_bg = Some(theme.foreground.alpha(0.08f32))
     }
     let settings_color = if settings_hover { theme.foreground } else { theme.muted_foreground }
-    let labeled = ui_mode_is_labeled(ed.ui_mode)
     let settings_left = x_shift + top_settings_left_ed(ed, win_w)
     let settings_w = top_settings_w(ed)
     let mut sk: Vec<Widget> = Vec::new()
