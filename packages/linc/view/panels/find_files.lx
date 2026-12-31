@@ -317,8 +317,8 @@ fn ff_text_button(
     let mut bg = Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32)
     let mut color = theme.muted_foreground
     if active {
-        bg = theme.accent.alpha(0.18f32)
-        color = theme.accent
+        bg = theme.foreground.alpha(0.14f32)
+        color = theme.foreground
     } else if hovered {
         bg = theme.foreground.alpha(0.08f32)
         color = theme.foreground
@@ -344,8 +344,8 @@ fn ff_icon_button(
     let mut bg = Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32)
     let mut color = theme.muted_foreground
     if active {
-        bg = theme.accent.alpha(0.18f32)
-        color = theme.accent
+        bg = theme.foreground.alpha(0.14f32)
+        color = theme.foreground
     } else if hovered {
         bg = theme.foreground.alpha(0.08f32)
         color = theme.foreground
