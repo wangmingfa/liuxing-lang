@@ -1706,6 +1706,18 @@ impl Server {
             }
             return notes;
         }
+        // 仅分析 LX 文档：内置 LX LSP 会收到编辑器所有已打开文件的 didOpen，
+        // 其它语言（如 Rust/JSON）若按 LX 解析，遇到复杂语法会慢数秒并阻塞客户端写入。
+        let is_lx = uri_to_path(uri).is_some_and(|p| p.ends_with(".lx"));
+        if !is_lx {
+            self.docs.remove(uri);
+            let empty = Json::obj(vec![
+                ("uri", Json::str(uri)),
+                ("version", Json::num(version)),
+                ("diagnostics", Json::Arr(Vec::new())),
+            ]);
+            return vec![("textDocument/publishDiagnostics".to_string(), empty)];
+        }
         let mut doc = analyze(&text);
         doc.version = version;
         // 符号表/idents/paths 仍来自单文件分析（span 是原文坐标，跳转/悬停依赖它）。
@@ -3159,6 +3171,26 @@ mod tests {
             ("params", params),
         ]);
         srv.handle(&req).notify
+    }
+
+    #[test]
+    fn non_lx_document_is_ignored_without_analysis() {
+        let mut srv = Server::new();
+        let params = json_parse(
+            "{\"textDocument\":{\"uri\":\"file:///proj/ast.rs\",\"languageId\":\"rust\",\"version\":1,\"text\":\"fn main( { let x = \\\"not lx\\\"; }\"}}",
+        )
+        .unwrap();
+        let req = Json::obj(vec![
+            ("jsonrpc", Json::str("2.0")),
+            ("method", Json::str("textDocument/didOpen")),
+            ("params", params),
+        ]);
+        let rep = srv.handle(&req);
+        assert_eq!(rep.notify.len(), 1);
+        let (method, note) = &rep.notify[0];
+        assert_eq!(method, "textDocument/publishDiagnostics");
+        assert!(matches!(note.get("diagnostics"), Some(Json::Arr(xs)) if xs.is_empty()));
+        assert!(!srv.docs.contains_key("file:///proj/ast.rs"));
     }
 
     #[test]

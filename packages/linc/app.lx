@@ -602,6 +602,7 @@ struct LincState {
     cur_h: i32,
     cur_scale: f32,
     booted: bool,
+    boot_ticks: i32,
     boot_lsp: str,
     boot_remote: str,
     boot_terminal: bool,
@@ -694,9 +695,8 @@ fn linc_boot_services(st: &mut LincState) {
             let _ = st.ed.dispatch_action("terminal_toggle")
         }
     }
-    if st.boot_lsp.len() > 0 {
-        let _ = st.ed.lsp_start(st.boot_lsp)
-    }
+    // LSP 启动（尤其是 didOpen 同步）可能耗时，延后到首帧展示后的 tick 再启动，
+    // 避免窗口创建阶段被阻塞数秒才显示。
     let _ = sync_terminal_island(&mut st.ed, st.cur_w as f32, st.cur_h as f32)
     st.ed.recent_workspaces = recent_workspaces_touch(st.ed.workspace.root)
     let _ = center_traffic_lights_at(TRAFFIC_LIGHT_X, global_bar_traffic_light_y(), TRAFFIC_LIGHT_DEFAULT_SPACING)
@@ -916,9 +916,17 @@ fn linc_on_tick(st: &mut LincState, now_ms: i64): TickResult {
     if !st.booted {
         linc_boot_services(&mut * st)
     }
+    if st.boot_ticks < 3 {
+        st.boot_ticks = st.boot_ticks + 1
+    }
     set_hud_enabled(st.ed.hud_visible)
     let mut render_needed = st.force_render_next
     st.force_render_next = false
+    // 第 1 个 tick 完成 boot，第 2 个 tick 时首帧已经 present，再启动初始 LSP。
+    if st.boot_ticks == 2 && st.boot_lsp.len() > 0usize {
+        let _ = st.ed.lsp_start(st.boot_lsp)
+        render_needed = true
+    }
     if linc_motion_active() {
         render_needed = true
     }
@@ -3356,6 +3364,7 @@ pub fn run_window(ed: Editor, width: i32, height: i32, x: i32?, y: i32?, boot_ls
         cur_h: height,
         cur_scale: 1.0f32,
         booted: false,
+        boot_ticks: 0,
         boot_lsp: boot_lsp,
         boot_remote: boot_remote,
         boot_terminal: boot_terminal,
