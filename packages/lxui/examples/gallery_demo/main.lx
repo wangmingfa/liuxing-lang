@@ -27,6 +27,13 @@ use lxui::hud::HUD_DEFAULT_LEFT
 use lxui::resource::request_window_drag
 use lxui::resource::take_window_drag_request
 use lxpf::window::window_set_movable_current
+use lxui::code_editor::CodeEditorColors
+use lxui::code_editor::CodeEditorMetrics
+use lxui::code_editor::code_editor_colors_theme
+use lxui::code_editor_interaction::CodeEditorInteraction
+use lxui::code_editor_interaction::code_editor_interaction_new
+use lxui::code_editor_interaction::code_editor_interaction_widget
+use lxui::code_editor_interaction::code_editor_interaction_with_theme
 use lxui::color::Color
 use lxui::dispatch::dispatch
 use lxui::dispatch::sync_selection_state
@@ -97,6 +104,17 @@ use lxpf::clipboard::clipboard_write
 const WIN_W: f32 = 1240.0f32
 const WIN_H: f32 = 860.0f32
 const SIDEBAR_W: f32 = 268.0f32
+/// 示例代码区 lxui 代码编辑器控件的命中 key（不是按钮，用于布局后刷新滚动/选择交互矩形）。
+const CODE_EDITOR_KEY: u64 = 64100u64
+/// 示例代码区最大可视高度；超出后由内建滚动条滚动。
+const CODE_EDITOR_MAX_H: f32 = 220.0f32
+
+let mut gallery_code_ed: CodeEditorInteraction? = None
+let mut gallery_code_ed_id: str = ""
+let mut gallery_code_x: f32 = 0.0f32
+let mut gallery_code_y: f32 = 0.0f32
+let mut gallery_code_w: f32 = 0.0f32
+let mut gallery_code_h: f32 = 0.0f32
 /// macOS 沉浸式标题栏交通灯占用的左上安全区；侧栏品牌区下移避让，避免重叠。
 const SIDEBAR_TOP_SAFE: f32 = 28.0f32
 const SIDEBAR_BRAND_H: f32 = 54.0f32
@@ -496,7 +514,11 @@ fn clamp_f(v: f32, lo: f32, hi: f32): f32 {
 }
 
 fn main_max_scroll(win_h: f32, lines: usize): f32 {
-    let est = 520.0f32 + (lines as f32) * 20.0f32
+    let mut code_h = (lines as f32) * 20.0f32 + 4.0f32
+    if code_h > CODE_EDITOR_MAX_H {
+        code_h = CODE_EDITOR_MAX_H
+    }
+    let est = 560.0f32 + code_h
     let avail = win_h - TOPBAR_H
     let m = est - avail
     if m > 0.0f32 {
@@ -634,6 +656,10 @@ fn refresh_button_rects(s: &mut GalleryState, root: &Widget, t: &Theme, width: f
     s.copy_y = 0.0f32
     s.copy_w = 0.0f32
     s.copy_h = 0.0f32
+    gallery_code_x = 0.0f32
+    gallery_code_y = 0.0f32
+    gallery_code_w = 0.0f32
+    gallery_code_h = 0.0f32
     let mut i: usize = 0usize
     while i < gallery_btn_hits.len() {
         if gallery_btn_hits[i].key == COPY_BTN_KEY {
@@ -641,6 +667,12 @@ fn refresh_button_rects(s: &mut GalleryState, root: &Widget, t: &Theme, width: f
             s.copy_y = gallery_btn_hits[i].y
             s.copy_w = gallery_btn_hits[i].w
             s.copy_h = gallery_btn_hits[i].h
+        }
+        if gallery_btn_hits[i].key == CODE_EDITOR_KEY {
+            gallery_code_x = gallery_btn_hits[i].x
+            gallery_code_y = gallery_btn_hits[i].y
+            gallery_code_w = gallery_btn_hits[i].w
+            gallery_code_h = gallery_btn_hits[i].h
         }
         i = i + 1usize
     }
@@ -660,7 +692,7 @@ fn gallery_button_key_at(x: f32, y: f32, width: f32, height: f32): u64 {
     }
     let mut j: usize = 0usize
     while j < gallery_btn_hits.len() {
-        if x >= gallery_btn_hits[j].x && x <= gallery_btn_hits[j].x + gallery_btn_hits[j].w && y >= gallery_btn_hits[j].y && y <= gallery_btn_hits[j].y + gallery_btn_hits[j].h {
+        if gallery_btn_hits[j].key != CODE_EDITOR_KEY && x >= gallery_btn_hits[j].x && x <= gallery_btn_hits[j].x + gallery_btn_hits[j].w && y >= gallery_btn_hits[j].y && y <= gallery_btn_hits[j].y + gallery_btn_hits[j].h {
             return gallery_btn_hits[j].key
         }
         j = j + 1usize
@@ -1901,8 +1933,161 @@ fn build_sidebar(s: &GalleryState, t: &Theme, height: f32, scale: f32): Widget {
     return sidebar
 }
 
+fn gallery_code_editor_height(item: &GalleryItem): f32 {
+    let lines = item.code.split("\n").collect().len()
+    let mut h = (lines as f32) * 20.0f32 + 4.0f32
+    if h > CODE_EDITOR_MAX_H {
+        h = CODE_EDITOR_MAX_H
+    }
+    if h < 28.0f32 {
+        h = 28.0f32
+    }
+    return h
+}
+
+fn gallery_code_editor_width(win_w: f32): f32 {
+    let mut w = win_w - SIDEBAR_W - 128.0f32
+    if w < 260.0f32 {
+        w = 260.0f32
+    }
+    return w
+}
+
+fn gallery_code_editor_colors(t: &Theme): CodeEditorColors {
+    let mut c = code_editor_colors_theme(t)
+    c.background = c_code_bg()
+    c.border = Color::hex(0x00000000u32)
+    c.foreground = c_code()
+    c.muted_foreground = c_code_muted()
+    c.gutter_text = c_code_muted()
+    c.gutter_current = c_code()
+    c.current_line = Color::hex(0x00000000u32)
+    c.selection = t.selection
+    return c
+}
+
+fn gallery_code_editor_sync(item: &GalleryItem, t: &Theme, width: f32, height: f32) {
+    let metrics = CodeEditorMetrics::new(12.5f32, 20.0f32, 1.0f32)
+    let colors = gallery_code_editor_colors(t)
+    let mut ed = match gallery_code_ed {
+        Some(v) => v,
+        None => {
+            let empty: Vec<str> = Vec::new()
+            code_editor_interaction_with_theme(empty, t, width, height)
+        },
+    }
+    if gallery_code_ed_id != item.id {
+        ed = code_editor_interaction_new(item.code.split("\n").collect(), metrics, colors, width, height)
+        gallery_code_ed_id = item.id
+    } else {
+        ed.metrics = metrics
+        ed.colors = colors
+        ed.resize(width, height)
+    }
+    ed.show_gutter = true
+    ed.show_scrollbar_v = true
+    ed.show_scrollbar_h = true
+    gallery_code_ed = Some(ed)
+}
+
+fn gallery_code_ed_dragging(): bool {
+    match gallery_code_ed {
+        Some(v) => { return v.dragging || v.scrollbar.dragging },
+        None => { return false },
+    }
+}
+
+fn gallery_code_pointer_down(x: f32, y: f32): bool {
+    match gallery_code_ed {
+        Some(v) => {
+            let mut ed = v
+            let r = ed.press(x, y, false)
+            gallery_code_ed = Some(ed)
+            return r
+        },
+        None => { return false },
+    }
+}
+
+fn gallery_code_pointer_move(x: f32, y: f32): bool {
+    match gallery_code_ed {
+        Some(v) => {
+            let mut ed = v
+            let r = ed.drag_to(x, y)
+            gallery_code_ed = Some(ed)
+            return r
+        },
+        None => { return false },
+    }
+}
+
+fn gallery_code_pointer_hover(x: f32, y: f32): bool {
+    match gallery_code_ed {
+        Some(v) => {
+            let mut ed = v
+            let r = ed.hover(x, y)
+            gallery_code_ed = Some(ed)
+            return r
+        },
+        None => { return false },
+    }
+}
+
+fn gallery_code_pointer_up(x: f32, y: f32): bool {
+    match gallery_code_ed {
+        Some(v) => {
+            let mut ed = v
+            let _ = ed.hover(x, y)
+            let r = ed.release()
+            gallery_code_ed = Some(ed)
+            return r
+        },
+        None => { return false },
+    }
+}
+
+fn gallery_code_scroll_by(dx: f32, dy: f32): bool {
+    match gallery_code_ed {
+        Some(v) => {
+            let mut ed = v
+            let ox = ed.scroll_x
+            let oy = ed.scroll_y
+            ed.scroll_by(dx, dy)
+            let changed = ed.scroll_x != ox || ed.scroll_y != oy
+            gallery_code_ed = Some(ed)
+            return changed
+        },
+        None => { return false },
+    }
+}
+
+fn gallery_code_contains(x: f32, y: f32): bool {
+    return gallery_code_w > 0.0f32 && x >= gallery_code_x && x <= gallery_code_x + gallery_code_w && y >= gallery_code_y && y <= gallery_code_y + gallery_code_h
+}
+
+fn gallery_code_selected_text(): str {
+    match gallery_code_ed {
+        Some(v) => { return v.selected_text() },
+        None => { return "" },
+    }
+}
+
+fn gallery_code_scroll_y(): f32 {
+    match gallery_code_ed {
+        Some(v) => { return v.scroll_y },
+        None => { return 0.0f32 },
+    }
+}
+
+fn gallery_code_editor_visible_height(item: &GalleryItem): f32 {
+    return gallery_code_editor_height(item)
+}
+
 fn build_code_block(item: &GalleryItem, s: &GalleryState): Widget {
-    let lines = item.code.split("\n").collect()
+    return build_code_block_sized(item, s, 632.0f32)
+}
+
+fn build_code_block_sized(item: &GalleryItem, s: &GalleryState, code_w: f32): Widget {
     let copy_label = if s.copy_copied { "已复制" } else { "复制" }
     let copy_variant = if s.copy_copied { "success" } else { "default" }
     let copy_btn = with_size(state_button(Widget::button(copy_label, copy_variant), COPY_BTN_KEY, s), 72.0f32, 26.0f32)
@@ -1914,20 +2099,19 @@ fn build_code_block(item: &GalleryItem, s: &GalleryState): Widget {
             Widget::text(Style::default(), "示例代码", 12.0f32, c_muted()).font_semibold(),
             header_right
         ))
-    // 行号与代码分成两列：代码用单个可选中多行文本承载，拖选可跨行并支持双击选词/三击全选。
-    let mut nums_text = ""
-    let mut i: usize = 0usize
-    while i < lines.len() {
-        if i > 0usize {
-            nums_text = nums_text + "\n"
-        }
-        nums_text = nums_text + `${i + 1usize}`
-        i = i + 1
+    // 示例代码改用 lxui 代码编辑器控件：固定最大高度，超长代码由内建滚动条滚动/拖选。
+    let code_h = gallery_code_editor_height(item)
+    let t = gallery_theme(s.dark_mode)
+    gallery_code_editor_sync(item, &t, code_w, code_h)
+    let code_widget = match gallery_code_ed {
+        Some(v) => {
+            let mut cw = code_editor_interaction_widget(&v)
+            cw = cw.key(CODE_EDITOR_KEY)
+            cw
+        },
+        None => Widget::boxed(Style::default()),
     }
-    let nums = Widget::text(Style::default().w(22.0f32), nums_text, 12.5f32, c_code_muted()).mono().line_height(20.0f32)
-    let code_text = Widget::text(Style::default().w_fill(), item.code, 12.5f32, c_code()).mono().line_height(20.0f32).selectable()
-    let code_row = Widget::row(12.0f32, 0.0f32, v2(nums, code_text))
-    let code_box = Widget::container(Style::column().w_fill().p(14.0f32).bg(c_code_bg()).rounded(10.0f32).border(1.0f32, c_line()), v1(code_row))
+    let code_box = Widget::container(Style::column().w_fill().p(14.0f32).bg(c_code_bg()).rounded(10.0f32).border(1.0f32, c_line()), v1(code_widget))
     return Widget::container(Style::column().w_fill().gap(8.0f32), v2(header_row, code_box))
 }
 
@@ -1955,7 +2139,7 @@ fn build_main(s: &GalleryState, t: &Theme, width: f32, height: f32, scale: f32):
     }
     let preview_card = Widget::container(Style::column().w_fill().gap(14.0f32).p(22.0f32).bg(c_white()).rounded(12.0f32).border(1.0f32, c_line()), preview_kids)
 
-    let code_card = Widget::container(Style::column().w_fill().p(18.0f32).bg(c_white()).rounded(12.0f32).border(1.0f32, c_line()), v1(build_code_block(&item, s)))
+    let code_card = Widget::container(Style::column().w_fill().p(18.0f32).bg(c_white()).rounded(12.0f32).border(1.0f32, c_line()), v1(build_code_block_sized(&item, s, gallery_code_editor_width(width))))
 
     let content = Widget::container(Style::column().w_fill().px(32.0f32).py(26.0f32).gap(18.0f32), v3(head_col, preview_card, code_card))
     let lines = item.code.split("\n").collect().len()
@@ -1997,6 +2181,33 @@ fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
     }
     if ev.kind == EVENT_MOUSE {
         if ev.mouse_kind == MOUSE_MOVE || ev.mouse_kind == MOUSE_DRAG {
+            // 示例代码块内建滚动条/文本选择的拖动优先处理。
+            if gallery_code_ed_dragging() {
+                let _ = gallery_code_pointer_move(ev.mouse_x - gallery_code_x, ev.mouse_y - gallery_code_y)
+                return EventOutcome { redraw: true, quit: false }
+            }
+            if gallery_code_contains(ev.mouse_x, ev.mouse_y) {
+                let mut changed = gallery_code_pointer_hover(ev.mouse_x - gallery_code_x, ev.mouse_y - gallery_code_y)
+                if s.hover != -1i64 {
+                    s.hover = -1i64
+                    changed = true
+                }
+                if s.btn_hover_key != 0u64 {
+                    s.btn_hover_key = 0u64
+                    changed = true
+                }
+                if s.scroll_hot != 0i32 {
+                    s.scroll_hot = 0i32
+                    changed = true
+                }
+                if changed {
+                    return EventOutcome { redraw: true, quit: false }
+                }
+                return EventOutcome { redraw: false, quit: false }
+            }
+            if gallery_code_pointer_hover(-1.0f32, -1.0f32) {
+                return EventOutcome { redraw: true, quit: false }
+            }
             if s.drag_bar != 0 {
                 let mut nv = s.nav_scroll
                 if s.drag_bar == 1i32 {
@@ -2076,6 +2287,10 @@ fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
                 return EventOutcome { redraw: true, quit: false }
             }
         } else if ev.mouse_kind == MOUSE_UP {
+            if gallery_code_ed_dragging() {
+                let _ = gallery_code_pointer_up(ev.mouse_x - gallery_code_x, ev.mouse_y - gallery_code_y)
+                return EventOutcome { redraw: true, quit: false }
+            }
             if s.drag_bar != 0 || s.scroll_hot != 0 {
                 s.drag_bar = 0
                 let nh = scrollbar_hot_at(s.nav_scroll, s.main_scroll, s.selected, ev.mouse_x, ev.mouse_y, ev.width, ev.height)
@@ -2122,6 +2337,13 @@ fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
                 return EventOutcome { redraw: true, quit: false }
             }
         } else if ev.mouse_kind == MOUSE_DOWN && ev.mouse_button == MOUSE_BUTTON_LEFT {
+            if gallery_code_contains(ev.mouse_x, ev.mouse_y) {
+                let _ = gallery_code_pointer_down(ev.mouse_x - gallery_code_x, ev.mouse_y - gallery_code_y)
+                s.hover = -1i64
+                s.btn_hover_key = 0u64
+                s.btn_pressed_key = 0u64
+                return EventOutcome { redraw: true, quit: false }
+            }
             // 沉浸式顶栏：空白侧栏品牌区/主区顶栏按下时显式请求系统拖窗；
             // 顶部开关等控件仍交给正常命中流程（HUD 已在 app_runtime 层优先吞掉）。
             if ev.mouse_x < SIDEBAR_W && ev.mouse_y < SIDEBAR_HEAD_H {
@@ -2209,6 +2431,11 @@ fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
         }
     } else if ev.kind == EVENT_SCROLL {
         let step = if ev.scroll_precise { ev.scroll_dy } else { ev.scroll_dy * 24.0f32 }
+        if gallery_code_contains(ev.mouse_x, ev.mouse_y) {
+            if gallery_code_scroll_by(0.0f32, step) {
+                return EventOutcome { redraw: true, quit: false }
+            }
+        }
         if ev.mouse_x >= 0.0f32 && ev.mouse_x < SIDEBAR_W {
             let nv = clamp_f(s.nav_scroll - step, 0.0f32, nav_max_scroll(ev.height))
             if nv != s.nav_scroll {
@@ -2729,61 +2956,26 @@ fn main() {
             rendered = rendered + 1i64
             i = i + 1usize
         }
-        // 示例代码块拖选自检：代码为单个可选中多行文本，跨行拖选应产生非空多行选区。
+        // 示例代码块改用 lxui 代码编辑器控件：拖选跨行产生非空选区，且超长代码可滚动。
         let sel_item = item_at(item_index_of("button"))
-        let mut sel_root = build_code_block(&sel_item, &state)
-        let sel_tree = layout_widget_themed(&sel_root, 760.0f32, 400.0f32, 1.0f32, &t)
-        let mut sel_cursor: usize = 0usize
-        let mut sel_found = false
-        let mut sel_rect = Rect::zero()
-        find_selectable_rect(&sel_root, &sel_tree, &mut sel_cursor, sel_item.code, &mut sel_found, &mut sel_rect)
-        assert(sel_found)
-        assert(sel_rect.width > 30.0f32 && sel_rect.height > 30.0f32)
-        let mut sel_st = InputState::new()
-        let mut ev_press: Vec<Event> = Vec::new()
-        ev_press.push(Event::Press { button: MouseButton::Left, x: sel_rect.x + 4.0f32, y: sel_rect.y + 9.0f32, time: 0.0 })
-        let _ = dispatch(&mut sel_st, &mut sel_root, &sel_tree, &ev_press)
-        let mut ev_move: Vec<Event> = Vec::new()
-        ev_move.push(Event::Move { x: sel_rect.x + 120.0f32, y: sel_rect.y + 29.0f32, time: 0.0 })
-        let _ = dispatch(&mut sel_st, &mut sel_root, &sel_tree, &ev_move)
-        let mut ev_up: Vec<Event> = Vec::new()
-        ev_up.push(Event::Release { button: MouseButton::Left, x: sel_rect.x + 120.0f32, y: sel_rect.y + 29.0f32, time: 0.0 })
-        let _ = dispatch(&mut sel_st, &mut sel_root, &sel_tree, &ev_up)
-        let first_line_len = sel_item.code.split("\n").collect()[0usize].len()
-        match &sel_st.selection {
-            Some(sel) => {
-                let lo = if sel.anchor < sel.caret { sel.anchor } else { sel.caret }
-                let hi = if sel.anchor < sel.caret { sel.caret } else { sel.anchor }
-                assert(hi > lo && hi > first_line_len)
-            },
-            None => { assert(false) }
-        }
-        // 两次相隔超过双击窗口的单击应各自只落光标、不选中多字符（事件时间不能恒为 0）。
-        let mut click_root = build_code_block(&sel_item, &state)
-        let click_tree = layout_widget_themed(&click_root, 760.0f32, 400.0f32, 1.0f32, &t)
-        let mut click_st = InputState::new()
-        let mut ck: usize = 0usize
-        while ck < 2usize {
-            let cx = sel_rect.x + 10.0f32 + (ck as f32) * 48.0f32
-            let cy = sel_rect.y + 9.0f32
-            let ct = (ck as f64) * 1.0f64
-            let mut ev_click: Vec<Event> = Vec::new()
-            ev_click.push(Event::Press { button: MouseButton::Left, x: cx, y: cy, time: ct })
-            let _ = dispatch(&mut click_st, &mut click_root, &click_tree, &ev_click)
-            let mut ev_click_up: Vec<Event> = Vec::new()
-            ev_click_up.push(Event::Release { button: MouseButton::Left, x: cx, y: cy, time: ct + 0.05f64 })
-            let _ = dispatch(&mut click_st, &mut click_root, &click_tree, &ev_click_up)
-            match &click_st.selection {
-                Some(sel) => { assert(sel.anchor == sel.caret) },
-                None => { assert(false) }
-            }
-            ck = ck + 1usize
-        }
-        // 运行时最终树重建后应把 InputState 选区同步到新树节点，否则高亮丢失。
-        let mut sel_root2 = build_code_block(&sel_item, &state)
-        let sel_tree2 = layout_widget_themed(&sel_root2, 760.0f32, 400.0f32, 1.0f32, &t)
-        sync_selection_state(&sel_st, &mut sel_root2, &sel_tree2)
-        assert(has_text_selection(&sel_root2))
+        let _ = build_code_block(&sel_item, &state)
+        let _ = gallery_code_pointer_down(80.0f32, 9.0f32)
+        let _ = gallery_code_pointer_move(190.0f32, 29.0f32)
+        let _ = gallery_code_pointer_up(190.0f32, 29.0f32)
+        let picked = gallery_code_selected_text()
+        assert(picked.len() > 0usize)
+        assert(picked.contains("\n"))
+        gallery_code_scroll_by(0.0f32, -10000.0f32)
+        assert(gallery_code_scroll_y() == 0.0f32)
+        assert(gallery_code_scroll_by(0.0f32, 120.0f32))
+        assert(gallery_code_scroll_y() > 0.0f32)
+        // 再次构建同一代码块不应重置滚动/选择状态（gallery 每次重绘都会重建控件树）。
+        let _ = build_code_block(&sel_item, &state)
+        assert(gallery_code_scroll_y() > 0.0f32)
+        // 单击（不拖动）应只落光标、不选中多字符。
+        let _ = gallery_code_pointer_down(80.0f32, 9.0f32)
+        let _ = gallery_code_pointer_up(80.0f32, 9.0f32)
+        assert(gallery_code_selected_text().len() == 0usize)
         // 等宽文本选区口径回归：paint_text_styled 对 mono 额外叠加 1px 字距，
         // 鼠标命中映射与选区高亮必须使用同一有效字距，否则末字选中会错位/提前截断。
         let mono_code = "abcdefghij"

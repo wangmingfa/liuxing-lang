@@ -249,6 +249,52 @@ fn main() {
     ed2.blur()
     check(!ed2.focused && !ed2.dragging && !ed2.caret_visible, "blur clears focus/drag/caret")
 
+    // 8b) 内建滚动条：纵向/横向几何、滑块悬停高亮、滑块拖动与轨道跳转。
+    let mut sed = code_editor_interaction_new(demo_lines(), metrics, colors, 240.0f32, 80.0f32)
+    let gs0 = sed.scrollbar_geoms()
+    check(gs0.has_vertical && gs0.has_horizontal, "overflow shows both scrollbars")
+    check(gs0.vertical.max_scroll > 0.0f32 && gs0.horizontal.max_scroll > 0.0f32, "scrollbar max scroll positive")
+    let vcx = gs0.vertical.thumb_x + gs0.vertical.thumb_w * 0.5f32
+    let vcy = gs0.vertical.thumb_y + gs0.vertical.thumb_h * 0.5f32
+    check(sed.hover(vcx, vcy), "hover vertical thumb reports change")
+    let ph = sed.build_props()
+    check(ph.scrollbar_v_hot && !ph.scrollbar_h_hot, "vertical thumb hot state in props")
+    let mut vsel = sed.press(vcx, vcy, false)
+    check(vsel && sed.scrollbar.dragging && !sed.dragging, "vertical thumb press starts scrollbar drag")
+    check(sed.drag_to(vcx, vcy + 18.0f32), "vertical thumb drag reports update")
+    check(sed.scroll_y > 0.0f32, "vertical thumb drag scrolls text")
+    check(sed.release(), "vertical thumb release")
+    check(!sed.scrollbar.dragging, "vertical scrollbar drag ended")
+    let gsv = sed.scrollbar_geoms()
+    let hcx = gsv.horizontal.thumb_x + gsv.horizontal.thumb_w * 0.5f32
+    let hcy = gsv.horizontal.thumb_y + gsv.horizontal.thumb_h * 0.5f32
+    check(sed.hover(hcx, hcy), "hover horizontal thumb reports change")
+    let phh = sed.build_props()
+    check(phh.scrollbar_h_hot && !phh.scrollbar_v_hot, "horizontal thumb hot state in props")
+    let mut sbx = sed.scroll_x
+    let _ = sed.press(hcx, hcy, false)
+    let _ = sed.drag_to(hcx + 24.0f32, hcy)
+    check(sed.scroll_x > sbx, "horizontal thumb drag scrolls text")
+    let _ = sed.release()
+    // 轨道空白处点击跳转：复位后点击纵向滑块下方轨道。
+    sed.scroll_to(0.0f32, 0.0f32)
+    let gsj = sed.scrollbar_geoms()
+    let mut track_y = gsj.vertical.thumb_y + gsj.vertical.thumb_h + 8.0f32
+    if track_y > 72.0f32 {
+        track_y = 72.0f32
+    }
+    let _ = sed.press(gsj.vertical.thumb_x + gsj.vertical.thumb_w * 0.5f32, track_y, false)
+    let _ = sed.release()
+    check(sed.scroll_y > 0.0f32, "track click jumps vertical scroll")
+    // 关闭内建滚动条时不绘制也不拦截滚动条区域。
+    ed.show_scrollbar_v = false
+    ed.show_scrollbar_h = false
+    let pno = ed.build_props()
+    check(!pno.show_scrollbar_v && !pno.show_scrollbar_h, "scrollbars can be disabled")
+    let wno = code_editor_interaction_widget(&ed)
+    let bno = render_widget(&wno, 240.0f32, 80.0f32, bg, &theme, 1.0f32)
+    check(bno.width == 240i32 && bno.height == 80i32, "widget renders with scrollbars disabled")
+
     // 9) `<code-editor>` DSL：缺省空白实例 + 传入 props 实例 + w/h 覆盖。
     let wbare = dsl_bare_widget()
     let bbare = render_widget(&wbare, 480.0f32, 180.0f32, bg, &theme, 1.0f32)

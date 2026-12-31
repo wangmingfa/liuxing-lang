@@ -10,6 +10,14 @@ use @font::get_text_mono_metrics
 use @font::grapheme_advance
 use @font::set_text_mono_metrics
 use @font::squeeze_between
+use @scrollbar::SCROLLBAR_HOVER_WIDTH
+use @scrollbar::SCROLLBAR_WIDTH
+use @scrollbar::ScrollbarGeometry
+use @scrollbar::scrollbar_geom_horizontal
+use @scrollbar::scrollbar_geom_vertical
+use @scrollbar::scrollbar_hit_horizontal
+use @scrollbar::scrollbar_hit_vertical
+use @scrollbar::scrollbar_thumb_color
 use @style::Style
 use @theme::Theme
 use @widget::SpanKind
@@ -17,6 +25,7 @@ use @widget::TextSpan
 use @widget::Widget
 
 /// 代码编辑器度量：逻辑字号、行高、缩放倍率与等宽度量开关。
+#[derive(Hot)]
 pub copy struct CodeEditorMetrics {
     /// 逻辑字号（pt），例如 13.0。
     pub font_size: f32,
@@ -67,6 +76,7 @@ pub copy struct CodeTextPosition {
 }
 
 /// 编辑器选区：anchor 为起点、cursor 为终点；两者相同表示空选区。
+#[derive(Hot)]
 pub copy struct CodeSelection {
     pub anchor_line: usize,
     pub anchor_col: usize,
@@ -402,6 +412,7 @@ pub fn code_editor_hit_empty(): CodeEditorHit {
 // ============================================================================
 
 /// 代码编辑器配色（全部由宿主从主题映射或显式覆盖）。
+#[derive(Hot)]
 pub copy struct CodeEditorColors {
     pub background: Color,
     pub foreground: Color,
@@ -418,6 +429,9 @@ pub copy struct CodeEditorColors {
     pub gutter_action: Color,
     pub gutter_action_hover: Color,
     pub gutter_action_hover_bg: Color,
+    /// 内建滚动条滑块常态/悬停颜色（默认按 lxui scrollbar 主题色推导）。
+    pub scrollbar_thumb: Color,
+    pub scrollbar_thumb_hot: Color,
 }
 
 /// 从 lxui 主题生成默认编辑器配色。
@@ -438,6 +452,8 @@ pub fn code_editor_colors_theme(theme: &Theme): CodeEditorColors {
         gutter_action: theme.success,
         gutter_action_hover: theme.success.mix(&theme.foreground, 0.28f32),
         gutter_action_hover_bg: theme.success.alpha(0.18f32),
+        scrollbar_thumb: scrollbar_thumb_color(theme, false),
+        scrollbar_thumb_hot: scrollbar_thumb_color(theme, true),
     }
 }
 
@@ -597,6 +613,14 @@ pub struct CodeEditorProps {
     /// 逻辑像素滚动偏移（控件内换算为容器物理 scroll_x/y，`metrics.scale` 为窗口倍率）。
     pub scroll_x: f32,
     pub scroll_y: f32,
+    /// 文本内容总宽（逻辑像素，不含 gutter）；`<= 0` 时按视口宽度处理，不产生横向溢出。
+    pub content_width: f32,
+    /// 是否启用内建纵向/横向滚动条（默认关闭，由宿主按需开启）。
+    pub show_scrollbar_v: bool,
+    pub show_scrollbar_h: bool,
+    /// 滚动条滑块是否处于悬停/拖拽高亮态（由宿主交互状态传入）。
+    pub scrollbar_v_hot: bool,
+    pub scrollbar_h_hot: bool,
     pub rows: Vec<CodeLineView>,
     pub total_lines: usize,
     pub selection: CodeSelection,
@@ -623,6 +647,11 @@ pub fn code_editor_props_new(metrics: CodeEditorMetrics, colors: CodeEditorColor
         height: height,
         scroll_x: 0.0f32,
         scroll_y: 0.0f32,
+        content_width: 0.0f32,
+        show_scrollbar_v: false,
+        show_scrollbar_h: false,
+        scrollbar_v_hot: false,
+        scrollbar_h_hot: false,
         rows: Vec::new(),
         total_lines: 0usize,
         selection: CodeSelection::empty(),
@@ -800,9 +829,60 @@ pub fn code_editor_caret_rect(props: &CodeEditorProps): CodeEditorRect {
     return CodeEditorRect { x: 0.0f32, y: 0.0f32, w: 0.0f32, h: 0.0f32 }
 }
 
+/// 代码编辑器内建滚动条几何：纵向基于整高，横向限定在文本列区域（gutter 不横向滚动）。
+pub copy struct CodeEditorScrollbars {
+    pub vertical: ScrollbarGeometry,
+    pub horizontal: ScrollbarGeometry,
+    pub has_vertical: bool,
+    pub has_horizontal: bool,
+}
+
+/// 计算当前 props 下内建滚动条的几何与是否显示（无溢出时 `has_* = false`）。
+pub fn code_editor_scrollbars(props: &CodeEditorProps): CodeEditorScrollbars {
+    let lh = code_editor_line_height(&props.metrics)
+    let slots = code_editor_gutter_slots(props)
+    let mut text_w = props.width - slots.width
+    if text_w < 0.0f32 {
+        text_w = 0.0f32
+    }
+    let mut content_h = (props.total_lines as f32) * lh
+    if content_h < 0.0f32 {
+        content_h = 0.0f32
+    }
+    let mut content_w = props.content_width
+    if content_w < text_w {
+        content_w = text_w
+    }
+    let vg = scrollbar_geom_vertical(0.0f32, 0.0f32, props.width, props.height, content_h, props.scroll_y)
+    let hg = scrollbar_geom_horizontal(slots.width, 0.0f32, text_w, props.height, content_w, props.scroll_x)
+    let has_v = props.show_scrollbar_v && vg.max_scroll > 0.01f32
+    let has_h = props.show_scrollbar_h && text_w > 0.0f32 && hg.max_scroll > 0.01f32
+    return CodeEditorScrollbars {
+        vertical: vg,
+        horizontal: hg,
+        has_vertical: has_v,
+        has_horizontal: has_h,
+    }
+}
+
+/// 指针所在的内建滚动条轨道：0 无 / 1 纵向 / 2 横向（按内建热区含悬停加宽区域）。
+pub fn code_editor_scrollbar_at(props: &CodeEditorProps, x: f32, y: f32): i32 {
+    let gs = code_editor_scrollbars(props)
+    if gs.has_vertical && scrollbar_hit_vertical(&gs.vertical, x, y) {
+        return 1i32
+    }
+    if gs.has_horizontal && scrollbar_hit_horizontal(&gs.horizontal, x, y) {
+        return 2i32
+    }
+    return 0i32
+}
+
 /// 编辑器命中：先判行号栏 fold/action/gutter，再按文本列与滚动偏移换算行列。
 pub fn code_editor_hit_test(props: &CodeEditorProps, x: f32, y: f32): CodeEditorHit {
     if x < 0.0f32 || y < 0.0f32 || x >= props.width || y >= props.height {
+        return code_editor_hit_empty()
+    }
+    if code_editor_scrollbar_at(props, x, y) != 0i32 {
         return code_editor_hit_empty()
     }
     let m = code_editor_logical_metrics(&props.metrics)
@@ -1238,5 +1318,21 @@ pub fn code_editor(props: &CodeEditorProps): Widget {
     root_kids.push(Widget::boxed(cur_style))
     root_kids.push(gutter_widget)
     root_kids.push(text_layer)
+    // 7) 内建滚动条滑块（只画 6px 圆角滑块，悬停/拖拽提亮并加宽；由宿主状态控制 hot）。
+    let bars = code_editor_scrollbars(props)
+    if bars.has_vertical {
+        let vtw = if props.scrollbar_v_hot { SCROLLBAR_HOVER_WIDTH } else { SCROLLBAR_WIDTH }
+        let vcolor = if props.scrollbar_v_hot { props.colors.scrollbar_thumb_hot } else { props.colors.scrollbar_thumb }
+        let vx = bars.vertical.track_x + SCROLLBAR_WIDTH - vtw
+        let vst = Style::default().absolute().bg(vcolor).left(vx).top(bars.vertical.thumb_y).w(vtw).h(bars.vertical.thumb_h).rounded(vtw * 0.5f32)
+        root_kids.push(Widget::boxed(vst))
+    }
+    if bars.has_horizontal {
+        let htw = if props.scrollbar_h_hot { SCROLLBAR_HOVER_WIDTH } else { SCROLLBAR_WIDTH }
+        let hcolor = if props.scrollbar_h_hot { props.colors.scrollbar_thumb_hot } else { props.colors.scrollbar_thumb }
+        let hy = bars.horizontal.track_y + SCROLLBAR_WIDTH - htw
+        let hst = Style::default().absolute().bg(hcolor).left(bars.horizontal.thumb_x).top(hy).w(bars.horizontal.thumb_w).h(htw).rounded(htw * 0.5f32)
+        root_kids.push(Widget::boxed(hst))
+    }
     return Widget::container(root_style, root_kids)
 }

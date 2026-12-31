@@ -23,6 +23,7 @@ use @code_editor::CodeEditorGutterConfig
 use @code_editor::CodeEditorHitKind
 use @code_editor::CodeEditorMetrics
 use @code_editor::CodeEditorProps
+use @code_editor::CodeEditorScrollbars
 use @code_editor::CodeSelection
 use @code_editor::code_byte_index_of_col
 use @code_editor::code_char_count
@@ -37,12 +38,25 @@ use @code_editor::code_editor_hit_test
 use @code_editor::code_editor_line_height
 use @code_editor::code_editor_line_view
 use @code_editor::code_editor_props_new
+use @code_editor::code_editor_scrollbars
 use @code_editor::code_text_advance_width
 use @code_editor::code_x_at_col
+use @scrollbar::SCROLLBAR_AXIS_HORIZONTAL
+use @scrollbar::SCROLLBAR_AXIS_VERTICAL
+use @scrollbar::ScrollbarGeometry
+use @scrollbar::ScrollbarInteraction
+use @scrollbar::scrollbar_interaction_drag
+use @scrollbar::scrollbar_interaction_hover
+use @scrollbar::scrollbar_interaction_new
+use @scrollbar::scrollbar_interaction_press
+use @scrollbar::scrollbar_interaction_release
+use @scrollbar::scrollbar_thumb_hover_horizontal
+use @scrollbar::scrollbar_thumb_hover_vertical
 use @theme::Theme
 use @widget::Widget
 
 /// 轻量有状态代码编辑器交互状态。
+#[derive(Hot)]
 pub struct CodeEditorInteraction {
     /// 纯文本行（不含换行符，始终至少有一行）。
     pub lines: Vec<str>,
@@ -62,6 +76,16 @@ pub struct CodeEditorInteraction {
     pub dragging: bool,
     /// 是否显示行号栏。
     pub show_gutter: bool,
+    /// 是否启用内建纵向/横向滚动条（简单宿主默认开启）。
+    pub show_scrollbar_v: bool,
+    pub show_scrollbar_h: bool,
+    /// 内建滚动条交互状态（悬停高亮/拖拽抓取）。
+    pub scrollbar: ScrollbarInteraction,
+    /// 当前悬停的滚动条轴：0 无 / 1 纵向 / 2 横向。
+    pub scrollbar_hot_axis: i32,
+    /// 最近一次指针位置（逻辑坐标，供无参 `release()` 刷新滚动条悬停态）。
+    pub pointer_x: f32,
+    pub pointer_y: f32,
 }
 
 /// 默认度量（13pt / 20 行高 / scale 1 / mono）。
@@ -121,6 +145,12 @@ pub fn code_editor_interaction_new(lines: Vec<str>, metrics: CodeEditorMetrics, 
         caret_visible: true,
         dragging: false,
         show_gutter: true,
+        show_scrollbar_v: true,
+        show_scrollbar_h: true,
+        scrollbar: scrollbar_interaction_new(),
+        scrollbar_hot_axis: 0i32,
+        pointer_x: -1.0f32,
+        pointer_y: -1.0f32,
     }
 }
 
@@ -133,6 +163,30 @@ fn interaction_logical_metrics(m: &CodeEditorMetrics): CodeEditorMetrics {
     let mut out = *m
     out.scale = 1.0f32
     return out
+}
+
+fn interaction_scrollbar_opt_v(gs: &CodeEditorScrollbars): ScrollbarGeometry? {
+    if gs.has_vertical {
+        return Some(gs.vertical)
+    }
+    return None
+}
+
+fn interaction_scrollbar_opt_h(gs: &CodeEditorScrollbars): ScrollbarGeometry? {
+    if gs.has_horizontal {
+        return Some(gs.horizontal)
+    }
+    return None
+}
+
+fn interaction_scrollbar_axis_at(gs: &CodeEditorScrollbars, x: f32, y: f32): i32 {
+    if gs.has_vertical && scrollbar_thumb_hover_vertical(&gs.vertical, x, y) {
+        return 1i32
+    }
+    if gs.has_horizontal && scrollbar_thumb_hover_horizontal(&gs.horizontal, x, y) {
+        return 2i32
+    }
+    return 0i32
 }
 
 fn interaction_max(a: usize, b: usize): usize {
@@ -650,6 +704,45 @@ impl CodeEditorInteraction {
         return true
     }
 
+    fn scrollbar_geoms(&self): CodeEditorScrollbars {
+        let p = self.build_props()
+        return code_editor_scrollbars(&p)
+    }
+
+    fn scrollbar_axis_is_hot(&self, axis: i32): bool {
+        if self.scrollbar.dragging {
+            return self.scrollbar.axis == axis
+        }
+        return self.scrollbar.hot && self.scrollbar_hot_axis == axis
+    }
+
+    fn apply_scrollbar_offset(&mut self, axis: i32, offset: f32) {
+        if axis == SCROLLBAR_AXIS_VERTICAL {
+            let sx = self.scroll_x
+            self.scroll_to(sx, offset)
+        } else if axis == SCROLLBAR_AXIS_HORIZONTAL {
+            let sy = self.scroll_y
+            self.scroll_to(offset, sy)
+        }
+    }
+
+    /// 指针移动（无按键）：更新内建滚动条滑块悬停高亮；返回是否需要重绘。
+    fn hover(&mut self, x: f32, y: f32): bool {
+        self.pointer_x = x
+        self.pointer_y = y
+        if self.scrollbar.dragging {
+            return false
+        }
+        let gs = self.scrollbar_geoms()
+        let axis = interaction_scrollbar_axis_at(&gs, x, y)
+        let vg = interaction_scrollbar_opt_v(&gs)
+        let hg = interaction_scrollbar_opt_h(&gs)
+        let changed = scrollbar_interaction_hover(&mut self.scrollbar, &vg, &hg, x, y)
+        let axis_changed = axis != self.scrollbar_hot_axis
+        self.scrollbar_hot_axis = axis
+        return changed || axis_changed
+    }
+
     /// 逻辑坐标 → 最近的合法文本位置；视口外坐标夹到可见边界再复用 hit test。
     fn hit_position(&self, x: f32, y: f32): (usize, usize) {
         let mut cx = x
@@ -693,8 +786,23 @@ impl CodeEditorInteraction {
         return (l, c)
     }
 
-    /// 鼠标按下：定位/扩选并进入拖拽状态。
+    /// 鼠标按下：先命中内建滚动条（抓取/跳转），否则定位/扩选并进入拖拽状态。
     fn press(&mut self, x: f32, y: f32, shift: bool): bool {
+        self.pointer_x = x
+        self.pointer_y = y
+        let gs = self.scrollbar_geoms()
+        let vg = interaction_scrollbar_opt_v(&gs)
+        let hg = interaction_scrollbar_opt_h(&gs)
+        let step = scrollbar_interaction_press(&mut self.scrollbar, &vg, &hg, x, y)
+        if step.consumed {
+            let axis = self.scrollbar.axis
+            match step.offset {
+                Some(v) => { self.apply_scrollbar_offset(axis, v) },
+                None => {},
+            }
+            self.scrollbar_hot_axis = axis
+            return true
+        }
         let (l, c) = self.hit_position(x, y)
         self.focused = true
         self.caret_visible = true
@@ -703,8 +811,23 @@ impl CodeEditorInteraction {
         return true
     }
 
-    /// 按住拖动：锚点保持不变，活动端跟随指针并保持光标可见。
+    /// 按住拖动：滚动条拖拽优先；否则锚点保持不变，活动端跟随指针并保持光标可见。
     fn drag_to(&mut self, x: f32, y: f32): bool {
+        self.pointer_x = x
+        self.pointer_y = y
+        if self.scrollbar.dragging {
+            let gs = self.scrollbar_geoms()
+            let vg = interaction_scrollbar_opt_v(&gs)
+            let hg = interaction_scrollbar_opt_h(&gs)
+            let step = scrollbar_interaction_drag(&mut self.scrollbar, &vg, &hg, x, y)
+            let axis = self.scrollbar.axis
+            match step.offset {
+                Some(v) => { self.apply_scrollbar_offset(axis, v) },
+                None => {},
+            }
+            self.scrollbar_hot_axis = axis
+            return true
+        }
         if !self.dragging {
             return false
         }
@@ -713,8 +836,16 @@ impl CodeEditorInteraction {
         return true
     }
 
-    /// 松开鼠标，结束拖拽。
+    /// 松开鼠标，结束滚动条或选区拖拽。
     fn release(&mut self): bool {
+        if self.scrollbar.dragging {
+            let gs = self.scrollbar_geoms()
+            let vg = interaction_scrollbar_opt_v(&gs)
+            let hg = interaction_scrollbar_opt_h(&gs)
+            let was = scrollbar_interaction_release(&mut self.scrollbar, &vg, &hg, self.pointer_x, self.pointer_y)
+            self.scrollbar_hot_axis = interaction_scrollbar_axis_at(&gs, self.pointer_x, self.pointer_y)
+            return was
+        }
         if !self.dragging {
             return false
         }
@@ -752,6 +883,11 @@ impl CodeEditorInteraction {
         p.total_lines = total
         p.scroll_x = self.scroll_x
         p.scroll_y = self.scroll_y
+        p.content_width = self.content_width()
+        p.show_scrollbar_v = self.show_scrollbar_v
+        p.show_scrollbar_h = self.show_scrollbar_h
+        p.scrollbar_v_hot = self.scrollbar_axis_is_hot(1i32)
+        p.scrollbar_h_hot = self.scrollbar_axis_is_hot(2i32)
         p.selection = self.selection
         p.selection_active = self.has_selection()
         p.caret = CodeCaret {
