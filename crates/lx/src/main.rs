@@ -1998,7 +1998,16 @@ fn fmt_cmd(args: &[String]) -> u8 {
             }
         };
         // 词法错误时不做重排：span 不可信，硬改会毁掉源码。
-        let Some(out) = fmt::format(&raw) else {
+        // 自定义 XML 基座 DSL 需要读该文件作用域的 lx.dsl.toml；配置解析失败时保守地
+        // 退回只处理内建 ui/xml，避免误改 base = "str" 的字面量空白。
+        let scopes = dslcfg::DslScopes::load(&module::FsResolver, &[path.to_string()]);
+        let empty_cfg = dslcfg::DslConfig::default();
+        let dsl_cfg = if scopes.has_errors() {
+            &empty_cfg
+        } else {
+            scopes.config_at(path)
+        };
+        let Some(out) = fmt::format_with_dsl(&raw, dsl_cfg) else {
             eprintln!("error: `{path}` 有词法错误，未格式化（先跑 `lx check {path}`）");
             rc = rc.max(1);
             continue;
