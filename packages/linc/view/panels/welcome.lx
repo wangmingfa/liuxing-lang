@@ -29,6 +29,7 @@ use @welcome::welcome_action_rect_in_card
 use @welcome::welcome_card_rect
 use @welcome::welcome_clamp_scroll
 use @welcome::welcome_max_scroll
+use @welcome::welcome_scroll_view_rect
 use @welcome::welcome_viewport_rect
 use @welcome::welcome_keymap_action
 use @welcome::welcome_keymap_card_rect
@@ -81,7 +82,7 @@ pub struct WelcomeScrollGeom {
 }
 
 fn welcome_scrollbar_geom_area(ed: &Editor, area_w: f32, area_h: f32): WelcomeScrollGeom {
-    let v = welcome_viewport_rect(area_w, area_h)
+    let v = welcome_scroll_view_rect(area_w, area_h)
     let content = welcome_card_rect(area_w, area_h)
     let max_scroll = welcome_max_scroll(area_w, area_h)
     let offset = welcome_clamp_scroll(area_w, area_h, ed.welcome_scroll)
@@ -423,6 +424,7 @@ fn quick_button_widget(ed: &Editor, theme: &Theme, c: WelcomeRect, index: i32): 
 pub fn build_welcome_panel(ed: &Editor, area_w: f32, area_h: f32, theme: &Theme): Widget {
     let card = welcome_card_rect(area_w, area_h)
     let vp = welcome_viewport_rect(area_w, area_h)
+    let sv = welcome_scroll_view_rect(area_w, area_h)
     let scroll = welcome_clamp_scroll(area_w, area_h, ed.welcome_scroll)
     let mut root_kids: Vec<Widget> = Vec::new()
 
@@ -459,9 +461,11 @@ pub fn build_welcome_panel(ed: &Editor, area_w: f32, area_h: f32, theme: &Theme)
         umi = umi + 1i32
     }
 
+    // 底部固定操作区：快捷入口行 + 安装/开始使用行固定在可视区底部，不进入滚动容器。
+    let mut footer_kids: Vec<Widget> = Vec::new()
     let mut qi = 0i32
     while qi < 4i32 {
-        card_kids.push(quick_button_widget(ed, theme, card, qi))
+        footer_kids.push(quick_button_widget(ed, theme, vp, qi))
         qi = qi + 1i32
     }
 
@@ -472,8 +476,8 @@ pub fn build_welcome_panel(ed: &Editor, area_w: f32, area_h: f32, theme: &Theme)
     install_kids.push(single(ui`<icon src="download" size="13" text_color="${install_color}"/>`))
     install_kids.push(icon_label_widget(action_label(WELCOME_ACTION_INSTALL_CLI), install_color, 12.0f32))
     let install_bg = if hovered_install { theme.foreground.alpha(0.06f32) } else { theme.foreground.alpha(0.0f32) }
-    let install_rect = welcome_action_rect_in_card(card, WELCOME_ACTION_INSTALL_CLI)
-    card_kids.push(single(ui`<container direction="row" absolute left="${install_rect.x - card.x}" top="${install_rect.y - card.y}" w="${install_rect.w}" h="${WELCOME_ACTION_H}" pl="8" pr="8" gap="6" items_center rounded="6" bg="${install_bg}">...${install_kids}</container>`))
+    let install_rect = welcome_action_rect_in_card(vp, WELCOME_ACTION_INSTALL_CLI)
+    footer_kids.push(single(ui`<container direction="row" absolute left="${install_rect.x - vp.x}" top="${install_rect.y - vp.y}" w="${install_rect.w}" h="${WELCOME_ACTION_H}" pl="8" pr="8" gap="6" items_center rounded="6" bg="${install_bg}">...${install_kids}</container>`))
 
     // 底部右侧：开始使用（主按钮）
     let hovered_dismiss = ed.welcome_hover == WELCOME_ACTION_DISMISS
@@ -482,15 +486,16 @@ pub fn build_welcome_panel(ed: &Editor, area_w: f32, area_h: f32, theme: &Theme)
         dismiss_bg = theme.accent.mix(&theme.foreground, 0.18f32)
     }
     let dismiss_fg = if ed.theme_name == THEME_CONTRAST { Color::hex(0x111111) } else { Color::white() }
-    let dismiss_rect = welcome_action_rect_in_card(card, WELCOME_ACTION_DISMISS)
+    let dismiss_rect = welcome_action_rect_in_card(vp, WELCOME_ACTION_DISMISS)
     // 按钮纯文字同样走 icon_label_widget 的 2pt 顶部内边距补偿，在居中容器里净下移 1pt，避免墨迹视觉偏上。
-    card_kids.push(single(ui`<container direction="row" absolute left="${dismiss_rect.x - card.x}" top="${dismiss_rect.y - card.y}" w="${dismiss_rect.w}" h="${WELCOME_ACTION_H}" justify_center items_center rounded="6" bg="${dismiss_bg}">...${one(icon_label_widget(action_label(WELCOME_ACTION_DISMISS), dismiss_fg, 12.5f32))}</container>`))
+    footer_kids.push(single(ui`<container direction="row" absolute left="${dismiss_rect.x - vp.x}" top="${dismiss_rect.y - vp.y}" w="${dismiss_rect.w}" h="${WELCOME_ACTION_H}" justify_center items_center rounded="6" bg="${dismiss_bg}">...${one(icon_label_widget(action_label(WELCOME_ACTION_DISMISS), dismiss_fg, 12.5f32))}</container>`))
 
-    // 固定竖排内容放在裁剪视口内，按滚动偏移整体上移；窗口高度不足时由右侧滚动条查看完整内容。
+    // 上方固定竖排内容只在底部操作区上方的滚动视口内裁剪并整体上移；底部操作区独立固定。
     let content_top = -scroll
-    let mut vp_kids: Vec<Widget> = Vec::new()
-    vp_kids.push(single(ui`<container direction="stack" absolute left="0" top="${content_top}" w="${card.w}" h="${card.h}">...${card_kids}</container>`))
-    root_kids.push(single(ui`<container direction="stack" absolute left="${vp.x}" top="${vp.y}" w="${vp.w}" h="${vp.h}" overflow_hidden="true">...${vp_kids}</container>`))
+    let mut sv_kids: Vec<Widget> = Vec::new()
+    sv_kids.push(single(ui`<container direction="stack" absolute left="0" top="${content_top}" w="${card.w}" h="${card.h}">...${card_kids}</container>`))
+    root_kids.push(single(ui`<container direction="stack" absolute left="${sv.x}" top="${sv.y}" w="${sv.w}" h="${sv.h}" overflow_hidden="true">...${sv_kids}</container>`))
+    root_kids.push(single(ui`<container direction="stack" absolute left="${vp.x}" top="${vp.y}" w="${vp.w}" h="${vp.h}">...${footer_kids}</container>`))
     let g = welcome_scrollbar_geom_area(ed, area_w, area_h)
     if g.max_scroll > 0.0f32 && g.track_h > 0.0f32 {
         let hovered = ed.welcome_scrollbar_hover

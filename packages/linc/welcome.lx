@@ -33,8 +33,11 @@ pub const WELCOME_UI_TOP: f32 = 316.0f32
 pub const WELCOME_UI_CARD_TOP: f32 = 340.0f32
 pub const WELCOME_UI_H: f32 = 82.0f32
 pub const WELCOME_UI_GAP: f32 = 12.0f32
-/// 可滚动内容的最小高度：保证界面模式卡片（底 422）与底部操作区之间留白，窗口更矮时用滚动条查看。
-pub const WELCOME_CONTENT_MIN_H: f32 = 536.0f32
+/// 底部固定操作区高度：快捷入口行（32）+ 行间距 12 + 底部行（32）+ 与滚动内容区过渡间距 12。
+/// 底部操作区固定在可视区底部，不随欢迎页内容滚动。
+pub const WELCOME_FOOTER_H: f32 = 88.0f32
+/// 可滚动内容的最小高度：界面模式卡片底 422 + 底部留白 16，窗口更矮时用滚动条查看。
+pub const WELCOME_CONTENT_MIN_H: f32 = 438.0f32
 pub const WELCOME_ACTION_H: f32 = 32.0f32
 pub const WELCOME_ACTION_GAP: f32 = 10.0f32
 
@@ -160,9 +163,19 @@ pub fn welcome_viewport_rect(area_w: f32, area_h: f32): WelcomeRect {
     return WelcomeRect { x: cx, y: cy, w: cw, h: ch }
 }
 
-/// 欢迎页可滚动内容区：内容高度至少为 WELCOME_CONTENT_MIN_H，窗口足够高时填满可视区。
-pub fn welcome_card_rect(area_w: f32, area_h: f32): WelcomeRect {
+/// 欢迎页滚动内容区的可视范围：位于底部固定操作区上方，滚动条只覆盖这一段。
+pub fn welcome_scroll_view_rect(area_w: f32, area_h: f32): WelcomeRect {
     let v = welcome_viewport_rect(area_w, area_h)
+    let mut h = v.h - WELCOME_FOOTER_H
+    if h < 0.0f32 {
+        h = 0.0f32
+    }
+    return WelcomeRect { x: v.x, y: v.y, w: v.w, h: h }
+}
+
+/// 欢迎页可滚动内容区：内容高度至少为 WELCOME_CONTENT_MIN_H，滚动视口足够高时填满该视口。
+pub fn welcome_card_rect(area_w: f32, area_h: f32): WelcomeRect {
+    let v = welcome_scroll_view_rect(area_w, area_h)
     let mut ch = v.h
     if ch < WELCOME_CONTENT_MIN_H {
         ch = WELCOME_CONTENT_MIN_H
@@ -170,9 +183,9 @@ pub fn welcome_card_rect(area_w: f32, area_h: f32): WelcomeRect {
     return WelcomeRect { x: v.x, y: v.y, w: v.w, h: ch }
 }
 
-/// 欢迎页最大纵向滚动距离（内容高度 - 可视高度；内容不溢出时为 0）。
+/// 欢迎页最大纵向滚动距离（内容高度 - 滚动视口高度；内容不溢出时为 0）。
 pub fn welcome_max_scroll(area_w: f32, area_h: f32): f32 {
-    let v = welcome_viewport_rect(area_w, area_h)
+    let v = welcome_scroll_view_rect(area_w, area_h)
     let c = welcome_card_rect(area_w, area_h)
     let m = c.h - v.h
     if m > 0.0f32 {
@@ -279,55 +292,60 @@ pub fn welcome_action_rect_in_card(c: WelcomeRect, action: str): WelcomeRect {
     return WelcomeRect { x: c.x + c.w - WELCOME_PAD - 108.0f32, y: bottom_y, w: 108.0f32, h: WELCOME_ACTION_H }
 }
 
+/// 可视区坐标下的动作矩形：上方卡片位于滚动内容顶部，底部快捷入口/主按钮固定在可视区底部。
 pub fn welcome_action_rect(area_w: f32, area_h: f32, action: str): WelcomeRect {
-    return welcome_action_rect_in_card(welcome_card_rect(area_w, area_h), action)
+    return welcome_action_rect_in_card(welcome_viewport_rect(area_w, area_h), action)
 }
 
 fn rect_contains(r: WelcomeRect, x: f32, y: f32): bool {
     return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h
 }
 
-/// 欢迎页局部坐标（相对主编辑岛内容区左上角，已换算滚动偏移）命中哪个可点击动作；
-/// 可视区域外的内容不参与命中。返回空串表示空白。
+/// 欢迎页局部坐标（相对主编辑岛内容区左上角）命中哪个可点击动作：
+/// 上方主题/键位/界面模式区域按滚动偏移命中并裁剪到滚动视口；底部操作区固定在视口底部，不参与滚动。
 pub fn welcome_action_at_scrolled(area_w: f32, area_h: f32, x: f32, y: f32, scroll: f32): str {
     let v = welcome_viewport_rect(area_w, area_h)
     if !rect_contains(v, x, y) {
         return ""
     }
-    let sy = y + welcome_clamp_scroll(area_w, area_h, scroll)
-    let c = welcome_card_rect(area_w, area_h)
-    let mut i = 0i32
-    while i < 3i32 {
-        if rect_contains(welcome_theme_card_rect(c, i), x, sy) {
-            return welcome_theme_action(i)
+    let sv = welcome_scroll_view_rect(area_w, area_h)
+    if y < sv.y + sv.h {
+        let sy = y + welcome_clamp_scroll(area_w, area_h, scroll)
+        let c = welcome_card_rect(area_w, area_h)
+        let mut i = 0i32
+        while i < 3i32 {
+            if rect_contains(welcome_theme_card_rect(c, i), x, sy) {
+                return welcome_theme_action(i)
+            }
+            i = i + 1i32
         }
-        i = i + 1i32
-    }
-    let mut ki = 0i32
-    while ki < 2i32 {
-        if rect_contains(welcome_keymap_card_rect(c, ki), x, sy) {
-            return welcome_keymap_action(ki)
+        let mut ki = 0i32
+        while ki < 2i32 {
+            if rect_contains(welcome_keymap_card_rect(c, ki), x, sy) {
+                return welcome_keymap_action(ki)
+            }
+            ki = ki + 1i32
         }
-        ki = ki + 1i32
-    }
-    let mut uii = 0i32
-    while uii < 2i32 {
-        if rect_contains(welcome_ui_mode_card_rect(c, uii), x, sy) {
-            return welcome_ui_mode_action(uii)
+        let mut uii = 0i32
+        while uii < 2i32 {
+            if rect_contains(welcome_ui_mode_card_rect(c, uii), x, sy) {
+                return welcome_ui_mode_action(uii)
+            }
+            uii = uii + 1i32
         }
-        uii = uii + 1i32
     }
+    // 底部固定区：按可视区坐标直接命中，不叠加滚动偏移。
     let mut qi = 0i32
     while qi < 4i32 {
-        if rect_contains(welcome_quick_rect(c, qi), x, sy) {
+        if rect_contains(welcome_quick_rect(v, qi), x, y) {
             return welcome_quick_action(qi)
         }
         qi = qi + 1i32
     }
-    if rect_contains(welcome_action_rect_in_card(c, WELCOME_ACTION_INSTALL_CLI), x, sy) {
+    if rect_contains(welcome_action_rect_in_card(v, WELCOME_ACTION_INSTALL_CLI), x, y) {
         return WELCOME_ACTION_INSTALL_CLI
     }
-    if rect_contains(welcome_action_rect_in_card(c, WELCOME_ACTION_DISMISS), x, sy) {
+    if rect_contains(welcome_action_rect_in_card(v, WELCOME_ACTION_DISMISS), x, y) {
         return WELCOME_ACTION_DISMISS
     }
     return ""

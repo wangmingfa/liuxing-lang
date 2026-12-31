@@ -30,8 +30,10 @@ use linc::welcome::welcome_action_at_scrolled
 use linc::welcome::welcome_card_rect
 use linc::welcome::welcome_clamp_scroll
 use linc::welcome::welcome_max_scroll
+use linc::welcome::welcome_scroll_view_rect
 use linc::welcome::welcome_viewport_rect
 use linc::welcome::WELCOME_CONTENT_MIN_H
+use linc::welcome::WELCOME_FOOTER_H
 use linc::welcome::WELCOME_ACTION_DEBUG
 use linc::welcome::WELCOME_ACTION_DISMISS
 use linc::welcome::WELCOME_ACTION_INSTALL_CLI
@@ -10457,18 +10459,22 @@ fn check_welcome_page() {
     let ah = main_content_height(&ed, wh)
     let card = welcome_card_rect(aw, ah)
     let vp = welcome_viewport_rect(aw, ah)
-    // 可视区保持在标签内；内容区采用固定最小高度，短窗口通过滚动查看底部内容。
+    let sv = welcome_scroll_view_rect(aw, ah)
+    // 可视区保持在标签内；底部操作区固定占 FOOTER_H，上方才是滚动内容区。
     assert(vp.x >= 8.0f32 && vp.y >= 8.0f32 && vp.x + vp.w <= aw && vp.y + vp.h <= ah)
-    assert(card.x == vp.x && card.y == vp.y && card.w == vp.w)
+    assert(sv.x == vp.x && sv.y == vp.y && sv.w == vp.w)
+    assert(vp.y + vp.h - (sv.y + sv.h) == WELCOME_FOOTER_H)
+    assert(card.x == sv.x && card.y == sv.y && card.w == sv.w)
     assert(card.h >= WELCOME_CONTENT_MIN_H && card.w >= aw - 96.0f32)
     let max_scroll = welcome_max_scroll(aw, ah)
-    assert(max_scroll > 0.0f32 && max_scroll == card.h - vp.h)
+    assert(max_scroll > 0.0f32 && max_scroll == card.h - sv.h)
     assert(welcome_clamp_scroll(aw, ah, max_scroll + 50.0f32) == max_scroll && welcome_clamp_scroll(aw, ah, -10.0f32) == 0.0f32)
     assert(welcome_scroll_set_area(&mut ed, aw, ah, max_scroll + 50.0f32))
     assert(ed.welcome_scroll == max_scroll)
-    // 滚动条几何/命中/拖拽映射：滑块随偏移移动，轨道右缘 8pt 热区可命中，点底部跳到底部。
+    // 滚动条几何/命中/拖拽映射：轨道位于底部固定区上方，滑块随偏移移动，右缘 8pt 热区可命中。
     let g0 = welcome_scrollbar_geom(&ed, ww, wh)
     assert(g0.max_scroll == max_scroll && g0.offset == max_scroll)
+    assert(g0.track_y >= CHROME_H + sv.y && g0.track_y + g0.track_h <= CHROME_H + sv.y + sv.h)
     let sb_x = g0.track_x + g0.track_w * 0.5f32
     assert(welcome_scrollbar_hit_at(&ed, sb_x, g0.thumb_y + g0.thumb_h * 0.5f32, ww, wh))
     assert(!welcome_scrollbar_hit_at(&ed, sb_x - 8.0f32, g0.thumb_y + g0.thumb_h * 0.5f32, ww, wh))
@@ -10481,13 +10487,17 @@ fn check_welcome_page() {
     assert(welcome_scroll_by_area(&mut ed, aw, ah, 17.0f32))
     assert(ed.welcome_scroll == 17.0f32)
     assert(welcome_scroll_set_area(&mut ed, aw, ah, max_scroll))
+    // 底部操作区固定：位于滚动视口下方，任意滚动偏移下都保持同一位置并可命中。
     let r_debug = welcome_action_rect(aw, ah, WELCOME_ACTION_DEBUG)
+    let dismiss_rect = welcome_action_rect(aw, ah, WELCOME_ACTION_DISMISS)
+    assert(r_debug.y >= sv.y + sv.h && dismiss_rect.y + dismiss_rect.h == vp.y + vp.h)
     let r_debug_px = r_debug.x + r_debug.w * 0.5f32
     let r_debug_py = r_debug.y + r_debug.h * 0.5f32
-    // 滚到视口外时不可命中；滚动到底后按屏幕坐标（减去偏移）命中调试入口。
-    assert(welcome_action_at_scrolled(aw, ah, r_debug_px, r_debug_py - max_scroll, 0.0f32) == "")
+    assert(welcome_action_at_scrolled(aw, ah, r_debug_px, r_debug_py, 0.0f32) == WELCOME_ACTION_DEBUG)
+    assert(welcome_action_at_scrolled(aw, ah, r_debug_px, r_debug_py, max_scroll) == WELCOME_ACTION_DEBUG)
+    assert(welcome_action_at_scrolled(aw, ah, r_debug_px, r_debug_py - max_scroll, max_scroll) == "")
     let dx = editor_origin_x(&ed) + r_debug_px
-    let dy = CHROME_H + r_debug_py - max_scroll
+    let dy = CHROME_H + r_debug_py
     match hit_test_in_height(&ed, dx, dy, ww, wh) {
         HitTarget::Welcome(a) => assert(a == WELCOME_ACTION_DEBUG),
         _ => assert(false),
@@ -10497,46 +10507,51 @@ fn check_welcome_page() {
     let r_keymap = welcome_action_rect(aw, ah, WELCOME_ACTION_KEYMAP_VSCODE)
     assert(welcome_action_at(aw, ah, r_keymap.x + r_keymap.w * 0.5f32, r_keymap.y + r_keymap.h * 0.5f32) == WELCOME_ACTION_KEYMAP_VSCODE)
     // 界面模式：高窗口与矮窗口都保持「标题在上、两卡并排在下」，高度与上方主题/键位卡一致（82pt）。
-    let tall_card = welcome_card_rect(aw, 720.0f32)
-    let tall_simple = welcome_action_rect_in_card(tall_card, WELCOME_ACTION_UI_MODE_SIMPLE)
-    let tall_labeled = welcome_action_rect_in_card(tall_card, WELCOME_ACTION_UI_MODE_LABELED)
-    let tall_theme = welcome_action_rect_in_card(tall_card, WELCOME_ACTION_THEME_DARK)
-    let tall_keymap = welcome_action_rect_in_card(tall_card, WELCOME_ACTION_KEYMAP_JETBRAINS)
-    let tall_quick = welcome_action_rect_in_card(tall_card, WELCOME_ACTION_OPEN_FOLDER)
+    let tall_vp = welcome_viewport_rect(aw, 720.0f32)
+    assert(welcome_max_scroll(aw, 720.0f32) == 0.0f32)
+    let tall_simple = welcome_action_rect_in_card(tall_vp, WELCOME_ACTION_UI_MODE_SIMPLE)
+    let tall_labeled = welcome_action_rect_in_card(tall_vp, WELCOME_ACTION_UI_MODE_LABELED)
+    let tall_theme = welcome_action_rect_in_card(tall_vp, WELCOME_ACTION_THEME_DARK)
+    let tall_keymap = welcome_action_rect_in_card(tall_vp, WELCOME_ACTION_KEYMAP_JETBRAINS)
+    let tall_quick = welcome_action_rect_in_card(tall_vp, WELCOME_ACTION_OPEN_FOLDER)
     assert(tall_simple.h == 82.0f32 && tall_simple.h == tall_theme.h && tall_simple.h == tall_keymap.h && tall_labeled.h == tall_simple.h)
     assert(tall_simple.w == tall_keymap.w && tall_simple.y == tall_labeled.y && tall_labeled.x > tall_simple.x + tall_simple.w)
     assert(tall_simple.y >= tall_keymap.y + tall_keymap.h + 24.0f32)
     assert(tall_quick.y >= tall_simple.y + tall_simple.h + 8.0f32)
     assert(welcome_action_at(aw, 720.0f32, tall_simple.x + tall_simple.w * 0.5f32, tall_simple.y + tall_simple.h * 0.5f32) == WELCOME_ACTION_UI_MODE_SIMPLE)
-    // 矮窗口不再退化为紧凑横排：仍为 82pt 并排双卡，底部快捷入口位于可滚动内容内且不重叠。
+    // 矮窗口不再退化为紧凑横排：仍为 82pt 并排双卡；底部快捷入口固定且不参与滚动。
     let short_simple = welcome_action_rect_in_card(card, WELCOME_ACTION_UI_MODE_SIMPLE)
     let short_labeled = welcome_action_rect_in_card(card, WELCOME_ACTION_UI_MODE_LABELED)
     let short_keymap = welcome_action_rect_in_card(card, WELCOME_ACTION_KEYMAP_JETBRAINS)
     let short_theme = welcome_action_rect_in_card(card, WELCOME_ACTION_THEME_DARK)
-    let short_quick = welcome_action_rect_in_card(card, WELCOME_ACTION_OPEN_FOLDER)
+    let short_quick = welcome_action_rect_in_card(vp, WELCOME_ACTION_OPEN_FOLDER)
     assert(short_simple.h == 82.0f32 && short_simple.h == short_theme.h && short_simple.h == short_keymap.h && short_labeled.h == short_simple.h)
     assert(short_simple.w == short_keymap.w && short_simple.y == short_labeled.y && short_labeled.x > short_simple.x + short_simple.w)
     assert(short_simple.y >= short_keymap.y + short_keymap.h + 24.0f32)
-    assert(short_quick.y >= short_simple.y + short_simple.h + 8.0f32 && short_quick.y + short_quick.h <= card.y + card.h)
-    // 悬停高亮态渲染仍按滚动后位置检查底部控件对齐。
+    assert(short_quick.y >= sv.y + sv.h && short_quick.y + short_quick.h <= vp.y + vp.h)
+    // 上方界面模式卡片初始在滚动视口外不可命中，滚动到底后按偏移命中。
+    let ui_px = short_simple.x + short_simple.w * 0.5f32
+    let ui_py = short_simple.y + short_simple.h * 0.5f32
+    assert(ui_py > sv.y + sv.h)
+    assert(welcome_action_at_scrolled(aw, ah, ui_px, ui_py, 0.0f32) == "")
+    assert(welcome_action_at_scrolled(aw, ah, ui_px, ui_py - max_scroll, max_scroll) == WELCOME_ACTION_UI_MODE_SIMPLE)
+    // 悬停高亮态渲染：底部固定区不随滚动偏移，按可视区坐标检查底部控件对齐。
     assert(ed.set_welcome_hover(WELCOME_ACTION_DEBUG))
     assert(ed.welcome_hover == WELCOME_ACTION_DEBUG)
     let wbmp = render_frame(&ed, ww, wh, 1.0f32)
     // 底部快捷入口：图标与右侧文字墨迹垂直中心对齐（文字不再偏上）。
     let ox = editor_origin_x(&ed) as i64
     let oy = CHROME_H as i64
-    let sy_i = max_scroll as i64
     let mut wi = 0i64
     while wi < 4i64 {
         let qa = welcome_quick_action(wi as i32)
-        let qr = welcome_action_rect_in_card(card, qa)
-        let gap = welcome_action_icon_text_center_gap(&wbmp, ox + (qr.x as i64) + 3i64, oy + (qr.y as i64) - sy_i + 4i64, (qr.w as i64) - 6i64, (qr.h as i64) - 8i64)
+        let qr = welcome_action_rect_in_card(vp, qa)
+        let gap = welcome_action_icon_text_center_gap(&wbmp, ox + (qr.x as i64) + 3i64, oy + (qr.y as i64) + 4i64, (qr.w as i64) - 6i64, (qr.h as i64) - 8i64)
         assert(gap <= 1.5f32)
         wi = wi + 1i64
     }
     // 主按钮「开始使用」纯文字垂直居中：白色墨迹中心与按钮几何中心偏差 <= 1pt。
-    let dismiss_rect = welcome_action_rect_in_card(card, WELCOME_ACTION_DISMISS)
-    let dismiss_gap = welcome_primary_button_text_center_gap(&wbmp, ox + (dismiss_rect.x as i64) + 8i64, oy + (dismiss_rect.y as i64) - sy_i + 2i64, (dismiss_rect.w as i64) - 16i64, (dismiss_rect.h as i64) - 4i64)
+    let dismiss_gap = welcome_primary_button_text_center_gap(&wbmp, ox + (dismiss_rect.x as i64) + 8i64, oy + (dismiss_rect.y as i64) + 2i64, (dismiss_rect.w as i64) - 16i64, (dismiss_rect.h as i64) - 4i64)
     assert(dismiss_gap <= 1.0f32)
     // 调试入口打开设置并切到调试页；关闭后回到欢迎页可用。
     assert(ed.welcome_action(WELCOME_ACTION_DEBUG))
