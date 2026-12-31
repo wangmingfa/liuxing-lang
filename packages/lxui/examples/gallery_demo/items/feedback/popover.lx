@@ -10,7 +10,34 @@ use @preview_common::fixed_w
 use @preview_common::state_button
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "popover", name: "弹出气泡", desc: "带边框与阴影的气泡面板。", code: "use lxui::dsl::column\nuse lxui::dsl::popover\nuse lxui::dsl::text\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nstruct PageState {\n    open: bool\n}\n\nfn build_page(s: &PageState): Widget {\n    if s.open {\n        return single(ui`<popover>\n  <text>Popover 内容</text>\n</popover>`)\n    }\n    return single(ui`<text>气泡已关闭（点击触发按钮时把 PageState.open 设为 true）</text>`)\n}\n\nfn close_popover(s: &mut PageState) {\n    s.open = false\n}\n" }
+    return GalleryItem { id: "popover", name: "弹出气泡", desc: "带边框与阴影的气泡面板。", code: code```
+        use lxui::dsl::column
+        use lxui::dsl::popover
+        use lxui::dsl::text
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        struct PageState {
+            open: bool
+        }
+
+        fn build_page(s: &PageState): Widget {
+            if s.open {
+                return single(ui`
+                    <popover>
+                        <text>Popover 内容</text>
+                    </popover>
+                `)
+            }
+            return single(ui`
+                <text>气泡已关闭（点击触发按钮时把 PageState.open 设为 true）</text>
+            `)
+        }
+
+        fn close_popover(s: &mut PageState) {
+            s.open = false
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

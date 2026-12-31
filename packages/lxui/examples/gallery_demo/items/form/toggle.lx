@@ -7,7 +7,30 @@ use @preview_common::fixed_w
 use @preview_common::state_button
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "toggle", name: "切换按钮", desc: "带选中态的按钮，适合筛选与开关场景。", code: "use lxui::dsl::row\nuse lxui::dsl::toggle\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nstruct PageState {\n    on_a: bool\n    on_b: bool\n}\n\nfn build_page(s: &PageState): Widget {\n    return single(ui`<row gap=\"8\">\n  <toggle on=\"${s.on_a}\" label=\"已开启\"/>\n  <toggle on=\"${s.on_b}\" label=\"已关闭\"/>\n</row>`)\n}\n\nfn toggle_a(s: &mut PageState) {\n    s.on_a = !s.on_a\n}\n" }
+    return GalleryItem { id: "toggle", name: "切换按钮", desc: "带选中态的按钮，适合筛选与开关场景。", code: code```
+        use lxui::dsl::row
+        use lxui::dsl::toggle
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        struct PageState {
+            on_a: bool
+            on_b: bool
+        }
+
+        fn build_page(s: &PageState): Widget {
+            return single(ui`
+                <row gap="8">
+                    <toggle on="${s.on_a}" label="已开启"/>
+                    <toggle on="${s.on_b}" label="已关闭"/>
+                </row>
+            `)
+        }
+
+        fn toggle_a(s: &mut PageState) {
+            s.on_a = !s.on_a
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

@@ -14,7 +14,29 @@ use @palette::c_hover
 use @preview_common::v2
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "select_menu", name: "下拉菜单", desc: "配置化的下拉选项面板，支持选中与尾注。", code: "use lxui::dsl::select_menu\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nstruct PageState {\n    selected: i64\n}\n\nfn build_page(s: &PageState): Widget {\n    let mut options: Vec<str> = Vec::new()\n    options.push(\"浅色\")\n    options.push(\"深色\")\n    options.push(\"高对比度\")\n    return single(ui`<select-menu labels=\"${options}\" selected=\"${s.selected}\" hover=\"1\" trailing=\"当前\"/>`)\n}\n\nfn on_select(s: &mut PageState, index: i64) {\n    s.selected = index\n}\n" }
+    return GalleryItem { id: "select_menu", name: "下拉菜单", desc: "配置化的下拉选项面板，支持选中与尾注。", code: code```
+        use lxui::dsl::select_menu
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        struct PageState {
+            selected: i64
+        }
+
+        fn build_page(s: &PageState): Widget {
+            let mut options: Vec<str> = Vec::new()
+            options.push("浅色")
+            options.push("深色")
+            options.push("高对比度")
+            return single(ui`
+                <select-menu labels="${options}" selected="${s.selected}" hover="1" trailing="当前"/>
+            `)
+        }
+
+        fn on_select(s: &mut PageState, index: i64) {
+            s.selected = index
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {
@@ -30,5 +52,7 @@ pub fn preview(t: &Theme, s: &GalleryState): Widget {
     cfg.option_selected_bg = c_accent_soft()
     cfg.option_selected_text = c_accent()
     let w = select_menu(&cfg, &labels, s.ui_i0, -1i32, "当前").key(62403u64)
-    return Widget::container(Style::column().w(280.0f32).gap(6.0f32), v2(w, Widget::text(Style::default(), "点击循环切换选中项", 12.0f32, c_muted())))
+    return Widget::container(Style::column()
+            .w(280.0f32)
+            .gap(6.0f32), v2(w, Widget::text(Style::default(), "点击循环切换选中项", 12.0f32, c_muted())))
 }

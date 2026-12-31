@@ -12,7 +12,21 @@ use @palette::c_muted
 use @preview_common::v2
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "segmented_slider_item", name: "滑块选项", desc: "分段滑块中的单项，支持图标与文字。", code: "use lxui::dsl::segmented_slider\nuse lxui::dsl::segmented_slider_item\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<segmented-slider selected=\"0\" hover=\"-1\" item_w=\"72\" item_h=\"28\">\n  <segmented-slider-item icon=\"files\" label=\"文件\"/>\n  <segmented-slider-item icon=\"git_branch\" label=\"Git\"/>\n</segmented-slider>`)\n}\n" }
+    return GalleryItem { id: "segmented_slider_item", name: "滑块选项", desc: "分段滑块中的单项，支持图标与文字。", code: code```
+        use lxui::dsl::segmented_slider
+        use lxui::dsl::segmented_slider_item
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        fn build_page(): Widget {
+            return single(ui`
+                <segmented-slider selected="0" hover="-1" item_w="72" item_h="28">
+                    <segmented-slider-item icon="files" label="文件"/>
+                    <segmented-slider-item icon="git_branch" label="Git"/>
+                </segmented-slider>
+            `)
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

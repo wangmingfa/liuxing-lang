@@ -9,7 +9,22 @@ use @palette::c_line
 use @preview_common::v1
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "scroll", name: "滚动容器", desc: "内容超出可视区时提供滚动。", code: "use lxui::dsl::scroll\nuse lxui::dsl::text\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<scroll w=\"240\" h=\"110\">\n  <text>第 1 行</text>\n  <text>第 2 行</text>\n  <text>第 3 行</text>\n</scroll>`)\n}\n" }
+    return GalleryItem { id: "scroll", name: "滚动容器", desc: "内容超出可视区时提供滚动。", code: code```
+        use lxui::dsl::scroll
+        use lxui::dsl::text
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        fn build_page(): Widget {
+            return single(ui`
+                <scroll w="240" h="110">
+                    <text>第 1 行</text>
+                    <text>第 2 行</text>
+                    <text>第 3 行</text>
+                </scroll>
+            `)
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {
@@ -20,5 +35,12 @@ pub fn preview(t: &Theme, s: &GalleryState): Widget {
         i = i + 1
     }
     let sc = Widget::scroll(rows).w_fill().scroll_to(0, 24)
-    return Widget::container(Style::column().w(240.0f32).h(120.0f32).p(10.0f32).overflow_hidden().bg(c_white()).rounded(8.0f32).border(1.0f32, c_line()), v1(sc))
+    return Widget::container(Style::column()
+            .w(240.0f32)
+            .h(120.0f32)
+            .p(10.0f32)
+            .overflow_hidden()
+            .bg(c_white())
+            .rounded(8.0f32)
+            .border(1.0f32, c_line()), v1(sc))
 }

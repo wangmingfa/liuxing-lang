@@ -12,7 +12,36 @@ use @preview_common::fixed_w
 use @preview_common::state_button
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "drawer", name: "侧边抽屉", desc: "从侧边滑出的抽屉面板。", code: "use lxui::dsl::drawer\nuse lxui::dsl::container\nuse lxui::dsl::text\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nstruct PageState {\n    open: bool\n}\n\nfn build_page(s: &PageState): Widget {\n    if s.open {\n        return single(ui`<drawer>\n  <container p=\"16\">\n    <text>侧边抽屉内容</text>\n  </container>\n</drawer>`)\n    }\n    return single(ui`<text>侧边抽屉已关闭</text>`)\n}\n\nfn close_drawer(s: &mut PageState) {\n    s.open = false\n}\n" }
+    return GalleryItem { id: "drawer", name: "侧边抽屉", desc: "从侧边滑出的抽屉面板。", code: code```
+        use lxui::dsl::drawer
+        use lxui::dsl::container
+        use lxui::dsl::text
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        struct PageState {
+            open: bool
+        }
+
+        fn build_page(s: &PageState): Widget {
+            if s.open {
+                return single(ui`
+                    <drawer>
+                        <container p="16">
+                            <text>侧边抽屉内容</text>
+                        </container>
+                    </drawer>
+                `)
+            }
+            return single(ui`
+                <text>侧边抽屉已关闭</text>
+            `)
+        }
+
+        fn close_drawer(s: &mut PageState) {
+            s.open = false
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

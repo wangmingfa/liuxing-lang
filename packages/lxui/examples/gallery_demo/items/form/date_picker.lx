@@ -7,7 +7,21 @@ use @palette::c_muted
 use @preview_common::v2
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "date_picker", name: "日期选择", desc: "选择单个日期的输入控件。", code: "use lxui::widget::Widget\n\nstruct PageState {\n    day: i32\n}\n\nfn build_page(s: &PageState): Widget {\n    return Widget::date_picker_day(150.0f32, 32.0f32, s.day)\n}\n\nfn on_day_change(s: &mut PageState, day: i32) {\n    s.day = day\n}\n" }
+    return GalleryItem { id: "date_picker", name: "日期选择", desc: "选择单个日期的输入控件。", code: code```
+        use lxui::widget::Widget
+
+        struct PageState {
+            day: i32
+        }
+
+        fn build_page(s: &PageState): Widget {
+            return Widget::date_picker_day(150.0f32, 32.0f32, s.day)
+        }
+
+        fn on_day_change(s: &mut PageState, day: i32) {
+            s.day = day
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

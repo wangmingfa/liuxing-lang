@@ -8,7 +8,21 @@ use @preview_common::v2
 use @preview_common::control_visual
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "select", name: "下拉选择", desc: "从预设选项中选择一项。", code: "use lxui::widget::Widget\n\nstruct PageState {\n    model: str\n}\n\nfn build_page(s: &PageState): Widget {\n    return Widget::select_value(s.model, \"请选择模型\")\n}\n\nfn on_model_change(s: &mut PageState, model: str) {\n    s.model = model\n}\n" }
+    return GalleryItem { id: "select", name: "下拉选择", desc: "从预设选项中选择一项。", code: code```
+        use lxui::widget::Widget
+
+        struct PageState {
+            model: str
+        }
+
+        fn build_page(s: &PageState): Widget {
+            return Widget::select_value(s.model, "请选择模型")
+        }
+
+        fn on_model_change(s: &mut PageState, model: str) {
+            s.model = model
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {
@@ -17,5 +31,7 @@ pub fn preview(t: &Theme, s: &GalleryState): Widget {
     opts.push("GPT-4o")
     opts.push("Claude")
     let w = control_visual(Widget::select_value(opts[s.ui_i0 as usize], "请选择模型").w_fill(), 62401u64, s).key(62401u64)
-    return Widget::container(Style::column().w(260.0f32).gap(6.0f32), v2(w, Widget::text(Style::default(), "点击循环切换选项", 12.0f32, c_muted())))
+    return Widget::container(Style::column()
+            .w(260.0f32)
+            .gap(6.0f32), v2(w, Widget::text(Style::default(), "点击循环切换选项", 12.0f32, c_muted())))
 }

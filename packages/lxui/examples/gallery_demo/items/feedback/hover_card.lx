@@ -10,7 +10,20 @@ use @preview_common::fixed_w
 use @preview_common::state_button
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "hover_card", name: "悬停卡片", desc: "悬停触发的信息卡片面板。", code: "use lxui::dsl::hover_card\nuse lxui::dsl::text\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<hover-card>\n  <text>悬停卡片内容</text>\n</hover-card>`)\n}\n" }
+    return GalleryItem { id: "hover_card", name: "悬停卡片", desc: "悬停触发的信息卡片面板。", code: code```
+        use lxui::dsl::hover_card
+        use lxui::dsl::text
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        fn build_page(): Widget {
+            return single(ui`
+                <hover-card>
+                    <text>悬停卡片内容</text>
+                </hover-card>
+            `)
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

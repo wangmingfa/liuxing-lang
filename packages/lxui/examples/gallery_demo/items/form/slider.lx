@@ -7,7 +7,32 @@ use @palette::c_text
 use @preview_common::v2
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "slider", name: "滑块", desc: "在 0..max 范围内拖动选择数值。", code: "use lxui::dsl::slider\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nstruct PageState {\n    volume: f32\n}\n\nfn build_page(s: &PageState): Widget {\n    return single(ui`<slider value=\"${s.volume}\" max=\"100\" w=\"300\"/>`)\n}\n\n// 按下或拖动滑块后，把轨道位置换算出的新值写回 state.volume。\nfn set_volume(s: &mut PageState, value: f32) {\n    if value < 0.0f32 {\n        s.volume = 0.0f32\n    } else if value > 100.0f32 {\n        s.volume = 100.0f32\n    } else {\n        s.volume = value\n    }\n}\n" }
+    return GalleryItem { id: "slider", name: "滑块", desc: "在 0..max 范围内拖动选择数值。", code: code```
+        use lxui::dsl::slider
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        struct PageState {
+            volume: f32
+        }
+
+        fn build_page(s: &PageState): Widget {
+            return single(ui`
+                <slider value="${s.volume}" max="100" w="300"/>
+            `)
+        }
+
+        // 按下或拖动滑块后，把轨道位置换算出的新值写回 state.volume。
+        fn set_volume(s: &mut PageState, value: f32) {
+            if value < 0.0f32 {
+                s.volume = 0.0f32
+            } else if value > 100.0f32 {
+                s.volume = 100.0f32
+            } else {
+                s.volume = value
+            }
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

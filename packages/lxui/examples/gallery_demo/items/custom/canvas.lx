@@ -11,7 +11,30 @@ use @preview_common::v2
 use @preview_common::paint_canvas_demo
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "canvas", name: "画布", desc: "自由绘制区域，通过 on_paint 回调绘制内容。", code: "use lxui::color::Color\nuse lxui::dsl::canvas\nuse lxui::dsl::single\nuse lxui::paint::painter_clear_queue\nuse lxui::paint::painter_draw_line\nuse lxui::paint::painter_draw_text\nuse lxui::paint::painter_fill_rect\nuse lxui::widget::Widget\n\nfn paint_demo() {\n    painter_clear_queue()\n    painter_fill_rect(0.0f32, 0.0f32, 220.0f32, 130.0f32, Color::hex(0xf0f7f3))\n    painter_fill_rect(18.0f32, 22.0f32, 78.0f32, 52.0f32, Color::hex(0x18a058))\n    painter_draw_line(18.0f32, 96.0f32, 198.0f32, 96.0f32, 2.0f32, Color::hex(0x18a058))\n    painter_draw_text(18.0f32, 104.0f32, \"Canvas 自绘\", 12.0f32, Color::hex(0x1f2225))\n}\n\nfn build_page(): Widget {\n    return single(ui`<canvas w=\"220\" h=\"130\" on_paint=\"${paint_demo}\"/>`)\n}\n" }
+    return GalleryItem { id: "canvas", name: "画布", desc: "自由绘制区域，通过 on_paint 回调绘制内容。", code: code```
+        use lxui::color::Color
+        use lxui::dsl::canvas
+        use lxui::dsl::single
+        use lxui::paint::painter_clear_queue
+        use lxui::paint::painter_draw_line
+        use lxui::paint::painter_draw_text
+        use lxui::paint::painter_fill_rect
+        use lxui::widget::Widget
+
+        fn paint_demo() {
+            painter_clear_queue()
+            painter_fill_rect(0.0f32, 0.0f32, 220.0f32, 130.0f32, Color::hex(0xf0f7f3))
+            painter_fill_rect(18.0f32, 22.0f32, 78.0f32, 52.0f32, Color::hex(0x18a058))
+            painter_draw_line(18.0f32, 96.0f32, 198.0f32, 96.0f32, 2.0f32, Color::hex(0x18a058))
+            painter_draw_text(18.0f32, 104.0f32, "Canvas 自绘", 12.0f32, Color::hex(0x1f2225))
+        }
+
+        fn build_page(): Widget {
+            return single(ui`
+                <canvas w="220" h="130" on_paint="${paint_demo}"/>
+            `)
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

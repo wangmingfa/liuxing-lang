@@ -8,7 +8,22 @@ use @preview_common::v3
 use @preview_common::step_row
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "steps", name: "步骤条", desc: "带左侧引导线的多步骤展示。", code: "use lxui::dsl::steps\nuse lxui::dsl::text\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<steps>\n  <text>选择组件</text>\n  <text>查看示例</text>\n  <text>复制代码</text>\n</steps>`)\n}\n" }
+    return GalleryItem { id: "steps", name: "步骤条", desc: "带左侧引导线的多步骤展示。", code: code```
+        use lxui::dsl::steps
+        use lxui::dsl::text
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        fn build_page(): Widget {
+            return single(ui`
+                <steps>
+                    <text>选择组件</text>
+                    <text>查看示例</text>
+                    <text>复制代码</text>
+                </steps>
+            `)
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

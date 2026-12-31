@@ -7,7 +7,17 @@ use @preview_common::fixed_w
 use @preview_common::state_button
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "tooltip", name: "文字提示", desc: "悬停时显示的深色文字提示气泡。", code: "use lxui::dsl::tooltip\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<tooltip content=\"这是提示文字\"/>`)\n}\n" }
+    return GalleryItem { id: "tooltip", name: "文字提示", desc: "悬停时显示的深色文字提示气泡。", code: code```
+        use lxui::dsl::tooltip
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        fn build_page(): Widget {
+            return single(ui`
+                <tooltip content="这是提示文字"/>
+            `)
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

@@ -9,10 +9,33 @@ use @palette::c_accent_soft
 use @preview_common::v2
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "boxed", name: "样式盒子", desc: "无子节点的样式块，适合做占位或背景。", code: "use lxui::color::Color\nuse lxui::dsl::boxed\nuse lxui::dsl::single\nuse lxui::style::Style\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    let box_style = Style::default().w(160.0f32).h(64.0f32).bg(Color::hex(0xe7f5ec)).rounded(8.0f32).border(1.0f32, Color::hex(0x18a058))\n    return single(ui`<boxed style=\"${box_style}\"/>`)\n}\n" }
+    return GalleryItem { id: "boxed", name: "样式盒子", desc: "无子节点的样式块，适合做占位或背景。", code: code```
+        use lxui::color::Color
+        use lxui::dsl::boxed
+        use lxui::dsl::single
+        use lxui::style::Style
+        use lxui::widget::Widget
+
+        fn build_page(): Widget {
+            let box_style = Style::default()
+                .w(160.0f32)
+                .h(64.0f32)
+                .bg(Color::hex(0xe7f5ec))
+                .rounded(8.0f32)
+                .border(1.0f32, Color::hex(0x18a058))
+            return single(ui`
+                <boxed style="${box_style}"/>
+            `)
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {
-    let b = Widget::boxed(Style::default().w(140.0f32).h(64.0f32).rounded(8.0f32).bg(c_accent_soft()).border(1.0f32, c_accent()))
+    let b = Widget::boxed(Style::default()
+            .w(140.0f32)
+            .h(64.0f32)
+            .rounded(8.0f32)
+            .bg(c_accent_soft())
+            .border(1.0f32, c_accent()))
     return Widget::row(14.0f32, 0.0f32, v2(b, Widget::text(Style::default(), "boxed：纯样式盒子", 13.0f32, c_muted())))
 }

@@ -7,7 +7,23 @@ use @palette::c_muted
 use @preview_common::v2
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "date_range_picker", name: "日期范围", desc: "选择起止日期区间。", code: "use lxui::widget::Widget\n\nstruct PageState {\n    start: i32\n    end: i32\n}\n\nfn build_page(s: &PageState): Widget {\n    return Widget::date_range_picker_range(240.0f32, 32.0f32, s.start, s.end)\n}\n\nfn on_range_change(s: &mut PageState, start: i32, end: i32) {\n    s.start = start\n    s.end = end\n}\n" }
+    return GalleryItem { id: "date_range_picker", name: "日期范围", desc: "选择起止日期区间。", code: code```
+        use lxui::widget::Widget
+
+        struct PageState {
+            start: i32
+            end: i32
+        }
+
+        fn build_page(s: &PageState): Widget {
+            return Widget::date_range_picker_range(240.0f32, 32.0f32, s.start, s.end)
+        }
+
+        fn on_range_change(s: &mut PageState, start: i32, end: i32) {
+            s.start = start
+            s.end = end
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

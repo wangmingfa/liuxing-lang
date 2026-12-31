@@ -6,7 +6,17 @@ use @preview_common::v1
 use @preview_common::with_size
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "menu_label", name: "菜单分组", desc: "菜单中的弱化分组标题。", code: "use lxui::dsl::menu_label\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<menu-label label=\"分组标题\"/>`)\n}\n" }
+    return GalleryItem { id: "menu_label", name: "菜单分组", desc: "菜单中的弱化分组标题。", code: code```
+        use lxui::dsl::menu_label
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        fn build_page(): Widget {
+            return single(ui`
+                <menu-label label="分组标题"/>
+            `)
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

@@ -9,7 +9,26 @@ use @preview_common::v2
 use @preview_common::control_visual
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "form", name: "表单", desc: "垂直排列表单字段的容器。", code: "use lxui::dsl::form\nuse lxui::dsl::field\nuse lxui::dsl::text_input\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<form>\n  <field label=\"用户名\">\n    <text-input placeholder=\"请输入用户名\"/>\n  </field>\n  <field label=\"邮箱\">\n    <text-input placeholder=\"name@example.com\"/>\n  </field>\n</form>`)\n}\n" }
+    return GalleryItem { id: "form", name: "表单", desc: "垂直排列表单字段的容器。", code: code```
+        use lxui::dsl::form
+        use lxui::dsl::field
+        use lxui::dsl::text_input
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        fn build_page(): Widget {
+            return single(ui`
+                <form>
+                    <field label="用户名">
+                        <text-input placeholder="请输入用户名"/>
+                    </field>
+                    <field label="邮箱">
+                        <text-input placeholder="name@example.com"/>
+                    </field>
+                </form>
+            `)
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

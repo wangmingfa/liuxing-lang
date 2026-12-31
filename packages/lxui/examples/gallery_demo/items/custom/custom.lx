@@ -14,12 +14,43 @@ use @preview_common::fixed_w
 use @preview_common::state_button
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "custom", name: "自定义控件", desc: "Widget 枚举之外的第三方自绘逃生舱。", code: "use lxui::color::Color\nuse lxui::dsl::custom\nuse lxui::dsl::single\nuse lxui::style::Style\nuse lxui::widget::Widget\n\nstruct PageState {\n    accent: bool\n}\n\nfn build_page(s: &PageState): Widget {\n    let bg = if s.accent { Color::hex(0xe7f5ec) } else { Color::white() }\n    let border = if s.accent { Color::hex(0x18a058) } else { Color::hex(0xefeff5) }\n    let custom_style = Style::default().w(180.0f32).h(72.0f32).rounded(10.0f32).bg(bg).border(1.0f32, border)\n    return single(ui`<custom key=\"63701\" revision=\"${if s.accent { 2u64 } else { 1u64 }}\" style=\"${custom_style}\"/>`)\n}\n\nfn toggle_accent(s: &mut PageState) {\n    s.accent = !s.accent\n}\n" }
+    return GalleryItem { id: "custom", name: "自定义控件", desc: "Widget 枚举之外的第三方自绘逃生舱。", code: code```
+        use lxui::color::Color
+        use lxui::dsl::custom
+        use lxui::dsl::single
+        use lxui::style::Style
+        use lxui::widget::Widget
+
+        struct PageState {
+            accent: bool
+        }
+
+        fn build_page(s: &PageState): Widget {
+            let bg = if s.accent { Color::hex(0xe7f5ec) } else { Color::white() }
+            let border = if s.accent { Color::hex(0x18a058) } else { Color::hex(0xefeff5) }
+            let custom_style = Style::default()
+                .w(180.0f32)
+                .h(72.0f32)
+                .rounded(10.0f32)
+                .bg(bg)
+                .border(1.0f32, border)
+            return single(ui`
+                <custom key="63701" revision="${if s.accent { 2u64 } else { 1u64 }}" style="${custom_style}"/>
+            `)
+        }
+
+        fn toggle_accent(s: &mut PageState) {
+            s.accent = !s.accent
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {
     let bgc = if s.ui_a { c_accent_soft() } else { c_white() }
     let bdc = if s.ui_a { c_accent() } else { c_line() }
-    let c = dsl_custom(key = 63701u64, revision = if s.ui_a { 2u64 } else { 1u64 }, w = 180.0f32, h = 72.0f32, style = Style::default().rounded(10.0f32).bg(bgc).border(1.0f32, bdc))
+    let c = dsl_custom(key = 63701u64, revision = if s.ui_a { 2u64 } else { 1u64 }, w = 180.0f32, h = 72.0f32, style = Style::default()
+            .rounded(10.0f32)
+            .bg(bgc)
+            .border(1.0f32, bdc))
     return Widget::row(12.0f32, 0.0f32, v3(c, Widget::text(Style::default(), "Custom 自绘逃生舱（点击切换状态）", 13.0f32, c_muted()), fixed_w(state_button(Widget::button("切换", "default"), 63701u64, s), 72.0f32)))
 }

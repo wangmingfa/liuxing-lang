@@ -10,7 +10,17 @@ use @preview_common::v5
 use @preview_common::page_chip
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "pagination", name: "分页", desc: "水平排列的页码按钮与页码统计。", code: "use lxui::dsl::text\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    let items = ui`<text>上一页</text><text>1</text><text>2</text><text>下一页</text>`\n    return Widget::pagination_pages(2u32, 8u32, items)\n}\n" }
+    return GalleryItem { id: "pagination", name: "分页", desc: "水平排列的页码按钮与页码统计。", code: code```
+        use lxui::dsl::text
+        use lxui::widget::Widget
+
+        fn build_page(): Widget {
+            let items = ui`
+                <text>上一页</text><text>1</text><text>2</text><text>下一页</text>
+            `
+            return Widget::pagination_pages(2u32, 8u32, items)
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

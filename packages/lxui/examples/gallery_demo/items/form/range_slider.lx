@@ -7,7 +7,27 @@ use @palette::c_text
 use @preview_common::v2
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "range_slider", name: "范围滑块", desc: "用两个端点选择一个数值区间。", code: "use lxui::dsl::range_slider\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nstruct PageState {\n    low: f32\n    high: f32\n}\n\nfn build_page(s: &PageState): Widget {\n    return single(ui`<range-slider min=\"${s.low}\" max=\"${s.high}\" w=\"300\"/>`)\n}\n\nfn set_range(s: &mut PageState, low: f32, high: f32) {\n    s.low = low\n    s.high = high\n}\n" }
+    return GalleryItem { id: "range_slider", name: "范围滑块", desc: "用两个端点选择一个数值区间。", code: code```
+        use lxui::dsl::range_slider
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        struct PageState {
+            low: f32
+            high: f32
+        }
+
+        fn build_page(s: &PageState): Widget {
+            return single(ui`
+                <range-slider min="${s.low}" max="${s.high}" w="300"/>
+            `)
+        }
+
+        fn set_range(s: &mut PageState, low: f32, high: f32) {
+            s.low = low
+            s.high = high
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

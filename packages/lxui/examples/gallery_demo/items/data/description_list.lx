@@ -10,10 +10,29 @@ use @preview_common::v3
 use @preview_common::desc_row
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "description_list", name: "描述列表", desc: "带分隔线的键值描述列表。", code: "use lxui::dsl::description_list\nuse lxui::dsl::row\nuse lxui::dsl::text\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<description-list>\n  <row gap=\"12\"><text>组件</text><text>Button</text></row>\n  <row gap=\"12\"><text>版本</text><text>0.1.0</text></row>\n</description-list>`)\n}\n" }
+    return GalleryItem { id: "description_list", name: "描述列表", desc: "带分隔线的键值描述列表。", code: code```
+        use lxui::dsl::description_list
+        use lxui::dsl::row
+        use lxui::dsl::text
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        fn build_page(): Widget {
+            return single(ui`
+                <description-list>
+                    <row gap="12"><text>组件</text><text>Button</text></row>
+                    <row gap="12"><text>版本</text><text>0.1.0</text></row>
+                </description-list>
+            `)
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {
     let d = Widget::description_list(v3(desc_row("组件", "Button"), desc_row("版本", "0.1.0"), desc_row("主题", "Light / Dark")))
-    return Widget::container(Style::column().w(360.0f32).bg(c_white()).rounded(8.0f32).border(1.0f32, c_line()), v1(d))
+    return Widget::container(Style::column()
+            .w(360.0f32)
+            .bg(c_white())
+            .rounded(8.0f32)
+            .border(1.0f32, c_line()), v1(d))
 }

@@ -378,6 +378,41 @@ impl Lexer<'_, '_> {
         self.bytes().get(self.pos + n).copied()
     }
 
+    /// fmt 会把长链式调用折成下一行以 `.method` 开头；当上一枚 token 能结束
+    /// 一个表达式时，这种换行视为链式调用的续行而不是语句分隔符。
+    fn leading_dot_chain_continues(&self) -> bool {
+        let prev_can_end_expr = matches!(
+            self.tokens.last().map(|t| &t.tok),
+            Some(
+                Tok::Ident(_)
+                    | Tok::SelfKw
+                    | Tok::True
+                    | Tok::False
+                    | Tok::RParen
+                    | Tok::RBracket
+                    | Tok::Question
+                    | Tok::Str(_)
+                    | Tok::Template { .. }
+                    | Tok::Char(_)
+                    | Tok::Byte(_)
+                    | Tok::Int { .. }
+                    | Tok::Float { .. }
+            )
+        );
+        if !prev_can_end_expr {
+            return false;
+        }
+        let bytes = self.bytes();
+        let mut i = self.pos;
+        while matches!(bytes.get(i), Some(b' ' | b'\t' | b'\r')) {
+            i += 1;
+        }
+        if bytes.get(i) != Some(&b'.') || bytes.get(i + 1) == Some(&b'.') {
+            return false;
+        }
+        matches!(bytes.get(i + 1), Some(b'a'..=b'z' | b'A'..=b'Z' | b'_'))
+    }
+
     fn bump(&mut self) -> Option<u8> {
         let b = self.peek()?;
         self.pos += 1;
@@ -404,7 +439,9 @@ impl Lexer<'_, '_> {
                     Some(b'\n') => {
                         let start = self.pos;
                         self.pos += 1;
-                        if !matches!(self.delims.last(), Some(b'(' | b'[')) {
+                        if !matches!(self.delims.last(), Some(b'(' | b'['))
+                            && !self.leading_dot_chain_continues()
+                        {
                             self.add(Tok::Newline, start);
                         }
                     }
@@ -1177,6 +1214,20 @@ mod tests {
         assert!(toks.iter().any(|t| t.tok == Tok::Mut));
         assert!(toks.iter().any(|t| t.tok == Tok::Newline));
         assert_eq!(toks.last().unwrap().tok, Tok::Eof);
+    }
+
+    #[test]
+    fn leading_dot_chain_suppresses_newline() {
+        // fmt 折行的前置点链式调用：上一行表达式后的换行不产生 Newline 分隔符
+        let (toks, diags) = lex_all("let x = foo()\n    .a()\nlet y = 1\n");
+        assert!(diags.is_empty(), "{diags:?}");
+        let newlines = toks.iter().filter(|t| t.tok == Tok::Newline).count();
+        assert_eq!(newlines, 2, "foo() 后的换行应被抑制：{toks:?}");
+        assert!(
+            toks.windows(2)
+                .all(|w| !(w[0].tok == Tok::Newline && w[1].tok == Tok::Dot)),
+            "Newline 后不应出现链式续行点号：{toks:?}"
+        );
     }
 
     #[test]

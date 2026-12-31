@@ -9,7 +9,22 @@ use @palette::c_blue
 use @palette::c_code
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "rich_spans", name: "多样式文本", desc: "用多个 span 组合粗体、代码与链接样式。", code: "use lxui::dsl::rich_spans\nuse lxui::dsl::span\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<rich-spans size=\"16\">\n  <span text=\"普通 \"/>\n  <span text=\"加粗\" bold/>\n  <span text=\"代码\" kind=\"code\"/>\n</rich-spans>`)\n}\n" }
+    return GalleryItem { id: "rich_spans", name: "多样式文本", desc: "用多个 span 组合粗体、代码与链接样式。", code: code```
+        use lxui::dsl::rich_spans
+        use lxui::dsl::span
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        fn build_page(): Widget {
+            return single(ui`
+                <rich-spans size="16">
+                    <span text="普通 "/>
+                    <span text="加粗" bold/>
+                    <span text="代码" kind="code"/>
+                </rich-spans>
+            `)
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

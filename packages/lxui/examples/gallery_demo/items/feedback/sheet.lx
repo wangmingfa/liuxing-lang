@@ -12,7 +12,36 @@ use @preview_common::fixed_w
 use @preview_common::state_button
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "sheet", name: "底部抽屉", desc: "从底部弹出的面板，顶部带抓取柄。", code: "use lxui::dsl::sheet\nuse lxui::dsl::container\nuse lxui::dsl::text\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nstruct PageState {\n    open: bool\n}\n\nfn build_page(s: &PageState): Widget {\n    if s.open {\n        return single(ui`<sheet>\n  <container p=\"16\">\n    <text>底部抽屉内容</text>\n  </container>\n</sheet>`)\n    }\n    return single(ui`<text>底部抽屉已关闭</text>`)\n}\n\nfn close_sheet(s: &mut PageState) {\n    s.open = false\n}\n" }
+    return GalleryItem { id: "sheet", name: "底部抽屉", desc: "从底部弹出的面板，顶部带抓取柄。", code: code```
+        use lxui::dsl::sheet
+        use lxui::dsl::container
+        use lxui::dsl::text
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        struct PageState {
+            open: bool
+        }
+
+        fn build_page(s: &PageState): Widget {
+            if s.open {
+                return single(ui`
+                    <sheet>
+                        <container p="16">
+                            <text>底部抽屉内容</text>
+                        </container>
+                    </sheet>
+                `)
+            }
+            return single(ui`
+                <text>底部抽屉已关闭</text>
+            `)
+        }
+
+        fn close_sheet(s: &mut PageState) {
+            s.open = false
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

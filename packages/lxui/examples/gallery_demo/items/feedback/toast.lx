@@ -7,7 +7,17 @@ use @preview_common::fixed_w
 use @preview_common::state_button
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "toast", name: "轻提示", desc: "深色圆角底的轻量消息提示。", code: "use lxui::dsl::toast\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<toast message=\"文件已保存\"/>`)\n}\n" }
+    return GalleryItem { id: "toast", name: "轻提示", desc: "深色圆角底的轻量消息提示。", code: code```
+        use lxui::dsl::toast
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        fn build_page(): Widget {
+            return single(ui`
+                <toast message="文件已保存"/>
+            `)
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

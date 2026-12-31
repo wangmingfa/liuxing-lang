@@ -11,7 +11,29 @@ use @preview_common::v2
 use @preview_common::paint_painter_demo
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "painter", name: "自绘画笔", desc: "使用 painter 命令队列绘制矢量图形与文字。", code: "use lxui::color::Color\nuse lxui::dsl::painter\nuse lxui::dsl::single\nuse lxui::paint::painter_clear_queue\nuse lxui::paint::painter_draw_text\nuse lxui::paint::painter_fill_rect\nuse lxui::widget::Widget\n\nfn paint_demo() {\n    painter_clear_queue()\n    painter_fill_rect(0.0f32, 0.0f32, 220.0f32, 130.0f32, Color::hex(0xf3f7ff))\n    painter_fill_rect(20.0f32, 22.0f32, 180.0f32, 18.0f32, Color::hex(0xbfd8ff))\n    painter_fill_rect(20.0f32, 50.0f32, 120.0f32, 18.0f32, Color::hex(0x2080f0))\n    painter_draw_text(20.0f32, 104.0f32, \"Painter 命令队列\", 12.0f32, Color::hex(0x1f2225))\n}\n\nfn build_page(): Widget {\n    return single(ui`<painter w=\"220\" h=\"130\" on_paint=\"${paint_demo}\"/>`)\n}\n" }
+    return GalleryItem { id: "painter", name: "自绘画笔", desc: "使用 painter 命令队列绘制矢量图形与文字。", code: code```
+        use lxui::color::Color
+        use lxui::dsl::painter
+        use lxui::dsl::single
+        use lxui::paint::painter_clear_queue
+        use lxui::paint::painter_draw_text
+        use lxui::paint::painter_fill_rect
+        use lxui::widget::Widget
+
+        fn paint_demo() {
+            painter_clear_queue()
+            painter_fill_rect(0.0f32, 0.0f32, 220.0f32, 130.0f32, Color::hex(0xf3f7ff))
+            painter_fill_rect(20.0f32, 22.0f32, 180.0f32, 18.0f32, Color::hex(0xbfd8ff))
+            painter_fill_rect(20.0f32, 50.0f32, 120.0f32, 18.0f32, Color::hex(0x2080f0))
+            painter_draw_text(20.0f32, 104.0f32, "Painter 命令队列", 12.0f32, Color::hex(0x1f2225))
+        }
+
+        fn build_page(): Widget {
+            return single(ui`
+                <painter w="220" h="130" on_paint="${paint_demo}"/>
+            `)
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

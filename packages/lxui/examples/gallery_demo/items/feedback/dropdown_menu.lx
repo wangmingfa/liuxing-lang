@@ -6,7 +6,24 @@ use @preview_common::v4
 use @preview_common::with_size
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "dropdown_menu", name: "下拉菜单", desc: "由按钮触发的下拉操作面板。", code: "use lxui::dsl::dropdown_menu\nuse lxui::dsl::menu_item\nuse lxui::dsl::menu_separator\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<dropdown-menu>\n  <menu-item label=\"编辑\"/>\n  <menu-item label=\"复制\"/>\n  <menu-separator/>\n  <menu-item label=\"删除\"/>\n</dropdown-menu>`)\n}\n" }
+    return GalleryItem { id: "dropdown_menu", name: "下拉菜单", desc: "由按钮触发的下拉操作面板。", code: code```
+        use lxui::dsl::dropdown_menu
+        use lxui::dsl::menu_item
+        use lxui::dsl::menu_separator
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        fn build_page(): Widget {
+            return single(ui`
+                <dropdown-menu>
+                    <menu-item label="编辑"/>
+                    <menu-item label="复制"/>
+                    <menu-separator/>
+                    <menu-item label="删除"/>
+                </dropdown-menu>
+            `)
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

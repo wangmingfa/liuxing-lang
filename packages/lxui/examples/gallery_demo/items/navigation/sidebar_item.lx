@@ -7,7 +7,21 @@ use @preview_common::v3
 use @preview_common::control_visual
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "sidebar_item", name: "侧栏项", desc: "侧边导航中的单个条目，支持选中态。", code: "use lxui::dsl::column\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    let active = Widget::sidebar_item_active(\"组件\")\n    let normal = Widget::sidebar_item(\"主题\")\n    return single(ui`<column gap=\"4\">\n  ...${[active, normal]}\n</column>`)\n}\n" }
+    return GalleryItem { id: "sidebar_item", name: "侧栏项", desc: "侧边导航中的单个条目，支持选中态。", code: code```
+        use lxui::dsl::column
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        fn build_page(): Widget {
+            let active = Widget::sidebar_item_active("组件")
+            let normal = Widget::sidebar_item("主题")
+            return single(ui`
+                <column gap="4">
+                                  ...${[active, normal]}
+                </column>
+            `)
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

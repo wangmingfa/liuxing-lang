@@ -9,7 +9,22 @@ use @preview_common::v3
 use @preview_common::demo_menu_nodes
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "menu_bar", name: "菜单栏", desc: "水平排列的应用菜单栏。", code: "use lxui::submenu::MenuNode\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    let mut file_items: Vec<MenuNode> = Vec::new()\n    file_items.push(MenuNode { label: \"打开\", enabled: true, checked: false, submenu: false, children: Vec::new() })\n    file_items.push(MenuNode { label: \"退出\", enabled: true, checked: false, submenu: false, children: Vec::new() })\n    let mut edit_items: Vec<MenuNode> = Vec::new()\n    edit_items.push(MenuNode { label: \"复制\", enabled: true, checked: false, submenu: false, children: Vec::new() })\n    let mut titles: Vec<Widget> = Vec::new()\n    titles.push(Widget::menu_title(\"文件\", file_items))\n    titles.push(Widget::menu_title(\"编辑\", edit_items))\n    return Widget::menu_bar(titles)\n}\n" }
+    return GalleryItem { id: "menu_bar", name: "菜单栏", desc: "水平排列的应用菜单栏。", code: code```
+        use lxui::submenu::MenuNode
+        use lxui::widget::Widget
+
+        fn build_page(): Widget {
+            let mut file_items: Vec<MenuNode> = Vec::new()
+            file_items.push(MenuNode { label: "打开", enabled: true, checked: false, submenu: false, children: Vec::new() })
+            file_items.push(MenuNode { label: "退出", enabled: true, checked: false, submenu: false, children: Vec::new() })
+            let mut edit_items: Vec<MenuNode> = Vec::new()
+            edit_items.push(MenuNode { label: "复制", enabled: true, checked: false, submenu: false, children: Vec::new() })
+            let mut titles: Vec<Widget> = Vec::new()
+            titles.push(Widget::menu_title("文件", file_items))
+            titles.push(Widget::menu_title("编辑", edit_items))
+            return Widget::menu_bar(titles)
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {
@@ -17,5 +32,7 @@ pub fn preview(t: &Theme, s: &GalleryState): Widget {
     let b = Widget::menu_title("编辑", demo_menu_nodes()).key(63321u64)
     let c = Widget::menu_title("帮助", demo_menu_nodes()).key(63322u64)
     let bar = Widget::menu_bar(v3(a, b, c))
-    return Widget::container(Style::column().w(360.0f32).gap(6.0f32), v2(bar, Widget::text(Style::default(), "点击菜单标题查看反馈", 12.0f32, c_muted())))
+    return Widget::container(Style::column()
+            .w(360.0f32)
+            .gap(6.0f32), v2(bar, Widget::text(Style::default(), "点击菜单标题查看反馈", 12.0f32, c_muted())))
 }

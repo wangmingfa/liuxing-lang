@@ -11,7 +11,26 @@ use @preview_common::table_row
 use @preview_common::control_visual
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "table", name: "表格", desc: "带外框与行分隔线的表格容器。", code: "use lxui::dsl::table\nuse lxui::dsl::text\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    let file_col = Widget::table_column_titled(\"文件名\", ui`<text>main.lx</text>`)\n    let type_col = Widget::table_column_titled(\"类型\", ui`<text>LX</text>`)\n    return single(ui`<table>\n  ...${[file_col, type_col]}\n</table>`)\n}\n" }
+    return GalleryItem { id: "table", name: "表格", desc: "带外框与行分隔线的表格容器。", code: code```
+        use lxui::dsl::table
+        use lxui::dsl::text
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        fn build_page(): Widget {
+            let file_col = Widget::table_column_titled("文件名", ui`
+                <text>main.lx</text>
+            `)
+            let type_col = Widget::table_column_titled("类型", ui`
+                <text>LX</text>
+            `)
+            return single(ui`
+                <table>
+                                  ...${[file_col, type_col]}
+                </table>
+            `)
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {
@@ -20,5 +39,8 @@ pub fn preview(t: &Theme, s: &GalleryState): Widget {
     let r1 = control_visual(table_row("README.md", "MD", "3.4 KB", s.ui_i0 == 1i64), 62922u64, s).key(62922u64)
     let r2 = control_visual(table_row("lx.toml", "TOML", "256 B", s.ui_i0 == 2i64), 62923u64, s).key(62923u64)
     let t = Widget::table(v4(h0, r0, r1, r2))
-    return Widget::container(Style::column().w(420.0f32).gap(4.0f32).bg(c_white()), v2(t, Widget::text(Style::default(), "点击表行切换选中", 12.0f32, c_muted())))
+    return Widget::container(Style::column()
+            .w(420.0f32)
+            .gap(4.0f32)
+            .bg(c_white()), v2(t, Widget::text(Style::default(), "点击表行切换选中", 12.0f32, c_muted())))
 }

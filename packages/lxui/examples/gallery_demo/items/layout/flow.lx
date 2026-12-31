@@ -14,7 +14,22 @@ use @preview_common::v1
 use @preview_common::chip
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "flow", name: "流式布局", desc: "子节点按可用宽度自动换行。", code: "use lxui::dsl::flow\nuse lxui::dsl::button\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<flow gap=\"8\">\n  <button label=\"标签一\"/>\n  <button label=\"标签二\"/>\n  <button label=\"标签三\"/>\n</flow>`)\n}\n" }
+    return GalleryItem { id: "flow", name: "流式布局", desc: "子节点按可用宽度自动换行。", code: code```
+        use lxui::dsl::flow
+        use lxui::dsl::button
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        fn build_page(): Widget {
+            return single(ui`
+                <flow gap="8">
+                    <button label="标签一"/>
+                    <button label="标签二"/>
+                    <button label="标签三"/>
+                </flow>
+            `)
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

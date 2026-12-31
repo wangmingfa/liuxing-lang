@@ -6,7 +6,19 @@ use @model::GalleryState
 use @palette::c_text
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "text", name: "文本", desc: "基础文本节点，支持字号、颜色、字重与字体族。", code: "use lxui::color::Color\nuse lxui::dsl::text\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    let color = Color::hex(0x333639)\n    return single(ui`<text size=\"14\" text_color=\"${color}\">普通文本 Text</text>`)\n}\n" }
+    return GalleryItem { id: "text", name: "文本", desc: "基础文本节点，支持字号、颜色、字重与字体族。", code: code```
+        use lxui::color::Color
+        use lxui::dsl::text
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        fn build_page(): Widget {
+            let color = Color::hex(0x333639)
+            return single(ui`
+                <text size="14" text_color="${color}">普通文本 Text</text>
+            `)
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

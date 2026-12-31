@@ -11,7 +11,21 @@ use @preview_common::v3
 use @preview_common::chip
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "row", name: "行布局", desc: "水平排列子节点，支持间距与对齐。", code: "use lxui::dsl::row\nuse lxui::dsl::badge\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<row gap=\"8\">\n  <badge>A</badge>\n  <badge>B</badge>\n</row>`)\n}\n" }
+    return GalleryItem { id: "row", name: "行布局", desc: "水平排列子节点，支持间距与对齐。", code: code```
+        use lxui::dsl::row
+        use lxui::dsl::badge
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        fn build_page(): Widget {
+            return single(ui`
+                <row gap="8">
+                    <badge>A</badge>
+                    <badge>B</badge>
+                </row>
+            `)
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

@@ -7,7 +7,21 @@ use @palette::c_muted
 use @preview_common::v2
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "calendar", name: "日历", desc: "月历网格，可选中某一天。", code: "use lxui::widget::Widget\n\nstruct PageState {\n    selected: i32\n}\n\nfn build_page(s: &PageState): Widget {\n    return Widget::calendar_selected(280.0f32, 210.0f32, s.selected)\n}\n\nfn on_select_day(s: &mut PageState, day: i32) {\n    s.selected = day\n}\n" }
+    return GalleryItem { id: "calendar", name: "日历", desc: "月历网格，可选中某一天。", code: code```
+        use lxui::widget::Widget
+
+        struct PageState {
+            selected: i32
+        }
+
+        fn build_page(s: &PageState): Widget {
+            return Widget::calendar_selected(280.0f32, 210.0f32, s.selected)
+        }
+
+        fn on_select_day(s: &mut PageState, day: i32) {
+            s.selected = day
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

@@ -8,7 +8,33 @@ use @preview_common::v3
 use @preview_common::state_button
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "toggle_group", name: "按钮组", desc: "多个切换按钮共用一个外框与分隔线。", code: "use lxui::dsl::toggle_group\nuse lxui::dsl::toggle\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nstruct PageState {\n    selected: i64\n}\n\nfn build_page(s: &PageState): Widget {\n    let left_on = s.selected == 0i64\n    let middle_on = s.selected == 1i64\n    let right_on = s.selected == 2i64\n    return single(ui`<toggle-group>\n  <toggle on=\"${left_on}\" label=\"左\"/>\n  <toggle on=\"${middle_on}\" label=\"中\"/>\n  <toggle on=\"${right_on}\" label=\"右\"/>\n</toggle-group>`)\n}\n\nfn select_item(s: &mut PageState, index: i64) {\n    s.selected = index\n}\n" }
+    return GalleryItem { id: "toggle_group", name: "按钮组", desc: "多个切换按钮共用一个外框与分隔线。", code: code```
+        use lxui::dsl::toggle_group
+        use lxui::dsl::toggle
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        struct PageState {
+            selected: i64
+        }
+
+        fn build_page(s: &PageState): Widget {
+            let left_on = s.selected == 0i64
+            let middle_on = s.selected == 1i64
+            let right_on = s.selected == 2i64
+            return single(ui`
+                <toggle-group>
+                    <toggle on="${left_on}" label="左"/>
+                    <toggle on="${middle_on}" label="中"/>
+                    <toggle on="${right_on}" label="右"/>
+                </toggle-group>
+            `)
+        }
+
+        fn select_item(s: &mut PageState, index: i64) {
+            s.selected = index
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

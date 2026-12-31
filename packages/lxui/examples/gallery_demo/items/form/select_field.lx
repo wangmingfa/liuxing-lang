@@ -14,7 +14,26 @@ use @preview_common::v2
 use @preview_common::control_visual
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "select_field", name: "选择字段", desc: "可配置样式的选择字段，支持打开/禁用态。", code: "use lxui::dsl::select_field\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nstruct PageState {\n    label: str\n    open: bool\n}\n\nfn build_page(s: &PageState): Widget {\n    return single(ui`<select-field label=\"${s.label}\" placeholder=\"请选择\" hovered open=\"${s.open}\"/>`)\n}\n\nfn set_open(s: &mut PageState, open: bool) {\n    s.open = open\n}\n" }
+    return GalleryItem { id: "select_field", name: "选择字段", desc: "可配置样式的选择字段，支持打开/禁用态。", code: code```
+        use lxui::dsl::select_field
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        struct PageState {
+            label: str
+            open: bool
+        }
+
+        fn build_page(s: &PageState): Widget {
+            return single(ui`
+                <select-field label="${s.label}" placeholder="请选择" hovered open="${s.open}"/>
+            `)
+        }
+
+        fn set_open(s: &mut PageState, open: bool) {
+            s.open = open
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {
@@ -33,5 +52,7 @@ pub fn preview(t: &Theme, s: &GalleryState): Widget {
     opts.push("浅色")
     opts.push("深色")
     let w = control_visual(select_field(&cfg, opts[s.ui_i0 as usize], "请选择", false, s.btn_hover_key == 62402u64, false, false), 62402u64, s).key(62402u64)
-    return Widget::container(Style::column().w(280.0f32).gap(6.0f32), v2(w, Widget::text(Style::default(), "点击循环切换选项", 12.0f32, c_muted())))
+    return Widget::container(Style::column()
+            .w(280.0f32)
+            .gap(6.0f32), v2(w, Widget::text(Style::default(), "点击循环切换选项", 12.0f32, c_muted())))
 }

@@ -8,7 +8,23 @@ use @palette::c_accent
 use @palette::c_accent_soft
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "span", name: "富文本片段", desc: "富文本中的行内片段，可设置颜色、粗体与背景。", code: "use lxui::color::Color\nuse lxui::dsl::rich_spans\nuse lxui::dsl::span\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    let bg = Color::hex(0xe7f5ec)\n    let fg = Color::hex(0x18a058)\n    return single(ui`<rich-spans>\n  <span text=\"行内标签\" background=\"${bg}\" color=\"${fg}\"/>\n</rich-spans>`)\n}\n" }
+    return GalleryItem { id: "span", name: "富文本片段", desc: "富文本中的行内片段，可设置颜色、粗体与背景。", code: code```
+        use lxui::color::Color
+        use lxui::dsl::rich_spans
+        use lxui::dsl::span
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        fn build_page(): Widget {
+            let bg = Color::hex(0xe7f5ec)
+            let fg = Color::hex(0x18a058)
+            return single(ui`
+                <rich-spans>
+                    <span text="行内标签" background="${bg}" color="${fg}"/>
+                </rich-spans>
+            `)
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

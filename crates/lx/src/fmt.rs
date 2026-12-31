@@ -71,7 +71,10 @@ fn format_code_dsl_blocks(src: &str, cfg: &DslConfig) -> Option<String> {
     }
     let mut out = src.to_string();
     for (start, end, raw) in blocks.into_iter().rev() {
-        let Some(inner) = format_with_dsl(&raw, cfg) else {
+        // 围栏内文本通常已带有外层缩进；先去掉公共缩进/首尾空行再递归格式化，
+        // 否则每轮都会把已带缩进的模板再次当基线缩进，导致 fmt 不幂等。
+        let dedented = dedent_code_source(&raw);
+        let Some(inner) = format_with_dsl(&dedented, cfg) else {
             continue;
         };
         let slice = &src[start..end];
@@ -116,6 +119,45 @@ fn format_code_dsl_blocks(src: &str, cfg: &DslConfig) -> Option<String> {
         out.replace_range(start..end, &replacement);
     }
     Some(out)
+}
+
+fn dedent_code_source(raw: &str) -> String {
+    let mut lines: Vec<&str> = raw
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .collect();
+    while lines.first().is_some_and(|l| l.trim().is_empty()) {
+        lines.remove(0);
+    }
+    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+        lines.pop();
+    }
+    let mut common: Option<&str> = None;
+    for l in &lines {
+        if l.trim().is_empty() {
+            continue;
+        }
+        let ws_len = l.len() - l.trim_start_matches([' ', '\t']).len();
+        let ws = &l[..ws_len];
+        common = Some(match common {
+            None => ws,
+            Some(c) => {
+                let n = c
+                    .as_bytes()
+                    .iter()
+                    .zip(ws.as_bytes())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                &c[..n]
+            }
+        });
+    }
+    let indent = common.unwrap_or("");
+    lines
+        .iter()
+        .map(|l| l.strip_prefix(indent).unwrap_or(l))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn format_core(src: &str, cfg: &DslConfig) -> Option<String> {

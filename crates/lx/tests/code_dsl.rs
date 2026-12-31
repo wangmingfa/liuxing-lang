@@ -173,6 +173,29 @@ return a+b
 }
 
 #[test]
+fn fmt_code_block_with_nested_ui_spread_is_idempotent() {
+    let src = r#"fn main() {
+    let s = code```
+fn demo(): Widget {
+    return single(ui`
+        <column>
+            ...${[a()]}
+        </column>
+    `)
+}
+```
+    println(s)
+}
+"#;
+    let first = fmt_file("fmt_spread_once", None, src);
+    let second = fmt_file("fmt_spread_twice", None, &first);
+    assert_eq!(
+        first, second,
+        "嵌套 ui 模板的 code 块格式化应幂等：\n{first}"
+    );
+}
+
+#[test]
 fn custom_code_dsl_inherits_code_base() {
     let cfg = r#"[[dsl]]
 prefix = "snip"

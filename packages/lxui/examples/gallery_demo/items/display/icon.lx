@@ -9,7 +9,21 @@ use @palette::c_blue
 use @preview_common::v6
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "icon", name: "图标", desc: "内置线性图标，可按尺寸与颜色渲染。", code: "use lxui::dsl::row\nuse lxui::dsl::icon\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<row gap=\"8\">\n  <icon src=\"search\" size=\"18\"/>\n  <icon src=\"settings\" size=\"18\"/>\n</row>`)\n}\n" }
+    return GalleryItem { id: "icon", name: "图标", desc: "内置线性图标，可按尺寸与颜色渲染。", code: code```
+        use lxui::dsl::row
+        use lxui::dsl::icon
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        fn build_page(): Widget {
+            return single(ui`
+                <row gap="8">
+                    <icon src="search" size="18"/>
+                    <icon src="settings" size="18"/>
+                </row>
+            `)
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

@@ -7,7 +7,22 @@ use @palette::c_muted
 use @preview_common::v4
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "spinner", name: "加载中", desc: "旋转加载指示器，支持不同尺寸。", code: "use lxui::dsl::row\nuse lxui::dsl::spinner\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<row gap=\"14\">\n  <spinner size=\"16\"/>\n  <spinner size=\"24\"/>\n  <spinner size=\"32\"/>\n</row>`)\n}\n" }
+    return GalleryItem { id: "spinner", name: "加载中", desc: "旋转加载指示器，支持不同尺寸。", code: code```
+        use lxui::dsl::row
+        use lxui::dsl::spinner
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        fn build_page(): Widget {
+            return single(ui`
+                <row gap="14">
+                    <spinner size="16"/>
+                    <spinner size="24"/>
+                    <spinner size="32"/>
+                </row>
+            `)
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

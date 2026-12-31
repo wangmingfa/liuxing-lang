@@ -7,7 +7,26 @@ use @palette::c_muted
 use @preview_common::v2
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "progress", name: "进度条", desc: "按 value/max 显示任务进度。", code: "use lxui::dsl::progress\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nstruct PageState {\n    progress: f32\n}\n\nfn build_page(s: &PageState): Widget {\n    return single(ui`<progress value=\"${s.progress}\" max=\"100\" w=\"300\"/>`)\n}\n\n// 点击或任务更新后写入新进度，再由宿主重建页面。\nfn on_progress(s: &mut PageState, value: f32) {\n    s.progress = value\n}\n" }
+    return GalleryItem { id: "progress", name: "进度条", desc: "按 value/max 显示任务进度。", code: code```
+        use lxui::dsl::progress
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        struct PageState {
+            progress: f32
+        }
+
+        fn build_page(s: &PageState): Widget {
+            return single(ui`
+                <progress value="${s.progress}" max="100" w="300"/>
+            `)
+        }
+
+        // 点击或任务更新后写入新进度，再由宿主重建页面。
+        fn on_progress(s: &mut PageState, value: f32) {
+            s.progress = value
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

@@ -7,7 +7,17 @@ use @palette::c_text
 use @preview_common::v1
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "rich_text", name: "富文本", desc: "按字符数折行的基础富文本展示。", code: "use lxui::dsl::rich_text\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<rich-text max_chars=\"24\">这是一段会自动换行的富文本内容。</rich-text>`)\n}\n" }
+    return GalleryItem { id: "rich_text", name: "富文本", desc: "按字符数折行的基础富文本展示。", code: code```
+        use lxui::dsl::rich_text
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        fn build_page(): Widget {
+            return single(ui`
+                <rich-text max_chars="24">这是一段会自动换行的富文本内容。</rich-text>
+            `)
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

@@ -5,7 +5,17 @@ use @model::GalleryState
 use @palette::c_text
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "heading", name: "大标题", desc: "页面或区块的大号标题。", code: "use lxui::dsl::heading\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<heading size=\"22\">Heading 标题</heading>`)\n}\n" }
+    return GalleryItem { id: "heading", name: "大标题", desc: "页面或区块的大号标题。", code: code```
+        use lxui::dsl::heading
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        fn build_page(): Widget {
+            return single(ui`
+                <heading size="22">Heading 标题</heading>
+            `)
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

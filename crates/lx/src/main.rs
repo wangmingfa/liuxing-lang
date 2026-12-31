@@ -691,7 +691,7 @@ impl CheckCache {
         extra: &str,
     ) -> String {
         let mut h = Fnv64::new();
-        h.feed_str("lx-check-cache-v3");
+        h.feed_str("lx-check-cache-v4");
         h.feed_str(&self.binary_id);
         h.feed_str(path); // 诊断里带的路径文本
         h.feed_str(raw);

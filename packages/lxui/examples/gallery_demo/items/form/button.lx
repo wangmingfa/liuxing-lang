@@ -9,12 +9,44 @@ use @preview_common::fixed_w
 use @preview_common::state_button
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "button", name: "按钮", desc: "主要/成功/警告/危险/信息语义色，次级/三级/四级浅色填充，幽灵/文本/虚线外观，支持尺寸、图标、禁用、加载态与悬停/聚焦/按下反馈。", code: "use lxui::dsl::column\nuse lxui::dsl::row\nuse lxui::dsl::button\nuse lxui::dsl::text\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nlet mut count = 0i64\n\nfn on_primary_click() {\n    count = count + 1i64\n}\n\nfn build_page(): Widget {\n    let primary = Widget::button(\"主要\", \"primary\").on_click(on_primary_click)\n    return single(ui`<column gap=\"8\">\n  <row gap=\"8\">\n    ...${[primary]}\n    <button label=\"默认\" variant=\"default\"/>\n    <button label=\"成功\" variant=\"success\"/>\n    <button label=\"警告\" variant=\"warning\"/>\n    <button label=\"危险\" variant=\"danger\"/>\n  </row>\n  <text>主要按钮已点击 ${count} 次</text>\n</column>`)\n}\n" }
+    return GalleryItem { id: "button", name: "按钮", desc: "主要/成功/警告/危险/信息语义色，次级/三级/四级浅色填充，幽灵/文本/虚线外观，支持尺寸、图标、禁用、加载态与悬停/聚焦/按下反馈。", code: code```
+        use lxui::dsl::column
+        use lxui::dsl::row
+        use lxui::dsl::button
+        use lxui::dsl::text
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        let mut count = 0i64
+
+        fn on_primary_click() {
+            count = count + 1i64
+        }
+
+        fn build_page(): Widget {
+            let primary = Widget::button("主要", "primary").on_click(on_primary_click)
+            return single(ui`
+                <column gap="8">
+                    <row gap="8">
+                                    ...${[primary]}
+                        <button label="默认" variant="default"/>
+                        <button label="成功" variant="success"/>
+                        <button label="警告" variant="warning"/>
+                        <button label="危险" variant="danger"/>
+                    </row>
+                    <text>主要按钮已点击 ${count} 次</text>
+                </column>
+            `)
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {
     // 语义类型：default/primary/success/warning/danger/info
-    let r1 = Widget::container(Style::row().w_fill().gap(8.0f32).items_center(), v6(
+    let r1 = Widget::container(Style::row()
+            .w_fill()
+            .gap(8.0f32)
+            .items_center(), v6(
             fixed_w(state_button(Widget::button("主要", "primary"), 61501u64, s), 76.0f32),
             fixed_w(state_button(Widget::button("默认", "default"), 61502u64, s), 76.0f32),
             fixed_w(state_button(Widget::button("成功", "success"), 61503u64, s), 76.0f32),
@@ -23,10 +55,19 @@ pub fn preview(t: &Theme, s: &GalleryState): Widget {
             fixed_w(state_button(Widget::button("信息", "info"), 61506u64, s), 76.0f32)
         ))
     // 强调级别与外观：secondary/tertiary/quaternary/ghost/text/dashed
-    let r2 = Widget::container(Style::row().w_fill().gap(8.0f32).items_center(), v6(
-            fixed_w(state_button(Widget::button("次级", "primary").small().button_secondary(), 61511u64, s), 76.0f32),
-            fixed_w(state_button(Widget::button("三级", "primary").small().button_tertiary(), 61512u64, s), 76.0f32),
-            fixed_w(state_button(Widget::button("四级", "primary").small().button_quaternary(), 61513u64, s), 76.0f32),
+    let r2 = Widget::container(Style::row()
+            .w_fill()
+            .gap(8.0f32)
+            .items_center(), v6(
+            fixed_w(state_button(Widget::button("次级", "primary")
+                        .small()
+                        .button_secondary(), 61511u64, s), 76.0f32),
+            fixed_w(state_button(Widget::button("三级", "primary")
+                        .small()
+                        .button_tertiary(), 61512u64, s), 76.0f32),
+            fixed_w(state_button(Widget::button("四级", "primary")
+                        .small()
+                        .button_quaternary(), 61513u64, s), 76.0f32),
             fixed_w(state_button(Widget::button("幽灵", "primary").button_ghost(), 61514u64, s), 76.0f32),
             fixed_w(state_button(Widget::button("文本", "primary").button_text(), 61515u64, s), 76.0f32),
             fixed_w(state_button(Widget::button("虚线", "default").button_dashed(), 61516u64, s), 76.0f32)
@@ -41,6 +82,9 @@ pub fn preview(t: &Theme, s: &GalleryState): Widget {
     r3_kids.push(fixed_w(state_button(Widget::button("大", "primary").large(), 61526u64, s), 72.0f32))
     r3_kids.push(fixed_w(state_button(Widget::button("新建", "default").with_icon("plus"), 61527u64, s), 88.0f32))
     r3_kids.push(fixed_w(state_button(Widget::button("刷新", "default").with_icon("refresh").icon_only().button_circle(), 61528u64, s), 40.0f32))
-    let r3 = Widget::container(Style::row().w_fill().gap(8.0f32).items_center(), r3_kids)
+    let r3 = Widget::container(Style::row()
+            .w_fill()
+            .gap(8.0f32)
+            .items_center(), r3_kids)
     return Widget::column(10.0f32, 0.0f32, v3(r1, r2, r3))
 }

@@ -11,7 +11,38 @@ use @preview_common::v1
 use @preview_common::v2
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "resizable", name: "可调整大小容器", desc: "带调整柄的容器，用于可拖拽分栏区域。", code: "use lxui::color::Color\nuse lxui::dsl::resizable\nuse lxui::dsl::text\nuse lxui::dsl::single\nuse lxui::style::Style\nuse lxui::widget::Widget\n\nstruct PageState {\n    w: f32\n    h: f32\n}\n\nfn build_page(s: &PageState): Widget {\n    let box_style = Style::default().w(s.w).h(s.h).bg(Color::white()).border(1.0f32, Color::hex(0xefeff5))\n    return single(ui`<resizable style=\"${box_style}\">\n  <text>拖拽右下角调整大小</text>\n</resizable>`)\n}\n\n// 拖拽调整大小后，把新的宽高写回状态并重建页面。\nfn on_resize(s: &mut PageState, w: f32, h: f32) {\n    s.w = w\n    s.h = h\n}\n" }
+    return GalleryItem { id: "resizable", name: "可调整大小容器", desc: "带调整柄的容器，用于可拖拽分栏区域。", code: code```
+        use lxui::color::Color
+        use lxui::dsl::resizable
+        use lxui::dsl::text
+        use lxui::dsl::single
+        use lxui::style::Style
+        use lxui::widget::Widget
+
+        struct PageState {
+            w: f32
+            h: f32
+        }
+
+        fn build_page(s: &PageState): Widget {
+            let box_style = Style::default()
+                .w(s.w)
+                .h(s.h)
+                .bg(Color::white())
+                .border(1.0f32, Color::hex(0xefeff5))
+            return single(ui`
+                <resizable style="${box_style}">
+                    <text>拖拽右下角调整大小</text>
+                </resizable>
+            `)
+        }
+
+        // 拖拽调整大小后，把新的宽高写回状态并重建页面。
+        fn on_resize(s: &mut PageState, w: f32, h: f32) {
+            s.w = w
+            s.h = h
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

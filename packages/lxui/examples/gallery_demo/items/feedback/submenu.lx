@@ -6,7 +6,17 @@ use @preview_common::v1
 use @preview_common::with_size
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "submenu", name: "子菜单", desc: "带右箭头的可展开子菜单入口。", code: "use lxui::dsl::submenu\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<submenu label=\"最近打开\"/>`)\n}\n" }
+    return GalleryItem { id: "submenu", name: "子菜单", desc: "带右箭头的可展开子菜单入口。", code: code```
+        use lxui::dsl::submenu
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        fn build_page(): Widget {
+            return single(ui`
+                <submenu label="最近打开"/>
+            `)
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

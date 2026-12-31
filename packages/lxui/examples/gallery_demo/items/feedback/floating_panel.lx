@@ -10,7 +10,20 @@ use @preview_common::fixed_w
 use @preview_common::state_button
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "floating_panel", name: "浮动面板", desc: "可拖动的浮动面板，可带标题栏。", code: "use lxui::dsl::floating_panel\nuse lxui::dsl::text\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<floating-panel>\n  <text>浮动面板内容</text>\n</floating-panel>`)\n}\n" }
+    return GalleryItem { id: "floating_panel", name: "浮动面板", desc: "可拖动的浮动面板，可带标题栏。", code: code```
+        use lxui::dsl::floating_panel
+        use lxui::dsl::text
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        fn build_page(): Widget {
+            return single(ui`
+                <floating-panel>
+                    <text>浮动面板内容</text>
+                </floating-panel>
+            `)
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {

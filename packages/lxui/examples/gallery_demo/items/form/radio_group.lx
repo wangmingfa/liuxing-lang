@@ -9,12 +9,48 @@ use @preview_common::v2
 use @preview_common::control_visual
 
 pub fn item(): GalleryItem {
-    return GalleryItem { id: "radio_group", name: "单选框组", desc: "一组带引导线的单选项。", code: "use lxui::dsl::radio_group\nuse lxui::dsl::row\nuse lxui::dsl::radio\nuse lxui::dsl::text\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nstruct PageState {\n    selected: i64\n}\n\nfn build_page(s: &PageState): Widget {\n    let a_on = s.selected == 0i64\n    let b_on = s.selected == 1i64\n    return single(ui`<radio-group>\n  <row gap=\"6\">\n    <radio on=\"${a_on}\"/>\n    <text>选项 A</text>\n  </row>\n  <row gap=\"6\">\n    <radio on=\"${b_on}\"/>\n    <text>选项 B</text>\n  </row>\n</radio-group>`)\n}\n\nfn on_choose(s: &mut PageState, index: i64) {\n    s.selected = index\n}\n" }
+    return GalleryItem { id: "radio_group", name: "单选框组", desc: "一组带引导线的单选项。", code: code```
+        use lxui::dsl::radio_group
+        use lxui::dsl::row
+        use lxui::dsl::radio
+        use lxui::dsl::text
+        use lxui::dsl::single
+        use lxui::widget::Widget
+
+        struct PageState {
+            selected: i64
+        }
+
+        fn build_page(s: &PageState): Widget {
+            let a_on = s.selected == 0i64
+            let b_on = s.selected == 1i64
+            return single(ui`
+                <radio-group>
+                    <row gap="6">
+                        <radio on="${a_on}"/>
+                        <text>选项 A</text>
+                    </row>
+                    <row gap="6">
+                        <radio on="${b_on}"/>
+                        <text>选项 B</text>
+                    </row>
+                </radio-group>
+            `)
+        }
+
+        fn on_choose(s: &mut PageState, index: i64) {
+            s.selected = index
+        }
+    ``` }
 }
 
 pub fn preview(t: &Theme, s: &GalleryState): Widget {
-    let a = control_visual(Widget::radio(Style::default().w(16.0f32).h(16.0f32), s.ui_i0 == 0i64), 61607u64, s)
-    let b = control_visual(Widget::radio(Style::default().w(16.0f32).h(16.0f32), s.ui_i0 == 1i64), 61608u64, s)
+    let a = control_visual(Widget::radio(Style::default()
+                .w(16.0f32)
+                .h(16.0f32), s.ui_i0 == 0i64), 61607u64, s)
+    let b = control_visual(Widget::radio(Style::default()
+                .w(16.0f32)
+                .h(16.0f32), s.ui_i0 == 1i64), 61608u64, s)
     let r1 = Widget::row(6.0f32, 0.0f32, v2(a, choice_label("选项 A"))).key(61607u64)
     let r2 = Widget::row(6.0f32, 0.0f32, v2(b, choice_label("选项 B"))).key(61608u64)
     let g = Widget::radio_group(v2(r1, r2))
