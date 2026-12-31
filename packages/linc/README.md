@@ -484,3 +484,6 @@ EAD
 
 
 - **Git 活动栏徽标不遮图标与中文路径显示（2026-12-31）**：侧栏视图分段滑块上的 Git 改动绿点改用 lxui 独立槽位（排在图标/文字之后，不再叠压 Git 图标）；`git.lx::git_status` 与 `git_status_command` 均加 `-c core.quotepath=false`，Source Control 侧栏中文文件名不再显示为八进制转义路径；`interaction_check` 增加命令参数与中文文件名断言。
+
+
+- **暗色主色调暗一档（2026-12-31）**：`theme.lx::dark_theme()` 将暗色 `accent` 从 `#2684FF` 调整为 `#1F73E0`（略压暗避免刺眼），同步 `accent_hover=#3585E8`/`accent_active=#185CB8`/`ring`/`selection`；亮色与高对比度主题不变，`interaction_check::check_theme_config` 同步断言，设计稿见 §156。

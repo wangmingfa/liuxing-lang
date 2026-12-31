@@ -1841,3 +1841,8 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 - `lxui::segmented_slider` 的 `badge_color` 圆点从“叠在图标右上角”改为内容行内独立槽位：圆点 5pt，排在图标/文字之后并留 2pt 间距，保证不遮挡原图标；图文项宽度仍可容纳（17+4+文字+4+5）。Linc Git 改动绿点随控件自动生效。
 - `git.lx::git_status` 与异步 `git_status_command` 调用 `git status` 时统一加 `-c core.quotepath=false`，中文文件名按 UTF-8 原样输出，Source Control 列表与后续 diff/暂存不再出现八进制转义名。
+
+
+## 156. 2026-12-31 暗色主题主色调暗一档
+
+- 用户反馈 `#2684FF` 偏亮，`theme.lx::dark_theme()` 将暗色主色改为 `#1F73E0`（同色相略压暗），并同步 `accent_hover=#3585E8`、`accent_active=#185CB8`、`ring=#1F73E0@40%`、`selection=#1F73E0@32%`；活动栏 Git 徽标、文件树改动标记、标签页修改状态与控件聚焦描边随 `theme.accent` 一起变化，亮色/高对比度主题不变。`interaction_check::check_theme_config` 更新颜色断言。
