@@ -2689,3 +2689,7 @@ gallery 代码块头部改为显示编程语言 `LX`（不再显示 `GalleryItem
 ### 7.220 拖拽滚动条/选区移出窗口不再中断
 
 用户反馈拖动 gallery 代码块或主内容滚动条时，鼠标不小心移到应用窗口外就拖不动了。根因：`packages/lxpf/ffi/platform.c::lxpf_route_window_chrome_event` 对所有鼠标事件都用 `NSThemeFrame hitTest:` 判是否在内容区内；`NSLeftMouseDragged`/`NSLeftMouseUp` 一旦随指针移出内容区就被判定为 outside 并转交 `NSApp sendEvent:`，不再投递到宿主事件队列，滚动条拖拽状态框停在最后一次窗内坐标。修复：新增 `g_content_left_dragging` 捕获态——内容区内收到 `NSLeftMouseDown` 时置 1（窗口外按下或进入缩放会话前清 0），此后直到 `NSLeftMouseUp`（无论落在内容区内、标题栏或窗口外）都把 `NSLeftMouseDragged`/`NSLeftMouseUp` 交回宿主事件循环；窗口销毁时清理该状态。事件坐标仍夹到窗口边界，因此纵向拖出上下缘可滚到顶/底、横向同理。验证：`cargo build -p lx` 重新链接 platform.c，`gallery_demo -- --verify`、`code_editor_interaction_demo`、`lx check packages/lxui packages/lxpf --verify-output` 通过，真实 gallery 窗口拖滚动条移出窗口再返回/松开滚动位置持续跟随且松手结束拖拽。
+
+### 7.221 代码编辑器定制行高下字形垂直居中对齐（大括号不再偏上）
+
+用户反馈 gallery 代码块当前行的 `}` 等大括号看着偏上、不居中。根因：`packages/lxui/paint.lx::paint_rich_text` 在显式定制行高下按 `(lh - 字号 * 1.2) / 2` 计算 `glyph_dy`，而字形绘制本身已在 1em 盒基础上按固定 0.86em 基线定位（SF Mono 实际 ascent≈0.967em），两者叠加使 20px 行高/12.5px 字号下字形整体上偏约 0.107em；普通文本路径 `paint_text_styled` 用的是 `(lh - 字号) / 2`，两条路径口径不一致。修复：`paint_rich_text` 的 `glyph_dy` 改为与 `paint_text_styled` 同口径——仅当显式 `line_h > 0` 时取 `max(0, (lh - 字号) / 2)`，默认行高保持原偏移不变（目前只有 `code_editor` 给 `rich_spans` 显式传 `line_height`，不影响其他界面富文本）。修复后代码行、当前行高亮、选区与插入符垂直对齐，`{` / `}` 居中；`gallery_demo --shot` 对照确认括号墨迹下移到行盒中心，`gallery_demo -- --verify`、`code_editor_interaction_demo -- --verify`、`lx check packages/lxui --verify-output`、`lx fmt --check` 通过。

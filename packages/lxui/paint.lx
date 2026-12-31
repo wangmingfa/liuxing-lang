@@ -2573,11 +2573,15 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
         return
     }
     let lh = line_height_with(size, scale, line_h)
-    // 定制行高大于默认 `字号 × 1.2` 时，把字形垂直居中放进更高的行盒里（默认行高下为零，
-    // 不影响既有文本）；编辑区借此获得 Winc 风格的舒展行距，同时保持文字与行框/插入符居中对齐。
-    let mut glyph_dy = (lh - fs * 1.2f32) * 0.5f32
-    if glyph_dy < 0.0f32 {
-        glyph_dy = 0.0f32
+    // 显式定制行高时把字号 em 盒在行盒内垂直居中（与 `paint_text_styled` 同口径）；
+    // 默认行高保持原偏移，避免改变既有界面富文本的垂直位置。编辑区借此让文字
+    // （尤其 `{` / `}` 这类上下伸展的大括号）与行框/当前行高亮/插入符居中对齐。
+    let mut glyph_dy = 0.0f32
+    if line_h > 0.0f32 {
+        glyph_dy = (lh - fs) * 0.5f32
+        if glyph_dy < 0.0f32 {
+            glyph_dy = 0.0f32
+        }
     }
     if !wrap && clamp <= 1u32 {
         if try_paint_rich_ascii_line(&mut * bmp, rect, spans, size, clamp, align, scale, spacing, lh, glyph_dy, hovered, pressed, focused, span_hover, span_pressed, span_focus, span_hover_vals, disabled, inh_weight, inh_italic, mono) {
