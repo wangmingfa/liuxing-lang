@@ -19,8 +19,18 @@ use lxui::color::Color
 use lxui::dsl::boxed
 use lxui::dsl::container
 use lxui::dsl::icon
+use lxui::dsl::scroll
 use lxui::dsl::single
 use lxui::style::Style
+use lxui::scrollbar::ScrollbarGeometry
+use lxui::scrollbar::ScrollbarInteraction
+use lxui::scrollbar::SCROLLBAR_AXIS_NONE
+use lxui::scrollbar::SCROLLBAR_AXIS_VERTICAL
+use lxui::scrollbar::scrollbar_geom_vertical
+use lxui::scrollbar::scrollbar_interaction_drag
+use lxui::scrollbar::scrollbar_interaction_hover
+use lxui::scrollbar::scrollbar_interaction_press
+use lxui::scrollbar::scrollbar_interaction_release
 use lxui::theme::Theme
 use lxui::widget::Widget
 
@@ -70,6 +80,151 @@ pub fn navigation_bar_scroll_start(ed: &Editor): usize {
     return ed.navigation_bar_scroll
 }
 
+/// 导航栏目录列表滚动条几何（与 `<scroll>` 视口同口径：从列表左缘延伸到面板右缘）。
+pub fn navigation_bar_scrollbar_geom(ed: &Editor, width: f32, height: f32): ScrollbarGeometry {
+    let r = navigation_bar_panel_rect(ed, width, height)
+    let pw = r.2
+    let list_y = r.1 + NAV_PAD + NAV_HEADER_H
+    let rows = navigation_bar_visible_rows(ed)
+    let count = ed.navigation_bar_entries.len()
+    let view_h = (rows as f32) * NAV_ROW_H
+    let content_h = (count as f32) * NAV_ROW_H
+    let start = navigation_bar_scroll_start(ed)
+    let scroll = (start as f32) * NAV_ROW_H
+    return scrollbar_geom_vertical(r.0 + 8.0f32, list_y, pw - 8.0f32, view_h, content_h, scroll)
+}
+
+fn navigation_bar_set_scroll_from_offset(ed: &mut Editor, offset: f32): bool {
+    let count = ed.navigation_bar_entries.len()
+    if count <= NAV_VISIBLE_ROWS {
+        return false
+    }
+    let max_start = count - NAV_VISIBLE_ROWS
+    let mut row = (offset / NAV_ROW_H + 0.5f32) as usize
+    if row > max_start {
+        row = max_start
+    }
+    let mut changed = false
+    if ed.navigation_bar_scroll != row {
+        ed.navigation_bar_scroll = row
+        changed = true
+    }
+    // 滚动条滚走后让键盘选中项留在可见范围内，避免回车打开视口外的旧项。
+    if ed.navigation_bar_selected < row as i32 {
+        ed.navigation_bar_selected = row as i32
+        changed = true
+    } else if ed.navigation_bar_selected >= (row + NAV_VISIBLE_ROWS) as i32 {
+        ed.navigation_bar_selected = (row + NAV_VISIBLE_ROWS - 1usize) as i32
+        changed = true
+    }
+    if ed.navigation_bar_hover >= 0i32 {
+        ed.navigation_bar_hover = -1i32
+        changed = true
+    }
+    return changed
+}
+
+fn navigation_bar_scrollbar_inter(ed: &Editor): ScrollbarInteraction {
+    let mut axis = SCROLLBAR_AXIS_NONE
+    if ed.navigation_bar_scroll_dragging {
+        axis = SCROLLBAR_AXIS_VERTICAL
+    }
+    return ScrollbarInteraction {
+        hot: ed.navigation_bar_scroll_hot,
+        dragging: ed.navigation_bar_scroll_dragging,
+        axis: axis,
+        grab: ed.navigation_bar_scroll_grab,
+    }
+}
+
+fn navigation_bar_scrollbar_store(ed: &mut Editor, inter: &ScrollbarInteraction) {
+    ed.navigation_bar_scroll_hot = inter.hot
+    ed.navigation_bar_scroll_dragging = inter.dragging
+    ed.navigation_bar_scroll_grab = inter.grab
+}
+
+/// 指针悬停在导航栏滚动条滑块上时更新高亮态。
+pub fn navigation_bar_scrollbar_hover(ed: &mut Editor, width: f32, height: f32, x: f32, y: f32): bool {
+    if !ed.navigation_bar_visible {
+        return false
+    }
+    let geom = navigation_bar_scrollbar_geom(& * ed, width, height)
+    let mut vg: ScrollbarGeometry? = Some(geom)
+    let hg: ScrollbarGeometry? = None
+    let mut inter = navigation_bar_scrollbar_inter(& * ed)
+    let changed = scrollbar_interaction_hover(&mut inter, &vg, &hg, x, y)
+    navigation_bar_scrollbar_store(&mut * ed, &inter)
+    return changed
+}
+
+/// 在导航栏滚动条轨道上按下：命中则接管并跳到指针位置；返回是否消费按下事件。
+pub fn navigation_bar_scrollbar_press(ed: &mut Editor, width: f32, height: f32, x: f32, y: f32): bool {
+    if !ed.navigation_bar_visible {
+        return false
+    }
+    let geom = navigation_bar_scrollbar_geom(& * ed, width, height)
+    if geom.max_scroll <= 0.0f32 {
+        return false
+    }
+    let mut vg: ScrollbarGeometry? = Some(geom)
+    let hg: ScrollbarGeometry? = None
+    let mut inter = navigation_bar_scrollbar_inter(& * ed)
+    let step = scrollbar_interaction_press(&mut inter, &vg, &hg, x, y)
+    navigation_bar_scrollbar_store(&mut * ed, &inter)
+    if !step.consumed {
+        return false
+    }
+    match step.offset {
+        Some(v) => {
+            let _ = navigation_bar_set_scroll_from_offset(&mut * ed, v)
+        }
+        None => {}
+    }
+    if ed.navigation_bar_hover >= 0i32 {
+        ed.navigation_bar_hover = -1i32
+    }
+    return true
+}
+
+/// 拖拽导航栏滚动条滑块，按指针 y 更新滚动偏移。
+pub fn navigation_bar_scrollbar_drag(ed: &mut Editor, width: f32, height: f32, x: f32, y: f32): bool {
+    if !ed.navigation_bar_visible || !ed.navigation_bar_scroll_dragging {
+        return false
+    }
+    let geom = navigation_bar_scrollbar_geom(& * ed, width, height)
+    let mut vg: ScrollbarGeometry? = Some(geom)
+    let hg: ScrollbarGeometry? = None
+    let mut inter = navigation_bar_scrollbar_inter(& * ed)
+    let step = scrollbar_interaction_drag(&mut inter, &vg, &hg, x, y)
+    navigation_bar_scrollbar_store(&mut * ed, &inter)
+    if !step.consumed {
+        return false
+    }
+    match step.offset {
+        Some(v) => {
+            return navigation_bar_set_scroll_from_offset(&mut * ed, v)
+        }
+        None => {}
+    }
+    return false
+}
+
+/// 松开导航栏滚动条拖拽并按松开位置刷新悬停态；返回状态是否变化。
+pub fn navigation_bar_scrollbar_release(ed: &mut Editor, width: f32, height: f32, x: f32, y: f32): bool {
+    if !ed.navigation_bar_visible {
+        return false
+    }
+    let was_drag = ed.navigation_bar_scroll_dragging
+    let was_hot = ed.navigation_bar_scroll_hot
+    let geom = navigation_bar_scrollbar_geom(& * ed, width, height)
+    let mut vg: ScrollbarGeometry? = Some(geom)
+    let hg: ScrollbarGeometry? = None
+    let mut inter = navigation_bar_scrollbar_inter(& * ed)
+    let was = scrollbar_interaction_release(&mut inter, &vg, &hg, x, y)
+    navigation_bar_scrollbar_store(&mut * ed, &inter)
+    return was || was_drag || was_hot != ed.navigation_bar_scroll_hot
+}
+
 pub fn navigation_bar_panel_h(ed: &Editor): f32 {
     let rows = navigation_bar_visible_rows(ed)
     return NAV_PAD + NAV_HEADER_H + (rows as f32) * NAV_ROW_H + NAV_FOOTER_H + NAV_PAD
@@ -101,7 +256,7 @@ pub fn navigation_bar_row_at(ed: &Editor, x: f32, y: f32, width: f32, height: f3
     }
     let r = navigation_bar_panel_rect(ed, width, height)
     let list_x = r.0 + 8.0f32
-    let list_w = r.2 - 24.0f32
+    let list_w = r.2 - 18.0f32
     let list_y = r.1 + NAV_PAD + NAV_HEADER_H
     let rows = navigation_bar_visible_rows(ed)
     if x < list_x || x >= list_x + list_w {
@@ -131,7 +286,7 @@ fn navigation_bar_panel_path_text(ed: &Editor): str {
 }
 
 /// 构建底部导航栏浮层：显示当前目录路径 + 目录/文件列表。
-pub fn build_navigation_bar_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Widget {
+pub fn build_navigation_bar_panel(ed: &Editor, width: f32, height: f32, theme: &Theme, scale: f32): Widget {
     let rect = navigation_bar_panel_rect(ed, width, height)
     let px = rect.0
     let py = rect.1
@@ -190,6 +345,10 @@ pub fn build_navigation_bar_panel(ed: &Editor, width: f32, height: f32, theme: &
         kids.push(Widget::container(empty_style, ek))
     } else {
         let start = navigation_bar_scroll_start(ed)
+        let mut sc_kids: Vec<Widget> = Vec::new()
+        sc_kids.push(single(ui`
+            <boxed w="1" h="${(start as f32) * NAV_ROW_H}"/>
+        `))
         let mut vis = 0usize
         while vis < rows {
             let idx = start + vis
@@ -216,14 +375,11 @@ pub fn build_navigation_bar_panel(ed: &Editor, width: f32, height: f32, theme: &
                     <icon src="${file_icon_name(name)}" size="16" text_color="${file_icon_color(name, theme)}"/>
                 `))
             }
-            let name_room = pw - 24.0f32 - 8.0f32 - 24.0f32 - 8.0f32
+            let name_room = pw - 58.0f32
             let name_shown = ellipsize_px(name, name_room, 12.5f32)
             row_kids.push(plain_span_widget(name_shown, theme.foreground, 12.5f32))
             let row_style = Style::row()
-                .absolute()
-                .left(8.0f32)
-                .top(list_y + (vis as f32) * NAV_ROW_H)
-                .w(pw - 24.0f32)
+                .w_fill()
                 .h(NAV_ROW_H - 2.0f32)
                 .pl(8.0f32)
                 .pr(8.0f32)
@@ -231,45 +387,26 @@ pub fn build_navigation_bar_panel(ed: &Editor, width: f32, height: f32, theme: &
                 .items_center()
                 .rounded(4.0f32)
                 .bg(bg)
-            kids.push(Widget::container(row_style, row_kids))
+            let mut slot_kids: Vec<Widget> = Vec::new()
+            slot_kids.push(Widget::container(row_style, row_kids))
+            sc_kids.push(single(ui`
+                <container direction="column" w_fill h="${NAV_ROW_H}" p="0" gap="0">...${slot_kids}</container>
+            `))
             vis = vis + 1usize
         }
-    }
-
-    // 条目溢出时在列表右侧绘制细滚动条，提示当前位置并支持滚轮浏览。
-    if count > NAV_VISIBLE_ROWS {
-        let track_x = pw - 11.0f32
-        let track_y = list_y + 2.0f32
-        let track_h = (NAV_VISIBLE_ROWS as f32) * NAV_ROW_H - 4.0f32
-        let mut thumb_h = track_h * (NAV_VISIBLE_ROWS as f32) / (count as f32)
-        if thumb_h < 18.0f32 {
-            thumb_h = 18.0f32
+        let mut sc_scale = scale
+        if !(sc_scale > 0.0f32) {
+            sc_scale = 1.0f32
         }
-        let max_start = count - NAV_VISIBLE_ROWS
-        let start = navigation_bar_scroll_start(ed)
-        let mut thumb_y = track_y
-        if max_start > 0usize {
-            let travel = track_h - thumb_h
-            thumb_y = track_y + travel * (start as f32) / (max_start as f32)
-        }
-        let track_style = Style::stack()
-            .absolute()
-            .left(track_x)
-            .top(track_y)
-            .w(5.0f32)
-            .h(track_h)
-            .rounded(2.5f32)
-            .bg(theme.foreground.alpha(0.08f32))
-        kids.push(Widget::container(track_style, Vec::new()))
-        let thumb_style = Style::stack()
-            .absolute()
-            .left(track_x)
-            .top(thumb_y)
-            .w(5.0f32)
-            .h(thumb_h)
-            .rounded(2.5f32)
-            .bg(theme.foreground.alpha(0.36f32))
-        kids.push(Widget::container(thumb_style, Vec::new()))
+        let view_h = (rows as f32) * NAV_ROW_H
+        let content_h = (count as f32) * NAV_ROW_H
+        let scroll_px = ((start as f32) * NAV_ROW_H * sc_scale + 0.5f32) as i32
+        let mut sc_widget = single(ui`
+            <scroll absolute left="8" top="${list_y}" w="${pw - 8.0f32}" h="${view_h}" pr="10" gap="0" overflow_hidden scroll_both="false" scroll_x="0" scroll_y="${scroll_px}">...${sc_kids}</scroll>
+        `)
+        sc_widget = sc_widget.scroll_extent(0.0f32, content_h)
+        sc_widget.scrollbar_hot = ed.navigation_bar_scroll_hot || ed.navigation_bar_scroll_dragging
+        kids.push(sc_widget)
     }
 
     // 底部操作提示。

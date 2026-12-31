@@ -427,7 +427,7 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
         } else if ed.editor_menu.open {
             root_kids.push(build_editor_menu(ed, width, height, &theme, scale))
         } else if ed.navigation_bar_visible {
-            root_kids.push(build_navigation_bar_panel(ed, width, height, &theme))
+            root_kids.push(build_navigation_bar_panel(ed, width, height, &theme, scale))
         } else if ed.inline_blame_hover_hash.len() > 0usize && ed.inline_blame_hover_text.len() > 0usize && ed.palette_kind == PALETTE_NONE && !ed.find.open && !ed.lsp_completion_open && !ed.git_log_visible {
             let lines: Vec<str> = ed.inline_blame_hover_text.split("\n").collect()
             let mut tk: Vec<Widget> = Vec::new()

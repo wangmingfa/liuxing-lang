@@ -47,6 +47,10 @@ use linc::welcome::WELCOME_ACTION_OPEN_FOLDER
 use linc::welcome::WELCOME_VERSION
 use linc::view::panels::welcome::welcome_action_at_window
 use linc::view::panels::navigation_bar::navigation_bar_panel_rect
+use linc::view::panels::navigation_bar::navigation_bar_scrollbar_drag
+use linc::view::panels::navigation_bar::navigation_bar_scrollbar_geom
+use linc::view::panels::navigation_bar::navigation_bar_scrollbar_press
+use linc::view::panels::navigation_bar::navigation_bar_scrollbar_release
 use linc::view::panels::empty_editor::EMPTY_EDITOR_BLOCK_W
 use linc::view::panels::empty_editor::EMPTY_EDITOR_ROW_H
 use linc::view::panels::empty_editor::EMPTY_EDITOR_ROW_GAP
@@ -6387,6 +6391,8 @@ fn check_empty_editor_state() {
     // ⌘↑ 打开底部导航栏（WebStorm Navigation Bar）：在状态栏路径面包屑上方弹出目录浏览面板。
     let nav_root = "/tmp/linc_nav_bar_test"
     let _ = run_shell("rm -rf '" + nav_root + "' && mkdir -p '" + nav_root + "/src' && printf 'hello\n' > '" + nav_root + "/src/a.lx' && printf 'sub\n' > '" + nav_root + "/src/b.lx' && printf 'root\n' > '" + nav_root + "/root.txt'; echo __LINC_EXIT__$?") or { let _ = e; panic("unexpected error") }
+    let nav_many_root = "/tmp/linc_nav_bar_many_test"
+    let _ = run_shell("rm -rf '" + nav_many_root + "' && mkdir -p '" + nav_many_root + "' && for n in 00 01 02 03 04 05 06 07 08 09 10 11; do printf 'x\n' > '" + nav_many_root + "/f'$n'.lx'; done; echo __LINC_EXIT__$?") or { let _ = e; panic("unexpected error") }
     let mut ned = Editor::new(nav_root)
     ned.show_sidebar = false
     let _ = ned.open_text(nav_root + "/src/a.lx", "hello\n")
@@ -6426,6 +6432,24 @@ fn check_empty_editor_state() {
     assert(ned.navigation_bar_visible)
     assert(handle_key_event(&mut ned, 126, false, false, false, true, ""))
     assert(!ned.navigation_bar_visible)
+
+    // 目录条目溢出时滚动条可按下/拖拽/松开，拖拽过程中面板保持打开并滚动列表。
+    let mut med = Editor::new(nav_many_root)
+    let _ = med.open_text(nav_many_root + "/f00.lx", "x\n")
+    assert(handle_key_event(&mut med, 126, false, false, false, true, ""))
+    assert(med.navigation_bar_visible && med.navigation_bar_entries.len() == 12usize)
+    assert(med.navigation_bar_scroll == 0usize)
+    let mg = navigation_bar_scrollbar_geom(&med, w, h)
+    assert(mg.max_scroll > 0.0f32 && mg.thumb_h > 0.0f32)
+    let mcx = mg.track_x + mg.track_w * 0.5f32
+    let mcy = mg.thumb_y + mg.thumb_h * 0.5f32
+    assert(navigation_bar_scrollbar_press(&mut med, w, h, mcx, mcy))
+    assert(med.navigation_bar_visible && med.navigation_bar_scroll_dragging)
+    let mdrag_y = mg.track_y + mg.track_h
+    assert(navigation_bar_scrollbar_drag(&mut med, w, h, mcx, mdrag_y))
+    assert(med.navigation_bar_visible && med.navigation_bar_scroll > 0usize)
+    assert(navigation_bar_scrollbar_release(&mut med, w, h, mcx, mdrag_y))
+    assert(med.navigation_bar_visible && !med.navigation_bar_scroll_dragging)
 }
 
 fn check_immersive_chrome() {

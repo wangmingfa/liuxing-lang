@@ -280,6 +280,10 @@ use @view::panels::palette::palette_quick_scrollbar_drag
 use @view::panels::palette::palette_quick_scrollbar_release
 use @view::panels::navigation_bar::navigation_bar_panel_contains
 use @view::panels::navigation_bar::navigation_bar_row_at
+use @view::panels::navigation_bar::navigation_bar_scrollbar_drag
+use @view::panels::navigation_bar::navigation_bar_scrollbar_hover
+use @view::panels::navigation_bar::navigation_bar_scrollbar_press
+use @view::panels::navigation_bar::navigation_bar_scrollbar_release
 use @view::panels::navigation_bar::NAV_ROW_H
 use @view::panels::settings::settings_close_hit
 use @view::panels::settings::settings_font_control_at
@@ -1432,11 +1436,6 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
     let mut render_needed = false
     let mut focus_changed = false
     let mut glide_deferred = false
-    // 导航栏是临时顶部浮层：点击任意位置关闭并继续处理本次点击。
-    if st.ed.navigation_bar_visible && kind == EVENT_MOUSE && ev.mouse_kind == MOUSE_DOWN {
-        st.ed.navigation_bar_visible = false
-        render_needed = true
-    }
     // 点击主窗口空白/内容区时关闭 Go to File 独立悬浮面板（与旧中心浮层点击外部关闭一致）。
     if st.quick_open_panel_id != 0u64 && kind == EVENT_MOUSE && ev.mouse_kind == MOUSE_DOWN {
         let qh = FloatingPanelHandle { id: st.quick_open_panel_id }
@@ -2398,25 +2397,54 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         let button = ev.mouse_button
         let mx = ev.mouse_x
         let my = ev.mouse_y
+        let ww = st.cur_w as f32
+        let wh = st.cur_h as f32
         let mut changed = false
         if mk == MOUSE_MOVE {
-            let row = navigation_bar_row_at(&st.ed, mx, my, st.cur_w as f32, st.cur_h as f32)
+            if navigation_bar_scrollbar_hover(&mut st.ed, ww, wh, mx, my) {
+                changed = true
+            }
+            let row = navigation_bar_row_at(&st.ed, mx, my, ww, wh)
             if st.ed.navigation_bar_hover != row {
                 st.ed.navigation_bar_hover = row
                 changed = true
             }
         } else if mk == MOUSE_DOWN {
             if button == MOUSE_BUTTON_LEFT {
-                let row = navigation_bar_row_at(&st.ed, mx, my, st.cur_w as f32, st.cur_h as f32)
-                if row >= 0i32 {
-                    let _ = st.ed.navigation_bar_click_row(row)
+                let nav_scroll_pressed = navigation_bar_scrollbar_press(&mut st.ed, ww, wh, mx, my)
+                if nav_scroll_pressed {
+                    st.ed.navigation_bar_hover = -1i32
                     changed = true
-                } else if !navigation_bar_panel_contains(&st.ed, mx, my, st.cur_w as f32, st.cur_h as f32) {
-                    let _ = st.ed.close_navigation_bar()
-                    changed = true
+                } else {
+                    let row = navigation_bar_row_at(&st.ed, mx, my, ww, wh)
+                    if row >= 0i32 {
+                        let _ = st.ed.navigation_bar_click_row(row)
+                        changed = true
+                    } else if !navigation_bar_panel_contains(&st.ed, mx, my, ww, wh) {
+                        let _ = st.ed.close_navigation_bar()
+                        changed = true
+                    }
                 }
             } else {
                 let _ = st.ed.close_navigation_bar()
+                changed = true
+            }
+        } else if mk == MOUSE_DRAG {
+            if st.ed.navigation_bar_scroll_dragging {
+                if navigation_bar_scrollbar_drag(&mut st.ed, ww, wh, mx, my) {
+                    changed = true
+                }
+                let row = navigation_bar_row_at(&st.ed, mx, my, ww, wh)
+                if st.ed.navigation_bar_hover != row {
+                    st.ed.navigation_bar_hover = row
+                    changed = true
+                }
+            }
+        } else if mk == MOUSE_UP {
+            if navigation_bar_scrollbar_release(&mut st.ed, ww, wh, mx, my) {
+                changed = true
+            }
+            if navigation_bar_scrollbar_hover(&mut st.ed, ww, wh, mx, my) {
                 changed = true
             }
         }
