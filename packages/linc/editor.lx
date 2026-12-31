@@ -1046,6 +1046,10 @@ pub struct Editor {
     pub settings_notice: str,
     /// 欢迎页悬停中的动作标识（空串表示无悬停），渲染时高亮对应卡片/按钮。
     pub welcome_hover: str,
+    /// 欢迎页纵向滚动偏移（内容区相对可视区上移的像素）；窗口不够高时通过滚动条查看完整内容。
+    pub welcome_scroll: f32,
+    /// 欢迎页滚动条悬停高亮态。
+    pub welcome_scrollbar_hover: bool,
     /// 已展示过的欢迎页版本（来自配置 welcome_version，用于首次启动引导与配置写回）。
     pub welcome_version: i32,
     /// 打开项目默认模式（配置 open_project_mode）：ask 询问 / new_window 新窗口 / this_window 当前窗口。
@@ -1813,6 +1817,8 @@ impl Editor {
             settings_hover_action: "",
             settings_notice: "",
             welcome_hover: "",
+            welcome_scroll: 0.0f32,
+            welcome_scrollbar_hover: false,
             welcome_version: 0i32,
             open_project_mode: "ask",
             ui_mode: UI_MODE_SIMPLE,
@@ -2408,6 +2414,8 @@ impl Editor {
         self.viewport_frac_px = 0.0f32
         self.h_scroll_x = 0i32
         self.welcome_hover = ""
+        self.welcome_scroll = 0.0f32
+        self.welcome_scrollbar_hover = false
         self.find.open = false
         self.editor_focused = true
         self.status = "欢迎使用 Linc"
@@ -2866,6 +2874,8 @@ impl Editor {
         self.viewport_frac_px = 0.0f32
         self.h_scroll_x = 0i32
         self.welcome_hover = ""
+        self.welcome_scroll = 0.0f32
+        self.welcome_scrollbar_hover = false
         self.ensure_cursor_visible()
         self.status = "Tab " + self.docs[index].display_name()
         if self.docs[index].welcome_page {
@@ -2947,6 +2957,8 @@ impl Editor {
         self.status = "Closed " + closed_name
         if is_welcome {
             self.welcome_hover = ""
+            self.welcome_scroll = 0.0f32
+            self.welcome_scrollbar_hover = false
         }
         if self.lsp_enabled {
             let _ = self.lsp_sync_documents()
@@ -4338,6 +4350,7 @@ impl Editor {
         self.settings_open = true
         self.settings_page = SETTINGS_PAGE_APPEARANCE
         self.welcome_hover = ""
+        self.welcome_scrollbar_hover = false
         let _ = self.close_tab_menu()
         self.settings_scroll = 0.0f32
         self.settings_close_hover = false

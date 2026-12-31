@@ -101,6 +101,8 @@ use @view::editor::input::editor_gutter_hit
 use @view::editor::input::editor_hover_pos_at_in
 use @view::editor::input::editor_pos_at_in
 use @view::layout::editor_origin_x
+use @view::layout::main_island_width
+use @view::layout::main_content_height
 use @view::scroll::editor_scrollbar_geom
 use @view::scroll::editor_hscrollbar_geom
 use @view::scroll::editor_h_max_scroll
@@ -201,6 +203,12 @@ use @view::frame_state_new
 use @view::hit_test::hit_test_in
 use @view::hit_test::hit_test_in_height
 use @view::panels::welcome::welcome_action_at_window
+use @view::panels::welcome::welcome_scrollbar_geom
+use @view::panels::welcome::welcome_scrollbar_hit_at
+use @view::panels::welcome::welcome_scroll_grab_offset
+use @view::panels::welcome::welcome_scroll_for_y
+use @view::panels::welcome::welcome_scroll_set_area
+use @view::panels::welcome::welcome_scroll_by_area
 use @view::hit_test::global_menu_click_forwards
 use @view::render_frame_cached_hud
 use @view::render_frame_motion_cached_hud
@@ -649,6 +657,7 @@ struct LincState {
     settings_scroll_dragging: bool,
     settings_drag_grab: f32,
     settings_scroll_acc: ScrollAccumulator,
+    welcome_scroll_acc: ScrollAccumulator,
     find_files_scroll_acc: ScrollAccumulator,
     last_frame_ms: i64,
     last_watch_ms: i64,
@@ -2257,11 +2266,31 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 changed = true
             } else {
                 st.scroll_drag_mode = 0i32
-                let sb_bar_hit = sidebar_scrollbar_hit(&st.ed, mx, my, cur_w as f32, cur_h as f32)
-                let ed_bar_hit = if sb_bar_hit { false } else { editor_scrollbar_hit(&st.ed, mx, my, cur_w as f32, cur_h as f32) }
-                let ed_hbar_hit = if sb_bar_hit || ed_bar_hit { false } else { editor_hscrollbar_hit(&st.ed, mx, my, cur_w as f32, cur_h as f32) }
-                let git_bar_hit = if sb_bar_hit || ed_bar_hit || ed_hbar_hit { 0i32 } else { git_log_scrollbar_hit_at(&st.ed, mx, my, cur_w as f32, cur_h as f32) }
-                if sb_bar_hit {
+                let welcome_bar_hit = if st.ed.active_welcome() && !st.ed.settings_open {
+                    welcome_scrollbar_hit_at(&st.ed, mx, my, cur_w as f32, cur_h as f32)
+                } else {
+                    false
+                }
+                let sb_bar_hit = if welcome_bar_hit { false } else { sidebar_scrollbar_hit(&st.ed, mx, my, cur_w as f32, cur_h as f32) }
+                let ed_bar_hit = if welcome_bar_hit || sb_bar_hit { false } else { editor_scrollbar_hit(&st.ed, mx, my, cur_w as f32, cur_h as f32) }
+                let ed_hbar_hit = if welcome_bar_hit || sb_bar_hit || ed_bar_hit { false } else { editor_hscrollbar_hit(&st.ed, mx, my, cur_w as f32, cur_h as f32) }
+                let git_bar_hit = if welcome_bar_hit || sb_bar_hit || ed_bar_hit || ed_hbar_hit { 0i32 } else { git_log_scrollbar_hit_at(&st.ed, mx, my, cur_w as f32, cur_h as f32) }
+                if welcome_bar_hit {
+                    let waw = main_island_width(&st.ed, cur_w as f32)
+                    let wah = main_content_height(&st.ed, cur_h as f32)
+                    let g = welcome_scrollbar_geom(&st.ed, cur_w as f32, cur_h as f32)
+                    st.scroll_drag_grab = welcome_scroll_grab_offset(&g, my)
+                    st.scroll_drag_mode = 9i32
+                    let off = welcome_scroll_for_y(&g, my, st.scroll_drag_grab)
+                    if welcome_scroll_set_area(&mut st.ed, waw, wah, off) {
+                        changed = true
+                    }
+                    if !st.ed.welcome_scrollbar_hover {
+                        st.ed.welcome_scrollbar_hover = true
+                        changed = true
+                    }
+                    st.dragging = false
+                } else if sb_bar_hit {
                     let g = sidebar_scrollbar_geom(&st.ed, cur_h as f32)
                     st.scroll_drag_grab = scrollbar_grab_offset(&g, my)
                     st.scroll_drag_mode = 1i32
@@ -2741,6 +2770,11 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 }
             }
         } else if mkind == MOUSE_MOVE && st.scroll_drag_mode == 0i32 {
+            let move_welcome_bar = welcome_scrollbar_hit_at(&st.ed, mx, my, cur_w as f32, cur_h as f32)
+            if st.ed.welcome_scrollbar_hover != move_welcome_bar {
+                st.ed.welcome_scrollbar_hover = move_welcome_bar
+                changed = true
+            }
             let move_welcome = welcome_action_at_window(&st.ed, mx, my, cur_w as f32, cur_h as f32)
             if st.ed.set_welcome_hover(move_welcome) {
                 changed = true
@@ -2945,6 +2979,16 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 if palette_quick_scrollbar_drag(&mut st.ed, cur_w as f32, cur_h as f32, mx, my) {
                     changed = true
                 }
+            } else if st.scroll_drag_mode == 9i32 {
+                let waw = main_island_width(&st.ed, cur_w as f32)
+                let wah = main_content_height(&st.ed, cur_h as f32)
+                let g = welcome_scrollbar_geom(&st.ed, cur_w as f32, cur_h as f32)
+                let off = welcome_scroll_for_y(&g, my, st.scroll_drag_grab)
+                if welcome_scroll_set_area(&mut st.ed, waw, wah, off) {
+                    let hover_now = welcome_action_at_window(&st.ed, mx, my, cur_w as f32, cur_h as f32)
+                    let _ = st.ed.set_welcome_hover(hover_now)
+                    changed = true
+                }
             } else {
                 if st.ed.set_scroll_hover(SCROLL_HOVER_EDITOR) {
                     changed = true
@@ -3045,6 +3089,11 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             if st.ed.set_scrollbar_hover(up_thumb) {
                 changed = true
             }
+            let up_welcome_bar = welcome_scrollbar_hit_at(&st.ed, mx, my, cur_w as f32, cur_h as f32)
+            if st.ed.welcome_scrollbar_hover != up_welcome_bar {
+                st.ed.welcome_scrollbar_hover = up_welcome_bar
+                changed = true
+            }
             let up_chrome = chrome_hover_at_window(&st.ed, mx, my, cur_w as f32)
             if st.ed.set_chrome_hover(up_chrome) {
                 changed = true
@@ -3128,7 +3177,29 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             }
         }
     } else if kind == EVENT_SCROLL {
-        if st.ed.clear_mouse_hover() {
+        let mut welcome_wheel = false
+        if st.ed.active_welcome() && !st.ed.settings_open && !st.ed.is_palette_open() {
+            let region = wheel_region_at(&st.ed, ev.mouse_x, ev.mouse_y, st.cur_w as f32, st.cur_h as f32)
+            if region == WHEEL_REGION_EDITOR {
+                welcome_wheel = true
+            }
+        }
+        if welcome_wheel {
+            let waw = main_island_width(&st.ed, st.cur_w as f32)
+            let wah = main_content_height(&st.ed, st.cur_h as f32)
+            let precise = ev.scroll_precise
+            let raw_dy = ev.scroll_dy
+            let alt_wheel = (ev.modifiers & MOD_ALT) != 0
+            let v_delta_px = wheel_scroll_px(raw_dy, precise, LINE_HEIGHT, alt_wheel)
+            let step = st.welcome_scroll_acc.push_px(v_delta_px)
+            if step != 0 {
+                if welcome_scroll_by_area(&mut st.ed, waw, wah, step as f32) {
+                    let hover_now = welcome_action_at_window(&st.ed, ev.mouse_x, ev.mouse_y, st.cur_w as f32, st.cur_h as f32)
+                    let _ = st.ed.set_welcome_hover(hover_now)
+                    render_needed = true
+                }
+            }
+        } else if st.ed.clear_mouse_hover() {
             render_needed = true
         }
         let precise = ev.scroll_precise
@@ -3406,6 +3477,7 @@ pub fn run_window(ed: Editor, width: i32, height: i32, x: i32?, y: i32?, boot_ls
         settings_scroll_dragging: false,
         settings_drag_grab: 0.0f32,
         settings_scroll_acc: ScrollAccumulator::new(),
+        welcome_scroll_acc: ScrollAccumulator::new(),
         find_files_scroll_acc: ScrollAccumulator::new(),
         last_frame_ms: now,
         last_watch_ms: now,

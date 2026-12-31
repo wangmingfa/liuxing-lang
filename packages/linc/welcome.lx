@@ -27,16 +27,14 @@ pub const WELCOME_THEME_GAP: f32 = 16.0f32
 pub const WELCOME_KEYMAP_TOP: f32 = 226.0f32
 pub const WELCOME_KEYMAP_H: f32 = 82.0f32
 pub const WELCOME_KEYMAP_GAP: f32 = 16.0f32
-/// 界面模式区：位于键位方案下方（键位卡底 308 + 8 = 316），标题在上、两张卡片在下；
-/// 卡片高度与上方主题/键位卡片一致（82pt）。窗口内容区较矮时退回紧凑横排，避免压住底部快捷入口。
+/// 界面模式区：位于键位方案下方（键位卡底 308 + 8 = 316），始终采用标题在上、两张卡片在下的竖排结构；
+/// 卡片高度与上方主题/键位卡片一致（82pt）。
 pub const WELCOME_UI_TOP: f32 = 316.0f32
 pub const WELCOME_UI_CARD_TOP: f32 = 340.0f32
 pub const WELCOME_UI_H: f32 = 82.0f32
-pub const WELCOME_UI_COMPACT_H: f32 = 44.0f32
-pub const WELCOME_UI_LABEL_W: f32 = 76.0f32
 pub const WELCOME_UI_GAP: f32 = 12.0f32
-/// 标题+两张 82pt 卡片（底 422）与底部快捷入口（相对卡片底 c.h-76）之间至少留 8pt。
-pub const WELCOME_UI_STACK_MIN_H: f32 = 506.0f32
+/// 可滚动内容的最小高度：保证界面模式卡片（底 422）与底部操作区之间留白，窗口更矮时用滚动条查看。
+pub const WELCOME_CONTENT_MIN_H: f32 = 536.0f32
 pub const WELCOME_ACTION_H: f32 = 32.0f32
 pub const WELCOME_ACTION_GAP: f32 = 10.0f32
 
@@ -121,8 +119,8 @@ fn welcome_quick_width(index: i32): f32 {
     return 84.0f32
 }
 
-/// 内容区占满整个欢迎页标签，仅保留上下左右留白（无独立卡片边框/背景）。
-pub fn welcome_card_rect(area_w: f32, area_h: f32): WelcomeRect {
+/// 欢迎页可视区域：占满整个欢迎页标签，仅保留上下左右留白（无独立卡片边框/背景）。
+pub fn welcome_viewport_rect(area_w: f32, area_h: f32): WelcomeRect {
     let mut pad_x = 44.0f32
     if area_w < 620.0f32 {
         pad_x = 28.0f32
@@ -162,6 +160,38 @@ pub fn welcome_card_rect(area_w: f32, area_h: f32): WelcomeRect {
     return WelcomeRect { x: cx, y: cy, w: cw, h: ch }
 }
 
+/// 欢迎页可滚动内容区：内容高度至少为 WELCOME_CONTENT_MIN_H，窗口足够高时填满可视区。
+pub fn welcome_card_rect(area_w: f32, area_h: f32): WelcomeRect {
+    let v = welcome_viewport_rect(area_w, area_h)
+    let mut ch = v.h
+    if ch < WELCOME_CONTENT_MIN_H {
+        ch = WELCOME_CONTENT_MIN_H
+    }
+    return WelcomeRect { x: v.x, y: v.y, w: v.w, h: ch }
+}
+
+/// 欢迎页最大纵向滚动距离（内容高度 - 可视高度；内容不溢出时为 0）。
+pub fn welcome_max_scroll(area_w: f32, area_h: f32): f32 {
+    let v = welcome_viewport_rect(area_w, area_h)
+    let c = welcome_card_rect(area_w, area_h)
+    let m = c.h - v.h
+    if m > 0.0f32 {
+        return m
+    }
+    return 0.0f32
+}
+
+pub fn welcome_clamp_scroll(area_w: f32, area_h: f32, scroll: f32): f32 {
+    let m = welcome_max_scroll(area_w, area_h)
+    if scroll < 0.0f32 {
+        return 0.0f32
+    }
+    if scroll > m {
+        return m
+    }
+    return scroll
+}
+
 pub fn welcome_theme_card_rect(c: WelcomeRect, index: i32): WelcomeRect {
     let inner_w = c.w - WELCOME_PAD * 2.0f32
     let tw = (inner_w - WELCOME_THEME_GAP * 2.0f32) / 3.0f32
@@ -184,37 +214,20 @@ pub fn welcome_keymap_card_rect(c: WelcomeRect, index: i32): WelcomeRect {
     }
 }
 
-/// 内容区高度足够时界面模式区采用「标题在上、两张卡片并排在下」的标准段落布局；
-/// 600pt 高窗口等矮内容区仍用旧的紧凑横排，避免与底部操作区重叠。
-pub fn welcome_ui_mode_stacked(c: WelcomeRect): bool {
-    return c.h >= WELCOME_UI_STACK_MIN_H
-}
-
+/// 界面模式区始终为「标题在上、两张卡片并排在下」的标准段落布局。
 pub fn welcome_ui_mode_title_top(c: WelcomeRect): f32 {
-    if welcome_ui_mode_stacked(c) {
-        return WELCOME_UI_TOP
-    }
-    return WELCOME_UI_TOP + 14.0f32
+    let _ = c
+    return WELCOME_UI_TOP
 }
 
 pub fn welcome_ui_mode_card_rect(c: WelcomeRect, index: i32): WelcomeRect {
     let inner_w = c.w - WELCOME_PAD * 2.0f32
-    if welcome_ui_mode_stacked(c) {
-        let kw = (inner_w - WELCOME_UI_GAP) * 0.5f32
-        return WelcomeRect {
-            x: c.x + WELCOME_PAD + (index as f32) * (kw + WELCOME_UI_GAP),
-            y: c.y + WELCOME_UI_CARD_TOP,
-            w: kw,
-            h: WELCOME_UI_H,
-        }
-    }
-    let cards_w = inner_w - WELCOME_UI_LABEL_W - WELCOME_UI_GAP
-    let uw = (cards_w - WELCOME_UI_GAP) * 0.5f32
+    let kw = (inner_w - WELCOME_UI_GAP) * 0.5f32
     return WelcomeRect {
-        x: c.x + WELCOME_PAD + WELCOME_UI_LABEL_W + (index as f32) * (uw + WELCOME_UI_GAP),
-        y: c.y + WELCOME_UI_TOP,
-        w: uw,
-        h: WELCOME_UI_COMPACT_H,
+        x: c.x + WELCOME_PAD + (index as f32) * (kw + WELCOME_UI_GAP),
+        y: c.y + WELCOME_UI_CARD_TOP,
+        w: kw,
+        h: WELCOME_UI_H,
     }
 }
 
@@ -274,42 +287,53 @@ fn rect_contains(r: WelcomeRect, x: f32, y: f32): bool {
     return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h
 }
 
-/// 欢迎页局部坐标（相对主编辑岛内容区左上角）命中哪个可点击动作；返回空串表示空白。
-pub fn welcome_action_at(area_w: f32, area_h: f32, x: f32, y: f32): str {
+/// 欢迎页局部坐标（相对主编辑岛内容区左上角，已换算滚动偏移）命中哪个可点击动作；
+/// 可视区域外的内容不参与命中。返回空串表示空白。
+pub fn welcome_action_at_scrolled(area_w: f32, area_h: f32, x: f32, y: f32, scroll: f32): str {
+    let v = welcome_viewport_rect(area_w, area_h)
+    if !rect_contains(v, x, y) {
+        return ""
+    }
+    let sy = y + welcome_clamp_scroll(area_w, area_h, scroll)
     let c = welcome_card_rect(area_w, area_h)
     let mut i = 0i32
     while i < 3i32 {
-        if rect_contains(welcome_theme_card_rect(c, i), x, y) {
+        if rect_contains(welcome_theme_card_rect(c, i), x, sy) {
             return welcome_theme_action(i)
         }
         i = i + 1i32
     }
     let mut ki = 0i32
     while ki < 2i32 {
-        if rect_contains(welcome_keymap_card_rect(c, ki), x, y) {
+        if rect_contains(welcome_keymap_card_rect(c, ki), x, sy) {
             return welcome_keymap_action(ki)
         }
         ki = ki + 1i32
     }
     let mut uii = 0i32
     while uii < 2i32 {
-        if rect_contains(welcome_ui_mode_card_rect(c, uii), x, y) {
+        if rect_contains(welcome_ui_mode_card_rect(c, uii), x, sy) {
             return welcome_ui_mode_action(uii)
         }
         uii = uii + 1i32
     }
     let mut qi = 0i32
     while qi < 4i32 {
-        if rect_contains(welcome_quick_rect(c, qi), x, y) {
+        if rect_contains(welcome_quick_rect(c, qi), x, sy) {
             return welcome_quick_action(qi)
         }
         qi = qi + 1i32
     }
-    if rect_contains(welcome_action_rect_in_card(c, WELCOME_ACTION_INSTALL_CLI), x, y) {
+    if rect_contains(welcome_action_rect_in_card(c, WELCOME_ACTION_INSTALL_CLI), x, sy) {
         return WELCOME_ACTION_INSTALL_CLI
     }
-    if rect_contains(welcome_action_rect_in_card(c, WELCOME_ACTION_DISMISS), x, y) {
+    if rect_contains(welcome_action_rect_in_card(c, WELCOME_ACTION_DISMISS), x, sy) {
         return WELCOME_ACTION_DISMISS
     }
     return ""
+}
+
+/// 未滚动（scroll=0）时欢迎页局部坐标命中的动作，保留给纯几何调用方。
+pub fn welcome_action_at(area_w: f32, area_h: f32, x: f32, y: f32): str {
+    return welcome_action_at_scrolled(area_w, area_h, x, y, 0.0f32)
 }

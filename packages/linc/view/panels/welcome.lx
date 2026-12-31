@@ -24,9 +24,12 @@ use @ui_mode::normalize_ui_mode
 use @ui_mode::ui_mode_desc
 use @ui_mode::ui_mode_label
 use @ui_mode::UI_MODE_SIMPLE
-use @welcome::welcome_action_at
+use @welcome::welcome_action_at_scrolled
 use @welcome::welcome_action_rect_in_card
 use @welcome::welcome_card_rect
+use @welcome::welcome_clamp_scroll
+use @welcome::welcome_max_scroll
+use @welcome::welcome_viewport_rect
 use @welcome::welcome_keymap_action
 use @welcome::welcome_keymap_card_rect
 use @welcome::welcome_keymap_name
@@ -60,6 +63,146 @@ use lxui::style::Style
 use lxui::theme::Theme
 use lxui::widget::Widget
 
+pub const WELCOME_SCROLL_TRACK_W: f32 = 4.0f32
+pub const WELCOME_SCROLL_HOVER_W: f32 = 8.0f32
+pub const WELCOME_SCROLL_MIN_THUMB: f32 = 28.0f32
+pub const WELCOME_SCROLL_RIGHT: f32 = 12.0f32
+
+/// 欢迎页滚动条几何（默认面板局部坐标，窗口版本由 welcome_scrollbar_geom 转为窗口坐标）。
+pub struct WelcomeScrollGeom {
+    pub track_x: f32,
+    pub track_y: f32,
+    pub track_w: f32,
+    pub track_h: f32,
+    pub thumb_y: f32,
+    pub thumb_h: f32,
+    pub max_scroll: f32,
+    pub offset: f32,
+}
+
+fn welcome_scrollbar_geom_area(ed: &Editor, area_w: f32, area_h: f32): WelcomeScrollGeom {
+    let v = welcome_viewport_rect(area_w, area_h)
+    let content = welcome_card_rect(area_w, area_h)
+    let max_scroll = welcome_max_scroll(area_w, area_h)
+    let offset = welcome_clamp_scroll(area_w, area_h, ed.welcome_scroll)
+    let track_w = WELCOME_SCROLL_TRACK_W
+    let center_x = area_w - WELCOME_SCROLL_RIGHT
+    let track_x = center_x - track_w * 0.5f32
+    let track_y = v.y + 2.0f32
+    let mut track_h = v.h - 4.0f32
+    if track_h < 0.0f32 {
+        track_h = 0.0f32
+    }
+    let mut thumb_h = track_h
+    if max_scroll > 0.0f32 && track_h > 0.0f32 && content.h > 0.0f32 && v.h > 0.0f32 {
+        thumb_h = track_h * (v.h / content.h)
+        if thumb_h < WELCOME_SCROLL_MIN_THUMB {
+            thumb_h = WELCOME_SCROLL_MIN_THUMB
+        }
+        if thumb_h > track_h {
+            thumb_h = track_h
+        }
+    }
+    let mut thumb_y = track_y
+    if max_scroll > 0.0f32 && track_h > thumb_h {
+        let mut frac = offset / max_scroll
+        if frac < 0.0f32 {
+            frac = 0.0f32
+        }
+        if frac > 1.0f32 {
+            frac = 1.0f32
+        }
+        thumb_y = track_y + (track_h - thumb_h) * frac
+    }
+    return WelcomeScrollGeom {
+        track_x: track_x,
+        track_y: track_y,
+        track_w: track_w,
+        track_h: track_h,
+        thumb_y: thumb_y,
+        thumb_h: thumb_h,
+        max_scroll: max_scroll,
+        offset: offset,
+    }
+}
+
+/// 欢迎页滚动条几何（窗口坐标，命中/拖拽/测试共用）。
+pub fn welcome_scrollbar_geom(ed: &Editor, window_width: f32, window_height: f32): WelcomeScrollGeom {
+    let aw = main_island_width(ed, window_width)
+    let ah = main_content_height(ed, window_height)
+    let g = welcome_scrollbar_geom_area(ed, aw, ah)
+    let ox = editor_origin_x(ed)
+    let oy = CHROME_H
+    return WelcomeScrollGeom {
+        track_x: g.track_x + ox,
+        track_y: g.track_y + oy,
+        track_w: g.track_w,
+        track_h: g.track_h,
+        thumb_y: g.thumb_y + oy,
+        thumb_h: g.thumb_h,
+        max_scroll: g.max_scroll,
+        offset: g.offset,
+    }
+}
+
+/// 欢迎页滚动条命中：右缘 8pt 宽热区覆盖整条轨道（点空白跳转、拖拽滑块）。
+pub fn welcome_scrollbar_hit_at(ed: &Editor, x: f32, y: f32, window_width: f32, window_height: f32): bool {
+    if !ed.active_welcome() || ed.settings_open {
+        return false
+    }
+    let g = welcome_scrollbar_geom(ed, window_width, window_height)
+    if g.max_scroll <= 0.0f32 || g.track_h <= 0.0f32 {
+        return false
+    }
+    let cx = g.track_x + g.track_w * 0.5f32
+    let half = WELCOME_SCROLL_HOVER_W * 0.5f32
+    return x >= cx - half && x <= cx + half && y >= g.track_y && y <= g.track_y + g.track_h
+}
+
+pub fn welcome_scroll_grab_offset(g: &WelcomeScrollGeom, y: f32): f32 {
+    if y >= g.thumb_y && y <= g.thumb_y + g.thumb_h {
+        return y - g.thumb_y
+    }
+    return g.thumb_h * 0.5f32
+}
+
+pub fn welcome_scroll_for_y(g: &WelcomeScrollGeom, y: f32, grab: f32): f32 {
+    if g.max_scroll <= 0.0f32 {
+        return 0.0f32
+    }
+    let travel = g.track_h - g.thumb_h
+    if travel <= 0.0f32 {
+        return 0.0f32
+    }
+    let mut top = y - grab
+    if top < g.track_y {
+        top = g.track_y
+    }
+    if top > g.track_y + travel {
+        top = g.track_y + travel
+    }
+    let frac = (top - g.track_y) / travel
+    return frac * g.max_scroll
+}
+
+pub fn welcome_scroll_set_area(ed: &mut Editor, area_w: f32, area_h: f32, offset: f32): bool {
+    let next = welcome_clamp_scroll(area_w, area_h, offset)
+    if next == ed.welcome_scroll {
+        return false
+    }
+    ed.welcome_scroll = next
+    return true
+}
+
+pub fn welcome_scroll_by_area(ed: &mut Editor, area_w: f32, area_h: f32, delta: f32): bool {
+    let next = welcome_clamp_scroll(area_w, area_h, ed.welcome_scroll + delta)
+    if next == ed.welcome_scroll {
+        return false
+    }
+    ed.welcome_scroll = next
+    return true
+}
+
 /// 欢迎页局部/窗口坐标转换命中：返回动作标识（空串表示空白或非欢迎页）。
 pub fn welcome_action_at_window(ed: &Editor, x: f32, y: f32, window_width: f32, window_height: f32): str {
     if !ed.active_welcome() || ed.settings_open {
@@ -70,7 +213,8 @@ pub fn welcome_action_at_window(ed: &Editor, x: f32, y: f32, window_width: f32, 
     if aw <= 0.0f32 || ah <= 0.0f32 {
         return ""
     }
-    return welcome_action_at(aw, ah, x - editor_origin_x(ed), y - CHROME_H)
+    let scroll = welcome_clamp_scroll(aw, ah, ed.welcome_scroll)
+    return welcome_action_at_scrolled(aw, ah, x - editor_origin_x(ed), y - CHROME_H, scroll)
 }
 
 fn one(w: Widget): Vec<Widget> {
@@ -209,7 +353,6 @@ fn keymap_card_widget(ed: &Editor, theme: &Theme, c: WelcomeRect, index: i32): W
 
 fn ui_mode_card_widget(ed: &Editor, theme: &Theme, c: WelcomeRect, index: i32): Widget {
     let r = welcome_ui_mode_card_rect(c, index)
-    let stacked = r.h >= 60.0f32
     let name = welcome_ui_mode_name(index)
     let action = welcome_ui_mode_action(index)
     let selected = normalize_ui_mode(ed.ui_mode) == name
@@ -224,42 +367,21 @@ fn ui_mode_card_widget(ed: &Editor, theme: &Theme, c: WelcomeRect, index: i32): 
     let desc_color = theme.muted_foreground.alpha(0.85f32)
     let mut kids: Vec<Widget> = Vec::new()
     // 左侧预览图：当前主题实时绘制的迷你 Linc 窗口（简洁=仅图标，图文=图标+文字）。
-    // 标准卡片与上方主题/键位卡同高（82pt），标题/描述/底边高亮同步对齐；矮窗口紧凑横排保持原尺寸。
+    // 卡片始终与上方主题/键位卡同高（82pt），标题/描述/底边高亮同步对齐。
     let labeled = name == "labeled"
-    let mut prev_w = 58.0f32
-    let mut prev_h = 32.0f32
-    let mut prev_left = 6.0f32
-    let mut prev_top = 6.0f32
-    let mut text_x = 70.0f32
-    let mut title_top = 4.0f32
-    let mut title_size = 12.5f32
-    let mut desc_top = 22.0f32
-    let mut desc_size = 10.5f32
-    let mut desc_gap = 5.0f32
-    let mut underline_inset = 4.0f32
-    let mut corner = 8.0f32
-    if stacked {
-        prev_w = 88.0f32
-        if r.w < 300.0f32 {
-            prev_w = 64.0f32
-        }
-        if r.w < 200.0f32 {
-            prev_w = 0.0f32
-        }
-        prev_h = 50.0f32
-        prev_left = 14.0f32
-        prev_top = (r.h - prev_h) * 0.5f32
-        text_x = 14.0f32
-        if prev_w > 0.0f32 {
-            text_x = prev_left + prev_w + 12.0f32
-        }
-        title_top = 14.0f32
-        title_size = 14.0f32
-        desc_top = 44.0f32
-        desc_size = 11.0f32
-        desc_gap = 6.0f32
-        underline_inset = 10.0f32
-        corner = 10.0f32
+    let mut prev_w = 88.0f32
+    if r.w < 300.0f32 {
+        prev_w = 64.0f32
+    }
+    if r.w < 200.0f32 {
+        prev_w = 0.0f32
+    }
+    let prev_h = 50.0f32
+    let prev_left = 14.0f32
+    let prev_top = (r.h - prev_h) * 0.5f32
+    let mut text_x = 14.0f32
+    if prev_w > 0.0f32 {
+        text_x = prev_left + prev_w + 12.0f32
     }
     if prev_w > 0.0f32 {
         kids.push(single(ui`<container absolute left="${prev_left}" top="${prev_top}" w="${prev_w}" h="${prev_h}">...${one(ui_mode_preview_widget(labeled, prev_w, prev_h, theme))}</container>`))
@@ -268,17 +390,17 @@ fn ui_mode_card_widget(ed: &Editor, theme: &Theme, c: WelcomeRect, index: i32): 
     if title_w < 20.0f32 {
         title_w = 20.0f32
     }
-    kids.push(single(ui`<container absolute left="${text_x}" top="${title_top}" w="${title_w}" h="20">...${one(status_span_widget(ui_mode_label(name), name_color, title_size))}</container>`))
+    kids.push(single(ui`<container absolute left="${text_x}" top="14" w="${title_w}" h="20">...${one(status_span_widget(ui_mode_label(name), name_color, 14.0f32))}</container>`))
     let mut desc_kids: Vec<Widget> = Vec::new()
-    desc_kids.push(status_span_widget(ui_mode_desc(name), desc_color, desc_size))
+    desc_kids.push(status_span_widget(ui_mode_desc(name), desc_color, 11.0f32))
     if selected {
-        desc_kids.push(status_span_widget("当前", theme.accent, desc_size))
+        desc_kids.push(status_span_widget("当前", theme.accent, 11.0f32))
     }
-    kids.push(single(ui`<container direction="row" absolute left="${text_x}" top="${desc_top}" gap="${desc_gap}" items_center>...${desc_kids}</container>`))
+    kids.push(single(ui`<container direction="row" absolute left="${text_x}" top="44" gap="6" items_center>...${desc_kids}</container>`))
     if selected {
-        kids.push(single(ui`<boxed absolute left="${underline_inset}" top="${r.h - 2.0f32}" w="${r.w - underline_inset * 2.0f32}" h="2" bg="${theme.accent}" rounded="1"/>`))
+        kids.push(single(ui`<boxed absolute left="10" top="${r.h - 2.0f32}" w="${r.w - 20.0f32}" h="2" bg="${theme.accent}" rounded="1"/>`))
     }
-    let style = Style::stack().absolute().left(r.x - c.x).top(r.y - c.y).w(r.w).h(r.h).rounded(corner).bg(bg).overflow_hidden()
+    let style = Style::stack().absolute().left(r.x - c.x).top(r.y - c.y).w(r.w).h(r.h).rounded(10.0f32).bg(bg).overflow_hidden()
     return single(ui`<container style="${style}">...${kids}</container>`)
 }
 
@@ -300,6 +422,8 @@ fn quick_button_widget(ed: &Editor, theme: &Theme, c: WelcomeRect, index: i32): 
 
 pub fn build_welcome_panel(ed: &Editor, area_w: f32, area_h: f32, theme: &Theme): Widget {
     let card = welcome_card_rect(area_w, area_h)
+    let vp = welcome_viewport_rect(area_w, area_h)
+    let scroll = welcome_clamp_scroll(area_w, area_h, ed.welcome_scroll)
     let mut root_kids: Vec<Widget> = Vec::new()
 
     let mut card_kids: Vec<Widget> = Vec::new()
@@ -362,6 +486,22 @@ pub fn build_welcome_panel(ed: &Editor, area_w: f32, area_h: f32, theme: &Theme)
     // 按钮纯文字同样走 icon_label_widget 的 2pt 顶部内边距补偿，在居中容器里净下移 1pt，避免墨迹视觉偏上。
     card_kids.push(single(ui`<container direction="row" absolute left="${dismiss_rect.x - card.x}" top="${dismiss_rect.y - card.y}" w="${dismiss_rect.w}" h="${WELCOME_ACTION_H}" justify_center items_center rounded="6" bg="${dismiss_bg}">...${one(icon_label_widget(action_label(WELCOME_ACTION_DISMISS), dismiss_fg, 12.5f32))}</container>`))
 
-    root_kids.push(single(ui`<container direction="stack" absolute left="${card.x}" top="${card.y}" w="${card.w}" h="${card.h}" overflow_hidden="true">...${card_kids}</container>`))
+    // 固定竖排内容放在裁剪视口内，按滚动偏移整体上移；窗口高度不足时由右侧滚动条查看完整内容。
+    let content_top = -scroll
+    let mut vp_kids: Vec<Widget> = Vec::new()
+    vp_kids.push(single(ui`<container direction="stack" absolute left="0" top="${content_top}" w="${card.w}" h="${card.h}">...${card_kids}</container>`))
+    root_kids.push(single(ui`<container direction="stack" absolute left="${vp.x}" top="${vp.y}" w="${vp.w}" h="${vp.h}" overflow_hidden="true">...${vp_kids}</container>`))
+    let g = welcome_scrollbar_geom_area(ed, area_w, area_h)
+    if g.max_scroll > 0.0f32 && g.track_h > 0.0f32 {
+        let hovered = ed.welcome_scrollbar_hover
+        let mut bw = WELCOME_SCROLL_TRACK_W
+        if hovered {
+            bw = WELCOME_SCROLL_HOVER_W
+        }
+        let cx = g.track_x + g.track_w * 0.5f32
+        let bx = cx - bw * 0.5f32
+        let sb_color = if hovered { theme.foreground.alpha(0.32f32) } else { theme.foreground.alpha(0.16f32) }
+        root_kids.push(single(ui`<boxed absolute left="${bx}" top="${g.thumb_y}" w="${bw}" h="${g.thumb_h}" bg="${sb_color}" rounded="${bw * 0.5f32}"/>`))
+    }
     return single(ui`<container direction="stack" w="${area_w}" h="${area_h}">...${root_kids}</container>`)
 }
