@@ -180,7 +180,7 @@ lx — Liuxing 编译器（流星）
   lx <子命令> [参数...]
 
 子命令：
-  check <文件|目录>... [-j N] [-D KEY=VALUE]... [--verbose] [--dump-ast] [--syntax-only] [--verify-output] [--no-cache] [--stream] [--update]
+  check <文件|目录>... [-j N] [-D KEY=VALUE]... [--target <os-arch>] [--verbose] [--dump-ast] [--syntax-only] [--verify-output] [--no-cache] [--stream] [--update]
         只做词法/语法/语义检查，不生成代码。
         文件可以是 .lx，也可以是 .md（抽取其中所有 ```lx 代码块逐块检查）
         给目录时递归查找其中的 .lx / .md / .markdown，跳过以 `.` 开头的隐藏项和符号链接
@@ -197,6 +197,7 @@ lx — Liuxing 编译器（流星）
         --stream         边检查边输出：每个文件查完立刻打印它的诊断，不等全部完成
                          （输出按完成顺序，不再保证与串行逐字节一致；汇总仍在末尾）
         -D KEY=VALUE     覆盖/补充编译期变量（源码里写 `LX_KEY`；可重复；同 --define）
+        --target <os-arch> 检查时按该目标系统求值 `LX_OS`/`LX_ARCH`/`LX_TARGET` 与 `[consts.<os>]`（优先于 LX_TARGET；默认宿主）
         --update         刷新诊断快照：源文件旁带专属标记的 `<文件>.snap` 会把
                          `lx check` 变成快照判定——期望产生诊断且诊断与快照逐字节一致，
                          error 用例退出码 1、warning 用例退出码 0（快照里声明），
@@ -221,7 +222,7 @@ lx — Liuxing 编译器（流星）
                          与 --emit-c 同用时，--c <目录> 表示输出目录
         --locked         只校验 lx.lock、不自动更新（对不上报 LX0293）
         --bin <名字>      选 [[bin]] 里的哪个入口；产物名用 [[bin]] 的 name
-        --target <os-arch> FFI 目标（如 macos-aarch64/linux-x86_64）；优先于 LX_TARGET
+        --target <os-arch> 构建目标（如 macos-aarch64/linux-x86_64）；优先于 LX_TARGET；也决定 `LX_OS`/`LX_ARCH`/`LX_TARGET` 与 `[consts.<os>]`
         --sysroot <路径> 交叉编译的目标 sysroot（GCC/clang 的 --sysroot=<路径>）
         --cc <编译器>     覆盖 CC 环境变量（交叉编译器前缀，如 aarch64-linux-gnu-gcc）
         -D KEY=VALUE     设置编译期变量 `LX_KEY`（也可 --define KEY=VALUE / --define=KEY=VALUE；可重复）
@@ -299,7 +300,7 @@ lx — Liuxing 编译器（流星）
 
 环境变量：
   CC                 指定 C 编译器（默认 cc，macOS 上即 clang）；build/run 的 --cc 可覆盖
-  LX_TARGET          FFI 目标（os / os-arch，别名 darwin→macos、win32→windows）；低于 --target
+  LX_TARGET          目标平台（os / os-arch，别名 darwin→macos、win32→windows）；低于 --target；决定 LX_OS/LX_ARCH/LX_TARGET 与 [consts.<os>]
   LX_DEFINE_<KEY>    全局编译期变量（源码里写 `LX_<KEY>`）；低于命令行 -D，高于 lx.toml [consts]
   LX_OPT_LEVEL       生成 C 的 cc 优化级别 0/1/2/3/s（默认取 lx.toml [build] opt_level，未配则 1；白名单，乱填回退 1；环境变量优先）
   LX_JOBS            多文件检查/文档块/测试/构建并行度（默认 CPU 核数的 1/3，最小 1；1 = 串行）
@@ -1658,6 +1659,7 @@ fn check(args: &[String]) -> u8 {
     let mut no_cache = false;
     let mut stream = false;
     let mut define_specs: Vec<String> = Vec::new();
+    let mut target_arg: Option<String> = None;
     // `--update`：刷新反例诊断快照（`examples/check_snapshots/*.lx.snap` 之类带标记的快照）
     let mut update_snaps = false;
     let mut jobs: Option<usize> = None;
@@ -1682,6 +1684,19 @@ fn check(args: &[String]) -> u8 {
             }
             other if other.starts_with("-D") && other.len() > 2 => {
                 define_specs.push(other[2..].to_string());
+            }
+            "--target" => {
+                i += 1;
+                match args.get(i) {
+                    Some(v) => target_arg = Some(v.clone()),
+                    None => {
+                        eprintln!("error: `--target` 需要一个目标（如 macos-aarch64）");
+                        return 2;
+                    }
+                }
+            }
+            other if other.starts_with("--target=") => {
+                target_arg = Some(other["--target=".len()..].to_string());
             }
             "--dump-ast" | "--dump" => dump = true,
             "--syntax-only" => syntax_only = true,
@@ -1733,6 +1748,7 @@ fn check(args: &[String]) -> u8 {
             return 2;
         }
     };
+    let check_target = buildcfg::Target::resolve(target_arg.as_deref());
     let files = match expand_check_paths(&inputs) {
         Ok(v) => v,
         Err(msg) => {
@@ -1829,6 +1845,7 @@ fn check(args: &[String]) -> u8 {
         let d = &man_dirs[i];
         let probe = paths::join(d, "lx.toml");
         load_manifest_msg(&probe).map(|mut g| {
+            g.set_target(check_target.clone());
             g.apply_global_defines(&cli_defs);
             g
         })
@@ -1858,6 +1875,7 @@ fn check(args: &[String]) -> u8 {
                 md_jobs,
                 &man_cache,
                 &cli_defs,
+                &check_target,
                 &dsl_cache,
                 &cache,
             )
@@ -2110,6 +2128,7 @@ fn check_file(
     md_jobs: usize,
     man_cache: &HashMap<String, Result<manifest::PackageGraph, String>>,
     cli_defs: &[(String, manifest::ConstValue)],
+    target: &buildcfg::Target,
     dsl_cache: &HashMap<String, dslcfg::LoadedConfig>,
     cache: &CheckCache,
 ) -> CheckBuf {
@@ -2174,6 +2193,7 @@ fn check_file(
         // 缓存未命中只在未来新增调用点时出现；兜底现加载，行为与旧版一致
         None => match load_manifest_msg(path) {
             Ok(mut m) => {
+                m.set_target(target.clone());
                 m.apply_global_defines(cli_defs);
                 std::borrow::Cow::Owned(m)
             }
@@ -3508,6 +3528,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         None => return 2,
     };
     man.apply_global_defines(&cli_defs);
+    man.set_target(buildcfg::Target::resolve(target.as_deref()));
     // `lx build` 可通过 lx.toml `[build] opt_level` 固定优化级别；`lx run`/`--dev-module`
     // 属于开发构建，忽略该配置；`LX_OPT_LEVEL` 环境变量始终优先。
     let manifest_opt = package_context(path)

@@ -1,5 +1,7 @@
 # Liuxing 核心语言规范：语法与类型系统
 
+v1.59（编译期变量按目标系统区分：新增内置 `LX_OS` / `LX_ARCH` / `LX_TARGET`（目标取 `--target` > `LX_TARGET` > 宿主，`build`/`run`/`check` 支持 `--target`，别名 darwin/osx→macos、win/win32→windows），清单支持 `[consts.<os>]` 子表按目标 OS 覆盖/补充基础 `[consts]`；优先级 `-D` > `LX_DEFINE_*` > `[consts.<os>]` > `[consts]`，只在其它 OS 定义且无基础默认值引用报 `LX0292`；目标纳入 PackageGraph 调试/展开缓存键；新增 `crates/lx/tests/consts_target.rs`，教程 3.5.1、24.build、附录、README 同步）
+
 v1.58（编译期变量通用化：除内置 `LX_PKG_VERSION` / `LX_PKG_NAME` 外，任意 `LX_<KEY>` 可由 `lx.toml [consts]` 声明（字符串/i64/bool 字面量或 `{ env = "VAR", default = "..." }` / `{ git = "short" | "rev", default = "..." }` / `{ date = "utc" | "unix" }` / `{ pkg = "name" | "version" }` 规则），并可由命令行 `-D KEY=VALUE`（`lx build`/`run`/`check`/`test`/`bench` 均支持）或环境变量 `LX_DEFINE_<KEY>` 全局覆盖；优先级 `-D` > `LX_DEFINE_*` > 包 `[consts]`；只注入被引用的变量，规则引用时才求值，缺值统一 `LX0292`，清单键名/规则写法非法报 `LX0278`；全局定义与注入值纳入检查/代码生成缓存键；新增 `crates/lx/tests/compile_consts.rs`，教程 3.5.1、24 构建文档、附录及 README 同步）
 
 v1.57（新增编译期内置包版本常量 `LX_PKG_VERSION: str`：源码引用时在展开阶段把所属包 `lx.toml` 的 `[package] version` 注入该包根模块为 `const LX_PKG_VERSION`，子模块按裸名向上查找，各依赖包各自取自己的版本；不引用则零注入，引用了但清单未写 `version` 报 `LX0292`；修正 `check_consts` 按模块校验常量初值；linc/lxui 的 `version()` 改走 `LX_PKG_VERSION`；新增 `crates/lx/tests/pkg_version.rs`，教程 3.5.1、SPEC §11、`22.reference.md` 同步）
@@ -1348,7 +1350,10 @@ match n {
 |---|---|---|
 | `LX_PKG_VERSION` | `str`（编译期常量） | 当前包 `lx.toml` 的 `[package] version`；在展开阶段注入所属包的根模块，子模块按裸名向上查找，各依赖包各自取自己的版本；引用了但清单未写 `version` 报 `LX0292` |
 | `LX_PKG_NAME` | `str`（编译期常量） | 当前包 `lx.toml` 的 `[package] name`；引用了但清单未写 `name` 报 `LX0292` |
-| `LX_<KEY>`（自定义） | `str` / `i64` / `bool`（编译期常量） | 由包 `lx.toml [consts] <KEY>` 声明字面量或 `env` / `git` / `date` / `pkg` 规则，也可由 `-D <KEY>=<VALUE>` 或环境 `LX_DEFINE_<KEY>` 全局提供/覆盖（`-D` > 环境 > `[consts]`）；只在被引用时注入并求值，缺值报 `LX0292`，键名/规则非法报 `LX0278` |
+| `LX_OS` | `str`（编译期常量） | 目标操作系统 `macos` / `windows` / `linux` 等（`--target` > `LX_TARGET` > 宿主，别名归一化） |
+| `LX_ARCH` | `str`（编译期常量） | 目标架构，如 `aarch64` / `x86_64` |
+| `LX_TARGET` | `str`（编译期常量） | 目标 `os-arch`，如 `macos-aarch64` |
+| `LX_<KEY>`（自定义） | `str` / `i64` / `bool`（编译期常量） | 由包 `lx.toml [consts] <KEY>` 声明字面量或 `env` / `git` / `date` / `pkg` 规则，并可由 `[consts.<os>]` 按目标 OS 覆盖/补充；也可由 `-D <KEY>=<VALUE>` 或环境 `LX_DEFINE_<KEY>` 全局提供/覆盖（`-D` > 环境 > `[consts.<os>]` > `[consts]`）；只在被引用时注入并求值，缺值报 `LX0292`，键名/规则非法报 `LX0278` |
 | `print` | `fn(T) where T: Display` | 输出，**不换行**；多个实参按顺序拼接，不加分隔 |
 | `println` | `fn(T) where T: Display` | 输出并在末尾加一个换行；无参 `println()` 只输出换行 |
 | `panic` | `fn(str): !` | 终止进程，打印信息 |

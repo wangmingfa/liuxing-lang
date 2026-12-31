@@ -30,6 +30,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::buildcfg::Target;
+
 use crate::semver::{Req, Version};
 
 /// `[deps]` 里一项的来源：本地目录或 git 仓库。
@@ -278,7 +280,7 @@ pub fn validate_const_key(key: &str) -> Result<(), String> {
             key.strip_prefix("LX_").unwrap_or(key)
         ));
     }
-    if key == "PKG_VERSION" || key == "PKG_NAME" {
+    if matches!(key, "PKG_VERSION" | "PKG_NAME" | "OS" | "ARCH" | "TARGET") {
         return Err(format!(
             "`{key}` 是编译器内置编译期变量（源码里写 `LX_{key}`），不能重复定义"
         ));
@@ -346,6 +348,8 @@ pub struct Manifest {
     pub kind: Kind,
     /// `[consts]`：用户自定义编译期变量（键为源码里 `LX_<KEY>` 去掉 `LX_` 的部分）
     pub consts: BTreeMap<String, ConstRule>,
+    /// `[consts.<os>]`：按目标操作系统覆盖/补充的编译期变量（键名同 `[consts]`，命中目标 OS 时优先）
+    pub consts_by_os: BTreeMap<String, BTreeMap<String, ConstRule>>,
     /// `[lib] path`：依赖根文件，默认 `<目录>/lib.lx`
     pub lib_path: Option<String>,
     /// `[[bin]]` 列表（可以没有）
@@ -510,29 +514,64 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
         let key = unquote(k.trim());
         let raw_val = v.trim();
         let val = unquote(raw_val);
-        if section == "consts" {
+        let const_section: Option<Option<String>> = if section == "consts" {
+            Some(None)
+        } else if let Some(rest) = section.strip_prefix("consts.") {
+            match normalize_const_os(rest) {
+                Ok(os) => Some(Some(os)),
+                Err(msg) => {
+                    return Err(ManifestError::new(
+                        "LX0278",
+                        path,
+                        format!("第 {} 行 {msg}", lineno + 1),
+                    ));
+                }
+            }
+        } else {
+            None
+        };
+        if let Some(os_sel) = const_section {
+            let sec_label = match &os_sel {
+                None => "[consts]".to_string(),
+                Some(os) => format!("[consts.{os}]"),
+            };
             if let Err(msg) = validate_const_key(&key) {
                 return Err(ManifestError::new(
                     "LX0278",
                     path,
-                    format!("第 {} 行 `[consts]` {msg}", lineno + 1),
-                ));
-            }
-            if m.consts.contains_key(&key) {
-                return Err(ManifestError::new(
-                    "LX0278",
-                    path,
-                    format!("第 {} 行 `[consts]` 重复定义 `{key}`", lineno + 1),
+                    format!("第 {} 行 `{sec_label}` {msg}", lineno + 1),
                 ));
             }
             let rule = parse_const_rule(raw_val).map_err(|msg| {
                 ManifestError::new(
                     "LX0278",
                     path,
-                    format!("第 {} 行 `[consts] {key}` {msg}", lineno + 1),
+                    format!("第 {} 行 `{sec_label} {key}` {msg}", lineno + 1),
                 )
             })?;
-            m.consts.insert(key, rule);
+            match os_sel {
+                None => {
+                    if m.consts.contains_key(&key) {
+                        return Err(ManifestError::new(
+                            "LX0278",
+                            path,
+                            format!("第 {} 行 `[consts]` 重复定义 `{key}`", lineno + 1),
+                        ));
+                    }
+                    m.consts.insert(key, rule);
+                }
+                Some(os) => {
+                    let map = m.consts_by_os.entry(os.clone()).or_default();
+                    if map.contains_key(&key) {
+                        return Err(ManifestError::new(
+                            "LX0278",
+                            path,
+                            format!("第 {} 行 `[consts.{os}]` 重复定义 `{key}`", lineno + 1),
+                        ));
+                    }
+                    map.insert(key, rule);
+                }
+            }
             continue;
         }
         match section.as_str() {
@@ -1240,6 +1279,25 @@ fn validate(m: &Manifest, path: &str, dir: &str) -> Result<(), ManifestError> {
     Ok(())
 }
 
+/// 归一化 `[consts.<os>]` 小节名（与 `Target::parse` 同一套别名：darwin/osx→macos，win/win32→windows）。
+fn normalize_const_os(raw: &str) -> Result<String, String> {
+    let s = raw.trim().to_ascii_lowercase();
+    if s.is_empty()
+        || !s
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(format!(
+            "`[consts.{raw}]` 的系统名不合法（只写单层 `[consts.<系统>]`，如 macos / linux / windows）"
+        ));
+    }
+    Ok(match s.as_str() {
+        "darwin" | "osx" => "macos".to_string(),
+        "win" | "win32" => "windows".to_string(),
+        _ => s,
+    })
+}
+
 /// 解析 `[consts]` 一行的值：字面量（字符串 / 整数 / 布尔）或规则表。
 fn parse_const_rule(raw: &str) -> Result<ConstRule, String> {
     let t = raw.trim();
@@ -1576,6 +1634,8 @@ pub struct PkgNode {
     pub version: Option<Version>,
     /// `[consts]` 编译期变量规则（引用时才求值）
     pub consts: BTreeMap<String, ConstRule>,
+    /// `[consts.<os>]` 按目标 OS 覆盖/补充的规则（命中目标 OS 时优先于 `consts`）
+    pub consts_by_os: BTreeMap<String, BTreeMap<String, ConstRule>>,
     /// 父包对本包提出的版本要求（原文）
     pub req: Option<String>,
     /// 父节点（入口包为 `None`），环检测与报错定位用
@@ -1602,8 +1662,11 @@ pub struct PackageGraph {
     /// 所有依赖包的前缀（`json`、`json::text`），语义层据此判断包边界
     pub prefixes: Vec<String>,
     /// 全局编译期变量（命令行 `-D` 覆盖环境 `LX_DEFINE_<KEY>`）：对所有包生效，
-    /// 优先于各包 `[consts]` 里同名条目；内置 `LX_PKG_VERSION` / `LX_PKG_NAME` 不可覆盖。
+    /// 优先于各包 `[consts]` 里同名条目；内置变量不可覆盖。
     pub global_defs: BTreeMap<String, ConstValue>,
+    /// 编译目标（`--target` > `LX_TARGET` > 宿主）；决定内置 `LX_OS`/`LX_ARCH`/`LX_TARGET`
+    /// 以及清单 `[consts.<os>]` 选哪一节。
+    pub target: Target,
 }
 
 impl PackageGraph {
@@ -1616,6 +1679,11 @@ impl PackageGraph {
         for (k, v) in defs {
             self.global_defs.insert(k.clone(), v.clone());
         }
+    }
+
+    /// 显式指定编译目标（`--target` / `LX_TARGET`），需在模块展开前调用。
+    pub fn set_target(&mut self, target: Target) {
+        self.target = target;
     }
 
     pub fn root_aliases(&self) -> Vec<String> {
@@ -1648,6 +1716,7 @@ pub fn graph_of(root_dir: &str, deps: &[(&str, &str)]) -> PackageGraph {
         name: String::new(),
         version: None,
         consts: BTreeMap::new(),
+        consts_by_os: BTreeMap::new(),
         req: None,
         parent: None,
         git: None,
@@ -1672,6 +1741,7 @@ pub fn graph_of(root_dir: &str, deps: &[(&str, &str)]) -> PackageGraph {
             name: String::new(),
             version: None,
             consts: BTreeMap::new(),
+            consts_by_os: BTreeMap::new(),
             req: None,
             parent: Some(parent),
             git: None,
@@ -1707,6 +1777,7 @@ pub fn load_graph_with(entry_path: &str, locked: bool) -> Result<PackageGraph, M
     let locked_entries = crate::lockfile::read(&lock_path);
     let mut g = PackageGraph::default();
     g.global_defs = env_defines();
+    g.target = Target::resolve(None);
     g.pkgs.push(PkgNode {
         prefix: Vec::new(),
         dir,
@@ -1716,6 +1787,7 @@ pub fn load_graph_with(entry_path: &str, locked: bool) -> Result<PackageGraph, M
         name: String::new(),
         version: None,
         consts: BTreeMap::new(),
+        consts_by_os: BTreeMap::new(),
         req: None,
         parent: None,
         git: None,
@@ -1731,6 +1803,7 @@ pub fn load_graph_with(entry_path: &str, locked: bool) -> Result<PackageGraph, M
         }
         g.pkgs[i].version = man.version;
         g.pkgs[i].consts = man.consts.clone();
+        g.pkgs[i].consts_by_os = man.consts_by_os.clone();
         if i > 0 {
             g.pkgs[i].lib = man.lib_file(&pkg_dir);
         }
@@ -1823,6 +1896,7 @@ pub fn load_graph_with(entry_path: &str, locked: bool) -> Result<PackageGraph, M
                 name: String::new(),
                 version: None,
                 consts: BTreeMap::new(),
+                consts_by_os: BTreeMap::new(),
                 req: spec.req.as_ref().map(|r| r.text.clone()),
                 parent: Some(i),
                 git,

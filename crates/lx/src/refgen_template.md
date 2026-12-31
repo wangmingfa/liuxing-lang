@@ -62,7 +62,8 @@ let mut n = 0
 let v: Vec<i32> = Vec::new()
 let (q, r) = divmod(17, 5)      // 解构元组
 const VERSION: str = LX_PKG_VERSION  // 编译期内置常量：当前包 lx.toml 的 [package] version
-const APP_NAME: str = LX_APP_NAME    // 自定义编译期变量：lx.toml [consts] / -D / LX_DEFINE_APP_NAME 注入（另有 LX_PKG_NAME）
+const APP_NAME: str = LX_APP_NAME    // 自定义编译期变量：lx.toml [consts] / [consts.<os>] / -D / LX_DEFINE_APP_NAME 注入（另有 LX_PKG_NAME）
+const OS: str = LX_OS                // 编译期内置常量：目标系统 macos / windows / linux（另有 LX_ARCH / LX_TARGET）
 
 fn add(a: i32, b: i32): i32 { a + b }
 fn log(msg: str) { println(msg) }

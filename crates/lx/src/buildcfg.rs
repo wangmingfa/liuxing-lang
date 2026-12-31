@@ -29,6 +29,12 @@ pub struct Target {
     pub arch: String,
 }
 
+impl Default for Target {
+    fn default() -> Target {
+        Target::host()
+    }
+}
+
 impl Target {
     /// 宿主平台（`std::env::consts::OS` / `ARCH`），归一化后。
     pub fn host() -> Target {

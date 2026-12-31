@@ -1243,11 +1243,40 @@ fn resolve_compile_const(
             Ok(ConstValue::Str(node.name.clone()))
         });
     }
+    if key == "OS" {
+        return Some(Ok(ConstValue::Str(graph.target.os.clone())));
+    }
+    if key == "ARCH" {
+        return Some(Ok(ConstValue::Str(graph.target.arch.clone())));
+    }
+    if key == "TARGET" {
+        return Some(Ok(ConstValue::Str(graph.target.triple())));
+    }
     if let Some(v) = graph.global_defs.get(key) {
         return Some(Ok(v.clone()));
     }
-    if let Some(rule) = node.consts.get(key) {
+    // `[consts.<os>]` 命中当前目标 OS 时优先于基础 `[consts]`
+    let rule = node
+        .consts_by_os
+        .get(&graph.target.os)
+        .and_then(|m| m.get(key))
+        .or_else(|| node.consts.get(key));
+    if let Some(rule) = rule {
         return Some(rule.eval(node));
+    }
+    // 只在别的 OS 小节里定义，当前目标没有默认值：给出比「未定义标识符」更明确的诊断
+    let only_os: Vec<&str> = node
+        .consts_by_os
+        .iter()
+        .filter(|(_, m)| m.contains_key(key))
+        .map(|(os, _)| os.as_str())
+        .collect();
+    if !only_os.is_empty() {
+        return Some(Err(format!(
+            "只在 `[consts.{}]` 中定义了 `{key}`，当前目标系统是 `{}` 且 `[consts]` 没有默认值",
+            only_os.join("]` / `[consts."),
+            graph.target.os
+        )));
     }
     None
 }
