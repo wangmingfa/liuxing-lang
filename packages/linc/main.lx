@@ -40,6 +40,8 @@ use @session::session_data_dir
 use @session::session_restore
 use @textfont::setup_default_font
 use @view::layout::viewport_lines_for_ed
+use @view::layout::preview_pane_width
+use @preview_wrap::markdown_wrap_width
 use @theme::normalize_theme_name
 use @welcome::WELCOME_VERSION
 use @theme::THEME_CONTRAST
@@ -801,6 +803,8 @@ fn main() {
         )
         ed.window_w = width
         ed.window_h = height
+        let wrap_pane_w = preview_pane_width(&ed, width as f32)
+        ed.set_preview_wrap_width(markdown_wrap_width(wrap_pane_w))
         let _ = ed.set_viewport_lines(viewport_lines_for_ed(&ed, height as f32))
         ed.ensure_git_blame()
         let bmp = @view::render_frame(&ed, width, height, 1.0)

@@ -78,6 +78,10 @@ pub struct PreviewDoc {
     pub title: str,
     pub subtitle: str,
     pub lines: Vec<PreviewLine>,
+    /// Markdown 未经软换行的原始预览行；分栏宽度变化时据此重新生成 `lines`。
+    pub raw_lines: Vec<PreviewLine>,
+    /// `lines` 当前应用的排版文本宽度；-1 表示尚未换行。
+    pub wrap_width: f32,
     pub image_path: str,
     pub image_width: i64,
     pub image_height: i64,
@@ -104,6 +108,8 @@ pub fn empty_preview(): PreviewDoc {
         title: "",
         subtitle: "",
         lines: Vec::new(),
+        raw_lines: Vec::new(),
+        wrap_width: -1.0f32,
         image_path: "",
         image_width: 0i64,
         image_height: 0i64,
@@ -2050,7 +2056,15 @@ pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
     doc.subtitle = preview_kind_name(kind) + " · " + ext
     doc.file_size = data.len() as i64
     if kind == PREVIEW_MARKDOWN {
-        doc.lines = parse_markdown(text)
+        doc.raw_lines = parse_markdown(text)
+        doc.lines = Vec::new()
+        let mut wi = 0usize
+        while wi < doc.raw_lines.len() {
+            let rl = doc.raw_lines[wi]
+            doc.lines.push(PreviewLine { kind: rl.kind, text: rl.text, source_line: rl.source_line })
+            wi = wi + 1usize
+        }
+        doc.wrap_width = -1.0f32
         doc.safe = true
     } else if kind == PREVIEW_IMAGE {
         let mut dims = png_dimensions(data)

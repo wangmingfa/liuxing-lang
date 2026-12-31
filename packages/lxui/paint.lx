@@ -1493,7 +1493,10 @@ fn paint_color_glyph_bitmap(bmp: &mut Bitmap, x: f32, y: f32, cell_w: f32, cell_
                     let px = (ix as f32) + ((sx as f32) + 0.5f32) * 0.5f32
                     let mut shear = 0.0f32
                     if italic {
-                        shear = ((gh - 1 - (fy.floor() as i32).max(0).min(gh - 1)) as f32) * (cell_w / 56.0f32)
+                        // 平台字形位图（如 64px em）按字形自身高度斜切；不能乘 cell_w，
+                        // 否则高分辨率位图会被斜切出十几像素，文字严重错位扭曲。
+                        let row_i = (fy.floor() as i32).max(0).min(gh - 1)
+                        shear = ((gh - 1 - row_i) as f32) / (gh as f32) * draw_h * 0.18f32
                     }
                     let mut fx = ((px - x - shear) / draw_w * (gw as f32)) - 0.5f32
                     if mirror {
@@ -1732,7 +1735,10 @@ fn paint_glyph_bitmap(bmp: &mut Bitmap, x: f32, y: f32, cell_w: f32, cell_h: f32
                     let px = (ix as f32) + ((sx as f32) + 0.5f32) * 0.5f32
                     let mut shear = 0.0f32
                     if italic {
-                        shear = ((gh - 1 - (fy.floor() as i32).max(0).min(gh - 1)) as f32) * (cell_w / 56.0f32)
+                        // 平台字形位图（如 64px em）按字形自身高度斜切；不能乘 cell_w，
+                        // 否则高分辨率位图会被斜切出十几像素，文字严重错位扭曲。
+                        let row_i = (fy.floor() as i32).max(0).min(gh - 1)
+                        shear = ((gh - 1 - row_i) as f32) / (gh as f32) * draw_h * 0.18f32
                     }
                     let mut fx = ((px - x - shear) / draw_w * (gw as f32)) - 0.5f32
                     if mirror {

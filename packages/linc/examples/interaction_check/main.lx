@@ -702,6 +702,8 @@ use linc::preview::html_strip_to_lines
 use linc::preview::html_unsafe_reasons
 use linc::preview::parse_csv_rows
 use linc::preview::parse_markdown
+use linc::preview_wrap::markdown_wrap_width
+use linc::preview_wrap::wrap_markdown_lines
 use linc::preview::pdf_preview_lines
 use linc::preview::png_dimensions
 use linc::preview::png_is_valid
@@ -5593,6 +5595,30 @@ fn check_preview_integration() {
     }
     assert(saw_h1 && saw_h2 && saw_list && saw_quote && saw_code && saw_table)
 
+    // Markdown 长行软换行：引用/列表按预览宽度折成多条显示行，保留类型、来源行与续行前缀。
+    let long_quote = "> 这是一个非常长的引用块句子，用来验证在较窄的 Markdown 预览分栏里能否正常软换行，并且保持虚拟滚动与同步滚动。"
+    let wrapped_quote = wrap_markdown_lines(&parse_markdown(long_quote), 160.0f32)
+    assert(wrapped_quote.len() > 1usize)
+    let mut wqi = 0usize
+    while wqi < wrapped_quote.len() {
+        assert(wrapped_quote[wqi].kind == PREVIEW_LINE_QUOTE && wrapped_quote[wqi].source_line == 0i64)
+        assert(wrapped_quote[wqi].text.starts_with("▎ ") && wrapped_quote[wqi].text.len() > 2usize)
+        wqi = wqi + 1usize
+    }
+    let long_list_line = "- 列表项也包含一段很长的中文内容，应该在预览栏宽度内自动折成多行显示，第二行保持缩进并且不出现单独项目符号行。"
+    let wrapped_list = wrap_markdown_lines(&parse_markdown(long_list_line), 160.0f32)
+    assert(wrapped_list.len() > 1usize)
+    assert(wrapped_list[0].text.starts_with("• 列表项"))
+    let mut wli = 1usize
+    while wli < wrapped_list.len() {
+        assert(wrapped_list[wli].text.starts_with("  ") && wrapped_list[wli].text.len() > 2usize)
+        wli = wli + 1usize
+    }
+    // 宽度变化后重新换行：更宽的预览栏行数不增加。
+    let wrapped_wide = wrap_markdown_lines(&parse_markdown(long_quote), 480.0f32)
+    assert(wrapped_wide.len() < wrapped_quote.len())
+    assert(markdown_wrap_width(400.0f32) > 300.0f32)
+
     // CSV 引号转义与表格预览行。
     let rows = parse_csv_rows("name,note\n\"a,b\",\"he said \"\"hi\"\"\"\n", ',')
     assert(rows.len() == 2usize)
@@ -5948,6 +5974,8 @@ fn check_preview_integration() {
     let _ = ed.open_file(long_path) or { let _ = e; panic("open failed") }
     assert(ed.shortcut_ex(true, false, false, true, 'v'))
     assert(ed.preview_visible && ed.preview_doc.kind == PREVIEW_MARKDOWN && ed.preview_doc.lines.len() > 100usize)
+    ed.set_preview_wrap_width(markdown_wrap_width(preview_pane_width(&ed, 960.0f32)))
+    assert(ed.preview_wrap_width > 0.0f32 && ed.preview_doc.wrap_width == ed.preview_wrap_width)
     ed.viewport_lines = 24usize
     ed.viewport_top = 0usize
     ed.viewport_frac_px = 0.0f32

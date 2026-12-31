@@ -113,7 +113,9 @@ use @view::layout::git_log_panel_height
 use @view::layout::in_sidebar_x
 use @view::layout::island_gap_cursor
 use @view::layout::island_gap_kind
+use @view::layout::preview_pane_width
 use @view::layout::preview_divider_center_x
+use @preview_wrap::markdown_wrap_width
 use @view::layout::preview_divider_hit
 use @view::layout::preview_split_ratio_for_x
 use @view::layout::resize_island_from_drag
@@ -841,6 +843,8 @@ fn linc_build_view(ctx: &mut BuildCtx, st: &mut LincState, rt: &mut ThemeRuntime
     if !(s > 0.0f32) {
         s = 1.0f32
     }
+    let pane_w = preview_pane_width(&st.ed, ctx.width)
+    st.ed.set_preview_wrap_width(markdown_wrap_width(pane_w))
     return build_shell(&st.ed, ctx.width, h as f32, s)
 }
 
@@ -869,6 +873,8 @@ fn linc_render_custom_into(st: &mut LincState, width: f32, height: f32, scale: f
     let cur_w = st.cur_w
     let cur_h = st.cur_h
     let cur_scale = st.cur_scale
+    let pane_w = preview_pane_width(&st.ed, cur_w as f32)
+    st.ed.set_preview_wrap_width(markdown_wrap_width(pane_w))
     let mut render_needed = false
     let term_visible_now = terminal_is_visible(&st.ed)
     let term_visible_prev = st.last_term_visible

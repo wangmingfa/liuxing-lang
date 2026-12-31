@@ -249,6 +249,7 @@ use @watcher::reset_remote_watcher
 use @watcher::Watcher
 use @workspace::Workspace
 use @preview::build_preview
+use @preview_wrap::wrap_markdown_lines
 use @preview::empty_preview
 use @preview::preview_kind_for_path
 use @preview::PREVIEW_NONE
@@ -1288,6 +1289,8 @@ pub struct Editor {
     /// Markdown 仅预览模式（隐藏编辑区，预览占满主岛）；由标签栏右上角三态按钮控制。
     pub preview_only: bool,
     pub preview_doc: PreviewDoc,
+    /// 当前预览栏的 Markdown 排版文本宽度（逻辑像素）；宽度变化时重新软换行。
+    pub preview_wrap_width: f32,
     /// Markdown 预览滚动偏移（逻辑像素，0=顶部）与左右分栏比例（默认 0.5=各占主岛一半）。
     pub preview_scroll_px: f32,
     pub preview_split_ratio: f32,
@@ -2009,6 +2012,7 @@ impl Editor {
             preview_visible: false,
             preview_only: false,
             preview_doc: empty_preview(),
+            preview_wrap_width: 0.0f32,
             preview_scroll_px: 0.0f32,
             preview_split_ratio: 0.5f32,
             preview_sync_editor_line: -1i64,
@@ -8255,6 +8259,44 @@ impl Editor {
     }
 
     /// Markdown 预览最大纵向滚动偏移（逻辑像素）。
+    /// 按当前预览栏文本宽度更新 Markdown 软换行；分栏拖动、窗口缩放和纯预览切换都会调用。
+    fn set_preview_wrap_width(&mut self, width: f32) {
+        let mut nw = width
+        if nw < 40.0f32 {
+            nw = 40.0f32
+        }
+        if (self.preview_wrap_width - nw).abs() < 0.25f32 {
+            return
+        }
+        self.preview_wrap_width = nw
+        let _ = self.apply_preview_wrap()
+    }
+
+    fn apply_preview_wrap(&mut self): bool {
+        if self.preview_doc.kind != PREVIEW_MARKDOWN || self.preview_wrap_width <= 0.0f32 {
+            return false
+        }
+        if (self.preview_doc.wrap_width - self.preview_wrap_width).abs() < 0.25f32 {
+            return false
+        }
+        let old_rows = self.preview_doc.lines.len()
+        let had_wrap = self.preview_doc.wrap_width > 0.0f32
+        self.preview_doc.lines = wrap_markdown_lines(&self.preview_doc.raw_lines, self.preview_wrap_width)
+        self.preview_doc.wrap_width = self.preview_wrap_width
+        let new_rows = self.preview_doc.lines.len()
+        if had_wrap && old_rows > 0usize && new_rows > 0usize && old_rows != new_rows {
+            // 保持相对阅读位置，避免拖动分栏后预览跳到很远处。
+            let ratio = (new_rows as f32) / (old_rows as f32)
+            let mut sp = self.preview_scroll_px * ratio
+            if sp < 0.0f32 {
+                sp = 0.0f32
+            }
+            self.preview_scroll_px = sp
+            self.preview_sync_editor_line = -1i64
+        }
+        return true
+    }
+
     fn preview_max_scroll_px(&self, viewport_h: f32): f32 {
         if !self.preview_visible || self.preview_doc.kind != PREVIEW_MARKDOWN {
             return 0.0f32
@@ -10275,6 +10317,7 @@ impl Editor {
             self.preview_sync_editor_line = -1i64
             self.preview_sync_editor_frac = 0.0f32
         }
+        let _ = self.apply_preview_wrap()
     }
 
     fn image_toolbar_action(&mut self, action: i32, fit_scale: f32): bool {
