@@ -59,9 +59,16 @@ pub fn build_shell_hud(ed: &Editor, width: f32, height: f32, scale: f32, hud: &H
     kids.push(base)
     let hud_x = hud_screen_x(ed, width)
     let hud_y = hud_screen_y(ed, height)
-    let hud_st = hud_style(&theme).absolute().left(hud_x).top(hud_y)
-    kids.push(single(ui`<hud text="${hud_label(hud)}" theme="${theme}" style="${hud_st}"/>`))
-    return single(ui`<container direction="stack" w="${width}" h="${height}">...${kids}</container>`)
+    let hud_st = hud_style(&theme)
+        .absolute()
+        .left(hud_x)
+        .top(hud_y)
+    kids.push(single(ui`
+        <hud text="${hud_label(hud)}" theme="${theme}" style="${hud_st}"/>
+    `))
+    return single(ui`
+        <container direction="stack" w="${width}" h="${height}">...${kids}</container>
+    `)
 }
 
 /// Linc 壳过渡状态：由宿主渲染循环持有，跨帧保存上一帧值树与 transition 轨道。
@@ -84,12 +91,14 @@ pub fn view_motion_active(state: &ViewMotionState): bool {
 
 /// 带壳过渡动画的 damage 渲染共享实现：build → apply_transitions → layout/damage 绘制；
 /// 帧末把当前值树交给下一帧 `prev`。节点出现/消失由 `<transition>` 声明驱动。
-fn render_root_motion_cached(mut root: Widget, width: f32, height: f32, scale: f32, now_ms: i64, motion_state: &mut ViewMotionState, state: &mut FrameState, bmp: &mut Bitmap, theme: &Theme): FrameOutput {
+/// `motion=false` 时所有在途过渡立即落到目标、不登记退场幽灵/入场动画（用于窗口
+/// 最大化/还原逐帧重排期间避免节点随布局变化反复触发过渡而重复渲染）。
+fn render_root_motion_cached(mut root: Widget, width: f32, height: f32, scale: f32, now_ms: i64, motion_state: &mut ViewMotionState, state: &mut FrameState, bmp: &mut Bitmap, theme: &Theme, motion: bool): FrameOutput {
     let mut prev = match motion_state.prev {
         Some(p) => p,
         None => Widget::container(Style::default(), Vec::new()),
     }
-    let active = apply_transitions(&mut motion_state.trans, &mut prev, &mut root, now_ms, true)
+    let active = apply_transitions(&mut motion_state.trans, &mut prev, &mut root, now_ms, motion)
     motion_state.active = active
     let out = render_root_cached(&root, width, height, scale, state, bmp, theme)
     motion_state.prev = Some(root)
@@ -100,14 +109,23 @@ fn render_root_motion_cached(mut root: Widget, width: f32, height: f32, scale: f
 pub fn render_frame_motion_cached(ed: &Editor, width: f32, height: f32, scale: f32, now_ms: i64, motion_state: &mut ViewMotionState, state: &mut FrameState, bmp: &mut Bitmap): FrameOutput {
     let theme = theme_for(ed.theme_name)
     let root = build_shell(ed, width, height, scale)
-    return render_root_motion_cached(root, width, height, scale, now_ms, motion_state, state, bmp, &theme)
+    return render_root_motion_cached(root, width, height, scale, now_ms, motion_state, state, bmp, &theme, true)
 }
 
 /// 带壳过渡动画与 HUD 的 damage 渲染：真实窗口主循环使用。
 pub fn render_frame_motion_cached_hud(ed: &Editor, width: f32, height: f32, scale: f32, now_ms: i64, motion_state: &mut ViewMotionState, state: &mut FrameState, bmp: &mut Bitmap, hud: &HudState): FrameOutput {
     let theme = theme_for(ed.theme_name)
     let root = build_shell_hud(ed, width, height, scale, hud)
-    return render_root_motion_cached(root, width, height, scale, now_ms, motion_state, state, bmp, &theme)
+    return render_root_motion_cached(root, width, height, scale, now_ms, motion_state, state, bmp, &theme, true)
+}
+
+/// 带 HUD 的 damage 渲染，但本帧不推进/不新建壳过渡动画（稳态直出）。窗口最大化/
+/// 还原逐帧重排时使用：布局尺寸每帧都在变，若照常触发节点进出过渡会不断追加动画轨道，
+/// 导致额外重绘并拖慢动画；此时内容应直接按当前尺寸稳定重排。
+pub fn render_frame_motion_cached_hud_quiet(ed: &Editor, width: f32, height: f32, scale: f32, now_ms: i64, motion_state: &mut ViewMotionState, state: &mut FrameState, bmp: &mut Bitmap, hud: &HudState): FrameOutput {
+    let theme = theme_for(ed.theme_name)
+    let root = build_shell_hud(ed, width, height, scale, hud)
+    return render_root_motion_cached(root, width, height, scale, now_ms, motion_state, state, bmp, &theme, false)
 }
 
 pub fn render_frame(ed: &Editor, width: f32, height: f32, scale: f32): Bitmap {

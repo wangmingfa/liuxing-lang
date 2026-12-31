@@ -247,9 +247,9 @@ pub extern fn window_y(window: Ptr<()>): i32;
 #[ffi(symbol = "lxpf_window_begin_drag", borrow = ["window"])]
 pub extern fn window_begin_drag(window: Ptr<()>): i32;
 
-/// 切换窗口普通最大化/还原（macOS：用 AppKit 窗口 animator 在 220ms 内缓动到所在
-/// 屏幕可用区域 visibleFrame，保留菜单栏与 Dock，不进入原生全屏 Space）。首次调用保存
-/// 当前外框并最大化，再次调用恢复保存的外框；动画期间再次调用会从当前帧反向缓动。
+/// 切换窗口普通最大化/还原（macOS：在约 300ms 内逐帧缓动到所在屏幕可用区域
+/// visibleFrame，保留菜单栏与 Dock，不进入原生全屏 Space）。首次调用保存当前外框并
+/// 最大化，再次调用恢复保存的外框；动画期间再次调用会从当前帧反向缓动。
 /// 返回 0 成功，-1 失败或非 macOS。
 #[ffi(symbol = "lxpf_window_toggle_maximize", borrow = ["window"])]
 pub extern fn window_toggle_maximize(window: Ptr<()>): i32;
@@ -258,6 +258,11 @@ pub extern fn window_toggle_maximize(window: Ptr<()>): i32;
 /// 返回 0 成功，-1 无主窗口或非 macOS。
 #[ffi(symbol = "lxpf_window_toggle_maximize_current")]
 pub extern fn window_toggle_maximize_current(): i32;
+
+/// 当前主窗口是否正在最大化/还原过渡动画中（1=是，0=否）。
+/// 宿主可据此在动画期间临时降低绘制像素密度，保证逐帧重排跟上动画节奏。
+#[ffi(symbol = "lxpf_window_maximize_animating_current")]
+pub extern fn window_maximize_animating_current(): i32;
 
 /// 打开（1）/ 关闭（0）原生标题栏拖动（macOS `NSWindow.setMovable:`，始终关闭
 /// `movableByWindowBackground`）。沉浸式标题栏下系统仍会拖内容顶部热区；宿主若要

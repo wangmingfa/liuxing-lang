@@ -1055,16 +1055,22 @@ typedef struct LxpfWinState {
     int32_t resize_pending;
     int32_t fullscreen_transition;
     int32_t maximize_saved;
-    int32_t maximized;
-    double maximize_x;
-    double maximize_y;
-    double maximize_w;
-    double maximize_h;
-    double maximize_anim_until_ms;
+    int32_t maximize_animating;
+    int32_t maximize_going_max;
+    double maximize_saved_x;
+    double maximize_saved_y;
+    double maximize_saved_w;
+    double maximize_saved_h;
+    double maximize_from_x;
+    double maximize_from_y;
+    double maximize_from_w;
+    double maximize_from_h;
     double maximize_to_x;
     double maximize_to_y;
     double maximize_to_w;
     double maximize_to_h;
+    double maximize_start_ms;
+    double maximize_next_due_ms;
     int32_t window_w;
     int32_t window_h;
     int32_t window_closed;
@@ -1636,6 +1642,8 @@ static void lxpf_ime_interpret_key(void* event) {
     g_ime_in_interpret = 0;
 }
 
+static void lxpf_layer_set_gravity(void* window, const char* name);
+
 static void lxpf_window_did_resize(void* self, void* cmd, void* notification) {
     (void)self;
     (void)cmd;
@@ -1643,9 +1651,9 @@ static void lxpf_window_did_resize(void* self, void* cmd, void* notification) {
     if (g_fullscreen_transition) return;
     /* 尺寸变化会触发 AppKit 重新布局标题栏，把交通灯拉回默认位置；这里重新应用自定义布局。 */
     lxpf_traffic_light_apply(g_main_window);
-    /* 最大化/还原动画期间不把中间帧投递给宿主重排，由收尾函数统一投递一次最终
-     * EVENT_RESIZE；否则每个动画帧都整窗重绘，动画会明显卡顿。 */
-    if (g_cur && g_cur->maximize_anim_until_ms > (double)lxpf_dbg_now_ms()) return;
+    /* 窗口外框刚变、宿主还没按新尺寸重绘前，把内容层改为左上角锚定不缩放，
+     * 避免系统把上一帧位图整体拉伸；宿主下一次 present 会恢复 resize 与新尺寸对齐。 */
+    if (g_cur) lxpf_layer_set_gravity(g_cur->window, "topLeft");
     g_resize_pending = 1;
 }
 
@@ -2776,47 +2784,80 @@ int32_t lxpf_window_set_movable_current(int32_t movable) {
 #endif
 }
 
-/* 最大化/还原动画收尾与等待：返回 -1 表示动画刚结束并需要投递一次最终
- * EVENT_RESIZE（out_window 输出窗口）；0 表示没有动画；>0 表示距动画结束的
- * 建议等待毫秒数。动画中间帧的 windowDidResize 被抑制，避免宿主逐帧重排大窗口。 */
-static int32_t lxpf_maximize_wait_or_finish(void** out_window) {
+/* 普通最大化/还原：与 Winc 一样做平滑缩放过渡，但由 lxpf 在宿主事件循环里按
+ * 约 60fps 逐帧插值窗口外框（目标为当前屏幕 visibleFrame，保留菜单栏/Dock，不进入
+ * macOS 原生全屏 Space）。每一帧先改外框并投递 EVENT_RESIZE，宿主立即按该尺寸重排
+ * 重绘，内容不会被拉伸。再次双击从当前帧位置反向动画。 */
+#define LXPF_MAXIMIZE_ANIM_MS 300.0
+#define LXPF_MAXIMIZE_FRAME_MS 12.0
+
+static int32_t lxpf_rect_near(CGRect a, CGRect b) {
+    return fabs(a.origin.x - b.origin.x) < 0.5 && fabs(a.origin.y - b.origin.y) < 0.5 &&
+        fabs(a.size.width - b.size.width) < 0.5 && fabs(a.size.height - b.size.height) < 0.5;
+}
+
+static CGRect lxpf_screen_visible_frame(id window) {
+    id scr = ((id(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("screen"));
+    if (!scr) {
+        Class screenClass = objc_getClass("NSScreen");
+        scr = ((id(*)(Class, SEL))objc_msgSend)(screenClass, sel_registerName("mainScreen"));
+    }
+    if (!scr) {
+        CGRect z;
+        z.origin.x = 0.0; z.origin.y = 0.0; z.size.width = 0.0; z.size.height = 0.0;
+        return z;
+    }
+    return lxpf_msg_rect(scr, sel_registerName("visibleFrame"));
+}
+
+/* 推进最大化/还原动画一帧：到帧时间就改窗口外框并返回 1（out_window 输出窗口），
+ * out_wait_ms 输出距下一帧的毫秒数。 */
+static int32_t lxpf_maximize_anim_step(void** out_window, int32_t* out_wait_ms) {
+    if (out_wait_ms) *out_wait_ms = 0;
     double now = (double)lxpf_dbg_now_ms();
-    int32_t wait_ms = 0;
     int32_t i = 0;
     while (i < g_win_state_count) {
         LxpfWinState* st = &g_win_states[i];
         i++;
-        if (st->maximize_anim_until_ms <= 0.0) continue;
-        if (now < st->maximize_anim_until_ms) {
-            int32_t w = (int32_t)(st->maximize_anim_until_ms - now + 0.5);
+        if (!st->maximize_animating || !st->window) continue;
+        if (now < st->maximize_next_due_ms) {
+            int32_t w = (int32_t)(st->maximize_next_due_ms - now + 0.999);
             if (w < 1) w = 1;
-            if (wait_ms == 0 || w < wait_ms) wait_ms = w;
+            if (out_wait_ms && (*out_wait_ms == 0 || w < *out_wait_ms)) *out_wait_ms = w;
             continue;
         }
-        st->maximize_anim_until_ms = 0.0;
-        if (st->window) {
-            CGRect fr;
-            fr.origin.x = st->maximize_to_x;
-            fr.origin.y = st->maximize_to_y;
-            fr.size.width = st->maximize_to_w;
-            fr.size.height = st->maximize_to_h;
-            lxpf_layer_set_gravity(st->window, "resize");
-            ((void(*)(id, SEL, CGRect, BOOL))objc_msgSend)((id)st->window, sel_registerName("setFrame:display:"), fr, 1);
-            lxpf_traffic_light_apply(st->window);
-            st->resize_pending = 0;
+        double t = (now - st->maximize_start_ms) / LXPF_MAXIMIZE_ANIM_MS;
+        if (t < 0.0) t = 0.0;
+        if (t > 1.0) t = 1.0;
+        int32_t done = t >= 1.0 ? 1 : 0;
+        double e = t * t * (3.0 - 2.0 * t);
+        double x = st->maximize_to_x;
+        double y = st->maximize_to_y;
+        double w = st->maximize_to_w;
+        double h = st->maximize_to_h;
+        if (!done) {
+            x = st->maximize_from_x + (st->maximize_to_x - st->maximize_from_x) * e;
+            y = st->maximize_from_y + (st->maximize_to_y - st->maximize_from_y) * e;
+            w = st->maximize_from_w + (st->maximize_to_w - st->maximize_from_w) * e;
+            h = st->maximize_from_h + (st->maximize_to_h - st->maximize_from_h) * e;
+        }
+        CGRect fr;
+        fr.origin.x = x; fr.origin.y = y; fr.size.width = w; fr.size.height = h;
+        /* 旧位图不缩放：改外框前先锚定左上角，随后宿主按新尺寸重绘并恢复 resize。 */
+        lxpf_layer_set_gravity(st->window, "topLeft");
+        ((void(*)(id, SEL, CGRect, BOOL))objc_msgSend)((id)st->window, sel_registerName("setFrame:display:"), fr, 1);
+        lxpf_traffic_light_apply(st->window);
+        st->resize_pending = 0;
+        if (done) {
+            st->maximize_animating = 0;
+        } else {
+            st->maximize_next_due_ms = now + LXPF_MAXIMIZE_FRAME_MS;
         }
         if (out_window) *out_window = st->window;
-        return -1;
+        return 1;
     }
-    return wait_ms;
+    return 0;
 }
-
-/* 普通最大化/还原：用 AppKit 的窗口 animator 在 220ms 内缓动到本屏可用区域
- * （visibleFrame，保留菜单栏/Dock），不调用 toggleFullScreen，因此不进入 macOS 原生
- * 全屏 Space。窗口动画由系统渲染层执行，不依赖宿主重绘节奏；内容层保持 resize 重力，
- * 动画期间平滑拉伸旧位图，结束后由逐帧 EVENT_RESIZE 触发宿主按最终尺寸重绘清晰画面。
- * 再次调用从当前窗口外框反向缓动回原外框。 */
-#define LXPF_MAXIMIZE_ANIM_MS 220.0
 
 int32_t lxpf_window_toggle_maximize(void* window) {
 #ifdef __APPLE__
@@ -2827,61 +2868,48 @@ int32_t lxpf_window_toggle_maximize(void* window) {
     if (st->fullscreen_transition) return -1;
     NSUInteger mask = ((NSUInteger(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("styleMask"));
     if (mask & (1UL << 14)) return -1; /* NSWindowStyleMaskFullScreen：让系统全屏自己处理 */
-    id scr = ((id(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("screen"));
-    if (!scr) {
-        Class screenClass = objc_getClass("NSScreen");
-        scr = ((id(*)(Class, SEL))objc_msgSend)(screenClass, sel_registerName("mainScreen"));
-    }
-    if (!scr) return -1;
+    CGRect vf = lxpf_screen_visible_frame(window);
+    if (vf.size.width <= 0.0 || vf.size.height <= 0.0) return -1;
     CGRect cur = lxpf_msg_rect((id)window, sel_registerName("frame"));
-    CGRect vf = lxpf_msg_rect(scr, sel_registerName("visibleFrame"));
-    double now = (double)lxpf_dbg_now_ms();
-    int32_t animating = st->maximize_anim_until_ms > now;
-    if (!animating) st->maximize_anim_until_ms = 0.0;
-    int32_t at_max = st->maximized &&
-        fabs(cur.origin.x - vf.origin.x) < 1.0 && fabs(cur.origin.y - vf.origin.y) < 1.0 &&
-        fabs(cur.size.width - vf.size.width) < 1.0 && fabs(cur.size.height - vf.size.height) < 1.0;
-    int32_t going_max = animating ? (st->maximized ? 0 : 1) : (at_max ? 0 : 1);
-    CGRect target = vf;
-    if (going_max) {
-        /* 还原动画途中再次双击：保留最初保存的非最大化外框，不把动画中间帧当还原点。 */
-        int32_t reversing = animating && !st->maximized;
-        if (!reversing) {
-            st->maximize_x = cur.origin.x;
-            st->maximize_y = cur.origin.y;
-            st->maximize_w = cur.size.width;
-            st->maximize_h = cur.size.height;
+    int32_t going_max = 1;
+    if (st->maximize_animating) {
+        going_max = st->maximize_going_max ? 0 : 1;
+    } else {
+        int32_t at_max = st->maximize_saved && lxpf_rect_near(cur, vf);
+        going_max = at_max ? 0 : 1;
+        if (going_max) {
+            st->maximize_saved_x = cur.origin.x;
+            st->maximize_saved_y = cur.origin.y;
+            st->maximize_saved_w = cur.size.width;
+            st->maximize_saved_h = cur.size.height;
             st->maximize_saved = 1;
         }
-        target = vf;
-    } else if (st->maximize_saved) {
-        target.origin.x = st->maximize_x;
-        target.origin.y = st->maximize_y;
-        target.size.width = st->maximize_w;
-        target.size.height = st->maximize_h;
-    } else {
-        target = cur;
     }
-    st->maximized = going_max;
-    if (!animating && fabs(cur.origin.x - target.origin.x) < 0.5 && fabs(cur.origin.y - target.origin.y) < 0.5 &&
-        fabs(cur.size.width - target.size.width) < 0.5 && fabs(cur.size.height - target.size.height) < 0.5) {
-        st->maximize_anim_until_ms = 0.0;
-        return 0;
+    CGRect target = vf;
+    if (!going_max) {
+        if (st->maximize_saved) {
+            target.origin.x = st->maximize_saved_x;
+            target.origin.y = st->maximize_saved_y;
+            target.size.width = st->maximize_saved_w;
+            target.size.height = st->maximize_saved_h;
+        } else {
+            target = cur;
+        }
     }
-    st->maximize_anim_until_ms = now + LXPF_MAXIMIZE_ANIM_MS;
+    if (!st->maximize_animating && lxpf_rect_near(cur, target)) return 0;
+    double now = (double)lxpf_dbg_now_ms();
+    st->maximize_from_x = cur.origin.x;
+    st->maximize_from_y = cur.origin.y;
+    st->maximize_from_w = cur.size.width;
+    st->maximize_from_h = cur.size.height;
     st->maximize_to_x = target.origin.x;
     st->maximize_to_y = target.origin.y;
     st->maximize_to_w = target.size.width;
     st->maximize_to_h = target.size.height;
-    lxpf_layer_set_gravity(window, "resize");
-    Class ctxClass = objc_getClass("NSAnimationContext");
-    ((void(*)(Class, SEL))objc_msgSend)(ctxClass, sel_registerName("beginGrouping"));
-    id ctx = ((id(*)(Class, SEL))objc_msgSend)(ctxClass, sel_registerName("currentContext"));
-    ((void(*)(id, SEL, double))objc_msgSend)(ctx, sel_registerName("setDuration:"), LXPF_MAXIMIZE_ANIM_MS / 1000.0);
-    id animator = ((id(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("animator"));
-    ((void(*)(id, SEL, CGRect, BOOL))objc_msgSend)(animator, sel_registerName("setFrame:display:"), target, 1);
-    ((void(*)(Class, SEL))objc_msgSend)(ctxClass, sel_registerName("endGrouping"));
-    lxpf_traffic_light_apply(window);
+    st->maximize_going_max = going_max;
+    st->maximize_animating = 1;
+    st->maximize_start_ms = now;
+    st->maximize_next_due_ms = now + LXPF_MAXIMIZE_FRAME_MS;
     return 0;
 #else
     lxpf_select_window(window);
@@ -2895,6 +2923,18 @@ int32_t lxpf_window_toggle_maximize_current(void) {
     return lxpf_window_toggle_maximize(g_main_window);
 #else
     return -1;
+#endif
+}
+
+/* 当前主窗口是否正在最大化/还原过渡动画中（1=是，0=否）。宿主可据此临时降低
+ * 绘制像素密度，保证逐帧重排仍能跟上动画节奏。 */
+int32_t lxpf_window_maximize_animating_current(void) {
+#ifdef __APPLE__
+    if (!g_main_window) return 0;
+    LxpfWinState* st = lxpf_find_state(g_main_window);
+    return st && st->maximize_animating ? 1 : 0;
+#else
+    return 0;
 #endif
 }
 
@@ -2943,7 +2983,7 @@ int32_t lxpf_window_begin_drag(void* window) {
     lxpf_select_window(window);
     if (!window || !g_last_event) return -1;
     LxpfWinState* st = lxpf_find_state(window);
-    if (st && st->maximize_anim_until_ms > (double)lxpf_dbg_now_ms()) return -1;
+    if (st && st->maximize_animating) return -1;
     ((void(*)(id, SEL, id))objc_msgSend)((id)window, sel_registerName("performWindowDragWithEvent:"), g_last_event);
     return 0;
 #else
@@ -3570,16 +3610,15 @@ int32_t lxpf_wait_event_any(int32_t timeout_ms) {
         g_event_window = owner;
         return pending;
     }
+    /* 最大化/还原逐帧动画：到帧时间就更新外框并立即让宿主按新尺寸重绘，
+     * 未到帧时间则把等待超时夹到下一帧，保证约 60fps 推进。 */
     void* anim_owner = NULL;
-    int32_t anim = lxpf_maximize_wait_or_finish(&anim_owner);
-    if (anim < 0) {
+    int32_t anim_wait = 0;
+    if (lxpf_maximize_anim_step(&anim_owner, &anim_wait)) {
         g_event_window = anim_owner;
         return PLATFORM_EVENT_RESIZE;
     }
-    if (anim > 0) {
-        int32_t cap = anim > 16 ? 16 : anim;
-        if (timeout_ms < 0 || cap < timeout_ms) timeout_ms = cap;
-    }
+    if (anim_wait > 0 && (timeout_ms < 0 || anim_wait < timeout_ms)) timeout_ms = anim_wait;
     int32_t ci = 0;
     while (ci < g_win_state_count) {
         LxpfWinState* st = &g_win_states[ci];
@@ -3618,8 +3657,8 @@ int32_t lxpf_wait_event_any(int32_t timeout_ms) {
     }
     if (!event) {
         anim_owner = NULL;
-        anim = lxpf_maximize_wait_or_finish(&anim_owner);
-        if (anim < 0) {
+        anim_wait = 0;
+        if (lxpf_maximize_anim_step(&anim_owner, &anim_wait)) {
             g_event_window = anim_owner;
             return PLATFORM_EVENT_RESIZE;
         }

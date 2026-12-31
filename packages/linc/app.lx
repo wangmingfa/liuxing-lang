@@ -244,6 +244,7 @@ use @view::panels::welcome::welcome_scroll_by_area
 use @view::hit_test::global_menu_click_forwards
 use @view::render_frame_cached_hud
 use @view::render_frame_motion_cached_hud
+use @view::render_frame_motion_cached_hud_quiet
 use @view::view_motion_active
 use @view::view_motion_state_new
 use @view::sidebar::anim::render_sidebar_anim_frame
@@ -345,6 +346,7 @@ use lxpf::window::CURSOR_POINTER
 use lxpf::window::CURSOR_RESIZE_HORIZONTAL
 use lxpf::window::window_begin_drag
 use lxpf::window::window_toggle_maximize_current
+use lxpf::window::window_maximize_animating_current
 use lxpf::window::window_set_movable_current
 use lxpf::window::window_set_cursor_current
 use lxpf::window::window_create
@@ -746,6 +748,7 @@ let mut g_final_status: str = ""
 let mut g_fstate: FrameState = frame_state_new()
 let mut g_fbmp: Bitmap = frame_bitmap_new()
 let mut g_motion: ViewMotionState = view_motion_state_new()
+let mut g_motion_quiet: bool = false
 let mut g_acache: SidebarAnimCache = sidebar_anim_cache_new()
 
 fn linc_init_caches() {
@@ -925,6 +928,17 @@ fn linc_render_custom_into(st: &mut LincState, width: f32, height: f32, scale: f
     let cur_w = st.cur_w
     let cur_h = st.cur_h
     let cur_scale = st.cur_scale
+    // 最大化/还原逐帧动画期间按 1x 像素密度重排绘制（逻辑尺寸仍是实际窗口尺寸），
+    // 由窗口层放大显示；结束后的最后一帧恢复真实 scale 重绘清晰画面。
+    let maximize_animating = window_maximize_animating_current() != 0
+    let mut paint_scale = cur_scale
+    if maximize_animating && paint_scale > 1.0f32 {
+        paint_scale = 1.0f32
+    }
+    let quiet_motion = maximize_animating || g_motion_quiet
+    if maximize_animating {
+        g_motion_quiet = true
+    }
     let pane_w = preview_pane_width(&st.ed, cur_w as f32)
     st.ed.set_preview_wrap_width(markdown_wrap_width(pane_w))
     let mut render_needed = false
@@ -965,10 +979,10 @@ fn linc_render_custom_into(st: &mut LincState, width: f32, height: f32, scale: f
     let motion_before = linc_motion_active()
     let use_fast_anim = (st.ed.sidebar_anim_active || st.sidebar_anim_finishing) && sidebar_anim_fast_eligible(&st.ed, cur_w as f32) && !linc_motion_active()
     if use_fast_anim {
-        let off = render_sidebar_anim_frame(&mut st.ed, cur_w as f32, cur_h as f32, cur_scale, &mut g_acache, &hud_in)
+        let off = render_sidebar_anim_frame(&mut st.ed, cur_w as f32, cur_h as f32, paint_scale, &mut g_acache, &hud_in)
         let backing_stride = g_acache.backing.width * 4
-        let win_pw = (cur_w as f32 * cur_scale).ceil() as i32
-        let win_ph = (cur_h as f32 * cur_scale).ceil() as i32
+        let win_pw = (cur_w as f32 * paint_scale).ceil() as i32
+        let win_ph = (cur_h as f32 * paint_scale).ceil() as i32
         let mut off_x = off
         if off_x < 0 {
             off_x = 0
@@ -977,7 +991,14 @@ fn linc_render_custom_into(st: &mut LincState, width: f32, height: f32, scale: f
         *out = bitmap_crop_rgba(&g_acache.backing.pixels[..], backing_stride, off_x, 0, win_pw, win_ph)
         return true
     }
-    let out = render_frame_motion_cached_hud(&st.ed, cur_w as f32, cur_h as f32, cur_scale, now_ms, &mut g_motion, &mut g_fstate, &mut * out, &hud_in)
+    let out = if quiet_motion {
+        if !maximize_animating {
+            g_motion_quiet = false
+        }
+        render_frame_motion_cached_hud_quiet(&st.ed, cur_w as f32, cur_h as f32, paint_scale, now_ms, &mut g_motion, &mut g_fstate, &mut * out, &hud_in)
+    } else {
+        render_frame_motion_cached_hud(&st.ed, cur_w as f32, cur_h as f32, paint_scale, now_ms, &mut g_motion, &mut g_fstate, &mut * out, &hud_in)
+    }
     let _ = out
     st.sidebar_anim_finishing = false
     if motion_before && !linc_motion_active() && (st.ed.git_log_visible || terminal_is_visible(&st.ed)) {
@@ -3831,6 +3852,7 @@ pub fn run_window(ed: Editor, width: i32, height: i32, x: i32?, y: i32?, boot_ls
     g_fstate = frame_state_new()
     g_fbmp = frame_bitmap_new()
     g_motion = view_motion_state_new()
+    g_motion_quiet = false
     g_acache = sidebar_anim_cache_new()
     let now = monotonic_ms()
     let mut settings_view_h = height as f32
