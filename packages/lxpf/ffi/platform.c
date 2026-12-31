@@ -3168,6 +3168,19 @@ int32_t lxpf_event_mouse_y(void* window) {
 #endif
 }
 
+/* 全局鼠标左键当前是否按下（1=按下）。用于窗口外松开鼠标收不到 mouseUp 时
+ * 由运行时轮询补发释放事件；非 macOS 暂按恒按下处理，不主动打断拖拽。 */
+int32_t lxpf_mouse_left_pressed(void) {
+#ifdef __APPLE__
+    Class eventClass = objc_getClass("NSEvent");
+    SEL sel = sel_registerName("pressedMouseButtons");
+    unsigned long buttons = ((unsigned long(*)(Class, SEL))objc_msgSend)(eventClass, sel);
+    return (buttons & 1UL) ? 1 : 0;
+#else
+    return 1;
+#endif
+}
+
 int32_t lxpf_event_scroll_delta(void* window) {
 #ifdef __APPLE__
     (void)window;

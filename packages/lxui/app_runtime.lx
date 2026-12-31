@@ -72,6 +72,7 @@ use lxpf::input::MOUSE_BUTTON_RIGHT
 use lxpf::input::MOUSE_DOWN
 use lxpf::input::MOUSE_DRAG
 use lxpf::input::MOUSE_MOVE
+use lxpf::input::MOUSE_NONE
 use lxpf::input::MOUSE_UP
 use lxpf::input::event_ime_commit
 use lxpf::input::event_ime_cursor
@@ -89,6 +90,7 @@ use lxpf::input::event_scroll_precise
 use lxpf::input::event_text
 use lxpf::input::wait_event
 use lxpf::input::ime_cancel
+use lxpf::input::mouse_left_pressed
 use lxpf::window::window_begin_drag
 use @resource::take_ime_cancel_request
 use @resource::take_window_drag_request
@@ -1152,6 +1154,9 @@ fn run_window_loop(cfg: WindowConfig) {
     g_slots[0].scale = cur_scale
     let mut state_dirty = true
     let mut running = true
+    let mut mouse_left_down = false
+    let mut mouse_last_x = 0.0f32
+    let mut mouse_last_y = 0.0f32
     while running {
         let now = monotonic_ms()
         let tick_res = g_slots[0].app.on_tick(now)
@@ -1228,6 +1233,14 @@ fn run_window_loop(cfg: WindowConfig) {
                 g_slots[0].scale = cur_scale
                 state_dirty = true
             }
+            // 窗口外松开鼠标时 macOS 可能不投递 mouseUp；轮询全局左键状态，在无平台事件时
+            // 用最后一次鼠标位置补发一次释放，避免拖选/拖滚动条/拖滑块卡在按下态。
+            let mut synthetic_up = false
+            if ev == EVENT_NONE && mouse_left_down && mouse_left_pressed() == 0 {
+                ev = EVENT_MOUSE
+                synthetic_up = true
+                state_dirty = true
+            }
             let mut he = HostEvent {
                 kind: ev,
                 key: 0,
@@ -1250,12 +1263,32 @@ fn run_window_loop(cfg: WindowConfig) {
                 focus: false,
             }
             if ev == EVENT_MOUSE {
-                let mk = event_mouse_kind(window)
-                he.mouse_kind = mk
-                he.mouse_button = event_mouse_button(window)
-                he.mouse_x = event_mouse_x(window) as f32
-                he.mouse_y = event_mouse_y(window) as f32
-                he.modifiers = event_modifiers(window)
+                let mut mk = MOUSE_NONE
+                if synthetic_up {
+                    mk = MOUSE_UP
+                    he.mouse_kind = mk
+                    he.mouse_button = MOUSE_BUTTON_LEFT
+                    he.mouse_x = mouse_last_x
+                    he.mouse_y = mouse_last_y
+                    he.modifiers = 0
+                    mouse_left_down = false
+                } else {
+                    mk = event_mouse_kind(window)
+                    he.mouse_kind = mk
+                    he.mouse_button = event_mouse_button(window)
+                    he.mouse_x = event_mouse_x(window) as f32
+                    he.mouse_y = event_mouse_y(window) as f32
+                    he.modifiers = event_modifiers(window)
+                    if mk == MOUSE_DOWN && he.mouse_button == MOUSE_BUTTON_LEFT {
+                        mouse_left_down = true
+                    } else if mk == MOUSE_UP && he.mouse_button == MOUSE_BUTTON_LEFT {
+                        mouse_left_down = false
+                    }
+                    if mk == MOUSE_DOWN || mk == MOUSE_UP || mk == MOUSE_MOVE || mk == MOUSE_DRAG {
+                        mouse_last_x = he.mouse_x
+                        mouse_last_y = he.mouse_y
+                    }
+                }
                 let b = map_mouse_button(he.mouse_button)
                 if mk == MOUSE_DOWN {
                     g_slots[0].events.push(Event::Press { button: b, x: he.mouse_x, y: he.mouse_y, time: event_time_seconds() })
