@@ -143,6 +143,8 @@ pub fn build_sidebar_children(ed: &Editor, height: f32, scale: f32, theme: &Them
         if file_nodes.len() == 0 {
             file_nodes.push(plain_span_widget("No files", theme.muted_foreground, 12.0f32))
         }
+        // 列表末尾保留一个空行，避免滚到底部时最后一行被底部横向滚动条遮挡。
+        file_nodes.push(Widget::container(Style::row().w(viewport_w).h(SIDEBAR_ITEM_H), Vec::new()))
     }
 
     let mut side_children: Vec<Widget> = Vec::new()

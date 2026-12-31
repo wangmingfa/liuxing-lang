@@ -95,11 +95,12 @@ pub fn sidebar_scroll_height_ed(ed: &Editor, height: f32): f32 {
 }
 
 /// 侧栏文件树内容高度（每项固定 `SIDEBAR_ITEM_H`，列间距 0）。
+/// 文件树末尾额外保留一行空白，滚到底时最后一行不会被底部横向滚动条遮挡。
 pub fn sidebar_content_height(ed: &Editor): f32 {
     if ed.sidebar_git {
         return (sidebar_scm_row_count(ed) as f32) * SIDEBAR_ITEM_H
     }
-    return (ed.workspace.tree.len() as f32) * SIDEBAR_ITEM_H
+    return ((ed.workspace.tree.len() + 1usize) as f32) * SIDEBAR_ITEM_H
 }
 
 /// 侧栏最大滚动偏移（逻辑像素）。
