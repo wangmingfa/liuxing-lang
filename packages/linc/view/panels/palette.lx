@@ -802,17 +802,13 @@ pub fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme, 
     let dark = theme.is_dark()
     let mut panel_bg = theme.surface
     let mut border_color = theme.foreground.alpha(0.10f32)
-    let mut shadow_color = Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.20f32)
     if dark {
-        // 暗色主题：面板比编辑岛底色更亮一档，配合外阴影和 1px 描边与底下内容拉开层次。
+        // 暗色主题：面板比编辑岛底色更亮一档，配合 1px 描边与底下内容拉开层次；
+        // 不使用外阴影，避免模糊阴影与圆角裁剪带来的离屏合成开销。
         panel_bg = theme.surface.mix(&theme.foreground, 0.075f32)
         border_color = theme.foreground.alpha(0.14f32)
-        shadow_color = Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.45f32)
     }
-    let mut panel_style = Style::stack().bg(panel_bg).rounded(8.0f32).border(1.0f32, border_color).overflow_hidden()
-    if ed.palette_kind != PALETTE_QUICK_OPEN {
-        panel_style = panel_style.shadow(24.0f32, 8.0f32, shadow_color)
-    }
+    let panel_style = Style::stack().bg(panel_bg).rounded(8.0f32).border(1.0f32, border_color).overflow_hidden()
     let content = single(ui`<container direction="column" absolute left="0" top="0" w="${pw}" h="${ph}" p="12" gap="6">...${kids}</container>`)
     let mut stack_kids: Vec<Widget> = Vec::new()
     stack_kids.push(content)

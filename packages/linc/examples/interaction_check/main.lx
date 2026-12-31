@@ -1763,7 +1763,7 @@ fn check_palette() {
     assert(ed.shortcut(true, false, 'p'))
     assert(ed.palette_kind == PALETTE_NONE)
 
-    // 面板层次：暗色主题下面的底色比编辑岛更亮，带 1px 描边与向外的柔和投影（右侧/底部逐渐衰减）。
+    // 面板层次：暗色主题下面的底色比编辑岛更亮，带 1px 描边；不绘制外阴影（面板外侧保持原底色）。
     let mut ped = Editor::new(".")
     let _ = ped.open_text("/tmp/palette_style.lx", "fn a() {}\n")
     let pbase = render_frame(&ped, 900.0f32, 600.0f32, 1.0f32)
@@ -1776,17 +1776,17 @@ fn check_palette() {
     let base_inside = frame_pixel_rgb(&pbase, 705i64, 200i64)
     assert(inside != base_inside)
     assert(inside > base_inside)
-    // 右缘 1px 描边可见且比面板底色更亮；紧贴描边外侧是暗色投影，并向外逐渐变淡。
+    // 右缘 1px 描边可见且比面板底色更亮；面板外侧不产生投影，与底层画面保持同色。
     let border = frame_pixel_rgb(&pshot, 709i64, 200i64)
-    let shadow_near = frame_pixel_rgb(&pshot, 712i64, 200i64)
-    let shadow_far = frame_pixel_rgb(&pshot, 730i64, 200i64)
-    assert(border > inside && shadow_near < base_inside && shadow_far < base_inside && shadow_far > shadow_near)
-    // 底部投影同样存在（面板底边 y=363，紧邻下方 y=368 比原底色更暗）。
+    assert(border > inside)
+    assert(frame_pixel_rgb(&pshot, 712i64, 200i64) == frame_pixel_rgb(&pbase, 712i64, 200i64))
+    assert(frame_pixel_rgb(&pshot, 730i64, 200i64) == frame_pixel_rgb(&pbase, 730i64, 200i64))
+    // 底部同样无投影（面板底边 y=363，下方 y=368 与原底色一致）。
     let bottom_shadow = frame_pixel_rgb(&pshot, 450i64, 368i64)
     let bottom_base = frame_pixel_rgb(&pbase, 450i64, 368i64)
-    assert(bottom_shadow < bottom_base)
+    assert(bottom_shadow == bottom_base)
 
-    // 长提交标题/长路径按可用宽度省略：画到面板右缘外侧（x>=711，仅应有暗色投影/原背景）
+    // 长提交标题/长路径按可用宽度省略：画到面板右缘外侧（x>=711，仅应有原背景）
     // 不得出现比编辑岛底色更亮的前景文字像素，避免文字溢出面板。
     let mut oed = Editor::new(".")
     let _ = oed.open_text("/tmp/palette_overflow.lx", "")
