@@ -1109,6 +1109,9 @@ static char g_event_text[1024];
 /* IME / NSTextInputClient 状态：marked（预编辑）与 commit（提交）UTF-8 缓冲。 */
 typedef struct { unsigned long location; unsigned long length; } LxpfNSRange;
 static void* g_content_view = NULL;
+/* 内容区内按下左键后进入拖拽捕获态，直到松开：这期间鼠标拖到窗口外
+ * 仍属于同一次拖拽，必须继续投递给宿主（否则拖滚动条/选区出窗即断）。 */
+static int32_t g_content_left_dragging = 0;
 static void* g_deferred_event = NULL;
 static int32_t g_ime_in_interpret = 0;
 static int32_t g_ime_changed = 0;
@@ -2305,6 +2308,7 @@ int32_t lxpf_window_destroy(void* window) {
         g_traffic_custom = 0;
     }
     g_content_view = NULL;
+    g_content_left_dragging = 0;
     lxpf_clear_marked();
     g_ime_commit[0] = '\0';
     g_ime_commit_len = 0;
@@ -2662,6 +2666,9 @@ static int lxpf_route_window_chrome_event(void* window, id event, unsigned long 
         inside = p.x >= f.origin.x && p.y >= f.origin.y &&
                  p.x < f.origin.x + f.size.width && p.y < f.origin.y + f.size.height;
     }
+    if (type == NSLeftMouseDown) {
+        g_content_left_dragging = 0;
+    }
     if (inside) {
         if (type == NSLeftMouseDown) {
             BOOL is_key = ((BOOL(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("isKeyWindow"));
@@ -2669,7 +2676,17 @@ static int lxpf_route_window_chrome_event(void* window, id event, unsigned long 
                 lxpf_activate_app(app);
                 ((void(*)(id, SEL, id))objc_msgSend)((id)window, sel_registerName("makeKeyAndOrderFront:"), app);
             }
+            g_content_left_dragging = 1;
+        } else if (type == NSLeftMouseUp) {
+            g_content_left_dragging = 0;
         }
+        return 0;
+    }
+    /* 左键在内容区内按下后，AppKit 会把后续 mouseDragged/mouseUp 继续发给本窗口；
+     * 一旦指针移出内容区，hitTest 判定为 outside。原生拖拽捕获语义要求这些事件
+     * 仍交给已按下的内容区处理，否则拖滚动条/选区/滑块出窗就突然卡住。 */
+    if (g_content_left_dragging && (type == NSLeftMouseDragged || type == NSLeftMouseUp)) {
+        if (type == NSLeftMouseUp) g_content_left_dragging = 0;
         return 0;
     }
     if (type == NSLeftMouseDown) {
