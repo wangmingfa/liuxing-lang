@@ -493,3 +493,6 @@ EAD
 
 
 - **文件树文件夹名称随改动变色（2026-12-31）**：`view/sidebar/children.lx` 对包含任意层 Git 改动的文件夹（`git_dir_has_changes`）将名称颜色设为 `theme.accent`，与右侧蓝点、子文件改动色一致；`interaction_check::check_git_change_indicators` 增加文件夹名称蓝色像素断言，设计稿见 §158。
+
+
+- **文件树被 .gitignore 忽略项变灰（2026-12-31）**：对齐上游 Winc，`git.lx` 的状态命令增加 `--ignored=matching`，`GitStatus` 新增 `ignored` 路径列表，`parse_git_status` 将 `!! path` 行单独收集且不计入待提交文件；新增 `git_path_ignored` 支持命中自身或任意层祖先忽略目录。`view/sidebar/children.lx` 对忽略的文件/文件夹名称使用 `theme.muted_foreground`（改动色优先级更高），`interaction_check` 补充解析/匹配与渲染像素断言，设计稿见 §159。

@@ -30,6 +30,8 @@ pub struct GitStatus {
     pub ahead: i64,
     pub behind: i64,
     pub files: Vec<GitFile>,
+    /// 被 `.gitignore` 等规则忽略且未跟踪的路径（相对仓库根；目录不带结尾 `/`，`--ignored=matching` 只列匹配层）。
+    pub ignored: Vec<str>,
 }
 
 /// 命令执行结果：`code` 为 shell 退出码，`output` 为合并后的 stdout/stderr。
@@ -54,6 +56,7 @@ pub fn empty_git_status(): GitStatus {
         ahead: 0i64,
         behind: 0i64,
         files: Vec::new(),
+        ignored: Vec::new(),
     }
 }
 
@@ -315,6 +318,7 @@ pub fn parse_git_status(text: str): GitStatus {
         ahead: 0i64,
         behind: 0i64,
         files: Vec::new(),
+        ignored: Vec::new(),
     }
     let lines: Vec<str> = text.split("\n").collect()
     let mut i = 0usize
@@ -348,6 +352,15 @@ pub fn parse_git_status(text: str): GitStatus {
                         st.branch = rest.trim()
                     }
                 }
+            }
+        } else if line.starts_with("!! ") {
+            // 被忽略的项：只记忆路径用于文件树变灰，不计入待提交改动。
+            let mut ip = line[3..].trim()
+            while ip.len() > 1usize && ip.ends_with("/") {
+                ip = ip[..ip.len() - 1usize]
+            }
+            if ip.len() > 0usize {
+                st.ignored.push(ip)
             }
         } else {
             let parsed = parse_status_line(line)
@@ -516,9 +529,30 @@ pub fn git_dir_has_changes(st: &GitStatus, rel_dir: str): bool {
     return false
 }
 
+/// 路径是否被 Git 忽略（自身命中或位于某个被忽略目录之下）；相对仓库根路径。
+pub fn git_path_ignored(st: &GitStatus, rel_path: str): bool {
+    if !st.available || rel_path.len() == 0usize {
+        return false
+    }
+    let mut i = 0usize
+    while i < st.ignored.len() {
+        let ig = st.ignored[i]
+        if ig.len() > 0usize {
+            if rel_path == ig {
+                return true
+            }
+            if rel_path.len() > ig.len() && rel_path.starts_with(ig) && rel_path[ig.len()..].starts_with("/") {
+                return true
+            }
+        }
+        i = i + 1usize
+    }
+    return false
+}
+
 /// 读取工作区状态；非仓库/命令失败返回 available=false。
 pub fn git_status(root: str): GitStatus {
-    let r = run_git(root, "-c core.quotepath=false status --porcelain=v1 -b") or { let _ = e; {
+    let r = run_git(root, "-c core.quotepath=false status --porcelain=v1 -b --ignored=matching") or { let _ = e; {
             return empty_git_status()
         } }
     {
@@ -1314,7 +1348,7 @@ pub fn git_log_commits_with_target_command(root: str, branch: str, limit: i64, t
 
 /// 异步工作区状态（Source Control 侧栏切换时非阻塞刷新）。
 pub fn git_status_command(root: str): str {
-    return git_shell_command(root, "-c core.quotepath=false status --porcelain=v1 -b")
+    return git_shell_command(root, "-c core.quotepath=false status --porcelain=v1 -b --ignored=matching")
 }
 
 pub fn parse_git_status_shell(text: str): GitStatus {

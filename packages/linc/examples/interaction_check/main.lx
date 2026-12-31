@@ -92,6 +92,7 @@ use linc::palette::rank_paths_indexed
 use linc::git::count_conflict_markers
 use linc::git::GitFile
 use linc::git::git_dir_has_changes
+use linc::git::git_path_ignored
 use linc::git::git_file_mark_at
 use linc::git::git_diff_lines
 use linc::git::git_staged_count
@@ -3005,11 +3006,13 @@ fn check_git_change_indicators() {
     rows.push(TreeEntry { name: "src", path: root + "/src", is_dir: true, is_file: false, depth: 0usize })
     rows.push(TreeEntry { name: "main.lx", path: root + "/src/main.lx", is_dir: false, is_file: true, depth: 1usize })
     rows.push(TreeEntry { name: "new.lx", path: root + "/src/new.lx", is_dir: false, is_file: true, depth: 1usize })
+    rows.push(TreeEntry { name: "node_modules", path: root + "/node_modules", is_dir: true, is_file: false, depth: 0usize })
+    rows.push(TreeEntry { name: "out.o", path: root + "/node_modules/out.o", is_dir: false, is_file: true, depth: 1usize })
     ed.workspace.tree = rows
     let w = 520.0f32
     let h = 300.0f32
     let base = render_frame(&ed, w, h, 1.0f32)
-    ed.git = parse_git_status("## main\n M src/main.lx\n?? src/new.lx\n")
+    ed.git = parse_git_status("## main\n M src/main.lx\n?? src/new.lx\n!! node_modules/\n")
     let marked = render_frame(&ed, w, h, 1.0f32)
     let top = (sidebar_items_top() as i64) + 2i64
     // 第 0 行文件夹右侧蓝点（位于行右内边距内侧）。
@@ -3026,6 +3029,11 @@ fn check_git_change_indicators() {
     let name_changed = git_changed_pixels(&base, &marked, 48i64, 180i64, top + 24i64, top + 44i64)
     assert(name_changed > 8i64)
     // 第 2 行新增文件：右侧 A 与文件名为绿色。
+    // 第 3、4 行：被 .gitignore 忽略的文件夹及其子文件名称变灰（不改变图标与状态计数）。
+    let ignored_dir_changed = git_changed_pixels(&base, &marked, 48i64, 180i64, top + 72i64, top + 92i64)
+    assert(ignored_dir_changed > 4i64)
+    let ignored_file_changed = git_changed_pixels(&base, &marked, 60i64, 180i64, top + 96i64, top + 116i64)
+    assert(ignored_file_changed > 4i64)
     let a_green = git_green_pixels(&marked, 186i64, 203i64, top + 48i64, top + 68i64)
     assert(a_green > 2i64)
     let name_green = git_green_pixels(&marked, 48i64, 180i64, top + 48i64, top + 68i64)
@@ -4661,6 +4669,15 @@ fn check_git_integration() {
     assert(git_file_mark_at(&st, "missing.lx") == "")
     let mark_dir_st = parse_git_status("## main\n M src/tabs/chat.vue\n?? src/new.lx\nD  src/old.lx\n")
     assert(git_dir_has_changes(&mark_dir_st, "src") && git_dir_has_changes(&mark_dir_st, "src/tabs"))
+    // --ignored=matching 的 !! 行进入 ignored，不算待提交文件；祖先匹配覆盖被忽略目录内任意层后代。
+    let ignored_st = parse_git_status("## main\n!! node_modules/\n!! dist/app.js\n M src/a.lx\n")
+    assert(ignored_st.files.len() == 1usize)
+    assert(ignored_st.ignored.len() == 2usize && ignored_st.ignored[0] == "node_modules" && ignored_st.ignored[1] == "dist/app.js")
+    assert(git_path_ignored(&ignored_st, "node_modules"))
+    assert(git_path_ignored(&ignored_st, "node_modules/pkg/index.js"))
+    assert(git_path_ignored(&ignored_st, "dist/app.js"))
+    assert(!git_path_ignored(&ignored_st, "node_modules_x"))
+    assert(!git_path_ignored(&ignored_st, "src/a.lx"))
     assert(!git_dir_has_changes(&mark_dir_st, "sr") && !git_dir_has_changes(&mark_dir_st, "docs"))
     assert(!git_dir_has_changes(&st, "docs") && git_dir_has_changes(&st, ""))
 

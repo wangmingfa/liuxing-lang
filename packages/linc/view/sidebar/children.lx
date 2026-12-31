@@ -3,6 +3,7 @@
 use @editor::Editor
 use @git::git_dir_has_changes
 use @git::git_file_mark_at
+use @git::git_path_ignored
 use @git::rel_to_root
 use @fileicons::file_icon_color
 use @fileicons::file_icon_monogram
@@ -83,13 +84,15 @@ pub fn build_sidebar_children(ed: &Editor, height: f32, scale: f32, theme: &Them
                     row_kids.push(single(ui`<icon src="${file_icon_name(ent.name)}" size="16" text_color="${file_icon_color(ent.name, theme)}"/>`))
                 }
             }
-            // 参考 Winc：Git 改动文件名与右侧状态字母使用状态色，含改动的文件夹名称同步变色，其余保持普通前景色。
-            let name_color = if mark.len() > 0usize {
-                git_mark_color(mark, theme)
+            // 参考 Winc：Git 改动文件名与右侧状态字母使用状态色，含改动的文件夹名称同步变色，
+            // 被 .gitignore 忽略的文件/文件夹名称变灰，其余保持普通前景色。
+            let mut name_color = theme.foreground
+            if mark.len() > 0usize {
+                name_color = git_mark_color(mark, theme)
             } else if ent.is_dir && folder_changed {
-                theme.accent
-            } else {
-                theme.foreground
+                name_color = theme.accent
+            } else if git_path_ignored(&ed.git, rel_path) {
+                name_color = theme.muted_foreground
             }
             row_kids.push(status_span_widget(ent.name, name_color, 13.0f32))
             let mut row_style = Style::row().w_fill().h(SIDEBAR_ITEM_H).pl(row_pad).pr(SIDEBAR_ROW_PAD_R).items_center().justify_between().rounded(6.0f32)

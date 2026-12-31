@@ -1857,3 +1857,9 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 ## 158. 2026-12-31 文件树含改动文件夹名称变色
 
 - `view/sidebar/children.lx` 在文件树行渲染中，文件夹若 `git_dir_has_changes` 为真，名称文字使用 `theme.accent`（修改蓝），与右侧蓝点及子文件 Git 状态色保持一致；无改动文件夹维持普通前景色，文件夹图标颜色不变。`interaction_check::check_git_change_indicators` 增加文件夹名称区域蓝色像素断言。
+
+
+## 159. 2026-12-31 文件树被 .gitignore 忽略项变灰
+
+- 参考上游 Winc（`git status --ignored=matching` 收集忽略路径，文件树用 `text_dim` 绘制忽略项）：`packages/linc/git.lx` 的 `git_status` 与 `git_status_command` 增加 `--ignored=matching`；`GitStatus` 新增 `ignored: Vec<str>`，解析 `!! path` 行并去掉目录结尾 `/`，不计入 `files`；新增 `git_path_ignored(st, rel_path)` 判断路径自身或任意层父目录被忽略。
+- `packages/linc/view/sidebar/children.lx` 文件树名称着色优先级：Git 改动色（含含改动文件夹的 `theme.accent`）> 被忽略（`theme.muted_foreground` 灰）> 普通前景色；忽略目录内展开出的后代文件同样变灰。`interaction_check::check_git_change_indicators` 增加忽略文件夹/子文件渲染断言，并补充 `!!` 解析与祖先匹配断言。
