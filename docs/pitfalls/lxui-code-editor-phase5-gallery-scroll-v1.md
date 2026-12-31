@@ -11,3 +11,5 @@
 3. **滚轮事件归属**：鼠标在代码块内滚轮应优先滚动代码编辑器；若代码块没有纵向溢出（`scroll_by` 没产生偏移），不能吞掉事件，要继续回退到主内容滚动。鼠标拖动期间（选区或滚动条）在 `MOUSE_MOVE/MOUSE_DRAG` 分支最前面优先转发，否则会被主页面滚动条/按钮命中逻辑抢走。
 4. **命中矩形来自布局后刷新**：gallery 统一通过 `refresh_button_rects` 收集带 key 的 widget 矩形；代码编辑器不是按钮，用独立 `CODE_EDITOR_KEY` 收集并设 `gallery_code_x/y/w/h` 供鼠标坐标换算，同时 `gallery_button_key_at` 必须跳过该 key，避免把点击误判成按钮。
 5. **旧代码块选区测试耦合 `lxui::dispatch`**：改为代码编辑器后，原先 `find_selectable_rect` + `sync_selection_state` + `has_text_selection` 的断言不再适用；重写为 `CodeEditorInteraction` 的 `press/drag_to/release`、`selected_text()`、`scroll_by`/`scroll_y()` 行为断言，并保留基础控件的最小测试价值。
+
+6. **`Color::hex` 不接受透明色**：`Color::hex(0x00000000)` 会按 `from_u8(0,0,0,255)` 生成不透明黑（`hex` 只取 RGB，固定 alpha=255）。gallery 曾用它表示代码编辑器透明边框与当前行背景，导致代码块内出现黑色方框（与卡片圆角外框错位像边框断裂）、当前行整条黑底吞掉文字。透明必须用 `Color::transparent()`，需要透明 alpha 时用 `color.alpha(0.0f32)` / `theme.foreground.alpha(0.045f32)`；`--verify` 增加浅/深主题边与当前行 alpha 断言。

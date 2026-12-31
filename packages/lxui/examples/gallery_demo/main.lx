@@ -1956,12 +1956,13 @@ fn gallery_code_editor_width(win_w: f32): f32 {
 fn gallery_code_editor_colors(t: &Theme): CodeEditorColors {
     let mut c = code_editor_colors_theme(t)
     c.background = c_code_bg()
-    c.border = Color::hex(0x00000000u32)
+    // Color::hex 忽略高位 alpha（0x00000000 仍是不透明黑），透明边框/当前行必须用 alpha/transparent。
+    c.border = Color::transparent()
     c.foreground = c_code()
     c.muted_foreground = c_code_muted()
     c.gutter_text = c_code_muted()
     c.gutter_current = c_code()
-    c.current_line = Color::hex(0x00000000u32)
+    c.current_line = t.foreground.alpha(0.045f32)
     c.selection = t.selection
     return c
 }
@@ -2956,6 +2957,14 @@ fn main() {
             rendered = rendered + 1i64
             i = i + 1usize
         }
+        // 示例代码块改用 lxui 代码编辑器控件：颜色透明边框/轻量当前行，不能出现不透明黑。
+        let cc_light = gallery_code_editor_colors(&t)
+        assert(cc_light.border.a == 0.0f32)
+        assert(cc_light.current_line.a > 0.0f32 && cc_light.current_line.a < 0.2f32)
+        let td_theme = gallery_theme(true)
+        let cc_dark = gallery_code_editor_colors(&td_theme)
+        assert(cc_dark.border.a == 0.0f32)
+        assert(cc_dark.current_line.a > 0.0f32 && cc_dark.current_line.a < 0.2f32)
         // 示例代码块改用 lxui 代码编辑器控件：拖选跨行产生非空选区，且超长代码可滚动。
         let sel_item = item_at(item_index_of("button"))
         let _ = build_code_block(&sel_item, &state)
