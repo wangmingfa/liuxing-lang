@@ -2223,6 +2223,22 @@ impl Parser<'_, '_> {
                 } else {
                     Some(self.expr()?)
                 };
+                // 无返回值函数直接写 `return`；`return ()` / `return (())` 的 unit 字面量
+                // 在语法层直接拒绝（不留给语义/代码生成），并降为裸 return 避免级联诊断。
+                if let Some(expr) = &e {
+                    let mut inner = expr;
+                    while let ExprKind::Group(next) = &inner.kind {
+                        inner = next.as_ref();
+                    }
+                    if matches!(&inner.kind, ExprKind::Tuple(items) if items.is_empty()) {
+                        self.diags.push(Diag::new(
+                            "LX1012",
+                            "无返回值的函数直接写 `return`，不要写 `return ()`",
+                            expr.span,
+                        ));
+                        return Ok(StmtKind::Return(None));
+                    }
+                }
                 Ok(StmtKind::Return(e))
             }
             Tok::Break => {
@@ -4679,6 +4695,31 @@ mod tests {
         let toks = lex(src, &mut diags);
         let prog = parse_program(&toks, &mut diags);
         (prog, diags.into_iter().map(|d| d.code).collect())
+    }
+
+    #[test]
+    fn return_unit_literal_reports_lx1012() {
+        for src in [
+            "fn f() { return () }",
+            "fn f() {\n    return ()\n}",
+            "fn f(): () { return (()) }",
+            "fn f() { if true { return () } }",
+            "fn f() { return (); }",
+        ] {
+            let got = parse_codes(src);
+            assert!(got.contains(&"LX1012"), "{src}\n实际：{got:?}");
+            assert!(!got.contains(&"LX1009"), "{src} 不应级联：{got:?}");
+        }
+        for src in [
+            "fn f() { return }",
+            "fn f(): () { return }",
+            "fn f() { return () => 1 }",
+            "fn f() { let u = () }",
+            "fn f() { let c = () => 1; return c() }",
+        ] {
+            let got = parse_codes(src);
+            assert!(!got.contains(&"LX1012"), "{src}\n实际：{got:?}");
+        }
     }
 
     #[test]
