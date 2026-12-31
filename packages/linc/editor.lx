@@ -1017,6 +1017,10 @@ pub struct Editor {
     pub sidebar_scroll: i32,
     /// 侧栏文件树横向滚动偏移（逻辑像素，0 = 最左）；长文件名行横向滚动查看右侧。
     pub sidebar_h_scroll: i32,
+    /// 编辑器标签栏横向滚动偏移（逻辑像素，0 = 最左）；标签过多时横向滚动查看。
+    pub tab_scroll: i32,
+    /// 活动标签变化/窗口宽度变化后需要把活动标签滚入可见区域一次。
+    pub tab_scroll_reveal: bool,
     /// 鼠标悬停的侧栏树行索引（-1 = 无悬停）；仅在指针位于文件树视口内时有效。
     pub sidebar_hover: i32,
     /// 鼠标所在滚动区域：0=无，1=侧栏文件树，2=编辑区；只有悬停区域才显示滚动条滑块。
@@ -1866,6 +1870,8 @@ impl Editor {
             sidebar_anim_start_ms: 0i64,
             sidebar_scroll: 0i32,
             sidebar_h_scroll: 0i32,
+            tab_scroll: 0i32,
+            tab_scroll_reveal: false,
             sidebar_hover: -1i32,
             scroll_hover: 0i32,
             scrollbar_hover: 0i32,
@@ -2500,6 +2506,7 @@ impl Editor {
         self.store_active_preview_mode()
         self.docs.push(doc)
         let idx = self.docs.len() - 1usize
+        self.tab_scroll_reveal = true
         if path.len() == 0usize {
             // 未命名文档：工作区文件表占一个空路径占位，不记 watcher。
             self.workspace.files.push("")
@@ -3382,6 +3389,7 @@ impl Editor {
         }
         self.store_active_preview_mode()
         self.workspace.active = index
+        self.tab_scroll_reveal = true
         self.viewport_top = 0usize
         self.viewport_frac_px = 0.0f32
         self.h_scroll_x = 0i32
@@ -3471,6 +3479,7 @@ impl Editor {
         } else {
             self.workspace.active = old_active
         }
+        self.tab_scroll_reveal = true
         self.viewport_top = 0usize
         self.viewport_frac_px = 0.0f32
         self.ensure_cursor_visible()
@@ -8703,6 +8712,44 @@ impl Editor {
             return false
         }
         self.sidebar_h_scroll = next
+        return true
+    }
+
+    /// 设置编辑器标签栏横向滚动偏移（逻辑像素），夹在 `0..=max_scroll`。
+    fn set_tab_scroll(&mut self, offset: i32, max_scroll: i32): bool {
+        let mut next = offset
+        if next < 0i32 {
+            next = 0i32
+        }
+        if next > max_scroll {
+            next = max_scroll
+        }
+        if next == self.tab_scroll {
+            return false
+        }
+        self.tab_scroll = next
+        return true
+    }
+
+    /// 按逻辑像素增量横向滚动编辑区标签栏（正数向右看，露出右侧标签）。
+    fn scroll_tabs_horizontal_by(&mut self, delta: i64, max_scroll: i32): bool {
+        let mut max_s = max_scroll
+        if max_s < 0i32 {
+            max_s = 0i32
+        }
+        let target = (self.tab_scroll as i64) + delta
+        let mut next = target
+        if next < 0i64 {
+            next = 0i64
+        }
+        if next > max_s as i64 {
+            next = max_s as i64
+        }
+        let next_i = next as i32
+        if next_i == self.tab_scroll {
+            return false
+        }
+        self.tab_scroll = next_i
         return true
     }
 

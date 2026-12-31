@@ -197,8 +197,8 @@ pub fn tab_bar_widgets(items: &Vec<TabItem>, left: f32, top: f32, hover: i32, cl
     return tab_bar_widgets_with_widths(items, &widths, left, top, hover, close_hover, new_hover, theme)
 }
 
-/// 与 `tab_bar_widgets` 相同，但标签宽度由调用方给定（编辑器标签在右侧有工具栏时需压缩让位）。
-pub fn tab_bar_widgets_with_widths(items: &Vec<TabItem>, widths: &Vec<f32>, left: f32, top: f32, hover: i32, close_hover: i32, new_hover: bool, theme: &Theme): Vec<Widget> {
+/// 只生成标签胶囊列表（不含尾部“+”按钮）；供需要把“+”固定在不随标签滚动区域的调用方使用。
+pub fn tab_bar_tabs_with_widths(items: &Vec<TabItem>, widths: &Vec<f32>, left: f32, top: f32, hover: i32, close_hover: i32, theme: &Theme): Vec<Widget> {
     let mut kids: Vec<Widget> = Vec::new()
     let mut ti = 0usize
     while ti < items.len() {
@@ -249,18 +249,29 @@ pub fn tab_bar_widgets_with_widths(items: &Vec<TabItem>, widths: &Vec<f32>, left
         `))
         ti = ti + 1usize
     }
+    return kids
+}
+
+/// 尾部“+”按钮 Widget（绝对定位在窗口坐标 x/top）。
+pub fn tab_bar_new_button_widget(x: f32, top: f32, new_hover: bool, theme: &Theme): Widget {
     let mut new_bg: Color? = None
     if new_hover {
         new_bg = Some(theme.foreground.alpha(0.08f32))
     }
     let new_color = if new_hover { theme.foreground } else { theme.muted_foreground }
-    let new_x = new_tab_x(widths, left)
     let new_top = top + (TAB_BAR_HEIGHT - NEW_TAB_W) * 0.5f32
-    kids.push(single(ui`
-        <container direction="row" absolute left="${new_x}" top="${new_top}" w="${NEW_TAB_W}" h="${NEW_TAB_W}" justify_center items_center rounded="6" bg="${new_bg}">
+    return single(ui`
+        <container direction="row" absolute left="${x}" top="${new_top}" w="${NEW_TAB_W}" h="${NEW_TAB_W}" justify_center items_center rounded="6" bg="${new_bg}">
             <icon src="plus" size="14" text_color="${new_color}"/>
         </container>
-    `))
+    `)
+}
+
+/// 与 `tab_bar_widgets` 相同，但标签宽度由调用方给定（编辑器标签在右侧有工具栏时需压缩让位）。
+pub fn tab_bar_widgets_with_widths(items: &Vec<TabItem>, widths: &Vec<f32>, left: f32, top: f32, hover: i32, close_hover: i32, new_hover: bool, theme: &Theme): Vec<Widget> {
+    let mut kids = tab_bar_tabs_with_widths(items, widths, left, top, hover, close_hover, theme)
+    let new_x = new_tab_x(widths, left)
+    kids.push(tab_bar_new_button_widget(new_x, top, new_hover, theme))
     return kids
 }
 

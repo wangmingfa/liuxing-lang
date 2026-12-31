@@ -14,6 +14,7 @@ use @view::layout::SIDEBAR_ROW_PAD_L
 use @view::layout::SIDEBAR_ROW_PAD_R
 use @view::layout::sidebar_width
 use @view::layout::TAB_BAR_HEIGHT
+use @view::layout::tabs_top
 use @view::layout::editor_origin_x
 use @view::layout::editor_pane_right
 use @view::layout::find_bar_dock_height
@@ -33,6 +34,8 @@ use @view::layout::terminal_island_width
 use @view::layout::terminal_top_for
 use @view::layout::workspace_height
 use @view::sidebar::scm::sidebar_scm_row_count
+use @view::chrome::tabs::tabs_left
+use @view::chrome::tabs::tabs_viewport_right
 use @git::git_dir_has_changes
 use @git::git_file_mark_at
 use @git::rel_to_root
@@ -301,10 +304,16 @@ pub const WHEEL_REGION_GIT_LOG: i32 = 4i32
 /// 右侧 Markdown/文档预览分栏：滚轮滚动预览，并与编辑区双向同步。
 pub const WHEEL_REGION_PREVIEW: i32 = 5i32
 
+/// 编辑器标签栏：标签过多时滚轮/触控板横向滚动标签条。
+pub const WHEEL_REGION_TABS: i32 = 6i32
+
 /// 滚轮事件归属的悬停区域：鼠标下方的可滚动窗格，与当前键盘焦点无关。
 /// 叠放优先级：Git 日志独立岛 → 终端独立岛 → 侧栏文件树 → 主编辑岛（不含右侧预览分栏）。
 /// 顶栏/状态栏/预览分栏等不参与滚轮透传，返回 `WHEEL_REGION_NONE`。
 pub fn wheel_region_at(ed: &Editor, x: f32, y: f32, width: f32, height: f32): i32 {
+    if x >= tabs_left(ed) && x < tabs_viewport_right(ed, width) && y >= tabs_top() && y < tabs_top() + TAB_BAR_HEIGHT {
+        return WHEEL_REGION_TABS
+    }
     if image_viewer_active(ed) {
         return WHEEL_REGION_NONE
     }

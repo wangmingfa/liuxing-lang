@@ -51,6 +51,9 @@ use @view::chrome::controls::SIDEBAR_VIEW_SIZE
 use @view::chrome::controls::SIDEBAR_VIEW_SLIDER_KEY
 use @view::chrome::controls::SIDEBAR_VIEW_X
 use @view::chrome::tabs::tabs_left
+use @view::chrome::tabs::tabs_viewport_width
+use @view::chrome::tabs::tabs_visible_scroll
+use @view::chrome::tabs::new_tab_x_for_width
 use @view::chrome::tabs::editor_tab_widths
 use @view::chrome::markdown_toolbar::MD_VIEW_GAP
 use @view::chrome::markdown_toolbar::MD_VIEW_ITEM_H
@@ -65,6 +68,7 @@ use @view::layout::CHROME_EVENT_H
 use @view::layout::chrome_center_y
 use @view::layout::sidebar_progress
 use @view::layout::tabs_top
+use @view::layout::TAB_BAR_HEIGHT
 
 /// 沉浸式顶栏（参照 Winc）：交通灯（系统绘制在左侧）之后依次是侧栏折叠按钮、
 /// 侧栏标题 EXPLORER（侧栏显示时）与编辑区标签胶囊；标签采用自适应宽度、文件类型图标、
@@ -170,12 +174,19 @@ pub fn build_chrome_at_width(ed: &Editor, theme: &Theme, x_shift: f32, width: f3
     }
     let new_hovered = ed.chrome_hover == CHROME_HOVER_NEW_TAB
     let tab_widths = editor_tab_widths(ed)
-    let tab_widgets = @tab_bar::tab_bar_widgets_with_widths(&items, &tab_widths, tabs_left(ed) + x_shift, tabs_top(), ed.tab_hover, ed.tab_close_hover, new_hovered, theme)
-    let mut twi = 0usize
-    while twi < tab_widgets.len() {
-        kids.push(tab_widgets[twi])
-        twi = twi + 1usize
+    let tab_scroll = tabs_visible_scroll(ed, width)
+    // 只有标签胶囊放进裁剪视口并随横向偏移滚动；超出视口的部分被裁掉，不再盖到窗口外/右侧工具栏。
+    let tab_widgets = @tab_bar::tab_bar_tabs_with_widths(&items, &tab_widths, -(tab_scroll as f32), 0.0f32, ed.tab_hover, ed.tab_close_hover, theme)
+    let tab_left = tabs_left(ed) + x_shift
+    let tab_vw = tabs_viewport_width(ed, width)
+    if tab_vw > 0.0f32 && tab_widgets.len() > 0usize {
+        kids.push(single(ui`
+            <container direction="stack" absolute left="${tab_left}" top="${tabs_top()}" w="${tab_vw}" h="${TAB_BAR_HEIGHT}" overflow_hidden>...${tab_widgets}</container>
+        `))
     }
+    // “+”按钮固定在右侧操作区，不参与标签横向滚动。
+    let plus_x = new_tab_x_for_width(ed, width) + x_shift
+    kids.push(@tab_bar::tab_bar_new_button_widget(plus_x, tabs_top(), new_hovered, theme))
 
     // Markdown 标签栏右上角三态视图按钮：编辑 / 编辑和预览 / 预览（参照 WebStorm）。
     // 复用 lxui segmented-slider 原生控件，选中态平铺高亮，悬停项随 ed.chrome_hover 联动。

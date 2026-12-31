@@ -167,6 +167,7 @@ use @view::scroll::WHEEL_REGION_EDITOR
 use @view::scroll::WHEEL_REGION_TERMINAL
 use @view::scroll::WHEEL_REGION_GIT_LOG
 use @view::scroll::WHEEL_REGION_PREVIEW
+use @view::scroll::WHEEL_REGION_TABS
 use @view::git_log::scrollbar::git_log_scrollbar_hit_at
 use @view::git_log::scrollbar::git_log_branch_scrollbar_geom
 use @view::git_log::scrollbar::git_log_commit_scrollbar_geom
@@ -195,6 +196,8 @@ use @view::chrome::global_bar::global_bar_traffic_light_y
 use @view::chrome::tabs::tab_close_hit
 use @view::chrome::tabs::tab_hover_at
 use @view::chrome::tabs::tab_index_at
+use @view::chrome::tabs::tabs_h_max_scroll
+use @view::chrome::tabs::tab_scroll_for_active_visible
 use @editor::TAB_MENU_ACT_COPY_PATH
 use @editor::TAB_MENU_ACT_COPY_REL_PATH
 use @view::scroll::scrollbar_offset_for_y
@@ -900,6 +903,16 @@ fn linc_finish_restart(st: &mut LincState): bool {
     return false
 }
 
+/// 活动标签变化/窗口宽度变化后，把当前活动标签滚入标签栏可见视口一次。
+fn ensure_active_tab_visible(ed: &mut Editor, width: f32): bool {
+    if !ed.tab_scroll_reveal {
+        return false
+    }
+    ed.tab_scroll_reveal = false
+    let target = tab_scroll_for_active_visible(ed, width)
+    return ed.set_tab_scroll(target, target)
+}
+
 fn linc_build_view(ctx: &mut BuildCtx, st: &mut LincState, rt: &mut ThemeRuntime): Widget {
     let _ = rt
     if !st.booted {
@@ -915,6 +928,7 @@ fn linc_build_view(ctx: &mut BuildCtx, st: &mut LincState, rt: &mut ThemeRuntime
     }
     let pane_w = preview_pane_width(&st.ed, ctx.width)
     st.ed.set_preview_wrap_width(markdown_wrap_width(pane_w))
+    let _ = ensure_active_tab_visible(&mut st.ed, ctx.width)
     return build_shell(&st.ed, ctx.width, h as f32, s)
 }
 
@@ -923,6 +937,9 @@ fn linc_build_view(ctx: &mut BuildCtx, st: &mut LincState, rt: &mut ThemeRuntime
 fn linc_render_custom_into(st: &mut LincState, width: f32, height: f32, scale: f32, now_ms: i64, theme: Theme, hud_in: HudState, hud_enabled: bool, out: &mut Bitmap): bool {
     let _ = theme
     if width > 0.0f32 {
+        if st.ed.window_w != width {
+            st.ed.tab_scroll_reveal = true
+        }
         st.cur_w = width as i32
         st.ed.window_w = width
     }
@@ -956,6 +973,7 @@ fn linc_render_custom_into(st: &mut LincState, width: f32, height: f32, scale: f
     }
     let pane_w = preview_pane_width(&st.ed, cur_w as f32)
     st.ed.set_preview_wrap_width(markdown_wrap_width(pane_w))
+    let _ = ensure_active_tab_visible(&mut st.ed, cur_w as f32)
     let mut render_needed = false
     let term_visible_now = terminal_is_visible(&st.ed)
     let term_visible_prev = st.last_term_visible
@@ -3840,6 +3858,40 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             } else if wheel_dx != 0.0f32 {
                 st.h_scroll_acc = 0.0f32
             }
+        }
+        if wheel_region == WHEEL_REGION_TABS {
+            // 标签栏横向滚动：指针悬停在标签条上时，普通竖向滚轮/Shift+滚轮/触控板横向滑动
+            // 都换算成横向滚动，滚动量按字符宽口径与编辑器横向滚轮保持一致。
+            let h_max = tabs_h_max_scroll(&st.ed, cur_w as f32)
+            let abs_dx = if wheel_dx < 0.0f32 { -wheel_dx } else { wheel_dx }
+            let abs_dy = if raw_dy < 0.0f32 { -raw_dy } else { raw_dy }
+            let mut delta_px = 0.0f32
+            if wheel_dx != 0.0f32 && abs_dx > abs_dy {
+                delta_px = wheel_scroll_px(wheel_dx, precise, CHAR_WIDTH, alt_wheel)
+            } else if raw_dy != 0.0f32 {
+                delta_px = wheel_scroll_px(raw_dy, precise, CHAR_WIDTH, alt_wheel)
+            }
+            if delta_px != 0.0f32 {
+                if precise {
+                    st.h_scroll_acc = st.h_scroll_acc + delta_px
+                    let mut hstep = st.h_scroll_acc as i64
+                    st.h_scroll_acc = st.h_scroll_acc - (hstep as f32)
+                    if hstep != 0 {
+                        h_scrolled = st.ed.scroll_tabs_horizontal_by(hstep, h_max)
+                    }
+                } else {
+                    h_scrolled = st.ed.scroll_tabs_horizontal_by(delta_px as i64, h_max)
+                }
+            }
+            if h_scrolled {
+                let tab_h = tab_hover_at(&st.ed, wheel_x, wheel_y)
+                let _ = st.ed.set_tab_hover(tab_h)
+                let tab_c = tab_close_hit(&st.ed, wheel_x, wheel_y) as i32
+                let _ = st.ed.set_tab_close_hover(tab_c)
+                let chrome_h = chrome_hover_at_window(&st.ed, wheel_x, wheel_y, cur_w as f32)
+                let _ = st.ed.set_chrome_hover(chrome_h)
+            }
+            v_delta_px = 0.0f32
         }
         if !precise && glide_target == GLIDE_TARGET_NONE && (wheel_region == WHEEL_REGION_SIDEBAR || wheel_region == WHEEL_REGION_EDITOR || wheel_region == WHEEL_REGION_PREVIEW) && v_delta_px != 0.0f32 {
             glide_target = if wheel_region == WHEEL_REGION_SIDEBAR { GLIDE_TARGET_SIDEBAR } else if wheel_region == WHEEL_REGION_PREVIEW { GLIDE_TARGET_PREVIEW } else { GLIDE_TARGET_EDITOR }

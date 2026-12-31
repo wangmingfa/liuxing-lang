@@ -11,6 +11,7 @@ use @view::layout::editor_origin_x
 use @view::layout::terminal_top_for
 use @view::layout::sidebar_progress
 use @view::layout::tabs_top
+use @view::layout::TAB_BAR_HEIGHT
 use @view::layout::terminal_is_visible
 use @view::layout::terminal_top
 use @view::chrome::controls::chrome_toggle_w
@@ -43,64 +44,20 @@ pub const NEW_TAB_W: f32 = 24.0f32
 /// 标签栏与右侧 Markdown 三态按钮之间的最小间距。
 pub const TAB_TOOLBAR_GAP: f32 = 6.0f32
 
-/// 空间不足时标签优先压缩的下限；极多标签时再按比例继续压缩，保证不侵入右侧工具栏。
-pub const TAB_SHRINK_MIN_W: f32 = 64.0f32
+/// 标签滚动视口右侧内边距（非 Markdown 工具栏场景下距离窗口右缘的留白）。
+pub const TAB_STRIP_PAD_R: f32 = 4.0f32
 
 /// 编辑区顶部标签宽度列表（与公共标签栏控件同一套宽度公式）。
 /// 活动标签为 Markdown 时右上角会显示三态视图按钮，标签总宽需压缩到工具栏左侧让出位置。
 pub fn editor_tab_widths(ed: &Editor): Vec<f32> {
     let mut widths: Vec<f32> = Vec::new()
-    let mut total = 0.0f32
     let mut i = 0usize
     while i < ed.docs.len() {
         let name = ed.docs[i].display_name()
-        let w = tab_width_for(name, ed.docs[i].is_dirty())
-        widths.push(w)
-        total = total + w
+        widths.push(tab_width_for(name, ed.docs[i].is_dirty()))
         i = i + 1usize
     }
-    if widths.len() == 0usize || !markdown_toolbar_active(ed) || !(ed.window_w > 0.0f32) {
-        return widths
-    }
-    let right_limit = markdown_toolbar_left(ed, ed.window_w) - TAB_TOOLBAR_GAP
-    let avail = right_limit - tabs_left(ed)
-    let count = widths.len() as f32
-    let gaps = count * TAB_GAP
-    let mut target_tabs = avail - NEW_TAB_W - gaps
-    if target_tabs >= total || target_tabs <= 1.0f32 {
-        return widths
-    }
-    // 先按比例压缩，但不低于可读下限；若仍放不下再统一继续压缩（极多标签场景）。
-    let scale = target_tabs / total
-    let mut sum = 0.0f32
-    i = 0usize
-    while i < widths.len() {
-        let mut w = widths[i] * scale
-        if w < TAB_SHRINK_MIN_W {
-            w = TAB_SHRINK_MIN_W
-        }
-        if w > widths[i] {
-            w = widths[i]
-        }
-        widths[i] = w
-        sum = sum + w
-        i = i + 1usize
-    }
-    if sum > target_tabs && sum > 0.0f32 {
-        let scale2 = target_tabs / sum
-        i = 0usize
-        while i < widths.len() {
-            let mut w = widths[i] * scale2
-            if w < 36.0f32 {
-                w = 36.0f32
-            }
-            if w > widths[i] {
-                w = widths[i]
-            }
-            widths[i] = w
-            i = i + 1usize
-        }
-    }
+    // 标签保持自然宽度：空间不足时由标签栏横向滚动解决，不再压缩到只显示图标。
     return widths
 }
 
@@ -110,6 +67,130 @@ pub fn tabs_left(ed: &Editor): f32 {
     let shifted = editor_origin_x(ed) + 8.0f32
     let hidden = 12.0f32 + chrome_toggle_w(ed) + 12.0f32
     return hidden + (shifted - hidden) * sidebar_progress(ed)
+}
+
+fn tabs_effective_width(ed: &Editor, width: f32): f32 {
+    if width > 0.0f32 {
+        return width
+    }
+    return ed.window_w
+}
+
+/// 右侧固定操作区之前的可用右边界（窗口坐标）：Markdown 活动时让出三态视图按钮，
+/// 其余情况止于右岛内侧留白。尾部“+”按钮与 Markdown 视图按钮都属于固定操作区，不随标签滚动。
+pub fn tabs_actions_right(ed: &Editor, width: f32): f32 {
+    let w = tabs_effective_width(ed, width)
+    let mut right = w - ISLAND_MARGIN - TAB_STRIP_PAD_R
+    if markdown_toolbar_active(ed) && w > 0.0f32 {
+        right = markdown_toolbar_left(ed, w) - TAB_TOOLBAR_GAP
+    }
+    let left = tabs_left(ed)
+    if right < left {
+        right = left
+    }
+    return right
+}
+
+/// 所有标签胶囊加间隔的总宽度（不含尾部固定“+”按钮）。
+fn tabs_strip_width(ed: &Editor): f32 {
+    let widths = editor_tab_widths(ed)
+    let mut w = 0.0f32
+    let mut i = 0usize
+    while i < widths.len() {
+        w = w + widths[i] + TAB_GAP
+        i = i + 1usize
+    }
+    return w
+}
+
+/// 标签条放不下（需要横向滚动）时，“+”固定在操作区右端，标签视口在其左侧收窄。
+fn tabs_overflowing(ed: &Editor, width: f32): bool {
+    let avail = tabs_actions_right(ed, width) - tabs_left(ed)
+    if avail <= 0.0f32 {
+        return true
+    }
+    return tabs_strip_width(ed) + NEW_TAB_W > avail
+}
+
+/// 标签滚动视口右边界（窗口坐标）：需要滚动时在固定“+”按钮左侧让出间隔，
+/// 否则可用区域即为视口右界（标签未占满时“+”仍紧跟末尾标签）。
+pub fn tabs_viewport_right(ed: &Editor, width: f32): f32 {
+    let right = tabs_actions_right(ed, width)
+    if tabs_overflowing(ed, width) {
+        let mut r = right - NEW_TAB_W - TAB_GAP
+        let left = tabs_left(ed)
+        if r < left {
+            r = left
+        }
+        return r
+    }
+    return right
+}
+
+/// 标签滚动视口宽度。
+pub fn tabs_viewport_width(ed: &Editor, width: f32): f32 {
+    let vw = tabs_viewport_right(ed, width) - tabs_left(ed)
+    if vw <= 0.0f32 {
+        return 0.0f32
+    }
+    return vw
+}
+
+/// 标签栏滚动内容总宽度（仅标签胶囊与间隔，不含固定“+”按钮）。
+pub fn tabs_content_width(ed: &Editor): f32 {
+    return tabs_strip_width(ed)
+}
+
+/// 标签栏最大横向滚动偏移（逻辑像素）。
+pub fn tabs_h_max_scroll(ed: &Editor, width: f32): i32 {
+    let max = tabs_content_width(ed) - tabs_viewport_width(ed, width)
+    if max <= 0.0f32 {
+        return 0i32
+    }
+    return max.ceil() as i32
+}
+
+/// 当前生效的标签栏横向滚动偏移（钳制到 0..max）。
+pub fn tabs_visible_scroll(ed: &Editor, width: f32): i32 {
+    let max = tabs_h_max_scroll(ed, width)
+    let mut off = ed.tab_scroll
+    if off < 0i32 {
+        off = 0i32
+    }
+    if off > max {
+        off = max
+    }
+    return off
+}
+
+/// 计算能完整露出活动标签的最小滚动偏移（用于切换/打开/关闭标签后自动定位）。
+pub fn tab_scroll_for_active_visible(ed: &Editor, width: f32): i32 {
+    let max = tabs_h_max_scroll(ed, width)
+    let scroll = tabs_visible_scroll(ed, width)
+    if !ed.has_active() || ed.workspace.active >= ed.docs.len() {
+        return scroll
+    }
+    let widths = editor_tab_widths(ed)
+    let active = ed.workspace.active
+    if active >= widths.len() {
+        return scroll
+    }
+    let view_w = tabs_viewport_width(ed, width)
+    let tab_x = @tab_bar::tab_x_at(&widths, 0.0f32, active)
+    let tab_r = tab_x + widths[active]
+    let mut target = scroll
+    if tab_x < scroll as f32 {
+        target = tab_x.floor() as i32
+    } else if tab_r > scroll as f32 + view_w {
+        target = (tab_r - view_w).ceil() as i32
+    }
+    if target < 0i32 {
+        target = 0i32
+    }
+    if target > max {
+        target = max
+    }
+    return target
 }
 
 /// 终端面板标签栏的窗口坐标（终端岛内边距 8pt；胶囊高 28pt）。
@@ -211,35 +292,64 @@ pub fn tab_width_at(ed: &Editor, idx: usize): f32 {
     return tab_width_for(name, ed.docs[idx].is_dirty())
 }
 
-/// 第 idx 个标签胶囊左边界（窗口坐标）。
+/// 第 idx 个标签胶囊左边界（窗口坐标，已包含横向滚动偏移）。
 pub fn tab_x_at(ed: &Editor, idx: usize): f32 {
     let widths = editor_tab_widths(ed)
-    return @tab_bar::tab_x_at(&widths, tabs_left(ed), idx)
+    let scroll = tabs_visible_scroll(ed, ed.window_w)
+    return @tab_bar::tab_x_at(&widths, tabs_left(ed) - scroll as f32, idx)
 }
 
-/// 最后一个标签右侧的新建/打开标签（+）按钮左边界。
+/// 新建/打开标签（+）按钮左边界（窗口坐标）：不随标签横向滚动；
+/// 标签溢出时固定在右侧操作区，未溢出时紧跟最后一个标签。
+pub fn new_tab_x_for_width(ed: &Editor, width: f32): f32 {
+    let right = tabs_actions_right(ed, width)
+    if tabs_overflowing(ed, width) {
+        return right - NEW_TAB_W
+    }
+    return tabs_left(ed) + tabs_strip_width(ed)
+}
+
+/// 新建/打开标签（+）按钮左边界（按当前窗口宽度）。
 pub fn new_tab_x(ed: &Editor): f32 {
-    let widths = editor_tab_widths(ed)
-    return @tab_bar::new_tab_x(&widths, tabs_left(ed))
+    return new_tab_x_for_width(ed, ed.window_w)
 }
 
-/// 坐标换算：标签栏第几个标签（按各自自适应宽度命中）。
+/// 指针是否位于当前可见的标签滚动视口内（超出裁剪范围的标签不可命中）。
+fn tabs_viewport_contains(ed: &Editor, x: f32, y: f32): bool {
+    if y < tabs_top() || y >= tabs_top() + TAB_BAR_HEIGHT {
+        return false
+    }
+    let left = tabs_left(ed)
+    let right = tabs_viewport_right(ed, ed.window_w)
+    return x >= left && x < right
+}
+
+/// 坐标换算：标签栏第几个标签（按各自自适应宽度命中，排除滚出视口的标签）。
 pub fn tab_index_at(ed: &Editor, x: f32, y: f32): i64 {
+    if !tabs_viewport_contains(ed, x, y) {
+        return -1i64
+    }
     let widths = editor_tab_widths(ed)
-    return @tab_bar::tab_index_at(&widths, tabs_left(ed), tabs_top(), x, y)
+    let scroll = tabs_visible_scroll(ed, ed.window_w)
+    return @tab_bar::tab_index_at(&widths, tabs_left(ed) - scroll as f32, tabs_top(), x, y)
 }
 
 /// 命中任意标签上的关闭（×）按钮：返回标签索引，否则 -1。
 /// 所有标签常显关闭按钮，命中区域为每个胶囊右端的 18×18 方块。
 pub fn tab_close_hit(ed: &Editor, x: f32, y: f32): i64 {
+    if !tabs_viewport_contains(ed, x, y) {
+        return -1i64
+    }
     let widths = editor_tab_widths(ed)
-    return @tab_bar::tab_close_hit(&widths, tabs_left(ed), tabs_top(), x, y)
+    let scroll = tabs_visible_scroll(ed, ed.window_w)
+    return @tab_bar::tab_close_hit(&widths, tabs_left(ed) - scroll as f32, tabs_top(), x, y)
 }
 
-/// 标签尾部“+”按钮命中。
+/// 标签尾部“+”按钮命中：按钮属于固定操作区，不随标签滚动，始终按固定坐标判定。
 pub fn new_tab_hit(ed: &Editor, x: f32, y: f32): bool {
-    let widths = editor_tab_widths(ed)
-    return @tab_bar::new_tab_hit(&widths, tabs_left(ed), tabs_top(), x, y)
+    let bx = new_tab_x(ed)
+    let by = tabs_top() + (TAB_BAR_HEIGHT - NEW_TAB_W) * 0.5f32
+    return x >= bx && x < bx + NEW_TAB_W && y >= by && y < by + NEW_TAB_W
 }
 
 /// 顶栏 hover 的标签索引（-1 = 不在任何标签上）。
