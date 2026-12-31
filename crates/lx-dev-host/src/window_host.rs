@@ -4,14 +4,15 @@
 
 #![allow(non_snake_case)]
 use crate::platform::{
-    self, PlatformWindow, EVENT_FOCUS, EVENT_IME, EVENT_KEY, EVENT_MENU, EVENT_MOUSE, EVENT_NONE,
-    EVENT_QUIT, EVENT_RESIZE, EVENT_SCROLL, MENU_ACTION_QUIT, MOUSE_DOWN, MOUSE_MOVE, MOUSE_UP,
+    PlatformWindow, EVENT_FOCUS, EVENT_IME, EVENT_KEY, EVENT_MENU, EVENT_MODIFIER, EVENT_MOUSE,
+    EVENT_NONE, EVENT_QUIT, EVENT_RESIZE, EVENT_SCROLL, MENU_ACTION_QUIT, MOUSE_DOWN, MOUSE_MOVE,
+    MOUSE_UP,
 };
 use crate::{
     handoff, HotHostError, HotModule, LxHotConfig, LxHotEvent, LxHotFrameDesc, LX_HOT_EV_FOCUS,
-    LX_HOT_EV_IME_COMMIT, LX_HOT_EV_IME_PREEDIT, LX_HOT_EV_KEY, LX_HOT_EV_MENU, LX_HOT_EV_POINTER,
-    LX_HOT_EV_QUIT, LX_HOT_EV_RESIZE, LX_HOT_POINTER_DOWN, LX_HOT_POINTER_MOVE, LX_HOT_POINTER_UP,
-    LX_HOT_POINTER_WHEEL,
+    LX_HOT_EV_IME_COMMIT, LX_HOT_EV_IME_PREEDIT, LX_HOT_EV_KEY, LX_HOT_EV_MENU, LX_HOT_EV_MODIFIER,
+    LX_HOT_EV_POINTER, LX_HOT_EV_QUIT, LX_HOT_EV_RESIZE, LX_HOT_POINTER_DOWN, LX_HOT_POINTER_MOVE,
+    LX_HOT_POINTER_UP, LX_HOT_POINTER_WHEEL,
 };
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -345,8 +346,16 @@ impl HotWindowHost {
                     quit = true;
                 }
             }
+            EVENT_MODIFIER => {
+                let he = LxHotEvent {
+                    kind: LX_HOT_EV_MODIFIER,
+                    modifiers: self.window.event_modifiers() as u32,
+                    ..LxHotEvent::default()
+                };
+                self.send_event(&he);
+            }
             _ => {
-                let _ = (platform::EVENT_MODIFIER, MOUSE_MOVE);
+                let _ = MOUSE_MOVE;
             }
         }
         self.frame_now()?;

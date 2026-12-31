@@ -3106,6 +3106,9 @@ fn on_event(st: &mut EvState, ev: &HostEvent): EventOutcome {
     if ev.kind == 8 && ev.commit == "你" {
         st.probe = st.probe + 64
     }
+    if ev.kind == 6 && ev.modifiers == 5 {
+        st.probe = st.probe + 16
+    }
     return EventOutcome { redraw: true, quit: false }
 }
 
@@ -3138,8 +3141,8 @@ fn main() {
     {
         use lx_dev_host::{
             HotModule, LX_HOT_EV_FOCUS, LX_HOT_EV_IME_COMMIT, LX_HOT_EV_IME_PREEDIT, LX_HOT_EV_KEY,
-            LX_HOT_EV_MENU, LX_HOT_EV_POINTER, LX_HOT_POINTER_DOWN, LxHotConfig, LxHotEvent,
-            LxHotFrameDesc,
+            LX_HOT_EV_MENU, LX_HOT_EV_MODIFIER, LX_HOT_EV_POINTER, LX_HOT_POINTER_DOWN,
+            LxHotConfig, LxHotEvent, LxHotFrameDesc,
         };
         let hot = HotModule::load(&module_path).expect("加载热模块失败");
         let cfg = LxHotConfig {
@@ -3215,6 +3218,11 @@ fn main() {
             text_len: commit.len(),
             ..Default::default()
         });
+        hot.event(&LxHotEvent {
+            kind: LX_HOT_EV_MODIFIER,
+            modifiers: 5,
+            ..Default::default()
+        });
         let s_events = hot.save_state().expect("事件后快照失败");
         assert_ne!(s_events, s0, "宿主事件应由 on_host_event 处理并进入状态");
         let desc2 = LxHotFrameDesc {
@@ -3222,10 +3230,11 @@ fn main() {
             ..desc
         };
         hot.frame(&desc2, &mut rgba).expect("事件后帧失败");
-        // 1(tick) + 2(右键按下) + 4(A 键文本) + 8(焦点) + 16(菜单 -5) + 32(IME preedit) + 64(IME commit) + 1(本帧 tick) = 128
+        // 1(tick) + 2(右键按下) + 4(A 键文本) + 8(焦点) + 16(菜单 -5) + 32(IME preedit) + 64(IME commit)
+        // + 16(独立修饰键) + 1(本帧 tick) = 143
         assert!(
-            (rgba[0] as i32 - 128).abs() <= 1,
-            "热事件字段或 tick 未完整送达，期望 r≈128 实际 r={}",
+            (rgba[0] as i32 - 143).abs() <= 1,
+            "热事件字段或 tick 未完整送达，期望 r≈143 实际 r={}",
             rgba[0]
         );
         let desc3 = LxHotFrameDesc {
@@ -3234,8 +3243,8 @@ fn main() {
         };
         hot.frame(&desc3, &mut rgba).expect("第二帧失败");
         assert!(
-            (rgba[0] as i32 - 129).abs() <= 1,
-            "热帧每轮应驱动 on_tick，期望 r≈129 实际 r={}",
+            (rgba[0] as i32 - 144).abs() <= 1,
+            "热帧每轮应驱动 on_tick，期望 r≈144 实际 r={}",
             rgba[0]
         );
         hot.retire(true);

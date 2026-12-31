@@ -62,6 +62,7 @@ use lxpf::input::EVENT_FOCUS
 use lxpf::input::EVENT_IME
 use lxpf::input::EVENT_KEY
 use lxpf::input::EVENT_MENU
+use lxpf::input::EVENT_MODIFIER
 use lxpf::input::EVENT_MOUSE
 use lxpf::input::EVENT_NONE
 use lxpf::input::EVENT_QUIT
@@ -1938,6 +1939,8 @@ fn run_window_loop(cfg: WindowConfig) {
                 he.menu_action = event_menu_action(window)
             } else if ev == EVENT_FOCUS {
                 he.focus = window_is_active(window) != 0
+            } else if ev == EVENT_MODIFIER {
+                he.modifiers = event_modifiers(window)
             }
             // HUD 拖动优先于应用事件：命中 HUD 胶囊后吞掉本轮鼠标事件，避免点穿到底层控件。
             let mut hud_consumed = false
@@ -2356,6 +2359,9 @@ pub fn lxui_hot_event_impl(ev: Ptr<()>) {
         if he.commit.len() > 0 {
             g_slots[0].events.push(Event::Commit { text: he.commit })
         }
+    } else if kind == 10u32 {
+        he.kind = EVENT_MODIFIER
+        he.modifiers = hot_event_modifiers(ev) as i32
     }
     if he.kind == EVENT_NONE {
         return

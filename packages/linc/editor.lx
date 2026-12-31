@@ -1183,6 +1183,13 @@ pub struct Editor {
     pub mouse_hover_x: f32,
     pub mouse_hover_y: f32,
     pub mouse_hover_gen: i64,
+    /// Cmd 悬停定义探针：当前候选词是否可跳转（真时渲染下划线并切换手型指针）。
+    pub cmd_hover_line: i64,
+    pub cmd_hover_col: i64,
+    pub cmd_hover_start: i64,
+    pub cmd_hover_end: i64,
+    pub cmd_hover_gen: i64,
+    pub cmd_hover_jumpable: bool,
     pub lsp_completions: Vec<LspCompletionItem>,
     pub lsp_completion_all: Vec<LspCompletionItem>,
     pub lsp_completion_prefix: str,
@@ -1931,6 +1938,12 @@ impl Editor {
             mouse_hover_x: 0.0f32,
             mouse_hover_y: 0.0f32,
             mouse_hover_gen: 0i64,
+            cmd_hover_line: -1i64,
+            cmd_hover_col: -1i64,
+            cmd_hover_start: -1i64,
+            cmd_hover_end: -1i64,
+            cmd_hover_gen: 0i64,
+            cmd_hover_jumpable: false,
             lsp_completions: Vec::new(),
             lsp_completion_all: Vec::new(),
             lsp_completion_prefix: "",
@@ -11081,6 +11094,12 @@ impl Editor {
             self.mouse_hover_col = -1i64
             self.mouse_hover_deadline_ms = 0i64
             self.mouse_hover_gen = self.mouse_hover_gen + 1i64
+            self.cmd_hover_line = -1i64
+            self.cmd_hover_col = -1i64
+            self.cmd_hover_start = -1i64
+            self.cmd_hover_end = -1i64
+            self.cmd_hover_gen = self.cmd_hover_gen + 1i64
+            self.cmd_hover_jumpable = false
             self.lsp_diagnostic_all = Vec::new()
             self.lsp_diagnostic_entries = Vec::new()
             self.lsp_code_actions = Vec::new()
@@ -11131,6 +11150,12 @@ impl Editor {
         self.mouse_hover_col = -1i64
         self.mouse_hover_deadline_ms = 0i64
         self.mouse_hover_gen = self.mouse_hover_gen + 1i64
+        self.cmd_hover_line = -1i64
+        self.cmd_hover_col = -1i64
+        self.cmd_hover_start = -1i64
+        self.cmd_hover_end = -1i64
+        self.cmd_hover_gen = self.cmd_hover_gen + 1i64
+        self.cmd_hover_jumpable = false
         self.lsp_diagnostic_all = Vec::new()
         self.lsp_diagnostic_entries = Vec::new()
         self.lsp_code_actions = Vec::new()
@@ -11409,6 +11434,128 @@ impl Editor {
         self.mouse_hover_x = mx
         self.mouse_hover_y = my
         return changed
+    }
+
+    fn cmd_hover_tag(&self): str {
+        return "cmd:" + to_string(self.cmd_hover_gen)
+    }
+
+    /// 取消并移除尚未返回的 Cmd 悬停定义探针（不碰点击触发的 definition 请求）。
+    fn cmd_hover_cancel_inflight(&mut self) {
+        let mut keep: Vec<LspPendingRequest> = Vec::new()
+        while self.lsp_pending.len() > 0usize {
+            let removed = self.lsp_pending.remove(0)
+            match removed {
+                Some(p) => {
+                    if p.kind == "definitionProbe" {
+                        let _ = self.lsp.cancel_request(p.id)
+                    } else {
+                        keep.push(p)
+                    }
+                },
+                None => {},
+            }
+        }
+        self.lsp_pending = keep
+    }
+
+    /// 清除 Cmd 悬停候选、探针与可跳转状态；返回是否发生可见变化。
+    fn clear_cmd_hover(&mut self): bool {
+        let had = self.cmd_hover_jumpable || self.cmd_hover_line >= 0i64
+        self.cmd_hover_gen = self.cmd_hover_gen + 1i64
+        self.cmd_hover_cancel_inflight()
+        self.cmd_hover_line = -1i64
+        self.cmd_hover_col = -1i64
+        self.cmd_hover_start = -1i64
+        self.cmd_hover_end = -1i64
+        self.cmd_hover_jumpable = false
+        return had
+    }
+
+    /// 当前悬停候选是否可跳转（渲染下划线 + 手型指针共用此判定）。
+    fn wants_pointer_cursor(&self): bool {
+        return self.cmd_hover_jumpable && self.cmd_hover_line >= 0i64
+    }
+
+    fn lsp_request_definition_probe(&mut self): bool {
+        if !self.lsp_enabled || !self.lsp.caps.definition || !self.has_active() || self.cmd_hover_line < 0i64 {
+            return false
+        }
+        if self.docs[self.workspace.active].path.len() == 0usize {
+            return false
+        }
+        let li = self.cmd_hover_line as usize
+        let mut character = 0i64
+        {
+            let doc = &self.docs[self.workspace.active]
+            if li >= doc.line_count() || doc.is_folded(li) {
+                return false
+            }
+            let ltext = doc.buffer.line(li)
+            character = utf16_col_from_cp(ltext, self.cmd_hover_start as usize)
+        }
+        let _ = self.lsp_sync_documents()
+        let uri = self.lsp_active_uri()
+        let params = definition_params(uri, self.cmd_hover_line, character)
+        let extra = self.cmd_hover_tag()
+        let id = self.lsp.send_request("textDocument/definition", params) or { {
+                self.lsp_record_error("LSP definition probe", e)
+                return false
+            } }
+        {
+            self.lsp_push_pending(id, "definitionProbe", uri, extra)
+            return true
+        }
+    }
+
+    /// 按住 Cmd 时更新悬停候选词；候选变化时立即发起 definition 探针（不改状态栏）。
+    fn set_cmd_hover(&mut self, cmd_down: bool, line: i64, col: i64): bool {
+        let mut valid = cmd_down && line >= 0i64 && col >= 0i64 && self.lsp_enabled && self.lsp.caps.definition && self.has_active()
+        if valid {
+            if self.settings_open || self.palette_kind != PALETTE_NONE || self.tab_menu.open || self.editor_menu.open || self.global_menu.open || self.lsp_completion_open || self.lsp_signature.len() > 0usize {
+                valid = false
+            }
+        }
+        if valid {
+            let doc = &self.docs[self.workspace.active]
+            if doc.path.len() == 0usize || line >= doc.line_count() as i64 || doc.is_folded(line as usize) {
+                valid = false
+            } else {
+                let ltext = doc.buffer.line(line as usize)
+                let chars: Vec<char> = ltext.chars().collect()
+                let ci = col as usize
+                if ci >= chars.len() || !is_word_char(chars[ci]) {
+                    valid = false
+                }
+            }
+        }
+        if !valid {
+            return self.clear_cmd_hover()
+        }
+        let mut ws = 0usize
+        let mut we = 0usize
+        {
+            let doc = &self.docs[self.workspace.active]
+            let wb = doc.word_bounds_at(Position::new(line as usize, col as usize))
+            ws = wb.start_col
+            we = wb.end_col
+        }
+        if we <= ws {
+            return self.clear_cmd_hover()
+        }
+        if line == self.cmd_hover_line && ws as i64 == self.cmd_hover_start && we as i64 == self.cmd_hover_end {
+            return false
+        }
+        let had = self.cmd_hover_jumpable || self.cmd_hover_line >= 0i64
+        self.cmd_hover_gen = self.cmd_hover_gen + 1i64
+        self.cmd_hover_cancel_inflight()
+        self.cmd_hover_line = line
+        self.cmd_hover_col = col
+        self.cmd_hover_start = ws as i64
+        self.cmd_hover_end = we as i64
+        self.cmd_hover_jumpable = false
+        let _ = self.lsp_request_definition_probe()
+        return had
     }
 
     /// 驱动鼠标悬停计时：到达截止时间后按固定行列请求 hover（不移动光标）。
@@ -12367,6 +12514,23 @@ impl Editor {
                 return true
             }
         }
+        if kind == "definitionProbe" {
+            if extra != self.cmd_hover_tag() || self.cmd_hover_line < 0i64 {
+                return false
+            }
+            let mut jumpable = false
+            let locs = parse_definition_response(msg) or { {
+                    return false
+                } }
+            {
+                jumpable = locs.len() > 0usize
+            }
+            if jumpable == self.cmd_hover_jumpable {
+                return false
+            }
+            self.cmd_hover_jumpable = jumpable
+            return true
+        }
         if kind == "definition" {
             return self.lsp_apply_definition(msg)
         }
@@ -12403,10 +12567,17 @@ impl Editor {
             if self.lsp_pending[pi].deadline_ms <= now {
                 let id = self.lsp_pending[pi].id
                 let kind = self.lsp_pending[pi].kind
+                let extra = self.lsp_pending[pi].extra
                 let _ = self.lsp.cancel_request(id)
                 let _ = self.lsp_pending.remove(pi)
-                self.status = "LSP timeout: " + kind
-                changed = true
+                if kind == "definitionProbe" {
+                    if extra == self.cmd_hover_tag() {
+                        self.cmd_hover_jumpable = false
+                    }
+                } else {
+                    self.status = "LSP timeout: " + kind
+                    changed = true
+                }
             } else {
                 pi = pi + 1usize
             }

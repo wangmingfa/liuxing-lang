@@ -4646,8 +4646,45 @@ fn check_lsp_editor_integration() {
     assert(!ed.lsp_inlays_enabled && ed.lsp_inlay_hints.len() == 0usize)
     assert(ed.status == "Inlay hints: off")
 
+    // Cmd 悬停定义探针：候选词变化才发探针，有定义时请求手型指针并渲染下划线，不改状态栏/光标。
+    ed.lsp_request_timeout_ms = 5000i64
+    let cmd_hover_path = "/tmp/linc_lsp_ed_cmd_hover_" + stamp + ".lx"
+    write_text(cmd_hover_path, "fn alpha() {}\n    beta()\n") or { let _ = e; panic("unexpected error") }
+    {}
+    ed.open_file(cmd_hover_path) or { let _ = e; panic("unexpected error") }
+    {}
+    let _ = ed.lsp_tick()
+    let caret_before = ed.docs[ed.workspace.active].selection.cursor
+    let status_before = ed.status
+    assert(!ed.cmd_hover_jumpable && !ed.wants_pointer_cursor())
+    let _ = ed.set_cmd_hover(true, 0i64, 3i64)
+    assert(ed.lsp_pending.len() == 1usize && ed.lsp_pending[0].kind == "definitionProbe")
+    let _ = ed.lsp_wait_for_pending(2000i64)
+    assert(ed.cmd_hover_line == 0i64 && !ed.cmd_hover_jumpable && !ed.wants_pointer_cursor())
+    assert(ed.status == status_before)
+    let changed_to_jump = ed.set_cmd_hover(true, 1i64, 4i64)
+    assert(changed_to_jump)
+    let _ = ed.lsp_wait_for_pending(2000i64)
+    assert(ed.cmd_hover_jumpable && ed.wants_pointer_cursor())
+    assert(ed.cmd_hover_line == 1i64 && ed.cmd_hover_start == 4i64 && ed.cmd_hover_end == 8i64)
+    assert(ed.status == status_before)
+    assert(ed.docs[ed.workspace.active].selection.cursor.line == caret_before.line && ed.docs[ed.workspace.active].selection.cursor.col == caret_before.col)
+    // 同一词内移动不重复探测，也不产生可见状态变化。
+    assert(!ed.set_cmd_hover(true, 1i64, 5i64))
+    assert(ed.lsp_pending.len() == 0usize && ed.cmd_hover_jumpable)
+    let hov_on = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
+    assert(hov_on.width == 480i32)
+    // 移到空白处：清除候选/下划线/手型请求。
+    assert(ed.set_cmd_hover(true, 1i64, 0i64))
+    assert(ed.cmd_hover_line < 0i64 && !ed.cmd_hover_jumpable && !ed.wants_pointer_cursor())
+    let hov_off = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
+    assert(git_changed_pixels(&hov_off, &hov_on, 0i64, 480i64, 0i64, 320i64) > 0i64)
+    // 松开 Cmd 后清空且不再请求指针；当前文档与光标未受悬停探针影响。
+    assert(!ed.set_cmd_hover(false, 1i64, 4i64))
+    assert(!ed.wants_pointer_cursor())
     ed.lsp_stop(true)
-    assert(!ed.lsp_enabled && ed.lsp.closed)
+    assert(!ed.lsp_enabled)
+    assert(ed.lsp.closed)
 }
 
 fn check_git_integration() {

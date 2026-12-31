@@ -328,6 +328,7 @@ use lxpf::window::MENU_MOD_CTRL
 use lxpf::window::MENU_MOD_SHIFT
 use lxpf::window::menu_end
 use lxpf::window::CURSOR_DEFAULT
+use lxpf::window::CURSOR_POINTER
 use lxpf::window::CURSOR_RESIZE_HORIZONTAL
 use lxpf::window::window_begin_drag
 use lxpf::window::window_toggle_maximize_current
@@ -687,6 +688,10 @@ struct LincState {
     island_resize_start: f32,
     /// 最近一次应用到原生窗口的鼠标指针样式（`lxpf::window::CURSOR_*`），避免重复调用。
     cursor_style: i32,
+    /// 最近一次鼠标位置与修饰键位图：用于 Cmd 悬停探针异步返回/修饰键独立事件时刷新指针。
+    last_mouse_x: f32,
+    last_mouse_y: f32,
+    last_modifiers: i32,
     scroll_acc: ScrollAccumulator,
     git_log_scroll_acc: ScrollAccumulator,
     git_log_scroll_area: i32,
@@ -1137,8 +1142,12 @@ fn linc_on_tick(st: &mut LincState, now_ms: i64): TickResult {
         }
     }
     if st.ed.lsp_enabled {
-        if st.ed.lsp_tick() {
+        let lsp_changed = st.ed.lsp_tick()
+        if lsp_changed {
             render_needed = true
+            let cursor_mx = st.last_mouse_x
+            let cursor_my = st.last_mouse_y
+            linc_sync_cursor(&mut * st, cursor_mx, cursor_my)
         }
     }
     if st.wheel_glide.active {
@@ -1220,6 +1229,29 @@ fn linc_on_tick(st: &mut LincState, now_ms: i64): TickResult {
     }
     return TickResult { redraw: render_needed, quit: false, wait_ms: wait_ms as i32 }
 }
+/// 指针当前停在可悬停的编辑区文本上时返回行列；面板浮层/拖拽/分隔条上返回 (-1,-1)。
+fn linc_editor_hover_target(st: &LincState): (i64, i64) {
+    if st.dragging || st.scroll_drag_mode != 0i32 || st.island_resize_mode != 0i32 || st.preview_resize_mode || st.quick_open_panel_id != 0u64 {
+        return (-1i64, -1i64)
+    }
+    if st.ed.settings_open || st.ed.tab_menu.open || st.ed.editor_menu.open || st.ed.global_menu.open || st.ed.is_palette_open() || st.ed.find_files.open || st.ed.open_project_dialog_open || st.ed.memory_inspect_dialog != MEMORY_DIALOG_NONE || st.ed.lsp_completion_open || st.ed.lsp_signature.len() > 0usize {
+        return (-1i64, -1i64)
+    }
+    let mx = st.last_mouse_x
+    let my = st.last_mouse_y
+    if wheel_region_at(&st.ed, mx, my, st.cur_w as f32, st.cur_h as f32) != WHEEL_REGION_EDITOR {
+        return (-1i64, -1i64)
+    }
+    match editor_hover_pos_at_in(&st.ed, mx, my, st.cur_w as f32) {
+        Some(pos) => {
+            return (pos.line as i64, pos.col as i64)
+        },
+        None => {
+            return (-1i64, -1i64)
+        },
+    }
+}
+
 fn linc_sync_cursor(st: &mut LincState, mx: f32, my: f32) {
     let mut gap_kind = 0i32
     let mut divider_hover = false
@@ -1233,6 +1265,9 @@ fn linc_sync_cursor(st: &mut LincState, mx: f32, my: f32) {
     let mut want = island_gap_cursor(active_kind)
     if st.preview_resize_mode || divider_hover {
         want = CURSOR_RESIZE_HORIZONTAL
+    }
+    if active_kind == 0i32 && !st.preview_resize_mode && !divider_hover && st.ed.wants_pointer_cursor() {
+        want = CURSOR_POINTER
     }
     if st.cursor_style == want {
         return
@@ -1258,6 +1293,13 @@ fn find_mouse_should_capture(st: &LincState, ev: &HostEvent): bool {
 fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
     let now = monotonic_ms()
     let kind = ev.kind
+    if kind == EVENT_MOUSE || kind == EVENT_SCROLL {
+        st.last_mouse_x = ev.mouse_x
+        st.last_mouse_y = ev.mouse_y
+    }
+    if kind == EVENT_MOUSE || kind == EVENT_SCROLL || kind == EVENT_KEY || kind == EVENT_MODIFIER {
+        st.last_modifiers = ev.modifiers
+    }
     if kind == EVENT_KEY || kind == EVENT_IME || kind == EVENT_MENU || kind == EVENT_RESIZE {
         st.wheel_glide.clear()
     }
@@ -1525,6 +1567,9 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             request_ime_cancel()
         }
         let mut key_changed = st.ed.clear_mouse_hover()
+        if st.ed.clear_cmd_hover() {
+            key_changed = true
+        }
         let kti = st.ed.terminal_active
         let mut term_active = false
         if !st.ed.settings_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !st.ed.git_log_filter_focus && !st.ed.scm_commit.focused && !st.ed.find_files.open && kti < st.ed.terminals.len() && st.ed.terminals[kti].visible && st.ed.terminals[kti].focused {
@@ -1589,6 +1634,18 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             key_changed = true
         }
         if key_changed || ime_was {
+            render_needed = true
+        }
+    } else if kind == EVENT_MODIFIER {
+        let cmd_down = (ev.modifiers & MOD_CMD) != 0
+        let mut mh_line = -1i64
+        let mut mh_col = -1i64
+        if cmd_down {
+            let (hl, hc) = linc_editor_hover_target(& * st)
+            mh_line = hl
+            mh_col = hc
+        }
+        if st.ed.set_cmd_hover(cmd_down, mh_line, mh_col) {
             render_needed = true
         }
     } else if kind == EVENT_MOUSE && hud_pointer_capture {
@@ -2219,6 +2276,9 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 changed = true
             }
             if st.ed.clear_mouse_hover() {
+                changed = true
+            }
+            if st.ed.clear_cmd_hover() {
                 changed = true
             }
             if st.ed.set_inline_blame_hover(false, 0.0f32, 0.0f32) {
@@ -3084,6 +3144,10 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 if st.ed.set_mouse_hover(mh_line, mh_col, mx, my) {
                     changed = true
                 }
+                let cmd_down = (st.last_modifiers & MOD_CMD) != 0
+                if st.ed.set_cmd_hover(cmd_down, mh_line, mh_col) {
+                    changed = true
+                }
                 let act_hover = gutter_action_hit_at(&st.ed, mx, my, cur_w as f32)
                 if st.ed.set_plugin_action_hover(act_hover, mx, my) {
                     changed = true
@@ -3423,6 +3487,9 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         } else if st.ed.clear_mouse_hover() {
             render_needed = true
         }
+        if kind == EVENT_SCROLL && st.ed.clear_cmd_hover() {
+            render_needed = true
+        }
         let precise = ev.scroll_precise
         let raw_dy = ev.scroll_dy
         let wheel_dx = ev.scroll_dx
@@ -3621,11 +3688,18 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             render_needed = true
         }
     }
-    if kind == EVENT_MOUSE {
-        linc_sync_cursor(&mut * st, ev.mouse_x, ev.mouse_y)
-    } else if kind == EVENT_FOCUS && !ev.focus && st.cursor_style != CURSOR_DEFAULT {
-        st.cursor_style = CURSOR_DEFAULT
-        let _ = window_set_cursor_current(CURSOR_DEFAULT)
+    if kind == EVENT_MOUSE || kind == EVENT_MODIFIER {
+        let cursor_mx = st.last_mouse_x
+        let cursor_my = st.last_mouse_y
+        linc_sync_cursor(&mut * st, cursor_mx, cursor_my)
+    } else if kind == EVENT_FOCUS && !ev.focus {
+        if st.ed.clear_cmd_hover() {
+            render_needed = true
+        }
+        if st.cursor_style != CURSOR_DEFAULT {
+            st.cursor_style = CURSOR_DEFAULT
+            let _ = window_set_cursor_current(CURSOR_DEFAULT)
+        }
     }
     if blink_redraw_needed && !glide_deferred {
         render_needed = true
@@ -3699,6 +3773,9 @@ pub fn run_window(ed: Editor, width: i32, height: i32, x: i32?, y: i32?, boot_ls
         island_resize_down_y: 0.0f32,
         island_resize_start: 0.0f32,
         cursor_style: CURSOR_DEFAULT,
+        last_mouse_x: 0.0f32,
+        last_mouse_y: 0.0f32,
+        last_modifiers: 0i32,
         scroll_acc: ScrollAccumulator::new(),
         git_log_scroll_acc: ScrollAccumulator::new(),
         git_log_scroll_area: -1i32,

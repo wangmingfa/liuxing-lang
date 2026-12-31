@@ -145,19 +145,19 @@ def main():
                 }
             )
         elif method == "textDocument/definition":
-            send(
-                {
-                    "jsonrpc": "2.0",
-                    "id": mid,
-                    "result": {
-                        "uri": "file://" + TARGET_PATH,
-                        "range": {
-                            "start": {"line": 1, "character": 2},
-                            "end": {"line": 1, "character": 8},
-                        },
+            # 第 0 行作为“无定义”探针位置，其余位置返回固定目标。
+            pos = params.get("position") or {}
+            if pos.get("line") == 0:
+                result = []
+            else:
+                result = {
+                    "uri": "file://" + TARGET_PATH,
+                    "range": {
+                        "start": {"line": 1, "character": 2},
+                        "end": {"line": 1, "character": 8},
                     },
                 }
-            )
+            send({"jsonrpc": "2.0", "id": mid, "result": result})
         elif method == "textDocument/signatureHelp":
             send(
                 {

@@ -28,6 +28,7 @@ use lxui::color::Color
 use lxui::dsl::container
 use lxui::dsl::single
 use lxui::dsl::span
+use lxui::widget::SpanKind
 use lxui::widget::TextSpan
 use lxui::widget::Widget
 use @view::editor::fold::fold_visible_first_line
@@ -82,6 +83,63 @@ fn editor_code_metrics(scale: f32): CodeEditorMetrics {
     return CodeEditorMetrics { font_size: EDITOR_FONT_SIZE, line_height: LINE_HEIGHT, scale: scale, letter_spacing: 0.0f32, mono: true, tab_width: 4usize }
 }
 
+fn span_kind_copy(src: &SpanKind): SpanKind {
+    return match src {
+        SpanKind::Text => SpanKind::Text,
+        SpanKind::Code => SpanKind::Code,
+        SpanKind::Link => SpanKind::Link,
+        SpanKind::Tag => SpanKind::Tag,
+    }
+}
+
+fn span_bg_copy(src: &Color?): Color? {
+    return match src {
+        Some(c) => Some(Color { r: c.r, g: c.g, b: c.b, a: c.a }),
+        None => None,
+    }
+}
+
+fn underline_span_part(sp: &TextSpan, text: str, underline: bool): TextSpan {
+    return TextSpan { text: text, color: sp.color, bold: sp.bold, underline: underline, background: span_bg_copy(&sp.background), italic: sp.italic, strike: sp.strike, kind: span_kind_copy(&sp.kind) }
+}
+
+/// 把合并后的行内 span 按字节区间拆开，仅给目标区间加下划线（Cmd 悬停可跳转）。
+fn underline_span_range(spans: &mut Vec<TextSpan>, start: usize, end: usize) {
+    if start >= end {
+        return
+    }
+    let mut out: Vec<TextSpan> = Vec::new()
+    let mut off = 0usize
+    while spans.len() > 0usize {
+        let removed = spans.remove(0)
+        match removed {
+            Some(sp) => {
+                let slen = sp.text.len()
+                let s0 = off
+                let s1 = off + slen
+                if slen == 0usize || s1 <= start || s0 >= end {
+                    out.push(sp)
+                } else {
+                    let a = if start > s0 { start - s0 } else { 0usize }
+                    let b = if end < s1 { end - s0 } else { slen }
+                    if a > 0usize {
+                        out.push(underline_span_part(&sp, sp.text[..a], sp.underline))
+                    }
+                    out.push(underline_span_part(&sp, sp.text[a..b], true))
+                    if b < slen {
+                        out.push(underline_span_part(&sp, sp.text[b..], sp.underline))
+                    }
+                }
+                off = off + slen
+            },
+            None => {
+                return
+            },
+        }
+    }
+    *spans = out
+}
+
 /// 构建编辑区（绘制层委托 `lxui::code_editor`；Linc 负责构造可见行、token、折叠与装饰快照）。
 /// 从应用壳拆出：不包含预览分栏、滚动条与 Git 日志/终端面板。
 pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &Theme): Widget {
@@ -89,7 +147,9 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
     if !ed.has_active() {
         let mut line_nodes: Vec<Widget> = Vec::new()
         line_nodes.push(plain_span_widget("No open editor", theme.muted_foreground, EDITOR_FONT_SIZE))
-        let editor = single(ui`<container gap="0" p="${EDITOR_PAD}" w_fill="true" h_fill>...${line_nodes}</container>`)
+        let editor = single(ui`
+            <container gap="0" p="${EDITOR_PAD}" w_fill="true" h_fill>...${line_nodes}</container>
+        `)
         return editor
     }
     if image_viewer_active(ed) {
@@ -178,7 +238,9 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
         }
         let show_ime = li == cursor_line && ed.ime_preedit.len() > 0
         if src.len() == 0 && !show_ime {
-            let blank = ui`<span text=" " color="${theme.foreground}"/>`
+            let blank = ui`
+                <span text=" " color="${theme.foreground}"/>
+            `
             for b in blank {
                 spans.push(b)
             }
@@ -196,17 +258,23 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
                 if t.end > b {
                     let left = t.text[..b - t.start]
                     let right = t.text[b - t.start..]
-                    let lf = ui`<span text="${left}" color="${token_color(t.kind, &theme)}"/>`
+                    let lf = ui`
+                        <span text="${left}" color="${token_color(t.kind, &theme)}"/>
+                    `
                     for sp in lf {
                         spans.push(sp)
                     }
-                    let rf = ui`<span text="${right}" color="${token_color(t.kind, &theme)}"/>`
+                    let rf = ui`
+                        <span text="${right}" color="${token_color(t.kind, &theme)}"/>
+                    `
                     for sp in rf {
                         spans.push(sp)
                     }
                     tk = tk + 1usize
                 } else {
-                    let frag = ui`<span text="${t.text}" color="${token_color(t.kind, &theme)}"/>`
+                    let frag = ui`
+                        <span text="${t.text}" color="${token_color(t.kind, &theme)}"/>
+                    `
                     for sp in frag {
                         spans.push(sp)
                     }
@@ -222,13 +290,17 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
             let right = pre[c..]
             if left.len() > 0 {
                 // 光标左侧预编辑带选区底色；右侧仅下划线，构成组合中的光标位置。
-                let lf = ui`<span text="${left}" color="${theme.accent}" underline background="${editor_sel}"/>`
+                let lf = ui`
+                    <span text="${left}" color="${theme.accent}" underline background="${editor_sel}"/>
+                `
                 for sp in lf {
                     spans.push(sp)
                 }
             }
             if right.len() > 0 {
-                let rf = ui`<span text="${right}" color="${theme.accent}" underline/>`
+                let rf = ui`
+                    <span text="${right}" color="${theme.accent}" underline/>
+                `
                 for sp in rf {
                     spans.push(sp)
                 }
@@ -240,7 +312,9 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
                     tk2 = tk2 + 1usize
                     continue
                 }
-                let frag = ui`<span text="${t.text}" color="${token_color(t.kind, &theme)}"/>`
+                let frag = ui`
+                    <span text="${t.text}" color="${token_color(t.kind, &theme)}"/>
+                `
                 for sp in frag {
                     spans.push(sp)
                 }
@@ -261,7 +335,9 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
                 } else if tc.r == run_color.r && tc.g == run_color.g && tc.b == run_color.b && tc.a == run_color.a {
                     run_text = run_text + t.text
                 } else {
-                    let frag = ui`<span text="${run_text}" color="${run_color}"/>`
+                    let frag = ui`
+                        <span text="${run_text}" color="${run_color}"/>
+                    `
                     for sp in frag {
                         spans.push(sp)
                     }
@@ -271,7 +347,9 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
                 tk = tk + 1usize
             }
             if run_text.len() > 0 {
-                let frag = ui`<span text="${run_text}" color="${run_color}"/>`
+                let frag = ui`
+                    <span text="${run_text}" color="${run_color}"/>
+                `
                 for sp in frag {
                     spans.push(sp)
                 }
@@ -297,11 +375,15 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
         }
         if doc.is_folded(li) && !is_conflict_marker_line(src.trim_end()) {
             // 折叠省略号：灰色圆角小胶囊，点击整段可展开（命中见 fold_ellipsis_hit_at）。
-            let lead = ui`<span text="  " color="${theme.muted_foreground}"/>`
+            let lead = ui`
+                <span text="  " color="${theme.muted_foreground}"/>
+            `
             for sp in lead {
                 spans.push(sp)
             }
-            let cf = ui`<span text="..." color="${theme.muted_foreground}" background="${theme.secondary}" kind="code"/>`
+            let cf = ui`
+                <span text="..." color="${theme.muted_foreground}" background="${theme.secondary}" kind="code"/>
+            `
             for sp in cf {
                 spans.push(sp)
             }
@@ -311,7 +393,9 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
             while hi < ed.lsp_inlay_hints.len() {
                 let hint = ed.lsp_inlay_hints[hi]
                 if hint.line == li as i64 {
-                    let hf = ui`<span text="${"  " + hint.label}" color="${theme.muted_foreground}"/>`
+                    let hf = ui`
+                        <span text="${"  " + hint.label}" color="${theme.muted_foreground}"/>
+                    `
                     for sp in hf {
                         spans.push(sp)
                     }
@@ -326,7 +410,9 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
                 let d = &ed.plugin_host.decorations[di]
                 if d.line == li && (d.path.len() == 0 || d.path == cur_path || d.path == @workspace::short_name(cur_path)) {
                     let marker = if d.text.len() > 0 { "  [" + d.text + "]" } else { "  ●" }
-                    let df = ui`<span text="${marker}" color="${theme.warning}"/>`
+                    let df = ui`
+                        <span text="${marker}" color="${theme.warning}"/>
+                    `
                     for sp in df {
                         spans.push(sp)
                     }
@@ -336,17 +422,32 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
         }
         if is_conflict_marker_line(src.trim_end()) {
             let mut ms: Vec<TextSpan> = Vec::new()
-            let mf = ui`<span text="${"⚠ " + src}" color="${theme.warning}" background="${theme.selection}"/>`
+            let mf = ui`
+                <span text="${"⚠ " + src}" color="${theme.warning}" background="${theme.selection}"/>
+            `
             for sp in mf {
                 ms.push(sp)
             }
             spans = ms
         } else if li == cursor_line && inline_blame.len() > 0usize {
             // 参照 Winc：当前行正文行尾隔开 4 个小字符宽绘制淡灰色提交信息（作者, 时间 · 说明）。
-            let bf = ui`<span text="${"    " + inline_blame}" color="${inline_blame_color(&theme)}"/>`
+            let bf = ui`
+                <span text="${"    " + inline_blame}" color="${inline_blame_color(&theme)}"/>
+            `
             for sp in bf {
                 spans.push(sp)
             }
+        }
+        if !is_conflict_marker_line(src.trim_end()) && ed.cmd_hover_jumpable && ed.cmd_hover_line == li as i64 {
+            let mut sb = doc.buffer.byte_col(li, ed.cmd_hover_start as usize)
+            let mut eb = doc.buffer.byte_col(li, ed.cmd_hover_end as usize)
+            if sb > src.len() {
+                sb = src.len()
+            }
+            if eb > src.len() {
+                eb = src.len()
+            }
+            underline_span_range(&mut spans, sb, eb)
         }
         let mut row = code_editor_line_view(li, row_i, src, spans)
         let mut fold_state = 0u8
@@ -414,6 +515,8 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
     props.focused = caret_draw
     props.caret.visible = caret_draw
     let code_view = code_editor(&props)
-    let editor = single(ui`<container gap="0" p="${EDITOR_PAD}" w_fill="true" h_fill>...${[code_view]}</container>`)
+    let editor = single(ui`
+        <container gap="0" p="${EDITOR_PAD}" w_fill="true" h_fill>...${[code_view]}</container>
+    `)
     return editor
 }
