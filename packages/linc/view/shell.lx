@@ -531,8 +531,16 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
             if tw < 24.0f32 {
                 tw = 24.0f32
             }
-            let tip_bg = theme.surface.mix(&theme.foreground, 0.10f32)
-            let tip_style = Style::row().absolute().left(tx).top(ty).w(tw).h(SIDEBAR_ITEM_H).pl(6.0f32).pr(6.0f32).gap(0.0f32).items_center().bg(tip_bg).rounded(6.0f32).border(1.0f32, theme.foreground.alpha(0.14f32))
+            let tip_style = Style::row()
+                .absolute()
+                .left(tx)
+                .top(ty)
+                .w(tw)
+                .h(SIDEBAR_ITEM_H)
+                .pl(6.0f32)
+                .pr(6.0f32)
+                .gap(0.0f32)
+                .items_center()
             let mut tip_kids: Vec<Widget> = Vec::new()
             tip_kids.push(plain_span_widget(name, theme.foreground, 13.0f32))
             root_kids.push(Widget::container(tip_style, tip_kids))
