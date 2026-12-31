@@ -2,6 +2,7 @@
 
 use @editor::Editor
 use @textfont::ui_text_size
+use lxui::font::text_width
 use lxui::color::Color
 use lxui::dsl::boxed
 use lxui::dsl::canvas
@@ -38,16 +39,30 @@ use @view::layout::scm_commit_input_rect
 use @view::layout::scm_commit_button_rects
 use @view::layout::sidebar_list_height
 use @view::layout::in_sidebar_x
+use @view::layout::SIDEBAR_PAD
 use @view::layout::SIDEBAR_ROW_PAD_R
-use @view::widgets::ellipsize_chars
+use @view::layout::sidebar_width
+use @view::widgets::ellipsize_px
 use @view::widgets::status_span_widget
 
 /// 左侧 Source Control 视图的扁平行列表（参照 WebStorm：更改/文件/工作树/储藏/最近提交，顶栏已显示分支故不重复分支行）。
 /// Source Control 提交信息输入框 placeholder 字号：与侧栏 11~12pt 文本协调，避免默认 14pt 显得突兀。
 pub const SCM_COMMIT_PLACEHOLDER_SIZE: f32 = 12.0f32
 
-/// 图标行左侧内边距：分组头箭头、工作树/储藏子项图标、最近提交图标统一从同一条左对齐线开始。
+/// 顶层图标行左侧内边距：分组头折叠箭头、最近提交图标使用同一条左对齐线。
 pub const SCM_ICON_COLUMN_PAD: f32 = 6.0f32
+
+/// 分组子项左侧内边距：工作树/储藏子项相对分组头缩进，图标与分组头文字起始列对齐，体现树形层级。
+pub const SCM_CHILD_ROW_PAD: f32 = 24.0f32
+
+/// SCM 行可用内容宽度（扣除侧栏内边距与行左右内边距）。
+fn scm_row_content_w(ed: &Editor, pad_l: f32): f32 {
+    let mut w = sidebar_width(ed) - SIDEBAR_PAD * 2.0f32 - pad_l - SIDEBAR_ROW_PAD_R
+    if w < 0.0f32 {
+        w = 0.0f32
+    }
+    return w
+}
 
 /// Source Control 行列表在视口内的顶部留白：内容不足一屏时把折叠后的分组贴在提交信息输入框上方。
 pub fn scm_list_top_pad(ed: &Editor, height: f32): f32 {
@@ -165,7 +180,12 @@ pub fn build_scm_nodes(ed: &Editor, theme: &Theme): Vec<Widget> {
                 }
                 let mark_color = if mark == "U" { Color::hex(0x61afef) } else if mark == "!" { Color::hex(0xe06c75) } else { theme.warning }
                 kids.push(status_span_widget(mark, mark_color, 11.0f32))
-                kids.push(status_span_widget(ellipsize_chars(f.path, 23usize), theme.foreground, 11.5f32))
+                let mark_w = text_width(mark, ui_text_size(11.0f32), 1.0f32)
+                let mut path_room = scm_row_content_w(ed, 14.0f32) - mark_w - 4.0f32 - 2.0f32
+                if path_room < 8.0f32 {
+                    path_room = 8.0f32
+                }
+                kids.push(status_span_widget(ellipsize_px(f.path, path_room, ui_text_size(11.5f32)), theme.foreground, 11.5f32))
             }
         } else if row.kind == SCM_SECTION_WORKTREES {
             let chevron = if ed.scm_worktrees_collapsed { "chevron_right" } else { "chevron_down" }
@@ -185,7 +205,6 @@ pub fn build_scm_nodes(ed: &Editor, theme: &Theme): Vec<Widget> {
                     label = wt.branch
                 }
                 let wt_color = if wt.is_current { theme.foreground } else { theme.muted_foreground }
-                kids.push(single(ui`<icon-text icon="${icon_name}" label="${ellipsize_chars(label, 13usize)}" icon_size="13" font_size="${ui_text_size(11.5f32)}" spacing="4" color="${wt_color}" icon_color="${theme.muted_foreground}"/>`))
                 let mut tag = ""
                 if wt.prunable {
                     tag = "目录已不存在"
@@ -194,8 +213,18 @@ pub fn build_scm_nodes(ed: &Editor, theme: &Theme): Vec<Widget> {
                 } else if wt.is_main && wt.branch.len() > 0usize {
                     tag = wt.branch
                 }
-                if tag.len() > 0usize {
-                    kids.push(status_span_widget(ellipsize_chars(tag, 10usize), if wt.prunable { Color::hex(0x6b7280) } else { theme.muted_foreground.alpha(0.75f32) }, 10.0f32))
+                let tag_shown = if tag.len() > 0usize { ellipsize_px(tag, 72.0f32, ui_text_size(10.0f32)) } else { "" }
+                let mut label_room = scm_row_content_w(ed, SCM_CHILD_ROW_PAD) - 13.0f32 - 4.0f32 - 2.0f32
+                if tag_shown.len() > 0usize {
+                    label_room = label_room - 4.0f32 - text_width(tag_shown, ui_text_size(10.0f32), 1.0f32)
+                }
+                if label_room < 8.0f32 {
+                    label_room = 8.0f32
+                }
+                let label_shown = ellipsize_px(label, label_room, ui_text_size(11.5f32))
+                kids.push(single(ui`<icon-text icon="${icon_name}" label="${label_shown}" icon_size="13" font_size="${ui_text_size(11.5f32)}" spacing="4" color="${wt_color}" icon_color="${theme.muted_foreground}"/>`))
+                if tag_shown.len() > 0usize {
+                    kids.push(status_span_widget(tag_shown, if wt.prunable { Color::hex(0x6b7280) } else { theme.muted_foreground.alpha(0.75f32) }, 10.0f32))
                 }
             }
         } else if row.kind == SCM_SECTION_STASH {
@@ -207,13 +236,30 @@ pub fn build_scm_nodes(ed: &Editor, theme: &Theme): Vec<Widget> {
         } else if row.kind == SCM_STASH {
             let si = row.index
             if si < ed.git_stashes.len() {
-                kids.push(single(ui`<icon-text icon="history" label="${ellipsize_chars(scm_stash_label(ed.git_stashes[si]), 18usize)}" icon_size="13" font_size="${ui_text_size(11.0f32)}" spacing="4" color="${theme.muted_foreground}"/>`))
+                let mut stash_room = scm_row_content_w(ed, SCM_CHILD_ROW_PAD) - 13.0f32 - 4.0f32 - 2.0f32
+                if stash_room < 8.0f32 {
+                    stash_room = 8.0f32
+                }
+                let stash_shown = ellipsize_px(scm_stash_label(ed.git_stashes[si]), stash_room, ui_text_size(11.0f32))
+                kids.push(single(ui`<icon-text icon="history" label="${stash_shown}" icon_size="13" font_size="${ui_text_size(11.0f32)}" spacing="4" color="${theme.muted_foreground}"/>`))
             }
         } else if row.kind == SCM_COMMIT {
-            kids.push(single(ui`<icon-text icon="git_commit" label="${ellipsize_chars(ed.git_latest.subject, 14usize)}" icon_size="13" font_size="${ui_text_size(11.0f32)}" spacing="4" color="${theme.foreground}" icon_color="${theme.accent}"/>`))
-            kids.push(status_span_widget(ed.git_latest.date, theme.muted_foreground.alpha(0.8f32), 9.5f32))
+            let date_shown = ellipsize_px(ed.git_latest.date, 70.0f32, ui_text_size(9.5f32))
+            let date_w = text_width(date_shown, ui_text_size(9.5f32), 1.0f32)
+            let mut subject_room = scm_row_content_w(ed, SCM_ICON_COLUMN_PAD) - 13.0f32 - 4.0f32 - 2.0f32
+            if date_shown.len() > 0usize {
+                subject_room = subject_room - 4.0f32 - date_w
+            }
+            if subject_room < 8.0f32 {
+                subject_room = 8.0f32
+            }
+            let subject_shown = ellipsize_px(ed.git_latest.subject, subject_room, ui_text_size(11.0f32))
+            kids.push(single(ui`<icon-text icon="git_commit" label="${subject_shown}" icon_size="13" font_size="${ui_text_size(11.0f32)}" spacing="4" color="${theme.foreground}" icon_color="${theme.accent}"/>`))
+            if date_shown.len() > 0usize {
+                kids.push(status_span_widget(date_shown, theme.muted_foreground.alpha(0.8f32), 9.5f32))
+            }
         }
-        let pad_l = if row.kind == SCM_FILE { 14.0f32 } else { SCM_ICON_COLUMN_PAD }
+        let pad_l = if row.kind == SCM_FILE { 14.0f32 } else if row.kind == SCM_WORKTREE || row.kind == SCM_STASH { SCM_CHILD_ROW_PAD } else { SCM_ICON_COLUMN_PAD }
         nodes.push(single(ui`<container direction="row" w_fill h="${SIDEBAR_ITEM_H}" pl="${pad_l}" pr="${SIDEBAR_ROW_PAD_R}" gap="4" items_center rounded="6" bg="${row_bg}">...${kids}</container>`))
         ri = ri + 1usize
     }
