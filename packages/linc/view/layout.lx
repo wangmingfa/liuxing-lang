@@ -3,6 +3,7 @@
 use @editor::Editor
 use @preview::PREVIEW_IMAGE
 use @preview::PREVIEW_MARKDOWN
+use @preview::PREVIEW_NONE
 use @preview::preview_kind_for_path
 use @ui_mode::ui_mode_is_labeled
 use @find_bar::FIND_BAR_COLLAPSED_H
@@ -766,6 +767,12 @@ pub fn preview_pane_width(ed: &Editor, width: f32): f32 {
         return 0.0f32
     }
     if !ed.preview_visible || !ed.has_active() || ed.active_welcome() {
+        return 0.0f32
+    }
+    // 只有可派生预览的文件（Markdown/HTML/图片/PDF/Office/表格等）才显示右侧预览，
+    // 普通源码/脚本即使保留着 preview_visible 也不显示空预览分栏。
+    let active_idx = ed.workspace.active
+    if active_idx >= ed.docs.len() || preview_kind_for_path(ed.docs[active_idx].path) == PREVIEW_NONE {
         return 0.0f32
     }
     if markdown_preview_only_active(ed) {

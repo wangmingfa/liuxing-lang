@@ -2316,6 +2316,10 @@ impl Editor {
         self.viewport_frac_px = 0.0f32
         self.h_scroll_x = 0i32
         self.ensure_cursor_visible()
+        if path.len() == 0usize || preview_kind_for_path(path) == PREVIEW_NONE {
+            self.preview_visible = false
+            self.preview_only = false
+        }
         if self.lsp_enabled {
             let _ = self.lsp_sync_documents()
         }
@@ -2898,6 +2902,8 @@ impl Editor {
         self.viewport_frac_px = 0.0f32
         self.h_scroll_x = 0i32
         self.ensure_cursor_visible()
+        self.preview_visible = false
+        self.preview_only = false
         self.status = "New file: " + name
         if self.preview_visible {
             self.refresh_preview()
@@ -2925,6 +2931,10 @@ impl Editor {
         self.welcome_scrollbar_hover = false
         self.ensure_cursor_visible()
         self.status = "Tab " + self.docs[index].display_name()
+        if recent_path.len() == 0usize || preview_kind_for_path(recent_path) == PREVIEW_NONE {
+            self.preview_visible = false
+            self.preview_only = false
+        }
         if self.docs[index].welcome_page {
             self.find.open = false
             return true
@@ -10327,6 +10337,12 @@ impl Editor {
             self.status = "Image preview"
             return false
         }
+        if self.docs[active_idx].path.len() == 0usize || preview_kind_for_path(self.docs[active_idx].path) == PREVIEW_NONE {
+            self.preview_visible = false
+            self.preview_only = false
+            self.status = "No preview available"
+            return false
+        }
         self.preview_visible = !self.preview_visible
         self.preview_only = false
         self.preview_sync_editor_line = -1i64
@@ -10375,6 +10391,13 @@ impl Editor {
     fn preview_refresh_action(&mut self): bool {
         if !self.has_active() {
             self.status = "No active document"
+            return false
+        }
+        let active_idx = self.workspace.active
+        if self.docs[active_idx].path.len() == 0usize || preview_kind_for_path(self.docs[active_idx].path) == PREVIEW_NONE {
+            self.preview_visible = false
+            self.preview_only = false
+            self.status = "No preview available"
             return false
         }
         self.preview_visible = true

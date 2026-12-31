@@ -4878,7 +4878,7 @@ fn check_wheel_hover_regions() {
     let w = 900.0f32
     let h = 600.0f32
     let mut ed = Editor::new(".")
-    let _ = ed.open_text("/tmp/wheel-hover.lx", "one\ntwo\nthree\nfour\n")
+    let _ = ed.open_text("/tmp/wheel-hover.md", "# one\n\ntwo\n\nthree\n\nfour\n")
     // 默认：主编辑岛内（正文/行号栏/顶栏标签区）都归编辑区，侧栏文件树归侧栏，状态栏不滚动。
     assert(wheel_region_at(&ed, 400.0f32, lines_top() + 20.0f32, w, h) == WHEEL_REGION_EDITOR)
     assert(wheel_region_at(&ed, editor_origin_x(&ed) + 4.0f32, chrome_center_y(), w, h) == WHEEL_REGION_EDITOR)
@@ -5885,6 +5885,17 @@ fn check_preview_integration() {
         k = k + 1usize
     }
     assert(has_added)
+
+    // 普通脚本/源码不属于可预览类型：切过去时右侧预览应关闭且不再显示空分栏。
+    let sh_path = tmp + "/run.sh"
+    let _ = write_text(sh_path, "#!/bin/sh\necho hi\n") or { let _ = e; panic("unexpected error") }
+    let _ = ed.open_file(sh_path) or { let _ = e; panic("open failed") }
+    assert(!ed.preview_visible && !ed.preview_only && preview_pane_width(&ed, tw) == 0.0f32)
+    assert(!ed.dispatch_action("preview_toggle"))
+    assert(!ed.preview_visible && preview_pane_width(&ed, tw) == 0.0f32)
+    let _ = ed.open_file(md_path) or { let _ = e; panic("open failed") }
+    assert(ed.dispatch_action("markdown_view_split"))
+    assert(ed.preview_visible && preview_pane_width(&ed, tw) > 0.0f32)
 
     // PNG 文件预览（满页图片查看器 + 图像渲染路径）与 HTML 不安全降级。
     assert(ed.shortcut_ex(true, false, false, true, 'v'))
