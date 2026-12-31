@@ -102,6 +102,17 @@ pub fn inline_blame_color(theme: &Theme): Color {
     return theme.muted_foreground
 }
 
+/// Git 改动标记与文件名颜色：修改/重命名等沿用主题蓝，新增用绿色，删除/冲突用红色。
+pub fn git_mark_color(mark: str, theme: &Theme): Color {
+    if mark == "A" {
+        return theme.success
+    }
+    if mark == "D" || mark == "U" {
+        return theme.danger
+    }
+    return theme.accent
+}
+
 pub fn plain_span_widget(text: str, color: Color, size: f32): Widget {
     let mut spans: Vec<TextSpan> = Vec::new()
     let frag = ui`<span text="${text}" color="${color}"/>`

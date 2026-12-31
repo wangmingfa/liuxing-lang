@@ -100,6 +100,7 @@ pub fn terminal_tab_items(ed: &Editor, theme: &Theme): Vec<TabItem> {
             monogram: "",
             icon_name: "terminal",
             icon_color: icon_color,
+            git_mark: "",
         })
         i = i + 1usize
     }

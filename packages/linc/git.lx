@@ -453,6 +453,69 @@ fn status_file_untracked(f: &GitFile): bool {
     return f.index_status == "?" && f.worktree_status == "?"
 }
 
+/// 文件树/标签页展示用单字母状态：新增或未跟踪为 A，修改为 M，删除 D，
+/// 重命名 R，复制 C，类型变更 T，冲突 U；未知组合按 M 处理。
+pub fn git_file_mark(f: &GitFile): str {
+    if f.conflicted {
+        return "U"
+    }
+    let ix = f.index_status
+    let wt = f.worktree_status
+    if status_file_untracked(f) || ix == "A" || wt == "A" {
+        return "A"
+    }
+    if ix == "D" || wt == "D" {
+        return "D"
+    }
+    if ix == "R" || wt == "R" {
+        return "R"
+    }
+    if ix == "C" || wt == "C" {
+        return "C"
+    }
+    if ix == "T" || wt == "T" {
+        return "T"
+    }
+    if ix == "U" || wt == "U" {
+        return "U"
+    }
+    return "M"
+}
+
+/// 按相对路径查询文件状态字母；非仓库、无改动或空路径返回空串。
+pub fn git_file_mark_at(st: &GitStatus, rel_path: str): str {
+    if !st.available || rel_path.len() == 0usize {
+        return ""
+    }
+    let idx = find_git_file(st, rel_path)
+    if idx < 0i64 {
+        return ""
+    }
+    return git_file_mark(&st.files[idx as usize])
+}
+
+/// 目录（含任意层后代）是否包含 Git 改动：用于文件树祖先文件夹右侧圆点。
+pub fn git_dir_has_changes(st: &GitStatus, rel_dir: str): bool {
+    if !st.available {
+        return false
+    }
+    if rel_dir.len() == 0usize {
+        return st.files.len() > 0usize
+    }
+    let mut prefix = rel_dir
+    if !prefix.ends_with("/") {
+        prefix = prefix + "/"
+    }
+    let mut i = 0usize
+    while i < st.files.len() {
+        if st.files[i].path.starts_with(prefix) {
+            return true
+        }
+        i = i + 1usize
+    }
+    return false
+}
+
 /// 读取工作区状态；非仓库/命令失败返回 available=false。
 pub fn git_status(root: str): GitStatus {
     let r = run_git(root, "status --porcelain=v1 -b") or { let _ = e; {

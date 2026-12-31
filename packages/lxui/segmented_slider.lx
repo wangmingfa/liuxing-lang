@@ -32,10 +32,12 @@ pub const SEGMENTED_SLIDER_FONT_SIZE: f32 = 12.0f32
 /// 图标与文字同时存在时的水平间距（逻辑像素）。
 pub const SEGMENTED_SLIDER_LABEL_GAP: f32 = 4.0f32
 
-/// 分段滑块的一项：`icon` 为图标名（空串表示不显示图标），`label` 为文字（空串表示不显示文字）。
+/// 分段滑块的一项：`icon` 为图标名（空串表示不显示图标），`label` 为文字（空串表示不显示文字）；
+/// `badge_color` 透明度大于 0 时在图标右上角绘制同色圆点（如 Git 改动指示）。
 pub copy struct SegmentedSliderItem {
     pub icon: str,
     pub label: str,
+    pub badge_color: Color,
 }
 
 /// 分段滑块几何配置：项尺寸、项间距、轨道内边距、圆角与动画时长。
@@ -184,7 +186,17 @@ pub fn segmented_slider(
         if has_icon {
             let mut ic = Widget::icon(item.icon, geom.icon_size)
             ic.text_color = Some(fg)
-            ic_kids.push(ic)
+            if item.badge_color.a > 0.0f32 {
+                // 图标右上角叠加小圆点，不改变图标槽位与整组居中几何。
+                let dot = 6.0f32
+                let dot_style = Style::default().w(dot).h(dot).absolute().left(geom.icon_size - dot * 0.62f32).top(-dot * 0.12f32).bg(item.badge_color).rounded(dot * 0.5f32)
+                let mut icon_kids: Vec<Widget> = Vec::new()
+                icon_kids.push(ic)
+                icon_kids.push(Widget::boxed(dot_style))
+                ic_kids.push(Widget::container(Style::stack().w(geom.icon_size).h(geom.icon_size), icon_kids))
+            } else {
+                ic_kids.push(ic)
+            }
         }
         if has_label {
             let label_w = Widget::text(Style::default(), item.label, geom.font_size, fg)

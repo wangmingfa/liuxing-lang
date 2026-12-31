@@ -43,8 +43,8 @@ fn near(a: f32, b: f32): bool {
 
 fn two_items(): Vec<SegmentedSliderItem> {
     let mut items: Vec<SegmentedSliderItem> = Vec::new()
-    items.push(SegmentedSliderItem { icon: "files", label: "" })
-    items.push(SegmentedSliderItem { icon: "git_branch", label: "" })
+    items.push(SegmentedSliderItem { icon: "files", label: "", badge_color: Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32) })
+    items.push(SegmentedSliderItem { icon: "git_branch", label: "", badge_color: Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32) })
     return items
 }
 
@@ -134,8 +134,8 @@ fn main() {
 
     // 5. 文本项与空项/越界选中也可构建并渲染；真实渲染不崩溃且产生非背景像素。
     let mut text_items: Vec<SegmentedSliderItem> = Vec::new()
-    text_items.push(SegmentedSliderItem { icon: "", label: "A" })
-    text_items.push(SegmentedSliderItem { icon: "files", label: "B" })
+    text_items.push(SegmentedSliderItem { icon: "", label: "A", badge_color: Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32) })
+    text_items.push(SegmentedSliderItem { icon: "files", label: "B", badge_color: Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32) })
     let rt = slider_scene(-1i64, -1i32, &text_items, &geom, &colors)
     let _ = layout_widget(&rt, 120.0f32, 60.0f32)
     let rtext = slider_scene(1i64, -1i32, &text_items, &geom, &colors)

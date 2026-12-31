@@ -45,7 +45,7 @@ pub const TAB_CLOSE_W: f32 = 18.0f32
 pub const TAB_CLOSE_H: f32 = 18.0f32
 pub const NEW_TAB_W: f32 = 24.0f32
 
-/// 一个标签的展示数据：文件名/终端标题、活动态、脏标记与左侧图标。
+/// 一个标签的展示数据：文件名/终端标题、活动态、脏标记、左侧图标与 Git 改动状态字母。
 pub struct TabItem {
     pub label: str,
     pub active: bool,
@@ -53,6 +53,18 @@ pub struct TabItem {
     pub monogram: str,
     pub icon_name: str,
     pub icon_color: Color,
+    pub git_mark: str,
+}
+
+/// Git 改动标签文件名颜色：修改/重命名等沿用主题蓝，新增用绿色，删除/冲突用红色。
+fn tab_git_mark_color(mark: str, theme: &Theme): Color {
+    if mark == "A" {
+        return theme.success
+    }
+    if mark == "D" || mark == "U" {
+        return theme.danger
+    }
+    return theme.accent
 }
 
 fn tab_text_width_13(s: str): f32 {
@@ -186,7 +198,11 @@ pub fn tab_bar_widgets(items: &Vec<TabItem>, left: f32, top: f32, hover: i32, cl
             tab_kids.push(single(ui`<icon src="${item.icon_name}" size="${TAB_ICON_W}" text_color="${item.icon_color}"/>`))
         }
         let label = if item.dirty { item.label + " *" } else { item.label }
-        let text_color = if item.active { theme.foreground } else { theme.muted_foreground }
+        let mut text_color = if item.active { theme.foreground } else { theme.muted_foreground }
+        if item.git_mark.len() > 0usize {
+            // 参考 Winc：有 Git 改动的标签文件名按状态变色（修改蓝、新增绿、删除/冲突红）。
+            text_color = tab_git_mark_color(item.git_mark, theme)
+        }
         tab_kids.push(tab_span_widget(label, text_color, 13.0f32))
         let close_hovered = close_hover == ti as i32
         let mut close_bg: Color? = None

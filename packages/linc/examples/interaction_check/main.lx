@@ -74,6 +74,8 @@ use linc::palette::rank_commands
 use linc::palette::rank_paths
 use linc::palette::rank_paths_indexed
 use linc::git::count_conflict_markers
+use linc::git::git_dir_has_changes
+use linc::git::git_file_mark_at
 use linc::git::git_diff_lines
 use linc::git::git_staged_count
 use linc::git::git_status_summary
@@ -2867,6 +2869,114 @@ fn check_sidebar_hover_style() {
     assert(sel_hov.pixels[row0] == sel_base.pixels[row0] && sel_hov.pixels[row0 + 1] == sel_base.pixels[row0 + 1] && sel_hov.pixels[row0 + 2] == sel_base.pixels[row0 + 2])
 }
 
+fn git_changed_pixels(a: &Bitmap, b: &Bitmap, x0: i64, x1: i64, y0: i64, y1: i64): i64 {
+    let mut n = 0i64
+    let mut y = y0
+    while y < y1 {
+        let mut x = x0
+        while x < x1 {
+            let off = ((y * (b.width as i64) + x) * 4i64) as usize
+            if a.pixels[off] != b.pixels[off] || a.pixels[off + 1usize] != b.pixels[off + 1usize] || a.pixels[off + 2usize] != b.pixels[off + 2usize] {
+                n = n + 1i64
+            }
+            x = x + 1i64
+        }
+        y = y + 1i64
+    }
+    return n
+}
+
+fn git_blue_pixels(b: &Bitmap, x0: i64, x1: i64, y0: i64, y1: i64): i64 {
+    let mut n = 0i64
+    let mut y = y0
+    while y < y1 {
+        let mut x = x0
+        while x < x1 {
+            let off = ((y * (b.width as i64) + x) * 4i64) as usize
+            let r = b.pixels[off] as i64
+            let g = b.pixels[off + 1usize] as i64
+            let bl = b.pixels[off + 2usize] as i64
+            if bl > r + 35i64 && bl > g + 15i64 {
+                n = n + 1i64
+            }
+            x = x + 1i64
+        }
+        y = y + 1i64
+    }
+    return n
+}
+
+fn git_green_pixels(b: &Bitmap, x0: i64, x1: i64, y0: i64, y1: i64): i64 {
+    let mut n = 0i64
+    let mut y = y0
+    while y < y1 {
+        let mut x = x0
+        while x < x1 {
+            let off = ((y * (b.width as i64) + x) * 4i64) as usize
+            let r = b.pixels[off] as i64
+            let g = b.pixels[off + 1usize] as i64
+            let bl = b.pixels[off + 2usize] as i64
+            if g > r + 30i64 && g > bl + 12i64 {
+                n = n + 1i64
+            }
+            x = x + 1i64
+        }
+        y = y + 1i64
+    }
+    return n
+}
+
+fn check_git_change_indicators() {
+    // 参考 Winc：仅 Git 仓库且有改动时——祖先文件夹右侧蓝点、顶栏 Git 图标右上蓝点、
+    // 修改文件右侧 M 且文件名/标签页文件名变蓝、新增文件右侧 A 且变绿。
+    let root = "/tmp/linc_git_change_indicators"
+    let _ = run_shell("rm -rf '" + root + "' && mkdir -p '" + root + "/src'; echo __LINC_EXIT__$?") or { let _ = e; panic("unexpected error") }
+    let mut ed = Editor::new(root)
+    let _ = ed.open_text(root + "/src/main.lx", "fn main() {}\n")
+    let _ = ed.open_text(root + "/src/new.lx", "fn n() {}\n")
+    ed.workspace.active = 0usize
+    let mut rows: Vec<TreeEntry> = Vec::new()
+    rows.push(TreeEntry { name: "src", path: root + "/src", is_dir: true, is_file: false, depth: 0usize })
+    rows.push(TreeEntry { name: "main.lx", path: root + "/src/main.lx", is_dir: false, is_file: true, depth: 1usize })
+    rows.push(TreeEntry { name: "new.lx", path: root + "/src/new.lx", is_dir: false, is_file: true, depth: 1usize })
+    ed.workspace.tree = rows
+    let w = 520.0f32
+    let h = 300.0f32
+    let base = render_frame(&ed, w, h, 1.0f32)
+    ed.git = parse_git_status("## main\n M src/main.lx\n?? src/new.lx\n")
+    let marked = render_frame(&ed, w, h, 1.0f32)
+    let top = (sidebar_items_top() as i64) + 2i64
+    // 第 0 行文件夹右侧蓝点（位于行右内边距内侧）。
+    let folder_blue = git_blue_pixels(&marked, 186i64, 203i64, top, top + 20i64)
+    let folder_base = git_blue_pixels(&base, 186i64, 203i64, top, top + 20i64)
+    assert(folder_blue > folder_base + 6i64)
+    // 第 1 行修改文件（当前活动行带选中底色）：右侧 M 与文件名颜色相对基线均产生绘制差异。
+    let m_changed = git_changed_pixels(&base, &marked, 186i64, 203i64, top + 24i64, top + 44i64)
+    assert(m_changed > 4i64)
+    let name_changed = git_changed_pixels(&base, &marked, 48i64, 180i64, top + 24i64, top + 44i64)
+    assert(name_changed > 8i64)
+    // 第 2 行新增文件：右侧 A 与文件名为绿色。
+    let a_green = git_green_pixels(&marked, 186i64, 203i64, top + 48i64, top + 68i64)
+    assert(a_green > 2i64)
+    let name_green = git_green_pixels(&marked, 48i64, 180i64, top + 48i64, top + 68i64)
+    let name_green_base = git_green_pixels(&base, 48i64, 180i64, top + 48i64, top + 68i64)
+    assert(name_green > name_green_base + 5i64)
+    // 顶栏 Git 图标右上角圆点。
+    let git_icon_blue = git_blue_pixels(&marked, 34i64, 66i64, 44i64, 74i64)
+    let git_icon_base = git_blue_pixels(&base, 34i64, 66i64, 44i64, 74i64)
+    assert(git_icon_blue > git_icon_base + 6i64)
+    // 标签页上的修改文件名同步变蓝。
+    let tab_blue = git_blue_pixels(&marked, 248i64, 500i64, 46i64, 74i64)
+    let tab_base = git_blue_pixels(&base, 248i64, 500i64, 46i64, 74i64)
+    assert(tab_blue > tab_base + 5i64)
+    // 非 Git 仓库（available=false）时即使 files 残留也不显示任何标记。
+    let mut non_repo = parse_git_status("## main\n M src/main.lx\n")
+    non_repo.available = false
+    assert(git_file_mark_at(&non_repo, "src/main.lx") == "")
+    assert(!git_dir_has_changes(&non_repo, "src"))
+    let _ = run_shell("rm -rf '" + root + "'") or { let _ = e; panic("unexpected error") }
+}
+
 fn check_ui_scrollbar_cursor_menu() {
     // macOS 使用原生菜单栏：窗口内不再保留自绘菜单条高度。
     assert(MENU_HEIGHT == 0.0f32)
@@ -4475,6 +4585,14 @@ fn check_git_integration() {
     assert(st.files[5].path == "new.lx" && st.files[5].staged)
     assert(git_staged_count(&st) == 3i64)
     assert(git_status_summary(&st) == "git main +3 ~3 !1 ↑2 ↓1")
+    // 文件树/标签页状态字母：新增或未跟踪 A、修改 M、删除 D、重命名 R、冲突 U；目录前缀按路径边界匹配。
+    assert(git_file_mark_at(&st, "a.lx") == "M" && git_file_mark_at(&st, "b.lx") == "M" && git_file_mark_at(&st, "c.lx") == "M")
+    assert(git_file_mark_at(&st, "d.lx") == "A" && git_file_mark_at(&st, "e.lx") == "U" && git_file_mark_at(&st, "new.lx") == "R")
+    assert(git_file_mark_at(&st, "missing.lx") == "")
+    let mark_dir_st = parse_git_status("## main\n M src/tabs/chat.vue\n?? src/new.lx\nD  src/old.lx\n")
+    assert(git_dir_has_changes(&mark_dir_st, "src") && git_dir_has_changes(&mark_dir_st, "src/tabs"))
+    assert(!git_dir_has_changes(&mark_dir_st, "sr") && !git_dir_has_changes(&mark_dir_st, "docs"))
+    assert(!git_dir_has_changes(&st, "docs") && git_dir_has_changes(&st, ""))
 
     // 差异行与冲突标记辅助函数。
     let dl = git_diff_lines("\n@@ -1 +1 @@\n-old\n+new\n")
@@ -10553,6 +10671,7 @@ fn main() {
     check_ui_scrollbar_cursor_menu()
     check_sidebar_tree_expand()
     check_sidebar_hover_style()
+    check_git_change_indicators()
     check_file_icons()
     check_keymap_text_modifiers()
     check_tab_indent()

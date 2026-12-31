@@ -1832,7 +1832,7 @@ fn preview_for(id: str, t: &Theme, s: &GalleryState): Widget {
     }
     if id == "segmented_slider_item" {
         let mut items: Vec<SegmentedSliderItem> = Vec::new()
-        items.push(SegmentedSliderItem { icon: "files", label: "文件" })
+        items.push(SegmentedSliderItem { icon: "files", label: "文件", badge_color: Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32) })
         let geom = segmented_slider_geom_new(78.0f32, 28.0f32)
         let colors = segmented_slider_colors_theme(t)
         let w = segmented_slider(if s.ui_a { 0i64 } else { -1i64 }, -1i32, &items, &geom, &colors, 63802u64)
@@ -1840,8 +1840,8 @@ fn preview_for(id: str, t: &Theme, s: &GalleryState): Widget {
     }
     if id == "segmented_slider" {
         let mut items: Vec<SegmentedSliderItem> = Vec::new()
-        items.push(SegmentedSliderItem { icon: "files", label: "文件" })
-        items.push(SegmentedSliderItem { icon: "git_branch", label: "Git" })
+        items.push(SegmentedSliderItem { icon: "files", label: "文件", badge_color: Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32) })
+        items.push(SegmentedSliderItem { icon: "git_branch", label: "Git", badge_color: Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32) })
         let geom = segmented_slider_geom_new(78.0f32, 28.0f32)
         let colors = segmented_slider_colors_theme(t)
         let w = segmented_slider(s.ui_i0, -1i32, &items, &geom, &colors, 63801u64)

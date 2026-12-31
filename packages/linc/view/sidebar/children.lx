@@ -1,6 +1,9 @@
 // Linc 视图模块 @view::sidebar::children：侧栏总装：build_sidebar_children。
 
 use @editor::Editor
+use @git::git_dir_has_changes
+use @git::git_file_mark_at
+use @git::rel_to_root
 use @fileicons::file_icon_color
 use @fileicons::file_icon_monogram
 use @fileicons::file_icon_name
@@ -25,6 +28,7 @@ use lxui::dsl::span
 use lxui::dsl::tabs
 use lxui::dsl::text
 use lxui::dsl::transition
+use lxui::style::Style
 use lxui::theme::Theme
 use lxui::widget::Widget
 use @view::layout::SIDEBAR_ITEM_H
@@ -35,7 +39,9 @@ use @view::scroll::sidebar_scroll_height_ed
 use @view::sidebar::scm::build_scm_nodes
 use @view::sidebar::scm::build_scm_commit_panel
 use @view::widgets::file_monogram_widget
+use @view::widgets::git_mark_color
 use @view::widgets::plain_span_widget
+use @view::widgets::status_span_widget
 
 pub fn build_sidebar_children(ed: &Editor, height: f32, scale: f32, theme: &Theme): Vec<Widget> {
     let mut file_nodes: Vec<Widget> = Vec::new()
@@ -46,6 +52,14 @@ pub fn build_sidebar_children(ed: &Editor, height: f32, scale: f32, theme: &Them
         while fi < ed.workspace.tree.len() {
             let ent = &ed.workspace.tree[fi]
             let active = ed.has_active() && ed.workspace.active_path() == ent.path
+            let rel_path = rel_to_root(ed.workspace.root, ent.path)
+            let mut mark = ""
+            let mut folder_changed = false
+            if ent.is_dir {
+                folder_changed = git_dir_has_changes(&ed.git, rel_path)
+            } else {
+                mark = git_file_mark_at(&ed.git, rel_path)
+            }
             let mut row_pad = SIDEBAR_ROW_PAD_L
             let mut di = 0usize
             while di < ent.depth {
@@ -69,15 +83,29 @@ pub fn build_sidebar_children(ed: &Editor, height: f32, scale: f32, theme: &Them
                     row_kids.push(single(ui`<icon src="${file_icon_name(ent.name)}" size="16" text_color="${file_icon_color(ent.name, theme)}"/>`))
                 }
             }
-            row_kids.push(plain_span_widget(ent.name, theme.foreground, 13.0f32))
-            let mut row_bg: Color? = None
+            // 参考 Winc：Git 改动文件名与右侧状态字母使用状态色，非改动文件保持普通前景色。
+            let name_color = if mark.len() > 0usize {
+                git_mark_color(mark, theme)
+            } else {
+                theme.foreground
+            }
+            row_kids.push(status_span_widget(ent.name, name_color, 13.0f32))
+            let mut row_style = Style::row().w_fill().h(SIDEBAR_ITEM_H).pl(row_pad).pr(SIDEBAR_ROW_PAD_R).items_center().justify_between().rounded(6.0f32)
             if active {
-                row_bg = Some(theme.selection)
+                row_style = row_style.bg(theme.selection)
             } else if ed.sidebar_hover == fi as i32 {
                 // 参考 Winc 文件树 hover：非选中行叠加约 6% 前景色的圆角浅底，选中行保持主题蓝底优先。
-                row_bg = Some(theme.foreground.alpha(0.06f32))
+                row_style = row_style.bg(theme.foreground.alpha(0.06f32))
             }
-            file_nodes.push(single(ui`<container direction="row" w_fill h="${SIDEBAR_ITEM_H}" pl="${row_pad}" pr="${SIDEBAR_ROW_PAD_R}" gap="2" rounded="6" bg="${row_bg}">...${row_kids}</container>`))
+            let mut row_children: Vec<Widget> = Vec::new()
+            row_children.push(single(ui`<container direction="row" gap="2" items_center>...${row_kids}</container>`))
+            if folder_changed {
+                // 祖先文件夹（含任意层后代改动）右侧显示蓝点。
+                row_children.push(single(ui`<boxed w="6" h="6" bg="${theme.accent}" rounded="3"/>`))
+            } else if mark.len() > 0usize {
+                row_children.push(status_span_widget(mark, git_mark_color(mark, theme), 11.0f32))
+            }
+            file_nodes.push(Widget::container(row_style, row_children))
             fi = fi + 1
         }
         if file_nodes.len() == 0 {

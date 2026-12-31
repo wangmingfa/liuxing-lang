@@ -1215,13 +1215,17 @@ pub fn painter(
 /// `icon` 为图标名（空串不显示图标），`label` 为文字（空串不显示文字），纯文本
 /// 子节点作为 `label` 兜底（如 `<segmented-slider-item icon="files"/>`、
 /// `<segmented-slider-item>Git</segmented-slider-item>`）。
-pub fn segmented_slider_item(icon~: str = "", label~: str = "", content~: str = ""): SegmentedSliderItem {
+pub fn segmented_slider_item(icon~: str = "", label~: str = "", content~: str = "", badge_color?: Color): SegmentedSliderItem {
     let text = if label.len() > 0usize {
         label
     } else {
         content
     }
-    return SegmentedSliderItem { icon: icon, label: text }
+    let badge = match badge_color {
+        Some(c) => c,
+        None => Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32),
+    }
+    return SegmentedSliderItem { icon: icon, label: text, badge_color: badge }
 }
 
 /// 分段滑块扩展标签（对应 `lxui::segmented_slider`）：一组等宽图标/文字项共用一个

@@ -1,6 +1,8 @@
 // Linc 视图模块 @view::chrome：顶栏总装：build_chrome_at / build_chrome。
 
 use @editor::Editor
+use @git::git_file_mark_at
+use @git::rel_to_root
 use @fileicons::file_icon_color
 use @fileicons::file_icon_monogram
 use @fileicons::file_icon_name
@@ -83,13 +85,17 @@ pub fn build_chrome_at(ed: &Editor, theme: &Theme, x_shift: f32): Widget {
     // Source Control 之间切换，贴侧栏左缘；图标组随侧栏展开进度淡入，窄于 0.86 时不画。
     let sp = sidebar_progress(ed)
     if sp >= 0.86f32 {
+        let mut git_badge = Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32)
+        if ed.git.available && ed.git.files.len() > 0usize {
+            git_badge = theme.accent
+        }
         let mut view_items: Vec<SegmentedSliderItem> = Vec::new()
         if labeled {
-            view_items.push(SegmentedSliderItem { icon: "files", label: "文件" })
-            view_items.push(SegmentedSliderItem { icon: "git_branch", label: "Git" })
+            view_items.push(SegmentedSliderItem { icon: "files", label: "文件", badge_color: Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32) })
+            view_items.push(SegmentedSliderItem { icon: "git_branch", label: "Git", badge_color: git_badge })
         } else {
-            view_items.push(SegmentedSliderItem { icon: "files", label: "" })
-            view_items.push(SegmentedSliderItem { icon: "git_branch", label: "" })
+            view_items.push(SegmentedSliderItem { icon: "files", label: "", badge_color: Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.0f32) })
+            view_items.push(SegmentedSliderItem { icon: "git_branch", label: "", badge_color: git_badge })
         }
         let mut view_selected = 0i64
         if ed.sidebar_git {
@@ -124,8 +130,14 @@ pub fn build_chrome_at(ed: &Editor, theme: &Theme, x_shift: f32): Widget {
                 monogram: "W",
                 icon_name: "home",
                 icon_color: theme.accent,
+                git_mark: "",
             })
         } else {
+            let mut git_mark = ""
+            if ed.docs[ti].path.len() > 0usize && ed.git.available {
+                let rel = rel_to_root(ed.workspace.root, ed.docs[ti].path)
+                git_mark = git_file_mark_at(&ed.git, rel)
+            }
             items.push(TabItem {
                 label: name,
                 active: active,
@@ -133,6 +145,7 @@ pub fn build_chrome_at(ed: &Editor, theme: &Theme, x_shift: f32): Widget {
                 monogram: file_icon_monogram(name),
                 icon_name: file_icon_name(name),
                 icon_color: file_icon_color(name, theme),
+                git_mark: git_mark,
             })
         }
         ti = ti + 1usize
