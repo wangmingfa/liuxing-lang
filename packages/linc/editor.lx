@@ -1078,6 +1078,10 @@ pub struct Editor {
     pub navigation_bar_entries: Vec<TreeEntry>,
     /// 导航栏列表滚动窗口的起始条目索引（仅显示 8 行，超出时滚动）。
     pub navigation_bar_scroll: usize,
+    /// 导航栏列表滚动条悬停/拖拽高亮状态（由视图侧组合成 lxui ScrollbarInteraction）。
+    pub navigation_bar_scroll_hot: bool,
+    pub navigation_bar_scroll_dragging: bool,
+    pub navigation_bar_scroll_grab: f32,
     /// 欢迎页纵向滚动偏移（内容区相对可视区上移的像素）；窗口不够高时通过滚动条查看完整内容。
     pub welcome_scroll: f32,
     /// 欢迎页滚动条悬停高亮态。
@@ -1900,6 +1904,9 @@ impl Editor {
             navigation_bar_hover: -1i32,
             navigation_bar_entries: Vec::new(),
             navigation_bar_scroll: 0usize,
+            navigation_bar_scroll_hot: false,
+            navigation_bar_scroll_dragging: false,
+            navigation_bar_scroll_grab: 0.0f32,
             welcome_scroll: 0.0f32,
             welcome_scrollbar_hover: false,
             welcome_version: 0i32,
@@ -2558,6 +2565,17 @@ impl Editor {
                             return idx
                         }
                     }
+                    let bytes_opt: Vec<u8>? = sftp_read_bytes(&mut self.remote, abs) or { let _ = e; None }
+                    match bytes_opt {
+                        Some(bytes) => {
+                            let _ = bytes
+                            let doc = Document::new_binary_preview(abs)
+                            let idx = self.add_loaded(doc)
+                            self.status = "Binary file (read-only, remote) " + abs
+                            return idx
+                        }
+                        None => {}
+                    }
                     self.status = "Open failed: " + e
                     raise e
                 } }
@@ -2588,6 +2606,17 @@ impl Editor {
                         self.status = "Preview only " + path
                         return idx
                     }
+                }
+                let bytes_opt: Vec<u8>? = read_bytes(path) or { let _ = e; None }
+                match bytes_opt {
+                    Some(bytes) => {
+                        let _ = bytes
+                        let doc = Document::new_binary_preview(path)
+                        let idx = self.add_loaded(doc)
+                        self.status = "Binary file (read-only) " + path
+                        return idx
+                    }
+                    None => {}
                 }
                 self.status = "Open failed: " + e
                 raise e
@@ -2739,6 +2768,8 @@ impl Editor {
             self.navigation_bar_selected = -1i32
             self.navigation_bar_hover = -1i32
             self.navigation_bar_scroll = 0usize
+            self.navigation_bar_scroll_hot = false
+            self.navigation_bar_scroll_dragging = false
             return
         }
         let mut sel = self.navigation_bar_selected
@@ -2751,6 +2782,8 @@ impl Editor {
         self.navigation_bar_selected = sel
         self.navigation_bar_hover = -1i32
         self.navigation_bar_scroll = 0usize
+        self.navigation_bar_scroll_hot = false
+        self.navigation_bar_scroll_dragging = false
         self.navigation_bar_ensure_selected_visible()
     }
 
@@ -2826,6 +2859,9 @@ impl Editor {
         self.navigation_bar_selected = -1i32
         self.navigation_bar_hover = -1i32
         self.navigation_bar_scroll = 0usize
+        self.navigation_bar_scroll_hot = false
+        self.navigation_bar_scroll_dragging = false
+        self.navigation_bar_scroll_grab = 0.0f32
         self.navigation_bar_refresh()
         if active_abs.len() > 0usize && self.navigation_bar_entries.len() > 0usize {
             let mut i = 0usize
@@ -2849,6 +2885,8 @@ impl Editor {
         }
         self.navigation_bar_visible = false
         self.navigation_bar_hover = -1i32
+        self.navigation_bar_scroll_hot = false
+        self.navigation_bar_scroll_dragging = false
         return true
     }
 
