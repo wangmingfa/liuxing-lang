@@ -65,6 +65,8 @@ use @settings::SETTINGS_NAV_GAP
 use @settings::SETTINGS_CAPTURE_CHIP_W
 use @settings::SETTINGS_DEBUG_CONTENT_H
 use @settings::SETTINGS_DEBUG_GROUP_Y
+use @settings::SETTINGS_DEBUG_MEMORY_ROW_Y
+use @settings::SETTINGS_DEBUG_MEMORY_TITLE_Y
 use @settings::SETTINGS_DEBUG_ROW_H
 use @settings::SETTINGS_EMPTY_H
 use @settings::SETTINGS_PAGE_APPEARANCE
@@ -885,6 +887,30 @@ fn build_settings_debug_content(ed: &Editor, theme: &Theme, group_w: f32): Widge
     }
     let group = single(ui`<container direction="stack" w="${group_w}" h="${SETTINGS_DEBUG_ROW_H}" bg="${group_bg}" rounded="${SETTINGS_RADIUS_GROUP}">...${rk}</container>`)
     kids.push(settings_appearance_node(SETTINGS_DEBUG_GROUP_Y, group_w, SETTINGS_DEBUG_ROW_H, group))
+    kids.push(settings_appearance_node(SETTINGS_DEBUG_MEMORY_TITLE_Y, group_w, SETTINGS_TITLE_H, settings_appearance_heading("内存诊断", group_w, theme)))
+    let mem_sw = Widget::switch(Style::default().w(sw_w).h(sw_h), ed.memory_inspect)
+    let mem_cx = group_w - SETTINGS_INSET - sw_w
+    let mem_row = settings_appearance_row(
+        "内存诊断模式",
+        "记录内存与分配信息用于排查占用；可能影响性能，重启后生效",
+        group_w,
+        SETTINGS_DEBUG_ROW_H,
+        theme,
+        mem_sw,
+        mem_cx,
+        sw_cy,
+        sw_w,
+        sw_h,
+        false,
+    )
+    let mut mk: Vec<Widget> = Vec::new()
+    mk.push(mem_row)
+    let mut mem_bg = theme.foreground.alpha(0.035f32)
+    if ed.settings_hover_control == 2i32 {
+        mem_bg = theme.foreground.alpha(0.07f32)
+    }
+    let mem_group = single(ui`<container direction="stack" w="${group_w}" h="${SETTINGS_DEBUG_ROW_H}" bg="${mem_bg}" rounded="${SETTINGS_RADIUS_GROUP}">...${mk}</container>`)
+    kids.push(settings_appearance_node(SETTINGS_DEBUG_MEMORY_ROW_Y, group_w, SETTINGS_DEBUG_ROW_H, mem_group))
     return single(ui`<container direction="stack" w="${group_w}" h="${SETTINGS_DEBUG_CONTENT_H}" p="0">...${kids}</container>`)
 }
 

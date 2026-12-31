@@ -3952,6 +3952,88 @@ const char* lxpf_folder_dialog_open(void) {
 }
 
 /* 当前进程可执行文件路径（用于以新工作区打开新窗口）。 */
+/* 用当前可执行文件重新启动一个新进程：fork 后子进程 setsid + execv，父进程立即返回子进程 pid。
+ * 成功返回 pid（>0），失败返回 -1 并把原因写入 g_proc_err。 */
+int64_t lxpf_proc_restart_self(const LxpfStrView* argv, int64_t argc) {
+    char exe[4096];
+    exe[0] = '\0';
+#if defined(__APPLE__)
+    uint32_t size = sizeof(exe);
+    if (_NSGetExecutablePath(exe, &size) != 0) {
+        snprintf(g_proc_err, sizeof(g_proc_err), "restart: 无法定位当前可执行文件");
+        return -1;
+    }
+    char resolved[4096];
+    if (realpath(exe, resolved)) {
+        memcpy(exe, resolved, sizeof(exe));
+    }
+#elif defined(__linux__)
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n <= 0) {
+        snprintf(g_proc_err, sizeof(g_proc_err), "restart: 无法定位当前可执行文件");
+        return -1;
+    }
+    exe[n] = '\0';
+#else
+    (void)argv; (void)argc;
+    snprintf(g_proc_err, sizeof(g_proc_err), "restart: 当前平台不支持");
+    return -1;
+#endif
+    if (!argv || argc < 0 || argc > 250) {
+        snprintf(g_proc_err, sizeof(g_proc_err), "restart: 参数非法");
+        return -1;
+    }
+    char** args = (char**)calloc((size_t)argc + 2, sizeof(char*));
+    if (!args) {
+        snprintf(g_proc_err, sizeof(g_proc_err), "restart: 内存不足");
+        return -1;
+    }
+    args[0] = strdup(exe);
+    if (!args[0]) {
+        free(args);
+        snprintf(g_proc_err, sizeof(g_proc_err), "restart: 内存不足");
+        return -1;
+    }
+    for (int64_t i = 0; i < argc; i++) {
+        if (!argv[i].data || argv[i].len < 0) {
+            snprintf(g_proc_err, sizeof(g_proc_err), "restart: 参数 %lld 非法", (long long)i);
+            for (int64_t j = 0; j <= i; j++) free(args[j]);
+            free(args);
+            return -1;
+        }
+        args[i + 1] = (char*)malloc((size_t)argv[i].len + 1);
+        if (!args[i + 1]) {
+            snprintf(g_proc_err, sizeof(g_proc_err), "restart: 内存不足");
+            for (int64_t j = 0; j <= i; j++) free(args[j]);
+            free(args);
+            return -1;
+        }
+        if (argv[i].len > 0) memcpy(args[i + 1], argv[i].data, (size_t)argv[i].len);
+        args[i + 1][argv[i].len] = '\0';
+    }
+    args[argc + 1] = NULL;
+    fflush(NULL);
+    pid_t pid = fork();
+    if (pid < 0) {
+        snprintf(g_proc_err, sizeof(g_proc_err), "restart: fork 失败");
+        for (int64_t i = 0; i <= argc; i++) free(args[i]);
+        free(args);
+        return -1;
+    }
+    if (pid == 0) {
+#ifndef _WIN32
+        setsid();
+        lxpf_child_reset_signals();
+#endif
+        execv(exe, args);
+        _exit(127);
+    }
+    for (int64_t i = 0; i <= argc; i++) free(args[i]);
+    free(args);
+    g_proc_err[0] = '\0';
+    return (int64_t)pid;
+}
+
 const char* lxpf_proc_current_exe(void) {
 #if defined(__APPLE__)
     uint32_t size = 0;

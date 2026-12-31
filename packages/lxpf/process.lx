@@ -52,3 +52,8 @@ pub extern fn proc_abs_path(path: str): str;
 /// 当前进程可执行文件路径（用于以新工作区启动新窗口；失败返回空串）。
 #[ffi(symbol = "lxpf_proc_current_exe")]
 pub extern fn proc_current_exe(): str;
+
+/// 以当前可执行文件与给定参数（不含 argv[0]）重新启动一个新进程；
+/// 成功返回新进程 pid（>0），失败返回 -1 并写入 proc_last_error。
+#[ffi(symbol = "lxpf_proc_restart_self", borrow = ["argv"])]
+pub extern fn proc_restart_self(argv: Vec<str>): i64;

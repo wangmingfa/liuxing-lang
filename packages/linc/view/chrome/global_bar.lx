@@ -18,6 +18,7 @@ use lxui::widget::TextSpan
 use lxui::widget::Widget
 use @view::chrome::controls::CHROME_HOVER_GLOBAL_BRANCH
 use @view::chrome::controls::CHROME_HOVER_GLOBAL_PROJECT
+use @view::chrome::controls::CHROME_HOVER_DEBUG_WARN
 use @view::chrome::controls::CHROME_HOVER_RUN
 use @view::chrome::controls::CHROME_HOVER_SETTINGS
 use @view::layout::GLOBAL_BAR_H
@@ -26,6 +27,8 @@ use @view::layout::TOP_ACTION_GAP
 use @view::layout::TOP_ACTION_MARGIN
 use @view::layout::TOP_ACTION_SIZE
 use @view::layout::TOP_ACTION_TOP
+use @view::layout::top_debug_warn_left
+use @view::layout::top_debug_warn_visible
 use @view::layout::top_run_left_ed
 use @view::layout::top_run_visible
 use @view::layout::top_run_w
@@ -217,7 +220,18 @@ pub fn build_global_bar_window(ed: &Editor, theme: &Theme, width: f32, x_shift: 
     kids.push(global_chip_widget(global_bar_project_label(ed), "folder", r.0 + x_shift, r.2, project_hover, true, theme, 0i64, 0i64))
     kids.push(global_chip_widget(global_bar_branch_label(ed), "git_branch", r.3 + x_shift, r.5, branch_hover, false, theme, ed.git.ahead, ed.git.behind))
 
-    // 右上角动作按钮（参照 WebStorm）：运行（仅 .sh/.js 活动文件显示）+ 设置。
+    // 右上角动作按钮（参照 WebStorm）：内存诊断警告 + 运行（仅 .sh/.js 活动文件显示）+ 设置。
+    if top_debug_warn_visible(ed) {
+        let warn_hover = ed.chrome_hover == CHROME_HOVER_DEBUG_WARN
+        let mut warn_bg: Color? = None
+        if warn_hover {
+            warn_bg = Some(theme.warning.alpha(0.16f32))
+        }
+        let warn_left = x_shift + top_debug_warn_left(ed, win_w)
+        kids.push(single(ui`<container direction="row" absolute left="${warn_left}" top="${TOP_ACTION_TOP}" w="${TOP_ACTION_SIZE}" h="${TOP_ACTION_SIZE}" justify_center items_center rounded="6" bg="${warn_bg}">
+            <icon src="warning" size="15" text_color="${theme.warning}"/>
+        </container>`))
+    }
     let settings_hover = ed.chrome_hover == CHROME_HOVER_SETTINGS
     let mut settings_bg: Color? = None
     if settings_hover {

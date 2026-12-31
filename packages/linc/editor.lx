@@ -23,6 +23,7 @@ use @ui_mode::UI_MODE_SIMPLE
 use @ui_mode::UI_MODE_LABELED
 use @welcome::WELCOME_ACTION_UI_MODE_SIMPLE
 use @welcome::WELCOME_ACTION_UI_MODE_LABELED
+use @config::save_memory_inspect_config
 use @cli_install::install_linc_cli
 use @open_project::normalize_open_project_mode
 use @open_project::OPEN_PROJECT_HIT_CANCEL
@@ -34,6 +35,13 @@ use @open_project::OPEN_PROJECT_HIT_NONE
 use @open_project::OPEN_PROJECT_MODE_ASK
 use @open_project::OPEN_PROJECT_MODE_NEW_WINDOW
 use @open_project::OPEN_PROJECT_MODE_THIS_WINDOW
+use @memory_inspect::MEMORY_DIALOG_NONE
+use @memory_inspect::MEMORY_DIALOG_RESTART
+use @memory_inspect::MEMORY_DIALOG_WARNING
+use @memory_inspect::MEMORY_DIALOG_HIT_NONE
+use @memory_inspect::MEMORY_DIALOG_HIT_PRIMARY
+use @memory_inspect::MEMORY_DIALOG_HIT_CANCEL
+use @memory_inspect::MEMORY_DIALOG_HIT_CARD
 use @welcome::WELCOME_ACTION_THEME_DARK
 use @welcome::WELCOME_ACTION_THEME_LIGHT
 use @welcome::WELCOME_ACTION_THEME_CONTRAST
@@ -1051,6 +1059,13 @@ pub struct Editor {
     pub open_project_dialog_hover: i32,
     /// 「此窗口打开」待窗口层执行同窗口项目替换的目标根路径（取用后清零）。
     pub open_project_pending_this: str,
+    /// 内存诊断模式：配置期望值（重启后生效）与本次启动实际开启状态。
+    pub memory_inspect: bool,
+    pub memory_inspect_active: bool,
+    /// 内存诊断弹窗：0 无 / 1 重启提示 / 2 运行中警告；主按钮请求重启时置位。
+    pub memory_inspect_dialog: i32,
+    pub memory_inspect_dialog_hover: i32,
+    pub memory_restart_requested: bool,
     /// 当前键位方案、显式覆盖表与配置文件路径（改绑/还原/切方案时写回）。
     pub keymap_scheme: str,
     pub keymap_overrides: Vec<(str, str)>,
@@ -1806,6 +1821,11 @@ impl Editor {
             open_project_dialog_remember: false,
             open_project_dialog_hover: 0i32,
             open_project_pending_this: "",
+            memory_inspect: false,
+            memory_inspect_active: false,
+            memory_inspect_dialog: 0i32,
+            memory_inspect_dialog_hover: 0i32,
+            memory_restart_requested: false,
             keymap_scheme: "jetbrains",
             keymap_overrides: Vec::new(),
             config_file: config_path(),
@@ -2631,6 +2651,108 @@ impl Editor {
         let root = self.open_project_pending_this
         self.open_project_pending_this = ""
         return root
+    }
+
+    /// 保存内存诊断模式配置（保留其它配置字段）；若与当前进程实际状态不同则弹出重启提示。
+    fn memory_inspect_save(&mut self, on: bool): bool {
+        self.memory_inspect = on
+        if self.config_file.len() > 0usize {
+            let saved = save_memory_inspect_config(self.config_file, on) or {
+                self.status = "Config save failed: " + e
+                false
+            }
+            if !saved {
+                return false
+            }
+        }
+        if on != self.memory_inspect_active {
+            self.memory_inspect_dialog = MEMORY_DIALOG_RESTART
+            self.memory_inspect_dialog_hover = MEMORY_DIALOG_HIT_NONE
+            if on {
+                self.status = "已开启内存诊断模式，重启 Linc 后生效"
+            } else {
+                self.status = "已关闭内存诊断模式，重启 Linc 后生效"
+            }
+        } else {
+            self.memory_inspect_dialog = MEMORY_DIALOG_NONE
+            self.memory_inspect_dialog_hover = MEMORY_DIALOG_HIT_NONE
+            if on {
+                self.status = "内存诊断模式已开启"
+            } else {
+                self.status = "内存诊断模式已关闭"
+            }
+        }
+        return true
+    }
+
+    fn memory_inspect_toggle(&mut self): bool {
+        let next = !self.memory_inspect
+        return self.memory_inspect_save(next)
+    }
+
+    fn memory_inspect_warning_open(&mut self): bool {
+        if !self.memory_inspect_active {
+            return false
+        }
+        if self.memory_inspect_dialog == MEMORY_DIALOG_WARNING && self.memory_inspect_dialog_hover == MEMORY_DIALOG_HIT_NONE {
+            return true
+        }
+        self.memory_inspect_dialog = MEMORY_DIALOG_WARNING
+        self.memory_inspect_dialog_hover = MEMORY_DIALOG_HIT_NONE
+        return true
+    }
+
+    fn set_memory_inspect_dialog_hover(&mut self, hit: i32): bool {
+        if self.memory_inspect_dialog == MEMORY_DIALOG_NONE {
+            return false
+        }
+        let mut next = MEMORY_DIALOG_HIT_NONE
+        if hit == MEMORY_DIALOG_HIT_PRIMARY || hit == MEMORY_DIALOG_HIT_CANCEL {
+            next = hit
+        }
+        if self.memory_inspect_dialog_hover == next {
+            return false
+        }
+        self.memory_inspect_dialog_hover = next
+        return true
+    }
+
+    fn close_memory_inspect_dialog(&mut self): bool {
+        if self.memory_inspect_dialog == MEMORY_DIALOG_NONE {
+            return false
+        }
+        self.memory_inspect_dialog = MEMORY_DIALOG_NONE
+        self.memory_inspect_dialog_hover = MEMORY_DIALOG_HIT_NONE
+        return true
+    }
+
+    /// 内存诊断弹窗点击：警告弹窗主按钮关闭配置并转入重启提示；重启提示主按钮请求立即重启。
+    fn memory_inspect_dialog_click(&mut self, hit: i32): bool {
+        if self.memory_inspect_dialog == MEMORY_DIALOG_NONE {
+            return false
+        }
+        if hit == MEMORY_DIALOG_HIT_CANCEL {
+            return self.close_memory_inspect_dialog()
+        }
+        if hit == MEMORY_DIALOG_HIT_PRIMARY {
+            if self.memory_inspect_dialog == MEMORY_DIALOG_WARNING {
+                let _ = self.memory_inspect_save(false)
+                if self.memory_inspect_active {
+                    self.memory_inspect_dialog = MEMORY_DIALOG_RESTART
+                    self.memory_inspect_dialog_hover = MEMORY_DIALOG_HIT_NONE
+                } else {
+                    let _ = self.close_memory_inspect_dialog()
+                }
+                return true
+            }
+            if self.memory_inspect_dialog == MEMORY_DIALOG_RESTART {
+                self.memory_inspect_dialog = MEMORY_DIALOG_NONE
+                self.memory_inspect_dialog_hover = MEMORY_DIALOG_HIT_NONE
+                self.memory_restart_requested = true
+                return true
+            }
+        }
+        return false
     }
 
     /// 欢迎页可点击动作分发（主题卡、快捷入口、安装 linc 命令、关闭欢迎页）。
@@ -4072,6 +4194,7 @@ impl Editor {
         self.open_project_mode = normalize_open_project_mode(cfg.open_project_mode)
         let um = normalize_ui_mode(cfg.ui_mode)
         self.ui_mode = if um.len() > 0usize { um } else { UI_MODE_SIMPLE }
+        self.memory_inspect = cfg.memory_inspect
         self.show_sidebar = cfg.show_sidebar
         self.sidebar_anim_active = false
         self.sidebar_t = if self.show_sidebar { 1.0f32 } else { 0.0f32 }

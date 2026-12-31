@@ -9328,12 +9328,25 @@ impl Codegen {
              static void lx_alloc_note(void) {\n\
                  if (lx_alloc_stats_check()) __atomic_fetch_add(&lx_alloc_stats_total, 1, __ATOMIC_RELAXED);\n\
              }\n\
+             /* 内存诊断模式（默认关闭）：开启后只做低开销累计计数，供退出报告与后续诊断工具读取；\n\
+                关闭时分配路径仅多一次普通分支判断。 */\n\
+             static int lx_inspect_mode_on = 0;\n\
+             static long long lx_inspect_allocs = 0;\n\
+             static long long lx_inspect_bytes = 0;\n\
+             static int lx_inspect_enable(void) { __atomic_store_n(&lx_inspect_mode_on, 1, __ATOMIC_RELEASE); return 1; }\n\
+             static int lx_inspect_active(void) { return __atomic_load_n(&lx_inspect_mode_on, __ATOMIC_RELAXED); }\n\
+             static inline void lx_inspect_note(size_t n) {\n\
+                 if (lx_inspect_mode_on) {\n\
+                     __atomic_fetch_add(&lx_inspect_allocs, 1, __ATOMIC_RELAXED);\n\
+                     __atomic_fetch_add(&lx_inspect_bytes, (long long)n, __ATOMIC_RELAXED);\n\
+                 }\n\
+             }\n\
              static void *(*lx_alloc_real_malloc)(size_t) = malloc;\n\
              static void *(*lx_alloc_real_calloc)(size_t, size_t) = calloc;\n\
              static void *(*lx_alloc_real_realloc)(void *, size_t) = realloc;\n\
-             static void *lx_alloc_malloc(size_t n) { lx_alloc_note(); return lx_alloc_real_malloc(n); }\n\
-             static void *lx_alloc_calloc(size_t n, size_t sz) { lx_alloc_note(); return lx_alloc_real_calloc(n, sz); }\n\
-             static void *lx_alloc_realloc(void *p, size_t n) { lx_alloc_note(); return lx_alloc_real_realloc(p, n); }\n\
+             static void *lx_alloc_malloc(size_t n) { lx_alloc_note(); lx_inspect_note(n); return lx_alloc_real_malloc(n); }\n\
+             static void *lx_alloc_calloc(size_t n, size_t sz) { lx_alloc_note(); lx_inspect_note(n * sz); return lx_alloc_real_calloc(n, sz); }\n\
+             static void *lx_alloc_realloc(void *p, size_t n) { lx_alloc_note(); lx_inspect_note(n); return lx_alloc_real_realloc(p, n); }\n\
              #define malloc(sz) lx_alloc_malloc(sz)\n\
              #define calloc(n, sz) lx_alloc_calloc((n), (sz))\n\
              #define realloc(p, sz) lx_alloc_realloc((p), (sz))\n\
@@ -14124,6 +14137,12 @@ void lx_gc_collect(void) {
 /* 内存统计只走 stderr、只在 LX_GC_STATS 非空时输出：DESIGN §19.3 的决议是
    "只提供自动 GC"，不向语言层开放手动回收接口，但允许诊断工具。 */
 static void lx_gc_report(void) {
+    if (lx_inspect_active()) {
+        fprintf(stderr, "lx inspect: allocs=%lld bytes=%lld gc_live=%zu gc_committed=%zu gc_peak=%zu gc_runs=%zu\n",
+                __atomic_load_n(&lx_inspect_allocs, __ATOMIC_RELAXED),
+                __atomic_load_n(&lx_inspect_bytes, __ATOMIC_RELAXED),
+                lx_gc_live_count(), lx_gc_committed, lx_gc_peak, lx_gc_runs);
+    }
     if (!getenv("LX_GC_STATS")) return;
     fprintf(stderr, "lx gc: runs=%zu live=%zu committed=%zu freed=%zu peak=%zu threshold=%zu reused=%zu pool=%zu blocked=%zu minor=%zu major=%zu promoted=%zu minor_ns=%zu major_ns=%zu\n",
             lx_gc_runs, lx_gc_live_count(), lx_gc_committed, lx_gc_freed, lx_gc_peak, lx_gc_threshold, lx_gc_reused, lx_gc_pool_bytes, lx_gc_blocked,
@@ -14432,6 +14451,7 @@ static void *lx_gc_alloc_slow(size_t size, int raw) {
    malloc 失败重试仍走 slow）。raw=1 时跳过清零并标记 payload 无指针。 */
 static inline void *lx_gc_alloc_impl(size_t size, int raw) {
     lx_alloc_note();
+    lx_inspect_note(size);
     if (LX_GC_ON) {
         lx_gc_tls *t = &lx_gc_t;
         if (lx_gc_tls_ready && !t->blocking && !lx_gc_mt_load()) {
@@ -44993,6 +45013,25 @@ static void __N___clear(__N__ *m) {
                     }
                 }
                 ("lx_alloc_count()".into(), Some(CTy::I64))
+            }
+            // 内存诊断模式：进程内开启/查询，默认关闭，不影响普通程序路径
+            "inspect_enable" => {
+                if !args.is_empty() {
+                    self.err("LX0210", "`inspect_enable` 不接受参数", span);
+                    for a in args {
+                        let _ = self.expr(a);
+                    }
+                }
+                ("lx_inspect_enable()".into(), Some(CTy::Bool))
+            }
+            "inspect_active" => {
+                if !args.is_empty() {
+                    self.err("LX0210", "`inspect_active` 不接受参数", span);
+                    for a in args {
+                        let _ = self.expr(a);
+                    }
+                }
+                ("lx_inspect_active()".into(), Some(CTy::Bool))
             }
             // §17.5：池归属观测（调试）——当前线程是否是阻塞池 worker
             "on_blocking_pool" => ("lx_on_blocking_pool()".into(), Some(CTy::Bool)),

@@ -1802,3 +1802,12 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **可执行文件发现**：`crates/lx/src/main.rs::run_exe` 为被运行的 LX 程序注入 `LX_BIN=current_exe()`；`builtin_lx_lsp_command()` 依次使用 `$LX_BIN`、`$LX_REPO/target/debug/lx`、`$LX_REPO/target/release/lx`，最后回退 PATH 中 `lx lsp --stdio`，并对路径做 shell 单引号转义。
 - **验证**：`interaction_check` 覆盖默认配置/LX 启用、显式 null/空串关闭、自定义覆盖、`uses_lx_language` 的 `lx.toml`/已打开 `.lx`/非 `.lx` 判定；真实 GUI 启动临时 LX 项目观察到 `target/debug/lx lsp --stdio` 子进程；`lx check packages/linc` 89 passed、`interaction_check=ok`、`cargo test -p lx --test linc lsp` 通过。无头模式仍仅使用显式 `--lsp`，保持既有 CLI 摘要与测试语义。
 
+
+## 150. 2026-12-31 Linc 内存诊断模式与重启能力
+
+- **配置与开关**：设置 → 调试新增「内存诊断模式」开关，持久化到用户配置 `~/.linc/config.json` 的 `memory_inspect`（默认 `false`，非法值报 `memory_inspect must be a boolean`）；`save_memory_inspect_config` 补丁式写回保留其它字段。开关切换后若与当前进程实际状态不同，弹出「立即重启 / 稍后」提示框。
+- **启动与实际态分离**：`main.lx` 在 `Editor::new` 前读取配置并调用 LX 运行时内建 `inspect_enable()`，返回值写入 `ed.memory_inspect_active`；`ed.memory_inspect` 保存配置期望值。仅 `memory_inspect_active` 为真时右上角设置按钮左侧显示警告图标，保证“刚改配置未重启”不显示、运行中关闭未重启仍保留提示；切换项目窗口时保留 `memory_inspect_active`。
+- **警告图标与弹窗**：`view/layout.lx` 新增 `top_debug_warn_visible` / `top_debug_warn_left(ed, width)` / `top_debug_warn_hit`，按当前界面模式按钮宽度定位并在设置按钮左侧占一格；运行按钮 `top_run_left_ed` 与 HUD 避让 `top_hud_right` 同步计入警告位。hover 显示性能影响 tooltip（`CHROME_HOVER_DEBUG_WARN = 9`）；点击弹出 440×176 说明框，可关闭诊断模式并转入重启提示，模态期间吞掉底层鼠标/键盘/IME/滚轮事件。
+- **运行时诊断计数**：LX 运行时新增内建 `inspect_enable(): bool` / `inspect_active(): bool`（默认关闭）；开启后对 `malloc/calloc/realloc` 与 GC 分配路径做原子累计（次数与字节数），进程退出时向 stderr 输出一行 `lx inspect: allocs=... bytes=... gc_live=... gc_committed=... gc_peak=... gc_runs=...`。当前仅提供分配计数与 GC 汇总，按对象类型枚举堆与线程栈扫描为后续扩展。
+- **Linc 重启**：`lxpf::process::proc_restart_self(argv)` 通过 `fork` 子进程 `setsid` + `execv` 当前可执行文件和原用户参数启动新进程，返回新 pid（失败 -1 并写 `proc_last_error`）；Linc 正常退出路径写会话/备份并清理终端/插件/LSP 后置 sentinel `__LINC_RESTART__`，主入口据此调用 `proc_restart_self` 并结束旧窗口。
+- **回归**：`interaction_check::check_memory_inspect_mode` 覆盖配置解析与补丁式写回、调试页几何与命中、重启提示、警告弹窗动作、HUD 让位、开关/关闭状态机与弹窗渲染；同步 `docs/tutorial/22.reference.md`、`packages/linc/README.md`、`PROGRESS.md`、`.agents/TASKS.md`。

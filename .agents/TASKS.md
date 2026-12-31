@@ -15,6 +15,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| Linc 内存诊断模式与重启：设置 → 调试「内存诊断模式」开关持久化到用户配置 `memory_inspect`，切换后重启提示（立即重启/稍后）；启动时读取配置调用 LX 内建 `inspect_enable()`，仅实际启用时右上角显示警告图标（hover 提示性能影响，点击弹窗可关闭并重启）；新增 `lxpf::process::proc_restart_self` 重启进程，运行时内建 `inspect_enable/inspect_active` 累计分配并在退出输出摘要；`interaction_check::check_memory_inspect_mode` 覆盖配置/命中/弹窗/HUD 让位/渲染 | wangmingfa | `feat/linc-memory-inspect-restart` | 12-31 | 本提交 |
 | LX 作为 Linc 内置语言能力：Config.lsp_set 区分未配置/显式关闭；GUI 对 lx.toml/.lx 项目自动启动内置 lx lsp --stdio；run_exe 注入 LX_BIN；项目切换重算 LSP；interaction_check + 真实 GUI 验证；同步 Winc §148 / README / PROGRESS 448 | wangmingfa | main | 12-30 | 本提交 |
 | FPS HUD 左右内边距不一致：mono 普通文本固有宽度计入绘制期 +1px 字素间距，hud_pill_size/hud_pill_w 用 text_width_spaced(...,1.0)；hud_demo 断言文本宽度与胶囊左右对称；同步设计稿 §7.217 / Winc §147 / README / PROGRESS 447 | wangmingfa | main | 12-30 | 本提交 |
 | Go to File：EVENT_RESIZE 尺寸变化时自动 close_palette()；占位空槽位不再渲染默认文件图标；仅 Go to File 面板去掉外阴影；interaction_check 空槽位像素断言 + QuickOpen 无头截图；同步设计稿 §7.216 / Winc §145 / README / PROGRESS 446 | wangmingfa | main | 12-30 | 本提交 |

@@ -14,6 +14,11 @@ use @config::load_config_file
 use @config::resolve_lsp_command
 use @config::load_user_config
 use @open_project::open_project_dialog_hit_at
+use @memory_inspect::MEMORY_DIALOG_NONE
+use @memory_inspect::MEMORY_DIALOG_RESTART
+use @memory_inspect::MEMORY_DIALOG_HIT_CANCEL
+use @memory_inspect::MEMORY_DIALOG_HIT_PRIMARY
+use @memory_inspect::memory_dialog_hit_at
 use @open_project::OPEN_PROJECT_HIT_CANCEL
 use @open_project::OPEN_PROJECT_HIT_NEW_WINDOW
 use @open_project::OPEN_PROJECT_HIT_THIS_WINDOW
@@ -79,6 +84,7 @@ use @settings::settings_font_menu_rect
 use @settings::settings_nav_item_at
 use @settings::SETTINGS_PAGE_DEBUG
 use @settings::settings_debug_row_at
+use @settings::settings_debug_memory_row_at
 use @settings::SETTINGS_PAGE_KEYS
 use @selection::Position
 use @recent::recent_workspaces_touch
@@ -181,6 +187,7 @@ use @view::chrome::status::status_hover_at_ed
 use @view::chrome::status::STATUS_HOVER_NONE
 use @view::layout::top_settings_hit_ed
 use @view::layout::top_run_hit_ed
+use @view::layout::top_debug_warn_hit
 use @view::layout::top_run_hit
 use @view::layout::hud_hit_at
 use @view::layout::hud_screen_x
@@ -743,6 +750,7 @@ fn linc_switch_project_window(st: &mut LincState, root: str): bool {
         }
     }
     let _ = ed.apply_config(&cfg)
+    ed.memory_inspect_active = st.ed.memory_inspect_active
     ed.refresh_tree()
     let mut restored = false
     if data_dir.len() > 0usize {
@@ -780,6 +788,18 @@ fn linc_finish_quit(st: &mut LincState): bool {
     if ok {
         st.ed.cancel_async_jobs()
         g_final_status = st.ed.status
+        linc_shutdown(&mut * st)
+        return true
+    }
+    return false
+}
+
+/// 处理「立即重启」：先按正常退出写会话/备份，再让主入口启动新进程并结束当前窗口。
+fn linc_finish_restart(st: &mut LincState): bool {
+    let ok = handle_quit_request(&mut g_quit_state, &mut st.ed)
+    if ok {
+        st.ed.cancel_async_jobs()
+        g_final_status = "__LINC_RESTART__"
         linc_shutdown(&mut * st)
         return true
     }
@@ -1231,8 +1251,8 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         } else if closed_menu {
             render_needed = true
         }
-    } else if kind == EVENT_IME && st.ed.open_project_dialog_open {
-        // 打开项目确认框为模态：吞掉输入法事件，不落到底层编辑区。
+    } else if kind == EVENT_IME && (st.ed.open_project_dialog_open || st.ed.memory_inspect_dialog != MEMORY_DIALOG_NONE) {
+        // 打开项目确认框 / 内存诊断弹窗为模态：吞掉输入法事件，不落到底层编辑区。
     } else if kind == EVENT_IME {
         let preedit = ev.preedit
         let commit = ev.commit
@@ -1247,7 +1267,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
         if !ime_term_focused && !st.ed.is_palette_open() && !st.ed.settings_open && !st.ed.open_project_dialog_open && !st.ed.tab_menu.open && !st.ed.editor_menu.open && !st.ed.global_menu.open && !st.ed.git_log_filter_focus && !st.ed.scm_commit.focused && !find_input_focused && !st.ed.find_files.open {
             st.ed.editor_focused = true
         }
-        let ime_changed = if st.ed.open_project_dialog_open || st.ed.settings_open || st.ed.tab_menu.open || st.ed.editor_menu.open {
+        let ime_changed = if st.ed.open_project_dialog_open || st.ed.memory_inspect_dialog != MEMORY_DIALOG_NONE || st.ed.settings_open || st.ed.tab_menu.open || st.ed.editor_menu.open {
             false
         } else if st.ed.find_files.open {
             let mut did = false
@@ -1289,6 +1309,26 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             st.ed.apply_ime(preedit, commit, cursor)
         }
         if ime_changed {
+            render_needed = true
+        }
+    } else if kind == EVENT_KEY && st.ed.memory_inspect_dialog != MEMORY_DIALOG_NONE {
+        let code = ev.key
+        let mods = ev.modifiers
+        let plain = (mods & (MOD_CMD | MOD_CTRL | MOD_ALT)) == 0
+        let mut changed = false
+        if code == 53 {
+            changed = st.ed.close_memory_inspect_dialog()
+        } else if plain && (code == 36 || code == 13) {
+            changed = st.ed.memory_inspect_dialog_click(MEMORY_DIALOG_HIT_PRIMARY)
+            let want_restart = st.ed.memory_restart_requested
+            if want_restart {
+                st.ed.memory_restart_requested = false
+                if linc_finish_restart(&mut * st) {
+                    quit_now = true
+                }
+            }
+        }
+        if changed {
             render_needed = true
         }
     } else if kind == EVENT_KEY && st.ed.open_project_dialog_open {
@@ -1426,6 +1466,35 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             st.hud_dragging = false
         }
         if hud_changed {
+            render_needed = true
+        }
+    } else if kind == EVENT_MOUSE && st.ed.memory_inspect_dialog != MEMORY_DIALOG_NONE {
+        let mkind = ev.mouse_kind
+        let button = ev.mouse_button
+        let mx = ev.mouse_x
+        let my = ev.mouse_y
+        let ww = st.cur_w as f32
+        let wh = st.cur_h as f32
+        let hit = memory_dialog_hit_at(ww, wh, mx, my)
+        let mut changed = false
+        if mkind == MOUSE_MOVE {
+            if st.ed.set_memory_inspect_dialog_hover(hit) {
+                changed = true
+            }
+        } else if mkind == MOUSE_DOWN && button == MOUSE_BUTTON_LEFT {
+            let clicked = st.ed.memory_inspect_dialog_click(hit)
+            if clicked {
+                changed = true
+                let want_restart = st.ed.memory_restart_requested
+                if want_restart {
+                    st.ed.memory_restart_requested = false
+                    if linc_finish_restart(&mut * st) {
+                        quit_now = true
+                    }
+                }
+            }
+        }
+        if changed {
             render_needed = true
         }
     } else if kind == EVENT_MOUSE && st.ed.open_project_dialog_open {
@@ -1568,9 +1637,12 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 }
                 if st.ed.settings_page == SETTINGS_PAGE_DEBUG {
                     let mut hover = 0i32
-                    let over_hud_row = settings_debug_row_at(mx, my, ww, wh, 0.0f32)
+                    let over_hud_row = settings_debug_row_at(mx, my, ww, wh, st.ed.settings_scroll)
+                    let over_mem_row = settings_debug_memory_row_at(mx, my, ww, wh, st.ed.settings_scroll)
                     if over_hud_row {
                         hover = 1i32
+                    } else if over_mem_row {
+                        hover = 2i32
                     }
                     if st.ed.settings_hover_control != hover {
                         st.ed.settings_hover_control = hover
@@ -1695,11 +1767,17 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                             }
                         }
                         if st.ed.settings_page == SETTINGS_PAGE_DEBUG {
-                            let over_hud_row = settings_debug_row_at(mx, my, ww, wh, 0.0f32)
+                            let over_hud_row = settings_debug_row_at(mx, my, ww, wh, st.ed.settings_scroll)
+                            let over_mem_row = settings_debug_memory_row_at(mx, my, ww, wh, st.ed.settings_scroll)
                             if over_hud_row {
                                 let toggled = st.ed.toggle_hud_visible()
                                 if toggled {
                                     st.hud_dragging = false
+                                    changed = true
+                                }
+                            } else if over_mem_row {
+                                let toggled_mem = st.ed.memory_inspect_toggle()
+                                if toggled_mem {
                                     changed = true
                                 }
                             } else if st.ed.settings_hover_control != 0i32 {
@@ -2004,6 +2082,7 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             }
             let down_git_status = status_git_log_hit(&st.ed, mx, my, cur_w as f32, cur_h as f32)
             let down_term_status = status_terminal_hit_ed(&st.ed, mx, my, cur_w as f32, cur_h as f32)
+            let down_top_warn = top_debug_warn_hit(&st.ed, mx, my, cur_w as f32)
             let down_top_settings = top_settings_hit_ed(&st.ed, mx, my, cur_w as f32)
             let down_top_run = top_run_hit_ed(&st.ed, mx, my, cur_w as f32)
             let down_term_visible = terminal_is_visible(&st.ed)
@@ -2011,7 +2090,12 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
             if !st.ed.settings_open && !st.ed.is_palette_open() && !st.ed.global_menu.open && !st.ed.tab_menu.open && !st.ed.editor_menu.open {
                 down_gap = island_gap_kind(&st.ed, mx, my, cur_w as f32, cur_h as f32)
             }
-            if down_top_settings {
+            if down_top_warn {
+                st.dragging = false
+                if st.ed.memory_inspect_warning_open() {
+                    changed = true
+                }
+            } else if down_top_settings {
                 st.dragging = false
                 let _ = st.ed.dispatch_action("settings")
                 changed = true
@@ -3015,6 +3099,8 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 render_needed = true
             }
         }
+    } else if kind == EVENT_SCROLL && st.ed.memory_inspect_dialog != MEMORY_DIALOG_NONE {
+        // 内存诊断弹窗为模态：吞掉滚轮事件。
     } else if kind == EVENT_SCROLL && st.ed.open_project_dialog_open {
         // 打开项目确认框为模态：吞掉滚轮事件。
     } else if kind == EVENT_SCROLL && st.ed.settings_open {

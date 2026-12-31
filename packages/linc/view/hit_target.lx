@@ -8,6 +8,7 @@ pub copy enum HitTarget {
     None,
     GlobalProject,
     GlobalBranch,
+    TopDebugWarn,
     TopRun,
     TopSettings,
     SidebarToggle,

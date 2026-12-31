@@ -42,6 +42,7 @@ use @view::layout::preview_pane_width
 use @view::layout::sidebar_items_top
 use @view::layout::sidebar_progress
 use @view::layout::terminal_is_visible
+use @view::layout::top_debug_warn_hit
 use @view::layout::top_run_hit
 use @view::layout::top_settings_hit_ed
 use @view::layout::top_run_hit_ed
@@ -217,6 +218,9 @@ pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window
         }
         if global_chip == 2i32 {
             return HitTarget::GlobalBranch
+        }
+        if top_debug_warn_hit(ed, x, y, window_width) {
+            return HitTarget::TopDebugWarn
         }
         if top_settings_hit_ed(ed, x, y, window_width) {
             return HitTarget::TopSettings

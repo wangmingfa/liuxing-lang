@@ -17,6 +17,7 @@ use linc::config::CONFIG_REL_PATH
 use linc::config::save_theme_config
 use linc::config::save_open_project_mode_config
 use linc::config::save_ui_mode_config
+use linc::config::save_memory_inspect_config
 use linc::config::save_welcome_version_config
 use linc::cli_install::install_cli_rc_path
 use linc::cli_install::install_cli_script
@@ -286,6 +287,16 @@ use linc::settings::SETTINGS_DEBUG_CONTENT_H
 use linc::settings::SETTINGS_PAGE_APPEARANCE
 use linc::settings::SETTINGS_PAGE_DEBUG
 use linc::settings::settings_debug_row_rect
+use linc::settings::settings_debug_memory_row_at
+use linc::settings::settings_debug_memory_row_rect
+use linc::memory_inspect::MEMORY_DIALOG_NONE
+use linc::memory_inspect::MEMORY_DIALOG_RESTART
+use linc::memory_inspect::MEMORY_DIALOG_WARNING
+use linc::memory_inspect::MEMORY_DIALOG_HIT_PRIMARY
+use linc::memory_inspect::MEMORY_DIALOG_HIT_CANCEL
+use linc::memory_inspect::memory_dialog_hit_at
+use linc::memory_inspect::memory_dialog_primary_rect
+use linc::memory_inspect::memory_dialog_cancel_rect
 use linc::settings::SETTINGS_PAGE_KEYS
 use linc::settings::settings_page_title
 use linc::settings::settings_page_icon
@@ -582,6 +593,8 @@ use linc::view::chrome::status::STATUS_SIDE_PAD
 use linc::view::chrome::status::status_terminal_hit
 use linc::view::layout::top_settings_hit
 use linc::view::layout::top_settings_left
+use linc::view::layout::top_debug_warn_hit
+use linc::view::layout::top_debug_warn_left
 use linc::view::layout::top_run_hit
 use linc::view::layout::top_run_left
 use linc::view::layout::top_run_visible
@@ -596,6 +609,7 @@ use linc::view::layout::TOP_ACTION_MARGIN
 use linc::view::layout::TOP_ACTION_GAP
 use linc::lxui::hud::HUD_HEIGHT
 use linc::editor::run_kind_for_path
+use linc::view::chrome::controls::CHROME_HOVER_DEBUG_WARN
 use linc::view::chrome::controls::CHROME_HOVER_RUN
 use linc::view::chrome::controls::CHROME_HOVER_SETTINGS
 use linc::view::chrome::controls::chrome_hover_at_window
@@ -3316,7 +3330,7 @@ fn check_theme_config() {
 
     // Editor：应用配置、主题命令、快捷键循环与非法主题不改状态。
     let mut ed = Editor::new(".")
-    let cfg = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", lsp_set: false, format_on_save: true, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32, open_project_mode: "ask", ui_mode: "simple" }
+    let cfg = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", lsp_set: false, format_on_save: true, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32, open_project_mode: "ask", ui_mode: "simple", memory_inspect: false }
     assert(ed.apply_config(&cfg))
     assert(ed.theme_name == THEME_LIGHT && !ed.show_sidebar && ed.format_on_save)
     assert(ed.cycle_theme())
@@ -3332,7 +3346,7 @@ fn check_theme_config() {
     assert(handle_key_event(&mut ed, 17, false, false, true, true, ""))
     assert(ed.theme_name == THEME_DARK)
     // 非法配置：应用侧栏但主题保持旧值，并记录错误。
-    let bad_cfg = Config { theme: "bogus", show_sidebar: true, lsp: "", lsp_set: false, format_on_save: false, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32, open_project_mode: "ask", ui_mode: "simple" }
+    let bad_cfg = Config { theme: "bogus", show_sidebar: true, lsp: "", lsp_set: false, format_on_save: false, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32, open_project_mode: "ask", ui_mode: "simple", memory_inspect: false }
     assert(!ed.apply_config(&bad_cfg))
     assert(ed.theme_name == THEME_DARK && ed.show_sidebar && ed.status.contains("Unknown theme"))
 
@@ -3346,7 +3360,7 @@ fn check_theme_config() {
     // 视图：隐藏侧栏后编辑区原点左移，命中测试与坐标换算跟随。
     let mut ed2 = Editor::new(".")
     let _ = ed2.open_text("/tmp/theme_view.lx", "abcdef")
-    let cfg2 = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", lsp_set: false, format_on_save: false, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32, open_project_mode: "ask", ui_mode: "simple" }
+    let cfg2 = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", lsp_set: false, format_on_save: false, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32, open_project_mode: "ask", ui_mode: "simple", memory_inspect: false }
     assert(ed2.apply_config(&cfg2))
     let line_y = lines_top() + LINE_HEIGHT * 0.5f32
     let line_x = editor_origin_x(&ed2) + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 2.0f32 + 1.0f32
@@ -3531,7 +3545,7 @@ fn check_keymap_table() {
     ov_ed.push(("close", "none"))
     ov_ed.push(("copy", "mod+shift+c"))
     ov_ed.push(("theme_light", "mod+1"))
-    let kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", lsp_set: false, format_on_save: false, keymap_scheme: "linc", keymap: ov_ed, vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32, open_project_mode: "ask", ui_mode: "simple" }
+    let kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", lsp_set: false, format_on_save: false, keymap_scheme: "linc", keymap: ov_ed, vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32, open_project_mode: "ask", ui_mode: "simple", memory_inspect: false }
     assert(ed.apply_config(&kcfg))
     assert(ed.action_hint("save") == "⌥⌘S" && ed.action_hint("close").len() == 0)
     assert(ed.action_hint("copy") == "⇧⌘C" && ed.action_hint("theme_light") == "⌘1")
@@ -3547,7 +3561,7 @@ fn check_keymap_table() {
     assert(handle_key_event(&mut ed, 18, false, false, false, true, "1"))
     assert(ed.theme_name == THEME_LIGHT)
     // 非法覆盖不修改已有键位表。
-    let mut bad_kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", lsp_set: false, format_on_save: false, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32, open_project_mode: "ask", ui_mode: "simple" }
+    let mut bad_kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", lsp_set: false, format_on_save: false, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32, open_project_mode: "ask", ui_mode: "simple", memory_inspect: false }
     bad_kcfg.keymap.push(("save", "mod+p"))
     assert(!ed.apply_config(&bad_kcfg))
     assert(ed.status.contains("Keymap error"))
@@ -10423,6 +10437,85 @@ fn check_open_project_dialog() {
     assert(ed.global_menu_execute(GLOBAL_MENU_ACT_RECENT_BASE))
     assert(!ed.open_project_dialog_open && ed.open_project_pending_this.len() == 0usize)
     let _ = run_shell("rm -f '" + pcfg_path + "'; rmdir '" + root_a + "' '" + root_b + "' 2>/dev/null; echo __LINC_EXIT__$?") or { let _ = e; panic("unexpected error") }
+}
+
+fn check_memory_inspect_mode() {
+    // 配置解析与持久化：memory_inspect 默认关闭，非法类型报错，写入保留其它字段。
+    let def = default_config()
+    assert(!def.memory_inspect)
+    let on_cfg = parse_config("{\"memory_inspect\":true}") or { let _ = e; panic("unexpected error") }
+    assert(on_cfg.memory_inspect)
+    let _ = parse_config("{\"memory_inspect\":1}") or { assert(e.contains("memory_inspect must be a boolean")); return }
+
+    let cfg_path = "/tmp/linc_memory_inspect_cfg.json"
+    let _ = write_text(cfg_path, "{\"theme\":\"Dark\"}\n") or { let _ = e; panic("unexpected error") }
+    let saved_ok = save_memory_inspect_config(cfg_path, true) or { let _ = e; false }
+    assert(saved_ok)
+    let saved = load_config_file(cfg_path) or { let _ = e; panic("unexpected error") }
+    assert(saved.memory_inspect && saved.theme == THEME_DARK)
+    let saved_off_ok = save_memory_inspect_config(cfg_path, false) or { let _ = e; false }
+    assert(saved_off_ok)
+    let saved_off = load_config_file(cfg_path) or { let _ = e; panic("unexpected error") }
+    assert(!saved_off.memory_inspect && saved_off.theme == THEME_DARK)
+
+    // 调试页两行不重叠，内存诊断行可命中。
+    let ww = 960.0f32
+    let wh = 600.0f32
+    let mem_rect = settings_debug_memory_row_rect(ww, wh, 0.0f32)
+    let mem_x = mem_rect.x + mem_rect.w * 0.5f32
+    let mem_y = mem_rect.y + mem_rect.h * 0.5f32
+    assert(settings_debug_memory_row_at(mem_x, mem_y, ww, wh, 0.0f32))
+    let hud_rect = settings_debug_row_rect(ww, wh, 0.0f32)
+    assert(!settings_debug_memory_row_at(hud_rect.x + hud_rect.w * 0.5f32, hud_rect.y + hud_rect.h * 0.5f32, ww, wh, 0.0f32))
+
+    // 设置页切换开关：保存配置并弹出重启提示；主按钮请求重启。
+    let mut ed = Editor::new(".")
+    ed.config_file = cfg_path
+    assert(ed.open_settings())
+    assert(ed.settings_set_page(SETTINGS_PAGE_DEBUG))
+    assert(!ed.memory_inspect && !ed.memory_inspect_active)
+    assert(ed.memory_inspect_toggle())
+    assert(ed.memory_inspect && ed.memory_inspect_dialog == MEMORY_DIALOG_RESTART)
+    let after_toggle = load_config_file(cfg_path) or { let _ = e; panic("unexpected error") }
+    assert(after_toggle.memory_inspect)
+    assert(ed.memory_inspect_dialog_click(MEMORY_DIALOG_HIT_CANCEL))
+    assert(ed.memory_inspect_dialog == MEMORY_DIALOG_NONE && !ed.memory_restart_requested)
+    assert(ed.memory_inspect_toggle())
+    assert(ed.memory_inspect_dialog == MEMORY_DIALOG_RESTART)
+    assert(ed.memory_inspect_dialog_click(MEMORY_DIALOG_HIT_PRIMARY))
+    assert(ed.memory_restart_requested && ed.memory_inspect_dialog == MEMORY_DIALOG_NONE)
+    ed.memory_restart_requested = false
+    assert(ed.memory_inspect_toggle())
+    assert(!ed.memory_inspect)
+
+    // 以诊断模式启动：右上角出现警告图标，hover 命中警告区，且 HUD 让出位置。
+    ed.memory_inspect = true
+    ed.memory_inspect_active = true
+    let warn_x = top_debug_warn_left(&ed, ww) + TOP_ACTION_SIZE * 0.5f32
+    let top_y = TOP_ACTION_TOP + TOP_ACTION_SIZE * 0.5f32
+    assert(top_debug_warn_hit(&ed, warn_x, top_y, ww))
+    assert(chrome_hover_at_window(&ed, warn_x, top_y, ww) == CHROME_HOVER_DEBUG_WARN)
+    assert(top_hud_right(&ed) == TOP_ACTION_MARGIN + TOP_ACTION_SIZE + TOP_ACTION_GAP + TOP_ACTION_SIZE + TOP_ACTION_GAP)
+    // 点击警告图标弹窗：主按钮关闭配置并转入重启提示，当前进程仍保持 active。
+    assert(ed.memory_inspect_warning_open())
+    assert(ed.memory_inspect_dialog == MEMORY_DIALOG_WARNING)
+    let _modal_frame = render_frame(&ed, ww, wh, 1.0f32)
+    let pr = memory_dialog_primary_rect(ww, wh)
+    assert(memory_dialog_hit_at(ww, wh, pr.x + pr.w * 0.5f32, pr.y + pr.h * 0.5f32) == MEMORY_DIALOG_HIT_PRIMARY)
+    assert(ed.memory_inspect_dialog_click(MEMORY_DIALOG_HIT_PRIMARY))
+    assert(!ed.memory_inspect && ed.memory_inspect_active && ed.memory_inspect_dialog == MEMORY_DIALOG_RESTART)
+    let after_close = load_config_file(cfg_path) or { let _ = e; panic("unexpected error") }
+    assert(!after_close.memory_inspect)
+    let cr = memory_dialog_cancel_rect(ww, wh)
+    assert(memory_dialog_hit_at(ww, wh, cr.x + cr.w * 0.5f32, cr.y + cr.h * 0.5f32) == MEMORY_DIALOG_HIT_CANCEL)
+    assert(ed.memory_inspect_dialog_click(MEMORY_DIALOG_HIT_CANCEL))
+    assert(ed.memory_inspect_dialog == MEMORY_DIALOG_NONE)
+    assert(top_debug_warn_hit(&ed, warn_x, top_y, ww))
+    // 重启后 active 跟随配置：警告图标消失。
+    ed.memory_inspect_active = false
+    assert(!top_debug_warn_hit(&ed, warn_x, top_y, ww))
+    assert(top_hud_right(&ed) == TOP_ACTION_MARGIN + TOP_ACTION_SIZE + TOP_ACTION_GAP)
+    let _ = run_shell("rm -f '" + cfg_path + "'; echo __LINC_EXIT__$?") or { let _ = e; panic("unexpected error") }
 }
 
 fn main() {

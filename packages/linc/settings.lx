@@ -62,10 +62,12 @@ pub const SETTINGS_PAGE_KEYS: i32 = 1i32
 pub const SETTINGS_PAGE_DEBUG: i32 = 2i32
 pub const SETTINGS_PAGE_COUNT: i32 = 3i32
 
-/// 调试页布局：顶部 12pt + 分组标题 26pt + HUD 行 54pt + 底部 24pt。
+/// 调试页布局：两组设置（HUD / 内存诊断），每组标题 26pt + 行 54pt，组间留 12pt。
 pub const SETTINGS_DEBUG_ROW_H: f32 = 54.0f32
 pub const SETTINGS_DEBUG_GROUP_Y: f32 = 38.0f32
-pub const SETTINGS_DEBUG_CONTENT_H: f32 = 116.0f32
+pub const SETTINGS_DEBUG_MEMORY_TITLE_Y: f32 = 104.0f32
+pub const SETTINGS_DEBUG_MEMORY_ROW_Y: f32 = 130.0f32
+pub const SETTINGS_DEBUG_CONTENT_H: f32 = 208.0f32
 
 /// Winc Appearance 页几何常量（对齐 winc-layout/settings.rs、controls.rs）。
 pub const SETTINGS_APP_ROW_H: f32 = 40.0f32
@@ -526,6 +528,23 @@ pub fn settings_debug_row_rect(window_width: f32, window_height: f32, scroll: f3
 /// 调试页 HUD 行命中（纯几何，不持有 Editor 借用；窗口坐标）。
 pub fn settings_debug_row_at(x: f32, y: f32, window_width: f32, window_height: f32, scroll: f32): bool {
     let row = settings_debug_row_rect(window_width, window_height, scroll)
+    return settings_rect_contains(&row, x, y)
+}
+
+/// 调试页内存诊断行矩形（整行可点击切换，窗口坐标，含滚动偏移）。
+pub fn settings_debug_memory_row_rect(window_width: f32, window_height: f32, scroll: f32): SettingsRect {
+    let list = settings_list_rect(window_width, window_height)
+    let sc = settings_clamp_scroll_for(SETTINGS_PAGE_DEBUG, scroll, window_height)
+    let mut w = list.w - SETTINGS_PAD * 2.0f32
+    if w < 0.0f32 {
+        w = 0.0f32
+    }
+    return SettingsRect { x: list.x + SETTINGS_PAD, y: list.y + SETTINGS_DEBUG_MEMORY_ROW_Y - sc, w: w, h: SETTINGS_DEBUG_ROW_H }
+}
+
+/// 调试页内存诊断行命中（纯几何）。
+pub fn settings_debug_memory_row_at(x: f32, y: f32, window_width: f32, window_height: f32, scroll: f32): bool {
+    let row = settings_debug_memory_row_rect(window_width, window_height, scroll)
     return settings_rect_contains(&row, x, y)
 }
 

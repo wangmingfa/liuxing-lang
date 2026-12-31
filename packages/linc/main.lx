@@ -33,6 +33,8 @@ use @terminal_panel::terminal_panel_title
 use @terminal_panel::terminal_panel_write_text
 use @vim::vim_feed_text
 use @vim_state::vim_mode_name
+use lxpf::process::proc_last_error
+use lxpf::process::proc_restart_self
 use @search::count_matches
 use @session::session_data_dir
 use @session::session_restore
@@ -653,6 +655,10 @@ fn main() {
         cfg.lsp_set = true
     }
     log("配置加载完成 theme=" + cfg.theme)
+    let mut inspect_started = false
+    if cfg.memory_inspect {
+        inspect_started = inspect_enable()
+    }
     let mut ed = Editor::new(root)
     if config_arg.len() > 0 {
         ed.config_file = config_arg
@@ -660,6 +666,7 @@ fn main() {
         ed.config_file = config_path()
     }
     let _ = ed.apply_config(&cfg)
+    ed.memory_inspect_active = inspect_started
     log("编辑器初始化完成")
     if ssh_prog_arg.len() > 0 {
         ed.remote.ssh_program = ssh_prog_arg
@@ -759,6 +766,15 @@ fn main() {
         let status = @app::run_window(ed, width as i32, height as i32, x, y, resolved_lsp, remote_arg, terminal_arg)
         log("窗口循环返回")
         if status == "__LINC_HOT_BOOT__" {
+            return
+        }
+        if status == "__LINC_RESTART__" {
+            let pid = proc_restart_self(argv)
+            if pid > 0i64 {
+                log("已启动新进程，当前 Linc 退出")
+                return
+            }
+            println("restart_error=" + proc_last_error())
             return
         }
         println("linc=" + @lib::version())

@@ -15826,6 +15826,15 @@ impl Checker {
                         err: Eff::Pure,
                     };
                 }
+                // 内存诊断模式：进程内开启/查询（默认关闭）
+                "inspect_enable" | "inspect_active" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![],
+                        ret: Box::new(Ty::Bool),
+                        err: Eff::Pure,
+                    };
+                }
                 // §17.20：计时器观测（调试用）——当前已注册、尚未触发或取消的计时器数。
                 "pending_timers" => {
                     return Ty::Fn {

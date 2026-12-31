@@ -232,6 +232,16 @@ static BUILTIN_GLOBALS: &[BuiltinRow] = &[
         doc: "累计分配次数（需 `LX_ALLOC_STATS=1` 开启计数；未开启返回 -1；稳定帧零分配验收用）。",
     },
     BuiltinRow {
+        name: "inspect_enable",
+        sig: "inspect_enable(): bool",
+        doc: "开启当前进程的内存诊断模式：分配路径累计次数/字节并在进程退出时向 stderr 输出诊断摘要；默认关闭。",
+    },
+    BuiltinRow {
+        name: "inspect_active",
+        sig: "inspect_active(): bool",
+        doc: "当前进程是否已开启内存诊断模式。",
+    },
+    BuiltinRow {
         name: "pending_timers",
         sig: "pending_timers(): usize",
         doc: "运行时尚未触发的定时器数（调试用）。",
