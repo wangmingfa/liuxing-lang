@@ -39,6 +39,7 @@ use lxui::dsl::span
 use lxui::dsl::tabs
 use lxui::dsl::text
 use lxui::dsl::transition
+use lxui::style::Style
 use lxui::theme::Theme
 use lxui::widget::TextSpan
 use lxui::widget::Widget
@@ -99,6 +100,12 @@ fn preview_line_widget(line: PreviewLine, theme: &Theme): Widget {
     } else if kind != PREVIEW_LINE_NORMAL {
         color = theme.foreground
     }
+    let fs = ui_text_size(size)
+    // 普通行直接构造 Text 节点，避免滚动时逐行构建富文本 span 列表的开销；
+    // 标题/引用等需要字重或斜体的行仍走 rich-spans 保持既有排版效果。
+    if !bold && !italic {
+        return Widget::text(Style::default(), line.text, fs, color)
+    }
     let mut spans: Vec<TextSpan> = Vec::new()
     let frag = ui`
         <span text="${line.text}" color="${color}" bold="${bold}" italic="${italic}"/>
@@ -106,7 +113,6 @@ fn preview_line_widget(line: PreviewLine, theme: &Theme): Widget {
     for sp in frag {
         spans.push(sp)
     }
-    let fs = ui_text_size(size)
     return single(ui`
         <rich-spans size="${fs}" wrap="false">...${spans}</rich-spans>
     `)

@@ -75,6 +75,7 @@ use @scroll::GLIDE_TARGET_NONE
 use @scroll::GLIDE_TARGET_SIDEBAR
 use @scroll::GLIDE_TARGET_EDITOR
 use @scroll::GLIDE_TARGET_EDITOR_H
+use @scroll::GLIDE_TARGET_PREVIEW
 use @scroll::ScrollAccumulator
 use @find_files::FF_ROW_H
 use @tab_bar::TAB_MENU_ROW_H
@@ -608,6 +609,14 @@ fn apply_glide_px(ed: &mut Editor, acc: &mut ScrollAccumulator, target: i32, del
     if target == GLIDE_TARGET_EDITOR_H {
         let h_max = editor_h_max_scroll(ed, cur_w as f32)
         return ed.scroll_horizontal_by(step as i64, h_max)
+    }
+    if target == GLIDE_TARGET_PREVIEW {
+        let pv_h = preview_body_height(ed, cur_h as f32)
+        let moved = ed.scroll_preview_by_px(delta_px, pv_h)
+        if moved {
+            let _ = ed.sync_editor_from_preview_scroll()
+        }
+        return moved
     }
     return false
 }
@@ -3359,8 +3368,8 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 st.h_scroll_acc = 0.0f32
             }
         }
-        if !precise && glide_target == GLIDE_TARGET_NONE && (wheel_region == WHEEL_REGION_SIDEBAR || wheel_region == WHEEL_REGION_EDITOR) && v_delta_px != 0.0f32 {
-            glide_target = if wheel_region == WHEEL_REGION_SIDEBAR { GLIDE_TARGET_SIDEBAR } else { GLIDE_TARGET_EDITOR }
+        if !precise && glide_target == GLIDE_TARGET_NONE && (wheel_region == WHEEL_REGION_SIDEBAR || wheel_region == WHEEL_REGION_EDITOR || wheel_region == WHEEL_REGION_PREVIEW) && v_delta_px != 0.0f32 {
+            glide_target = if wheel_region == WHEEL_REGION_SIDEBAR { GLIDE_TARGET_SIDEBAR } else if wheel_region == WHEEL_REGION_PREVIEW { GLIDE_TARGET_PREVIEW } else { GLIDE_TARGET_EDITOR }
             glide_delta_px = v_delta_px
         }
         let mut term_lines = 0i32

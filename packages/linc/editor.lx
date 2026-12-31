@@ -2302,10 +2302,59 @@ impl Editor {
         return out
     }
 
+    /// 把当前活动文档的预览视图状态写回文档，供切换标签/关闭标签后恢复。
+    fn store_active_preview_mode(&mut self) {
+        if self.workspace.active >= self.docs.len() {
+            return
+        }
+        let mut mode = 1i32
+        if !self.preview_visible {
+            mode = 0i32
+        } else if self.preview_only {
+            mode = 2i32
+        }
+        self.docs[self.workspace.active].preview_mode = mode
+    }
+
+    /// 根据目标文档保存的预览模式恢复编辑器预览状态。
+    fn apply_doc_preview_mode(&mut self, idx: usize) {
+        if idx >= self.docs.len() {
+            return
+        }
+        let path = self.docs[idx].path
+        let kind = if self.docs[idx].welcome_page { PREVIEW_NONE } else if path.len() == 0usize { PREVIEW_NONE } else { preview_kind_for_path(path) }
+        let binary_image = self.docs[idx].binary_preview && kind == PREVIEW_IMAGE
+        let mut mode = self.docs[idx].preview_mode
+        if kind == PREVIEW_NONE || binary_image {
+            mode = 0i32
+        } else if self.docs[idx].binary_preview && kind != PREVIEW_IMAGE {
+            mode = 1i32
+        } else if kind == PREVIEW_MARKDOWN {
+            if mode < 0i32 || mode > 2i32 {
+                mode = 0i32
+            }
+        } else if mode < 0i32 || mode > 1i32 {
+            mode = 0i32
+        }
+        self.docs[idx].preview_mode = mode
+        if kind == PREVIEW_MARKDOWN {
+            self.preview_visible = mode != 0i32
+            self.preview_only = mode == 2i32
+        } else {
+            self.preview_visible = mode != 0i32
+            self.preview_only = false
+        }
+    }
+
     fn add_loaded(&mut self, mut doc: Document): usize {
         let path = doc.path
-        let binary_image = doc.binary_preview && preview_kind_for_path(path) == PREVIEW_IMAGE
+        let kind = preview_kind_for_path(path)
+        let binary_image = doc.binary_preview && kind == PREVIEW_IMAGE
         doc.readonly = self.readonly_mode
+        if doc.binary_preview && kind != PREVIEW_IMAGE {
+            doc.preview_mode = 1i32
+        }
+        self.store_active_preview_mode()
         self.docs.push(doc)
         let idx = self.docs.len() - 1usize
         if path.len() == 0usize {
@@ -2320,10 +2369,7 @@ impl Editor {
         self.viewport_frac_px = 0.0f32
         self.h_scroll_x = 0i32
         self.ensure_cursor_visible()
-        if path.len() == 0usize || preview_kind_for_path(path) == PREVIEW_NONE {
-            self.preview_visible = false
-            self.preview_only = false
-        }
+        self.apply_doc_preview_mode(idx)
         if self.lsp_enabled {
             let _ = self.lsp_sync_documents()
         }
@@ -2461,12 +2507,14 @@ impl Editor {
             pos = self.workspace.active + 1usize
             let _ = self.close_tab_menu()
         }
+        self.store_active_preview_mode()
         self.docs.insert(pos, doc)
         self.workspace.files.insert(pos, "")
         self.workspace.active = pos
         self.viewport_top = 0usize
         self.viewport_frac_px = 0.0f32
         self.h_scroll_x = 0i32
+        self.apply_doc_preview_mode(pos)
         self.welcome_hover = ""
         self.welcome_scroll = 0.0f32
         self.welcome_scrollbar_hover = false
@@ -2899,6 +2947,7 @@ impl Editor {
         if self.has_active() && self.workspace.active < self.docs.len() {
             pos = self.workspace.active + 1usize
         }
+        self.store_active_preview_mode()
         self.docs.insert(pos, doc)
         self.workspace.files.insert(pos, "")
         self.workspace.active = pos
@@ -2906,8 +2955,7 @@ impl Editor {
         self.viewport_frac_px = 0.0f32
         self.h_scroll_x = 0i32
         self.ensure_cursor_visible()
-        self.preview_visible = false
-        self.preview_only = false
+        self.apply_doc_preview_mode(pos)
         self.status = "New file: " + name
         if self.preview_visible {
             self.refresh_preview()
@@ -2926,6 +2974,7 @@ impl Editor {
         if recent_path.len() > 0usize {
             self.touch_recent_file(recent_path)
         }
+        self.store_active_preview_mode()
         self.workspace.active = index
         self.viewport_top = 0usize
         self.viewport_frac_px = 0.0f32
@@ -2935,10 +2984,7 @@ impl Editor {
         self.welcome_scrollbar_hover = false
         self.ensure_cursor_visible()
         self.status = "Tab " + self.docs[index].display_name()
-        if recent_path.len() == 0usize || preview_kind_for_path(recent_path) == PREVIEW_NONE {
-            self.preview_visible = false
-            self.preview_only = false
-        }
+        self.apply_doc_preview_mode(index)
         if self.docs[index].welcome_page {
             self.find.open = false
             return true
@@ -2950,10 +2996,6 @@ impl Editor {
         }
         let target_binary = self.docs[index].binary_preview
         let target_image = target_binary && preview_kind_for_path(self.docs[index].path) == PREVIEW_IMAGE
-        if target_binary && !target_image {
-            // 切回 PDF/Office 等二进制预览标签时显示右侧预览分栏，避免只剩空白正文区。
-            self.preview_visible = true
-        }
         if target_image {
             self.image_toolbar_hover = 0i32
         }
@@ -3004,6 +3046,9 @@ impl Editor {
         if !is_welcome {
             self.closed.push(ClosedTab { path: path, text: text, untitled_name: untitled_name })
         }
+        if idx != old_active {
+            self.store_active_preview_mode()
+        }
         let _ = self.docs.remove(idx)
         let _ = self.workspace.files.remove(idx)
         let n = self.docs.len()
@@ -3029,6 +3074,13 @@ impl Editor {
             self.welcome_hover = ""
             self.welcome_scroll = 0.0f32
             self.welcome_scrollbar_hover = false
+        }
+        if n == 0 {
+            self.preview_visible = false
+            self.preview_only = false
+        } else {
+            let active_now = self.workspace.active
+            self.apply_doc_preview_mode(active_now)
         }
         if self.lsp_enabled {
             let _ = self.lsp_sync_documents()
@@ -8261,11 +8313,13 @@ impl Editor {
     /// Markdown 预览最大纵向滚动偏移（逻辑像素）。
     /// 按当前预览栏文本宽度更新 Markdown 软换行；分栏拖动、窗口缩放和纯预览切换都会调用。
     fn set_preview_wrap_width(&mut self, width: f32) {
-        let mut nw = width
+        // 对齐到整数逻辑像素：窗口缩放/不同渲染路径传入的宽度可能有小数级差异，
+        // 若因此每帧反复重排整篇 Markdown 会造成严重卡顿。
+        let mut nw = width.floor()
         if nw < 40.0f32 {
             nw = 40.0f32
         }
-        if (self.preview_wrap_width - nw).abs() < 0.25f32 {
+        if (self.preview_wrap_width - nw).abs() < 0.5f32 {
             return
         }
         self.preview_wrap_width = nw
@@ -10388,6 +10442,7 @@ impl Editor {
         }
         self.preview_visible = !self.preview_visible
         self.preview_only = false
+        self.docs[active_idx].preview_mode = if self.preview_visible { 1i32 } else { 0i32 }
         self.preview_sync_editor_line = -1i64
         self.preview_sync_editor_frac = 0.0f32
         if self.preview_visible {
@@ -10416,6 +10471,7 @@ impl Editor {
         }
         self.preview_visible = want_visible
         self.preview_only = want_only
+        self.docs[idx].preview_mode = mode
         self.preview_sync_editor_line = -1i64
         self.preview_sync_editor_frac = 0.0f32
         if want_visible {
@@ -10444,6 +10500,7 @@ impl Editor {
             return false
         }
         self.preview_visible = true
+        self.docs[active_idx].preview_mode = 1i32
         self.refresh_preview()
         let k = preview_kind_name(self.preview_doc.kind)
         self.status = "Preview refreshed: " + k

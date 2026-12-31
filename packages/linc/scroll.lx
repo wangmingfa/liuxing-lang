@@ -101,6 +101,8 @@ pub const GLIDE_TARGET_NONE: i32 = 0
 pub const GLIDE_TARGET_SIDEBAR: i32 = 1
 pub const GLIDE_TARGET_EDITOR: i32 = 2
 pub const GLIDE_TARGET_EDITOR_H: i32 = 3
+/// Markdown 预览纵向滚动：与编辑区一致的 125ms 缓出过渡，避免滚轮整格跳变。
+pub const GLIDE_TARGET_PREVIEW: i32 = 4
 
 /// 滚轮平滑过渡状态（对齐 Winc `WheelGlide`）：一次或连续多格滚轮的距离分多帧完成。
 /// 曲线前段速度较快（初速度 3 倍平均速度），随后缓出到 0，形成轻微加速后缓慢停下的手感；

@@ -78,6 +78,8 @@ pub struct Document {
     pub binary_preview: bool,
     /// 欢迎页特殊标签：非文件、只读、不落盘，显示友好引导页面。
     pub welcome_page: bool,
+    /// 该标签的预览视图状态（切换标签后恢复）：0=编辑/隐藏，1=编辑和预览，2=仅预览（Markdown）。
+    pub preview_mode: i32,
     /// 全局只读模式同步到文档的锁定标记：只读期间所有缓冲修改与保存都被拒绝。
     pub readonly: bool,
     preferred_col: usize,
@@ -105,6 +107,7 @@ impl Document {
             untitled_name: "",
             binary_preview: false,
             welcome_page: false,
+            preview_mode: 0i32,
             readonly: false,
             preferred_col: 0usize,
             preferred_active: false,

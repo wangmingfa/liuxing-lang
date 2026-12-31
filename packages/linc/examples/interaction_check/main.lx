@@ -5952,11 +5952,26 @@ fn check_preview_integration() {
     assert(!ed.dispatch_action("preview_toggle"))
     assert(!ed.preview_visible && preview_pane_width(&ed, tw) == 0.0f32)
     let _ = ed.open_file(md_path) or { let _ = e; panic("open failed") }
-    assert(ed.dispatch_action("markdown_view_split"))
-    assert(ed.preview_visible && preview_pane_width(&ed, tw) > 0.0f32)
+    // 切回 Markdown 标签时恢复离开前的“编辑和预览”视图状态，不退回纯编辑。
+    assert(ed.preview_visible && !ed.preview_only && preview_pane_width(&ed, tw) > 0.0f32)
+    assert(!ed.dispatch_action("markdown_view_split"))
+
+    // Markdown 仅预览状态同样按标签保留；新打开的 Markdown 默认仍是编辑模式。
+    assert(ed.dispatch_action("markdown_view_preview"))
+    assert(ed.preview_visible && ed.preview_only)
+    let md2_path = tmp + "/notes2.md"
+    let _ = write_text(md2_path, "# Notes 2\n\nother") or { let _ = e; panic("unexpected error") }
+    let _ = ed.open_file(md2_path) or { let _ = e; panic("open failed") }
+    assert(!ed.preview_visible && !ed.preview_only)
+    let _ = ed.open_file(md_path) or { let _ = e; panic("open failed") }
+    assert(ed.preview_visible && ed.preview_only)
+    assert(ed.dispatch_action("markdown_view_edit"))
+    assert(!ed.preview_visible && !ed.preview_only)
+    let _ = ed.open_file(md2_path) or { let _ = e; panic("open failed") }
+    let _ = ed.open_file(md_path) or { let _ = e; panic("open failed") }
+    assert(!ed.preview_visible && !ed.preview_only)
 
     // PNG 文件预览（满页图片查看器 + 图像渲染路径）与 HTML 不安全降级。
-    assert(ed.shortcut_ex(true, false, false, true, 'v'))
     assert(!ed.preview_visible)
     let _ = ed.open_file(png_path) or { let _ = e; panic("open failed") }
     assert(image_viewer_active(&ed))
