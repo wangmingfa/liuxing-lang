@@ -2,6 +2,7 @@
 // 让虚拟滚动、行高切片和编辑区/预览双向同步继续复用统一的 PREVIEW_ROW_H。
 // 每条换行结果沿用原预览行的 kind 与 source_line，因此滚动同步仍能映射回源行。
 
+use lxui::font::codepoint_advance
 use lxui::font::text_width
 use @textfont::ui_text_size
 use @preview::PreviewLine
@@ -70,9 +71,9 @@ fn wrap_measure(s: str, fs: f32, factor: f32): f32 {
 }
 
 fn wrap_char_width(c: char, fs: f32, factor: f32): f32 {
-    let mut v: Vec<char> = Vec::new()
-    v.push(c)
-    return wrap_measure(wrap_chars_to_str(&v), fs, factor)
+    // 直接按码点取字宽：逐字构造字符串再走 text_width 会重复做字素切分，
+    // 长文档在调整分栏/窗口时逐像素重排会明显卡顿。
+    return codepoint_advance(c as u32, fs, 1.0f32) * factor
 }
 
 fn wrap_is_space(c: char): bool {
@@ -119,6 +120,27 @@ fn wrap_continuation_prefix(kind: i32): str {
     return ""
 }
 
+fn wrap_build_str(cs: &Vec<char>, start: usize, end: usize): str {
+    let mut n = end
+    let mut e = end
+    while e > start && wrap_is_space(cs[e - 1usize]) {
+        e = e - 1usize
+    }
+    if e <= start {
+        return ""
+    }
+    if n > cs.len() {
+        n = cs.len()
+    }
+    let mut part: Vec<char> = Vec::new()
+    let mut i = start
+    while i < e {
+        part.push(cs[i])
+        i = i + 1usize
+    }
+    return str::from_chars(part)
+}
+
 fn wrap_markdown_text(text: str, kind: i32, max_w: f32): Vec<str> {
     let mut out: Vec<str> = Vec::new()
     if text.len() == 0usize {
@@ -137,48 +159,68 @@ fn wrap_markdown_text(text: str, kind: i32, max_w: f32): Vec<str> {
         return out
     }
     let cont_prefix = wrap_continuation_prefix(kind)
+    let cont_w = wrap_measure(cont_prefix, fs, factor)
     let cs: Vec<char> = text.chars().collect()
+    // 预计算每个字符的前进宽度，折行扫描时不再反复查询字体度量。
+    let n = cs.len()
+    let mut wids: Vec<f32> = Vec::new()
+    let mut k = 0usize
+    while k < n {
+        wids.push(wrap_char_width(cs[k], fs, factor))
+        k = k + 1usize
+    }
     let mut cur: Vec<char> = Vec::new()
+    let mut cur_wids: Vec<f32> = Vec::new()
     let mut cur_w = 0.0f32
     let mut row_prefix = ""
     let mut last_space = 0usize
     let mut i = 0usize
-    while i < cs.len() {
+    while i < n {
         let c = cs[i]
-        let cw = wrap_char_width(c, fs, factor)
+        let cw = wids[i]
         let mut placed = false
         while !placed {
             if cur.len() > 0usize && cur_w + cw > limit {
                 if last_space > 2usize && last_space < cur.len() {
                     // 英文优先在最近空白处折行，下一行从空白后的词继续。
-                    let mut head: Vec<char> = Vec::new()
-                    let mut hi = 0usize
-                    while hi < last_space {
-                        head.push(cur[hi])
-                        hi = hi + 1usize
-                    }
-                    let mut rest: Vec<char> = Vec::new()
-                    let mut ri = last_space
-                    while ri < cur.len() {
-                        rest.push(cur[ri])
-                        ri = ri + 1usize
-                    }
-                    let head_s = wrap_chars_to_str(&trim_trailing_spaces(&head))
+                    let head_s = wrap_build_str(&cur, 0, last_space)
                     if head_s.len() > 0usize {
                         out.push(row_prefix + head_s)
                     }
                     row_prefix = cont_prefix
-                    cur = trim_leading_spaces(&rest)
-                    cur_w = wrap_measure(row_prefix, fs, factor) + wrap_measure(wrap_chars_to_str(&cur), fs, factor)
-                    last_space = 0usize
+                    // 取最近空白之后的词干作为新行开头，并跳过前导空白。
+                    let mut ri = last_space
+                    while ri < cur.len() && wrap_is_space(cur[ri]) {
+                        ri = ri + 1usize
+                    }
+                    let mut new_cur: Vec<char> = Vec::new()
+                    let mut new_wids: Vec<f32> = Vec::new()
+                    let mut nw = cont_w
+                    let mut new_last = 0usize
+                    while ri < cur.len() {
+                        let ch = cur[ri]
+                        let wv = cur_wids[ri]
+                        new_cur.push(ch)
+                        new_wids.push(wv)
+                        nw = nw + wv
+                        if wrap_is_space(ch) {
+                            new_last = new_cur.len()
+                        }
+                        ri = ri + 1usize
+                    }
+                    cur = new_cur
+                    cur_wids = new_wids
+                    cur_w = nw
+                    last_space = new_last
                     // 重新按新行宽度检查当前字符。
                     continue
                 }
-                let line_s = wrap_chars_to_str(&trim_trailing_spaces(&cur))
+                let line_s = wrap_build_str(&cur, 0, cur.len())
                 out.push(row_prefix + line_s)
                 row_prefix = cont_prefix
                 cur = Vec::new()
-                cur_w = wrap_measure(row_prefix, fs, factor)
+                cur_wids = Vec::new()
+                cur_w = cont_w
                 last_space = 0usize
                 continue
             }
@@ -187,6 +229,7 @@ fn wrap_markdown_text(text: str, kind: i32, max_w: f32): Vec<str> {
                 placed = true
             } else {
                 cur.push(c)
+                cur_wids.push(cw)
                 cur_w = cur_w + cw
                 if wrap_is_space(c) {
                     last_space = cur.len()
@@ -197,7 +240,7 @@ fn wrap_markdown_text(text: str, kind: i32, max_w: f32): Vec<str> {
         i = i + 1usize
     }
     if cur.len() > 0usize {
-        let tail_s = wrap_chars_to_str(&trim_trailing_spaces(&cur))
+        let tail_s = wrap_build_str(&cur, 0, cur.len())
         if tail_s.len() > 0usize || out.len() == 0usize {
             out.push(row_prefix + tail_s)
         }

@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <stddef.h>
+#include <string.h>
 
 static inline float pk_clamp01(float v) {
     if (v < 0.0f) return 0.0f;
@@ -134,5 +135,50 @@ void lxui_fill_over_rgba(uint8_t *dst, int64_t dst_len,
             row[o + 2] = pk_u8_round_norm(sb + db * inv);
             row[o + 3] = pk_u8_round_norm(sa + da * inv);
         }
+    }
+}
+
+/* 位图区域复制：把 src 全图按 1:1 拷贝到 dst 的 (dx, dy)，遵守 dst 裁剪与边界。 */
+void lxui_bitmap_blit_rgba(uint8_t *dst, int64_t dst_len,
+                           const uint8_t *src, int64_t src_len,
+                           int32_t dst_w, int32_t dst_h,
+                           int32_t clip_x0, int32_t clip_y0,
+                           int32_t clip_x1, int32_t clip_y1,
+                           int32_t src_w, int32_t src_h,
+                           int32_t dx, int32_t dy) {
+    if (!dst || !src || dst_w <= 0 || dst_h <= 0 || src_w <= 0 || src_h <= 0) return;
+    if ((int64_t)dst_w * (int64_t)dst_h * 4 > dst_len) return;
+    if ((int64_t)src_w * (int64_t)src_h * 4 > src_len) return;
+    if (clip_x0 < 0) clip_x0 = 0;
+    if (clip_y0 < 0) clip_y0 = 0;
+    if (clip_x1 > dst_w) clip_x1 = dst_w;
+    if (clip_y1 > dst_h) clip_y1 = dst_h;
+    int32_t x0 = dx < clip_x0 ? clip_x0 : dx;
+    int32_t y0 = dy < clip_y0 ? clip_y0 : dy;
+    int32_t x1 = dx + src_w > clip_x1 ? clip_x1 : dx + src_w;
+    int32_t y1 = dy + src_h > clip_y1 ? clip_y1 : dy + src_h;
+    if (x0 >= x1 || y0 >= y1) return;
+    size_t row_bytes = (size_t)(x1 - x0) * 4u;
+    for (int32_t y = y0; y < y1; y++) {
+        const uint8_t *srow = src + ((size_t)(y - dy) * (size_t)src_w + (size_t)(x0 - dx)) * 4u;
+        uint8_t *drow = dst + ((size_t)y * (size_t)dst_w + (size_t)x0) * 4u;
+        for (size_t k = 0; k < row_bytes; k++) drow[k] = srow[k];
+    }
+}
+
+/* 位图垂直平移（像素行移动，不填充空出条带）：dy>0 内容下移，dy<0 内容上移。 */
+void lxui_bitmap_shift_vertical(uint8_t *pixels, int64_t pixels_len,
+                                int32_t w, int32_t h, int32_t dy) {
+    if (!pixels || w <= 0 || h <= 0 || dy == 0) return;
+    if ((int64_t)w * (int64_t)h * 4 > pixels_len) return;
+    if (dy > 0) {
+        if (dy >= h) return;
+        size_t bytes = (size_t)(h - dy) * (size_t)w * 4u;
+        memmove(pixels + (size_t)dy * (size_t)w * 4u, pixels, bytes);
+    } else {
+        int32_t s = -dy;
+        if (s >= h) return;
+        size_t bytes = (size_t)(h - s) * (size_t)w * 4u;
+        memmove(pixels, pixels + (size_t)s * (size_t)w * 4u, bytes);
     }
 }

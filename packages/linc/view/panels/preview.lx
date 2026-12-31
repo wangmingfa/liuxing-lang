@@ -40,6 +40,12 @@ use lxui::dsl::tabs
 use lxui::dsl::text
 use lxui::dsl::transition
 use lxui::style::Style
+use lxui::color::Color
+use lxui::bitmap::Bitmap
+use lxui::bitmap::bitmap_shift_vertical
+use lxui::paint::cached_bitmap_put
+use lxui::paint::cached_bitmap_take
+use lxui::paint::draw_text_styled_at
 use lxui::theme::Theme
 use lxui::widget::TextSpan
 use lxui::widget::Widget
@@ -118,10 +124,103 @@ fn preview_line_widget(line: PreviewLine, theme: &Theme): Widget {
     `)
 }
 
-/// Markdown 预览正文：按统一行高虚拟化，只为视口附近行创建富文本节点。
-/// 上/下 spacer 撑起总内容高度，让 lxui `<scroll>` 内置滚动条仍按完整文档计算比例。
-fn build_markdown_body(ed: &Editor, doc: &PreviewDoc, height: f32, scale: f32, theme: &Theme): Widget {
+/// 预览正文跨帧缓存元数据：key 标识文档/尺寸/主题/字体等失效条件；
+/// scroll 记录位图当前对应的物理滚动位置，滚动时只增量平移位图并重绘新暴露条带。
+let mut g_pv_cache_key: str = ""
+let mut g_pv_cache_scroll: i64 = 0i64
+let mut g_pv_cache_rev: i64 = 0i64
+
+fn preview_cache_line_style(line: PreviewLine, theme: &Theme): (f32, Color, u16, bool) {
+    let mut size = 13.0f32
+    let mut color = theme.foreground
+    let mut bold = false
+    let mut italic = false
+    let kind = line.kind
+    if kind == PREVIEW_LINE_H1 {
+        size = 17.0f32
+        bold = true
+    } else if kind == PREVIEW_LINE_H2 {
+        size = 15.0f32
+        bold = true
+    } else if kind == PREVIEW_LINE_H3 {
+        size = 13.5f32
+        bold = true
+    } else if kind == PREVIEW_LINE_CODE {
+        size = 12.0f32
+        color = theme.muted_foreground
+    } else if kind == PREVIEW_LINE_QUOTE {
+        color = theme.muted_foreground
+        italic = true
+    } else if kind == PREVIEW_LINE_LIST {
+        color = theme.foreground
+    } else if kind == PREVIEW_LINE_TABLE_HEADER {
+        bold = true
+        color = theme.accent
+    } else if kind == PREVIEW_LINE_WARNING {
+        bold = true
+        color = theme.warning
+    } else if kind == PREVIEW_LINE_META {
+        size = 11.5f32
+        color = theme.muted_foreground
+    } else if kind != PREVIEW_LINE_NORMAL {
+        color = theme.foreground
+    }
+    let weight = if bold { 600u16 } else { 400u16 }
+    return (size, color, weight, italic)
+}
+
+fn preview_cache_draw_strip(bmp: &mut Bitmap, ed: &Editor, cw: i32, ch: i32, scale: f32, scroll_phys: i64, y0: i32, y1: i32, theme: &Theme) {
+    if y1 <= y0 || cw <= 0 || ch <= 0 {
+        return
+    }
+    let doc = &ed.preview_doc
+    let row_count = doc.lines.len()
+    if row_count == 0usize {
+        return
+    }
+    let row_px = PREVIEW_ROW_H * scale
+    if row_px <= 0.0f32 {
+        return
+    }
+    let mut first = (((y0 as f32) + (scroll_phys as f32)) / row_px).floor() as i64 - 1i64
+    if first < 0i64 {
+        first = 0i64
+    }
+    let mut last = (((y1 as f32) + (scroll_phys as f32)) / row_px).ceil() as i64 + 1i64
+    if last > row_count as i64 {
+        last = row_count as i64
+    }
+    let mut i = first
+    while i < last {
+        let line = doc.lines[i as usize]
+        let (size, color, weight, italic) = preview_cache_line_style(line, theme)
+        let fs_logical = ui_text_size(size)
+        let fs_px = fs_logical * scale
+        let row_top = (i as f32) * row_px - (scroll_phys as f32)
+        let off_y = (row_px - fs_px * 1.2f32) * 0.5f32
+        let draw_y = row_top + off_y
+        draw_text_styled_at(bmp, 0.0f32, draw_y, line.text, fs_px, color, weight, italic, false, 0.0f32)
+        i = i + 1i64
+    }
+}
+
+/// 同步 Markdown 预览正文位图缓存，返回 `<image>` 使用的缓存 src（含修订号以驱动 damage 重绘）。
+fn preview_cache_sync(ed: &Editor, width: f32, height: f32, scale: f32, theme: &Theme): str {
+    let doc = &ed.preview_doc
+    if doc.kind != PREVIEW_MARKDOWN {
+        return ""
+    }
+    let pw = preview_pane_width(ed, width)
+    let body_w = pw - PREVIEW_PAD * 2.0f32
     let body_h = preview_body_height(ed, height)
+    if body_w <= 1.0f32 || body_h <= 1.0f32 || scale <= 0.0f32 {
+        return ""
+    }
+    let cw = (body_w * scale).ceil() as i32
+    let ch = (body_h * scale).ceil() as i32
+    if cw <= 0 || ch <= 0 {
+        return ""
+    }
     let row_count = doc.lines.len()
     let total_h = (row_count as f32) * PREVIEW_ROW_H
     let mut max_s = total_h - body_h
@@ -135,49 +234,95 @@ fn build_markdown_body(ed: &Editor, doc: &PreviewDoc, height: f32, scale: f32, t
     if off > max_s {
         off = max_s
     }
-    let mut first = (off / PREVIEW_ROW_H).floor() as i64
-    if first < 0i64 {
-        first = 0i64
+    let scroll_phys = (off * scale).floor() as i64
+    let key_a = ed.theme_name + "|" + doc.source_path + "|" + to_string(ed.preview_revision)
+    let key = key_a + "|" + to_string(cw as i64) + "x" + to_string(ch as i64) + "|" + to_string((scale * 1000.0f32) as i64) + "|" + to_string((body_w * 100.0f32) as i64) + "|" + to_string((body_h * 100.0f32) as i64) + "|" + to_string((ui_text_size(13.0f32) * 100.0f32) as i64)
+    let bg = panel_background(theme)
+    let mut bmp = cached_bitmap_take()
+    if key != g_pv_cache_key || bmp.width != cw || bmp.height != ch {
+        bmp = Bitmap::filled(cw, ch, bg)
+        preview_cache_draw_strip(&mut bmp, ed, cw, ch, scale, scroll_phys, 0, ch, theme)
+        g_pv_cache_key = key
+        g_pv_cache_scroll = scroll_phys
+        g_pv_cache_rev = g_pv_cache_rev + 1i64
+    } else {
+        let d = scroll_phys - g_pv_cache_scroll
+        if d != 0i64 {
+            let ad = if d > 0i64 { d } else { -d }
+            if ad >= ch as i64 {
+                bmp.fill_solid_rect(0, 0, cw, ch, bg)
+                preview_cache_draw_strip(&mut bmp, ed, cw, ch, scale, scroll_phys, 0, ch, theme)
+            } else if d > 0i64 {
+                // 向下滚动：内容上移，缓存位图整体上移，底部新暴露条带重绘。
+                bitmap_shift_vertical(&mut bmp, -(d as i32))
+                let top = ch - (d as i32)
+                bmp.fill_solid_rect(0, top, cw, ch, bg)
+                preview_cache_draw_strip(&mut bmp, ed, cw, ch, scale, scroll_phys, top, ch, theme)
+            } else {
+                // 向上滚动：内容下移，缓存位图整体下移，顶部新暴露条带重绘。
+                let s = (-d) as i32
+                bitmap_shift_vertical(&mut bmp, s)
+                bmp.fill_solid_rect(0, 0, cw, s, bg)
+                preview_cache_draw_strip(&mut bmp, ed, cw, ch, scale, scroll_phys, 0, s, theme)
+            }
+            g_pv_cache_scroll = scroll_phys
+            g_pv_cache_rev = g_pv_cache_rev + 1i64
+        }
     }
-    if first > row_count as i64 {
-        first = row_count as i64
+    cached_bitmap_put(bmp)
+    return "__preview_cache__:" + to_string(g_pv_cache_rev)
+}
+
+/// Markdown 预览正文：正文绘制进跨帧位图缓存，界面树只保留固定尺寸的缓存图像占位；
+/// 滚动时只平移缓存并重绘新暴露条带，避免大窗口下每帧重建/重绘全部可见行。
+/// 外层 `<scroll>` 保留完整文档高度与滚动条比例，滚动偏移仍由 Editor.preview_scroll_px 驱动。
+fn build_markdown_body(ed: &Editor, doc: &PreviewDoc, width: f32, height: f32, scale: f32, theme: &Theme): Widget {
+    let body_w = preview_pane_width(ed, width) - PREVIEW_PAD * 2.0f32
+    let body_h = preview_body_height(ed, height)
+    if body_w <= 1.0f32 || body_h <= 1.0f32 {
+        return single(ui`
+            <container w_fill h_fill p="0" gap="0"/>
+        `)
     }
-    let first_u = first as usize
-    let mut visible = ((body_h / PREVIEW_ROW_H).ceil() as i64) + 2i64
-    if visible < 1i64 {
-        visible = 1i64
+    let cache_src = preview_cache_sync(ed, width, height, scale, theme)
+    if cache_src.len() == 0usize {
+        return single(ui`
+            <container w_fill h_fill p="0" gap="0"/>
+        `)
     }
-    let mut last = first + visible
-    if last > row_count as i64 {
-        last = row_count as i64
+    let row_count = doc.lines.len()
+    let total_h = (row_count as f32) * PREVIEW_ROW_H
+    let mut max_s = total_h - body_h
+    if max_s < 0.0f32 {
+        max_s = 0.0f32
     }
-    let last_u = last as usize
+    let mut off = ed.preview_scroll_px
+    if off < 0.0f32 {
+        off = 0.0f32
+    }
+    if off > max_s {
+        off = max_s
+    }
+    let off_phys = (off * scale).floor() as i32
+    let top_h = (off_phys as f32) / scale
+    let mut bottom_h = total_h - top_h - body_h
+    if bottom_h < 0.0f32 {
+        bottom_h = 0.0f32
+    }
     let mut sc_kids: Vec<Widget> = Vec::new()
-    let top_h = (first_u as f32) * PREVIEW_ROW_H
     if top_h > 0.001f32 {
         sc_kids.push(single(ui`
             <container w_fill h="${top_h}" p="0" gap="0"/>
         `))
     }
-    let mut i = first_u
-    while i < last_u {
-        let mut row_kids: Vec<Widget> = Vec::new()
-        row_kids.push(preview_line_widget(doc.lines[i], theme))
-        sc_kids.push(single(ui`
-            <container direction="row" w_fill h="${PREVIEW_ROW_H}" items_center p="0" gap="0" overflow_hidden>...${row_kids}</container>
-        `))
-        i = i + 1usize
-    }
-    let bottom_h = total_h - (last_u as f32) * PREVIEW_ROW_H
+    sc_kids.push(single(ui`
+        <image src="${cache_src}" w="${body_w}" h="${body_h}" fit="fill" sampling="nearest"/>
+    `))
     if bottom_h > 0.001f32 {
         sc_kids.push(single(ui`
             <container w_fill h="${bottom_h}" p="0" gap="0"/>
         `))
     }
-    if sc_kids.len() == 0usize {
-        sc_kids.push(plain_span_widget("No preview content", theme.muted_foreground, 12.0f32))
-    }
-    let off_phys = (off * scale).floor() as i32
     return single(ui`
         <scroll w_fill h_fill overflow_hidden scroll_both="false" scroll_x="0" scroll_y="${off_phys}">...${sc_kids}</scroll>
     `)
@@ -204,7 +349,7 @@ pub fn build_preview_panel(ed: &Editor, width: f32, height: f32, scale: f32, the
         `))
     }
     if doc.kind == PREVIEW_MARKDOWN {
-        kids.push(build_markdown_body(ed, doc, height, scale, theme))
+        kids.push(build_markdown_body(ed, doc, width, height, scale, theme))
     } else {
         let mut body: Vec<Widget> = Vec::new()
         if (doc.kind == PREVIEW_IMAGE || doc.kind == PREVIEW_SVG || doc.kind == PREVIEW_PDF || doc.kind == PREVIEW_OFFICE) && doc.safe && doc.image_width > 0i64 && doc.image_height > 0i64 && doc.image_path.len() > 0usize {

@@ -545,6 +545,32 @@ pub fn bitmap_clone(bmp: &Bitmap): Bitmap {
     return out
 }
 
+/// 把 `src` 整张位图 1:1 拷贝到 `dst` 的 `(dx, dy)` 处（遵守 dst 裁剪矩形）。
+pub fn bitmap_blit_region(dst: &mut Bitmap, src: &Bitmap, dx: i32, dy: i32) {
+    if dst.width <= 0 || dst.height <= 0 || src.width <= 0 || src.height <= 0 {
+        return
+    }
+    blit_rgba(&mut dst.pixels[..], &src.pixels[..], dst.width, dst.height,
+        dst.clip_x0, dst.clip_y0, dst.clip_x1, dst.clip_y1,
+        src.width, src.height, dx, dy)
+}
+
+/// 位图内容垂直平移 `dy` 像素（dy>0 下移，dy<0 上移），空出的条带保持原样。
+pub fn bitmap_shift_vertical(bmp: &mut Bitmap, dy: i32) {
+    if bmp.width <= 0 || bmp.height <= 0 || dy == 0 {
+        return
+    }
+    shift_vertical(&mut bmp.pixels[..], bmp.width, bmp.height, dy)
+}
+
+#[ffi(symbol = "lxui_bitmap_blit_rgba", borrow = ["dst", "src"])]
+extern fn blit_rgba(dst: &mut [u8], src: &[u8], dst_w: i32, dst_h: i32,
+    clip_x0: i32, clip_y0: i32, clip_x1: i32, clip_y1: i32,
+    src_w: i32, src_h: i32, dx: i32, dy: i32);
+
+#[ffi(symbol = "lxui_bitmap_shift_vertical", borrow = ["pixels"])]
+extern fn shift_vertical(pixels: &mut [u8], w: i32, h: i32, dy: i32);
+
 #[ffi(symbol = "lxui_copy_bytes", borrow = ["dst", "src"])]
 extern fn copy_bytes_fast(dst: &mut [u8], src: &[u8]);
 

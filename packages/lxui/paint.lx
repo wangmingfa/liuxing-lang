@@ -16,6 +16,7 @@
 // - 阴影用 4 层扩散圆角矩形近似模糊。
 
 use @bitmap::Bitmap
+use @bitmap::bitmap_blit_region
 use @log::log
 use @color::Color
 use @font::first_codepoint
@@ -87,6 +88,24 @@ use @widget::editing_text_with_preedit
 use @widget::mask_text
 use @widget::reveal_button_rect
 use @widget::spans_text
+
+/// 预览等大块内容使用的跨帧缓存位图（由应用层通过 take/put 转移所有权并在绘制树
+/// 的 `<image src="__preview_cache__:...">` 节点上按正确层级贴回）。
+let mut g_cached_bitmap_slot: Vec<Bitmap> = Vec::new()
+
+pub fn cached_bitmap_take(): Bitmap {
+    let opt = g_cached_bitmap_slot.pop()
+    match opt {
+        Some(b) => { return b }
+        None => {}
+    }
+    return Bitmap::filled(0, 0, Color::black())
+}
+
+pub fn cached_bitmap_put(bmp: Bitmap) {
+    g_cached_bitmap_slot.clear()
+    g_cached_bitmap_slot.push(bmp)
+}
 
 let mut painter_hover_value: bool = false
 
@@ -473,7 +492,9 @@ fn paint_shadow(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, shadow: &Shado
         return
     }
     let base_r = corners_max(corners)
-    let core = rect.translate(off_x * scale, shadow.offset * scale).inset(-spread * scale, -spread * scale)
+    let core = rect
+        .translate(off_x * scale, shadow.offset * scale)
+        .inset(-spread * scale, -spread * scale)
     if core.is_empty() {
         return
     }
@@ -2214,7 +2235,7 @@ fn paint_text_styled(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color:
 
 /// 单行样式文本：按给定字重/斜体/等宽族与额外字距逐字素绘制（物理像素，size 已含缩放）。
 /// 与 `paint_text_styled` 不同，这里不额外叠加 mono +1 字距，供终端等宽网格精确对齐 cell。
-fn draw_text_styled_at(bmp: &mut Bitmap, x: f32, y: f32, text: str, size: f32, color: Color, weight: u16, italic: bool, mono: bool, spacing: f32) {
+pub fn draw_text_styled_at(bmp: &mut Bitmap, x: f32, y: f32, text: str, size: f32, color: Color, weight: u16, italic: bool, mono: bool, spacing: f32) {
     if size <= 0.0f32 || text.len() == 0usize {
         return
     }
@@ -5611,7 +5632,13 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
         Content::Scroll { both } => {}
         Content::Overlay => {}
         Content::Image { width, height, src, fit, sampling, align_x, align_y } => {
-            if has_icon(src) {
+            if src.starts_with("__preview_cache__:") {
+                let dx = rect.x.floor() as i32
+                let dy = rect.y.floor() as i32
+                if g_cached_bitmap_slot.len() > 0usize {
+                    bitmap_blit_region(&mut * bmp, &g_cached_bitmap_slot[0], dx, dy)
+                }
+            } else if has_icon(src) {
                 let mut color = theme.foreground
                 match &w.text_color {
                     Some(c) => {
@@ -6199,8 +6226,14 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
         lr = lr.intersect(&bmp_rect)
         let lx = lr.x.floor().max(0.0f32)
         let ly = lr.y.floor().max(0.0f32)
-        let rx = lr.right().ceil().min(bmp.width as f32)
-        let ry = lr.bottom().ceil().min(bmp.height as f32)
+        let rx = lr
+            .right()
+            .ceil()
+            .min(bmp.width as f32)
+        let ry = lr
+            .bottom()
+            .ceil()
+            .min(bmp.height as f32)
         let lw = (rx - lx) as i32
         let lh = (ry - ly) as i32
         if lw <= 0 || lh <= 0 {
