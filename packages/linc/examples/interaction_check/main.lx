@@ -4416,6 +4416,19 @@ fn check_lsp_editor_integration() {
     assert(ds1.len() == 2usize)
     assert(ds1[0].message == "changed" && ds1[0].severity == 1i64)
     assert(ds1[1].message == "changed-later" && ds1[1].severity == 2i64)
+    // 诊断区间中的代码：不请求 LSP hover，直接悬停显示缓存的诊断详情（WebStorm 风格）。
+    assert(ed.diagnostic_hover_text_at(0usize, 0usize).contains("[错误] changed"))
+    assert(ed.set_mouse_hover(0i64, 0i64, 20.0f32, 20.0f32) == false)
+    ed.mouse_hover_deadline_ms = 1i64
+    assert(ed.lsp_tick_mouse_hover())
+    assert(ed.lsp_hover.contains("[错误] changed") && ed.lsp_hover.contains("(fake)") && ed.lsp_hover_from_mouse)
+    let diag_hover_bmp = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
+    assert(diag_hover_bmp.width == 480i32)
+    let diag_hover_cleared = ed.clear_mouse_hover()
+    assert(diag_hover_cleared)
+    assert(ed.lsp_hover == "" && !ed.lsp_hover_from_mouse)
+    // 诊断区间外的普通代码/空白不允许误触发诊断悬停。
+    assert(ed.diagnostic_hover_text_at(1usize, 0usize) == "")
 
     // 诊断跳转：从光标位置找下一条 / 上一条，回绕并更新状态栏。
     assert(ed.dispatch_action("lsp_next_diagnostic"))

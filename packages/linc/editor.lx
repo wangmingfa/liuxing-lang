@@ -11570,7 +11570,7 @@ impl Editor {
 
     /// 鼠标移动后更新悬停目标；`line < 0` 表示指针不在可悬停的代码文本上。
     fn set_mouse_hover(&mut self, line: i64, col: i64, mx: f32, my: f32): bool {
-        let mut valid = line >= 0i64 && col >= 0i64 && self.lsp_enabled && self.lsp.caps.hover && self.has_active()
+        let mut valid = line >= 0i64 && col >= 0i64 && self.has_active()
         if valid {
             if self.settings_open || self.palette_kind != PALETTE_NONE || self.tab_menu.open || self.editor_menu.open || self.lsp_completion_open || self.lsp_signature.len() > 0usize {
                 valid = false
@@ -11584,7 +11584,12 @@ impl Editor {
                 let ltext = doc.buffer.line(line as usize)
                 let chars: Vec<char> = ltext.chars().collect()
                 let ci = col as usize
-                if ci >= chars.len() || !is_word_char(chars[ci]) {
+                let mut word_hover = false
+                if ci < chars.len() && is_word_char(chars[ci]) && self.lsp_enabled && self.lsp.caps.hover {
+                    word_hover = true
+                }
+                let over_diag = self.diagnostic_hover_text_at(line as usize, ci).len() > 0usize
+                if !word_hover && !over_diag {
                     valid = false
                 }
             }
@@ -11750,6 +11755,13 @@ impl Editor {
         let doc = &self.docs[self.workspace.active]
         if line_i >= doc.line_count() as i64 {
             return false
+        }
+        // 指针落在诊断区间内：直接展示缓存的诊断详情（等同 WebStorm 错误悬停），无需请求语言服务器 hover。
+        let dt = self.diagnostic_hover_text_at(line_i as usize, self.mouse_hover_col as usize)
+        if dt.len() > 0usize {
+            self.lsp_hover = dt
+            self.lsp_hover_from_mouse = true
+            return true
         }
         let ltext = doc.buffer.line(line_i as usize)
         let character = utf16_col_from_cp(ltext, self.mouse_hover_col as usize)
@@ -12761,7 +12773,9 @@ impl Editor {
             return false
         }
         let mut changed = self.lsp_sync_documents()
-        let _ = self.lsp_tick_mouse_hover()
+        if self.lsp_tick_mouse_hover() {
+            changed = true
+        }
         let mut steps = 0usize
         while steps < 16usize {
             let next = self.lsp.poll_message(0i32) or { {
@@ -12935,5 +12949,57 @@ impl Editor {
             ri = ri + 1usize
         }
         return best
+    }
+
+    /// 指针所在位置命中的 LSP 诊断详情（供代码内诊断为红色时的鼠标悬停提示）。
+    /// 同一位置可能叠加多条诊断，按缓存顺序合并为多行文本。
+    fn diagnostic_hover_text_at(&self, line: usize, col: usize): str {
+        if !self.lsp_enabled || !self.has_active() {
+            return ""
+        }
+        let doc = &self.docs[self.workspace.active]
+        if line >= doc.line_count() {
+            return ""
+        }
+        let ltext = doc.buffer.line(line)
+        let diags = self.active_diagnostics()
+        let mut out = ""
+        let mut i = 0usize
+        while i < diags.len() {
+            let d = diags[i]
+            let sl = d.range.start.line
+            let el = d.range.end.line
+            if (line as i64) >= sl && (line as i64) <= el {
+                let sc = if (line as i64) == sl { cp_col_from_utf16(ltext, d.range.start.character) } else { 0usize }
+                let ec = if (line as i64) == el { cp_col_from_utf16(ltext, d.range.end.character) } else { ltext.len_chars() }
+                let mut hit = false
+                if sc == ec {
+                    hit = col == sc
+                } else if col >= sc && col < ec {
+                    hit = true
+                }
+                if hit {
+                    let mut tag = "错误"
+                    if d.severity == 2i64 {
+                        tag = "警告"
+                    } else if d.severity == 3i64 {
+                        tag = "信息"
+                    } else if d.severity == 4i64 {
+                        tag = "提示"
+                    }
+                    let mut item = "[" + tag + "] " + d.message
+                    if d.code.len() > 0usize {
+                        item = item + "  (" + d.code + ")"
+                    }
+                    if out.len() > 0usize {
+                        out = out + "\n" + item
+                    } else {
+                        out = item
+                    }
+                }
+            }
+            i = i + 1usize
+        }
+        return out
     }
 }

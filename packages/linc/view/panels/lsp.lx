@@ -24,6 +24,7 @@ use lxui::theme::Theme
 use lxui::widget::Widget
 use @view::widgets::ellipsize_chars
 use @view::widgets::palette_row_widget
+use lxui::linebreak::wrap_text
 use @view::widgets::plain_span_widget
 
 pub fn build_lsp_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Widget {
@@ -85,7 +86,9 @@ pub fn build_lsp_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
     if ph < 80.0f32 {
         ph = 80.0f32
     }
-    return single(ui`<container absolute w="${pw}" h="${ph}" p="12" gap="6" bg="${panel_background(theme)}" rounded="8" justify_self_center offset_y="96">...${kids}</container>`)
+    return single(ui`
+        <container absolute w="${pw}" h="${ph}" p="12" gap="6" bg="${panel_background(theme)}" rounded="8" justify_self_center offset_y="96">...${kids}</container>
+    `)
 }
 
 /// 鼠标悬停 LSP hover 提示卡：贴近指针显示，跳过 Markdown 代码围栏行，自动避开窗口边缘。
@@ -93,14 +96,20 @@ pub fn build_mouse_hover_tip(ed: &Editor, width: f32, height: f32, theme: &Theme
     let mut lines_out: Vec<str> = Vec::new()
     let raw_parts: Vec<str> = ed.lsp_hover.split("\n").collect()
     let mut i = 0usize
-    while i < raw_parts.len() && lines_out.len() < 8usize {
+    while i < raw_parts.len() && lines_out.len() < 10usize {
         let line = raw_parts[i].trim()
         if line.len() > 0usize && !line.starts_with("```") {
-            lines_out.push(ellipsize_chars(line, 52usize))
+            // 诊断详情可能较长：按 64 字素换行完整展示，避免 ellipsize 截断错误信息。
+            let wrapped = wrap_text(line, 64usize)
+            let mut wi = 0usize
+            while wi < wrapped.len() && lines_out.len() < 10usize {
+                lines_out.push(wrapped[wi])
+                wi = wi + 1usize
+            }
         }
         i = i + 1usize
     }
-    let mut tw = 360.0f32
+    let mut tw = 480.0f32
     if tw > width - 16.0f32 {
         tw = width - 16.0f32
     }
@@ -131,5 +140,7 @@ pub fn build_mouse_hover_tip(ed: &Editor, width: f32, height: f32, theme: &Theme
     if ty < 8.0f32 {
         ty = 8.0f32
     }
-    return single(ui`<container direction="column" absolute left="${tx}" top="${ty}" w="${tw}" h="${th}" p="8" gap="2" bg="${theme.surface.mix(&theme.foreground, 0.10f32)}" rounded="6" overflow_hidden>...${kids}</container>`)
+    return single(ui`
+        <container direction="column" absolute left="${tx}" top="${ty}" w="${tw}" h="${th}" p="8" gap="2" bg="${theme.surface.mix(&theme.foreground, 0.10f32)}" rounded="6" overflow_hidden>...${kids}</container>
+    `)
 }

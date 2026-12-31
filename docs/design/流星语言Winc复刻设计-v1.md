@@ -1869,3 +1869,13 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 - 问题：`git status --porcelain=v1` 即使带 `core.quotepath=false`，对含空格/特殊字符的路径仍会包裹双引号（例如 `!! "更换 LINQ logo 为相关图标.miora"`），导致 `git_path_ignored` 与 `rel_to_root` 路径不匹配、这类被忽略文件不变灰。
 - 修复：`packages/linc/git.lx` 新增 `unquote_git_path`，对 `!!` 忽略路径和普通状态路径（含重命名 `->` 右侧）先剥离双引号并还原常见 C 转义（`\"`、`\\`、`\t`、`\n`、`\r`），再去除忽略目录尾斜杠；`interaction_check` 增加中文+空格文件名、含空格忽略目录及子文件、带空格修改文件路径的解析与匹配断言。
+
+
+## 161. 2026-12-31 诊断展示改为 WebStorm 风格：代码内精确着色 + 悬停详情
+
+- 问题：语法/语义错误原先只在行号栏画 `✕`/`!`/`·`，代码本身没有定位提示，且悬停只请求 LSP hover，无法直接查看诊断详情。
+- 行号栏取消诊断符号：`view/editor.lx::build_editor_pane` 将每行 `CodeGutterRow.diagnostic` 置 0；`lxui::code_editor` 的行级诊断槽能力保留给通用控件。
+- 代码内按诊断精确区间着色：`view/editor.lx` 对当前活动文档 `active_diagnostics()` 逐条处理，跨行范围按行截取，UTF-16 列经 `cp_col_from_utf16` 转码点、`Document.buffer.byte_col` 转字节；`recolor_span_range` 拆分语法 `TextSpan`，error=`theme.danger`（红）、warning=`theme.warning`（黄）、info=`theme.accent`（蓝）、hint=`theme.muted_foreground`，并加实线下划线；零宽诊断至少给当前字符着色；IME 预编辑行不重着色。
+- 悬停显示诊断详情：`Editor.diagnostic_hover_text_at(line,col)` 按缓存诊断查找覆盖位置，合并为 `[错误]/[警告]/[信息]/[提示] message (code)` 多行文本；`set_mouse_hover` 在诊断区间内（即使落在标点/空白）也接受悬停，`lsp_tick_mouse_hover` 命中诊断时直接填入 `lsp_hover`/`lsp_hover_from_mouse` 并触发重绘（`lsp_tick` 传播返回值），不请求语言服务器 hover；非诊断位置仍走原 LSP hover。
+- 悬停卡 `view/panels/lsp.lx::build_mouse_hover_tip` 改用 `lxui::linebreak::wrap_text` 按 64 字素换行、最多 10 行、宽度 480，避免较长错误信息被 52 字 `ellipsize` 截断。
+- 回归：`interaction_check::check_lsp_editor_integration` 断言 `diagnostic_hover_text_at(0,0)` 含 `[错误] changed`、模拟鼠标悬停后 `lsp_tick_mouse_hover` 返回 true 且 `lsp_hover` 含消息/code、悬停卡渲染不崩溃、`clear_mouse_hover` 清理，以及诊断区间外返回空；真实 Linc 打开语法错误文件确认 `;` 处红色下划线、行号栏无红叉。

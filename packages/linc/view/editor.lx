@@ -3,6 +3,8 @@
 
 use @document::line_indent_cols
 use @editor::Editor
+use @lsp::LspDiagnostic
+use @lsp::cp_col_from_utf16
 use @git::is_conflict_marker_line
 use @plugin_state::plugin_gutter_action_index
 use @search::LineMatch
@@ -140,6 +142,60 @@ fn underline_span_range(spans: &mut Vec<TextSpan>, start: usize, end: usize) {
     *spans = out
 }
 
+fn diagnostic_color(severity: i64, theme: &Theme): Color {
+    if severity <= 1i64 {
+        return theme.danger
+    }
+    if severity == 2i64 {
+        return theme.warning
+    }
+    if severity == 3i64 {
+        return theme.accent
+    }
+    return theme.muted_foreground
+}
+
+fn diagnostic_span_part(sp: &TextSpan, text: str, color: Color, underline: bool): TextSpan {
+    return TextSpan { text: text, color: color, bold: sp.bold, underline: underline, background: span_bg_copy(&sp.background), italic: sp.italic, strike: sp.strike, kind: span_kind_copy(&sp.kind) }
+}
+
+/// 参照 WebStorm：把诊断命中的代码片段染成对应级别颜色并加下划线（error 红 / warning 黄 / info 蓝）。
+fn recolor_span_range(spans: &mut Vec<TextSpan>, start: usize, end: usize, color: Color) {
+    if start >= end {
+        return
+    }
+    let mut out: Vec<TextSpan> = Vec::new()
+    let mut off = 0usize
+    while spans.len() > 0usize {
+        let removed = spans.remove(0)
+        match removed {
+            Some(sp) => {
+                let slen = sp.text.len()
+                let s0 = off
+                let s1 = off + slen
+                if slen == 0usize || s1 <= start || s0 >= end {
+                    out.push(sp)
+                } else {
+                    let a = if start > s0 { start - s0 } else { 0usize }
+                    let b = if end < s1 { end - s0 } else { slen }
+                    if a > 0usize {
+                        out.push(diagnostic_span_part(&sp, sp.text[..a], sp.color, sp.underline))
+                    }
+                    out.push(diagnostic_span_part(&sp, sp.text[a..b], color, true))
+                    if b < slen {
+                        out.push(diagnostic_span_part(&sp, sp.text[b..], sp.color, sp.underline))
+                    }
+                }
+                off = off + slen
+            },
+            None => {
+                return
+            },
+        }
+    }
+    *spans = out
+}
+
 /// 构建编辑区（绘制层委托 `lxui::code_editor`；Linc 负责构造可见行、token、折叠与装饰快照）。
 /// 从应用壳拆出：不包含预览分栏、滚动条与 Git 日志/终端面板。
 pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &Theme): Widget {
@@ -169,6 +225,7 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
     let view_extra = if view_off > 0.01f32 { 1usize } else { 0usize }
     let inline_blame = ed.current_inline_blame()
     let doc = &ed.docs[ed.workspace.active]
+    let diagnostics: Vec<LspDiagnostic> = ed.active_diagnostics()
     let selection_active = !doc.selection.is_empty()
     let cursor_line = doc.selection.cursor.line
     let caret_src = doc.buffer.line(cursor_line)
@@ -220,8 +277,8 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
             li = li + 1usize
             continue
         }
-        let sev = ed.diagnostic_severity_at(li)
-        let diag_code = if sev == 1i64 { 1u8 } else if sev == 2i64 { 2u8 } else if sev > 0i64 { 3u8 } else { 0u8 }
+        // 参照 WebStorm：诊断只标在代码本身（染色 + hover 详情），行号栏不再画 ✕/!/· 标记。
+        let diag_code = 0u8
         let fold_end = doc.fold_end_for(li)
         let can_fold = fold_end > li as i64
         let mut spans: Vec<TextSpan> = Vec::new()
@@ -353,6 +410,28 @@ pub fn build_editor_pane(ed: &Editor, width: f32, height: f32, scale: f32, th: &
                 for sp in frag {
                     spans.push(sp)
                 }
+            }
+        }
+        // LSP 诊断精确区间着色：只染错误代码片段本身（按 LSP UTF-16 列换算到源码字节范围）。
+        if !show_ime && diagnostics.len() > 0usize {
+            let mut dii = 0usize
+            while dii < diagnostics.len() {
+                let d = diagnostics[dii]
+                let sl = d.range.start.line
+                let el = d.range.end.line
+                if (li as i64) >= sl && (li as i64) <= el {
+                    let sc = if (li as i64) == sl { cp_col_from_utf16(src, d.range.start.character) } else { 0usize }
+                    let mut ec = if (li as i64) == el { cp_col_from_utf16(src, d.range.end.character) } else { src.len_chars() }
+                    if ec <= sc && (li as i64) == sl && (li as i64) == el && sc < src.len_chars() {
+                        ec = sc + 1usize
+                    }
+                    if ec > sc {
+                        let sb = doc.buffer.byte_col(li, sc)
+                        let eb = doc.buffer.byte_col(li, ec)
+                        recolor_span_range(&mut spans, sb, eb, diagnostic_color(d.severity, &theme))
+                    }
+                }
+                dii = dii + 1usize
             }
         }
         // 查找匹配高亮：仅当前可见行，跳过折叠隐藏行；当前命中比其余命中更醒目。
