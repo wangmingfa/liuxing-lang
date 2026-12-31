@@ -26,6 +26,17 @@ use @open_project::OPEN_PROJECT_HIT_THIS_WINDOW
 use @open_project::OPEN_PROJECT_HIT_REMEMBER
 use core::file::is_file
 use @editor::next_click_count
+use @quick_open_bridge::QO_REQUEST_CANCEL
+use @quick_open_bridge::QO_REQUEST_OPEN
+use @quick_open_bridge::QO_REQUEST_SHOW
+use @quick_open_bridge::take_request
+use @quick_open_panel::QO_PANEL_HEIGHT
+use @quick_open_panel::QO_PANEL_WIDTH
+use @quick_open_panel::build_view as quick_open_build_view
+use @quick_open_panel::new_quick_open_state
+use @quick_open_panel::on_event as quick_open_on_event
+use @quick_open_panel::on_tick as quick_open_on_tick
+use @theme::theme_for
 use @keymap::clipboard_action_for
 use @keymap::handle_key_event
 use @plugin::plugin_execute_command_with
@@ -319,9 +330,13 @@ use lxpf::window::menu_end
 use lxpf::window::CURSOR_DEFAULT
 use lxpf::window::CURSOR_RESIZE_HORIZONTAL
 use lxpf::window::window_begin_drag
+use lxpf::window::window_toggle_maximize_current
 use lxpf::window::window_set_movable_current
 use lxpf::window::window_set_cursor_current
 use lxpf::window::window_create
+use lxpf::window::window_main
+use lxpf::window::window_x
+use lxpf::window::window_y
 use lxpf::window::window_destroy
 use lxpf::window::window_height
 use lxpf::window::window_is_active
@@ -348,6 +363,12 @@ use lxui::app_runtime::HostEvent
 use lxui::app_runtime::set_hud_enabled
 use lxui::app_runtime::TickResult
 use lxui::app_runtime::WindowConfig
+use lxui::app_runtime::FloatingPanelHandle
+use lxui::app_runtime::close_floating_panel
+use lxui::app_runtime::floating_panel_is_native
+use lxui::app_runtime::floating_panel_options
+use lxui::app_runtime::focus_floating_panel
+use lxui::app_runtime::open_floating_panel_ex
 use lxui::bitmap::bitmap_clone
 use lxui::bitmap::bitmap_crop_rgba
 use lxui::bitmap::Bitmap
@@ -696,6 +717,8 @@ struct LincState {
     last_find_dock_open: bool,
     force_render_next: bool,
     sidebar_anim_finishing: bool,
+    /// Go to File 独立悬浮面板句柄 id；0 表示当前未打开。
+    quick_open_panel_id: u64,
 }
 
 let mut g_quit_state: QuitState = new_quit_state()
@@ -947,6 +970,46 @@ fn linc_render_custom_into(st: &mut LincState, width: f32, height: f32, scale: f
     return true
 }
 
+/// 打开（或聚焦）Go to File 独立悬浮面板。面板状态与主窗口 Editor 解耦，
+/// 只通过 @quick_open_bridge 把采纳的路径/行列交回主窗口 tick 落地。
+fn linc_open_quick_open_panel(st: &mut LincState): bool {
+    if st.quick_open_panel_id != 0u64 {
+        let old = FloatingPanelHandle { id: st.quick_open_panel_id }
+        if floating_panel_is_native(old) {
+            let _ = focus_floating_panel(old)
+            return true
+        }
+        st.quick_open_panel_id = 0u64
+    }
+    let recent = st.ed.quick_open_recent_items()
+    let pstate = new_quick_open_state(st.ed.workspace.root, recent)
+    let theme = theme_for(st.ed.theme_name)
+    let mut opts = floating_panel_options(title = "Go to File", width = QO_PANEL_WIDTH, height = QO_PANEL_HEIGHT)
+    opts.borderless = true
+    opts.resizable = false
+    opts.movable = true
+    opts.always_on_top = true
+    opts.focus_on_open = true
+    opts.titled = false
+    opts.theme = Some(theme)
+    let main_w = window_main()
+    if main_w != null {
+        let mw = window_width(main_w)
+        let mx = window_x(main_w)
+        let my = window_y(main_w)
+        opts.x = Some(mx + (mw - QO_PANEL_WIDTH) / 2)
+        opts.y = Some(my + 96)
+    }
+    let handle = open_floating_panel_ex(pstate, quick_open_build_view, quick_open_on_event, quick_open_on_tick, opts)
+    if handle.id == 0u64 {
+        st.ed.status = "Go to File: 无法创建独立悬浮面板"
+        return false
+    }
+    st.quick_open_panel_id = handle.id
+    st.ed.status = "Go to File"
+    return true
+}
+
 fn linc_on_tick(st: &mut LincState, now_ms: i64): TickResult {
     linc_init_caches()
     if !st.booted {
@@ -958,6 +1021,27 @@ fn linc_on_tick(st: &mut LincState, now_ms: i64): TickResult {
     set_hud_enabled(st.ed.hud_visible)
     let mut render_needed = st.force_render_next
     st.force_render_next = false
+    // Go to File 独立悬浮面板请求：主窗口 tick 统一消费面板采纳/取消/打开请求。
+    let qoreq = take_request()
+    if qoreq.kind == QO_REQUEST_SHOW {
+        if linc_open_quick_open_panel(&mut * st) {
+            render_needed = true
+        }
+    } else if qoreq.kind == QO_REQUEST_OPEN {
+        st.quick_open_panel_id = 0u64
+        let _ = st.ed.quick_open_accept_path(qoreq.path, qoreq.line, qoreq.col)
+        render_needed = true
+    } else if qoreq.kind == QO_REQUEST_CANCEL {
+        st.quick_open_panel_id = 0u64
+        render_needed = true
+    }
+    if st.quick_open_panel_id != 0u64 {
+        let qh = FloatingPanelHandle { id: st.quick_open_panel_id }
+        if !floating_panel_is_native(qh) {
+            st.quick_open_panel_id = 0u64
+            render_needed = true
+        }
+    }
     // 第 1 个 tick 完成 boot，第 2 个 tick 时首帧已经 present，再启动初始 LSP。
     if st.boot_ticks == 2 && st.boot_lsp.len() > 0usize {
         let _ = st.ed.lsp_start(st.boot_lsp)
@@ -1178,6 +1262,13 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
     let mut render_needed = false
     let mut focus_changed = false
     let mut glide_deferred = false
+    // 点击主窗口空白/内容区时关闭 Go to File 独立悬浮面板（与旧中心浮层点击外部关闭一致）。
+    if st.quick_open_panel_id != 0u64 && kind == EVENT_MOUSE && ev.mouse_kind == MOUSE_DOWN {
+        let qh = FloatingPanelHandle { id: st.quick_open_panel_id }
+        let _ = close_floating_panel(qh)
+        st.quick_open_panel_id = 0u64
+        render_needed = true
+    }
     if kind == EVENT_FOCUS {
         let active_now = ev.focus
         if !active_now {
@@ -2842,7 +2933,17 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                         HitTarget::None => {
                             st.dragging = false
                             if chrome_drag_at(&st.ed, mx, my, cur_w as f32) {
-                                request_window_drag()
+                                let click_now = monotonic_ms()
+                                let click_count = next_click_count(st.click_prev_ms, st.click_prev_x, st.click_prev_y, st.click_prev_count, click_now, mx, my)
+                                st.click_prev_ms = click_now
+                                st.click_prev_x = mx
+                                st.click_prev_y = my
+                                st.click_prev_count = click_count
+                                if click_count == 2i32 {
+                                    let _ = window_toggle_maximize_current()
+                                } else {
+                                    request_window_drag()
+                                }
                             }
                         }
                         _ => { st.dragging = false }
@@ -3622,6 +3723,7 @@ pub fn run_window(ed: Editor, width: i32, height: i32, x: i32?, y: i32?, boot_ls
         last_find_dock_open: false,
         force_render_next: false,
         sidebar_anim_finishing: false,
+        quick_open_panel_id: 0u64,
     }
     let _ = settings_view_h
     let mut st = state

@@ -1039,6 +1039,12 @@ typedef struct LxpfWinState {
     void* delegate;
     int32_t resize_pending;
     int32_t fullscreen_transition;
+    int32_t maximize_saved;
+    int32_t maximized;
+    double maximize_x;
+    double maximize_y;
+    double maximize_w;
+    double maximize_h;
     int32_t window_w;
     int32_t window_h;
     int32_t window_closed;
@@ -2130,6 +2136,7 @@ typedef struct PlatformGlyphInfo {
 /* ========== 窗口 ========== */
 
 #ifdef __APPLE__
+static void lxpf_layer_set_gravity(void* window, const char* name);
 /* 把窗口放到屏幕可用区域（visibleFrame，避开菜单栏与 Dock）的正中央。
  * 不设置位置时 NSWindow 会落在左下角；窗口比可用区域大时贴左上角。 */
 static void lxpf_center_window(id window) {
@@ -2638,6 +2645,65 @@ int32_t lxpf_window_set_movable_current(int32_t movable) {
     return lxpf_window_set_movable(g_main_window, movable);
 #else
     (void)movable;
+    return -1;
+#endif
+}
+
+/* 普通最大化/还原：把窗口外框设为本屏可用区域（visibleFrame，保留菜单栏/Dock），
+ * 不调用 toggleFullScreen，因此不进入 macOS 原生全屏 Space。再次调用恢复原外框。
+ * 改 frame 前先切 layer contentsGravity=topLeft，避免旧位图被拉伸变形。 */
+int32_t lxpf_window_toggle_maximize(void* window) {
+#ifdef __APPLE__
+    if (!window) return -1;
+    lxpf_select_window(window);
+    LxpfWinState* st = lxpf_find_state(window);
+    if (!st) return -1;
+    if (st->fullscreen_transition) return -1;
+    NSUInteger mask = ((NSUInteger(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("styleMask"));
+    if (mask & (1UL << 14)) return -1; /* NSWindowStyleMaskFullScreen：让系统全屏自己处理 */
+    id scr = ((id(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("screen"));
+    if (!scr) {
+        Class screenClass = objc_getClass("NSScreen");
+        scr = ((id(*)(Class, SEL))objc_msgSend)(screenClass, sel_registerName("mainScreen"));
+    }
+    if (!scr) return -1;
+    CGRect cur = lxpf_msg_rect((id)window, sel_registerName("frame"));
+    CGRect vf = lxpf_msg_rect(scr, sel_registerName("visibleFrame"));
+    int32_t at_max = st->maximized &&
+        fabs(cur.origin.x - vf.origin.x) < 1.0 && fabs(cur.origin.y - vf.origin.y) < 1.0 &&
+        fabs(cur.size.width - vf.size.width) < 1.0 && fabs(cur.size.height - vf.size.height) < 1.0;
+    CGRect target = vf;
+    if (at_max && st->maximize_saved) {
+        target.origin.x = st->maximize_x;
+        target.origin.y = st->maximize_y;
+        target.size.width = st->maximize_w;
+        target.size.height = st->maximize_h;
+        st->maximized = 0;
+    } else {
+        st->maximize_x = cur.origin.x;
+        st->maximize_y = cur.origin.y;
+        st->maximize_w = cur.size.width;
+        st->maximize_h = cur.size.height;
+        st->maximize_saved = 1;
+        st->maximized = 1;
+        target = vf;
+    }
+    lxpf_layer_set_gravity(window, "topLeft");
+    ((void(*)(id, SEL, CGRect, BOOL))objc_msgSend)((id)window, sel_registerName("setFrame:display:"), target, 1);
+    lxpf_traffic_light_apply(window);
+    st->resize_pending = 1;
+    return 0;
+#else
+    lxpf_select_window(window);
+    return -1;
+#endif
+}
+
+int32_t lxpf_window_toggle_maximize_current(void) {
+#ifdef __APPLE__
+    if (!g_main_window) return -1;
+    return lxpf_window_toggle_maximize(g_main_window);
+#else
     return -1;
 #endif
 }
