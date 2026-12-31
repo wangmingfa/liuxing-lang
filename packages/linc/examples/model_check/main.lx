@@ -14,7 +14,9 @@ use linc::selection::Position
 use linc::selection::Selection
 use linc::syntax::code_token_count
 use linc::syntax::kind_name
+use linc::syntax::syntax_state_new
 use linc::syntax::tokenize_line
+use linc::syntax::tokenize_line_in
 use linc::syntax::TokenKind
 use linc::terminal::TermColor
 use linc::terminal::Terminal
@@ -164,6 +166,62 @@ fn check_syntax() {
     assert(saw_fn_def && saw_fn_call && saw_brace)
     assert(kind_name(TokenKind::Function) == "function")
     assert(kind_name(TokenKind::Brace) == "brace")
+    assert(kind_name(TokenKind::DslTag) == "dsl_tag")
+    // ui/xml 模板串按 DSL 高亮：标签/属性/属性值/文本区分，插值表达式按 LX 代码着色且支持嵌套花括号。
+    let mut st = syntax_state_new()
+    let mut l1_tag = false
+    let mut l1_attr = false
+    let mut l1_val = false
+    for t in tokenize_line_in("let w = ui`<row gap=\"8\">", &mut st) {
+        if t.text == "<row" && t.kind == TokenKind::DslTag { l1_tag = true }
+        if t.text == "gap" && t.kind == TokenKind::DslAttr { l1_attr = true }
+        if t.text == "\"8\"" && t.kind == TokenKind::DslString { l1_val = true }
+    }
+    assert(l1_tag && l1_attr && l1_val && st.tmpl && st.dsl)
+    let mut l2_interp = false
+    let mut l2_ident = false
+    for t in tokenize_line_in("  ...${[primary]}", &mut st) {
+        if t.text == "${" && t.kind == TokenKind::DslInterp { l2_interp = true }
+        if t.text == "primary" && t.kind == TokenKind::Identifier { l2_ident = true }
+    }
+    assert(l2_interp && l2_ident)
+    let mut l3_text = false
+    let mut l3_count = false
+    for t in tokenize_line_in("  <text>主要按钮已点击 ${count} 次</text>", &mut st) {
+        if t.text == "主要按钮已点击 " && t.kind == TokenKind::DslText { l3_text = true }
+        if t.text == "count" && t.kind == TokenKind::Identifier { l3_count = true }
+    }
+    assert(l3_text && l3_count)
+    let mut l4_close = false
+    for t in tokenize_line_in("</row>`", &mut st) {
+        if t.text == "</row" && t.kind == TokenKind::DslTag { l4_close = true }
+    }
+    assert(l4_close && !st.tmpl && !st.dsl)
+    // 插值内 if/else 的原始花括号不能提前结束插值：if/else 关键字、数字与花括号均按 LX token 着色。
+    let mut st_nest = syntax_state_new()
+    let mut nest_if = false
+    let mut nest_num = false
+    let mut nest_brace = false
+    for t in tokenize_line_in("let c = ui`<custom revision=\"${if a { 1 } else { 2 }}\"/>`", &mut st_nest) {
+        if t.text == "if" && t.kind == TokenKind::Keyword { nest_if = true }
+        if t.text == "1" && t.kind == TokenKind::Number { nest_num = true }
+        if t.text == "{" && t.kind == TokenKind::Brace { nest_brace = true }
+    }
+    assert(nest_if && nest_num && nest_brace && !st_nest.tmpl && !st_nest.dsl)
+    // 普通模板串不按 DSL 着色：`<row>` 仍整个是 StringLit。
+    let mut saw_plain_dsl_tag = false
+    for t in tokenize_line("let t = `<row>`") {
+        if t.kind == TokenKind::DslTag { saw_plain_dsl_tag = true }
+    }
+    assert(!saw_plain_dsl_tag)
+    // 跨行模板串在后续行闭合后，同行剩余代码（注释）继续正常切分。
+    let mut stc = syntax_state_new()
+    let _ = tokenize_line_in("let t = `abc", &mut stc)
+    let mut tail_comment = false
+    for t in tokenize_line_in("def` // tail", &mut stc) {
+        if t.text == "// tail" && t.kind == TokenKind::Comment { tail_comment = true }
+    }
+    assert(tail_comment && !stc.tmpl)
 }
 
 fn check_file_roundtrip(path: str) {

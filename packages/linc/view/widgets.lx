@@ -64,6 +64,11 @@ fn syntax_color_dark(kind: TokenKind): Color {
         TokenKind::Decorator => Color::hex(0x56b6c2),
         TokenKind::DocComment => Color::hex(0x8993a5),
         TokenKind::Brace => Color::hex(0xe5c07b),
+        TokenKind::DslTag => Color::hex(0x56b6c2),
+        TokenKind::DslAttr => Color::hex(0xe5c07b),
+        TokenKind::DslString => Color::hex(0x98c379),
+        TokenKind::DslText => Color::hex(0x98c379),
+        TokenKind::DslInterp => Color::hex(0xc678dd),
     }
 }
 
@@ -84,6 +89,11 @@ fn syntax_color_light(kind: TokenKind): Color {
         TokenKind::Decorator => Color::hex(0x016693),
         TokenKind::DocComment => Color::hex(0x737378),
         TokenKind::Brace => Color::hex(0x825800),
+        TokenKind::DslTag => Color::hex(0x016693),
+        TokenKind::DslAttr => Color::hex(0x825800),
+        TokenKind::DslString => Color::hex(0x336c33),
+        TokenKind::DslText => Color::hex(0x336c33),
+        TokenKind::DslInterp => Color::hex(0xa325a1),
     }
 }
 

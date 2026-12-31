@@ -3137,6 +3137,44 @@ fn main() {
             si_hl = si_hl + 1usize
         }
         assert(color_differs(kw_col, id_col))
+        // ui 模板串按 DSL 着色：标签青、属性黄、值/正文绿、插值边界紫，插值表达式按 LX 代码着色。
+        let dsl_rows = highlight_text("let w = ui`<row gap=\"8\">\n  ...${[primary]}\n  <text>hi ${count}</text>\n</row>`", false)
+        assert(dsl_rows.len() == 4usize)
+        assert(spans_text(&dsl_rows[0]) == "let w = ui`<row gap=\"8\">")
+        let mut d_tag = Color::hex(0x000000u32)
+        let mut d_attr = Color::hex(0x000000u32)
+        let mut d_val = Color::hex(0x000000u32)
+        let mut di = 0usize
+        while di < dsl_rows[0].len() {
+            let sp = &dsl_rows[0][di]
+            if sp.text == "<row" { d_tag = sp.color }
+            if sp.text == "gap" { d_attr = sp.color }
+            if sp.text == "\"8\"" { d_val = sp.color }
+            di = di + 1usize
+        }
+        assert(!color_differs(d_tag, Color::hex(0x016693u32)))
+        assert(!color_differs(d_attr, Color::hex(0x825800u32)))
+        assert(!color_differs(d_val, Color::hex(0x336c33u32)))
+        let mut d_interp = Color::hex(0x000000u32)
+        let mut d_ident = Color::hex(0x000000u32)
+        let mut di1 = 0usize
+        while di1 < dsl_rows[1].len() {
+            let sp = &dsl_rows[1][di1]
+            if sp.text == "${" { d_interp = sp.color }
+            if sp.text == "primary" { d_ident = sp.color }
+            di1 = di1 + 1usize
+        }
+        assert(!color_differs(d_interp, Color::hex(0xa325a1u32)))
+        assert(!color_differs(d_ident, Color::hex(0x383a42u32)))
+        let mut d_text = Color::hex(0x000000u32)
+        let mut di2 = 0usize
+        while di2 < dsl_rows[2].len() {
+            let sp = &dsl_rows[2][di2]
+            if sp.text == "hi " { d_text = sp.color }
+            di2 = di2 + 1usize
+        }
+        assert(!color_differs(d_text, Color::hex(0x336c33u32)))
+        assert(spans_text(&dsl_rows[3]) == "</row>`")
         match gallery_code_ed {
             Some(v) => {
                 let syn_props = gallery_code_props_synced(&v, &sel_item, &gallery_theme(false))

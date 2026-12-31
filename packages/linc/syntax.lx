@@ -9,7 +9,7 @@
 // 状态机口径：`tokenize_line_in(line, &mut state)` 按行推进并更新 `SyntaxState`，
 // 因此块注释/三引号串/模板串/属性可以跨行；`tokenize_line` 是无状态单行包装，
 // 仅用于不含跨行构造的场合。模板插值内部按代码近似扫描（识别 `"`、`'`、
-// `//` 与字符串），嵌套模板串与插值内块注释属已知近似。
+// `//` 与字符串），嵌套模板串与插值内块注释属已知近似。\n// `ui` / `xml` 前缀模板串进一步按 DSL 词法着色：标签、属性、属性值、正文与 `${}` 插值边界。
 
 #[derive(Hot, Eq)]
 pub copy enum TokenKind {
@@ -27,6 +27,11 @@ pub copy enum TokenKind {
     DocComment,
     Function,
     Brace,
+    DslTag,
+    DslAttr,
+    DslString,
+    DslText,
+    DslInterp,
 }
 
 #[derive(Hot)]
@@ -45,10 +50,13 @@ pub copy struct SyntaxState {
     pub tmpl: bool,
     pub tmpl_depth: i32,
     pub attr_depth: i32,
+    pub dsl: bool,
+    pub dsl_in_tag: bool,
+    pub dsl_quote: u8,
 }
 
 pub fn syntax_state_new(): SyntaxState {
-    return SyntaxState { block_depth: 0i32, triple: false, tmpl: false, tmpl_depth: 0i32, attr_depth: 0i32 }
+    return SyntaxState { block_depth: 0i32, triple: false, tmpl: false, tmpl_depth: 0i32, attr_depth: 0i32, dsl: false, dsl_in_tag: false, dsl_quote: 0u8 }
 }
 
 fn utf8_width(b: u8): usize {
@@ -122,6 +130,11 @@ pub fn kind_name(kind: TokenKind): str {
         TokenKind::DocComment => "doc",
         TokenKind::Function => "function",
         TokenKind::Brace => "brace",
+        TokenKind::DslTag => "dsl_tag",
+        TokenKind::DslAttr => "dsl_attr",
+        TokenKind::DslString => "dsl_string",
+        TokenKind::DslText => "dsl_text",
+        TokenKind::DslInterp => "dsl_interp",
     }
 }
 
@@ -209,6 +222,363 @@ fn scan_attr(line: str, i: usize): usize {
     return j
 }
 
+fn is_dsl_tag_start(b: u8): bool {
+    return is_ident_start(b) || b == 64u8
+}
+
+fn is_dsl_name_byte(b: u8): bool {
+    return is_ident_continue(b) || b == 45u8 || b == 58u8 || b == 64u8 || b == 46u8
+}
+
+fn prev_is_dsl_prefix(tokens: &Vec<Token>, at: usize): bool {
+    let mut k = tokens.len()
+    while k > 0 {
+        k = k - 1
+        let pt = tokens[k]
+        if pt.kind != TokenKind::Whitespace {
+            return pt.end == at && pt.kind == TokenKind::Identifier && (pt.text == "ui" || pt.text == "xml")
+        }
+    }
+    return false
+}
+
+/// 扫描模板插值表达式内的一段字符，按普通 LX 代码分类。
+/// `tmpl_depth` 记录未闭合的 `{` 深度，支持 `${if x { 1 } else { 2 }}` 这类嵌套花括号。
+fn lex_interp_expr(line: str, from: usize, n: usize, st: &mut SyntaxState, tokens: &mut Vec<Token>): usize {
+    let mut j = from
+    while j < n && st.tmpl_depth > 0 {
+        let b = line[j]
+        if b == 32u8 || b == 9u8 {
+            let s = j
+            while j < n && (line[j] == 32u8 || line[j] == 9u8) {
+                j = j + 1
+            }
+            push(&mut * tokens, TokenKind::Whitespace, s, j, line)
+        } else if b == 34u8 {
+            let s = j
+            j = scan_quoted(line, j, 34u8)
+            push(&mut * tokens, TokenKind::StringLit, s, j, line)
+        } else if b == 39u8 {
+            let s = j
+            j = scan_quoted(line, j, 39u8)
+            push(&mut * tokens, TokenKind::CharLit, s, j, line)
+        } else if b == 47u8 && j + 1 < n && line[j + 1] == 47u8 {
+            push(&mut * tokens, TokenKind::Comment, j, n, line)
+            j = n
+        } else if b == 36u8 && j + 1 < n && line[j + 1] == 123u8 {
+            let kind = if st.dsl { TokenKind::DslInterp } else { TokenKind::Punctuation }
+            push(&mut * tokens, kind, j, j + 2, line)
+            st.tmpl_depth = st.tmpl_depth + 1
+            j = j + 2
+        } else if b == 123u8 {
+            push(&mut * tokens, TokenKind::Brace, j, j + 1, line)
+            st.tmpl_depth = st.tmpl_depth + 1
+            j = j + 1
+        } else if b == 125u8 {
+            if st.tmpl_depth == 1 {
+                let kind = if st.dsl { TokenKind::DslInterp } else { TokenKind::Punctuation }
+                push(&mut * tokens, kind, j, j + 1, line)
+                st.tmpl_depth = 0
+                j = j + 1
+            } else {
+                push(&mut * tokens, TokenKind::Brace, j, j + 1, line)
+                st.tmpl_depth = st.tmpl_depth - 1
+                j = j + 1
+            }
+        } else if is_digit(b) {
+            let s = j
+            j = j + 1
+            while j < n && (is_ident_continue(line[j]) || line[j] == 46u8) {
+                j = j + 1
+            }
+            push(&mut * tokens, TokenKind::Number, s, j, line)
+        } else if is_ident_start(b) || b >= 128u8 {
+            let s = j
+            if b >= 128u8 {
+                let w = utf8_width(b)
+                if j + w > n {
+                    j = j + 1
+                } else {
+                    j = j + w
+                }
+            } else {
+                j = j + 1
+            }
+            while j < n {
+                let c = line[j]
+                if c >= 128u8 {
+                    let w = utf8_width(c)
+                    if j + w > n {
+                        j = j + 1
+                    } else {
+                        j = j + w
+                    }
+                } else if is_ident_continue(c) {
+                    j = j + 1
+                } else {
+                    break
+                }
+            }
+            let word = line[s..j]
+            let mut next = j
+            while next < n && (line[next] == 32u8 || line[next] == 9u8) {
+                next = next + 1
+            }
+            let before_call = next < n && line[next] == 40u8
+            let kind = if is_keyword(word) { TokenKind::Keyword }
+            else if is_builtin(word) { TokenKind::Builtin }
+            else if is_type(word) { TokenKind::Type }
+            else if before_call { TokenKind::Function }
+            else { TokenKind::Identifier }
+            push(&mut * tokens, kind, s, j, line)
+        } else {
+            push(&mut * tokens, TokenKind::Punctuation, j, j + 1, line)
+            j = j + 1
+        }
+    }
+    return j
+}
+
+/// 扫描 `ui`/`xml` DSL 模板串中的字面文本：标签名、属性名、属性值、文本与 `${}` 插值边界。
+/// 返回停在 `${` 或闭合反引号处的位置（交由 lex_template_body 处理）。
+fn lex_dsl_literal(line: str, from: usize, n: usize, st: &mut SyntaxState, tokens: &mut Vec<Token>): usize {
+    let mut j = from
+    while j < n {
+        let b = line[j]
+        if b == 96u8 {
+            return j
+        }
+        if b == 36u8 && j + 1 < n && line[j + 1] == 123u8 {
+            return j
+        }
+        if st.dsl_quote != 0u8 {
+            let q = st.dsl_quote
+            let s = j
+            let mut closed = false
+            while j < n {
+                let c = line[j]
+                if c == 92u8 && j + 1 < n {
+                    j = j + 2
+                } else if c == q {
+                    j = j + 1
+                    closed = true
+                    break
+                } else if c == 36u8 && j + 1 < n && line[j + 1] == 123u8 {
+                    break
+                } else if c == 96u8 {
+                    break
+                } else {
+                    j = j + 1
+                }
+            }
+            if j > s {
+                push(&mut * tokens, TokenKind::DslString, s, j, line)
+            }
+            if closed {
+                st.dsl_quote = 0u8
+            }
+            continue
+        }
+        if st.dsl_in_tag {
+            if b == 32u8 || b == 9u8 {
+                let s = j
+                while j < n && (line[j] == 32u8 || line[j] == 9u8) {
+                    j = j + 1
+                }
+                push(&mut * tokens, TokenKind::Whitespace, s, j, line)
+            } else if b == 62u8 {
+                push(&mut * tokens, TokenKind::DslTag, j, j + 1, line)
+                j = j + 1
+                st.dsl_in_tag = false
+                st.dsl_quote = 0u8
+            } else if b == 47u8 && j + 1 < n && line[j + 1] == 62u8 {
+                push(&mut * tokens, TokenKind::DslTag, j, j + 2, line)
+                j = j + 2
+                st.dsl_in_tag = false
+                st.dsl_quote = 0u8
+            } else if b == 34u8 || b == 39u8 {
+                let q = b
+                let s = j
+                j = j + 1
+                let mut closed = false
+                while j < n {
+                    let c = line[j]
+                    if c == 92u8 && j + 1 < n {
+                        j = j + 2
+                    } else if c == q {
+                        j = j + 1
+                        closed = true
+                        break
+                    } else if c == 36u8 && j + 1 < n && line[j + 1] == 123u8 {
+                        break
+                    } else if c == 96u8 {
+                        break
+                    } else {
+                        j = j + 1
+                    }
+                }
+                push(&mut * tokens, TokenKind::DslString, s, j, line)
+                if closed {
+                    st.dsl_quote = 0u8
+                } else {
+                    st.dsl_quote = q
+                }
+            } else if b == 61u8 {
+                push(&mut * tokens, TokenKind::Punctuation, j, j + 1, line)
+                j = j + 1
+            } else if is_ident_start(b) || b >= 128u8 {
+                let s = j
+                if b >= 128u8 {
+                    let w = utf8_width(b)
+                    if j + w > n {
+                        j = j + 1
+                    } else {
+                        j = j + w
+                    }
+                } else {
+                    j = j + 1
+                }
+                while j < n {
+                    let c = line[j]
+                    if c >= 128u8 {
+                        let w = utf8_width(c)
+                        if j + w > n {
+                            j = j + 1
+                        } else {
+                            j = j + w
+                        }
+                    } else if is_ident_continue(c) || c == 45u8 || c == 58u8 || c == 46u8 {
+                        j = j + 1
+                    } else {
+                        break
+                    }
+                }
+                push(&mut * tokens, TokenKind::DslAttr, s, j, line)
+            } else {
+                push(&mut * tokens, TokenKind::Punctuation, j, j + 1, line)
+                j = j + 1
+            }
+            continue
+        }
+        // 文本 / 标签开启
+        if b == 60u8 && j + 1 < n {
+            let nb = line[j + 1]
+            let tag_like = is_dsl_tag_start(nb) || (nb == 47u8 && j + 2 < n && is_dsl_tag_start(line[j + 2]))
+            if tag_like {
+                let s = j
+                j = j + 1
+                if j < n && line[j] == 47u8 {
+                    j = j + 1
+                }
+                while j < n {
+                    let c = line[j]
+                    if c >= 128u8 {
+                        let w = utf8_width(c)
+                        if j + w > n {
+                            j = j + 1
+                        } else {
+                            j = j + w
+                        }
+                    } else if is_dsl_name_byte(c) {
+                        j = j + 1
+                    } else {
+                        break
+                    }
+                }
+                push(&mut * tokens, TokenKind::DslTag, s, j, line)
+                st.dsl_in_tag = true
+                continue
+            }
+        }
+        let s = j
+        j = j + 1
+        while j < n {
+            let c = line[j]
+            if c == 36u8 && j + 1 < n && line[j + 1] == 123u8 {
+                break
+            }
+            if c == 96u8 {
+                break
+            }
+            if c == 60u8 && j + 1 < n {
+                let nb = line[j + 1]
+                if is_dsl_tag_start(nb) || (nb == 47u8 && j + 2 < n && is_dsl_tag_start(line[j + 2])) {
+                    break
+                }
+            }
+            j = j + 1
+        }
+        push(&mut * tokens, TokenKind::DslText, s, j, line)
+    }
+    return j
+}
+
+/// 从 `from` 起扫描模板串剩余部分（普通模板或 `ui` / `xml` DSL 模板），返回闭合反引号之后的位置；
+/// 行内未闭合时返回 n 并保留跨行状态。
+fn lex_template_body(line: str, from: usize, n: usize, st: &mut SyntaxState, tokens: &mut Vec<Token>): usize {
+    let mut j = from
+    while j < n {
+        if st.tmpl_depth > 0 {
+            j = lex_interp_expr(line, j, n, &mut * st, &mut * tokens)
+            if st.tmpl_depth > 0 {
+                return n
+            }
+            continue
+        }
+        if st.dsl {
+            j = lex_dsl_literal(line, j, n, &mut * st, &mut * tokens)
+            if j >= n {
+                return n
+            }
+            if line[j] == 96u8 {
+                push(&mut * tokens, TokenKind::StringLit, j, j + 1, line)
+                st.tmpl = false
+                st.dsl = false
+                st.tmpl_depth = 0
+                st.dsl_in_tag = false
+                st.dsl_quote = 0u8
+                return j + 1
+            }
+            push(&mut * tokens, TokenKind::DslInterp, j, j + 2, line)
+            st.tmpl_depth = 1
+            j = j + 2
+            continue
+        }
+        let mut start = j
+        while j < n {
+            let b = line[j]
+            if b == 92u8 && j + 1 < n {
+                j = j + 2
+            } else if b == 36u8 && j + 1 < n && line[j + 1] == 123u8 {
+                break
+            } else if b == 96u8 {
+                break
+            } else {
+                j = j + 1
+            }
+        }
+        if j > start {
+            push(&mut * tokens, TokenKind::StringLit, start, j, line)
+        }
+        if j >= n {
+            return n
+        }
+        if line[j] == 96u8 {
+            push(&mut * tokens, TokenKind::StringLit, j, j + 1, line)
+            st.tmpl = false
+            st.dsl = false
+            st.tmpl_depth = 0
+            st.dsl_in_tag = false
+            st.dsl_quote = 0u8
+            return j + 1
+        }
+        push(&mut * tokens, TokenKind::Punctuation, j, j + 2, line)
+        st.tmpl_depth = 1
+        j = j + 2
+    }
+    return n
+}
+
 pub fn tokenize_line_in(line: str, st: &mut SyntaxState): Vec<Token> {
     let mut tokens: Vec<Token> = Vec::new()
     let n = line.len()
@@ -253,51 +623,13 @@ pub fn tokenize_line_in(line: str, st: &mut SyntaxState): Vec<Token> {
         }
         return tokens
     }
-    // 3) 延续态：模板串
+    // 3) 延续态：模板串（含 ui/xml DSL 模板）
     if st.tmpl {
-        let mut start = 0usize
-        let mut j = i
-        let mut closed = false
-        while j < n {
-            let b = line[j]
-            if b == 92u8 && j + 1 < n {
-                j = j + 2
-            } else if st.tmpl_depth > 0 {
-                if b == 36u8 && j + 1 < n && line[j + 1] == 123u8 {
-                    st.tmpl_depth = st.tmpl_depth + 1
-                    j = j + 2
-                } else if b == 125u8 {
-                    if st.tmpl_depth > 0 {
-                        st.tmpl_depth = st.tmpl_depth - 1
-                    }
-                    j = j + 1
-                } else {
-                    let k = scan_interp(line, j)
-                    push(&mut tokens, TokenKind::Identifier, j, k, line)
-                    j = k
-                }
-            } else {
-                if b == 36u8 && j + 1 < n && line[j + 1] == 123u8 {
-                    st.tmpl_depth = 1
-                    push(&mut tokens, TokenKind::StringLit, start, j, line)
-                    push(&mut tokens, TokenKind::Punctuation, j, j + 2, line)
-                    j = j + 2
-                } else if b == 96u8 {
-                    push(&mut tokens, TokenKind::StringLit, start, j, line)
-                    st.tmpl = false
-                    st.tmpl_depth = 0
-                    closed = true
-                    j = j + 1
-                } else {
-                    j = j + 1
-                }
-            }
+        let end = lex_template_body(line, 0usize, n, &mut * st, &mut tokens)
+        if end >= n {
+            return tokens
         }
-        // 插值未闭合时各段已推过；仅在模板文本态且未闭合时补行尾段。
-        if !closed && st.tmpl_depth == 0 {
-            push(&mut tokens, TokenKind::StringLit, start, n, line)
-        }
-        return tokens
+        i = end
     }
     // 4) 延续态：属性
     if st.attr_depth > 0 {
@@ -382,55 +714,13 @@ pub fn tokenize_line_in(line: str, st: &mut SyntaxState): Vec<Token> {
             }
             push(&mut tokens, TokenKind::StringLit, start, i, line)
         } else if b == 96u8 {
-            let mut start = i
-            i = i + 1
-            let mut closed = false
-            while i < n {
-                let c = line[i]
-                if c == 92u8 && i + 1 < n {
-                    i = i + 2
-                } else if c == 36u8 && i + 1 < n && line[i + 1] == 123u8 {
-                    st.tmpl_depth = 1
-                    push(&mut tokens, TokenKind::StringLit, start, i, line)
-                    push(&mut tokens, TokenKind::Punctuation, i, i + 2, line)
-                    i = i + 2
-                    while i < n && st.tmpl_depth > 0 {
-                        let d = line[i]
-                        if d == 92u8 && i + 1 < n {
-                            i = i + 2
-                        } else if d == 36u8 && i + 1 < n && line[i + 1] == 123u8 {
-                            st.tmpl_depth = st.tmpl_depth + 1
-                            i = i + 2
-                        } else if d == 125u8 {
-                            st.tmpl_depth = st.tmpl_depth - 1
-                            i = i + 1
-                        } else {
-                            let k = scan_interp(line, i)
-                            push(&mut tokens, TokenKind::Identifier, i, k, line)
-                            i = k
-                        }
-                    }
-                    if st.tmpl_depth <= 0 {
-                        st.tmpl_depth = 0
-                    }
-                    // 插值收尾后，模板文本从当前位置继续，避免整段重复推送。
-                    start = i
-                } else if c == 96u8 {
-                    i = i + 1
-                    closed = true
-                    break
-                } else {
-                    i = i + 1
-                }
-            }
-            if closed {
-                st.tmpl = false
-            } else {
-                st.tmpl = true
-            }
-            if st.tmpl_depth == 0 {
-                push(&mut tokens, TokenKind::StringLit, start, i, line)
-            }
+            st.dsl = prev_is_dsl_prefix(&tokens, i)
+            st.tmpl = true
+            st.tmpl_depth = 0
+            st.dsl_in_tag = false
+            st.dsl_quote = 0u8
+            push(&mut tokens, TokenKind::StringLit, i, i + 1, line)
+            i = lex_template_body(line, i + 1, n, &mut * st, &mut tokens)
         } else if b == 34u8 {
             let start = i
             i = scan_quoted(line, i, 34u8)

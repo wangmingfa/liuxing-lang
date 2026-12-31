@@ -2693,3 +2693,11 @@ gallery 代码块头部改为显示编程语言 `LX`（不再显示 `GalleryItem
 ### 7.221 代码编辑器定制行高下字形垂直居中对齐（大括号不再偏上）
 
 用户反馈 gallery 代码块当前行的 `}` 等大括号看着偏上、不居中。根因：`packages/lxui/paint.lx::paint_rich_text` 在显式定制行高下按 `(lh - 字号 * 1.2) / 2` 计算 `glyph_dy`，而字形绘制本身已在 1em 盒基础上按固定 0.86em 基线定位（SF Mono 实际 ascent≈0.967em），两者叠加使 20px 行高/12.5px 字号下字形整体上偏约 0.107em；普通文本路径 `paint_text_styled` 用的是 `(lh - 字号) / 2`，两条路径口径不一致。修复：`paint_rich_text` 的 `glyph_dy` 改为与 `paint_text_styled` 同口径——仅当显式 `line_h > 0` 时取 `max(0, (lh - 字号) / 2)`，默认行高保持原偏移不变（目前只有 `code_editor` 给 `rich_spans` 显式传 `line_height`，不影响其他界面富文本）。修复后代码行、当前行高亮、选区与插入符垂直对齐，`{` / `}` 居中；`gallery_demo --shot` 对照确认括号墨迹下移到行盒中心，`gallery_demo -- --verify`、`code_editor_interaction_demo -- --verify`、`lx check packages/lxui --verify-output`、`lx fmt --check` 通过。
+
+### 7.222 `ui` / `xml` DSL 模板串语法高亮
+
+用户反馈 gallery 代码块里 `ui\`...\`` 的 UI DSL 文本大部分绿色，而 `...${[primary]}` 等插值整段发黑，询问为何一半绿一半黑；随后要求支持 UI DSL 高亮。根因：`lx_syntax.lx` 与 `linc/syntax.lx` 只按普通 LX 模板串处理，模板字面文本统一为 `StringLit` 绿色，`${...}` 插值内部只粗略标为 `Punctuation`/`Identifier` 普通前景色，既不区分标签/属性/文本，也没有处理插值里的原始 `{}` 嵌套（`${if x { 1 } else { 2 }}` 会在第一个 `}` 提前结束插值）。
+
+本次实现（`packages/lxui/examples/gallery_demo/lx_syntax.lx` 与 `packages/linc/syntax.lx` 同口径，`packages/linc/view/widgets.lx` 同步色板）：`SyntaxState` 新增 `dsl`（当前模板是否 `ui`/`xml` 前缀，依据反引号前紧邻标识符判定）、`dsl_in_tag`、`dsl_quote` 跨行状态；`TokenKind` 新增 `DslTag` / `DslAttr` / `DslString` / `DslText` / `DslInterp`。模板字面部分按 DSL 词法切分：`<tag`/`</tag`/`>`/`/>` 为 `DslTag`（青 `#016693` / 暗 `#56b6c2`），属性名为 `DslAttr`（黄褐 `#825800` / `#e5c07b`），引号属性值与正文为 `DslString`/`DslText`（绿 `#336c33` / `#98c379`），`${` 与对应 `}` 为 `DslInterp`（紫 `#a325a1` / `#c678dd`）；属性值内的 `${...}` 插值结束后恢复属性值扫描。插值表达式改为复用 LX 代码口径分类（关键字/类型/数字/字符串/函数名/标识符/标点/花括号），`tmpl_depth` 同时统计原始 `{}` 深度，修复 `if/else` 等块在第一个 `}` 提前退出；普通反引号模板（非 `ui`/`xml` 前缀）保持原有纯字符串着色。跨行模板在后续行闭合后，同行剩余代码（如注释）继续按正常模式切分。
+
+验证：`gallery_demo -- --verify`（新增 UI DSL 标签/属性/属性值/正文/插值颜色与逐行拼接断言）、`linc model_check`（新增跨行 DSL token、嵌套花括号插值、普通模板不误判、跨行闭合后注释切分断言）、`linc interaction_check`（明暗 `Dsl*` 色值断言）、`lx check` 与 `lx fmt --check` 通过；`gallery_demo --shot` 截图确认 `<row gap="8">` 标签青/属性黄/值绿、`...${[primary]}` 文本绿/`${}` 紫、插值代码按 LX 色板显示。
