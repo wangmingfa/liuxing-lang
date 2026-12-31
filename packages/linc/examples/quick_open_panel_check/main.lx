@@ -26,6 +26,7 @@ use linc::lxui::app_runtime::floating_panel_handle_valid
 use linc::lxui::app_runtime::floating_panel_options
 use linc::lxui::app_runtime::floating_panel_render_at
 use linc::lxui::app_runtime::open_floating_panel_offscreen
+use linc::lxui::theme::Theme
 
 fn key_event(code: i32, mods: i32, text: str, w: f32, h: f32): HostEvent {
     return HostEvent {
@@ -126,16 +127,23 @@ fn check_bridge_and_state() {
 
 fn check_offscreen_render() {
     let st = new_quick_open_state(".", Vec::new())
+    let mut theme = Theme::dark()
+    theme.background = theme.background.alpha(0.0f32)
     let mut opts = floating_panel_options(title = "Go to File", width = QO_PANEL_WIDTH, height = QO_PANEL_HEIGHT)
     opts.borderless = true
     opts.resizable = false
     opts.always_on_top = true
+    opts.transparent = true
+    opts.theme = Some(theme)
     let h = open_floating_panel_offscreen(st, build_view, opts)
     assert(floating_panel_handle_valid(h))
     let bmp = floating_panel_render_at(h, QO_PANEL_WIDTH as f32, QO_PANEL_HEIGHT as f32, 1.0f32, 1000i64)
     assert(bmp.width == QO_PANEL_WIDTH && bmp.height == QO_PANEL_HEIGHT)
     let p = bmp.get_raw(30, 30)
     assert(p.3 == 255u8)
+    // 透明圆角卡片：圆角外 alpha 透出，卡片主体与左缘描边不透明。
+    assert(bmp.get_raw(0, 0).3 == 0u8)
+    assert(bmp.get_raw(0, QO_PANEL_HEIGHT / 2).3 == 255u8)
     assert(close_floating_panel(h))
 }
 

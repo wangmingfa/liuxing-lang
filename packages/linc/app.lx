@@ -984,14 +984,19 @@ fn linc_open_quick_open_panel(st: &mut LincState): bool {
     let recent = st.ed.quick_open_recent_items()
     let pstate = new_quick_open_state(st.ed.workspace.root, recent)
     let theme = theme_for(st.ed.theme_name)
+    // 独立面板使用透明圆角卡片外观：保留主题明暗 RGB（is_dark 判断不变），仅把
+    // 窗口清屏底色 alpha 设为 0，圆角外由原生透明窗口透出桌面；卡片底色/描边由面板根绘制。
+    let mut panel_theme = theme
+    panel_theme.background = theme.background.alpha(0.0f32)
     let mut opts = floating_panel_options(title = "Go to File", width = QO_PANEL_WIDTH, height = QO_PANEL_HEIGHT)
     opts.borderless = true
     opts.resizable = false
     opts.movable = true
     opts.always_on_top = true
+    opts.transparent = true
     opts.focus_on_open = true
     opts.titled = false
-    opts.theme = Some(theme)
+    opts.theme = Some(panel_theme)
     let main_w = window_main()
     if main_w != null {
         let mw = window_width(main_w)

@@ -548,12 +548,24 @@ pub fn build_view(ctx: &mut BuildCtx, s: &mut QuickOpenPanelState, rt: &mut Them
     kids.push(single(ui`
         <container direction="column" w_fill h="${list_h}" p="0" gap="0">...${list_kids}</container>
     `))
+    let dark = theme.is_dark()
+    let mut panel_bg = theme.surface
+    let mut border_color = theme.foreground.alpha(0.10f32)
+    if dark {
+        // 与主窗口内其他 palette 浮层保持同一卡片视觉：比编辑岛底色更亮一档，
+        // 1px 描边 + 8pt 圆角，透明窗口下圆角外由 RGBA alpha 透出桌面。
+        panel_bg = theme.surface.mix(&theme.foreground, 0.075f32)
+        border_color = theme.foreground.alpha(0.14f32)
+    }
     return Widget::container(Style::column()
             .w(width)
             .h(height)
             .p(QO_ROOT_PAD)
             .gap(QO_GAP)
-            .bg(theme.background), kids)
+            .bg(panel_bg)
+            .rounded(8.0f32)
+            .border(1.0f32, border_color)
+            .overflow_hidden(), kids)
 }
 
 pub fn on_event(s: &mut QuickOpenPanelState, ev: &HostEvent): EventOutcome {
