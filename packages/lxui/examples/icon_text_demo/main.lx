@@ -33,40 +33,54 @@ fn main() {
     let fg = theme.foreground
     let accent = theme.accent
 
-    // 1. 图标光学校正集中在图标库：lock 下探 1/24 视图框，上移 1/24 边长；其他图标默认不偏。
-    check(icon_optical_offset_y("lock", 18.0f32) < - 0.74f32 && icon_optical_offset_y("lock", 18.0f32) > - 0.76f32, "lock optical offset")
-    check(icon_optical_offset_y("lock", 12.0f32) < - 0.49f32 && icon_optical_offset_y("lock", 12.0f32) > - 0.51f32, "lock optical offset at 12")
+    // 1. 图标光学校正集中在图标库：lock 兼顾包围盒偏下与下半锁身墨迹更重，合计上移 0.1*边长；其他图标默认不偏。
+    check(icon_optical_offset_y("lock", 18.0f32) < - 1.79f32 && icon_optical_offset_y("lock", 18.0f32) > - 1.81f32, "lock optical offset")
+    check(icon_optical_offset_y("lock", 12.0f32) < - 1.19f32 && icon_optical_offset_y("lock", 12.0f32) > - 1.21f32, "lock optical offset at 12")
     check(icon_optical_offset_y("gear", 18.0f32) == 0.0f32, "gear no optical offset")
 
     // 2. 图标+文字：DSL 标签构建容器行（根 0 + 图标 1 + 文字 2），图标按视觉中心上移。
-    let lock_w = single(ui`<icon-text icon="lock" label="只读" icon_size="18" font_size="13" spacing="4" color="${accent}" w="80" h="32" justify_center/>`)
+    let lock_w = single(ui`
+        <icon-text icon="lock" label="只读" icon_size="18" font_size="13" spacing="4" color="${accent}" w="80" h="32" justify_center/>
+    `)
     let tl = layout_widget(&lock_w, 80.0f32, 32.0f32)
     check(tl.nodes.len() == 3usize, "icon + label nodes")
-    let unlock_w = single(ui`<icon-text icon="unlock" label="只读" icon_size="18" font_size="13" spacing="4" color="${fg}" w="80" h="32" justify_center/>`)
+    let unlock_w = single(ui`
+        <icon-text icon="unlock" label="只读" icon_size="18" font_size="13" spacing="4" color="${fg}" w="80" h="32" justify_center/>
+    `)
     let tu = layout_widget(&unlock_w, 80.0f32, 32.0f32)
     check(tl.rect_of(1).y < tu.rect_of(1).y, "lock shifted up relative to unlock")
     check(near(tu.rect_of(2).x - (tu.rect_of(1).x + tu.rect_of(1).width), 4.0f32), "spacing 4 between icon and label")
     check(tl.rect_of(2).x > tl.rect_of(1).x, "label after icon")
     // 文字框顶部补 2pt：文字框高比同字号普通文本多 2pt 的逻辑由 pt 样式保证，可直接查布局高度差。
-    let label_only = single(ui`<icon-text label="只读" font_size="13" color="${fg}"/>`)
+    let label_only = single(ui`
+        <icon-text label="只读" font_size="13" color="${fg}"/>
+    `)
     let tlo = layout_widget(&label_only, 80.0f32, 32.0f32)
     check(tlo.nodes.len() == 2usize, "label-only nodes")
     check(near(tlo.rect_of(1).y - tu.rect_of(2).y + (tu.rect_of(2).height - tlo.rect_of(1).height) * 0.5f32, 0.0f32), "label optical pad consistent")
 
     // 3. 纯图标退化：只有一个图标节点，布局尺寸等于 icon_size。
-    let icon_only = single(ui`<icon-text icon="gear" icon_size="18" color="${fg}"/>`)
+    let icon_only = single(ui`
+        <icon-text icon="gear" icon_size="18" color="${fg}"/>
+    `)
     let tio = layout_widget(&icon_only, 80.0f32, 32.0f32)
     check(tio.nodes.len() == 2usize, "icon-only nodes")
     check(near(tio.rect_of(1).width, 18.0f32) && near(tio.rect_of(1).height, 18.0f32), "icon-only size")
 
     // 4. DSL 通用样式：固定尺寸、底色、圆角、绝对定位与 style 逃生舱。
-    let styled = single(ui`<icon-text icon="gear" label="设置" icon_size="18" font_size="13" spacing="4" color="${fg}" icon_color="${accent}" w="72" h="28" bg="${theme.foreground.alpha(0.08f32)}" rounded="6" justify_center/>`)
+    let styled = single(ui`
+        <icon-text icon="gear" label="设置" icon_size="18" font_size="13" spacing="4" color="${fg}" icon_color="${accent}" w="72" h="28" bg="${theme.foreground.alpha(0.08f32)}" rounded="6" justify_center/>
+    `)
     let mut styled_kids: Vec<Widget> = Vec::new()
     styled_kids.push(styled)
-    let styled_scene = Widget::container(lxui::style::Style::default().w(120.0f32).h(40.0f32), styled_kids)
+    let styled_scene = Widget::container(lxui::style::Style::default()
+            .w(120.0f32)
+            .h(40.0f32), styled_kids)
     let ts = layout_widget(&styled_scene, 120.0f32, 40.0f32)
     check(near(ts.rect_of(1).width, 72.0f32) && near(ts.rect_of(1).height, 28.0f32), "styled size")
-    let positioned = single(ui`<icon-text icon="files" label="文件" w="64" h="24" absolute left="10" top="8" justify_center/>`)
+    let positioned = single(ui`
+        <icon-text icon="files" label="文件" w="64" h="24" absolute left="10" top="8" justify_center/>
+    `)
     let mut stack_kids: Vec<Widget> = Vec::new()
     stack_kids.push(Widget::boxed(lxui::style::Style::default().w_fill().h_fill()))
     stack_kids.push(positioned)

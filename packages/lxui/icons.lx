@@ -3056,10 +3056,12 @@ fn icon_placement(paths: &Vec<IconPath>, side: f32, width: f32): IconPlacement {
 /// 图标视觉中心纵向修正量（逻辑像素）：部分图标路径在 24×24 视图框内墨迹上下不对称，
 /// 直接按几何中心排版会显得偏下/偏上。由图文组合控件统一调用，调用点不再手写 offset_y。
 /// 当前内置图标中 lock 的锁身墨迹下探到 y=22（几何中心 13，比视图框中心 12 低 1 单位），
-/// 其余常用界面图标路径中心均已落在 12 附近。
+/// 且下半截锁身墨迹远比上半截锁梁重，只修包围盒几何中心（-size/24）在 18pt 图文按钮里仍比
+/// 中文标签低约 1pt；按视觉重心/墨迹密度再补约 0.06*size，合计取 -0.1*size（18pt 上移 1.8pt，
+/// 12pt 状态栏上移 1.2pt），与中文墨迹视觉中心对齐。
 pub fn icon_optical_offset_y(name: str, size: f32): f32 {
     if name == "lock" {
-        return -size / 24.0f32
+        return -size * 0.1f32
     }
     return 0.0f32
 }
