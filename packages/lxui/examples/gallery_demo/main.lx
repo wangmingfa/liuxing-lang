@@ -406,7 +406,7 @@ fn cat_items_6(): Vec<GalleryItem> {
     items.push(GalleryItem { id: "segmented_slider", name: "分段滑块", desc: "带滑动过渡动画的分段切换控件。", code: "use lxui::dsl::segmented_slider\nuse lxui::dsl::segmented_slider_item\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nstruct PageState {\n    selected: i64\n}\n\nfn build_page(s: &PageState): Widget {\n    return single(ui`<segmented-slider selected=\"${s.selected}\" hover=\"-1\" item_w=\"72\" item_h=\"28\">\n  <segmented-slider-item icon=\"files\" label=\"文件\"/>\n  <segmented-slider-item icon=\"git_branch\" label=\"Git\"/>\n</segmented-slider>`)\n}\n\nfn on_select(s: &mut PageState, index: i64) {\n    s.selected = index\n}\n" })
     items.push(GalleryItem { id: "custom", name: "自定义控件", desc: "Widget 枚举之外的第三方自绘逃生舱。", code: "use lxui::color::Color\nuse lxui::dsl::custom\nuse lxui::dsl::single\nuse lxui::style::Style\nuse lxui::widget::Widget\n\nstruct PageState {\n    accent: bool\n}\n\nfn build_page(s: &PageState): Widget {\n    let bg = if s.accent { Color::hex(0xe7f5ec) } else { Color::white() }\n    let border = if s.accent { Color::hex(0x18a058) } else { Color::hex(0xefeff5) }\n    let custom_style = Style::default().w(180.0f32).h(72.0f32).rounded(10.0f32).bg(bg).border(1.0f32, border)\n    return single(ui`<custom key=\"63701\" revision=\"${if s.accent { 2u64 } else { 1u64 }}\" style=\"${custom_style}\"/>`)\n}\n\nfn toggle_accent(s: &mut PageState) {\n    s.accent = !s.accent\n}\n" })
     items.push(GalleryItem { id: "single", name: "单根解包", desc: "用于 ui 模板单根子节点的解包辅助标签。", code: "use lxui::dsl::button\nuse lxui::dsl::single\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    return single(ui`<button label=\"保存\" variant=\"primary\"/>`)\n}\n" })
-    items.push(GalleryItem { id: "transition", name: "过渡容器", desc: "声明式属性/入场/退场动画包装器。", code: "use lxui::color::Color\nuse lxui::dsl::button\nuse lxui::dsl::single\nuse lxui::dsl::transition\nuse lxui::style::Style\nuse lxui::widget::Widget\n\nfn build_page(): Widget {\n    let button_style = Style::default().w(120.0f32).h(32.0f32)\n    return single(ui`<transition prop=\"opacity\" duration=\"200ms\" easing=\"ease-out\" appear=\"true\">\n  <button label=\"淡入按钮\" variant=\"primary\" style=\"${button_style}\"/>\n</transition>`)\n}\n" })
+    items.push(GalleryItem { id: "transition", name: "过渡容器", desc: "声明式属性/入场/退场动画包装器。", code: "use lxui::color::Color\nuse lxui::dsl::column\nuse lxui::dsl::container\nuse lxui::dsl::single\nuse lxui::dsl::transition\nuse lxui::style::Style\nuse lxui::widget::Widget\n\nstruct PageState {\n    visible: bool\n}\n\nfn build_page(s: &PageState): Widget {\n    let fade_style = Style::default().w(120.0f32).h(28.0f32).rounded(6.0f32).bg(Color::hex(0x18a058u32)).opacity(if s.visible { 1.0f32 } else { 0.15f32 })\n    let width_style = Style::default().w(if s.visible { 220.0f32 } else { 96.0f32 }).h(14.0f32).rounded(7.0f32).bg(Color::hex(0x2080f0u32))\n    let bg_style = Style::default().w(120.0f32).h(24.0f32).rounded(6.0f32).bg(if s.visible { Color::hex(0x2080f0u32) } else { Color::hex(0x18a058u32) })\n    let slide_style = Style::default().w(120.0f32).h(24.0f32).rounded(6.0f32).bg(Color::hex(0xe7f5ecu32)).translate(if s.visible { 0.0f32 } else { 14.0f32 }, 0.0f32).opacity(if s.visible { 1.0f32 } else { 0.15f32 })\n    return single(ui`<column gap=\"10\">\n  <transition prop=\"opacity\" duration=\"200ms\" easing=\"ease-out\">\n    <container style=\"${fade_style}\"/>\n  </transition>\n  <transition prop=\"width\" duration=\"200ms\" easing=\"ease-out\">\n    <container style=\"${width_style}\"/>\n  </transition>\n  <transition prop=\"bg\" duration=\"200ms\" easing=\"ease-out\">\n    <container style=\"${bg_style}\"/>\n  </transition>\n  <transition prop=\"translate_x, opacity\" duration=\"200ms\" easing=\"ease-out\">\n    <container style=\"${slide_style}\"/>\n  </transition>\n</column>`)\n}\n\nfn toggle(s: &mut PageState) {\n    s.visible = !s.visible\n}\n" })
     return items
 }
 
@@ -1014,7 +1014,10 @@ fn activate_ui_key(s: &mut GalleryState, key: u64, mx: f32, my: f32) {
         return
     }
     if key == 63802u64 { s.ui_a = !s.ui_a; s.ui_feedback = if s.ui_a { "滑块选项：已选中" } else { "滑块选项：未选中" }; return }
-    if key == 63901u64 { s.ui_i0 = s.ui_i0 + 1i64; s.ui_a = !s.ui_a; s.ui_feedback = `过渡已重播 #${s.ui_i0}`; return }
+    if key == 63901u64 { s.ui_a = !s.ui_a; s.ui_feedback = if s.ui_a { "过渡：淡入显示" } else { "过渡：淡出隐藏" }; return }
+    if key == 63902u64 { s.ui_b = !s.ui_b; s.ui_feedback = if s.ui_b { "过渡：宽度展开" } else { "过渡：宽度收起" }; return }
+    if key == 63903u64 { s.ui_c = !s.ui_c; s.ui_feedback = if s.ui_c { "过渡：背景变蓝" } else { "过渡：背景变绿" }; return }
+    if key == 63904u64 { s.ui_open = !s.ui_open; s.ui_feedback = if s.ui_open { "过渡：位移复位淡入" } else { "过渡：位移淡出" }; return }
     if key == 64201u64 { s.ui_i0 = s.ui_i0 + 10i64; if s.ui_i0 > 100i64 { s.ui_i0 = 0i64 }; s.ui_feedback = `进度：${s.ui_i0}%`; return }
     // 普通按钮（含禁用按钮 61524 不响应）。
     if key >= 61501u64 && key <= 61528u64 && key != 61524u64 {
@@ -1126,6 +1129,35 @@ fn fixed_w(w0: Widget, width: f32): Widget {
 fn chip(label: str, bg: Color, fg: Color): Widget {
     let st = Style::row().px(12.0f32).py(6.0f32).rounded(6.0f32).bg(bg).items_center().justify_center()
     return Widget::container(st, v1(Widget::text(Style::default(), label, 12.5f32, fg)))
+}
+
+fn demo_transition(child: Widget, prop: str): Widget {
+    return dsl_transition(children = v1(child), prop = prop, duration = "200ms", easing = "ease-out", enter = "", exit = "", enter_duration = "", exit_duration = "", appear = false)
+}
+
+fn transition_scene(s: &GalleryState, key: u64, label: str, prop: str, body: Widget): Widget {
+    let hovered = s.btn_hover_key == key
+    let head = Widget::row(8.0f32, 0.0f32, v2(Widget::text(Style::default(), label, 12.5f32, c_text()).font_semibold(), Widget::text(Style::default(), prop, 10.5f32, c_muted()).mono()))
+    let card = Widget::container(Style::column().w(252.0f32).h(72.0f32).p(10.0f32).gap(6.0f32).bg(c_white()).rounded(8.0f32).border(1.0f32, if hovered { c_accent() } else { c_line() }), v2(head, body))
+    return card.key(key)
+}
+
+fn count_valid_transitions(w: &Widget): i64 {
+    let mut n = 0i64
+    match &w.transition {
+        Some(sp) => {
+            if sp.props != 0u32 {
+                n = n + 1i64
+            }
+        },
+        None => {}
+    }
+    let mut i: usize = 0usize
+    while i < w.children.len() {
+        n = n + count_valid_transitions(&w.children[i])
+        i = i + 1usize
+    }
+    return n
 }
 
 fn tile_box(label: str, w: f32, h: f32, bg: Color, fg: Color): Widget {
@@ -1874,11 +1906,35 @@ fn preview_for(id: str, t: &Theme, s: &GalleryState): Widget {
         let a = chip("200ms", c_accent_soft(), c_accent())
         let b = chip("ease-out", c_blue_soft(), c_blue())
         let c = Widget::text(Style::default(), "属性过渡 / 入场 / 退场", 13.0f32, c_muted())
-        let chips = Widget::row(10.0f32, 0.0f32, v3(a, b, c))
-        let fade = if s.ui_a { 1.0f32 } else { 0.15f32 }
-        let hint = if s.ui_a { "点击淡出" } else { "点击淡入" }
-        let animated = Widget::container(Style::default().w_fill().opacity(fade), v1(chips))
-        let box = Widget::container(Style::column().w(340.0f32).p(14.0f32).gap(8.0f32).bg(c_white()).rounded(8.0f32).border(1.0f32, c_line()), v2(dsl_transition(children = v1(animated), prop = "opacity", duration = "200ms", easing = "ease-out", enter = "", exit = "", enter_duration = "", exit_duration = "", appear = false, key = 63901u64), Widget::text(Style::default(), `点击重播过渡 · 已重播 ${s.ui_i0} 次（${hint}）`, 12.0f32, c_muted()))).key(63901u64)
+        let hint = Widget::text(Style::default(), "点击场景卡片切换", 11.5f32, c_muted())
+        let summary = Widget::row(10.0f32, 0.0f32, v4(a, b, c, hint))
+
+        let fade_st = Style::row().w(128.0f32).h(24.0f32).rounded(6.0f32).bg(c_accent()).items_center().justify_center().opacity(if s.ui_a { 1.0f32 } else { 0.15f32 })
+        let fade_child = Widget::container(fade_st, v1(Widget::text(Style::default(), "淡入按钮", 12.0f32, c_white())))
+        let fade_body = Widget::container(Style::row().w_fill().h(26.0f32).items_center(), v1(demo_transition(fade_child, "opacity")))
+        let fade_scene = transition_scene(s, 63901u64, "淡入淡出", "opacity", fade_body)
+
+        let bw = if s.ui_b { 220.0f32 } else { 96.0f32 }
+        let width_child = Widget::container(Style::default().w(bw).h(12.0f32).rounded(6.0f32).bg(c_accent()), Vec::new())
+        let width_body = Widget::container(Style::row().w_fill().h(26.0f32).items_center(), v1(demo_transition(width_child, "width")))
+        let width_scene = transition_scene(s, 63902u64, "宽度伸缩", "width", width_body)
+
+        let bgc = if s.ui_c { c_blue() } else { c_accent() }
+        let bg_child = Widget::container(Style::default().w(128.0f32).h(24.0f32).rounded(6.0f32).bg(bgc), Vec::new())
+        let bg_body = Widget::container(Style::row().w_fill().h(26.0f32).items_center(), v1(demo_transition(bg_child, "bg")))
+        let bg_scene = transition_scene(s, 63903u64, "背景变色", "bg", bg_body)
+
+        let slide_x = if s.ui_open { 0.0f32 } else { 14.0f32 }
+        let slide_op = if s.ui_open { 1.0f32 } else { 0.15f32 }
+        let slide_st = Style::row().w(128.0f32).h(24.0f32).rounded(6.0f32).bg(c_accent_soft()).items_center().justify_center().translate(slide_x, 0.0f32).opacity(slide_op)
+        let slide_child = Widget::container(slide_st, v1(Widget::text(Style::default(), "位移淡入", 12.0f32, c_accent()).font_semibold()))
+        let slide_body = Widget::container(Style::row().w_fill().h(26.0f32).items_center(), v1(demo_transition(slide_child, "translate_x, opacity")))
+        let slide_scene = transition_scene(s, 63904u64, "位移淡入", "translate_x, opacity", slide_body)
+
+        let row1 = Widget::row(10.0f32, 0.0f32, v2(fade_scene, width_scene))
+        let row2 = Widget::row(10.0f32, 0.0f32, v2(bg_scene, slide_scene))
+        let more = Widget::text(Style::default(), "更多属性：height · scale · translate_y · p · gap · rounded · left / top", 11.0f32, c_muted())
+        let box = Widget::container(Style::column().w(560.0f32).p(14.0f32).gap(10.0f32).bg(c_white()).rounded(8.0f32).border(1.0f32, c_line()), v4(summary, row1, row2, more))
         return box
     }
     return Widget::text(Style::default(), "预览占位", 13.0f32, c_muted())
@@ -3256,25 +3312,24 @@ fn main() {
         let _ = gallery_on_event(&mut state, &ev_cb_down)
         let _ = gallery_on_event(&mut state, &ev_cb_up)
         assert(!state.check_autosave)
-        // 过渡容器示例：点击应切换目标 opacity，且 transition 声明必须解析到有效属性（不能是无效的 "fade"）。
+        // 过渡容器示例：四个常用场景点击后应分别切换目标样式，且 transition 声明均解析到有效属性。
         state.selected = item_index_of("transition")
         state.main_scroll = 0.0f32
         state.ui_a = true
         let tr_a = preview_for("transition", &t, &state)
-        let mut tr_props_ok = false
-        match &tr_a.children[0].transition {
+        assert(count_valid_transitions(&tr_a) >= 4i64)
+        let fade_a = &tr_a.children[1].children[0].children[1].children[0]
+        match &fade_a.transition {
             Some(sp) => {
-                if sp.props != 0u32 && sp.duration_ms == 200.0f32 {
-                    tr_props_ok = true
-                }
+                assert(sp.props != 0u32 && sp.duration_ms == 200.0f32)
             },
-            None => {}
+            None => { assert(false) },
         }
-        assert(tr_props_ok)
-        assert(tr_a.children[0].style.opacity == 1.0f32)
+        assert(fade_a.style.opacity == 1.0f32)
         state.ui_a = false
         let tr_b = preview_for("transition", &t, &state)
-        assert(tr_b.children[0].style.opacity < 1.0f32)
+        let fade_b = &tr_b.children[1].children[0].children[1].children[0]
+        assert(fade_b.style.opacity < 1.0f32)
         // 动画字形缓存：根使用 with_theme 局部主题覆盖时，收集动画字形必须按覆盖后的有效主题配色，
         // 且主题指纹变化要让运行时淘汰旧底图（避免深色 loading 按钮内残留浅色底图方块）。
         state.dark_mode = false
