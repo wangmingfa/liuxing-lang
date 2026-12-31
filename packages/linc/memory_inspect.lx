@@ -91,7 +91,7 @@ pub fn memory_dialog_cancel_rect(ww: f32, hh: f32): MemoryDialogRect {
     return MemoryDialogRect { x: x, y: memory_dialog_button_y(&c), w: MEMORY_DIALOG_CANCEL_W, h: MEMORY_DIALOG_BUTTON_H }
 }
 
-/// 命中弹窗控件：主按钮 / 取消 / 卡片主体；点击遮罩按取消处理。
+/// 命中弹窗控件：主按钮 / 取消 / 卡片主体；遮罩外返回 NONE（点击关闭由事件层处理）。
 pub fn memory_dialog_hit_at(ww: f32, hh: f32, x: f32, y: f32): i32 {
     if memory_dialog_rect_contains(&memory_dialog_primary_rect(ww, hh), x, y) {
         return MEMORY_DIALOG_HIT_PRIMARY
@@ -102,5 +102,5 @@ pub fn memory_dialog_hit_at(ww: f32, hh: f32, x: f32, y: f32): i32 {
     if memory_dialog_rect_contains(&memory_dialog_rect(ww, hh), x, y) {
         return MEMORY_DIALOG_HIT_CARD
     }
-    return MEMORY_DIALOG_HIT_CANCEL
+    return MEMORY_DIALOG_HIT_NONE
 }

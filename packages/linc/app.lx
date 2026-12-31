@@ -17,6 +17,7 @@ use @open_project::open_project_dialog_hit_at
 use @memory_inspect::MEMORY_DIALOG_NONE
 use @memory_inspect::MEMORY_DIALOG_RESTART
 use @memory_inspect::MEMORY_DIALOG_HIT_CANCEL
+use @memory_inspect::MEMORY_DIALOG_HIT_NONE
 use @memory_inspect::MEMORY_DIALOG_HIT_PRIMARY
 use @memory_inspect::memory_dialog_hit_at
 use @open_project::OPEN_PROJECT_HIT_CANCEL
@@ -1482,7 +1483,9 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 changed = true
             }
         } else if mkind == MOUSE_DOWN && button == MOUSE_BUTTON_LEFT {
-            let clicked = st.ed.memory_inspect_dialog_click(hit)
+            // 点击遮罩空白处关闭弹窗；hover 命中仍为 NONE，避免把取消按钮误当悬停态。
+            let click_hit = if hit == MEMORY_DIALOG_HIT_NONE { MEMORY_DIALOG_HIT_CANCEL } else { hit }
+            let clicked = st.ed.memory_inspect_dialog_click(click_hit)
             if clicked {
                 changed = true
                 let want_restart = st.ed.memory_restart_requested

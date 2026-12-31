@@ -295,6 +295,7 @@ use linc::memory_inspect::MEMORY_DIALOG_NONE
 use linc::memory_inspect::MEMORY_DIALOG_RESTART
 use linc::memory_inspect::MEMORY_DIALOG_WARNING
 use linc::memory_inspect::MEMORY_DIALOG_HIT_PRIMARY
+use linc::memory_inspect::MEMORY_DIALOG_HIT_NONE
 use linc::memory_inspect::MEMORY_DIALOG_HIT_CANCEL
 use linc::memory_inspect::memory_dialog_hit_at
 use linc::memory_inspect::memory_dialog_primary_rect
@@ -10563,7 +10564,8 @@ fn check_memory_inspect_mode() {
     assert(!def.memory_inspect)
     let on_cfg = parse_config("{\"memory_inspect\":true}") or { let _ = e; panic("unexpected error") }
     assert(on_cfg.memory_inspect)
-    let _ = parse_config("{\"memory_inspect\":1}") or { assert(e.contains("memory_inspect must be a boolean")); return }
+    let bad_cfg = parse_config("{\"memory_inspect\":1}") or { assert(e.contains("memory_inspect must be a boolean")); default_config() }
+    assert(!bad_cfg.memory_inspect)
 
     let cfg_path = "/tmp/linc_memory_inspect_cfg.json"
     let _ = write_text(cfg_path, "{\"theme\":\"Dark\"}\n") or { let _ = e; panic("unexpected error") }
@@ -10626,6 +10628,10 @@ fn check_memory_inspect_mode() {
     assert(!after_close.memory_inspect)
     let cr = memory_dialog_cancel_rect(ww, wh)
     assert(memory_dialog_hit_at(ww, wh, cr.x + cr.w * 0.5f32, cr.y + cr.h * 0.5f32) == MEMORY_DIALOG_HIT_CANCEL)
+    // 遮罩外命中 NONE：不应让取消按钮进入 hover 态。
+    assert(memory_dialog_hit_at(ww, wh, 4.0f32, 4.0f32) == MEMORY_DIALOG_HIT_NONE)
+    assert(!ed.set_memory_inspect_dialog_hover(memory_dialog_hit_at(ww, wh, 4.0f32, 4.0f32)))
+    assert(ed.memory_inspect_dialog_hover == MEMORY_DIALOG_HIT_NONE)
     assert(ed.memory_inspect_dialog_click(MEMORY_DIALOG_HIT_CANCEL))
     assert(ed.memory_inspect_dialog == MEMORY_DIALOG_NONE)
     assert(top_debug_warn_hit(&ed, warn_x, top_y, ww))
