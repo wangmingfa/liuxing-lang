@@ -522,11 +522,12 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
                 ty = list_top + list_h - SIDEBAR_ITEM_H
             }
             let name_x = vp_x + sidebar_tree_name_offset(ed, idx) - (sidebar_h_visible_scroll(ed) as f32)
-            let mut tx = name_x - 6.0f32
+            // 浮层从文件名起点开始，不向左覆盖图标；文字仍与原名对齐。
+            let mut tx = name_x
             if tx < vp_x {
                 tx = vp_x
             }
-            let mut tw = text_width(name, ui_text_size(13.0f32), 1.0f32) + 12.0f32
+            let mut tw = text_width(name, ui_text_size(13.0f32), 1.0f32) + 6.0f32
             if tx + tw > width - 6.0f32 {
                 tw = width - 6.0f32 - tx
             }
@@ -545,7 +546,7 @@ pub fn build_shell_with_chrome(ed: &Editor, width: f32, height: f32, scale: f32,
                 .top(ty)
                 .w(tw)
                 .h(SIDEBAR_ITEM_H)
-                .pl(6.0f32)
+                .pl(0.0f32)
                 .pr(6.0f32)
                 .gap(0.0f32)
                 .items_center()
