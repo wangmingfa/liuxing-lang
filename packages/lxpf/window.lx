@@ -247,8 +247,9 @@ pub extern fn window_y(window: Ptr<()>): i32;
 #[ffi(symbol = "lxpf_window_begin_drag", borrow = ["window"])]
 pub extern fn window_begin_drag(window: Ptr<()>): i32;
 
-/// 切换窗口普通最大化/还原（macOS：占满所在屏幕的可用区域 visibleFrame，保留菜单栏与 Dock，
-/// 不进入原生全屏 Space）。首次调用保存当前外框并最大化，再次调用恢复保存的外框。
+/// 切换窗口普通最大化/还原（macOS：以缓动动画占满所在屏幕的可用区域 visibleFrame，
+/// 保留菜单栏与 Dock，不进入原生全屏 Space）。首次调用保存当前外框并最大化，
+/// 再次调用恢复保存的外框；动画期间再次调用会从当前帧反向缓动。
 /// 返回 0 成功，-1 失败或非 macOS。
 #[ffi(symbol = "lxpf_window_toggle_maximize", borrow = ["window"])]
 pub extern fn window_toggle_maximize(window: Ptr<()>): i32;
