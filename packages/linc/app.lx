@@ -280,6 +280,7 @@ use @view::panels::palette::palette_quick_scrollbar_drag
 use @view::panels::palette::palette_quick_scrollbar_release
 use @view::panels::navigation_bar::navigation_bar_panel_contains
 use @view::panels::navigation_bar::navigation_bar_row_at
+use @view::panels::navigation_bar::NAV_ROW_H
 use @view::panels::settings::settings_close_hit
 use @view::panels::settings::settings_font_control_at
 use @view::panels::settings::settings_row_probe
@@ -731,6 +732,7 @@ struct LincState {
     settings_scroll_acc: ScrollAccumulator,
     welcome_scroll_acc: ScrollAccumulator,
     find_files_scroll_acc: ScrollAccumulator,
+    navigation_bar_scroll_acc: ScrollAccumulator,
     last_frame_ms: i64,
     last_watch_ms: i64,
     session_dir: str,
@@ -3640,6 +3642,24 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 render_needed = true
             }
         }
+    } else if kind == EVENT_SCROLL && st.ed.navigation_bar_visible {
+        // 导航栏浮层打开时模态吞掉滚轮：指针在面板内时按行滚动目录列表，不穿透编辑器。
+        let precise = ev.scroll_precise
+        let raw_dy = ev.scroll_dy
+        let alt_wheel = (ev.modifiers & MOD_ALT) != 0
+        let inside = navigation_bar_panel_contains(&st.ed, ev.mouse_x, ev.mouse_y, st.cur_w as f32, st.cur_h as f32)
+        if inside {
+            let rows_f = wheel_scroll_rows(raw_dy, precise, LINE_HEIGHT, NAV_ROW_H, alt_wheel)
+            let step = st.navigation_bar_scroll_acc.push_px(rows_f)
+            if step != 0 {
+                let moved = st.ed.navigation_bar_scroll_by(step)
+                if moved {
+                    let hover = navigation_bar_row_at(&st.ed, ev.mouse_x, ev.mouse_y, st.cur_w as f32, st.cur_h as f32)
+                    st.ed.navigation_bar_hover = hover
+                    render_needed = true
+                }
+            }
+        }
     } else if kind == EVENT_SCROLL && (st.ed.tab_menu.open || st.ed.global_menu.open || st.ed.editor_menu.open) {
         // 菜单打开时模态吞掉滚轮：指针在菜单面板内则滚动菜单内容（限高溢出时），不穿透下方区域。
         let precise = ev.scroll_precise
@@ -4045,6 +4065,7 @@ pub fn run_window(ed: Editor, width: i32, height: i32, x: i32?, y: i32?, boot_ls
         settings_scroll_acc: ScrollAccumulator::new(),
         welcome_scroll_acc: ScrollAccumulator::new(),
         find_files_scroll_acc: ScrollAccumulator::new(),
+        navigation_bar_scroll_acc: ScrollAccumulator::new(),
         last_frame_ms: now,
         last_watch_ms: now,
         session_dir: session_data_dir(),

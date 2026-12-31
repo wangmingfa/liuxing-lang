@@ -1076,6 +1076,8 @@ pub struct Editor {
     pub navigation_bar_hover: i32,
     /// 导航栏当前目录条目（目录在前、按名排序）。
     pub navigation_bar_entries: Vec<TreeEntry>,
+    /// 导航栏列表滚动窗口的起始条目索引（仅显示 8 行，超出时滚动）。
+    pub navigation_bar_scroll: usize,
     /// 欢迎页纵向滚动偏移（内容区相对可视区上移的像素）；窗口不够高时通过滚动条查看完整内容。
     pub welcome_scroll: f32,
     /// 欢迎页滚动条悬停高亮态。
@@ -1897,6 +1899,7 @@ impl Editor {
             navigation_bar_selected: -1i32,
             navigation_bar_hover: -1i32,
             navigation_bar_entries: Vec::new(),
+            navigation_bar_scroll: 0usize,
             welcome_scroll: 0.0f32,
             welcome_scrollbar_hover: false,
             welcome_version: 0i32,
@@ -2735,6 +2738,7 @@ impl Editor {
         if count == 0usize {
             self.navigation_bar_selected = -1i32
             self.navigation_bar_hover = -1i32
+            self.navigation_bar_scroll = 0usize
             return
         }
         let mut sel = self.navigation_bar_selected
@@ -2746,6 +2750,60 @@ impl Editor {
         }
         self.navigation_bar_selected = sel
         self.navigation_bar_hover = -1i32
+        self.navigation_bar_scroll = 0usize
+        self.navigation_bar_ensure_selected_visible()
+    }
+
+    /// 导航栏当前最多可滚动的起始条目索引（可见 8 行）。
+    fn navigation_bar_max_scroll(&self): usize {
+        let count = self.navigation_bar_entries.len()
+        if count <= 8usize {
+            return 0usize
+        }
+        return count - 8usize
+    }
+
+    /// 保证当前选中项位于可见的 8 行窗口内。
+    fn navigation_bar_ensure_selected_visible(&mut self) {
+        let count = self.navigation_bar_entries.len()
+        if count == 0usize {
+            self.navigation_bar_scroll = 0usize
+            return
+        }
+        let mut sel = self.navigation_bar_selected
+        if sel < 0i32 {
+            sel = 0i32
+        }
+        let s = sel as usize
+        let view = 8usize
+        if s < self.navigation_bar_scroll {
+            self.navigation_bar_scroll = s
+        } else if s >= self.navigation_bar_scroll + view {
+            self.navigation_bar_scroll = s + 1usize - view
+        }
+        let max_s = self.navigation_bar_max_scroll()
+        if self.navigation_bar_scroll > max_s {
+            self.navigation_bar_scroll = max_s
+        }
+    }
+
+    /// 导航栏列表按行滚动（滚轮/触控板），返回是否改变。
+    fn navigation_bar_scroll_by(&mut self, rows: i32): bool {
+        let count = self.navigation_bar_entries.len()
+        if count <= 8usize {
+            return false
+        }
+        let max_s = count - 8usize
+        let old = self.navigation_bar_scroll
+        let mut next = old as i64 + rows as i64
+        if next < 0i64 {
+            next = 0i64
+        }
+        if next > max_s as i64 {
+            next = max_s as i64
+        }
+        self.navigation_bar_scroll = next as usize
+        return self.navigation_bar_scroll != old
     }
 
     /// 打开底部导航栏浏览：默认定位到当前文件所在目录（无文件时为工作区根）。
@@ -2767,6 +2825,7 @@ impl Editor {
         self.navigation_bar_visible = true
         self.navigation_bar_selected = -1i32
         self.navigation_bar_hover = -1i32
+        self.navigation_bar_scroll = 0usize
         self.navigation_bar_refresh()
         if active_abs.len() > 0usize && self.navigation_bar_entries.len() > 0usize {
             let mut i = 0usize
@@ -2777,6 +2836,7 @@ impl Editor {
                 }
                 i = i + 1usize
             }
+            self.navigation_bar_ensure_selected_visible()
         }
         self.status = "导航栏"
         return true
@@ -2813,6 +2873,7 @@ impl Editor {
             return false
         }
         self.navigation_bar_selected = sel
+        self.navigation_bar_ensure_selected_visible()
         return true
     }
 
