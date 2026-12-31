@@ -12,7 +12,8 @@ fn main() {
         return;
     }
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
-    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/lxpf/ffi/platform.c");
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
+    let src = PathBuf::from(manifest_dir).join("../../packages/lxpf/ffi/platform.c");
     let obj = out.join("lxpf_platform.o");
     let lib = out.join("liblxpf_platform.a");
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
