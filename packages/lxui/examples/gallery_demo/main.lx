@@ -1014,7 +1014,7 @@ fn activate_ui_key(s: &mut GalleryState, key: u64, mx: f32, my: f32) {
         return
     }
     if key == 63802u64 { s.ui_a = !s.ui_a; s.ui_feedback = if s.ui_a { "滑块选项：已选中" } else { "滑块选项：未选中" }; return }
-    if key == 63901u64 { s.ui_i0 = s.ui_i0 + 1i64; s.ui_feedback = `过渡已重播 #${s.ui_i0}`; return }
+    if key == 63901u64 { s.ui_i0 = s.ui_i0 + 1i64; s.ui_a = !s.ui_a; s.ui_feedback = `过渡已重播 #${s.ui_i0}`; return }
     if key == 64201u64 { s.ui_i0 = s.ui_i0 + 10i64; if s.ui_i0 > 100i64 { s.ui_i0 = 0i64 }; s.ui_feedback = `进度：${s.ui_i0}%`; return }
     // 普通按钮（含禁用按钮 61524 不响应）。
     if key >= 61501u64 && key <= 61528u64 && key != 61524u64 {
@@ -1875,7 +1875,10 @@ fn preview_for(id: str, t: &Theme, s: &GalleryState): Widget {
         let b = chip("ease-out", c_blue_soft(), c_blue())
         let c = Widget::text(Style::default(), "属性过渡 / 入场 / 退场", 13.0f32, c_muted())
         let chips = Widget::row(10.0f32, 0.0f32, v3(a, b, c))
-        let box = Widget::container(Style::column().w(340.0f32).p(14.0f32).gap(8.0f32).bg(c_white()).rounded(8.0f32).border(1.0f32, c_line()), v2(dsl_transition(children = v1(chips), prop = "fade", duration = "200ms", easing = "ease-out", enter = "", exit = "", enter_duration = "", exit_duration = "", appear = false, key = 63901u64), Widget::text(Style::default(), `点击重播过渡 · 已重播 ${s.ui_i0} 次`, 12.0f32, c_muted()))).key(63901u64)
+        let fade = if s.ui_a { 1.0f32 } else { 0.15f32 }
+        let hint = if s.ui_a { "点击淡出" } else { "点击淡入" }
+        let animated = Widget::container(Style::default().w_fill().opacity(fade), v1(chips))
+        let box = Widget::container(Style::column().w(340.0f32).p(14.0f32).gap(8.0f32).bg(c_white()).rounded(8.0f32).border(1.0f32, c_line()), v2(dsl_transition(children = v1(animated), prop = "opacity", duration = "200ms", easing = "ease-out", enter = "", exit = "", enter_duration = "", exit_duration = "", appear = false, key = 63901u64), Widget::text(Style::default(), `点击重播过渡 · 已重播 ${s.ui_i0} 次（${hint}）`, 12.0f32, c_muted()))).key(63901u64)
         return box
     }
     return Widget::text(Style::default(), "预览占位", 13.0f32, c_muted())
@@ -3253,6 +3256,25 @@ fn main() {
         let _ = gallery_on_event(&mut state, &ev_cb_down)
         let _ = gallery_on_event(&mut state, &ev_cb_up)
         assert(!state.check_autosave)
+        // 过渡容器示例：点击应切换目标 opacity，且 transition 声明必须解析到有效属性（不能是无效的 "fade"）。
+        state.selected = item_index_of("transition")
+        state.main_scroll = 0.0f32
+        state.ui_a = true
+        let tr_a = preview_for("transition", &t, &state)
+        let mut tr_props_ok = false
+        match &tr_a.children[0].transition {
+            Some(sp) => {
+                if sp.props != 0u32 && sp.duration_ms == 200.0f32 {
+                    tr_props_ok = true
+                }
+            },
+            None => {}
+        }
+        assert(tr_props_ok)
+        assert(tr_a.children[0].style.opacity == 1.0f32)
+        state.ui_a = false
+        let tr_b = preview_for("transition", &t, &state)
+        assert(tr_b.children[0].style.opacity < 1.0f32)
         // 动画字形缓存：根使用 with_theme 局部主题覆盖时，收集动画字形必须按覆盖后的有效主题配色，
         // 且主题指纹变化要让运行时淘汰旧底图（避免深色 loading 按钮内残留浅色底图方块）。
         state.dark_mode = false
