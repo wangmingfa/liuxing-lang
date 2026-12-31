@@ -377,9 +377,12 @@ const MAX_DEPTH: usize = 32;
 struct LoadedFile {
     path: String,
     src: Rc<str>,
-    /// 追加到同一模块体里的额外源文件：白盒测试（`X_wbtest.lx` → `mod X`）。
-    /// 每段单独成 chunk，诊断才能把行号还原到各自文件，而不是落到 `X.lx` 的偏移上。
+    /// 追加到同一模块体里的额外源文件：白盒测试（`X_wbtest.lx` → `mod X`）、
+    /// 编译器注入的包元数据常量等。每段单独成 chunk，诊断才能把行号还原到各自文件，
+    /// 而不是落到 `X.lx` 的偏移上。
     extra: Vec<(String, Rc<str>)>,
+    /// 所属包在 `PackageGraph::pkgs` 里的下标；预置 core / lx::hot 为 None。
+    pkg_node: Option<usize>,
 }
 
 /// 白盒测试注入：把 `src`（`X_wbtest.lx` 的内容）拼进键为 `module` 的模块体。
@@ -648,6 +651,7 @@ fn inject_core(loaded: &mut BTreeMap<String, LoadedFile>) -> Result<(), ModuleEr
             path: "@core".into(),
             src: Rc::from(""),
             extra: Vec::new(),
+            pkg_node: None,
         },
     );
     for (name, src) in CORE_FILES {
@@ -657,6 +661,7 @@ fn inject_core(loaded: &mut BTreeMap<String, LoadedFile>) -> Result<(), ModuleEr
                 path: format!("@core/{name}.lx"),
                 src: Rc::from(lf(src).as_ref()),
                 extra: Vec::new(),
+                pkg_node: None,
             },
         );
     }
@@ -668,6 +673,7 @@ fn inject_core(loaded: &mut BTreeMap<String, LoadedFile>) -> Result<(), ModuleEr
             path: "@lx".into(),
             src: Rc::from(""),
             extra: Vec::new(),
+            pkg_node: None,
         },
     );
     loaded.insert(
@@ -676,6 +682,7 @@ fn inject_core(loaded: &mut BTreeMap<String, LoadedFile>) -> Result<(), ModuleEr
             path: "@core/hot.lx".into(),
             src: Rc::from(lf(HOT_SOURCE).as_ref()),
             extra: Vec::new(),
+            pkg_node: None,
         },
     );
     Ok(())
@@ -789,6 +796,7 @@ fn expand_file_at(
             path: String::new(),
             src: Rc::from(""),
             extra: Vec::new(),
+            pkg_node: Some(0),
         });
     }
     load_module(&pkg, rel, path, src, res, graph, &mut loaded, extras, 0)?;
@@ -814,6 +822,7 @@ fn expand_file_at(
             )?;
         }
     }
+    inject_pkg_version(&mut loaded, graph)?;
     if with_core {
         inject_core(&mut loaded)?;
     } else {
@@ -930,6 +939,7 @@ fn load_module(
             path: path.to_string(),
             src: Rc::from(src),
             extra: Vec::new(),
+            pkg_node: Some(pkg.node),
         },
     );
     // 白盒测试：`X_wbtest.lx` 的内容属于模块 `X` 的模块体。它单独成 chunk（诊断指回
@@ -1038,6 +1048,7 @@ fn load_module(
                             path: String::new(),
                             src: Rc::from(""),
                             extra: Vec::new(),
+                            pkg_node: Some(child),
                         },
                     );
                 }
@@ -1101,6 +1112,7 @@ fn load_target(
                         path: String::new(),
                         src: Rc::from(""),
                         extra: Vec::new(),
+                        pkg_node: Some(pkg.node),
                     },
                 );
             }
@@ -1178,6 +1190,90 @@ fn is_local_module(pkg: &Pkg, alias: &str, src: &str, res: &dyn Resolver) -> boo
         return true;
     }
     res.read(&format!("{}/{}.lx", pkg.root, alias)).is_some()
+}
+
+/// 编译器提供的包版本编译期常量。
+///
+/// 源码里引用它时，展开阶段在**所属包的根模块**末尾注入一条
+/// `const LX_PKG_VERSION: str = "<[package] version>"`：子模块按裸名向上查找即可，
+/// 不同依赖包各自拿到自己 `lx.toml` 里的版本。不用该常量的程序不注入任何东西，
+/// token 流 / AST 与原来完全一致。
+pub const PKG_VERSION_CONST: &str = "LX_PKG_VERSION";
+
+/// 在 `src` 里找第一个 `LX_PKG_VERSION` 标识符 token（字符串/注释不算）。
+fn find_pkg_version_ref(src: &str) -> Option<Span> {
+    if !src.contains(PKG_VERSION_CONST) {
+        return None;
+    }
+    let mut diags = Vec::new();
+    let toks = lex(src, &mut diags);
+    for t in &toks {
+        if let Tok::Ident(n) = &t.tok {
+            if n == PKG_VERSION_CONST {
+                return Some(t.span);
+            }
+        }
+    }
+    None
+}
+
+/// 引用内置包版本常量的包：在其根模块末尾注入真正的值。
+///
+/// 只扫描包内已加载的用户源文件（含白盒测试段）；预置 core / `lx::hot` 没有包节点。
+fn inject_pkg_version(
+    loaded: &mut BTreeMap<String, LoadedFile>,
+    graph: &PackageGraph,
+) -> Result<(), ModuleError> {
+    // 节点下标 -> 第一处引用（报错定位 / 诊断原文）
+    let mut refs: BTreeMap<usize, (String, String, Span)> = BTreeMap::new();
+    for f in loaded.values() {
+        let Some(node) = f.pkg_node else {
+            continue;
+        };
+        if refs.contains_key(&node) {
+            continue;
+        }
+        if let Some(span) = find_pkg_version_ref(&f.src) {
+            refs.insert(node, (f.path.clone(), f.src.to_string(), span));
+            continue;
+        }
+        for (path, extra) in &f.extra {
+            if let Some(span) = find_pkg_version_ref(extra) {
+                refs.insert(node, (path.clone(), extra.to_string(), span));
+                break;
+            }
+        }
+    }
+    for (node_idx, (path, ref_src, span)) in refs {
+        let Some(node) = graph.pkgs.get(node_idx) else {
+            continue;
+        };
+        let Some(version) = node.version else {
+            return Err(ModuleError::new(
+                "LX0292",
+                format!(
+                    "代码使用了内置常量 `{PKG_VERSION_CONST}`，但当前包的 `lx.toml` 没有填写 `[package] version`"
+                ),
+                &path,
+                &ref_src,
+                span,
+            ));
+        };
+        let root_key = node.prefix.join("::");
+        let root = loaded.entry(root_key).or_insert_with(|| LoadedFile {
+            path: String::new(),
+            src: Rc::from(""),
+            extra: Vec::new(),
+            pkg_node: Some(node_idx),
+        });
+        let mut code = String::new();
+        code.push_str(&format!("const {PKG_VERSION_CONST}: str = "));
+        code.push_str(&format!("{:?}", version.to_string()));
+        code.push_str("\n");
+        root.extra
+            .push(("@lx/pkg-version".to_string(), Rc::from(code)));
+    }
+    Ok(())
 }
 
 /// 把加载好的模块树拼成 inline `mod` 文本，并记录每段内容的来源。

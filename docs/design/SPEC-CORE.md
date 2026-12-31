@@ -1,5 +1,7 @@
 # Liuxing 核心语言规范：语法与类型系统
 
+v1.57（新增编译期内置包版本常量 `LX_PKG_VERSION: str`：源码引用时在展开阶段把所属包 `lx.toml` 的 `[package] version` 注入该包根模块为 `const LX_PKG_VERSION`，子模块按裸名向上查找，各依赖包各自取自己的版本；不引用则零注入，引用了但清单未写 `version` 报 `LX0292`；修正 `check_consts` 按模块校验常量初值；linc/lxui 的 `version()` 改走 `LX_PKG_VERSION`；新增 `crates/lx/tests/pkg_version.rs`，教程 3.5.1、SPEC §11、`22.reference.md` 同步）
+
 v1.56（正则表达式进入编译器与核心标准库：新增 JS 风格正则字面量 `/pattern/flags`（表达式起始位置按正则扫描，`//`/`/*` 仍为注释；`i`/`m`/`s`/`g` 标志不得重复或未知），编译期由 Rust 校验器检查模式语法/标志并把模式偏移映射到源码（`LX1011`），合法字面量降级为 `core::regex::regex_literal(pattern, flags)`；新增纯 lx 核心模块 `core/regex.lx`（递归下降模式解析器 + Thompson NFA + 有序线程 Pike VM，线性时间无回溯，UTF-8 字节偏移、捕获组/非捕获组/惰性量词/字符类/`\b`/`\B`/替换模板 `$0`/`$1`/`${12}`/`$$`），`Regex` 进入 sema prelude（无需 import），提供 `Regex::compile`/`compile_flags`/`pattern`/`flags`/`is_global`/`escape`/`test`/`exec`/`find_all`/`find_all_limit`/`replace`/`replace_all`/`split`/`splitn`；`g` 仅影响 `replace` 首处/全部，`exec`/`test` 无状态；模式语法限制：括号嵌套 64、捕获组 64、量词上界 1024、NFA 指令 32768，不支持环视/反向引用/`(?i)`/`\p{...}`；`lx fmt` 将字面量作为 opaque literal 保留原文；Linc `search.lx` 迁移到 `core::regex`，`syntax.lx` 识别正则字面量；新增 `crates/lx/tests/regex_literal.rs`，SPEC §2.4/§6.25/§17、教程 5.16、README 同步）
 
 v1.55（错误路径 `T raise E` 剩余位置收口：trait 方法可声明具体 `raise E`，`&dyn Trait`/拥有式 `dyn` 方法调用按效应自动上抛或由 `or`/`catch` 消费，trait 默认方法与泛型 trait 约束分派同样生效；`subst_ty` 保留枚举具名字段/泛型实例函数类型中的 `raise E`，不再静默降级为纯函数；`raise?` 在类型别名形参回调、结构体字段与局部变量注解中按构造点/初值具体化，结构体字段预扫覆盖直接函数路径与简单局部函数值绑定，支持简写字段 `S { cb }` 及枚举具名变体简写输出参数适配，同字段多处构造冲突只报一次 `LX0352`；类型别名隐藏的返回位置内嵌 `raise?` 统一报 `LX0354`，`extern` 的 `raise?` 只保留一条范围提示；回归见 `tests/core/raise_remaining.lx` 与 `raise_polymorphism.rs`）
@@ -1342,6 +1344,7 @@ match n {
 
 | 名称 | 类型 | 说明 |
 |---|---|---|
+| `LX_PKG_VERSION` | `str`（编译期常量） | 当前包 `lx.toml` 的 `[package] version`；在展开阶段注入所属包的根模块，子模块按裸名向上查找，各依赖包各自取自己的版本；引用了但清单未写 `version` 报 `LX0292` |
 | `print` | `fn(T) where T: Display` | 输出，**不换行**；多个实参按顺序拼接，不加分隔 |
 | `println` | `fn(T) where T: Display` | 输出并在末尾加一个换行；无参 `println()` 只输出换行 |
 | `panic` | `fn(str): !` | 终止进程，打印信息 |

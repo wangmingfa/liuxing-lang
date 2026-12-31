@@ -5186,9 +5186,13 @@ impl Checker {
     /// 变体构造。调用、下标、字段访问、块、闭包这些要跑运行时的形态报
     /// `LX0370`——否则 `lx check` 会绿、`lx run` 才在 codegen 里失败。
     fn check_consts(&mut self, prog: &Program) {
-        let mut items: Vec<ConstDecl> = Vec::new();
-        Self::collect_const_items(prog, &mut items);
-        for c in items {
+        // 每项的声明模块要跟着走：常量初值里引用同模块/祖先模块的常量
+        // （如包根注入的 `LX_PKG_VERSION`）必须按该项所在模块解析，不能一律按根模块。
+        let mut items: Vec<(Vec<String>, ConstDecl)> = Vec::new();
+        Self::collect_const_items(prog, &mut Vec::new(), &mut items);
+        let saved_mod = std::mem::replace(&mut self.mod_path, Vec::new());
+        for (mod_path, c) in items {
+            self.mod_path = mod_path;
             let key = self.key_of(&c.name);
             let want = self.consts.get(&key).cloned().unwrap_or(Ty::Error);
             if !want.is_error() && !self.const_ty_eligible(&want) {
@@ -5211,19 +5215,26 @@ impl Checker {
                 );
             }
         }
+        self.mod_path = saved_mod;
     }
 
-    fn collect_const_items(prog: &Program, out: &mut Vec<ConstDecl>) {
+    fn collect_const_items(
+        prog: &Program,
+        prefix: &mut Vec<String>,
+        out: &mut Vec<(Vec<String>, ConstDecl)>,
+    ) {
         for item in &prog.items {
             match item {
-                Item::Const(c) => out.push(c.clone()),
+                Item::Const(c) => out.push((prefix.clone(), c.clone())),
                 Item::Mod(m) => {
+                    prefix.push(m.name.clone());
                     let dummy = Program {
                         items: m.items.clone().unwrap_or_default(),
                         pkg_deps: Vec::new(),
                         pkg_prefixes: Vec::new(),
                     };
-                    Self::collect_const_items(&dummy, out);
+                    Self::collect_const_items(&dummy, prefix, out);
+                    prefix.pop();
                 }
                 _ => {}
             }

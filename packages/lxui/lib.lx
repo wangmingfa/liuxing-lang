@@ -1140,7 +1140,9 @@
 //!   UI 线程不得阻塞等待子进程、遍历大目录、同步网络请求或休眠；
 //! - 新增 `examples/async_job_demo/`（`async_job_demo=ok`）与 `crates/lx/tests/lxui.rs` 回归。
 
-/// 包版本（与 `lx.toml` 对齐）。
+/// 包版本：编译时由编译器从 `lx.toml` 的 `[package] version` 注入，改版本只改清单。
+pub const VERSION: str = LX_PKG_VERSION
+
 pub fn version(): str {
-    return "0.1.0"
+    return VERSION
 }
