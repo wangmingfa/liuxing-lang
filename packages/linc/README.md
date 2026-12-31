@@ -472,3 +472,6 @@ EAD
 
 
 - **Source Control 工作树/储藏折叠与提交信息 placeholder 字号（2026-12-31）**：侧栏「工作树」「储藏」分组头新增折叠箭头、默认折叠，点击切换展开；列表内容不足一屏时顶部留白，使折叠后的分组贴在提交信息输入框上方，展开后自动上移、超出时可滚动。提交信息输入框 placeholder 改用 lxui 新增的 `placeholder_size` 能力设为 12pt（与侧栏文本协调，输入正文仍 14pt）。回归见 `interaction_check::check_scm_commit_panel`，设计稿见 §151。
+
+
+- **Source Control 图标列左对齐（2026-12-31）**：工作树/储藏子项图标不再额外缩进 14pt，与分组头折叠箭头、最近提交图标统一使用 `SCM_ICON_COLUMN_PAD = 6` 左对齐线；文件状态行仍保留 14pt 缩进。
