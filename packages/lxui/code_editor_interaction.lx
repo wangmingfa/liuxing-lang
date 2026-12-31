@@ -868,6 +868,9 @@ impl CodeEditorInteraction {
         if first > 0usize {
             first = first - 1usize
         }
+        // code_editor 的 rows 是视口窗口：visible_row 必须是窗口内相对行序（0..rows.len-1），
+        // scroll_y 只是相对窗口首行的残余偏移；绝对滚动量单独放 scrollbar_scroll_y 供滚动条定位。
+        let residual_y = self.scroll_y - (first as f32) * lh
         let mut last = (((self.scroll_y + self.height) / lh) as usize)
         if last >= total {
             last = total - 1usize
@@ -882,7 +885,8 @@ impl CodeEditorInteraction {
         let mut p = code_editor_props_new(self.metrics, self.colors, self.width, self.height)
         p.total_lines = total
         p.scroll_x = self.scroll_x
-        p.scroll_y = self.scroll_y
+        p.scroll_y = residual_y
+        p.scrollbar_scroll_y = self.scroll_y
         p.content_width = self.content_width()
         p.show_scrollbar_v = self.show_scrollbar_v
         p.show_scrollbar_h = self.show_scrollbar_h
@@ -898,11 +902,13 @@ impl CodeEditorInteraction {
         p.gutter = self.gutter_config()
         p.focused = self.focused
         let mut l = first
+        let mut row_i = 0usize
         while l <= last && l < total {
-            let mut row = code_editor_line_view(l, l, self.line_text(l), Vec::new())
+            let mut row = code_editor_line_view(l, row_i, self.line_text(l), Vec::new())
             row.current = l == cur_line
             p.rows.push(row)
             l = l + 1usize
+            row_i = row_i + 1usize
         }
         return p
     }

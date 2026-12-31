@@ -202,11 +202,20 @@ fn main() {
         i = i + 1usize
     }
     check(seen10, "visible window includes scrolled caret row")
-    check(pv.scroll_y == ed.scroll_y && pv.scroll_x == ed.scroll_x, "props carries scroll offsets")
+    check(pv.scrollbar_scroll_y == ed.scroll_y && pv.scroll_x == ed.scroll_x, "props carries absolute scroll offsets")
+    check(pv.scroll_y >= 0.0f32 && pv.scroll_y < lh * 2.0f32, "props scroll_y is viewport residual")
+    check(pv.rows[0].visible_row == 0usize, "visible_row is window-relative")
     ed.scroll_by(0.0f32, 10000.0f32)
     let (_, cy_max) = ed.clamp_scroll()
     let rows_now = ed.lines.len() as f32
     check(ed.scroll_y == cy_max && ed.scroll_y == rows_now * lh - 80.0f32, "vertical scroll clamps to max")
+    let pmax = ed.build_props()
+    let nrows = pmax.rows.len()
+    let last_idx = nrows - 1usize
+    check(pmax.rows[last_idx].line == 10usize, "max scroll window reaches last line")
+    check(pmax.rows[last_idx].visible_row + 1usize == nrows, "max scroll rows remain contiguous from window start")
+    check(pmax.scrollbar_scroll_y == ed.scroll_y, "scrollbar uses absolute scroll at bottom")
+    check(pmax.scroll_y < lh * 2.0f32, "residual scroll stays bounded at bottom")
     ed.scroll_to(-50.0f32, -50.0f32)
     check(ed.scroll_x == 0.0f32 && ed.scroll_y == 0.0f32, "negative scroll clamps to zero")
     let (cw, _) = ed.content_size()

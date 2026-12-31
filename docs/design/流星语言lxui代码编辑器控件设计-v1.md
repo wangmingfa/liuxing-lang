@@ -348,6 +348,7 @@ CodeEditorHit {
 - `gallery_demo`：示例代码块由普通可选中文本改用 `CodeEditorInteraction` + `code_editor_interaction_widget`，最大视口高度 `CODE_EDITOR_MAX_H=220`，保留复制按钮/头部布局；鼠标悬停、拖选、滚动条拖拽与滚轮（优先滚动代码块，未发生偏移则回退主内容滚动）接入 `gallery_on_event`；主内容预估高度按代码块封顶高度修正；全局编辑器状态按 item id 同步，每次重绘重建控件树不重置滚动/选区。
 - 回归：`code_editor_interaction_demo` 增加纵/横滚动条几何、hot 状态、滑块拖拽、轨道点击与关闭开关断言；`gallery_demo -- --verify` 改断言代码编辑器跨行拖选、滚轮偏移保持与单击不误选；`cargo test -p lx --test lxui code_editor` 3 passed、`gallery_demo` 2 passed。
 - 踩坑记录见 `docs/pitfalls/lxui-code-editor-phase5-gallery-scroll-v1.md`。
+- 后续修复（2026-12-31）：`build_props` 改为输出窗口内相对 `visible_row` 与 `scroll_y` 残余偏移（`scroll_y = absolute - first*lh`），绝对滚动量放 `CodeEditorProps.scrollbar_scroll_y` 仅供 `code_editor_scrollbars` 定位滑块，修复 Retina 下滚到底下方空白；gallery 代码编辑器度量透传 `ctx.scale`；代码块滚轮改为 `scroll_by(0, 0 - step)` 与主内容/侧栏同向；`code_editor_interaction_demo` 与 `gallery_demo -- --verify` 补窗口/残余偏移/滚动条绝对偏移/滚轮方向回归断言。
 
 ## 8. 需要拍板的点（默认推荐）
 

@@ -611,8 +611,11 @@ pub struct CodeEditorProps {
     pub width: f32,
     pub height: f32,
     /// 逻辑像素滚动偏移（控件内换算为容器物理 scroll_x/y，`metrics.scale` 为窗口倍率）。
+    /// `scroll_y` 是相对 `rows[0]` 的视口残余偏移（0..约 2 行高），用于行/选区/caret 定位。
     pub scroll_x: f32,
     pub scroll_y: f32,
+    /// 纵向绝对滚动量（逻辑像素，从文档顶部起算），仅用于滚动条滑块位置；`scroll_y` 仍是视口残余偏移。
+    pub scrollbar_scroll_y: f32,
     /// 文本内容总宽（逻辑像素，不含 gutter）；`<= 0` 时按视口宽度处理，不产生横向溢出。
     pub content_width: f32,
     /// 是否启用内建纵向/横向滚动条（默认关闭，由宿主按需开启）。
@@ -647,6 +650,7 @@ pub fn code_editor_props_new(metrics: CodeEditorMetrics, colors: CodeEditorColor
         height: height,
         scroll_x: 0.0f32,
         scroll_y: 0.0f32,
+        scrollbar_scroll_y: 0.0f32,
         content_width: 0.0f32,
         show_scrollbar_v: false,
         show_scrollbar_h: false,
@@ -853,7 +857,7 @@ pub fn code_editor_scrollbars(props: &CodeEditorProps): CodeEditorScrollbars {
     if content_w < text_w {
         content_w = text_w
     }
-    let vg = scrollbar_geom_vertical(0.0f32, 0.0f32, props.width, props.height, content_h, props.scroll_y)
+    let vg = scrollbar_geom_vertical(0.0f32, 0.0f32, props.width, props.height, content_h, props.scrollbar_scroll_y)
     let hg = scrollbar_geom_horizontal(slots.width, 0.0f32, text_w, props.height, content_w, props.scroll_x)
     let has_v = props.show_scrollbar_v && vg.max_scroll > 0.01f32
     let has_h = props.show_scrollbar_h && text_w > 0.0f32 && hg.max_scroll > 0.01f32

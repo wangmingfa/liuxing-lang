@@ -28,6 +28,7 @@ use lxui::resource::request_window_drag
 use lxui::resource::take_window_drag_request
 use lxpf::window::window_set_movable_current
 use lxui::code_editor::CodeEditorColors
+use lxui::code_editor::code_editor_scrollbars
 use lxui::code_editor::CodeEditorMetrics
 use lxui::code_editor::code_editor_colors_theme
 use lxui::code_editor_interaction::CodeEditorInteraction
@@ -1967,8 +1968,9 @@ fn gallery_code_editor_colors(t: &Theme): CodeEditorColors {
     return c
 }
 
-fn gallery_code_editor_sync(item: &GalleryItem, t: &Theme, width: f32, height: f32) {
-    let metrics = CodeEditorMetrics::new(12.5f32, 20.0f32, 1.0f32)
+fn gallery_code_editor_sync(item: &GalleryItem, t: &Theme, width: f32, height: f32, scale: f32) {
+    let mut metrics = CodeEditorMetrics::new(12.5f32, 20.0f32, 1.0f32)
+    metrics.scale = if scale > 0.0f32 { scale } else { 1.0f32 }
     let colors = gallery_code_editor_colors(t)
     let mut ed = match gallery_code_ed {
         Some(v) => v,
@@ -2085,10 +2087,10 @@ fn gallery_code_editor_visible_height(item: &GalleryItem): f32 {
 }
 
 fn build_code_block(item: &GalleryItem, s: &GalleryState): Widget {
-    return build_code_block_sized(item, s, 632.0f32)
+    return build_code_block_sized(item, s, 632.0f32, 1.0f32)
 }
 
-fn build_code_block_sized(item: &GalleryItem, s: &GalleryState, code_w: f32): Widget {
+fn build_code_block_sized(item: &GalleryItem, s: &GalleryState, code_w: f32, scale: f32): Widget {
     let copy_label = if s.copy_copied { "已复制" } else { "复制" }
     let copy_variant = if s.copy_copied { "success" } else { "default" }
     let copy_btn = with_size(state_button(Widget::button(copy_label, copy_variant), COPY_BTN_KEY, s), 72.0f32, 26.0f32)
@@ -2103,7 +2105,7 @@ fn build_code_block_sized(item: &GalleryItem, s: &GalleryState, code_w: f32): Wi
     // 示例代码改用 lxui 代码编辑器控件：固定最大高度，超长代码由内建滚动条滚动/拖选。
     let code_h = gallery_code_editor_height(item)
     let t = gallery_theme(s.dark_mode)
-    gallery_code_editor_sync(item, &t, code_w, code_h)
+    gallery_code_editor_sync(item, &t, code_w, code_h, scale)
     let code_widget = match gallery_code_ed {
         Some(v) => {
             let mut cw = code_editor_interaction_widget(&v)
@@ -2140,7 +2142,7 @@ fn build_main(s: &GalleryState, t: &Theme, width: f32, height: f32, scale: f32):
     }
     let preview_card = Widget::container(Style::column().w_fill().gap(14.0f32).p(22.0f32).bg(c_white()).rounded(12.0f32).border(1.0f32, c_line()), preview_kids)
 
-    let code_card = Widget::container(Style::column().w_fill().p(18.0f32).bg(c_white()).rounded(12.0f32).border(1.0f32, c_line()), v1(build_code_block_sized(&item, s, gallery_code_editor_width(width))))
+    let code_card = Widget::container(Style::column().w_fill().p(18.0f32).bg(c_white()).rounded(12.0f32).border(1.0f32, c_line()), v1(build_code_block_sized(&item, s, gallery_code_editor_width(width), scale)))
 
     let content = Widget::container(Style::column().w_fill().px(32.0f32).py(26.0f32).gap(18.0f32), v3(head_col, preview_card, code_card))
     let lines = item.code.split("\n").collect().len()
@@ -2433,7 +2435,8 @@ fn gallery_on_event(s: &mut GalleryState, ev: &HostEvent): EventOutcome {
     } else if ev.kind == EVENT_SCROLL {
         let step = if ev.scroll_precise { ev.scroll_dy } else { ev.scroll_dy * 24.0f32 }
         if gallery_code_contains(ev.mouse_x, ev.mouse_y) {
-            if gallery_code_scroll_by(0.0f32, step) {
+            // 与主内容/侧栏保持同一方向：“滚动内容向上”时 step 为正，代码块滚动量应减 step。
+            if gallery_code_scroll_by(0.0f32, 0.0f32 - step) {
                 return EventOutcome { redraw: true, quit: false }
             }
         }
@@ -2978,9 +2981,48 @@ fn main() {
         assert(gallery_code_scroll_y() == 0.0f32)
         assert(gallery_code_scroll_by(0.0f32, 120.0f32))
         assert(gallery_code_scroll_y() > 0.0f32)
+        // 滚到底时窗口首行必须是相对 0、scroll_y 是残余偏移，整屏应被最后若干行填满而不是只剩末行+空白。
+        gallery_code_scroll_by(0.0f32, 10000.0f32)
+        let _ = build_code_block(&sel_item, &state);
+        match gallery_code_ed {
+            Some(v) => {
+                let bp = v.build_props()
+                let nrows = bp.rows.len()
+                assert(nrows > 0usize)
+                assert(bp.rows[0].visible_row == 0usize)
+                let last_i = nrows - 1usize
+                assert(bp.rows[last_i].line + 1usize == bp.total_lines)
+                assert(bp.rows[last_i].visible_row + 1usize == nrows)
+                assert(bp.scroll_y >= 0.0f32 && bp.scroll_y < 40.0f32)
+                assert(bp.scrollbar_scroll_y == v.scroll_y)
+                let bars = code_editor_scrollbars(&bp)
+                assert(bars.has_vertical)
+                assert(bars.vertical.thumb_y > bars.vertical.track_y)
+            },
+            None => { assert(false) },
+        }
         // 再次构建同一代码块不应重置滚动/选择状态（gallery 每次重绘都会重建控件树）。
         let _ = build_code_block(&sel_item, &state)
         assert(gallery_code_scroll_y() > 0.0f32)
+        // 滚轮方向：代码块必须与主内容/侧栏同向（都是 scroll - step），不能反向。
+        gallery_code_scroll_by(0.0f32, -10000.0f32)
+        gallery_code_scroll_by(0.0f32, 50.0f32)
+        let gx_save = gallery_code_x
+        let gy_save = gallery_code_y
+        let gw_save = gallery_code_w
+        let gh_save = gallery_code_h
+        gallery_code_x = 0.0f32
+        gallery_code_y = 0.0f32
+        gallery_code_w = 2000.0f32
+        gallery_code_h = 2000.0f32
+        let before_wheel = gallery_code_scroll_y()
+        let ev_wheel = HostEvent { kind: EVENT_SCROLL, key: 0, text: "", modifiers: 0, mouse_kind: 0, mouse_button: 0, mouse_x: 10.0f32, mouse_y: 10.0f32, scroll_dx: 0.0f32, scroll_dy: -10.0f32, scroll_precise: true, preedit: "", commit: "", ime_cursor: 0, menu_action: 0, width: WIN_W, height: WIN_H, scale: 1.0f32, focus: true }
+        let _ = gallery_on_event(&mut state, &ev_wheel)
+        assert(gallery_code_scroll_y() > before_wheel)
+        gallery_code_x = gx_save
+        gallery_code_y = gy_save
+        gallery_code_w = gw_save
+        gallery_code_h = gh_save
         // 单击（不拖动）应只落光标、不选中多字符。
         let _ = gallery_code_pointer_down(80.0f32, 9.0f32)
         let _ = gallery_code_pointer_up(80.0f32, 9.0f32)
