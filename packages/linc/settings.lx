@@ -73,10 +73,16 @@ pub const SETTINGS_APP_ROW_TALL_H: f32 = 54.0f32
 pub const SETTINGS_APP_LINK_H: f32 = 30.0f32
 pub const SETTINGS_APP_LINK_GAP: f32 = 8.0f32
 pub const SETTINGS_APP_GRID_H: f32 = 242.0f32
-pub const SETTINGS_APP_CONTENT_H: f32 = 1450.0f32
-pub const SETTINGS_APP_FONT_FAMILY_Y: f32 = 790.0f32
-pub const SETTINGS_APP_FONT_SIZE_Y: f32 = 830.0f32
-pub const SETTINGS_APP_FONT_WEIGHT_Y: f32 = 870.0f32
+/// 外观页新增「界面模式」预览卡片区（顶部 0..154），后续内容整体下移 144。
+pub const SETTINGS_APP_UI_MODE_TITLE_Y: f32 = 0.0f32
+pub const SETTINGS_APP_UI_MODE_GROUP_Y: f32 = 28.0f32
+pub const SETTINGS_APP_UI_MODE_GROUP_H: f32 = 126.0f32
+pub const SETTINGS_APP_UI_MODE_SHIFT: f32 = 144.0f32
+pub const SETTINGS_APP_UI_MODE_GAP: f32 = 12.0f32
+pub const SETTINGS_APP_CONTENT_H: f32 = 1594.0f32
+pub const SETTINGS_APP_FONT_FAMILY_Y: f32 = 934.0f32
+pub const SETTINGS_APP_FONT_SIZE_Y: f32 = 974.0f32
+pub const SETTINGS_APP_FONT_WEIGHT_Y: f32 = 1014.0f32
 pub const SETTINGS_CONTROL_H: f32 = 28.0f32
 pub const SETTINGS_CONTROL_PAD: f32 = 8.0f32
 pub const SETTINGS_FONT_FIELD_W: f32 = 168.0f32
@@ -562,6 +568,24 @@ pub fn settings_appearance_font_row_rect(window_width: f32, window_height: f32, 
     let mut ry = list.y + cy - sc
     let _ = card
     return SettingsRect { x: group_x, y: ry, w: group_w, h: SETTINGS_APP_ROW_H }
+}
+
+/// 外观页「界面模式」预览卡片矩形（index: 0=简洁, 1=图文；窗口坐标，含滚动偏移）。
+pub fn settings_ui_mode_card_rect(window_width: f32, window_height: f32, scroll: f32, index: i32): SettingsRect {
+    let list = settings_list_rect(window_width, window_height)
+    let mut group_x = list.x + SETTINGS_PAD
+    let mut group_w = list.w - SETTINGS_PAD * 2.0f32
+    if group_w < 0.0f32 {
+        group_w = 0.0f32
+    }
+    let sc = settings_clamp_scroll_for(SETTINGS_PAGE_APPEARANCE, scroll, window_height)
+    let inner_w = group_w - SETTINGS_INSET * 2.0f32
+    let cw = (inner_w - SETTINGS_APP_UI_MODE_GAP) * 0.5f32
+    let ch = SETTINGS_APP_UI_MODE_GROUP_H - SETTINGS_INSET * 2.0f32
+    let cx = group_x + SETTINGS_INSET + (index as f32) * (cw + SETTINGS_APP_UI_MODE_GAP)
+    let cy = list.y + SETTINGS_APP_UI_MODE_GROUP_Y + SETTINGS_INSET - sc
+    let _ = group_x
+    return SettingsRect { x: cx, y: cy, w: cw, h: ch }
 }
 
 /// 字体族选择框（外观页「字体」行的字段区域；窗口坐标）。

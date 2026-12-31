@@ -1,6 +1,6 @@
 # 流星语言 lxui 代码编辑器控件设计 v1
 
-> 实现状态（2026-12-30）：阶段 1（公共度量/选区几何，`packages/lxui/code_editor.lx` + `metrics.lx` 委托）、阶段 2（受控组合式 `code_editor(props)` 视图、gutter/选区/高亮/引导线/caret/IME props、命中与像素回归 `code_editor_demo`）与阶段 3（Linc 编辑区绘制层切到 `lxui::code_editor`：`view/editor.lx` 只构造行/装饰/查找高亮 props，删除 `view/editor/find_paint.lx` 全局 canvas 回调，gutter/fold/action 命中与绘制共用 `lxui` 槽位几何）已完成并合入 main；阶段 4 为后续可选扩展。
+> 实现状态（2026-12-30）：阶段 1（公共度量/选区几何，`packages/lxui/code_editor.lx` + `metrics.lx` 委托）、阶段 2（受控组合式 `code_editor(props)` 视图、gutter/选区/高亮/引导线/caret/IME props、命中与像素回归 `code_editor_demo`）、阶段 3（Linc 编辑区绘制层切到 `lxui::code_editor`：`view/editor.lx` 只构造行/装饰/查找高亮 props，删除 `view/editor/find_paint.lx` 全局 canvas 回调，gutter/fold/action 命中与绘制共用 `lxui` 槽位几何）与阶段 4（`<code-editor>` DSL 标签、轻量有状态 `CodeEditorInteraction` 封装与滚动状态评估）均已实现并合入 main。
 
 > 本文件是**设计稿**，只回答「Linc 编辑器哪些能力收进 `lxui`、控件边界怎么切、宿主和控件各管什么状态、分几步迁移」，不改语法、不改语义、不动业务代码。
 > 文中伪代码一律标 `text`，不参与 `lx check` 的编译校验；实现前以仓库当前代码为准。
@@ -332,11 +332,14 @@ CodeEditorHit {
 - 回归：`interaction_check` 全过、选区拖选 FPS 不下降、跨行拖选不触发整块重绘、Linc 渲染截图与旧版比对（允许抗锯齿 1px 差）。
 - 落地结果（2026-12-30）：`lxui::code_editor` 补齐 `caret_w`/`caret_h`/`caret_x_override` 宿主覆盖、gutter fold/action 语义色与 action hover 胶囊、透明当前行占位几何固定（避免选区拖选抖动触发大脏区）；Linc `build_editor_pane` 通过 `code_editor_props_new` 映射 `CodeLineView`/`CodeGutterRow`/`CodeEditorHighlight`/`CodeEditorGuide`，tokenize/折叠省略/inlay hints/decorations/conflict/inline blame/IME 预编辑仍在宿主拼好后传给 `lxui::code_editor`；删除 `find_paint.lx`；`view/editor/metrics.lx` 集中 `editor_gutter_config`/`editor_gutter_slots`，gutter/fold/action 命中统一走 lxui 槽位几何；`interaction_check`、`plugin_check`、`code_editor_demo` 与包检查全部通过。
 
-### 阶段 4：收口与可选扩展
+### 阶段 4：收口与可选扩展（已完成）
 
-- 为 `code_editor` 增加 `ui` DSL 标签 `<code-editor>`（等 props 封装稳定后再做，避免过早暴露不稳定字段）。
-- 评估是否需要 `CodeEditorInteraction` 有状态封装（用于 gallery/其他简单应用），以及是否把滚动条/滚动状态迁入 `lxui`。
-- 更新 `packages/lxui/README.md`、`docs/design/流星语言lxui设计-v1.md` 的对应章节、`PROGRESS.md`，记录踩坑（全局 canvas 回调、节点数量稳定、缩放口径）。
+- 为 `code_editor` 增加 `ui` DSL 标签 `<code-editor>`：`packages/lxui/dsl.lx::code_editor` 支持 `props="${p}"`（可再用正数 `w`/`h` 覆盖逻辑宽高与视图尺寸）、`metrics`/`colors`/`theme`（缺省 13pt/20 行高、暗色主题、480×180 的单空行空白编辑器）、通用定位/填充属性与 `style` 逃生舱；带 `props` 时与 `code_editor(props)` 渲染像素一致。同步修复 `style_attrs` 中布尔属性 `Some(false)` 落入无匹配分支的运行期 panic。
+- 新增 `packages/lxui/code_editor_interaction.lx`（`CodeEditorInteraction` 轻量有状态封装）：持有文本行、选区/光标、焦点/拖拽与滚动偏移，提供 `press`/`drag_to`/`release`/`blur`、`insert_text`/`enter`/`tab`/`backspace`/`delete_forward`、`move_left/right/up/down/home/end`、`select_all`、`scroll_by`/`scroll_to`/`clamp_scroll`/`ensure_caret_visible`/`resize`、`build_props`；命中复用 `code_editor_hit_test` 与 gutter 槽位几何，`build_props` 只构造视口附近可见行窗口，`code_editor_interaction_widget` 输出受控 Widget。面向 gallery/简单示例，不接管 Linc 的 Vim/keymap/折叠/LSP/IME 语义。
+- 滚动状态评估结论：**受控视图与 Linc 的滚动仍保持宿主持有偏移**（P5 不变），不改 Linc 平滑滚动、滚轮累积、滚动条拖拽与热重载状态；`CodeEditorInteraction` 为简单应用提供了一套可选的 lxui 侧滚动偏移/夹取/光标保持可见状态机。滚动条绘制与拖拽交互暂不迁入 `code_editor` 本体，待有第二个真实宿主需要内置滚动条时再以独立 props 扩展。
+- 新增示例与回归 `packages/lxui/examples/code_editor_interaction_demo`（交互状态机 + `<code-editor>` 三种 DSL 用法 + 像素一致断言），`crates/lx/tests/lxui.rs::code_editor_interaction_demo_covers_stateful_editing_and_dsl` 接入定向测试。
+- 踩坑记录见 `docs/pitfalls/lxui-code-editor-phase4-dsl-borrow-v1.md`（DSL 标签全 `?` 可选参数代码生成缺参、`style_attrs` 布尔 `Some(false)`、`&mut self` 借用与表达式读取冲突、示例包需 `lx.toml`/`lx.lock`）。
+- 更新 `packages/lxui/README.md`、`docs/design/流星语言lxui设计-v1.md` §7.218、`PROGRESS.md` 与踩坑索引。
 
 ## 8. 需要拍板的点（默认推荐）
 

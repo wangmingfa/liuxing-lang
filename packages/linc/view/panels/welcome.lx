@@ -19,12 +19,20 @@ use @view::layout::main_island_width
 use @view::widgets::icon_label_widget
 use @view::widgets::plain_mono_widget
 use @view::widgets::status_span_widget
+use @view::ui_mode_preview::ui_mode_preview_widget
+use @ui_mode::normalize_ui_mode
+use @ui_mode::ui_mode_desc
+use @ui_mode::ui_mode_label
+use @ui_mode::UI_MODE_SIMPLE
 use @welcome::welcome_action_at
 use @welcome::welcome_action_rect_in_card
 use @welcome::welcome_card_rect
 use @welcome::welcome_keymap_action
 use @welcome::welcome_keymap_card_rect
 use @welcome::welcome_keymap_name
+use @welcome::welcome_ui_mode_action
+use @welcome::welcome_ui_mode_card_rect
+use @welcome::welcome_ui_mode_name
 use @welcome::welcome_quick_action
 use @welcome::welcome_theme_action
 use @welcome::welcome_theme_card_rect
@@ -40,6 +48,8 @@ use @welcome::WELCOME_ACTION_H
 use @welcome::WELCOME_PAD
 use @welcome::WELCOME_SECTION_THEME
 use @welcome::WELCOME_SECTION_KEYMAP
+use @welcome::WELCOME_SECTION_UI_MODE
+use @welcome::WELCOME_UI_TOP
 use lxui::color::Color
 use lxui::dsl::boxed
 use lxui::dsl::container
@@ -196,6 +206,40 @@ fn keymap_card_widget(ed: &Editor, theme: &Theme, c: WelcomeRect, index: i32): W
     return single(ui`<container style="${style}">...${kids}</container>`)
 }
 
+fn ui_mode_card_widget(ed: &Editor, theme: &Theme, c: WelcomeRect, index: i32): Widget {
+    let r = welcome_ui_mode_card_rect(c, index)
+    let name = welcome_ui_mode_name(index)
+    let action = welcome_ui_mode_action(index)
+    let selected = normalize_ui_mode(ed.ui_mode) == name
+    let hovered = ed.welcome_hover == action
+    let mut bg = theme.foreground.alpha(0.045f32)
+    if selected {
+        bg = theme.accent.alpha(0.18f32)
+    } else if hovered {
+        bg = theme.foreground.alpha(0.10f32)
+    }
+    let name_color = if selected { theme.accent } else { theme.foreground }
+    let desc_color = theme.muted_foreground.alpha(0.85f32)
+    let mut kids: Vec<Widget> = Vec::new()
+    // 左侧预览图：当前主题实时绘制的迷你 Linc 窗口（简洁=仅图标，图文=图标+文字）
+    let labeled = name == "labeled"
+    let prev_w = 58.0f32
+    let prev_h = 32.0f32
+    kids.push(single(ui`<container absolute left="6" top="6" w="${prev_w}" h="${prev_h}">...${one(ui_mode_preview_widget(labeled, prev_w, prev_h, theme))}</container>`))
+    kids.push(single(ui`<container absolute left="70" top="4" w="${r.w - 74.0f32}" h="16">...${one(status_span_widget(ui_mode_label(name), name_color, 12.5f32))}</container>`))
+    let mut desc_kids: Vec<Widget> = Vec::new()
+    desc_kids.push(status_span_widget(ui_mode_desc(name), desc_color, 10.5f32))
+    if selected {
+        desc_kids.push(status_span_widget("当前", theme.accent, 10.5f32))
+    }
+    kids.push(single(ui`<container direction="row" absolute left="70" top="22" gap="5" items_center>...${desc_kids}</container>`))
+    if selected {
+        kids.push(single(ui`<boxed absolute left="4" top="${r.h - 2.0f32}" w="${r.w - 8.0f32}" h="2" bg="${theme.accent}" rounded="1"/>`))
+    }
+    let style = Style::stack().absolute().left(r.x - c.x).top(r.y - c.y).w(r.w).h(r.h).rounded(8.0f32).bg(bg).overflow_hidden()
+    return single(ui`<container style="${style}">...${kids}</container>`)
+}
+
 fn quick_button_widget(ed: &Editor, theme: &Theme, c: WelcomeRect, index: i32): Widget {
     let action = welcome_quick_action(index)
     let rect = welcome_action_rect_in_card(c, action)
@@ -238,6 +282,14 @@ pub fn build_welcome_panel(ed: &Editor, area_w: f32, area_h: f32, theme: &Theme)
     while ki < 2i32 {
         card_kids.push(keymap_card_widget(ed, theme, card, ki))
         ki = ki + 1i32
+    }
+
+    // 界面模式：位于键位方案与底部快捷入口之间的紧凑预览卡片
+    card_kids.push(single(ui`<container direction="row" absolute left="${WELCOME_PAD}" top="${WELCOME_UI_TOP + 14.0f32}">...${one(status_span_widget(WELCOME_SECTION_UI_MODE, theme.muted_foreground, 11.5f32))}</container>`))
+    let mut umi = 0i32
+    while umi < 2i32 {
+        card_kids.push(ui_mode_card_widget(ed, theme, card, umi))
+        umi = umi + 1i32
     }
 
     let mut qi = 0i32

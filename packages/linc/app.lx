@@ -175,11 +175,12 @@ use @view::chrome::tabs::terminal_new_tab_hit
 use @view::chrome::tabs::terminal_tab_hover_at
 use @view::layout::GLOBAL_BAR_H
 use @view::layout::workspace_height
-use @view::chrome::status::status_terminal_hit
+use @view::chrome::status::status_terminal_hit_ed
 use @view::chrome::status::status_git_log_hit
 use @view::chrome::status::status_hover_at_ed
 use @view::chrome::status::STATUS_HOVER_NONE
-use @view::layout::top_settings_hit
+use @view::layout::top_settings_hit_ed
+use @view::layout::top_run_hit_ed
 use @view::layout::top_run_hit
 use @view::layout::hud_hit_at
 use @view::layout::hud_screen_x
@@ -1683,6 +1684,14 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                                 if st.ed.settings_adjust_font_weight(100i32) {
                                     changed = true
                                 }
+                            } else if ctl == 10i32 {
+                                if st.ed.set_ui_mode("simple") {
+                                    changed = true
+                                }
+                            } else if ctl == 11i32 {
+                                if st.ed.set_ui_mode("labeled") {
+                                    changed = true
+                                }
                             }
                         }
                         if st.ed.settings_page == SETTINGS_PAGE_DEBUG {
@@ -1994,9 +2003,9 @@ fn linc_on_event(st: &mut LincState, ev: &HostEvent): EventOutcome {
                 changed = true
             }
             let down_git_status = status_git_log_hit(&st.ed, mx, my, cur_w as f32, cur_h as f32)
-            let down_term_status = status_terminal_hit(mx, my, cur_w as f32, cur_h as f32)
-            let down_top_settings = top_settings_hit(mx, my, cur_w as f32)
-            let down_top_run = top_run_hit(&st.ed, mx, my, cur_w as f32)
+            let down_term_status = status_terminal_hit_ed(&st.ed, mx, my, cur_w as f32, cur_h as f32)
+            let down_top_settings = top_settings_hit_ed(&st.ed, mx, my, cur_w as f32)
+            let down_top_run = top_run_hit_ed(&st.ed, mx, my, cur_w as f32)
             let down_term_visible = terminal_is_visible(&st.ed)
             let mut down_gap = 0i32
             if !st.ed.settings_open && !st.ed.is_palette_open() && !st.ed.global_menu.open && !st.ed.tab_menu.open && !st.ed.editor_menu.open {

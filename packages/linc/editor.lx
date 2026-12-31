@@ -16,6 +16,13 @@ use @config::save_keymap_config
 use @config::save_theme_config
 use @config::save_welcome_version_config
 use @config::save_open_project_mode_config
+use @config::save_ui_mode_config
+use @ui_mode::normalize_ui_mode
+use @ui_mode::ui_mode_label
+use @ui_mode::UI_MODE_SIMPLE
+use @ui_mode::UI_MODE_LABELED
+use @welcome::WELCOME_ACTION_UI_MODE_SIMPLE
+use @welcome::WELCOME_ACTION_UI_MODE_LABELED
 use @cli_install::install_linc_cli
 use @open_project::normalize_open_project_mode
 use @open_project::OPEN_PROJECT_HIT_CANCEL
@@ -601,6 +608,35 @@ pub fn is_lx_source_path(path: str): bool {
     return n >= 3usize && path[n - 3usize] == 46u8 && path[n - 2usize] == 108u8 && path[n - 1usize] == 120u8
 }
 
+impl Editor {
+    /// 当前工作区/已打开文档是否属于 LX 项目（用于未配置 lsp 时自动启用内置 LX 语言服务）。
+    fn uses_lx_language(&self): bool {
+        if self.remote.connected {
+            return false
+        }
+        let root = self.workspace.root
+        if root.len() > 0usize && is_file(join_path(root, "lx.toml")) {
+            return true
+        }
+        let mut i = 0usize
+        while i < self.docs.len() {
+            if is_lx_source_path(self.docs[i].path) {
+                return true
+            }
+            i = i + 1usize
+        }
+        i = 0usize
+        while i < self.workspace.tree.len() {
+            let e = &self.workspace.tree[i]
+            if e.is_file && is_lx_source_path(e.path) {
+                return true
+            }
+            i = i + 1usize
+        }
+        return false
+    }
+}
+
 /// 取路径最后一段文件名（供运行终端标签标题使用）。
 fn run_file_title(path: str): str {
     let mut i = path.len()
@@ -1006,6 +1042,8 @@ pub struct Editor {
     pub welcome_version: i32,
     /// 打开项目默认模式（配置 open_project_mode）：ask 询问 / new_window 新窗口 / this_window 当前窗口。
     pub open_project_mode: str,
+    /// 界面模式（配置 ui_mode）：simple 简洁（仅图标）/ labeled 图文（图标放大 + 文字标签）。
+    pub ui_mode: str,
     /// 打开项目确认框状态（仿 WebStorm：取消 / 新窗口 / 此窗口 / 不再询问）。
     pub open_project_dialog_open: bool,
     pub open_project_dialog_root: str,
@@ -1762,6 +1800,7 @@ impl Editor {
             welcome_hover: "",
             welcome_version: 0i32,
             open_project_mode: "ask",
+            ui_mode: UI_MODE_SIMPLE,
             open_project_dialog_open: false,
             open_project_dialog_root: "",
             open_project_dialog_remember: false,
@@ -2451,6 +2490,34 @@ impl Editor {
         }
     }
 
+    /// 欢迎页切换界面模式（简洁/图文）并写回配置。
+    fn welcome_select_ui_mode(&mut self, mode: str): bool {
+        return self.set_ui_mode(mode)
+    }
+
+    /// 设置界面模式（简洁/图文），立即生效并写回配置。
+    fn set_ui_mode(&mut self, mode: str): bool {
+        let m = normalize_ui_mode(mode)
+        if m.len() == 0usize {
+            return false
+        }
+        let changed = self.ui_mode != m
+        self.ui_mode = m
+        let mut saved_note = ""
+        if self.config_file.len() > 0usize {
+            let _ = save_ui_mode_config(self.config_file, m) or {
+                saved_note = "Config save failed: " + e
+                false
+            }
+        }
+        if saved_note.len() > 0usize {
+            self.status = saved_note
+        } else {
+            self.status = "界面模式: " + ui_mode_label(m)
+        }
+        return changed
+    }
+
     fn install_cli_action(&mut self): bool {
         self.status = install_linc_cli()
         return true
@@ -2585,6 +2652,12 @@ impl Editor {
         }
         if action == WELCOME_ACTION_KEYMAP_VSCODE {
             return self.welcome_select_keymap("vscode")
+        }
+        if action == WELCOME_ACTION_UI_MODE_SIMPLE {
+            return self.welcome_select_ui_mode(UI_MODE_SIMPLE)
+        }
+        if action == WELCOME_ACTION_UI_MODE_LABELED {
+            return self.welcome_select_ui_mode(UI_MODE_LABELED)
         }
         if action == WELCOME_ACTION_OPEN_FOLDER {
             return self.open_folder_action()
@@ -3997,6 +4070,8 @@ impl Editor {
     fn apply_config(&mut self, cfg: &Config): bool {
         self.welcome_version = cfg.welcome_version
         self.open_project_mode = normalize_open_project_mode(cfg.open_project_mode)
+        let um = normalize_ui_mode(cfg.ui_mode)
+        self.ui_mode = if um.len() > 0usize { um } else { UI_MODE_SIMPLE }
         self.show_sidebar = cfg.show_sidebar
         self.sidebar_anim_active = false
         self.sidebar_t = if self.show_sidebar { 1.0f32 } else { 0.0f32 }

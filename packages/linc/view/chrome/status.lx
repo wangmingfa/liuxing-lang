@@ -10,6 +10,8 @@ use lxui::style::Style
 use lxui::widget::Widget
 use @view::layout::terminal_is_visible
 use @view::widgets::status_bar_text_widget
+use @view::widgets::icon_label_widget
+use @ui_mode::ui_mode_is_labeled
 use lxui::dsl::boxed
 use lxui::dsl::canvas
 use lxui::dsl::column
@@ -36,6 +38,25 @@ pub const STATUS_TERMINAL_SIZE: f32 = 22.0f32
 
 pub const STATUS_GIT_LOG_SIZE: f32 = 22.0f32
 
+/// 图文模式状态栏按钮宽度（图标 + 文字标签）。
+pub const STATUS_TERMINAL_LABELED_W: f32 = 52.0f32
+
+pub const STATUS_GIT_LOG_LABELED_W: f32 = 76.0f32
+
+pub fn status_terminal_w(ed: &Editor): f32 {
+    if ui_mode_is_labeled(ed.ui_mode) {
+        return STATUS_TERMINAL_LABELED_W
+    }
+    return STATUS_TERMINAL_SIZE
+}
+
+pub fn status_git_log_w(ed: &Editor): f32 {
+    if ui_mode_is_labeled(ed.ui_mode) {
+        return STATUS_GIT_LOG_LABELED_W
+    }
+    return STATUS_GIT_LOG_SIZE
+}
+
 /// 状态栏右侧相邻图标按钮之间的间距（与右侧 row 分组 gap 一致）。
 pub const STATUS_ICON_GAP: f32 = 6.0f32
 
@@ -57,6 +78,18 @@ pub fn status_terminal_hit(x: f32, y: f32, width: f32, height: f32): bool {
     return x >= left && x < right && y >= top && y < top + STATUS_TERMINAL_SIZE
 }
 
+/// 状态栏终端入口命中（按当前界面模式按钮宽度）。
+pub fn status_terminal_hit_ed(ed: &Editor, x: f32, y: f32, width: f32, height: f32): bool {
+    if width <= 0.0f32 || height <= 0.0f32 {
+        return false
+    }
+    let bw = status_terminal_w(ed)
+    let right = width - STATUS_SIDE_PAD
+    let left = right - bw
+    let top = height - STATUS_HEIGHT + (STATUS_HEIGHT - STATUS_TERMINAL_SIZE) * 0.5f32
+    return x >= left && x < right && y >= top && y < top + STATUS_TERMINAL_SIZE
+}
+
 /// Git 日志图标入口是否显示：参照 Winc，仅当前工作区为 Git 仓库时显示。
 pub fn status_git_log_shown(ed: &Editor): bool {
     if ed.remote.connected {
@@ -70,9 +103,10 @@ pub fn status_git_log_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32):
     if width <= 0.0f32 || height <= 0.0f32 || !status_git_log_shown(ed) {
         return false
     }
-    let term_left = width - STATUS_SIDE_PAD - STATUS_TERMINAL_SIZE
+    let term_left = width - STATUS_SIDE_PAD - status_terminal_w(ed)
     let right = term_left - STATUS_ICON_GAP
-    let left = right - STATUS_GIT_LOG_SIZE
+    let gw = status_git_log_w(ed)
+    let left = right - gw
     let top = height - STATUS_HEIGHT + (STATUS_HEIGHT - STATUS_GIT_LOG_SIZE) * 0.5f32
     return x >= left && x < right && y >= top && y < top + STATUS_GIT_LOG_SIZE
 }
@@ -90,7 +124,7 @@ pub fn status_hover_at_ed(ed: &Editor, x: f32, y: f32, width: f32, height: f32):
     if status_git_log_hit(ed, x, y, width, height) {
         return STATUS_HOVER_GIT_LOG
     }
-    if status_terminal_hit(x, y, width, height) {
+    if status_terminal_hit_ed(ed, x, y, width, height) {
         return STATUS_HOVER_TERMINAL
     }
     return STATUS_HOVER_NONE
@@ -150,6 +184,7 @@ pub fn status_right_text(ed: &Editor): str {
 /// 构建底部状态栏：左侧路径文本，右侧 Git 日志与终端入口图标。
 pub fn build_status_bar(ed: &Editor, th: &Theme): Widget {
     let theme = *th
+    let labeled = ui_mode_is_labeled(ed.ui_mode)
     let mut status_kids: Vec<Widget> = Vec::new()
     status_kids.push(status_bar_text_widget(status_path_text(ed), theme.muted_foreground, 12.0f32))
     // 右侧：光标/格式文本 + 终端图标入口（参考 Winc 状态栏最右的终端图标，点击切换终端独立岛）。
@@ -172,13 +207,19 @@ pub fn build_status_bar(ed: &Editor, th: &Theme): Widget {
             git_btn_bg = Some(theme.foreground.alpha(0.08f32))
         }
         let git_btn_color = if ed.git_log_visible || git_btn_hover { theme.foreground } else { theme.muted_foreground }
-        status_right_kids.push(single(ui`<container direction="row" w="${STATUS_GIT_LOG_SIZE}" h="${STATUS_GIT_LOG_SIZE}" justify_center items_center rounded="6" bg="${git_btn_bg}">
-            <icon src="history" size="14" text_color="${git_btn_color}"/>
-        </container>`))
+        let mut gk: Vec<Widget> = Vec::new()
+        gk.push(single(ui`<icon src="history" size="${if labeled { 16.0f32 } else { 14.0f32 }}" text_color="${git_btn_color}"/>`))
+        if labeled {
+            gk.push(icon_label_widget("Git 日志", git_btn_color, 11.0f32))
+        }
+        status_right_kids.push(single(ui`<container direction="row" w="${status_git_log_w(ed)}" h="${STATUS_GIT_LOG_SIZE}" justify_center items_center gap="${if labeled { 4.0f32 } else { 0.0f32 }}" rounded="6" bg="${git_btn_bg}">...${gk}</container>`))
     }
-    status_right_kids.push(single(ui`<container direction="row" w="${STATUS_TERMINAL_SIZE}" h="${STATUS_TERMINAL_SIZE}" justify_center items_center rounded="6" bg="${term_btn_bg}">
-        <icon src="terminal" size="14" text_color="${term_btn_color}"/>
-    </container>`))
+    let mut tk: Vec<Widget> = Vec::new()
+    tk.push(single(ui`<icon src="terminal" size="${if labeled { 16.0f32 } else { 14.0f32 }}" text_color="${term_btn_color}"/>`))
+    if labeled {
+        tk.push(icon_label_widget("终端", term_btn_color, 11.0f32))
+    }
+    status_right_kids.push(single(ui`<container direction="row" w="${status_terminal_w(ed)}" h="${STATUS_TERMINAL_SIZE}" justify_center items_center gap="${if labeled { 4.0f32 } else { 0.0f32 }}" rounded="6" bg="${term_btn_bg}">...${tk}</container>`))
     status_kids.push(single(ui`<container direction="row" items_center gap="${STATUS_ICON_GAP}">...${status_right_kids}</container>`))
     let status_style = Style::row().justify_between().items_center().pl(STATUS_SIDE_PAD).pr(STATUS_SIDE_PAD)
     let status_bar = single(ui`<container style="${status_style}" w_fill h="${STATUS_HEIGHT}">...${status_kids}</container>`)

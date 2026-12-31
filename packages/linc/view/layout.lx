@@ -1,6 +1,7 @@
 // Linc 视图模块 @view::layout：共享布局：窗口/岛/侧栏/编辑区几何与可见性计算，以及跨区域共享常量。
 
 use @editor::Editor
+use @ui_mode::ui_mode_is_labeled
 use @find_bar::FIND_BAR_COLLAPSED_H
 use @find_bar::FIND_BAR_DOCK_TOP_GAP
 use @find_bar::FIND_BAR_EXPANDED_H
@@ -97,14 +98,41 @@ pub const TOP_ACTION_GAP: f32 = 6.0f32
 
 pub const TOP_ACTION_TOP: f32 = 6.0f32
 
+/// 图文模式下右上角动作按钮宽度（图标 + 文字标签 + 内边距）。
+pub const TOP_ACTION_LABELED_W: f32 = 64.0f32
+
+pub fn top_settings_w(ed: &Editor): f32 {
+    if ui_mode_is_labeled(ed.ui_mode) {
+        return TOP_ACTION_LABELED_W
+    }
+    return TOP_ACTION_SIZE
+}
+
+pub fn top_run_w(ed: &Editor): f32 {
+    if ui_mode_is_labeled(ed.ui_mode) {
+        return TOP_ACTION_LABELED_W
+    }
+    return TOP_ACTION_SIZE
+}
+
 /// 右上角设置按钮左缘（窗口坐标）。
 pub fn top_settings_left(width: f32): f32 {
     return width - TOP_ACTION_MARGIN - TOP_ACTION_SIZE
 }
 
+/// 右上角设置按钮左缘（窗口坐标，按当前界面模式取按钮宽度）。
+pub fn top_settings_left_ed(ed: &Editor, width: f32): f32 {
+    return width - TOP_ACTION_MARGIN - top_settings_w(ed)
+}
+
 /// 右上角运行按钮左缘（窗口坐标；位于设置按钮左侧）。
 pub fn top_run_left(width: f32): f32 {
     return top_settings_left(width) - TOP_ACTION_GAP - TOP_ACTION_SIZE
+}
+
+/// 右上角运行按钮左缘（窗口坐标，按当前界面模式取按钮宽度）。
+pub fn top_run_left_ed(ed: &Editor, width: f32): f32 {
+    return top_settings_left_ed(ed, width) - TOP_ACTION_GAP - top_run_w(ed)
 }
 
 /// 当前活动文件是否支持运行（仅 .sh / .js）。
@@ -119,7 +147,7 @@ fn top_action_hit_at(x: f32, y: f32, left: f32, width: f32): bool {
     return x >= left && x < left + TOP_ACTION_SIZE && y >= TOP_ACTION_TOP && y < TOP_ACTION_TOP + TOP_ACTION_SIZE
 }
 
-/// 右上角设置按钮命中（窗口坐标，全局顶栏最右）。
+/// 右上角设置按钮命中（窗口坐标，全局顶栏最右；简洁模式口径）。
 pub fn top_settings_hit(x: f32, y: f32, width: f32): bool {
     if width <= 0.0f32 {
         return false
@@ -127,19 +155,32 @@ pub fn top_settings_hit(x: f32, y: f32, width: f32): bool {
     return top_action_hit_at(x, y, top_settings_left(width), width)
 }
 
-/// 右上角运行按钮命中：仅当前活动文件为 .sh / .js 时显示并可命中。
+/// 右上角设置按钮命中（按当前界面模式按钮宽度）。
+pub fn top_settings_hit_ed(ed: &Editor, x: f32, y: f32, width: f32): bool {
+    if width <= 0.0f32 {
+        return false
+    }
+    return top_action_hit_at(x, y, top_settings_left_ed(ed, width), top_settings_w(ed))
+}
+
+/// 右上角运行按钮命中：仅当前活动文件为 .sh / .js 时显示并可命中（简洁模式口径）。
 pub fn top_run_hit(ed: &Editor, x: f32, y: f32, width: f32): bool {
     if width <= 0.0f32 || !top_run_visible(ed) {
         return false
     }
-    return top_action_hit_at(x, y, top_run_left(width), width)
+    return top_action_hit_at(x, y, top_run_left_ed(ed, width), top_run_w(ed))
 }
 
-/// HUD 距窗口右缘的偏移：默认让开设置按钮（40），有运行按钮时再让开一格（70）。
+/// 右上角运行按钮命中（按当前界面模式按钮宽度）。
+pub fn top_run_hit_ed(ed: &Editor, x: f32, y: f32, width: f32): bool {
+    return top_run_hit(ed, x, y, width)
+}
+
+/// HUD 距窗口右缘的偏移：默认让开设置按钮，有运行按钮时再让开一格。
 pub fn top_hud_right(ed: &Editor): f32 {
-    let mut r = TOP_ACTION_MARGIN + TOP_ACTION_SIZE + TOP_ACTION_GAP
+    let mut r = TOP_ACTION_MARGIN + top_settings_w(ed) + TOP_ACTION_GAP
     if top_run_visible(ed) {
-        r = r + TOP_ACTION_SIZE + TOP_ACTION_GAP
+        r = r + top_run_w(ed) + TOP_ACTION_GAP
     }
     return r
 }

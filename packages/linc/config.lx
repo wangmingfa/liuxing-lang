@@ -30,6 +30,8 @@ use core::json::stringify_pretty
 use core::path::clean
 use core::path::join_path
 
+use @ui_mode::normalize_ui_mode
+
 pub const CONFIG_REL_PATH: str = ".linc/config.json"
 
 /// 解析后的配置（默认：暗色主题 + 显示侧栏 + 默认键位表）。
@@ -37,8 +39,10 @@ pub const CONFIG_REL_PATH: str = ".linc/config.json"
 pub struct Config {
     pub theme: str,
     pub show_sidebar: bool,
-    /// LSP 语言服务器启动命令（经 `/bin/sh -c`）；空串表示不启动。
+    /// LSP 语言服务器启动命令（经 `/bin/sh -c`）；空串表示不启动（LX 项目未显式配置时自动使用内置 LX 语言服务）。
     pub lsp: str,
+    /// 配置文件中是否显式写过 `lsp` 键（显式空串/null 表示关闭自动内置 LX 语言服务）。
+    pub lsp_set: bool,
     /// 保存成功后触发 LSP 格式化并写回磁盘。
     pub format_on_save: bool,
     /// 键位方案（jetbrains/vscode，默认 jetbrains）。
@@ -56,6 +60,8 @@ pub struct Config {
     pub welcome_version: i32,
     /// 打开项目询问模式：ask（默认询问）/new_window（直接新窗口）/this_window（直接替换当前窗口）。
     pub open_project_mode: str,
+    /// 界面模式：simple（简洁，仅图标）/ labeled（图文，图标放大 + 文字标签）。
+    pub ui_mode: str,
 }
 
 /// 用户配置加载结果：保留是否找到文件、实际路径与错误信息。
@@ -69,7 +75,7 @@ pub struct ConfigRead {
 
 pub fn default_config(): Config {
     let mut km: Vec<(str, str)> = Vec::new()
-    return Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap_scheme: "jetbrains", keymap: km, vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32, open_project_mode: "ask" }
+    return Config { theme: THEME_DARK, show_sidebar: true, lsp: "", lsp_set: false, format_on_save: false, keymap_scheme: "jetbrains", keymap: km, vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32, open_project_mode: "ask", ui_mode: "simple" }
 }
 
 /// 用户主目录下的配置文件路径（`$HOME/.linc/config.json`）；HOME 不可用时返回空串。
@@ -109,6 +115,7 @@ fn parse_object(items: &Vec<(str, Json)>): Config raise str {
                 _ => { raise "show_sidebar must be a boolean" },
             }
         } else if key == "lsp" {
+            cfg.lsp_set = true
             match val {
                 Json::Str(s) => { cfg.lsp = s },
                 Json::Null => { cfg.lsp = "" },
@@ -200,6 +207,17 @@ fn parse_object(items: &Vec<(str, Json)>): Config raise str {
                 },
                 _ => { raise "open_project_mode must be a string" },
             }
+        } else if key == "ui_mode" {
+            match val {
+                Json::Str(s) => {
+                    let m = normalize_ui_mode(s)
+                    if m.len() == 0usize {
+                        raise "ui_mode must be simple or labeled"
+                    }
+                    cfg.ui_mode = m
+                },
+                _ => { raise "ui_mode must be a string" },
+            }
         } else if key == "welcome_version" {
             match val {
                 Json::Number(num, _) => {
@@ -247,6 +265,70 @@ fn parse_object(items: &Vec<(str, Json)>): Config raise str {
     apply_keymap_overrides(base, &cfg.keymap) or { { raise e } }
     {}
     return cfg
+}
+
+fn shell_quote_arg(s: str): str {
+    let mut out = "'"
+    let mut i = 0usize
+    while i < s.len() {
+        let b = s[i]
+        if b == 39u8 {
+            out = out + "'\\''"
+        } else {
+            let mut cs: Vec<char> = Vec::new()
+            cs.push(b as char)
+            out = out + str::from_chars(cs)
+        }
+        i = i + 1usize
+    }
+    out = out + "'"
+    return out
+}
+
+/// Linc 内置 LX 语言服务命令：优先使用 `lx run` 注入的 `LX_BIN`（当前编译器二进制），
+/// 其次使用 `LX_REPO` 下的 debug/release 构建，最后回退到 PATH 中的 `lx`。
+pub fn builtin_lx_lsp_command(): str {
+    match env("LX_BIN") {
+        Some(bin) => {
+            if bin.len() > 0usize && is_file(bin) {
+                return shell_quote_arg(bin) + " lsp --stdio"
+            }
+        },
+        None => {}
+    }
+    match env("LX_REPO") {
+        Some(repo) => {
+            if repo.len() > 0usize {
+                let dbg = clean(join_path(repo, "target/debug/lx"))
+                if is_file(dbg) {
+                    return shell_quote_arg(dbg) + " lsp --stdio"
+                }
+                let rel = clean(join_path(repo, "target/release/lx"))
+                if is_file(rel) {
+                    return shell_quote_arg(rel) + " lsp --stdio"
+                }
+            }
+        },
+        None => {}
+    }
+    return "lx lsp --stdio"
+}
+
+/// 解析当前项目实际使用的 LSP 命令：
+/// - 非空 `lsp`（配置或 CLI `--lsp`）优先，保持对其它语言服务器的兼容；
+/// - 显式配置过 `lsp` 且为空串/null：用户主动关闭 LSP，不自动启用；
+/// - 未显式配置且项目是 LX：自动启用内置 LX 语言服务，无需用户配置 lsp。
+pub fn resolve_lsp_command(cfg: &Config, uses_lx: bool): str {
+    if cfg.lsp.len() > 0usize {
+        return cfg.lsp
+    }
+    if cfg.lsp_set {
+        return ""
+    }
+    if uses_lx {
+        return builtin_lx_lsp_command()
+    }
+    return ""
 }
 
 /// 解析配置 JSON 文本。
@@ -401,5 +483,16 @@ pub fn save_open_project_mode_config(path: str, mode: str): bool raise str {
     }
     let mut updates: Vec<(str, Json)> = Vec::new()
     updates.push(("open_project_mode", Json::Str(mode)))
+    return write_config_fields(path, &updates)
+}
+
+/// 持久化界面模式（简洁/图文），保留配置中其它字段。
+pub fn save_ui_mode_config(path: str, mode: str): bool raise str {
+    let m = normalize_ui_mode(mode)
+    if m.len() == 0usize {
+        raise "unknown ui_mode: " + mode
+    }
+    let mut updates: Vec<(str, Json)> = Vec::new()
+    updates.push(("ui_mode", Json::Str(m)))
     return write_config_fields(path, &updates)
 }

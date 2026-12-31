@@ -1,0 +1,273 @@
+// lxui 代码编辑器阶段 4 示例与回归：
+// - CodeEditorInteraction：鼠标按下/拖选/释放、键入/换行/退格/删除、方向键、滚选；
+// - 轻量滚动状态：夹取、光标保持可见、横向/纵向滚动后的可见行窗口；
+// - `<code-editor>` DSL 标签：空白默认实例与传入 CodeEditorProps 的实例都能构建/渲染。
+
+use lxui::bitmap::Bitmap
+use lxui::code_editor::CodeEditorMetrics
+use lxui::code_editor::CodeEditorProps
+use lxui::code_editor::code_editor_colors_theme
+use lxui::code_editor::code_editor_gutter_width
+use lxui::code_editor::code_text_advance_width
+use lxui::code_editor::code_x_at_col
+use lxui::code_editor_interaction::CodeEditorInteraction
+use lxui::code_editor_interaction::code_editor_interaction_new
+use lxui::code_editor_interaction::code_editor_interaction_widget
+use lxui::code_editor_interaction::code_editor_interaction_with_theme
+use lxui::color::Color
+use lxui::dsl::code_editor
+use lxui::dsl::single
+use lxui::paint::render_widget
+use lxui::theme::Theme
+use lxui::widget::Widget
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("code_editor_interaction_demo: " + what)
+    }
+}
+
+fn count_widgets(w: &Widget): usize {
+    let mut n = 1usize
+    let mut i = 0usize
+    while i < w.children.len() {
+        n = n + count_widgets(&w.children[i])
+        i = i + 1usize
+    }
+    return n
+}
+
+fn bitmap_diff(a: &Bitmap, b: &Bitmap): usize {
+    check(a.width == b.width && a.height == b.height, "bitmap size differs")
+    let mut n = 0usize
+    let mut i = 0usize
+    while i < a.pixels.len() {
+        if a.pixels[i] != b.pixels[i] {
+            n = n + 1usize
+        }
+        i = i + 1usize
+    }
+    return n
+}
+
+fn col_mid_x(metrics: &CodeEditorMetrics, text: str, col: usize): f32 {
+    let mut m = *metrics
+    m.scale = 1.0f32
+    let x0 = code_x_at_col(&m, text, col)
+    let x1 = code_x_at_col(&m, text, col + 1usize)
+    return (x0 + x1) * 0.5f32
+}
+
+fn demo_lines(): Vec<str> {
+    let mut lines: Vec<str> = Vec::new()
+    lines.push("fn main() {")
+    lines.push("    let x = 1;")
+    lines.push("    let y = 2;")
+    lines.push("    println(x + y);")
+    lines.push("}")
+    lines.push("")
+    lines.push("line six")
+    lines.push("line seven")
+    lines.push("line eight")
+    lines.push("line nine")
+    lines.push("let very_long_line = " + "0123456789".repeat(30))
+    lines.push("line eleven")
+    return lines
+}
+
+fn dsl_bare_widget(): Widget {
+    return single(ui`<code-editor/>`)
+}
+
+fn dsl_default_widget(): Widget {
+    return single(ui`<code-editor w="240" h="80"/>`)
+}
+
+fn dsl_props_widget(p: CodeEditorProps): Widget {
+    return single(ui`<code-editor props="${p}"/>`)
+}
+
+fn dsl_props_sized_widget(p: CodeEditorProps, w: f32, h: f32): Widget {
+    return single(ui`<code-editor props="${p}" w="${w}" h="${h}"/>`)
+}
+
+fn main() {
+    let theme = Theme::dark()
+    let metrics = CodeEditorMetrics::new(13.0f32, 20.0f32, 1.0f32)
+    let colors = code_editor_colors_theme(&theme)
+    let mut ed = code_editor_interaction_new(demo_lines(), metrics, colors, 240.0f32, 80.0f32)
+    let gw = code_editor_gutter_width(12usize, &metrics, false, false)
+    let lh = 20.0f32
+
+    // 1) 初始状态：未聚焦、无选区、窗口只含视口附近的可见行。
+    let p0 = ed.build_props()
+    check(!p0.focused, "initially unfocused")
+    check(!p0.selection_active, "initially no selection")
+    check(p0.rows.len() > 0usize && p0.rows.len() < 12usize, "initial visible row window")
+    check(p0.rows[0usize].line == 0usize && p0.rows[0usize].text == "fn main() {", "row zero snapshot")
+    let unfocused_insert = ed.insert_text("X")
+    check(!unfocused_insert, "unfocused insert ignored")
+
+    // 2) 鼠标按下定位 + 拖选跨行：与 code_editor_hit_test 共用几何。
+    let x1 = gw + col_mid_x(&metrics, "fn main() {", 3usize)
+    let pressed = ed.press(x1, 10.0f32, false)
+    check(pressed, "press accepted")
+    check(ed.focused && ed.dragging, "press focuses and starts drag")
+    check(ed.selection.cursor_line == 0usize && ed.selection.cursor_col == 3usize, "press col 3")
+    let x2 = gw + col_mid_x(&metrics, "    let x = 1;", 4usize)
+    let dragged = ed.drag_to(x2, lh + 10.0f32)
+    check(dragged, "drag accepted")
+    check(ed.selection.anchor_line == 0usize && ed.selection.anchor_col == 3usize, "anchor stays")
+    check(ed.selection.cursor_line == 1usize && ed.selection.cursor_col == 4usize, "drag cursor")
+    let sel_text = ed.selected_text()
+    check(sel_text == "main() {\n    ", "drag selected text")
+    let released = ed.release()
+    check(released, "release returns true")
+    check(!ed.dragging, "release ends drag")
+    let drag_after = ed.drag_to(x2, lh + 10.0f32)
+    check(!drag_after, "drag ignored after release")
+
+    // 3) 键入替换跨行选区。
+    let replaced = ed.insert_text("X")
+    check(replaced, "replace selection returns true")
+    check(ed.lines.len() == 11usize, "replace selection merges lines")
+    check(ed.lines[0usize] == "fn Xlet x = 1;", "merged replacement row")
+    check(ed.lines[1usize] == "    let y = 2;", "following row shifts up")
+    check(ed.selection.cursor_line == 0usize && ed.selection.cursor_col == 4usize, "caret after replacement")
+    let p_after = ed.build_props()
+    check(!p_after.selection_active, "selection cleared after replace")
+
+    // 4) Enter 拆行、Backspace 合并行、Delete 删后一个字符。
+    ed.set_caret(0usize, 3usize, false)
+    let entered = ed.enter()
+    check(entered, "enter returns true")
+    check(ed.lines[0usize] == "fn ", "enter splits first row")
+    check(ed.lines[1usize] == "Xlet x = 1;", "enter splits second row")
+    check(ed.selection.cursor_line == 1usize && ed.selection.cursor_col == 0usize, "caret after enter")
+    let bs = ed.backspace()
+    check(bs, "backspace returns true")
+    check(ed.lines[0usize] == "fn Xlet x = 1;" && ed.lines.len() == 11usize, "backspace merges row")
+    check(ed.selection.cursor_line == 0usize && ed.selection.cursor_col == 3usize, "caret after backspace merge")
+    let del1 = ed.delete_forward()
+    check(del1, "delete forward returns true")
+    check(ed.lines[0usize] == "fn let x = 1;", "delete forward")
+    ed.set_caret(0usize, 0usize, false)
+    let del2 = ed.delete_forward()
+    check(del2, "delete at row start returns true")
+    check(ed.lines[0usize] == "n let x = 1;", "delete at row start")
+
+    // 5) 光标导航、选区折叠与全选。
+    let len0 = ed.lines[0usize].len_chars()
+    ed.set_caret(0usize, len0, false)
+    let ml = ed.move_left(false)
+    check(ml && ed.selection.cursor_col == len0 - 1usize, "move left")
+    let mh = ed.move_home(false)
+    check(mh && ed.selection.cursor_col == 0usize, "home")
+    let me = ed.move_end(false)
+    check(me && ed.selection.cursor_col == len0, "end")
+    let md = ed.move_down(false)
+    check(md && ed.selection.cursor_line == 1usize, "move down")
+    let mu = ed.move_up(false)
+    check(mu && ed.selection.cursor_line == 0usize, "move up")
+    ed.select_all()
+    check(ed.selected_text() == ed.text(), "select all matches text")
+    let ml2 = ed.move_left(false)
+    check(ml2 && ed.selection.cursor_line == 0usize && ed.selection.cursor_col == 0usize, "left collapses selection to start")
+    let mu0 = ed.move_up(false)
+    check(!mu0, "move up at top is no-op")
+    ed.select_all()
+    let end_line = ed.lines.len() - 1usize
+    let end_len = ed.lines[end_line].len_chars()
+    let mr2 = ed.move_right(false)
+    check(mr2 && ed.selection.cursor_line == end_line && ed.selection.cursor_col == end_len, "right collapses selection to end")
+    ed.set_caret(0usize, 0usize, false)
+    let ml0 = ed.move_left(false)
+    check(!ml0, "move left at start is no-op")
+
+    // 6) 纵向/横向滚动夹取与光标保持可见。
+    ed.scroll_to(0.0f32, 0.0f32)
+    check(ed.scroll_x == 0.0f32 && ed.scroll_y == 0.0f32, "scroll reset")
+    let long_idx = 9usize
+    let len10 = ed.lines[long_idx].len_chars()
+    ed.set_caret(long_idx, len10, false)
+    check(ed.scroll_y > 0.0f32, "caret below viewport scrolls vertically")
+    check(ed.scroll_x > 0.0f32, "caret at long row end scrolls horizontally")
+    let pv = ed.build_props()
+    let mut seen10 = false
+    let mut i = 0usize
+    while i < pv.rows.len() {
+        if pv.rows[i].line == long_idx {
+            seen10 = true
+        }
+        i = i + 1usize
+    }
+    check(seen10, "visible window includes scrolled caret row")
+    check(pv.scroll_y == ed.scroll_y && pv.scroll_x == ed.scroll_x, "props carries scroll offsets")
+    ed.scroll_by(0.0f32, 10000.0f32)
+    let (_, cy_max) = ed.clamp_scroll()
+    let rows_now = ed.lines.len() as f32
+    check(ed.scroll_y == cy_max && ed.scroll_y == rows_now * lh - 80.0f32, "vertical scroll clamps to max")
+    ed.scroll_to(-50.0f32, -50.0f32)
+    check(ed.scroll_x == 0.0f32 && ed.scroll_y == 0.0f32, "negative scroll clamps to zero")
+    let (cw, _) = ed.content_size()
+    let row10 = ed.lines[long_idx]
+    let text_w = code_text_advance_width(&metrics, row10)
+    check(cw >= text_w && text_w > 240.0f32, "content width covers long row")
+    ed.scroll_by(10000.0f32, 0.0f32)
+    let (cx_max, _) = ed.clamp_scroll()
+    check(ed.scroll_x == cx_max && ed.scroll_x > 0.0f32, "horizontal scroll clamps to max")
+    ed.set_caret(long_idx, 0usize, false)
+    check(ed.scroll_x < cx_max, "caret at row start scrolls back horizontally")
+    ed.scroll_to(0.0f32, 0.0f32)
+
+    // 7) gutter 点击落到行首，视口外坐标夹到合法行。
+    let gp = ed.press(gw * 0.25f32, 10.0f32, false)
+    check(gp, "gutter press")
+    check(ed.selection.cursor_line == 0usize && ed.selection.cursor_col == 0usize, "gutter click selects row start")
+    ed.release()
+    let op = ed.press(1.0f32, 2000.0f32, false)
+    check(op, "out-of-view press clamps")
+    check(ed.selection.cursor_line >= 0usize && ed.selection.cursor_line < 12usize, "out-of-view line clamped")
+    ed.release()
+
+    // 8) 选区渲染像素差异 + 失焦行为。
+    ed.scroll_to(0.0f32, 0.0f32)
+    let mut ed2 = code_editor_interaction_with_theme(demo_lines(), &theme, 240.0f32, 80.0f32)
+    let xa = gw + col_mid_x(&metrics, "fn main() {", 2usize)
+    ed2.press(xa, 10.0f32, false)
+    let xb = gw + col_mid_x(&metrics, "    let x = 1;", 3usize)
+    ed2.drag_to(xb, lh + 10.0f32)
+    ed2.release()
+    let ws = code_editor_interaction_widget(&ed2)
+    check(ws.children.len() >= 3usize && count_widgets(&ws) > 10usize, "edit widget builds layers")
+    let bg = Color::hex(0x1e1f22u32)
+    let bs = render_widget(&ws, 240.0f32, 80.0f32, bg, &theme, 1.0f32)
+    ed2.set_caret(0usize, 0usize, false)
+    let wp = code_editor_interaction_widget(&ed2)
+    let bp = render_widget(&wp, 240.0f32, 80.0f32, bg, &theme, 1.0f32)
+    check(bitmap_diff(&bs, &bp) > 0usize, "selection changes rendered pixels")
+    ed2.blur()
+    check(!ed2.focused && !ed2.dragging && !ed2.caret_visible, "blur clears focus/drag/caret")
+
+    // 9) `<code-editor>` DSL：缺省空白实例 + 传入 props 实例 + w/h 覆盖。
+    let wbare = dsl_bare_widget()
+    let bbare = render_widget(&wbare, 480.0f32, 180.0f32, bg, &theme, 1.0f32)
+    check(bbare.width == 480i32 && bbare.height == 180i32, "dsl bare default size")
+    let wd = dsl_default_widget()
+    check(count_widgets(&wd) > 3usize, "dsl default code-editor builds")
+    let bd = render_widget(&wd, 240.0f32, 80.0f32, bg, &theme, 1.0f32)
+    check(bd.width == 240i32 && bd.height == 80i32, "dsl default size")
+    ed2.scroll_to(0.0f32, 0.0f32)
+    let wp_now = code_editor_interaction_widget(&ed2)
+    let bp_now = render_widget(&wp_now, 240.0f32, 80.0f32, bg, &theme, 1.0f32)
+    let p = ed2.build_props()
+    let wprop = dsl_props_widget(p)
+    let bp2 = render_widget(&wprop, 240.0f32, 80.0f32, bg, &theme, 1.0f32)
+    check(bp2.width == 240i32 && bitmap_diff(&bp_now, &bp2) == 0usize, "dsl props equals controlled widget pixels")
+    let p2 = ed2.build_props()
+    let wsized = dsl_props_sized_widget(p2, 180.0f32, 60.0f32)
+    let bsz = render_widget(&wsized, 180.0f32, 60.0f32, bg, &theme, 1.0f32)
+    check(bsz.width == 180i32 && bsz.height == 60i32, "dsl w/h overrides props size")
+
+    println(`code_editor_interaction_demo=ok|lines=${ed2.lines.len()}|scroll_max_x=${cx_max}|DSL=4`)
+}

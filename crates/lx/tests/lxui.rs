@@ -3532,3 +3532,26 @@ fn code_editor_demo_covers_selection_hit_ime_and_scale() {
         "stdout 不符合预期\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
 }
+
+#[test]
+fn code_editor_interaction_demo_covers_stateful_editing_and_dsl() {
+    let root = repo_root();
+    let demo = root.join("packages/lxui/examples/code_editor_interaction_demo/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "code_editor_interaction_demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stdout
+            .lines()
+            .any(|l| l.starts_with("code_editor_interaction_demo=ok|lines=")),
+        "stdout 不符合预期\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+}

@@ -1,0 +1,33 @@
+// Linc 界面模式：简洁（仅图标）与图文（图标放大 + 文字标签）。
+// 纯数据模块，供配置、Editor、欢迎页与设置页共用。
+
+pub const UI_MODE_SIMPLE: str = "simple"
+pub const UI_MODE_LABELED: str = "labeled"
+
+pub fn normalize_ui_mode(mode: str): str {
+    if mode == UI_MODE_LABELED {
+        return UI_MODE_LABELED
+    }
+    if mode == UI_MODE_SIMPLE {
+        return UI_MODE_SIMPLE
+    }
+    return ""
+}
+
+pub fn ui_mode_label(mode: str): str {
+    if mode == UI_MODE_LABELED {
+        return "图文"
+    }
+    return "简洁"
+}
+
+pub fn ui_mode_desc(mode: str): str {
+    if mode == UI_MODE_LABELED {
+        return "图标放大并显示文字标签，更容易识别"
+    }
+    return "仅显示图标，界面更轻量"
+}
+
+pub fn ui_mode_is_labeled(mode: str): bool {
+    return mode == UI_MODE_LABELED
+}

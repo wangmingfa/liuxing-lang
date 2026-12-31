@@ -59,7 +59,8 @@ Editor（editor.lx）───────────────┐
 | `palette.lx` | 工作区文件遍历、模糊匹配排序、命令注册表（48 个命令：含 `settings` 设置入口、编辑器命令、三套主题切换、14 个 LSP 命令、8 个 Git 命令含 `git_log_toggle`/`git_source_control` 与 2 个预览命令 `preview_toggle`/`preview_refresh`）与标题/默认快捷键提示
 | `keys.lx` | 键位表数据层：`KeyChord`/`KeyBinding`/`Keymap`、57 个已知 action（含 `settings`、`git_refresh`、`lx_run`、`lx_check`）、默认键位（含 `mod+,` 设置、`mod+shift+t` 重开、14 个 LSP 快捷键、7 个 Git 快捷键：`⇧⌘G`/`⌥G`/`⌥S`/`⌥M`/`⌥L`/`⌥⇧L`/`⌥⇧G` 与 2 个预览快捷键 `⇧⌘V`/`⌥⇧V`）、内置键位方案 `scheme_ids()`（`jetbrains`/`vscode`，默认 `jetbrains`）、`normalize_scheme_id`（大小写不敏感别名与旧 `linc`/`intellij` 兼容映射）、`scheme_title`（JetBrains/VS Code）、`scheme_keymap`（JetBrains 默认 Go to File=`⇧⌘O` 并保留 `⌘P` 兼容别名、文档符号=`⌥⌘O`；VS Code 为 `⌘P`/`⇧⌘O`；覆盖表经 `apply_keymap_overrides` 应用）、`parse_chord`/`chord_label`/`chord_text`、`find_action`/`action_hint`、`apply_keymap_overrides` 校验与覆盖 |
 | `theme.lx` | 内置主题注册表：`dark`/`light`/`contrast`（高对比度）、名称归一化与别名、`theme_for`/`theme_label`/`next_theme_name`；`panel_background(theme)` 提供所有面板（编辑区/侧栏/Git 日志/终端画布/浮层卡片与设置弹窗）共用的统一底色（`surface` 轻抬 3% 前景） |
-| `config.lx` | 用户主目录 `~/.linc/config.json` 加载（`config_path()` 取 `$HOME/.linc/config.json`，HOME 不可用返回空串；不再读取项目下 `.linc/config.json`）：`Config { theme, show_sidebar, lsp, format_on_save, keymap, keymap_scheme, vim_enabled, terminal_shell, terminal_scrollback, remote_hosts, welcome_version }`（`keymap_scheme` 默认 `jetbrains`，未知方案报 `unknown keymap scheme`；`welcome_version` 缺省 0，首次展示欢迎页后写 1）、`ConfigRead`、JSON 解析与错误说明、`config_path`、`save_keymap_config(path, scheme, overrides)`（保留其它字段、先删旧 `keymap`/`keymap_scheme` 再追加写回，自动创建父目录）、`save_theme_config` / `save_welcome_version_config`（补丁式保留其它字段） |
+| `ui_mode.lx` | 界面模式模型：`ui_mode = "simple" | "labeled"`，提供 `normalize_ui_mode`、`ui_mode_label`、`ui_mode_desc`、`ui_mode_is_labeled`；图文模式放大顶栏/侧栏/状态栏图标并显示文字标签，欢迎页与设置→外观以当前主题实时预览卡切换 |
+| `config.lx` | 用户主目录 `~/.linc/config.json` 加载（`config_path()` 取 `$HOME/.linc/config.json`，HOME 不可用返回空串；不再读取项目下 `.linc/config.json`）：`Config { theme, show_sidebar, lsp, format_on_save, keymap, keymap_scheme, vim_enabled, terminal_shell, terminal_scrollback, remote_hosts, welcome_version, ui_mode }`（`keymap_scheme` 默认 `jetbrains`，未知方案报 `unknown keymap scheme`；`welcome_version` 缺省 0，首次展示欢迎页后写 1）、`ConfigRead`、JSON 解析与错误说明、`config_path`、`save_keymap_config(path, scheme, overrides)`（保留其它字段、先删旧 `keymap`/`keymap_scheme` 再追加写回，自动创建父目录）、`save_theme_config` / `save_welcome_version_config`（补丁式保留其它字段） |
 | `watcher.lx` | 文件监视：`WATCH_INTERVAL_MS`、`FileStamp`/`Watcher`、元数据快照、根目录树签名 `tree_signature` 与文档快照基线；M7 增加远端 SFTP 轮询 `remote_file_stamp`/`remote_tree_signature`/`remote_tree_changed`/`remember_remote_doc`/`reset_remote_watcher`（共用 `FileStamp`/`Watcher`） |
 | `lsp.lx` | LSP 客户端：JSON-RPC over stdio framing（`FrameBuffer`/`encode_message`/`parse_frame`）、URI 百分号编解码、UTF-16 坐标换算、initialize/文档同步/补全/悬浮/签名帮助/文档与工作区符号/inlay hints/跳转/重命名/格式化/代码动作消息构造与响应解析、`lsp_byte_offset_of_position`/`lsp_apply_text_edits` 位置换算与编辑应用、`LspClient` 子进程传输/阻塞初始化/优雅关闭/取消请求、`publishDiagnostics` 缓存、`lsp_disabled` 占位客户端 |
 | `git.lx` | Git CLI 数据层：POSIX `/bin/sh` 同步执行与退出码解析、`parse_git_status`（porcelain v1 分支/ahead/behind/暂存/未暂存/冲突/重命名）、`git_status_summary`、`git_diff_text`/`git_diff_lines`（含未跟踪文件回退）、`git_stage`/`git_unstage`/`git_commit`/`git_log`、`is_conflict_marker_line`/`count_conflict_markers`；Git 面板数据：`git_log_branch_full`/`git_log_full`（`--exclude=refs/stash` 排除储藏引用）、`git_commit_body`/`git_commit_files`（`--numstat` 二进制与增删统计）、`git_branches`（本地分支当前标记与 tip）、`git_worktrees`（porcelain 主工作树/当前/可清理）、`git_stashes`；内联 blame：`parse_git_blame`（`--line-porcelain`，组首行 4 段/同组续行 3 段）、`git_blame`、`git_blame_time_text`（刚刚/N 分钟前/今天 HH:MM/昨天 HH:MM/M月D日/Y年M月D日）、`git_blame_line_text`（作者, 时间 · 说明 / 尚未提交的更改）、`empty_git_blame`/`GitBlame`/`GitBlameCommit`、范围 blame 命令 `git_blame_range_command`/`git_blame_range`（`-L start,end --line-porcelain`，避免大文件整文件输出）、异步解析 `parse_git_blame_shell`、`GitBlame.base_line` 行窗口起点、同步读取改为按字节累积后一次性解码 |
@@ -134,7 +135,7 @@ Linc 的窗口退出统一走 `lxui::quit::QuitState`（`app.lx::handle_quit_req
 printf '{"keymap":{"save":"mod+alt+s","close":"none","theme_light":"mod+1"}}' > /tmp/linc-keymap.json
 ./lx.sh run packages/linc -- packages/linc/main.lx --config /tmp/linc-keymap.json
 
-# LSP 接入（命令经 /bin/sh -c 启动；也可写入 ~/.linc/config.json 的 "lsp" 字段）
+# LSP 接入：LX 项目打开 GUI 即自动启用内置 `lx lsp --stdio`，无需配置；其它语言服务器可显式指定
 ./lx.sh run packages/linc -- packages/linc/main.lx \
   --lsp "python3 packages/linc/examples/interaction_check/fake_lsp_server.py /tmp/target.lx"
 
@@ -220,7 +221,7 @@ cargo test -p lx --test linc
 {
   "theme": "light",
   "show_sidebar": false,
-  "lsp": "lx lsp --stdio",
+  "lsp": null,
   "format_on_save": false,
   "keymap": { "save": "mod+alt+s", "close": "none", "theme_light": "mod+1" },
   "vim": { "enabled": false },
@@ -231,10 +232,11 @@ cargo test -p lx --test linc
 
 - `theme`：`dark`（默认）、`light`、`contrast`（高对比度），也接受 `high-contrast`/`hc` 等别名与大小写。
 - `show_sidebar`：布尔值，默认 `true`；隐藏后编辑区从窗口左侧展开，点击/坐标换算同步。
-- `lsp`：语言服务器启动命令（经 `/bin/sh -c`），字符串或 `null`，默认空串（不启动）；CLI `--lsp <cmd>` 优先于配置。POSIX 管道，Windows 目前为 stub（启动失败写入 `status`/`lsp_error`）。
+- `lsp`：语言服务器启动命令（经 `/bin/sh -c`），字符串或 `null`；**LX 项目无需配置**——配置未写 `lsp` 键且 GUI 打开的工作区含 `lx.toml`、根目录 `.lx` 文件或已打开 `.lx` 文档时，Linc 自动启用内置 LX 语言服务（优先 `$LX_BIN`，其次 `$LX_REPO/target/debug|lx`，最后 PATH 中 `lx lsp --stdio`），提供诊断/补全/悬浮/Cmd+点击跳转定义/重命名/格式化/代码动作/符号/inlay hints；显式写 `"lsp": null` 或 `""` 可关闭自动启用，非空字符串或 CLI `--lsp <cmd>` 使用自定义语言服务器（覆盖内置 LX）。POSIX 管道，Windows 目前为 stub（启动失败写入 `status`/`lsp_error`）。
 - `format_on_save`：布尔值，默认 `false`；开启且服务器支持 `formatting` 时，保存成功后自动请求格式化并应用，结果写回磁盘触发 `didSave`（无改动时保持已保存状态）。
 - LSP 符号面板支持文档符号与工作区符号过滤跳转；inlay hints 需手动 `Alt+I` 开启/关闭（当前按行尾展示，非精确列内联）。
 - `keymap`：对象，键为 action（如 `save`/`close`/`reopen`/`copy`/`cycle_theme`/`panel_case`/`lsp_completion`/`lsp_rename`/`lsp_next_diagnostic`/`lsp_diagnostics`），值为键位字符串或 `none`/空串解绑；`mod`/`cmd`/`ctrl` 统一表示 Cmd（macOS）或 Ctrl，可加 `alt`/`shift`，字符键支持单字符与 `space`/`minus`/`equal`/`slash` 等名称；未知 action、非法键位或与其他绑定重复（`duplicate shortcut`）会回退默认配置并显示 `Config error`；`panel_*` 仅在项目搜索/替换面板打开时生效。功能键/方向键/回车等非字符键仍固定路由，暂不支持改绑。
+- `ui_mode`：可选字符串，`simple`（简洁，默认，仅图标）或 `labeled`（图文，放大图标并显示文字标签）；非法值报 `ui_mode must be simple or labeled`，非字符串报 `ui_mode must be a string`，与欢迎页/设置→外观的切换卡片双向同步。
 - `keymap_scheme`：可选字符串，内置键位方案（`jetbrains`/`vscode`，大小写不敏感，缺省 `jetbrains`；旧值 `linc`/`default`/`intellij`/`idea` 兼容映射到 `jetbrains`）；未知方案回退默认配置并显示 `Config error: unknown keymap scheme: <name>`；`keymap` 显式覆盖在方案默认键位之上。
 - 优先级：`--theme` > `--config <path>` > 用户 `~/.linc/config.json` > 默认。
 - 命令面板搜索 `Theme:` 可直接切三套主题；`Cmd/Ctrl+Alt+T` 循环切换。
@@ -460,3 +462,6 @@ EAD
 - **打开项目确认框（2026-12-30）**：最近项目或「打开文件夹」选中非当前项目时，参照 WebStorm 弹出居中确认框（取消 / 新窗口(W) / 此窗口(T)，去掉「附加」），支持「不再询问(D)」记住 `open_project_mode` 与按钮悬停反馈；「此窗口」原地保存旧会话并重建新工作区，`interaction_check::check_open_project_dialog` 覆盖配置、命中、hover 像素和状态机，设计稿见 §149。
 
 - **编辑区绘制层迁移到 lxui::code_editor（2026-12-30，阶段 3）**：`view/editor.lx::build_editor_pane` 不再自建编辑区节点树，改为把文档快照映射为 `CodeEditorProps` 后调用 `lxui::code_editor`：tokenize/同色合并、折叠省略、inlay hints、插件 decorations、conflict marker、inline blame 与 IME 预编辑片段仍在 Linc 拼装后作为 `CodeLineView.spans` 传入；selection/caret/current line/滚动偏移/搜索命中（`CodeEditorHighlight`）/缩进引导线（`CodeEditorGuide`）按当前可见行快照传入；删除 `view/editor/find_paint.lx` 全局 canvas 回调；`view/editor/metrics.lx` 的新 `editor_gutter_config`/`editor_gutter_slots` 统一绘制与 `input.lx`/`actions.lx`/`fold.lx` 的 gutter/fold/action 命中几何；`interaction_check`、`plugin_check` 全过，Linc 输入/选区/滚动/Vim/keymap 状态机保持不变。
+
+- **LX 内置语言服务免配置（2026-12-30）**：GUI 打开 LX 项目（`lx.toml`/根目录 `.lx`/已打开 `.lx` 文档）且配置未显式写 `lsp` 键时，Linc 自动运行内置 LX 语言服务 `lx lsp --stdio`，无需用户配置 `lsp`；`Config` 新增 `lsp_set` 区分「未配置」与「显式关闭」，显式 `"lsp": null`/`""` 关闭自动启用，非空自定义 `lsp` 或 CLI `--lsp` 仍优先。`crates/lx` 的 `lx run`/`lx dev` 通过 `LX_BIN` 注入当前编译器路径，内置命令优先使用它（其次 `LX_REPO/target/{debug,release}/lx`、PATH 中 `lx`）；切换项目窗口时同步重算并重启 LSP；诊断/补全/悬浮/Cmd+点击定义/重命名/格式化/代码动作/符号/inlay hints 全部可用。回归：`interaction_check` 增加 `builtin_lx_lsp_command`/`resolve_lsp_command`/`uses_lx_language` 断言，真实 GUI 启动临时 LX 项目观察到 `target/debug/lx lsp --stdio` 子进程；`lx check packages/linc` 89 passed、`cargo test -p lx --test linc lsp` 通过。
+

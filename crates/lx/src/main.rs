@@ -22,6 +22,7 @@ mod docgen;
 mod docmd;
 mod dsl;
 mod dslcfg;
+mod du;
 mod fcache;
 mod fmt;
 mod gitdep;
@@ -223,6 +224,12 @@ lx — Liuxing 编译器（流星）
   target [--target <os-arch>] [--cc <编译器>] [--sysroot <路径>]
         查看生效的 FFI 目标（os/arch/triple）与构建参数（cc/sysroot）；
         交叉编译前先跑一遍确认配置。优先级同 build：--target > LX_TARGET > 宿主探测
+  du [<目录>] [--depth N] [--no-tree] [--no-cache]
+        统计目录内源码、LX 缓存/产物、Rust 缓存/产物与其他文件的占用，并输出文件树；
+        不给目录时统计当前目录。默认同时显示 LX 与 Rust/Cargo 全局缓存摘要
+        --depth N        文件树最多展开 N 层（0 只显示根目录）
+        --no-tree        不输出文件树，只看汇总
+        --no-cache       不输出全局缓存摘要
   new   <目录> [--lib] [--name <包名>]
         生成最小包骨架：lx.toml（含 name/version/kind + [[bin]]）+ main.lx（--lib 则 lib.lx）
   fmt   <文件.lx>... [--check] [--stdout]
@@ -387,6 +394,7 @@ fn dispatch(args: &[String]) -> ExitCode {
         Some("run") => ExitCode::from(run_cmd(&args[1..])),
         Some("dev") => ExitCode::from(dev::run(&args[1..])),
         Some("target") => ExitCode::from(target_cmd(&args[1..])),
+        Some("du") => ExitCode::from(du::run(&args[1..])),
         Some("fmt") => ExitCode::from(fmt_cmd(&args[1..])),
         Some("bench") => ExitCode::from(bench_cmd(&args[1..])),
         Some("test") => ExitCode::from(test_cmd(&args[1..])),
@@ -2399,6 +2407,11 @@ fn run_exe(exe: &std::path::Path, prog_args: &[String], package_root: Option<&st
     cmd.args(prog_args);
     if let Some(root) = package_root {
         cmd.env("LX_PACKAGE_ROOT", root);
+    }
+    // 把当前 lx 编译器路径传给被运行的 LX 程序：Linc 内置 LX 语言服务可直接
+    // 以 `<LX_BIN> lsp --stdio` 启动，无需用户再配置 lsp 或保证 lx 在 PATH 中。
+    if let Ok(lx_exe) = std::env::current_exe() {
+        cmd.env("LX_BIN", lx_exe);
     }
     let mut child = match cmd.spawn() {
         Ok(c) => c,

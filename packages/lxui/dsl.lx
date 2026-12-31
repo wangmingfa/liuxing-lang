@@ -15,13 +15,22 @@
 //
 // 边界：`rich-spans` 与 `span` 为富文本多样式扩展标签、`hud` 为 HUD 扩展标签、
 // `transition` 为属性过渡扩展标签、`segmented-slider`/`segmented-slider-item` 为
-// 分段滑块与表单控件扩展标签（95 个标签齐备）。
+// 分段滑块与表单控件扩展标签、`code-editor` 为代码编辑器扩展标签（96 个标签齐备）。
 // 设计口径见 docs/design/流星语言lxui设计-v1.md §5.2、§7.19。
 //
 // 强制规则：lxui 对外暴露的任何 UI 控件都必须同时提供 `ui` DSL 标签绑定（本模块同名
 // snake_case 自由函数，含 `style` 逃生舱、示例与回归）；不允许只提供 Widget 构造 API。
 // 仅纯状态机/纯逻辑模块可例外，一旦构造或返回 `Widget` 就必须按同一笔提交补齐标签。
 
+use @code_editor::CodeEditorColors
+use @code_editor::CodeEditorMetrics
+use @code_editor::CodeEditorProps
+use @code_editor::code_editor as code_editor_widget
+use @code_editor::code_editor_colors_theme
+use @code_editor::code_editor_gutter_default
+use @code_editor::code_editor_gutter_width
+use @code_editor::code_editor_line_view
+use @code_editor::code_editor_props_new
 use @color::Color
 use @form_control::InputConfig
 use @form_control::SelectConfig
@@ -94,10 +103,10 @@ fn style_attrs(
     }
     let s = match w { Some(v) => s.w(v), None => s }
     let s = match h { Some(v) => s.h(v), None => s }
-    let s = match w_fill { Some(true) => s.w_fill(), None => s }
-    let s = match h_fill { Some(true) => s.h_fill(), None => s }
+    let s = match w_fill { Some(true) => s.w_fill(), _ => s }
+    let s = match h_fill { Some(true) => s.h_fill(), _ => s }
     let s = match bg { Some(v) => s.bg(v), None => s }
-    let s = match absolute { Some(true) => s.absolute(), None => s }
+    let s = match absolute { Some(true) => s.absolute(), _ => s }
     let s = match rounded { Some(v) => s.rounded(v), None => s }
     let s = match p { Some(v) => s.p(v), None => s }
     let s = match pl { Some(v) => s.pl(v), None => s }
@@ -106,13 +115,13 @@ fn style_attrs(
     let s = match left { Some(v) => s.left(v), None => s }
     let s = match top { Some(v) => s.top(v), None => s }
     let s = match right { Some(v) => s.right(v), None => s }
-    let s = match justify_center { Some(true) => s.justify_center(), None => s }
-    let s = match justify_self_center { Some(true) => s.justify_self_center(), None => s }
-    let s = match items_center { Some(true) => s.items_center(), None => s }
-    let s = match items_start { Some(true) => s.items_start(), None => s }
-    let s = match overflow_hidden { Some(true) => s.overflow_hidden(), None => s }
-    let s = match mono { Some(true) => s.mono(), None => s }
-    let s = match font_semibold { Some(true) => s.font_semibold(), None => s }
+    let s = match justify_center { Some(true) => s.justify_center(), _ => s }
+    let s = match justify_self_center { Some(true) => s.justify_self_center(), _ => s }
+    let s = match items_center { Some(true) => s.items_center(), _ => s }
+    let s = match items_start { Some(true) => s.items_start(), _ => s }
+    let s = match overflow_hidden { Some(true) => s.overflow_hidden(), _ => s }
+    let s = match mono { Some(true) => s.mono(), _ => s }
+    let s = match font_semibold { Some(true) => s.font_semibold(), _ => s }
     let ox0 = s.offset.0
     let oy0 = s.offset.1
     let ox = match offset_x { Some(v) => v, None => ox0 }
@@ -1295,6 +1304,99 @@ pub fn segmented_slider(
         None => wid.style.dup(),
     }
     let st = style_attrs(base = base, w = w, h = h, w_fill = w_fill, h_fill = h_fill, absolute = absolute, left = left, top = top, right = right, offset_x = offset_x, offset_y = offset_y)
+    let mut out = wid
+    out.style = st
+    return out
+}
+
+/// 代码编辑器扩展标签（对应 `lxui::code_editor`）：受控视图封装。
+/// 传 `props` 时直接渲染该 `CodeEditorProps`（`w`/`h` 传正数时覆盖控件尺寸，同时更新
+/// props 的逻辑宽高与视图样式）；不传时按 `metrics`/`colors`/`theme`（缺省 13pt/20 行高、
+/// 暗色主题与 480×180）构造带单个空行的空白编辑器，`w`/`h` 正数同时作为逻辑尺寸
+/// （缺省 0 表示未指定）。
+/// 选区、caret、行快照、高亮、gutter 等完整配置请构造 `CodeEditorProps` 后通过
+/// `props="${p}"` 传入，轻量编辑场景可用 `code_editor_interaction.lx` 生成 props。
+/// 其余 `w_fill`/`h_fill`/`absolute`/`left`/`top`/`right`/`offset_x`/`offset_y`
+/// 叠加在样式基底上；`style` 逃生舱未传时基底为 `code_editor` 根样式，传入时整体覆盖。
+pub fn code_editor(
+    props?: CodeEditorProps,
+    metrics?: CodeEditorMetrics,
+    colors?: CodeEditorColors,
+    theme?: Theme,
+    w~: f32 = 0.0f32,
+    h~: f32 = 0.0f32,
+    w_fill~: bool = false,
+    h_fill~: bool = false,
+    absolute~: bool = false,
+    left?: f32,
+    top?: f32,
+    right?: f32,
+    offset_x?: f32,
+    offset_y?: f32,
+    style?: Style,
+): Widget {
+    let has_w = w > 0.0f32
+    let has_h = h > 0.0f32
+    let mut p = match props {
+        Some(v) => v,
+        None => {
+            let m = match metrics {
+                Some(v) => v,
+                None => CodeEditorMetrics::new(13.0f32, 20.0f32, 1.0f32),
+            }
+            let t = match theme {
+                Some(v) => v,
+                None => Theme::dark(),
+            }
+            let c = match colors {
+                Some(v) => v,
+                None => code_editor_colors_theme(&t),
+            }
+            let pw = if has_w {
+                w
+            } else {
+                480.0f32
+            }
+            let ph = if has_h {
+                h
+            } else {
+                180.0f32
+            }
+            let mut pp = code_editor_props_new(m, c, pw, ph)
+            let gw = code_editor_gutter_width(1usize, &m, false, false)
+            let mut g = code_editor_gutter_default(gw)
+            g.show_fold_slot = false
+            g.show_action_slot = false
+            pp.gutter = g
+            pp.total_lines = 1usize
+            let mut row = code_editor_line_view(0usize, 0usize, "", Vec::new())
+            row.current = true
+            pp.rows.push(row)
+            pp
+        },
+    }
+    if has_w {
+        p.width = w
+    }
+    if has_h {
+        p.height = h
+    }
+    let wid = code_editor_widget(&p)
+    let base = match style {
+        Some(custom) => custom,
+        None => wid.style.dup(),
+    }
+    let w_opt: f32? = if has_w {
+        Some(w)
+    } else {
+        None
+    }
+    let h_opt: f32? = if has_h {
+        Some(h)
+    } else {
+        None
+    }
+    let st = style_attrs(base = base, w = w_opt, h = h_opt, w_fill = w_fill, h_fill = h_fill, absolute = absolute, left = left, top = top, right = right, offset_x = offset_x, offset_y = offset_y)
     let mut out = wid
     out.style = st
     return out

@@ -37,6 +37,17 @@ use @settings::settings_search_rect
 use @settings::settings_page_title
 use @settings::settings_rect_contains
 use @settings::settings_ui_font_labels
+use @settings::settings_ui_mode_card_rect
+use @settings::SETTINGS_APP_UI_MODE_GAP
+use @settings::SETTINGS_APP_UI_MODE_GROUP_Y
+use @settings::SETTINGS_APP_UI_MODE_GROUP_H
+use @settings::SETTINGS_APP_UI_MODE_TITLE_Y
+use @ui_mode::normalize_ui_mode
+use @ui_mode::ui_mode_desc
+use @ui_mode::ui_mode_label
+use @ui_mode::UI_MODE_LABELED
+use @ui_mode::UI_MODE_SIMPLE
+use @view::ui_mode_preview::ui_mode_preview_widget
 use @settings::shortcut_groups
 use @settings::SettingsRect
 use @settings::ShortcutGroup
@@ -148,6 +159,14 @@ pub fn settings_font_control_at(ed: &Editor, x: f32, y: f32, window_width: f32, 
         return 0i32
     }
     let sc = ed.settings_scroll
+    let mut ui_i = 0i32
+    while ui_i < 2i32 {
+        let card = settings_ui_mode_card_rect(window_width, window_height, sc, ui_i)
+        if settings_rect_contains(&card, x, y) {
+            return 10i32 + ui_i
+        }
+        ui_i = ui_i + 1i32
+    }
     let ff = settings_font_family_rect(window_width, window_height, sc)
     if settings_rect_contains(&ff, x, y) {
         return 1i32
@@ -884,14 +903,71 @@ fn settings_theme_grid_canvas(light: bool, grid_w: f32, grid_h: f32, theme: &The
     return single(ui`<canvas w="${grid_w}" h="${grid_h}" revision="${rev}" on_paint="${settings_theme_grid_dark_paint_callback}"/>`)
 }
 
-/// 外观页完整滚动内容（六组，高度固定 1450pt，对齐 Winc 当前布局）。
+fn settings_one(w: Widget): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(w)
+    return v
+}
+
+/// 界面模式预览卡片（外观页顶部与欢迎页同款：文字 + 当前主题实时迷你预览）。
+fn settings_ui_mode_card_widget(ed: &Editor, theme: &Theme, index: i32, cw: f32, ch: f32): Widget {
+    let labeled = index == 1i32
+    let name = if labeled { UI_MODE_LABELED } else { UI_MODE_SIMPLE }
+    let selected = normalize_ui_mode(ed.ui_mode) == name
+    let hovered = ed.settings_hover_control == 10i32 + index
+    let mut bg = theme.foreground.alpha(0.035f32)
+    if selected {
+        bg = theme.accent.alpha(0.16f32)
+    } else if hovered {
+        bg = theme.foreground.alpha(0.08f32)
+    }
+    let name_color = if selected { theme.accent } else { theme.foreground }
+    let desc_color = theme.muted_foreground.alpha(0.82f32)
+    let mut kids: Vec<Widget> = Vec::new()
+    let prev_w = cw - 20.0f32
+    let prev_h = 50.0f32
+    kids.push(single(ui`<container absolute left="10" top="10" w="${prev_w}" h="${prev_h}">...${settings_one(ui_mode_preview_widget(labeled, prev_w, prev_h, theme))}</container>`))
+    kids.push(single(ui`<container absolute left="12" top="65" w="${cw - 24.0f32}" h="16">...${settings_one(status_span_widget(ui_mode_label(name), name_color, 12.5f32))}</container>`))
+    let mut desc_kids: Vec<Widget> = Vec::new()
+    desc_kids.push(status_span_widget(ui_mode_desc(name), desc_color, 10.0f32))
+    kids.push(single(ui`<container direction="row" absolute left="12" top="81" gap="5" items_center>...${desc_kids}</container>`))
+    if selected {
+        kids.push(single(ui`<container direction="row" absolute left="${cw - 42.0f32}" top="64" w="32" h="16" justify_center items_center rounded="4" bg="${theme.accent.alpha(0.22f32)}">...${settings_one(status_span_widget("当前", theme.accent, 10.0f32))}</container>`))
+        kids.push(single(ui`<boxed absolute left="6" top="${ch - 2.0f32}" w="${cw - 12.0f32}" h="2" bg="${theme.accent}" rounded="1"/>`))
+    }
+    let style = Style::stack().w(cw).h(ch).rounded(8.0f32).bg(bg).overflow_hidden()
+    return single(ui`<container style="${style}">...${kids}</container>`)
+}
+
+fn build_settings_ui_mode_section(ed: &Editor, theme: &Theme, group_w: f32): Widget {
+    let inner_w = group_w - SETTINGS_INSET * 2.0f32
+    let cw = (inner_w - SETTINGS_APP_UI_MODE_GAP) * 0.5f32
+    let ch = SETTINGS_APP_UI_MODE_GROUP_H - SETTINGS_INSET * 2.0f32
+    let mut gk: Vec<Widget> = Vec::new()
+    let mut ci = 0i32
+    while ci < 2i32 {
+        let card = settings_ui_mode_card_widget(ed, theme, ci, cw, ch)
+        gk.push(settings_box_at(SETTINGS_INSET + (ci as f32) * (cw + SETTINGS_APP_UI_MODE_GAP), SETTINGS_INSET, cw, ch, card))
+        ci = ci + 1i32
+    }
+    return settings_appearance_group_box(group_w, SETTINGS_APP_UI_MODE_GROUP_H, theme, gk)
+}
+
+/// 外观页完整滚动内容（顶部界面模式 + 主题/字体/界面/背景，高度固定 1594pt）。
 /// 按 scroll/view_h 裁剪不可见的标题、分组与单行（所有节点绝对定位，高度固定，裁剪不影响布局）。
 fn build_settings_appearance_content(ed: &Editor, theme: &Theme, group_w: f32, view_h: f32, scroll: f32): Widget {
     let mut kids: Vec<Widget> = Vec::new()
-    // 1) 主题：标题(0，当前未绘制) + 组(26..66) + 导入动作(74..104)
+    // 0) 界面模式：标题(0..26) + 两张带预览图的卡片(28..154)
+    if settings_app_visible(SETTINGS_APP_UI_MODE_TITLE_Y, SETTINGS_TITLE_H, view_h, scroll) {
+        kids.push(settings_appearance_node(SETTINGS_APP_UI_MODE_TITLE_Y, group_w, SETTINGS_TITLE_H, settings_appearance_heading("界面模式", group_w, theme)))
+    }
+    if settings_app_visible(SETTINGS_APP_UI_MODE_GROUP_Y, SETTINGS_APP_UI_MODE_GROUP_H, view_h, scroll) {
+        kids.push(settings_appearance_node(SETTINGS_APP_UI_MODE_GROUP_Y, group_w, SETTINGS_APP_UI_MODE_GROUP_H, build_settings_ui_mode_section(ed, theme, group_w)))
+    }
+    // 1) 主题：颜色模式组(170..210) + 导入动作(218..248)
     let mut nk: Vec<Widget> = Vec::new()
     nk.push(settings_appearance_heading("主题", group_w, theme))
-    if settings_app_visible(26.0f32, SETTINGS_APP_ROW_H, view_h, scroll) {
+    if settings_app_visible(170.0f32, SETTINGS_APP_ROW_H, view_h, scroll) {
         let sec_w = 168.0f32
         let sec_cx = group_w - SETTINGS_INSET - sec_w
         let sec_ctrl = settings_placeholder_segments(theme)
@@ -899,78 +975,78 @@ fn build_settings_appearance_content(ed: &Editor, theme: &Theme, group_w: f32, v
         let mut g1k: Vec<Widget> = Vec::new()
         g1k.push(sec_row)
         let g1 = settings_appearance_group_box(group_w, SETTINGS_APP_ROW_H, theme, g1k)
-        kids.push(settings_appearance_node(26.0f32, group_w, SETTINGS_APP_ROW_H, g1))
+        kids.push(settings_appearance_node(170.0f32, group_w, SETTINGS_APP_ROW_H, g1))
     }
-    if settings_app_visible(74.0f32, SETTINGS_APP_LINK_H, view_h, scroll) {
-        kids.push(settings_appearance_node(74.0f32, group_w, SETTINGS_APP_LINK_H, settings_appearance_action("导入 VS Code 配色主题…", group_w, theme)))
+    if settings_app_visible(218.0f32, SETTINGS_APP_LINK_H, view_h, scroll) {
+        kids.push(settings_appearance_node(218.0f32, group_w, SETTINGS_APP_LINK_H, settings_appearance_action("导入 VS Code 配色主题…", group_w, theme)))
     }
-    // 2) 浅色主题：标题(120) + 网格组(146..388) + 新建主题(396..426)
-    if settings_app_visible(120.0f32, SETTINGS_TITLE_H, view_h, scroll) {
-        kids.push(settings_appearance_node(120.0f32, group_w, SETTINGS_TITLE_H, settings_appearance_heading("浅色主题", group_w, theme)))
+    // 2) 浅色主题：标题(264) + 网格组(290..532) + 新建主题(540..570)
+    if settings_app_visible(264.0f32, SETTINGS_TITLE_H, view_h, scroll) {
+        kids.push(settings_appearance_node(264.0f32, group_w, SETTINGS_TITLE_H, settings_appearance_heading("浅色主题", group_w, theme)))
     }
     let grid_w = group_w - SETTINGS_INSET * 2.0f32
     let grid_h = SETTINGS_APP_GRID_H - SETTINGS_INSET * 2.0f32
-    if settings_app_visible(146.0f32, SETTINGS_APP_GRID_H, view_h, scroll) {
+    if settings_app_visible(290.0f32, SETTINGS_APP_GRID_H, view_h, scroll) {
         let mut lgk: Vec<Widget> = Vec::new()
         let lgrid = settings_theme_grid_canvas(true, grid_w, grid_h, theme)
         lgk.push(settings_box_at(SETTINGS_INSET, SETTINGS_INSET, grid_w, grid_h, lgrid))
         let lg = settings_appearance_group_box(group_w, SETTINGS_APP_GRID_H, theme, lgk)
-        kids.push(settings_appearance_node(146.0f32, group_w, SETTINGS_APP_GRID_H, lg))
+        kids.push(settings_appearance_node(290.0f32, group_w, SETTINGS_APP_GRID_H, lg))
     }
-    if settings_app_visible(396.0f32, SETTINGS_APP_LINK_H, view_h, scroll) {
-        kids.push(settings_appearance_node(396.0f32, group_w, SETTINGS_APP_LINK_H, settings_appearance_action("新建主题", group_w, theme)))
+    if settings_app_visible(540.0f32, SETTINGS_APP_LINK_H, view_h, scroll) {
+        kids.push(settings_appearance_node(540.0f32, group_w, SETTINGS_APP_LINK_H, settings_appearance_action("新建主题", group_w, theme)))
     }
     // 3) 深色主题：标题(442) + 网格组(468..710) + 新建主题(718..748)
-    if settings_app_visible(442.0f32, SETTINGS_TITLE_H, view_h, scroll) {
-        kids.push(settings_appearance_node(442.0f32, group_w, SETTINGS_TITLE_H, settings_appearance_heading("深色主题", group_w, theme)))
+    if settings_app_visible(586.0f32, SETTINGS_TITLE_H, view_h, scroll) {
+        kids.push(settings_appearance_node(586.0f32, group_w, SETTINGS_TITLE_H, settings_appearance_heading("深色主题", group_w, theme)))
     }
-    if settings_app_visible(468.0f32, SETTINGS_APP_GRID_H, view_h, scroll) {
+    if settings_app_visible(612.0f32, SETTINGS_APP_GRID_H, view_h, scroll) {
         let mut dgk: Vec<Widget> = Vec::new()
         let dgrid = settings_theme_grid_canvas(false, grid_w, grid_h, theme)
         dgk.push(settings_box_at(SETTINGS_INSET, SETTINGS_INSET, grid_w, grid_h, dgrid))
         let dg = settings_appearance_group_box(group_w, SETTINGS_APP_GRID_H, theme, dgk)
-        kids.push(settings_appearance_node(468.0f32, group_w, SETTINGS_APP_GRID_H, dg))
+        kids.push(settings_appearance_node(612.0f32, group_w, SETTINGS_APP_GRID_H, dg))
     }
-    if settings_app_visible(718.0f32, SETTINGS_APP_LINK_H, view_h, scroll) {
-        kids.push(settings_appearance_node(718.0f32, group_w, SETTINGS_APP_LINK_H, settings_appearance_action("新建主题", group_w, theme)))
+    if settings_app_visible(862.0f32, SETTINGS_APP_LINK_H, view_h, scroll) {
+        kids.push(settings_appearance_node(862.0f32, group_w, SETTINGS_APP_LINK_H, settings_appearance_action("新建主题", group_w, theme)))
     }
     // 4) 字体（可交互）：标题(764) + 组(790..910)，三行各 40pt。
-    if settings_app_visible(764.0f32, SETTINGS_TITLE_H, view_h, scroll) {
-        kids.push(settings_appearance_node(764.0f32, group_w, SETTINGS_TITLE_H, settings_appearance_heading("字体", group_w, theme)))
+    if settings_app_visible(908.0f32, SETTINGS_TITLE_H, view_h, scroll) {
+        kids.push(settings_appearance_node(908.0f32, group_w, SETTINGS_TITLE_H, settings_appearance_heading("字体", group_w, theme)))
     }
-    if settings_app_visible(790.0f32, SETTINGS_APP_ROW_H * 3.0f32, view_h, scroll) {
+    if settings_app_visible(934.0f32, SETTINGS_APP_ROW_H * 3.0f32, view_h, scroll) {
         let mut fgk: Vec<Widget> = Vec::new()
         // 字体族
-        if settings_app_visible(790.0f32, SETTINGS_APP_ROW_H, view_h, scroll) {
+        if settings_app_visible(934.0f32, SETTINGS_APP_ROW_H, view_h, scroll) {
             let family_ctrl = settings_font_family_control(ed, theme)
             let family_cx = group_w - SETTINGS_INSET + SETTINGS_CONTROL_PAD - SETTINGS_FONT_FIELD_W
             let family_row = settings_appearance_row("字体", "", group_w, SETTINGS_APP_ROW_H, theme, family_ctrl, family_cx, 6.0f32, SETTINGS_FONT_FIELD_W, SETTINGS_CONTROL_H, false)
             fgk.push(settings_box_at(0.0f32, 0.0f32, group_w, SETTINGS_APP_ROW_H, family_row))
         }
-        if settings_app_visible(830.0f32, 1.0f32, view_h, scroll) {
+        if settings_app_visible(974.0f32, 1.0f32, view_h, scroll) {
             fgk.push(settings_appearance_sep(group_w, SETTINGS_APP_ROW_H, theme))
         }
         let step_w = SETTINGS_CONTROL_H * 2.0f32 + 36.0f32
         let step_cx = group_w - SETTINGS_INSET + SETTINGS_CONTROL_PAD - step_w
         // 字号
-        if settings_app_visible(830.0f32, SETTINGS_APP_ROW_H, view_h, scroll) {
+        if settings_app_visible(974.0f32, SETTINGS_APP_ROW_H, view_h, scroll) {
             let size_ctrl = settings_stepper_control(to_string(ed.ui_font_size as i64), 1i32, theme, false, ed.settings_hover_control)
             let size_row = settings_appearance_row("字号", "", group_w, SETTINGS_APP_ROW_H, theme, size_ctrl, step_cx, 6.0f32, step_w, SETTINGS_CONTROL_H, false)
             fgk.push(settings_box_at(0.0f32, SETTINGS_APP_ROW_H, group_w, SETTINGS_APP_ROW_H, size_row))
         }
-        if settings_app_visible(870.0f32, 1.0f32, view_h, scroll) {
+        if settings_app_visible(1014.0f32, 1.0f32, view_h, scroll) {
             fgk.push(settings_appearance_sep(group_w, SETTINGS_APP_ROW_H * 2.0f32, theme))
         }
         // 字重
-        if settings_app_visible(870.0f32, SETTINGS_APP_ROW_H, view_h, scroll) {
+        if settings_app_visible(1014.0f32, SETTINGS_APP_ROW_H, view_h, scroll) {
             let weight_ctrl = settings_stepper_control(to_string(ed.ui_font_weight as i64), 2i32, theme, false, ed.settings_hover_control)
             let weight_row = settings_appearance_row("字重", "", group_w, SETTINGS_APP_ROW_H, theme, weight_ctrl, step_cx, 6.0f32, step_w, SETTINGS_CONTROL_H, false)
             fgk.push(settings_box_at(0.0f32, SETTINGS_APP_ROW_H * 2.0f32, group_w, SETTINGS_APP_ROW_H, weight_row))
         }
         let fgroup = settings_appearance_group_box(group_w, SETTINGS_APP_ROW_H * 3.0f32, theme, fgk)
-        kids.push(settings_appearance_node(790.0f32, group_w, SETTINGS_APP_ROW_H * 3.0f32, fgroup))
+        kids.push(settings_appearance_node(934.0f32, group_w, SETTINGS_APP_ROW_H * 3.0f32, fgroup))
     }
-    // 5) 界面（占位）：标题(926) + 组(952..1222)，五行各 54pt。
+    // 5) 界面（占位）：标题(1070) + 组(1096..1366)，五行各 54pt。
     let mut ui_names: Vec<str> = Vec::new()
     ui_names.push("缩放")
     ui_names.push("状态栏")
@@ -983,14 +1059,14 @@ fn build_settings_appearance_content(ed: &Editor, theme: &Theme, group_w: f32, v
     ui_descs.push("面板、弹出层和列表变化时播放过渡动画")
     ui_descs.push("鼠标滚轮和触控板滚动时平滑地滑到位")
     ui_descs.push("鼠标滚轮每格滚动距离的倍数")
-    if settings_app_visible(926.0f32, SETTINGS_TITLE_H, view_h, scroll) {
-        kids.push(settings_appearance_node(926.0f32, group_w, SETTINGS_TITLE_H, settings_appearance_heading("界面", group_w, theme)))
+    if settings_app_visible(1070.0f32, SETTINGS_TITLE_H, view_h, scroll) {
+        kids.push(settings_appearance_node(1070.0f32, group_w, SETTINGS_TITLE_H, settings_appearance_heading("界面", group_w, theme)))
     }
-    if settings_app_visible(952.0f32, SETTINGS_APP_ROW_TALL_H * 5.0f32, view_h, scroll) {
+    if settings_app_visible(1096.0f32, SETTINGS_APP_ROW_TALL_H * 5.0f32, view_h, scroll) {
         let mut igk: Vec<Widget> = Vec::new()
         let mut ri = 0usize
         while ri < 5usize {
-            let ry = 952.0f32 + (ri as f32) * SETTINGS_APP_ROW_TALL_H
+            let ry = 1096.0f32 + (ri as f32) * SETTINGS_APP_ROW_TALL_H
             if ri > 0usize && settings_app_visible(ry, 1.0f32, view_h, scroll) {
                 igk.push(settings_appearance_sep(group_w, (ri as f32) * SETTINGS_APP_ROW_TALL_H, theme))
             }
@@ -1017,7 +1093,7 @@ fn build_settings_appearance_content(ed: &Editor, theme: &Theme, group_w: f32, v
             ri = ri + 1usize
         }
         let igroup = settings_appearance_group_box(group_w, SETTINGS_APP_ROW_TALL_H * 5.0f32, theme, igk)
-        kids.push(settings_appearance_node(952.0f32, group_w, SETTINGS_APP_ROW_TALL_H * 5.0f32, igroup))
+        kids.push(settings_appearance_node(1096.0f32, group_w, SETTINGS_APP_ROW_TALL_H * 5.0f32, igroup))
     }
     // 6) 背景（占位）：标题(1238) + 组(1264..1426)，三行各 54pt。
     let mut bg_names: Vec<str> = Vec::new()
@@ -1028,14 +1104,14 @@ fn build_settings_appearance_content(ed: &Editor, theme: &Theme, group_w: f32, v
     bg_descs.push("在窗口底层显示图片，会增加内存占用")
     bg_descs.push("图片与窗口比例不同时的铺放方式")
     bg_descs.push("数值越大，图片越明显")
-    if settings_app_visible(1238.0f32, SETTINGS_TITLE_H, view_h, scroll) {
-        kids.push(settings_appearance_node(1238.0f32, group_w, SETTINGS_TITLE_H, settings_appearance_heading("背景", group_w, theme)))
+    if settings_app_visible(1382.0f32, SETTINGS_TITLE_H, view_h, scroll) {
+        kids.push(settings_appearance_node(1382.0f32, group_w, SETTINGS_TITLE_H, settings_appearance_heading("背景", group_w, theme)))
     }
-    if settings_app_visible(1264.0f32, SETTINGS_APP_ROW_TALL_H * 3.0f32, view_h, scroll) {
+    if settings_app_visible(1408.0f32, SETTINGS_APP_ROW_TALL_H * 3.0f32, view_h, scroll) {
         let mut bgk: Vec<Widget> = Vec::new()
         let mut bi = 0usize
         while bi < 3usize {
-            let ry = 1264.0f32 + (bi as f32) * SETTINGS_APP_ROW_TALL_H
+            let ry = 1408.0f32 + (bi as f32) * SETTINGS_APP_ROW_TALL_H
             if bi > 0usize && settings_app_visible(ry, 1.0f32, view_h, scroll) {
                 bgk.push(settings_appearance_sep(group_w, (bi as f32) * SETTINGS_APP_ROW_TALL_H, theme))
             }
@@ -1057,7 +1133,7 @@ fn build_settings_appearance_content(ed: &Editor, theme: &Theme, group_w: f32, v
             bi = bi + 1usize
         }
         let bgroup = settings_appearance_group_box(group_w, SETTINGS_APP_ROW_TALL_H * 3.0f32, theme, bgk)
-        kids.push(settings_appearance_node(1264.0f32, group_w, SETTINGS_APP_ROW_TALL_H * 3.0f32, bgroup))
+        kids.push(settings_appearance_node(1408.0f32, group_w, SETTINGS_APP_ROW_TALL_H * 3.0f32, bgroup))
     }
     return single(ui`<container direction="stack" w="${group_w}" h="${SETTINGS_APP_CONTENT_H}" p="0">...${kids}</container>`)
 }

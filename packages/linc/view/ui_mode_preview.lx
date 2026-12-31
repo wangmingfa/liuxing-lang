@@ -1,0 +1,152 @@
+// Linc 界面模式卡片预览图：用当前主题实时绘制一个迷你 Linc 窗口，
+// 简洁显示窄图标栏，图文显示加宽侧栏、放大图标和文字标签。
+
+use lxui::color::Color
+use lxui::dsl::boxed
+use lxui::dsl::container
+use lxui::dsl::icon
+use lxui::dsl::single
+use lxui::theme::Theme
+use lxui::widget::Widget
+use @view::widgets::status_span_widget
+
+fn preview_label_widget(text: str, color: Color, size: f32): Widget {
+    return status_span_widget(text, color, size)
+}
+
+fn preview_rail_icon(index: i32): str {
+    if index == 1i32 {
+        return "git_branch"
+    }
+    if index == 2i32 {
+        return "terminal"
+    }
+    return "files"
+}
+
+fn preview_rail_label(index: i32): str {
+    if index == 1i32 {
+        return "Git"
+    }
+    if index == 2i32 {
+        return "终端"
+    }
+    return "文件"
+}
+
+fn preview_line_frac(index: usize): f32 {
+    if index == 0usize {
+        return 0.78f32
+    }
+    if index == 1usize {
+        return 0.56f32
+    }
+    if index == 2usize {
+        return 0.68f32
+    }
+    return 0.42f32
+}
+
+/// 迷你窗口预览。`w/h` 为预览区逻辑尺寸，按当前主题配色绘制。
+pub fn ui_mode_preview_widget(labeled: bool, w: f32, h: f32, theme: &Theme): Widget {
+    let tiny = h < 40.0f32
+    let top_h = if tiny { 4.0f32 } else { 7.0f32 }
+    let status_h = if tiny { 3.0f32 } else { 5.0f32 }
+    let mut rail_w = (w * 0.13f32).floor()
+    if rail_w < 11.0f32 {
+        rail_w = 11.0f32
+    }
+    if labeled {
+        rail_w = (w * 0.36f32).floor()
+        if tiny {
+            rail_w = 28.0f32
+        } else {
+            rail_w = 42.0f32
+        }
+        if rail_w > w * 0.55f32 {
+            rail_w = (w * 0.55f32).floor()
+        }
+    }
+    let content_top = top_h
+    let content_h = h - top_h - status_h
+    if content_h < 4.0f32 {
+        return single(ui`<boxed w="${w}" h="${h}" bg="${theme.background}" rounded="4"/>`)
+    }
+    let bar_bg = theme.background.mix(&theme.foreground, 0.06f32)
+    let panel_bg = theme.background.mix(&theme.foreground, 0.045f32)
+    let editor_bg = theme.background.mix(&theme.foreground, 0.015f32)
+    let line_color = theme.foreground.alpha(0.22f32)
+    let dim_color = theme.muted_foreground.alpha(0.78f32)
+    let icon_color = theme.muted_foreground.alpha(0.92f32)
+    let active_color = theme.accent
+    let mut kids: Vec<Widget> = Vec::new()
+    // 外框背景
+    kids.push(single(ui`<boxed absolute left="0" top="0" w="${w}" h="${h}" bg="${editor_bg}" rounded="5"/>`))
+    // 顶部栏与状态栏
+    kids.push(single(ui`<boxed absolute left="0" top="0" w="${w}" h="${top_h}" bg="${bar_bg}"/>`))
+    kids.push(single(ui`<boxed absolute left="0" top="${h - status_h}" w="${w}" h="${status_h}" bg="${bar_bg}"/>`))
+    let dot = if tiny { 2.0f32 } else { 3.0f32 }
+    kids.push(single(ui`<boxed absolute left="3" top="${(top_h - dot) * 0.5f32}" w="${dot}" h="${dot}" bg="${theme.foreground.alpha(0.35f32)}" rounded="${dot * 0.5f32}"/>`))
+    kids.push(single(ui`<boxed absolute left="${3.0f32 + dot + 2.0f32}" top="${(top_h - dot) * 0.5f32}" w="${dot}" h="${dot}" bg="${theme.foreground.alpha(0.25f32)}" rounded="${dot * 0.5f32}"/>`))
+    // 左侧栏/活动栏
+    kids.push(single(ui`<boxed absolute left="0" top="${content_top}" w="${rail_w}" h="${content_h}" bg="${panel_bg}"/>`))
+    if labeled {
+        let rows = if tiny { 2i32 } else { 3i32 }
+        let ic_sz = if tiny { 6.0f32 } else { 10.0f32 }
+        let fs = if tiny { 6.0f32 } else { 8.5f32 }
+        let row_h = (content_h - 4.0f32) / (rows as f32)
+        let mut ri = 0i32
+        while ri < rows {
+            let ry = content_top + 2.0f32 + (ri as f32) * row_h
+            let icon_name = preview_rail_icon(ri)
+            let label = preview_rail_label(ri)
+            let mut rk: Vec<Widget> = Vec::new()
+            rk.push(single(ui`<icon src="${icon_name}" size="${ic_sz}" text_color="${if ri == 0i32 { active_color } else { icon_color }}"/>`))
+            rk.push(preview_label_widget(label, if ri == 0i32 { theme.foreground } else { dim_color }, fs))
+            kids.push(single(ui`<container direction="row" absolute left="${if tiny { 2.0f32 } else { 3.0f32 }}" top="${ry + (row_h - ic_sz) * 0.5f32}" gap="${if tiny { 1.0f32 } else { 2.0f32 }}" items_center>...${rk}</container>`))
+            ri = ri + 1i32
+        }
+    } else {
+        let ic_sz = if tiny { 7.0f32 } else { 9.0f32 }
+        let count = if tiny { 2i32 } else { 3i32 }
+        let row_h = content_h / (count as f32)
+        let mut ri = 0i32
+        while ri < count {
+            let iy = content_top + (ri as f32) * row_h + (row_h - ic_sz) * 0.5f32
+            let ix = (rail_w - ic_sz) * 0.5f32
+            let icon_name = preview_rail_icon(ri)
+            kids.push(single(ui`<icon src="${icon_name}" size="${ic_sz}" text_color="${if ri == 0i32 { active_color } else { icon_color }}" absolute left="${ix}" top="${iy}"/>`))
+            ri = ri + 1i32
+        }
+    }
+    // 编辑区标签与代码行
+    let ed_x = rail_w + 1.0f32
+    let ed_w = w - ed_x
+    if ed_w > 4.0f32 {
+        let pad = if tiny { 3.0f32 } else { 5.0f32 }
+        let tab_y = content_top + pad
+        let tab_w = if tiny { 12.0f32 } else { 20.0f32 }
+        kids.push(single(ui`<boxed absolute left="${ed_x + pad}" top="${tab_y}" w="${tab_w}" h="${if tiny { 3.0f32 } else { 4.0f32 }}" bg="${theme.foreground.alpha(0.16f32)}" rounded="2"/>`))
+        kids.push(single(ui`<boxed absolute left="${ed_x + pad + tab_w + 3.0f32}" top="${tab_y}" w="${tab_w * 0.7f32}" h="${if tiny { 3.0f32 } else { 4.0f32 }}" bg="${theme.foreground.alpha(0.09f32)}" rounded="2"/>`))
+        let line_h = if tiny { 2.0f32 } else { 3.0f32 }
+        let line_gap = if tiny { 3.5f32 } else { 6.0f32 }
+        let mut ly = tab_y + line_h + (if tiny { 4.0f32 } else { 7.0f32 })
+        let avail = ed_w - pad * 2.0f32
+        let mut li = 0usize
+        while li < 4usize {
+            if ly + line_h > content_top + content_h - 2.0f32 {
+                break
+            }
+            let lw = avail * preview_line_frac(li)
+            if lw > 2.0f32 {
+                kids.push(single(ui`<boxed absolute left="${ed_x + pad}" top="${ly}" w="${lw}" h="${line_h}" bg="${line_color}" rounded="1"/>`))
+            }
+            ly = ly + line_h + line_gap
+            li = li + 1usize
+        }
+    }
+    // 状态栏右侧小标记
+    let sw = if tiny { 8.0f32 } else { 14.0f32 }
+    kids.push(single(ui`<boxed absolute left="${w - sw - 3.0f32}" top="${h - status_h + (status_h - 2.0f32) * 0.5f32}" w="${sw}" h="2" bg="${theme.foreground.alpha(0.2f32)}" rounded="1"/>`))
+    return single(ui`<container direction="stack" w="${w}" h="${h}" rounded="5" overflow_hidden>...${kids}</container>`)
+}

@@ -13,6 +13,7 @@ use @view::layout::sidebar_progress
 use @view::layout::tabs_top
 use @view::layout::terminal_is_visible
 use @view::layout::terminal_top
+use @view::chrome::controls::chrome_toggle_w
 
 /// 侧栏隐藏时标签栏的起始 x：折叠按钮位于标签栏最左端（12..36），标签栏从按钮右侧 48 开始。
 pub const CHROME_TABS_LEFT_HIDDEN: f32 = 48.0f32
@@ -53,7 +54,8 @@ fn editor_tab_widths(ed: &Editor): Vec<f32> {
 /// 侧栏过渡期间在两者间随进度平滑插值。
 pub fn tabs_left(ed: &Editor): f32 {
     let shifted = editor_origin_x(ed) + 8.0f32
-    return CHROME_TABS_LEFT_HIDDEN + (shifted - CHROME_TABS_LEFT_HIDDEN) * sidebar_progress(ed)
+    let hidden = 12.0f32 + chrome_toggle_w(ed) + 12.0f32
+    return hidden + (shifted - hidden) * sidebar_progress(ed)
 }
 
 /// 终端面板标签栏的窗口坐标（终端岛内边距 8pt；胶囊高 28pt）。

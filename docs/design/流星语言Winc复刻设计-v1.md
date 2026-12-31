@@ -1794,3 +1794,11 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **交互**：点击非当前最近项目或菜单「打开文件夹」选择目录后，默认弹出居中模态确认框「打开项目」，文案为「可以在新窗口中打开项目，或替换当前窗口中的项目。您想如何打开项目？」。底部按钮为「取消 / 新窗口(W) / 此窗口(T)」，「此窗口(T)」为蓝色主按钮，「新窗口(W)」带默认焦点环；不提供「附加」按钮。左侧「不再询问(D)」勾选后记住本次选的模式到配置 `open_project_mode`（`ask` / `new_window` / `this_window`，默认 `ask`）；之后直接按记住的模式打开。支持鼠标悬停反馈，快捷键 `Esc` 取消、`W`/`Enter` 新窗口、`T` 此窗口、`D` 切换不再询问；模态期间屏蔽底层鼠标、滚轮与 IME 输入。
 - **实现**：新增 `packages/linc/open_project.lx`（模式常量、确认框几何、`open_project_dialog_hit_at` 命中、按钮/复选框/卡片/遮罩动作码）；`packages/linc/view/panels/open_project_dialog.lx` 用 lxui `Widget::button` / `Widget::checkbox` 渲染确认框，遮罩压暗背景；`config.lx` 增加 `open_project_mode` 解析与 `save_open_project_mode_config`；`editor.lx` 增加确认框状态、`request_open_project` 统一入口、`open_project_dialog_click` 与已记住模式下的直接打开；`app.lx` 增加模态事件路由与 `linc_switch_project_window` 同窗口原地替换（先 `session_flush` 保存旧项目会话，再 `linc_shutdown` 清理旧插件/终端/LSP，重新 `Editor::new(root)`、加载配置与会话、重启 watcher/插件/LSP）。`view/shell.lx`、`view/hit_test.lx` 新增 `HitTarget::OpenProject(i32)` 模态保护。
 - **回归**：`interaction_check::check_open_project_dialog` 断言配置解析/持久化、卡片与按钮几何/命中、最近项目/打开文件夹进入确认框、hover 像素变化、取消/勾选/此窗口动作与不弹框直接替换、当前项目行保持只关菜单；`lx check packages/linc --verify-output` 88 passed、`interaction_check=ok`、`lx fmt --check` 通过。
+
+## 148. 2026-12-30 LX 作为 Linc 内置语言能力（免配置 LSP）
+
+- **自动启用**：GUI 打开未显式配置 `lsp` 的 LX 项目（`uses_lx_language()`：工作区根 `lx.toml`、根树 `.lx` 文件或已打开 `.lx` 文档；远端项目不自动启用）时，`main.lx` 用 `config::resolve_lsp_command` 解析出内置 `lx lsp --stdio`，经 `run_window` 的 `boot_lsp` 启动；切换项目窗口时 `linc_switch_project_window` 重新解析并重启 LSP。
+- **优先级与关闭**：`Config` 新增 `lsp_set` 标记配置文件是否显式写过 `lsp`；非空自定义 `lsp`/CLI `--lsp` 优先，显式 `null`/`""` 关闭自动启用，未配置且 LX 才用内置；非 LX 项目保持不启动。
+- **可执行文件发现**：`crates/lx/src/main.rs::run_exe` 为被运行的 LX 程序注入 `LX_BIN=current_exe()`；`builtin_lx_lsp_command()` 依次使用 `$LX_BIN`、`$LX_REPO/target/debug/lx`、`$LX_REPO/target/release/lx`，最后回退 PATH 中 `lx lsp --stdio`，并对路径做 shell 单引号转义。
+- **验证**：`interaction_check` 覆盖默认配置/LX 启用、显式 null/空串关闭、自定义覆盖、`uses_lx_language` 的 `lx.toml`/已打开 `.lx`/非 `.lx` 判定；真实 GUI 启动临时 LX 项目观察到 `target/debug/lx lsp --stdio` 子进程；`lx check packages/linc` 89 passed、`interaction_check=ok`、`cargo test -p lx --test linc lsp` 通过。无头模式仍仅使用显式 `--lsp`，保持既有 CLI 摘要与测试语义。
+

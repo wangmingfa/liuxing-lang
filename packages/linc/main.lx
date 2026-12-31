@@ -18,6 +18,7 @@ use @config::default_config
 use @config::load_config_file
 use @config::load_user_config
 use @config::config_path
+use @config::resolve_lsp_command
 use @editor::Editor
 use @fileio::write_bytes
 use @plugin::plugin_execute_command_with
@@ -649,6 +650,7 @@ fn main() {
     }
     if lsp_arg.len() > 0 {
         cfg.lsp = lsp_arg
+        cfg.lsp_set = true
     }
     log("配置加载完成 theme=" + cfg.theme)
     let mut ed = Editor::new(root)
@@ -722,6 +724,11 @@ fn main() {
     ed.init_watcher()
     log("文件监视初始化完成")
     ed.query = query
+    // GUI 下未显式配置 lsp 的 LX 项目自动启用内置 LX 语言服务；无头模式保持原有显式 --lsp 行为。
+    let mut resolved_lsp = cfg.lsp
+    if window_mode && remote_arg.len() == 0 {
+        resolved_lsp = resolve_lsp_command(&cfg, ed.uses_lx_language())
+    }
     if !window_mode && cfg.lsp.len() > 0 {
         let _ = ed.lsp_start(cfg.lsp)
         log("LSP 启动完成")
@@ -749,7 +756,7 @@ fn main() {
     }
     if window_mode {
         log("进入窗口模式")
-        let status = @app::run_window(ed, width as i32, height as i32, x, y, cfg.lsp, remote_arg, terminal_arg)
+        let status = @app::run_window(ed, width as i32, height as i32, x, y, resolved_lsp, remote_arg, terminal_arg)
         log("窗口循环返回")
         if status == "__LINC_HOT_BOOT__" {
             return

@@ -26,9 +26,13 @@ use @view::layout::TOP_ACTION_GAP
 use @view::layout::TOP_ACTION_MARGIN
 use @view::layout::TOP_ACTION_SIZE
 use @view::layout::TOP_ACTION_TOP
-use @view::layout::top_run_left
+use @view::layout::top_run_left_ed
 use @view::layout::top_run_visible
-use @view::layout::top_settings_left
+use @view::layout::top_run_w
+use @view::layout::top_settings_left_ed
+use @view::layout::top_settings_w
+use @ui_mode::ui_mode_is_labeled
+use @view::widgets::icon_label_widget
 use @view::widgets::ellipsize_chars
 
 pub const GLOBAL_CHIP_H: f32 = 24.0f32
@@ -220,10 +224,15 @@ pub fn build_global_bar_window(ed: &Editor, theme: &Theme, width: f32, x_shift: 
         settings_bg = Some(theme.foreground.alpha(0.08f32))
     }
     let settings_color = if settings_hover { theme.foreground } else { theme.muted_foreground }
-    let settings_left = x_shift + top_settings_left(win_w)
-    kids.push(single(ui`<container direction="row" absolute left="${settings_left}" top="${TOP_ACTION_TOP}" w="${TOP_ACTION_SIZE}" h="${TOP_ACTION_SIZE}" justify_center items_center rounded="6" bg="${settings_bg}">
-        <icon src="gear" size="15" text_color="${settings_color}"/>
-    </container>`))
+    let labeled = ui_mode_is_labeled(ed.ui_mode)
+    let settings_left = x_shift + top_settings_left_ed(ed, win_w)
+    let settings_w = top_settings_w(ed)
+    let mut sk: Vec<Widget> = Vec::new()
+    sk.push(single(ui`<icon src="gear" size="${if labeled { 18.0f32 } else { 15.0f32 }}" text_color="${settings_color}"/>`))
+    if labeled {
+        sk.push(icon_label_widget("设置", settings_color, 11.5f32))
+    }
+    kids.push(single(ui`<container direction="row" absolute left="${settings_left}" top="${TOP_ACTION_TOP}" w="${settings_w}" h="${TOP_ACTION_SIZE}" justify_center items_center gap="${if labeled { 4.0f32 } else { 0.0f32 }}" rounded="6" bg="${settings_bg}">...${sk}</container>`))
     if top_run_visible(ed) {
         let run_hover = ed.chrome_hover == CHROME_HOVER_RUN
         let mut run_bg: Color? = None
@@ -231,10 +240,14 @@ pub fn build_global_bar_window(ed: &Editor, theme: &Theme, width: f32, x_shift: 
             run_bg = Some(theme.success.alpha(0.14f32))
         }
         let run_color = if run_hover { theme.success } else { theme.success.mix(&theme.muted_foreground, 0.35f32) }
-        let run_left = x_shift + top_run_left(win_w)
-        kids.push(single(ui`<container direction="row" absolute left="${run_left}" top="${TOP_ACTION_TOP}" w="${TOP_ACTION_SIZE}" h="${TOP_ACTION_SIZE}" justify_center items_center rounded="6" bg="${run_bg}">
-            <icon src="play" size="15" text_color="${run_color}"/>
-        </container>`))
+        let run_left = x_shift + top_run_left_ed(ed, win_w)
+        let run_w = top_run_w(ed)
+        let mut rk: Vec<Widget> = Vec::new()
+        rk.push(single(ui`<icon src="play" size="${if labeled { 18.0f32 } else { 15.0f32 }}" text_color="${run_color}"/>`))
+        if labeled {
+            rk.push(icon_label_widget("运行", run_color, 11.5f32))
+        }
+        kids.push(single(ui`<container direction="row" absolute left="${run_left}" top="${TOP_ACTION_TOP}" w="${run_w}" h="${TOP_ACTION_SIZE}" justify_center items_center gap="${if labeled { 4.0f32 } else { 0.0f32 }}" rounded="6" bg="${run_bg}">...${rk}</container>`))
     }
     return single(ui`<container direction="stack" absolute left="0" top="0" w="${width}" h="${GLOBAL_BAR_H}" overflow_hidden>...${kids}</container>`)
 }

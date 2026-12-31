@@ -8,7 +8,7 @@ use @view::chrome::controls::chrome_toggle_hit
 use @view::chrome::controls::sidebar_files_toggle_hit
 use @view::chrome::controls::sidebar_scm_toggle_hit
 use @view::chrome::status::status_git_log_hit
-use @view::chrome::status::status_terminal_hit
+use @view::chrome::status::status_terminal_hit_ed
 use @view::chrome::tabs::new_tab_hit
 use @view::chrome::tabs::tab_close_hit
 use @view::chrome::tabs::tab_index_at
@@ -43,7 +43,8 @@ use @view::layout::sidebar_items_top
 use @view::layout::sidebar_progress
 use @view::layout::terminal_is_visible
 use @view::layout::top_run_hit
-use @view::layout::top_settings_hit
+use @view::layout::top_settings_hit_ed
+use @view::layout::top_run_hit_ed
 use @view::panels::settings::settings_card_contains
 use @view::panels::settings::settings_close_hit
 use @view::panels::settings::settings_row_probe
@@ -206,7 +207,7 @@ pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window
     if window_height > 0.0f32 && status_git_log_hit(ed, x, y, window_width, window_height) {
         return HitTarget::StatusGitLog
     }
-    if window_height > 0.0f32 && status_terminal_hit(x, y, window_width, window_height) {
+    if window_height > 0.0f32 && status_terminal_hit_ed(ed, x, y, window_width, window_height) {
         return HitTarget::StatusTerminal
     }
     if y >= 0.0f32 && y < CHROME_EVENT_H {
@@ -217,10 +218,10 @@ pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window
         if global_chip == 2i32 {
             return HitTarget::GlobalBranch
         }
-        if top_settings_hit(x, y, window_width) {
+        if top_settings_hit_ed(ed, x, y, window_width) {
             return HitTarget::TopSettings
         }
-        if top_run_hit(ed, x, y, window_width) {
+        if top_run_hit_ed(ed, x, y, window_width) {
             return HitTarget::TopRun
         }
         if chrome_toggle_hit(ed, x, y) {

@@ -10,10 +10,13 @@ use linc::config::default_config
 use linc::config::load_config_file
 use linc::config::load_user_config
 use linc::config::parse_config
+use linc::config::builtin_lx_lsp_command
+use linc::config::resolve_lsp_command
 use linc::config::Config
 use linc::config::CONFIG_REL_PATH
 use linc::config::save_theme_config
 use linc::config::save_open_project_mode_config
+use linc::config::save_ui_mode_config
 use linc::config::save_welcome_version_config
 use linc::cli_install::install_cli_rc_path
 use linc::cli_install::install_cli_script
@@ -27,6 +30,8 @@ use linc::welcome::WELCOME_ACTION_DEBUG
 use linc::welcome::WELCOME_ACTION_INSTALL_CLI
 use linc::welcome::WELCOME_ACTION_KEYMAP_JETBRAINS
 use linc::welcome::WELCOME_ACTION_KEYMAP_VSCODE
+use linc::welcome::WELCOME_ACTION_UI_MODE_LABELED
+use linc::welcome::WELCOME_ACTION_UI_MODE_SIMPLE
 use linc::welcome::WELCOME_ACTION_THEME_LIGHT
 use linc::welcome::WELCOME_VERSION
 use linc::view::panels::welcome::welcome_action_at_window
@@ -289,6 +294,7 @@ use linc::settings::settings_max_scroll_for
 use linc::settings::settings_nav_item_at
 use linc::settings::settings_nav_item_rect
 use linc::settings::settings_font_family_rect
+use linc::settings::settings_ui_mode_card_rect
 use linc::settings::settings_font_stepper_button_rect
 use linc::settings::settings_font_menu_rect
 use linc::settings::settings_font_menu_item_at
@@ -3238,6 +3244,14 @@ fn check_theme_config() {
     assert(false)
     let _ = parse_config("{\"theme\":7}") or { assert(e.contains("theme must be a string")); return }
     assert(false)
+    let ucfg_def = parse_config("{}") or { let _ = e; panic("unexpected error") }
+    assert(ucfg_def.ui_mode == "simple")
+    let ucfg_labeled = parse_config("{\"ui_mode\":\"labeled\"}") or { let _ = e; panic("unexpected error") }
+    assert(ucfg_labeled.ui_mode == "labeled")
+    let _ = parse_config("{\"ui_mode\":\"bogus\"}") or { assert(e.contains("ui_mode must be simple or labeled")); return }
+    assert(false)
+    let _ = parse_config("{\"ui_mode\":1}") or { assert(e.contains("ui_mode must be a string")); return }
+    assert(false)
     let _ = parse_config("{\"show_sidebar\":\"yes\"}") or { assert(e.contains("show_sidebar must be a boolean")); return }
     assert(false)
     let _ = parse_config("[1, 2]") or { assert(e.contains("config root must be a JSON object")); return }
@@ -3272,9 +3286,37 @@ fn check_theme_config() {
     let c = load_config_file("/tmp/linc_cfg_test.json") or { let _ = e; panic("unexpected error") }
     { assert(c.theme == THEME_CONTRAST && !c.show_sidebar) }
 
+    // 内置 LX 语言服务解析：未配置 lsp 时 LX 项目自动启用，显式 lsp 优先，显式 null/"" 关闭。
+    {
+        let built = builtin_lx_lsp_command()
+        assert(built.ends_with(" lsp --stdio"))
+        let bare = default_config()
+        assert(!bare.lsp_set)
+        assert(resolve_lsp_command(&bare, true) == built)
+        assert(resolve_lsp_command(&bare, false) == "")
+        let disabled = parse_config("{\"lsp\":null}") or { let _ = e; panic("unexpected error") }
+        assert(disabled.lsp_set && disabled.lsp.len() == 0usize)
+        assert(resolve_lsp_command(&disabled, true) == "")
+        let empty_off = parse_config("{\"lsp\":\"\"}") or { let _ = e; panic("unexpected error") }
+        assert(empty_off.lsp_set && resolve_lsp_command(&empty_off, true) == "")
+        let custom = parse_config("{\"lsp\":\"custom --stdio\"}") or { let _ = e; panic("unexpected error") }
+        assert(custom.lsp_set && resolve_lsp_command(&custom, true) == "custom --stdio")
+        let no_lx = Editor::new("/tmp/linc_nolx_root_probe")
+        assert(!no_lx.uses_lx_language())
+        let mut opened_lx = Editor::new("/tmp/linc_nolx_root_probe")
+        let _ = opened_lx.open_text("/tmp/linc_nolx_probe.lx", "fn main() {}\n")
+        assert(opened_lx.uses_lx_language())
+        let mut opened_rs = Editor::new("/tmp/linc_nolx_root_probe")
+        let _ = opened_rs.open_text("/tmp/linc_nolx_probe.rs", "fn main() {}\n")
+        assert(!opened_rs.uses_lx_language())
+        let _ = write_text("/tmp/linc_lx_root_probe/lx.toml", "name = \"probe\"\n") or { let _ = e; panic("unexpected error") }
+        let lx_manifest_ed = Editor::new("/tmp/linc_lx_root_probe")
+        assert(lx_manifest_ed.uses_lx_language())
+    }
+
     // Editor：应用配置、主题命令、快捷键循环与非法主题不改状态。
     let mut ed = Editor::new(".")
-    let cfg = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", format_on_save: true, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32, open_project_mode: "ask" }
+    let cfg = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", lsp_set: false, format_on_save: true, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32, open_project_mode: "ask", ui_mode: "simple" }
     assert(ed.apply_config(&cfg))
     assert(ed.theme_name == THEME_LIGHT && !ed.show_sidebar && ed.format_on_save)
     assert(ed.cycle_theme())
@@ -3290,7 +3332,7 @@ fn check_theme_config() {
     assert(handle_key_event(&mut ed, 17, false, false, true, true, ""))
     assert(ed.theme_name == THEME_DARK)
     // 非法配置：应用侧栏但主题保持旧值，并记录错误。
-    let bad_cfg = Config { theme: "bogus", show_sidebar: true, lsp: "", format_on_save: false, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32, open_project_mode: "ask" }
+    let bad_cfg = Config { theme: "bogus", show_sidebar: true, lsp: "", lsp_set: false, format_on_save: false, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32, open_project_mode: "ask", ui_mode: "simple" }
     assert(!ed.apply_config(&bad_cfg))
     assert(ed.theme_name == THEME_DARK && ed.show_sidebar && ed.status.contains("Unknown theme"))
 
@@ -3304,7 +3346,7 @@ fn check_theme_config() {
     // 视图：隐藏侧栏后编辑区原点左移，命中测试与坐标换算跟随。
     let mut ed2 = Editor::new(".")
     let _ = ed2.open_text("/tmp/theme_view.lx", "abcdef")
-    let cfg2 = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", format_on_save: false, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32, open_project_mode: "ask" }
+    let cfg2 = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", lsp_set: false, format_on_save: false, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32, open_project_mode: "ask", ui_mode: "simple" }
     assert(ed2.apply_config(&cfg2))
     let line_y = lines_top() + LINE_HEIGHT * 0.5f32
     let line_x = editor_origin_x(&ed2) + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 2.0f32 + 1.0f32
@@ -3489,7 +3531,7 @@ fn check_keymap_table() {
     ov_ed.push(("close", "none"))
     ov_ed.push(("copy", "mod+shift+c"))
     ov_ed.push(("theme_light", "mod+1"))
-    let kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap_scheme: "linc", keymap: ov_ed, vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32, open_project_mode: "ask" }
+    let kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", lsp_set: false, format_on_save: false, keymap_scheme: "linc", keymap: ov_ed, vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32, open_project_mode: "ask", ui_mode: "simple" }
     assert(ed.apply_config(&kcfg))
     assert(ed.action_hint("save") == "⌥⌘S" && ed.action_hint("close").len() == 0)
     assert(ed.action_hint("copy") == "⇧⌘C" && ed.action_hint("theme_light") == "⌘1")
@@ -3505,7 +3547,7 @@ fn check_keymap_table() {
     assert(handle_key_event(&mut ed, 18, false, false, false, true, "1"))
     assert(ed.theme_name == THEME_LIGHT)
     // 非法覆盖不修改已有键位表。
-    let mut bad_kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32, open_project_mode: "ask" }
+    let mut bad_kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", lsp_set: false, format_on_save: false, keymap_scheme: "linc", keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new(), welcome_version: 0i32, open_project_mode: "ask", ui_mode: "simple" }
     bad_kcfg.keymap.push(("save", "mod+p"))
     assert(!ed.apply_config(&bad_kcfg))
     assert(ed.status.contains("Keymap error"))
@@ -8025,6 +8067,13 @@ fn check_settings_dialog() {
     let paths = settings_ui_font_paths()
     assert(labels.len() == 5usize && paths.len() == 5usize)
     assert(settings_light_theme_names().len() == 8usize && settings_dark_theme_names().len() == 8usize)
+    // 外观页顶部界面模式预览卡：简洁/图文卡片命中分别返回 10 / 11。
+    ed.settings_scroll = 0.0f32
+    let um0 = settings_ui_mode_card_rect(ww, hh, 0.0f32, 0i32)
+    let um1 = settings_ui_mode_card_rect(ww, hh, 0.0f32, 1i32)
+    assert(um0.y >= 0.0f32 && um0.h > 0.0f32 && um0.x < um1.x)
+    assert(settings_font_control_at(&ed, um0.x + 20.0f32, um0.y + 20.0f32, ww, hh) == 10i32)
+    assert(settings_font_control_at(&ed, um1.x + 20.0f32, um1.y + 20.0f32, ww, hh) == 11i32)
     // 滚到字体组：字体族字段与字号/字重加减按钮命中分别返回 1..5。
     let _ = ed.settings_set_page(SETTINGS_PAGE_APPEARANCE)
     let _ = ed.settings_scroll_by(SETTINGS_APP_FONT_FAMILY_Y)
@@ -10175,6 +10224,19 @@ fn check_welcome_page() {
     assert(ed.keymap_scheme == "jetbrains" && ed.action_hint("command_palette") == jb_palette_hint)
     let cfg_jb = load_config_file(ed.config_file) or { let _ = e; panic("unexpected error") }
     { assert(cfg_jb.keymap_scheme == "jetbrains") }
+    // 欢迎页界面模式切换：简洁/图文即时生效并写回配置。
+    assert(ed.ui_mode == "simple")
+    assert(ed.welcome_action(WELCOME_ACTION_UI_MODE_LABELED))
+    assert(ed.ui_mode == "labeled" && ed.status.contains("图文"))
+    let cfg_labeled = load_config_file(ed.config_file) or { let _ = e; panic("unexpected error") }
+    { assert(cfg_labeled.ui_mode == "labeled") }
+    assert(!ed.welcome_action(WELCOME_ACTION_UI_MODE_LABELED))
+    assert(ed.welcome_action(WELCOME_ACTION_UI_MODE_SIMPLE))
+    assert(ed.ui_mode == "simple")
+    let cfg_simple = load_config_file(ed.config_file) or { let _ = e; panic("unexpected error") }
+    { assert(cfg_simple.ui_mode == "simple") }
+    assert(!ed.set_ui_mode("bogus"))
+    assert(ed.ui_mode == "simple")
     // 只读拦截：文本/保存/查找都不落入隐藏文档；命令面板仍可打开。
     assert(!ed.insert_text("x"))
     assert(!ed.dispatch_action("save"))
