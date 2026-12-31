@@ -2676,7 +2676,7 @@ fn check_mouse_hit_test() {
     }
 
     // 窗口高度换算可见行数并更新 Editor 视口。
-    // (270 - STATUS_HEIGHT(24) - CHROME_H(72) - EDITOR_PAD*2(16)) / LINE_HEIGHT(20) = 7。
+    // (270 - STATUS_HEIGHT(28) - CHROME_H(72) - EDITOR_PAD*2(16)) / LINE_HEIGHT(20) = 7。
     assert(viewport_lines_for(270.0f32) == 7usize)
     let old_lines = ed2.viewport_lines
     assert(ed2.set_viewport_lines(viewport_lines_for(270.0f32)))
@@ -2688,7 +2688,7 @@ fn check_mouse_hit_test() {
     assert(ed2.viewport_lines == 6usize && ed2.viewport_top == 24usize)
 
     // 状态栏高度常量参与布局换算（避免未使用告警）。
-    assert(STATUS_HEIGHT == 24.0f32)
+    assert(STATUS_HEIGHT == 28.0f32)
 }
 
 fn check_sidebar_tree_expand() {
@@ -5950,7 +5950,7 @@ fn check_mono_stem_pixels() {
     let _ = ed.open_text("/tmp/linc_mono_stem_check.lx", "        d  \n")
     ed.docs[0].set_caret(Position::new(0usize, 12usize))
     ed.show_sidebar = false
-    let bmp = render_frame(&ed, 400.0f32, 120.0f32, 2.0f32)
+    let bmp = render_frame(&ed, 400.0f32, 160.0f32, 2.0f32)
     let x0f = (editor_origin_x(&ed) + EDITOR_PAD + LINE_TEXT_OFFSET) * 2.0f32
     let x0 = x0f as i64
     let y0 = (lines_top() * 2.0f32) as i64
@@ -6357,12 +6357,12 @@ fn check_status_bar() {
     let _ = rel.open_text("src/main.lx", "x")
     assert(status_path_text(&rel) == "linc-status-root > src > main.lx")
 
-    // 渲染验证：左右内容距窗口边缘至少 20pt（避开窗口四角缩放热区），底部 24px 区域中间留空。
+    // 渲染验证：左右内容距窗口边缘至少 20pt（避开窗口四角缩放热区），底部状态栏区域中间留空。
     let fr = render_frame(&ed, 640.0f32, 320.0f32, 1.0f32)
     let bg = ((319i64 * 640i64 + 4i64) * 4i64) as usize
     let mut min_x = 640i64
     let mut max_x = -1i64
-    let mut sy = 296i64
+    let mut sy = (320.0f32 - STATUS_HEIGHT) as i64
     while sy < 320i64 {
         let mut sx = 0i64
         while sx < 640i64 {
