@@ -113,6 +113,14 @@ fn dsl_config_key(scopes: &dslcfg::DslScopes) -> String {
     scopes.cache_key()
 }
 
+/// 解析命令行收集到的 `-D`/`--define` 原始 `KEY=VALUE` 列表。
+fn parse_cli_defines(specs: &[String]) -> Result<Vec<(String, manifest::ConstValue)>, String> {
+    specs
+        .iter()
+        .map(|s| manifest::parse_global_define(s))
+        .collect()
+}
+
 fn load_manifest(path: &str) -> Option<manifest::PackageGraph> {
     load_manifest_locked(path, false)
 }
@@ -172,7 +180,7 @@ lx — Liuxing 编译器（流星）
   lx <子命令> [参数...]
 
 子命令：
-  check <文件|目录>... [-j N] [--verbose] [--dump-ast] [--syntax-only] [--verify-output] [--no-cache] [--stream] [--update]
+  check <文件|目录>... [-j N] [-D KEY=VALUE]... [--verbose] [--dump-ast] [--syntax-only] [--verify-output] [--no-cache] [--stream] [--update]
         只做词法/语法/语义检查，不生成代码。
         文件可以是 .lx，也可以是 .md（抽取其中所有 ```lx 代码块逐块检查）
         给目录时递归查找其中的 .lx / .md / .markdown，跳过以 `.` 开头的隐藏项和符号链接
@@ -188,12 +196,13 @@ lx — Liuxing 编译器（流星）
         --no-cache       关闭检查结果缓存（.lx 源文件与 .md 代码块），本次全部重新检查
         --stream         边检查边输出：每个文件查完立刻打印它的诊断，不等全部完成
                          （输出按完成顺序，不再保证与串行逐字节一致；汇总仍在末尾）
+        -D KEY=VALUE     覆盖/补充编译期变量（源码里写 `LX_KEY`；可重复；同 --define）
         --update         刷新诊断快照：源文件旁带专属标记的 `<文件>.snap` 会把
                          `lx check` 变成快照判定——期望产生诊断且诊断与快照逐字节一致，
                          error 用例退出码 1、warning 用例退出码 0（快照里声明），
                          符合算通过（汇总显示 `Snapshots N matched`）。
                          首次：先 touch `<文件>.lx.snap` 再 `lx check --update <文件>.lx`。
-  build [<文件.lx|包目录>] [-o <可执行>] [--emit-c] [--c <输出.c>] [--split] [--dev-module] [--no-bundle] [--no-hooks] [--locked] [--bin <名字>] [--target <os-arch>] [--sysroot <路径>] [--cc <编译器>]
+  build [<文件.lx|包目录>] [-D KEY=VALUE]... [-o <可执行>] [--emit-c] [--c <输出.c>] [--split] [--dev-module] [--no-bundle] [--no-hooks] [--locked] [--bin <名字>] [--target <os-arch>] [--sysroot <路径>] [--cc <编译器>]
         生成可执行文件，默认放在源文件同目录、与源文件同名（Windows 上补 .exe）
         给目录（含 lx.toml）或什么都不给时按该目录的 [[bin]] 选入口（只有一个直接用，多个要 --bin）
         -o <名字>          指定可执行文件名或路径（别名 --out）
@@ -215,13 +224,16 @@ lx — Liuxing 编译器（流星）
         --target <os-arch> FFI 目标（如 macos-aarch64/linux-x86_64）；优先于 LX_TARGET
         --sysroot <路径> 交叉编译的目标 sysroot（GCC/clang 的 --sysroot=<路径>）
         --cc <编译器>     覆盖 CC 环境变量（交叉编译器前缀，如 aarch64-linux-gnu-gcc）
-  run   [<文件|包目录>...] [--split] [--bin <名字>] [--target <os-arch>] [--sysroot <路径>] [--cc <编译器>]
+        -D KEY=VALUE     设置编译期变量 `LX_KEY`（也可 --define KEY=VALUE / --define=KEY=VALUE；可重复）
+                         值推断：裸 true/false → bool、裸整数 → i64、其余 → str；覆盖 lx.toml [consts] 与 LX_DEFINE_*
+  run   [<文件|包目录>...] [-D KEY=VALUE]... [--split] [--bin <名字>] [--target <os-arch>] [--sysroot <路径>] [--cc <编译器>]
         生成 C99 → 调用 cc 编译到临时目录 → 运行 → 清理，透传程序退出码
         --split          按模块分别编译成 .o 再链接
         .md 文件只运行含顶层 fn main 的代码块，其余跳过
         给目录（含 lx.toml）时按该目录的 [[bin]] 选入口，多个入口要 --bin
         --bin <名字>      不给位置时按当前目录 lx.toml 的 [[bin]] 选入口（同 build）
         --target/--sysroot/--cc  同 build（run 也走完整构建）
+        -D KEY=VALUE     同 build 的编译期变量
   dev   [<文件|包目录>] [--split] [--locked] [--bin <名字>] [--target <os-arch>] [--sysroot <路径>] [--cc <编译器>] [-- <程序参数...>]
         开发模式：监视目标与本地依赖源码，变化后增量构建，构建成功后重启运行中的程序
         构建失败保留旧进程；Ctrl-C 统一回收子进程组
@@ -250,12 +262,13 @@ lx — Liuxing 编译器（流星）
   reference [-o <输出.md>] [--check]
         从 core/*.lx 与 sema.rs 生成完整参考手册（默认 docs/tutorial/22.reference.md）
         API 表自动抽取；--check 只比对不写文件（内容不一致退出码 1）
-  bench <文件.lx|目录>... [-j N] [--filter <子串>] [--list] [--ignored]
+  bench <文件.lx|目录>... [-j N] [-D KEY=VALUE]... [--filter <子串>] [--list] [--ignored]
         [--samples N] [--warmup-ms N] [--sample-ms N] [--verbose]
         [--json <路径>] [--save-baseline <路径>] [--baseline <路径>] [--threshold <百分比>] [--allocs]
         运行标了 `#[bench]` 的函数；每个 `#[bench]` 单独起进程，默认 `LX_OPT_LEVEL=2`（显式设置优先）
         每个 bench 用 `b.bench(“名字”, ...)` 登记一项或多项，`lx bench` 汇总成一张表
         目录展开/过滤/`--list`/`--ignored`/`-j` 语义同 `lx test`；并行时输出仍按声明顺序重放
+        -D KEY=VALUE     同 build 的编译期变量
         --samples N      采样批数，默认 10（对应 `LX_BENCH_SAMPLES`）
         --warmup-ms N    稳定热身毫秒数，默认 100（对应 `LX_BENCH_WARMUP_MS`）
         --sample-ms N    单批采样目标毫秒数，默认 50（对应 `LX_BENCH_SAMPLE_MS`）
@@ -266,7 +279,7 @@ lx — Liuxing 编译器（流星）
         --baseline <路径>       与基线按 name 对齐比较 median_ns，结果表加 change 列
         --threshold <百分比>    配合 `--baseline`：变慢超过该百分比时退出码非 0（如 `5` 表示 5%）
         `lx bench` 先编译再运行，编译阶段较慢时会先在 stderr 打印进度
-  test  <文件.lx|目录>... [-j N] [--filter <子串>] [--list] [--update]
+  test  <文件.lx|目录>... [-j N] [-D KEY=VALUE]... [--filter <子串>] [--list] [--update]
         运行标了 `#[test]` 的函数；每个测试单独起进程，`assert`/`panic` 失败互不影响
         `///` / `//!` 注释里的 ```lx 块也当测试跑（`no-run` 跳过、`should-fail` 反向判）
         包内 `X_test.lx` 是黑盒（`@X::` 只见 pub），`X_wbtest.lx` 是白盒（拼进 `mod X`）
@@ -276,6 +289,7 @@ lx — Liuxing 编译器（流星）
         --list           只列出测试名，不运行（`#[ignore]` 的补注「忽略」）
         --ignored        只跑 `#[ignore]` 的测试（默认跳过它们）
         --update         生成/刷新 `#[snapshot]` 测试的快照文件
+        -D KEY=VALUE     同 build 的编译期变量
         交互终端（stdout 是 TTY）里实时显示测试进度与 `Test Files / Tests / Duration` 汇总；
         管道/CI 下仍按文件与测试声明顺序重放输出（`LX_TEST_LIVE=0` 可强制关闭实时进度）
 
@@ -286,6 +300,7 @@ lx — Liuxing 编译器（流星）
 环境变量：
   CC                 指定 C 编译器（默认 cc，macOS 上即 clang）；build/run 的 --cc 可覆盖
   LX_TARGET          FFI 目标（os / os-arch，别名 darwin→macos、win32→windows）；低于 --target
+  LX_DEFINE_<KEY>    全局编译期变量（源码里写 `LX_<KEY>`）；低于命令行 -D，高于 lx.toml [consts]
   LX_OPT_LEVEL       生成 C 的 cc 优化级别 0/1/2/3/s（默认取 lx.toml [build] opt_level，未配则 1；白名单，乱填回退 1；环境变量优先）
   LX_JOBS            多文件检查/文档块/测试/构建并行度（默认 CPU 核数的 1/3，最小 1；1 = 串行）
   LX_CACHE_ROOT      所有缓存的统一根目录（默认 $XDG_CACHE_HOME/lx 或 ~/.cache/lx；与 cargo target-dir 解耦）
@@ -695,7 +710,7 @@ impl CheckCache {
         extra: &str,
     ) -> String {
         let mut h = Fnv64::new();
-        h.feed_str("lx-check-cache-v4");
+        h.feed_str("lx-check-cache-v5");
         h.feed_str(&self.binary_id);
         h.feed_str(path); // 诊断里带的路径文本
         h.feed_str(raw);
@@ -1642,6 +1657,7 @@ fn check(args: &[String]) -> u8 {
     let mut verify = false;
     let mut no_cache = false;
     let mut stream = false;
+    let mut define_specs: Vec<String> = Vec::new();
     // `--update`：刷新反例诊断快照（`examples/check_snapshots/*.lx.snap` 之类带标记的快照）
     let mut update_snaps = false;
     let mut jobs: Option<usize> = None;
@@ -1650,6 +1666,23 @@ fn check(args: &[String]) -> u8 {
     while i < args.len() {
         match args[i].as_str() {
             "--verbose" | "-v" => verbose = true,
+            "-D" | "--define" => {
+                let flag = args[i].clone();
+                i += 1;
+                match args.get(i) {
+                    Some(v) => define_specs.push(v.clone()),
+                    None => {
+                        eprintln!("error: `{flag}` 需要一个 `KEY=VALUE`");
+                        return 2;
+                    }
+                }
+            }
+            other if other.starts_with("--define=") => {
+                define_specs.push(other["--define=".len()..].to_string());
+            }
+            other if other.starts_with("-D") && other.len() > 2 => {
+                define_specs.push(other[2..].to_string());
+            }
             "--dump-ast" | "--dump" => dump = true,
             "--syntax-only" => syntax_only = true,
             "--verify-output" | "--verify" => verify = true,
@@ -1693,6 +1726,13 @@ fn check(args: &[String]) -> u8 {
         eprintln!("error: `check` 需要一个源文件或目录");
         return 2;
     }
+    let cli_defs = match parse_cli_defines(&define_specs) {
+        Ok(v) => v,
+        Err(msg) => {
+            eprintln!("error: {msg}");
+            return 2;
+        }
+    };
     let files = match expand_check_paths(&inputs) {
         Ok(v) => v,
         Err(msg) => {
@@ -1788,7 +1828,10 @@ fn check(args: &[String]) -> u8 {
     let dir_graphs = parallel_map(man_dirs.len(), budget.min(man_dirs.len()), |i| {
         let d = &man_dirs[i];
         let probe = paths::join(d, "lx.toml");
-        load_manifest_msg(&probe)
+        load_manifest_msg(&probe).map(|mut g| {
+            g.apply_global_defines(&cli_defs);
+            g
+        })
     });
     let man_cache: HashMap<String, Result<manifest::PackageGraph, String>> =
         man_dirs.into_iter().zip(dir_graphs).collect();
@@ -1814,6 +1857,7 @@ fn check(args: &[String]) -> u8 {
                 verify,
                 md_jobs,
                 &man_cache,
+                &cli_defs,
                 &dsl_cache,
                 &cache,
             )
@@ -2065,6 +2109,7 @@ fn check_file(
     verify: bool,
     md_jobs: usize,
     man_cache: &HashMap<String, Result<manifest::PackageGraph, String>>,
+    cli_defs: &[(String, manifest::ConstValue)],
     dsl_cache: &HashMap<String, dslcfg::LoadedConfig>,
     cache: &CheckCache,
 ) -> CheckBuf {
@@ -2128,7 +2173,10 @@ fn check_file(
         }
         // 缓存未命中只在未来新增调用点时出现；兜底现加载，行为与旧版一致
         None => match load_manifest_msg(path) {
-            Ok(m) => std::borrow::Cow::Owned(m),
+            Ok(mut m) => {
+                m.apply_global_defines(cli_defs);
+                std::borrow::Cow::Owned(m)
+            }
             Err(msg) => {
                 buf.err(msg);
                 buf.stats.errors = 1;
@@ -2172,9 +2220,14 @@ fn check_file(
     };
     let cfg_diags = render_scopes_diags(&scopes);
     let deps = rec.files.borrow().clone();
+    // 缓存键用展开后的源码（含注入的编译期变量值），环境/git/日期规则变化才能正确失效。
+    let cache_src: &str = match &expanded {
+        Ok((src, _)) => src.as_str(),
+        Err(_) => &raw,
+    };
     let key = cache.key(
         path,
-        &raw,
+        cache_src,
         &deps,
         &format!("{:?}", man.as_ref()),
         &dsl_config_key(&scopes),
@@ -3272,6 +3325,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     let mut target: Option<String> = None; // --target：FFI 目标三元组（优先于 LX_TARGET）
     let mut sysroot: Option<String> = None; // --sysroot：交叉编译 sysroot
     let mut cc_flag: Option<String> = None; // --cc：覆盖 CC 环境变量（交叉编译器前缀）
+    let mut define_specs: Vec<String> = Vec::new(); // -D/--define KEY=VALUE
     let mut file: Option<&String> = None;
     // 目录入口解析出的产物名（[[bin]] 的 name）；解析放到参数循环之后，
     // 这样 `--bin` 写在目录后面也能生效。
@@ -3281,6 +3335,23 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         match args[i].as_str() {
             "--emit-c" | "--emit" => emit_c = true,
             "--split" => split = true,
+            "-D" | "--define" => {
+                let flag = args[i].clone();
+                i += 1;
+                match args.get(i) {
+                    Some(v) => define_specs.push(v.clone()),
+                    None => {
+                        note!("error: `{flag}` 需要一个 `KEY=VALUE`");
+                        return 2;
+                    }
+                }
+            }
+            other if other.starts_with("--define=") => {
+                define_specs.push(other["--define=".len()..].to_string());
+            }
+            other if other.starts_with("-D") && other.len() > 2 => {
+                define_specs.push(other[2..].to_string());
+            }
             "--dev-module" => dev_module = true,
             "--no-bundle" => no_bundle = true,
             "--no-hooks" => no_hooks = true,
@@ -3424,11 +3495,19 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
             return 2;
         }
     };
+    let cli_defs = match parse_cli_defines(&define_specs) {
+        Ok(v) => v,
+        Err(msg) => {
+            note!("error: {msg}");
+            return 2;
+        }
+    };
     // 跨文件模块展开（见 `mod module`）：合并源码 + 来源映射
-    let man = match load_manifest_locked(path, locked) {
+    let mut man = match load_manifest_locked(path, locked) {
         Some(m) => m,
         None => return 2,
     };
+    man.apply_global_defines(&cli_defs);
     // `lx build` 可通过 lx.toml `[build] opt_level` 固定优化级别；`lx run`/`--dev-module`
     // 属于开发构建，忽略该配置；`LX_OPT_LEVEL` 环境变量始终优先。
     let manifest_opt = package_context(path)
@@ -3890,6 +3969,7 @@ fn run_cmd(args: &[String]) -> u8 {
     let mut target: Option<String> = None; // --target：转发给 build（run 也构建）
     let mut sysroot: Option<String> = None; // --sysroot
     let mut cc: Option<String> = None; // --cc
+    let mut define_specs: Vec<String> = Vec::new(); // -D/--define KEY=VALUE
     // `--` 之后的一切都属于被运行的程序（原样透传，含 `-` 开头的），
     // 之前的部分才是 `run` 自己的源文件与选项——`lx run x.lx a b` 里 a/b
     // 会被当成第二个源文件，所以程序参数必须写在 `--` 后面。
@@ -3902,6 +3982,23 @@ fn run_cmd(args: &[String]) -> u8 {
                 break;
             }
             "--split" => split = true,
+            "-D" | "--define" => {
+                let flag = args[i].clone();
+                i += 1;
+                match args.get(i) {
+                    Some(v) => define_specs.push(v.clone()),
+                    None => {
+                        eprintln!("error: `{flag}` 需要一个 `KEY=VALUE`");
+                        return 2;
+                    }
+                }
+            }
+            other if other.starts_with("--define=") => {
+                define_specs.push(other["--define=".len()..].to_string());
+            }
+            other if other.starts_with("-D") && other.len() > 2 => {
+                define_specs.push(other[2..].to_string());
+            }
             "--target" | "--sysroot" | "--cc" => {
                 let flag = args[i].as_str();
                 i += 1;
@@ -4011,10 +4108,18 @@ fn run_cmd(args: &[String]) -> u8 {
         } else if split {
             let mut bargs: Vec<String> = vec![path.clone(), "--split".to_string()];
             forward_build_flags(&mut bargs, &target, &sysroot, &cc);
+            for d in &define_specs {
+                bargs.push("--define".to_string());
+                bargs.push(d.clone());
+            }
             rc = rc.max(build(&bargs, true, &prog_args));
         } else {
             let mut bargs: Vec<String> = vec![path.clone()];
             forward_build_flags(&mut bargs, &target, &sysroot, &cc);
+            for d in &define_specs {
+                bargs.push("--define".to_string());
+                bargs.push(d.clone());
+            }
             rc = rc.max(build(&bargs, true, &prog_args));
         }
     }
@@ -5167,6 +5272,7 @@ fn test_cmd_live(
     ignored_only: bool,
     jobs: usize,
     update: bool,
+    defs: &[(String, manifest::ConstValue)],
 ) -> u8 {
     let started = Instant::now();
     let color = diagnostics::ansi_allowed(std::io::stdout().is_terminal());
@@ -5182,7 +5288,7 @@ fn test_cmd_live(
     let prepared: Vec<Prepared> = parallel_map_live(
         files.len(),
         jobs,
-        |i| prepare_file(&files[i], filter, false, ignored_only, i),
+        |i| prepare_file(&files[i], filter, false, ignored_only, i, defs),
         |ev| match ev {
             Some((_i, p)) => reporter.on_prepared(p),
             None => reporter.tick(),
@@ -5358,10 +5464,28 @@ fn test_cmd(args: &[String]) -> u8 {
     let mut update = false;
     let mut ignored_only = false;
     let mut jobs: Option<usize> = None;
+    let mut define_specs: Vec<String> = Vec::new();
     let mut paths: Vec<String> = Vec::new();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "-D" | "--define" => {
+                let flag = args[i].clone();
+                i += 1;
+                match args.get(i) {
+                    Some(v) => define_specs.push(v.clone()),
+                    None => {
+                        eprintln!("error: `{flag}` 需要一个 `KEY=VALUE`");
+                        return 2;
+                    }
+                }
+            }
+            other if other.starts_with("--define=") => {
+                define_specs.push(other["--define=".len()..].to_string());
+            }
+            other if other.starts_with("-D") && other.len() > 2 => {
+                define_specs.push(other[2..].to_string());
+            }
             "--filter" => {
                 i += 1;
                 match args.get(i) {
@@ -5413,6 +5537,13 @@ fn test_cmd(args: &[String]) -> u8 {
         eprintln!("error: `test` 需要一个源文件或目录");
         return 2;
     }
+    let cli_defs = match parse_cli_defines(&define_specs) {
+        Ok(v) => v,
+        Err(msg) => {
+            eprintln!("error: {msg}");
+            return 2;
+        }
+    };
 
     // 目录展开成其中的测试文件（不递归：`mod` 引到的文件由入口自己带进来）
     let mut files: Vec<String> = Vec::new();
@@ -5438,13 +5569,27 @@ fn test_cmd(args: &[String]) -> u8 {
 
     // 交互终端走 vitest 风格的实时进度 + 汇总；管道/CI/--list 保持原来的顺序重放。
     if live_test_enabled(list) {
-        return test_cmd_live(&files, filter.as_deref(), ignored_only, jobs, update);
+        return test_cmd_live(
+            &files,
+            filter.as_deref(),
+            ignored_only,
+            jobs,
+            update,
+            &cli_defs,
+        );
     }
 
     // 阶段 A：每个文件各自「展开 → 检查 → 生成测试驱动 → `cc` 编译」。
     // 一文件一次 `cc`，编译是这一段的主要开销，所以并行从这里开始。
     let prepared: Vec<Prepared> = parallel_map(files.len(), jobs, |i| {
-        prepare_file(&files[i], filter.as_deref(), list, ignored_only, i)
+        prepare_file(
+            &files[i],
+            filter.as_deref(),
+            list,
+            ignored_only,
+            i,
+            &cli_defs,
+        )
     });
 
     // 阶段 B：把各文件的测试打平成任务池（仍是一测一进程），共用同一个并行度。
@@ -5652,6 +5797,7 @@ fn prepare_file(
     list: bool,
     ignored_only: bool,
     idx: usize,
+    defs: &[(String, manifest::ConstValue)],
 ) -> Prepared {
     // 失败出口就这一个，顺手把「stdout 空、诊断进 stderr」的口径固定下来。
     let failed = |stderr: String, rc: u8| Prepared::Failed {
@@ -5700,7 +5846,7 @@ fn prepare_file(
         }
     };
     // 清单错误也是诊断，走缓冲：`load_manifest` 直接 `eprintln!`，并行下会串行打断
-    let man = match manifest::load_graph(path) {
+    let mut man = match manifest::load_graph(path) {
         Ok(m) => m,
         Err(e) => {
             return failed(
@@ -5709,6 +5855,7 @@ fn prepare_file(
             );
         }
     };
+    man.apply_global_defines(defs);
     let (src, sm) =
         match module::expand_file_with_extra(&raw, path, &module::FsResolver, &man, &extras) {
             Ok(v) => v,
@@ -6607,6 +6754,7 @@ fn prepare_bench_file(
     list: bool,
     ignored_only: bool,
     idx: usize,
+    defs: &[(String, manifest::ConstValue)],
 ) -> BenchPrepared {
     let failed = |stderr: String, rc: u8| BenchPrepared::Failed {
         stdout: String::new(),
@@ -6655,7 +6803,7 @@ fn prepare_bench_file(
             )
         }
     };
-    let man = match manifest::load_graph(path) {
+    let mut man = match manifest::load_graph(path) {
         Ok(m) => m,
         Err(e) => {
             return failed(
@@ -6664,6 +6812,7 @@ fn prepare_bench_file(
             );
         }
     };
+    man.apply_global_defines(defs);
     let (src, sm) =
         match module::expand_file_with_extra(&raw, path, &module::FsResolver, &man, &extras) {
             Ok(v) => v,
@@ -6934,6 +7083,7 @@ fn bench_cmd(args: &[String]) -> u8 {
     let mut list = false;
     let mut ignored_only = false;
     let mut jobs: Option<usize> = None;
+    let mut define_specs: Vec<String> = Vec::new();
     let mut opts = BenchOpts::default();
     let mut json_path: Option<String> = None;
     let mut save_baseline: Option<String> = None;
@@ -6953,6 +7103,16 @@ fn bench_cmd(args: &[String]) -> u8 {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "-D" | "--define" => match need_val(args, &mut i, "-D") {
+                Ok(v) => define_specs.push(v),
+                Err(_) => return 2,
+            },
+            other if other.starts_with("--define=") => {
+                define_specs.push(other["--define=".len()..].to_string());
+            }
+            other if other.starts_with("-D") && other.len() > 2 => {
+                define_specs.push(other[2..].to_string());
+            }
             "--filter" => match need_val(args, &mut i, "--filter") {
                 Ok(v) => filter = Some(v),
                 Err(_) => return 2,
@@ -7048,6 +7208,13 @@ fn bench_cmd(args: &[String]) -> u8 {
         eprintln!("error: `bench` 需要一个源文件或目录");
         return 2;
     }
+    let cli_defs = match parse_cli_defines(&define_specs) {
+        Ok(v) => v,
+        Err(msg) => {
+            eprintln!("error: {msg}");
+            return 2;
+        }
+    };
     if threshold.is_some() && baseline_path.is_none() {
         eprintln!("error: `--threshold` 需要同时指定 `--baseline <路径>`");
         return 2;
@@ -7089,7 +7256,14 @@ fn bench_cmd(args: &[String]) -> u8 {
         );
     }
     let prepared: Vec<BenchPrepared> = parallel_map(files.len(), jobs, |i| {
-        prepare_bench_file(&files[i], filter.as_deref(), list, ignored_only, i)
+        prepare_bench_file(
+            &files[i],
+            filter.as_deref(),
+            list,
+            ignored_only,
+            i,
+            &cli_defs,
+        )
     });
 
     let mut tasks: Vec<(usize, usize)> = Vec::new();

@@ -1,5 +1,7 @@
 # Liuxing 核心语言规范：语法与类型系统
 
+v1.58（编译期变量通用化：除内置 `LX_PKG_VERSION` / `LX_PKG_NAME` 外，任意 `LX_<KEY>` 可由 `lx.toml [consts]` 声明（字符串/i64/bool 字面量或 `{ env = "VAR", default = "..." }` / `{ git = "short" | "rev", default = "..." }` / `{ date = "utc" | "unix" }` / `{ pkg = "name" | "version" }` 规则），并可由命令行 `-D KEY=VALUE`（`lx build`/`run`/`check`/`test`/`bench` 均支持）或环境变量 `LX_DEFINE_<KEY>` 全局覆盖；优先级 `-D` > `LX_DEFINE_*` > 包 `[consts]`；只注入被引用的变量，规则引用时才求值，缺值统一 `LX0292`，清单键名/规则写法非法报 `LX0278`；全局定义与注入值纳入检查/代码生成缓存键；新增 `crates/lx/tests/compile_consts.rs`，教程 3.5.1、24 构建文档、附录及 README 同步）
+
 v1.57（新增编译期内置包版本常量 `LX_PKG_VERSION: str`：源码引用时在展开阶段把所属包 `lx.toml` 的 `[package] version` 注入该包根模块为 `const LX_PKG_VERSION`，子模块按裸名向上查找，各依赖包各自取自己的版本；不引用则零注入，引用了但清单未写 `version` 报 `LX0292`；修正 `check_consts` 按模块校验常量初值；linc/lxui 的 `version()` 改走 `LX_PKG_VERSION`；新增 `crates/lx/tests/pkg_version.rs`，教程 3.5.1、SPEC §11、`22.reference.md` 同步）
 
 v1.56（正则表达式进入编译器与核心标准库：新增 JS 风格正则字面量 `/pattern/flags`（表达式起始位置按正则扫描，`//`/`/*` 仍为注释；`i`/`m`/`s`/`g` 标志不得重复或未知），编译期由 Rust 校验器检查模式语法/标志并把模式偏移映射到源码（`LX1011`），合法字面量降级为 `core::regex::regex_literal(pattern, flags)`；新增纯 lx 核心模块 `core/regex.lx`（递归下降模式解析器 + Thompson NFA + 有序线程 Pike VM，线性时间无回溯，UTF-8 字节偏移、捕获组/非捕获组/惰性量词/字符类/`\b`/`\B`/替换模板 `$0`/`$1`/`${12}`/`$$`），`Regex` 进入 sema prelude（无需 import），提供 `Regex::compile`/`compile_flags`/`pattern`/`flags`/`is_global`/`escape`/`test`/`exec`/`find_all`/`find_all_limit`/`replace`/`replace_all`/`split`/`splitn`；`g` 仅影响 `replace` 首处/全部，`exec`/`test` 无状态；模式语法限制：括号嵌套 64、捕获组 64、量词上界 1024、NFA 指令 32768，不支持环视/反向引用/`(?i)`/`\p{...}`；`lx fmt` 将字面量作为 opaque literal 保留原文；Linc `search.lx` 迁移到 `core::regex`，`syntax.lx` 识别正则字面量；新增 `crates/lx/tests/regex_literal.rs`，SPEC §2.4/§6.25/§17、教程 5.16、README 同步）
@@ -1345,6 +1347,8 @@ match n {
 | 名称 | 类型 | 说明 |
 |---|---|---|
 | `LX_PKG_VERSION` | `str`（编译期常量） | 当前包 `lx.toml` 的 `[package] version`；在展开阶段注入所属包的根模块，子模块按裸名向上查找，各依赖包各自取自己的版本；引用了但清单未写 `version` 报 `LX0292` |
+| `LX_PKG_NAME` | `str`（编译期常量） | 当前包 `lx.toml` 的 `[package] name`；引用了但清单未写 `name` 报 `LX0292` |
+| `LX_<KEY>`（自定义） | `str` / `i64` / `bool`（编译期常量） | 由包 `lx.toml [consts] <KEY>` 声明字面量或 `env` / `git` / `date` / `pkg` 规则，也可由 `-D <KEY>=<VALUE>` 或环境 `LX_DEFINE_<KEY>` 全局提供/覆盖（`-D` > 环境 > `[consts]`）；只在被引用时注入并求值，缺值报 `LX0292`，键名/规则非法报 `LX0278` |
 | `print` | `fn(T) where T: Display` | 输出，**不换行**；多个实参按顺序拼接，不加分隔 |
 | `println` | `fn(T) where T: Display` | 输出并在末尾加一个换行；无参 `println()` 只输出换行 |
 | `panic` | `fn(str): !` | 终止进程，打印信息 |

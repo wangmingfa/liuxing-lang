@@ -144,6 +144,198 @@ impl PostBuildHook {
     }
 }
 
+/// 编译期变量的值：字符串 / 64 位整数 / 布尔，注入源码时对应 `str` / `i64` / `bool` 常量。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConstValue {
+    Str(String),
+    Int(i64),
+    Bool(bool),
+}
+
+/// 包目录里的 `{ pkg = "..." }` 规则字段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PkgField {
+    Name,
+    Version,
+}
+
+/// `lx.toml` `[consts]` 里一项的求值规则。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConstRule {
+    /// 字面量：字符串 / 整数 / 布尔
+    Literal(ConstValue),
+    /// `{ env = "VAR" }`，可选 `default = "..."`（环境变量缺失时使用）
+    Env {
+        var: String,
+        default: Option<String>,
+    },
+    /// `{ git = "short" | "rev" }`，读取包目录所在 git 仓库的当前提交；可选 `default = "..."`（非 git 目录/失败时使用）
+    Git {
+        short: bool,
+        default: Option<String>,
+    },
+    /// `{ date = "utc" | "unix" }`：当前 UTC 日期（YYYY-MM-DD）或 Unix 时间戳（秒）
+    Date { unix: bool },
+    /// `{ pkg = "name" | "version" }`：当前包 `[package] name` / `[package] version`
+    Pkg { field: PkgField },
+}
+
+impl ConstRule {
+    /// 按规则求值；失败返回给用户看的原因（由展开阶段包成 LX0292 诊断）。
+    pub fn eval(&self, node: &PkgNode) -> Result<ConstValue, String> {
+        match self {
+            ConstRule::Literal(v) => Ok(v.clone()),
+            ConstRule::Env { var, default } => match std::env::var(var) {
+                Ok(v) => Ok(ConstValue::Str(v)),
+                Err(_) => default
+                    .clone()
+                    .map(ConstValue::Str)
+                    .ok_or_else(|| format!("环境变量 `{var}` 未设置且规则没有 `default`")),
+            },
+            ConstRule::Git { short, default } => {
+                let mut cmd = std::process::Command::new("git");
+                cmd.arg("-C").arg(&node.dir).arg("rev-parse");
+                if *short {
+                    cmd.arg("--short");
+                }
+                cmd.arg("HEAD");
+                let got = cmd.output().ok().and_then(|o| {
+                    if o.status.success() {
+                        let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                        (!s.is_empty()).then_some(s)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(s) = got {
+                    return Ok(ConstValue::Str(s));
+                }
+                if let Some(d) = default {
+                    return Ok(ConstValue::Str(d.clone()));
+                }
+                Err(format!(
+                    "无法读取 `{}` 的 git 提交（`git rev-parse` 失败，且规则没有 `default`）",
+                    node.dir
+                ))
+            }
+            ConstRule::Date { unix } => {
+                let secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                if *unix {
+                    Ok(ConstValue::Str(secs.to_string()))
+                } else {
+                    Ok(ConstValue::Str(utc_date(secs)))
+                }
+            }
+            ConstRule::Pkg { field } => match field {
+                PkgField::Name => {
+                    if node.name.is_empty() {
+                        Err("当前包的 `lx.toml` 没有填写 `[package] name`".to_string())
+                    } else {
+                        Ok(ConstValue::Str(node.name.clone()))
+                    }
+                }
+                PkgField::Version => match &node.version {
+                    Some(v) => Ok(ConstValue::Str(v.to_string())),
+                    None => Err("当前包的 `lx.toml` 没有填写 `[package] version`".to_string()),
+                },
+            },
+        }
+    }
+}
+
+/// Unix 秒 → UTC 日期 `YYYY-MM-DD`（Howard Hinnant civil_from_days 算法）。
+fn utc_date(secs: i64) -> String {
+    let days = secs.div_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    if m <= 2 {
+        y += 1;
+    }
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// 校验编译期变量名（`[consts]` 键 / `-D` / `LX_DEFINE_` 后缀）：
+/// 必须是合法标识符，不能自带 `LX_` 前缀，生成的 `LX_<KEY>` 也不能含 `__`，
+/// 并且不能占用编译器内置的 `PKG_VERSION` / `PKG_NAME`。
+pub fn validate_const_key(key: &str) -> Result<(), String> {
+    if key.is_empty() {
+        return Err("编译期变量名为空".to_string());
+    }
+    if key.starts_with("LX_") {
+        return Err(format!(
+            "编译期变量名写 `{}`，不要带 `LX_` 前缀（源码里统一写 `LX_{}`）",
+            key.strip_prefix("LX_").unwrap_or(key),
+            key.strip_prefix("LX_").unwrap_or(key)
+        ));
+    }
+    if key == "PKG_VERSION" || key == "PKG_NAME" {
+        return Err(format!(
+            "`{key}` 是编译器内置编译期变量（源码里写 `LX_{key}`），不能重复定义"
+        ));
+    }
+    let full = format!("LX_{key}");
+    if !is_identifier(key) || !is_identifier(&full) {
+        return Err(format!(
+            "编译期变量名 `{key}` 不合法（必须是标识符：字母/数字/单下划线、不以数字开头、不含 `__`；生成的 `{full}` 也不能含 `__`）"
+        ));
+    }
+    Ok(())
+}
+
+/// 命令行 `-D` / 环境 `LX_DEFINE_<KEY>` 的值类型推断：
+/// 双引号包起来 → 字符串（保留原样）；裸 `true`/`false` → 布尔；裸整数 → `i64`；其余 → 字符串。
+pub fn parse_define_value(raw: &str) -> ConstValue {
+    let t = raw.trim();
+    if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
+        return ConstValue::Str(t[1..t.len() - 1].to_string());
+    }
+    match t {
+        "true" => return ConstValue::Bool(true),
+        "false" => return ConstValue::Bool(false),
+        _ => {}
+    }
+    if let Ok(n) = t.parse::<i64>() {
+        return ConstValue::Int(n);
+    }
+    ConstValue::Str(raw.to_string())
+}
+
+/// 解析一条命令行 `-D KEY=VALUE` / `--define KEY=VALUE`。
+pub fn parse_global_define(spec: &str) -> Result<(String, ConstValue), String> {
+    let Some((k, v)) = spec.split_once('=') else {
+        return Err(format!(
+            "`-D`/`--define` 需要写成 `KEY=VALUE` 形式（如 `-D APP_NAME=Linc`）：{spec}"
+        ));
+    };
+    let key = k.trim().to_string();
+    validate_const_key(&key)?;
+    Ok((key, parse_define_value(v)))
+}
+
+/// 环境变量 `LX_DEFINE_<KEY>=VALUE` 提供的全局编译期变量（非法/内置名直接忽略，由命令行覆盖）。
+pub fn env_defines() -> BTreeMap<String, ConstValue> {
+    let mut out = BTreeMap::new();
+    for (name, value) in std::env::vars() {
+        let Some(key) = name.strip_prefix("LX_DEFINE_") else {
+            continue;
+        };
+        if validate_const_key(key).is_ok() {
+            out.insert(key.to_string(), parse_define_value(&value));
+        }
+    }
+    out
+}
+
 /// 包清单。
 #[derive(Debug, Clone, Default)]
 pub struct Manifest {
@@ -152,6 +344,8 @@ pub struct Manifest {
     pub version: Option<Version>,
     /// `[package] kind`（可选；默认 Auto）
     pub kind: Kind,
+    /// `[consts]`：用户自定义编译期变量（键为源码里 `LX_<KEY>` 去掉 `LX_` 的部分）
+    pub consts: BTreeMap<String, ConstRule>,
     /// `[lib] path`：依赖根文件，默认 `<目录>/lib.lx`
     pub lib_path: Option<String>,
     /// `[[bin]]` 列表（可以没有）
@@ -314,7 +508,33 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
             ));
         };
         let key = unquote(k.trim());
-        let val = unquote(v.trim());
+        let raw_val = v.trim();
+        let val = unquote(raw_val);
+        if section == "consts" {
+            if let Err(msg) = validate_const_key(&key) {
+                return Err(ManifestError::new(
+                    "LX0278",
+                    path,
+                    format!("第 {} 行 `[consts]` {msg}", lineno + 1),
+                ));
+            }
+            if m.consts.contains_key(&key) {
+                return Err(ManifestError::new(
+                    "LX0278",
+                    path,
+                    format!("第 {} 行 `[consts]` 重复定义 `{key}`", lineno + 1),
+                ));
+            }
+            let rule = parse_const_rule(raw_val).map_err(|msg| {
+                ManifestError::new(
+                    "LX0278",
+                    path,
+                    format!("第 {} 行 `[consts] {key}` {msg}", lineno + 1),
+                )
+            })?;
+            m.consts.insert(key, rule);
+            continue;
+        }
         match section.as_str() {
             "package" => {
                 if key == "name" {
@@ -1020,6 +1240,161 @@ fn validate(m: &Manifest, path: &str, dir: &str) -> Result<(), ManifestError> {
     Ok(())
 }
 
+/// 解析 `[consts]` 一行的值：字面量（字符串 / 整数 / 布尔）或规则表。
+fn parse_const_rule(raw: &str) -> Result<ConstRule, String> {
+    let t = raw.trim();
+    if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
+        return Ok(ConstRule::Literal(ConstValue::Str(unquote(t))));
+    }
+    if let Some(b) = parse_bool(t) {
+        return Ok(ConstRule::Literal(ConstValue::Bool(b)));
+    }
+    if let Ok(n) = t.parse::<i64>() {
+        return Ok(ConstRule::Literal(ConstValue::Int(n)));
+    }
+    if t.starts_with('{') && t.ends_with('}') {
+        let fields = parse_raw_inline_table(t).ok_or_else(|| format!("规则表写坏了：{t}"))?;
+        let mut env: Option<String> = None;
+        let mut git: Option<bool> = None;
+        let mut date: Option<bool> = None;
+        let mut pkg: Option<PkgField> = None;
+        let mut default: Option<String> = None;
+        for (k, raw_v) in fields {
+            let quoted = raw_v.len() >= 2 && raw_v.starts_with('"') && raw_v.ends_with('"');
+            let v = unquote(&raw_v);
+            match k.as_str() {
+                "env" => {
+                    if !quoted || v.is_empty() {
+                        return Err(format!(
+                            "规则 `env` 必须写非空环境变量名，如 `env = \"CHANNEL\"`：{raw_v}"
+                        ));
+                    }
+                    env = Some(v);
+                }
+                "git" => {
+                    git = Some(match v.as_str() {
+                        "short" => true,
+                        "rev" => false,
+                        _ => {
+                            return Err(format!(
+                                "规则 `git` 只支持 \"short\"（短提交号）或 \"rev\"（完整提交号）：{v}"
+                            ));
+                        }
+                    });
+                }
+                "date" => {
+                    date = Some(match v.as_str() {
+                        "utc" => false,
+                        "unix" => true,
+                        _ => {
+                            return Err(format!(
+                                "规则 `date` 只支持 \"utc\"（YYYY-MM-DD）或 \"unix\"（Unix 秒）：{v}"
+                            ));
+                        }
+                    });
+                }
+                "pkg" => {
+                    pkg = Some(match v.as_str() {
+                        "name" => PkgField::Name,
+                        "version" => PkgField::Version,
+                        _ => {
+                            return Err(format!("规则 `pkg` 只支持 \"name\" 或 \"version\"：{v}"));
+                        }
+                    });
+                }
+                "default" => {
+                    if !quoted {
+                        return Err(format!("规则 `default` 必须是字符串（带双引号）：{raw_v}"));
+                    }
+                    default = Some(v);
+                }
+                other => {
+                    return Err(format!(
+                        "规则表有未知字段 `{other}`（只认 env / git / date / pkg / default）"
+                    ));
+                }
+            }
+        }
+        let kinds = [env.is_some(), git.is_some(), date.is_some(), pkg.is_some()]
+            .iter()
+            .filter(|b| **b)
+            .count();
+        if kinds != 1 {
+            return Err(
+                "规则表必须且只能写一个规则（env / git / date / pkg 选一个），如 `{ env = \"CHANNEL\" }`"
+                    .to_string(),
+            );
+        }
+        if default.is_some() && env.is_none() && git.is_none() {
+            return Err("规则 `default` 只支持 `env` 和 `git`".to_string());
+        }
+        if let Some(var) = env {
+            return Ok(ConstRule::Env { var, default });
+        }
+        if let Some(short) = git {
+            return Ok(ConstRule::Git { short, default });
+        }
+        if let Some(unix) = date {
+            return Ok(ConstRule::Date { unix });
+        }
+        return Ok(ConstRule::Pkg {
+            field: pkg.expect("kinds==1 保证有规则"),
+        });
+    }
+    Err(format!(
+        "的值必须是字符串、整数、布尔，或规则表 `{{ env = \"VAR\" }}` / `{{ git = \"short\" }}` / `{{ date = \"utc\" }}` / `{{ pkg = \"version\" }}`：{t}"
+    ))
+}
+
+/// 与 [`parse_inline_table`] 相同，但保留值的原始文本（区分 `"42"` 与 `42`）。
+fn parse_raw_inline_table(text: &str) -> Option<Vec<(String, String)>> {
+    let t = text.trim();
+    let inner = t.strip_prefix('{')?.strip_suffix('}')?;
+    let mut out = Vec::new();
+    let mut buf = String::new();
+    let mut in_str = false;
+    let mut escaped = false;
+    for ch in inner.chars() {
+        match ch {
+            '\\' if in_str && !escaped => {
+                escaped = true;
+                buf.push(ch);
+            }
+            '"' if !escaped => {
+                in_str = !in_str;
+                buf.push(ch);
+                escaped = false;
+            }
+            ',' if !in_str => {
+                if let Some(pair) = raw_inline_pair(&buf) {
+                    out.push(pair);
+                }
+                buf.clear();
+            }
+            _ => {
+                escaped = false;
+                buf.push(ch);
+            }
+        }
+    }
+    if in_str {
+        return None;
+    }
+    if !buf.trim().is_empty() {
+        out.push(raw_inline_pair(&buf)?);
+    }
+    Some(out)
+}
+
+fn raw_inline_pair(text: &str) -> Option<(String, String)> {
+    let t = text.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let (k, v) = t.split_once('=')?;
+    Some((unquote(k.trim()), v.trim().to_string()))
+}
+
 /// `{ path = "../json", version = "^0.3" }` → `[(路径, 值), …]`
 fn parse_inline_table(text: &str) -> Option<Vec<(String, String)>> {
     let t = text.trim();
@@ -1199,6 +1574,8 @@ pub struct PkgNode {
     pub name: String,
     /// `[package] version`
     pub version: Option<Version>,
+    /// `[consts]` 编译期变量规则（引用时才求值）
+    pub consts: BTreeMap<String, ConstRule>,
     /// 父包对本包提出的版本要求（原文）
     pub req: Option<String>,
     /// 父节点（入口包为 `None`），环检测与报错定位用
@@ -1224,11 +1601,21 @@ pub struct PackageGraph {
     pub pkgs: Vec<PkgNode>,
     /// 所有依赖包的前缀（`json`、`json::text`），语义层据此判断包边界
     pub prefixes: Vec<String>,
+    /// 全局编译期变量（命令行 `-D` 覆盖环境 `LX_DEFINE_<KEY>`）：对所有包生效，
+    /// 优先于各包 `[consts]` 里同名条目；内置 `LX_PKG_VERSION` / `LX_PKG_NAME` 不可覆盖。
+    pub global_defs: BTreeMap<String, ConstValue>,
 }
 
 impl PackageGraph {
     pub fn root(&self) -> &PkgNode {
         &self.pkgs[0]
+    }
+
+    /// 把命令行 `-D KEY=VALUE` 解析出的定义并入全局定义（覆盖同名环境定义与清单 `[consts]`）。
+    pub fn apply_global_defines(&mut self, defs: &[(String, ConstValue)]) {
+        for (k, v) in defs {
+            self.global_defs.insert(k.clone(), v.clone());
+        }
     }
 
     pub fn root_aliases(&self) -> Vec<String> {
@@ -1260,6 +1647,7 @@ pub fn graph_of(root_dir: &str, deps: &[(&str, &str)]) -> PackageGraph {
         foreign: Vec::new(),
         name: String::new(),
         version: None,
+        consts: BTreeMap::new(),
         req: None,
         parent: None,
         git: None,
@@ -1283,6 +1671,7 @@ pub fn graph_of(root_dir: &str, deps: &[(&str, &str)]) -> PackageGraph {
             foreign: Vec::new(),
             name: String::new(),
             version: None,
+            consts: BTreeMap::new(),
             req: None,
             parent: Some(parent),
             git: None,
@@ -1317,6 +1706,7 @@ pub fn load_graph_with(entry_path: &str, locked: bool) -> Result<PackageGraph, M
     let lock_path = crate::paths::join(&dir, "lx.lock");
     let locked_entries = crate::lockfile::read(&lock_path);
     let mut g = PackageGraph::default();
+    g.global_defs = env_defines();
     g.pkgs.push(PkgNode {
         prefix: Vec::new(),
         dir,
@@ -1325,6 +1715,7 @@ pub fn load_graph_with(entry_path: &str, locked: bool) -> Result<PackageGraph, M
         foreign: Vec::new(),
         name: String::new(),
         version: None,
+        consts: BTreeMap::new(),
         req: None,
         parent: None,
         git: None,
@@ -1339,6 +1730,7 @@ pub fn load_graph_with(entry_path: &str, locked: bool) -> Result<PackageGraph, M
             g.pkgs[i].name = man.name.clone();
         }
         g.pkgs[i].version = man.version;
+        g.pkgs[i].consts = man.consts.clone();
         if i > 0 {
             g.pkgs[i].lib = man.lib_file(&pkg_dir);
         }
@@ -1430,6 +1822,7 @@ pub fn load_graph_with(entry_path: &str, locked: bool) -> Result<PackageGraph, M
                 foreign: Vec::new(),
                 name: String::new(),
                 version: None,
+                consts: BTreeMap::new(),
                 req: spec.req.as_ref().map(|r| r.text.clone()),
                 parent: Some(i),
                 git,

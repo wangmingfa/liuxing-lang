@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 use crate::diagnostics::{Diag, Span, line_col, render, render_terminal};
 use crate::lexer::{Tok, lex};
-use crate::manifest::PackageGraph;
+use crate::manifest::{ConstValue, PackageGraph};
 
 /// 模块文件的定位与读取，抽象出来便于用内存映射写单测。
 pub trait Resolver {
@@ -822,7 +822,7 @@ fn expand_file_at(
             )?;
         }
     }
-    inject_pkg_version(&mut loaded, graph)?;
+    inject_compile_consts(&mut loaded, graph)?;
     if with_core {
         inject_core(&mut loaded)?;
     } else {
@@ -1194,71 +1194,148 @@ fn is_local_module(pkg: &Pkg, alias: &str, src: &str, res: &dyn Resolver) -> boo
 
 /// 编译器提供的包版本编译期常量。
 ///
-/// 源码里引用它时，展开阶段在**所属包的根模块**末尾注入一条
-/// `const LX_PKG_VERSION: str = "<[package] version>"`：子模块按裸名向上查找即可，
-/// 不同依赖包各自拿到自己 `lx.toml` 里的版本。不用该常量的程序不注入任何东西，
-/// token 流 / AST 与原来完全一致。
+/// 源码里引用 `LX_*`（内置 `LX_PKG_VERSION` / `LX_PKG_NAME`，以及 `lx.toml`
+/// `[consts]`、`-D KEY=VALUE`、`LX_DEFINE_<KEY>` 定义的任意编译期变量）时，
+/// 展开阶段在**所属包的根模块**末尾注入对应的 `const LX_<KEY>: T = ...`：
+/// 子模块按裸名向上查找即可，不同依赖包各自拿到自己清单里的值。
+/// 没被引用的变量不注入任何东西，token 流 / AST 与原来完全一致。
 pub const PKG_VERSION_CONST: &str = "LX_PKG_VERSION";
 
-/// 在 `src` 里找第一个 `LX_PKG_VERSION` 标识符 token（字符串/注释不算）。
-fn find_pkg_version_ref(src: &str) -> Option<Span> {
-    if !src.contains(PKG_VERSION_CONST) {
-        return None;
+/// 当前包名（`[package] name`）的编译期内置常量。
+pub const PKG_NAME_CONST: &str = "LX_PKG_NAME";
+
+const CONST_PREFIX: &str = "LX_";
+
+/// 在 `src` 里找所有 `LX_*` 标识符 token（字符串/注释不算），按第一次出现去重。
+fn collect_const_refs(src: &str, out: &mut Vec<(String, Span)>) {
+    if !src.contains(CONST_PREFIX) {
+        return;
     }
     let mut diags = Vec::new();
     let toks = lex(src, &mut diags);
+    let mut seen = std::collections::HashSet::new();
     for t in &toks {
         if let Tok::Ident(n) = &t.tok {
-            if n == PKG_VERSION_CONST {
-                return Some(t.span);
+            if n.starts_with(CONST_PREFIX) && seen.insert(n.clone()) {
+                out.push((n.clone(), t.span));
             }
         }
+    }
+}
+
+/// 按 `LX_<KEY>` 解析当前包的一个编译期变量；`None` 表示不是已定义的编译期变量
+/// （留给后续语义检查，比如用户自己定义的同名常量或真正的未定义标识符）。
+fn resolve_compile_const(
+    node: &crate::manifest::PkgNode,
+    graph: &PackageGraph,
+    key: &str,
+) -> Option<Result<ConstValue, String>> {
+    if key == "PKG_VERSION" {
+        return Some(match &node.version {
+            Some(v) => Ok(ConstValue::Str(v.to_string())),
+            None => Err("当前包的 `lx.toml` 没有填写 `[package] version`".to_string()),
+        });
+    }
+    if key == "PKG_NAME" {
+        return Some(if node.name.is_empty() {
+            Err("当前包的 `lx.toml` 没有填写 `[package] name`".to_string())
+        } else {
+            Ok(ConstValue::Str(node.name.clone()))
+        });
+    }
+    if let Some(v) = graph.global_defs.get(key) {
+        return Some(Ok(v.clone()));
+    }
+    if let Some(rule) = node.consts.get(key) {
+        return Some(rule.eval(node));
     }
     None
 }
 
-/// 引用内置包版本常量的包：在其根模块末尾注入真正的值。
+fn lx_str_literal(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\0' => out.push_str("\\0"),
+            c if c.is_control() => out.push_str(&format!("\\u{{{:X}}}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn render_compile_const(name: &str, v: &ConstValue) -> String {
+    match v {
+        ConstValue::Str(s) => format!("const {name}: str = {}\n", lx_str_literal(s)),
+        ConstValue::Int(n) => format!("const {name}: i64 = {n}\n"),
+        ConstValue::Bool(b) => format!("const {name}: bool = {b}\n"),
+    }
+}
+
+/// 引用内置 / 清单 / 命令行 / 环境编译期变量的包：在其根模块末尾注入真正的值。
 ///
 /// 只扫描包内已加载的用户源文件（含白盒测试段）；预置 core / `lx::hot` 没有包节点。
-fn inject_pkg_version(
+/// 规则（env/git/date/pkg）只在变量被引用时求值，未引用不产生副作用也不报错。
+fn inject_compile_consts(
     loaded: &mut BTreeMap<String, LoadedFile>,
     graph: &PackageGraph,
 ) -> Result<(), ModuleError> {
-    // 节点下标 -> 第一处引用（报错定位 / 诊断原文）
-    let mut refs: BTreeMap<usize, (String, String, Span)> = BTreeMap::new();
+    // 节点下标 -> 变量名 -> 第一处引用（报错定位 / 诊断原文）
+    let mut refs: BTreeMap<usize, BTreeMap<String, (String, Rc<str>, Span)>> = BTreeMap::new();
     for f in loaded.values() {
         let Some(node) = f.pkg_node else {
             continue;
         };
-        if refs.contains_key(&node) {
-            continue;
+        let entry = refs.entry(node).or_default();
+        let mut found = Vec::new();
+        collect_const_refs(&f.src, &mut found);
+        for (name, span) in found {
+            entry
+                .entry(name)
+                .or_insert_with(|| (f.path.clone(), f.src.clone(), span));
         }
-        if let Some(span) = find_pkg_version_ref(&f.src) {
-            refs.insert(node, (f.path.clone(), f.src.to_string(), span));
-            continue;
-        }
-        for (path, extra) in &f.extra {
-            if let Some(span) = find_pkg_version_ref(extra) {
-                refs.insert(node, (path.clone(), extra.to_string(), span));
-                break;
+        for (epath, esrc) in &f.extra {
+            let mut found = Vec::new();
+            collect_const_refs(esrc, &mut found);
+            for (name, span) in found {
+                entry
+                    .entry(name)
+                    .or_insert_with(|| (epath.clone(), esrc.clone(), span));
             }
         }
     }
-    for (node_idx, (path, ref_src, span)) in refs {
+    for (node_idx, ref_map) in refs {
         let Some(node) = graph.pkgs.get(node_idx) else {
             continue;
         };
-        let Some(version) = node.version else {
-            return Err(ModuleError::new(
-                "LX0292",
-                format!(
-                    "代码使用了内置常量 `{PKG_VERSION_CONST}`，但当前包的 `lx.toml` 没有填写 `[package] version`"
-                ),
-                &path,
-                &ref_src,
-                span,
-            ));
-        };
+        let mut code = String::new();
+        for (name, (path, src, span)) in ref_map {
+            let Some(key) = name.strip_prefix(CONST_PREFIX) else {
+                continue;
+            };
+            match resolve_compile_const(node, graph, key) {
+                None => {}
+                Some(Err(why)) => {
+                    return Err(ModuleError::new(
+                        "LX0292",
+                        format!("编译期变量 `{name}` 没有值：{why}"),
+                        &path,
+                        src.as_ref(),
+                        span,
+                    ));
+                }
+                Some(Ok(v)) => code.push_str(&render_compile_const(&name, &v)),
+            }
+        }
+        if code.is_empty() {
+            continue;
+        }
         let root_key = node.prefix.join("::");
         let root = loaded.entry(root_key).or_insert_with(|| LoadedFile {
             path: String::new(),
@@ -1266,12 +1343,7 @@ fn inject_pkg_version(
             extra: Vec::new(),
             pkg_node: Some(node_idx),
         });
-        let mut code = String::new();
-        code.push_str(&format!("const {PKG_VERSION_CONST}: str = "));
-        code.push_str(&format!("{:?}", version.to_string()));
-        code.push_str("\n");
-        root.extra
-            .push(("@lx/pkg-version".to_string(), Rc::from(code)));
+        root.extra.push(("@lx/consts".to_string(), Rc::from(code)));
     }
     Ok(())
 }
