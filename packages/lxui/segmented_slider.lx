@@ -187,7 +187,16 @@ pub fn segmented_slider(
             ic_kids.push(ic)
         }
         if has_label {
-            ic_kids.push(Widget::text(Style::default(), item.label, geom.font_size, fg))
+            let label_w = Widget::text(Style::default(), item.label, geom.font_size, fg)
+            if has_icon {
+                // 中文墨迹几何中心比行盒中心偏上；包裹一层顶部 2pt 内边距，行内垂直居中后
+                // 文字净下移 1pt，与左侧图标视觉居中对齐（同 Linc icon_label_widget 口径）。
+                let mut label_kids: Vec<Widget> = Vec::new()
+                label_kids.push(label_w)
+                ic_kids.push(Widget::container(Style::default().pt(2.0f32), label_kids))
+            } else {
+                ic_kids.push(label_w)
+            }
         }
         kids.push(Widget::container(item_style, ic_kids))
         i = i + 1usize

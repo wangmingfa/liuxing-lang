@@ -32,6 +32,7 @@ use @view::chrome::controls::CHROME_HOVER_NEW_TAB
 use @view::chrome::controls::CHROME_HOVER_SCM
 use @view::chrome::controls::CHROME_HOVER_TOGGLE
 use @view::chrome::controls::CHROME_TOGGLE_ICON_SIZE
+use @view::chrome::controls::CHROME_TOGGLE_H
 use @view::chrome::controls::CHROME_TOGGLE_SIZE
 use @view::chrome::controls::chrome_toggle_w
 use @view::chrome::controls::chrome_toggle_x
@@ -66,7 +67,7 @@ pub fn build_chrome_at(ed: &Editor, theme: &Theme, x_shift: f32): Widget {
         toggle_bg = Some(theme.foreground.alpha(0.08f32))
     }
     let center_y = chrome_center_y()
-    let toggle_top = center_y - CHROME_TOGGLE_SIZE * 0.5f32
+    let toggle_top = center_y - CHROME_TOGGLE_H * 0.5f32
     let toggle_icon = if ed.show_sidebar { "sidebar" } else { "sidebar_collapsed" }
     let toggle_color = if toggle_hovered { theme.foreground } else { theme.muted_foreground }
     let labeled = ui_mode_is_labeled(ed.ui_mode)
@@ -76,7 +77,7 @@ pub fn build_chrome_at(ed: &Editor, theme: &Theme, x_shift: f32): Widget {
     if labeled {
         tk.push(icon_label_widget("侧栏", toggle_color, 11.5f32))
     }
-    kids.push(single(ui`<container direction="row" absolute left="${chrome_toggle_x(ed) + x_shift}" top="${toggle_top}" w="${toggle_w}" h="${CHROME_TOGGLE_SIZE}" justify_center items_center gap="${if labeled { 4.0f32 } else { 0.0f32 }}" rounded="6" bg="${toggle_bg}">...${tk}</container>`))
+    kids.push(single(ui`<container direction="row" absolute left="${chrome_toggle_x(ed) + x_shift}" top="${toggle_top}" w="${toggle_w}" h="${CHROME_TOGGLE_H}" justify_center items_center gap="${if labeled { 4.0f32 } else { 0.0f32 }}" rounded="6" bg="${toggle_bg}">...${tk}</container>`))
 
     // 侧栏视图切换：参照 Winc 活动栏的图标组，用「文件 / Git」两个并排图标在 EXPLORER 与
     // Source Control 之间切换，贴侧栏左缘；图标组随侧栏展开进度淡入，窄于 0.86 时不画。

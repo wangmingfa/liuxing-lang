@@ -20,6 +20,10 @@ pub const CHROME_TOGGLE_X: f32 = 12.0f32
 
 pub const CHROME_TOGGLE_SIZE: f32 = 24.0f32
 
+/// 折叠按钮高度：与侧栏「文件 / Git」分段滑块整体高度（item_h + 2*pad = 28）一致，
+/// 悬停底色与左侧切换轨道等高。
+pub const CHROME_TOGGLE_H: f32 = 28.0f32
+
 /// 图文模式折叠按钮宽度（图标 + "侧栏"文字）。
 pub const CHROME_TOGGLE_LABELED_W: f32 = 56.0f32
 
@@ -88,9 +92,9 @@ pub const SCM_TOGGLE_SIZE: f32 = 24.0f32
 /// 侧栏视图切换滑块节点的稳定 transition key。
 pub const SIDEBAR_VIEW_SLIDER_KEY: u64 = 906u64
 
-/// 顶栏折叠按钮顶部 y（24×24 盒子以 `chrome_center_y()` 为垂直中心）。
+/// 顶栏折叠按钮顶部 y（按钮高度以 `chrome_center_y()` 为垂直中心）。
 fn chrome_toggle_top(): f32 {
-    return chrome_center_y() - CHROME_TOGGLE_SIZE * 0.5f32
+    return chrome_center_y() - CHROME_TOGGLE_H * 0.5f32
 }
 
 pub fn sidebar_files_toggle_hit(ed: &Editor, x: f32, y: f32): bool {
@@ -124,7 +128,7 @@ pub fn chrome_toggle_hit(ed: &Editor, x: f32, y: f32): bool {
     let top = chrome_toggle_top()
     let tx = chrome_toggle_x(ed)
     let tw = chrome_toggle_w(ed)
-    return x >= tx && x < tx + tw && y >= top && y < top + CHROME_TOGGLE_SIZE
+    return x >= tx && x < tx + tw && y >= top && y < top + CHROME_TOGGLE_H
 }
 
 /// 顶栏 hover 区域（带窗口宽度）：优先右上角运行/设置按钮，其余沿用 `chrome_hover_at`。

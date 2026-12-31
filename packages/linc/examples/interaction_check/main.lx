@@ -5831,9 +5831,10 @@ fn check_immersive_chrome() {
     ed.sidebar_width = SIDEBAR_WIDTH
     assert(chrome_toggle_hit(&ed, toggle_x + 4.0f32, tab_y))
     assert(chrome_toggle_hit(&ed, toggle_x + 4.0f32, tab_y - 12.0f32))
-    assert(!chrome_toggle_hit(&ed, toggle_x + 4.0f32, tab_y - 12.5f32))
-    assert(chrome_toggle_hit(&ed, toggle_x + 4.0f32, tab_y + 11.5f32))
-    assert(!chrome_toggle_hit(&ed, toggle_x + 4.0f32, tab_y + 12.5f32))
+    assert(chrome_toggle_hit(&ed, toggle_x + 4.0f32, tab_y - 13.5f32))
+    assert(!chrome_toggle_hit(&ed, toggle_x + 4.0f32, tab_y - 14.5f32))
+    assert(chrome_toggle_hit(&ed, toggle_x + 4.0f32, tab_y + 13.5f32))
+    assert(!chrome_toggle_hit(&ed, toggle_x + 4.0f32, tab_y + 14.5f32))
     match hit_test(&ed, tab_x_at(&ed, 1usize) + 12.0f32, tab_y) {
         HitTarget::Tab(i) => { assert(i == 1usize) },
         _ => { assert(false) },
