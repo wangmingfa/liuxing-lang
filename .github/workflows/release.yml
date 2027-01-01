@@ -110,8 +110,8 @@ jobs:
   publish:
     name: 创建 GitHub Release
     needs: [prepare, build]
-    # 暂时统一到 macOS runner（原先 ubuntu-latest）。
-    runs-on: macos-latest
+    # 发布 job 只汇总产物并调 gh release create，不依赖 macOS；放 ubuntu 避免 macOS arm64 排队。
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/download-artifact@v4
