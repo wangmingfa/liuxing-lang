@@ -26,6 +26,8 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: recursive
 
       - name: 读取并校验版本号
         id: version
@@ -67,6 +69,8 @@ jobs:
           #   archive: zip
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: recursive
 
       - name: 安装 Rust stable
         uses: dtolnay/rust-toolchain@stable
