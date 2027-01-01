@@ -376,3 +376,30 @@ fn transitive_git_dependency_is_resolved_and_locked() {
     let o = f.lx(&["build", "--locked", "main.lx"], &[]);
     assert!(o.status.success(), "stderr：{}", err(&o));
 }
+
+#[test]
+fn git_dependency_ffi_is_collected() {
+    let f = Fixture::new("ffi");
+    std::fs::create_dir_all(f.repo.join("ffi")).unwrap();
+    std::fs::write(
+        f.repo.join("ffi/add.c"),
+        "int gd_add(int a, int b) { return a + b; }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        f.repo.join("lx.toml"),
+        "[package]\nname = \"greeter\"\nversion = \"0.1.0\"\nkind = \"lib\"\n\n[[ffi]]\nsource = \"ffi/add.c\"\ncflags = [\"-std=c99\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        f.repo.join("lib.lx"),
+        "#[ffi(symbol = \"gd_add\")]\npub extern fn add(a: i32, b: i32): i32;\n\npub fn greet(who: str): str {\n    to_string(add(40, 2)) + \" \" + who\n}\n",
+    )
+    .unwrap();
+    commit_files(&f.repo, "ffi dep");
+    f.write_app(&format!("{{ git = \"{}\" }}", f.git_url()));
+
+    let run = f.lx(&["run", "main.lx"], &[]);
+    assert!(run.status.success(), "stderr：{}", err(&run));
+    assert_eq!(out(&run).trim(), "42 lx");
+}

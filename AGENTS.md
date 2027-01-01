@@ -132,7 +132,7 @@
 
 ### 第一级：本地「3 分钟快检」（改完源码后必做，硬预算 ≤3 分钟）
 
-一键跑：`./scripts/check-quick.sh <分组或套件…>`（如 `@tls`、`@platform linc`；`--list` 看全部分组/套件，
+一键跑：`./scripts/check-quick.sh <分组或套件…>`（如 `@tls`、`@platform ffi`；`--list` 看全部分组/套件，
 `--only-checks` 只查不改测试的文档/规则改动）。脚本用 git 自动算改过的 md/.lx（基准 `origin/main`
 或 `QUICK_BASE=<ref>`），把下面 1–4 步串起来，结束时对照 180 秒预算——超了直接告警「套件选重了」。
 手写等价命令如下（脚本只是自动化，不改变口径）：
@@ -141,8 +141,7 @@
    是一次性成本，不计入 3 分钟，建议开工时先 `cargo build -p lx --tests --no-run` 预热一次）。
 2. **定向测试**：按改动挑受影响的测试二进制，`cargo test -p lx --test <套件…>`（可给多个）：
    - TLS / HTTPS / HTTP2 → `tls tls_server http_server http2 http_keepalive http_unix`
-   - lxpf / lxui 窗口与平台层 → `platform_ffi lxui`
-   - Linc 编辑器 → `linc`
+   - lxpf 平台层 → `platform_ffi`（`packages/lxpf` 是 git submodule，测试前先 `git submodule update --init`）。lxui / linc 已拆到 `wangmingfa/lxui`、`wangmingfa/linc` 仓库，各自跑 `cargo test --manifest-path rust-tests/Cargo.toml`（`LX_BIN` 指向 lx 编译器）；跨仓热模块联调 3 例留在主仓 `crates/lx/tests/lxui_hot.rs`，设 `LXUI_ROOT` 指向 lxui 源码树即可运行，未设且无 `packages/lxui` 时跳过
    - FFI → `ffi`
    - GC → `gc_generational gc_safepoint`
    - 文档块检查 → `doc_verify doc_core_subset`
@@ -226,11 +225,11 @@ CC=gcc-14 ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-o
 
 ## lxui 控件必须支持 UI DSL
 
-`lxui` 的强制规则：任何新增或对外暴露的 UI 控件（凡构造/返回 `Widget` 或可作为组件放进界面树），都必须同时支持 `ui` DSL 用法，并与控件本体同一笔提交完成——在 `packages/lxui/dsl.lx` 提供同名 snake_case 标签函数（覆盖常用配置与 `style` 逃生舱）、带子项控件提供 kebab-case 子标签并支持 `${vec}`/spread、示例与回归覆盖 DSL 写法并同步更新 README/设计稿。仅纯状态机/纯逻辑模块可例外，一旦附带 `Widget` 构造就必须补齐。详见 `packages/lxui/README.md`「控件 DSL 规则（强制）」。
+`lxui`（独立仓库 `wangmingfa/lxui`）的强制规则：任何新增或对外暴露的 UI 控件（凡构造/返回 `Widget` 或可作为组件放进界面树），都必须同时支持 `ui` DSL 用法，并与控件本体同一笔提交完成——在 lxui 仓库 `dsl.lx` 提供同名 snake_case 标签函数（覆盖常用配置与 `style` 逃生舱）、带子项控件提供 kebab-case 子标签并支持 `${vec}`/spread、示例与回归覆盖 DSL 写法并同步更新 README/设计稿。仅纯状态机/纯逻辑模块可例外，一旦附带 `Widget` 构造就必须补齐。详见 lxui 仓库 README「控件 DSL 规则（强制）」。
 
 ## 界面优先复用 lxui 自带控件，不要手写
 
-实现或改造 Linc / lxui 界面时，**优先复用 `packages/lxui` 已有控件与 `ui` DSL 标签**（如 `input_box_selected` / `input-box`、`scroll`、`tabs`、`sidebar_item`、`switch`、`button` 等），不要把输入框、搜索/筛选框、按钮、滚动条、菜单、列表等控件在业务侧用 `<container>` + 图标 + 文本 + 字符光标（如 `▏`）重新手写一套。现有控件确实缺少所需能力时，应在 lxui 中扩展该控件/配置（同时遵守上面的「lxui 控件必须支持 UI DSL」），而不是在 Linc 里另造轮子；发现已有手写控件时顺手迁移并补回归测试。
+实现或改造 Linc / lxui 界面时，**优先复用 lxui 仓库已有控件与 `ui` DSL 标签**（如 `input_box_selected` / `input-box`、`scroll`、`tabs`、`sidebar_item`、`switch`、`button` 等），不要把输入框、搜索/筛选框、按钮、滚动条、菜单、列表等控件在业务侧用 `<container>` + 图标 + 文本 + 字符光标（如 `▏`）重新手写一套。现有控件确实缺少所需能力时，应在 lxui 中扩展该控件/配置（同时遵守上面的「lxui 控件必须支持 UI DSL」），而不是在 Linc 里另造轮子；发现已有手写控件时顺手迁移并补回归测试。
 
 ## 代码改动必须同步文档
 

@@ -1,0 +1,3 @@
+[submodule "packages/lxpf"]
+	path = packages/lxpf
+	url = https://github.com/wangmingfa/lxpf.git

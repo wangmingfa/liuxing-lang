@@ -133,7 +133,7 @@ if [ -n "$MISSING" ]; then
 fi
 
 # 分片：按「套件耗时权重」做确定性的贪心负载均衡（LPT），各片并集=全集。
-# 权重取 CI ubuntu 实测的 debug 墙钟（release 下排序基本一致：ffi/core_std/split_core/lxui
+# 权重取 CI ubuntu 实测的 debug 墙钟（release 下排序基本一致：ffi/core_std/split_core
 # 仍是最重的一档）；未知套件给默认权重 6s——只影响均衡，不影响哪个套件跑不跑。
 # 不按文件名哈希：最重的几个套件若碰撞到同一片，墙钟会白白翻倍。
 if [ "$SHARDS" -gt 1 ]; then
@@ -142,7 +142,7 @@ import os, re, sys
 
 src, dst, shards, shard = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
 WEIGHTS = {
-    "core_std": 170, "ffi": 163, "split_core": 128, "lxui": 106, "dsl_config": 88,
+    "core_std": 170, "ffi": 163, "split_core": 128, "dsl_config": 88,
     "http2": 79, "net": 68, "unwind_scalar_frame": 60, "unwind_frame_chain": 51,
     "lx": 51, "test_parallel": 49, "dyn_trait": 47, "rawbuf": 44, "git_deps": 40,
     "errdefer": 36, "pkgtest": 36, "trait_method_generics": 35, "globals": 31,

@@ -4401,8 +4401,10 @@ fn build_spec_for(
     }
     if let Some(entry) = entry {
         let dir = paths::parent(entry);
-        // 递归收集入口包及其本地路径依赖的 `[[ffi]]`：像 lxpf/lxui 这类库包
+        // 递归收集入口包及其依赖的 `[[ffi]]`：像 lxpf/lxui 这类库包
         // 自己声明的 C 适配层，使用时不需要每个下游应用重复抄写 source/ldflags。
+        // 依赖既可能是本地路径，也可能是 git/lxpkg（独立仓库的包），统一经
+        // `resolve_dep_dir` 解析到本地目录再收集。
         // 先收集再合并；按 canonical path 去重，兼容应用显式重复声明同一 C 源
         // （例如 Linc 既依赖 lxpf 又自己写了 `../lxpf/ffi/platform.c`）。
         let mut visited = std::collections::BTreeSet::new();
@@ -4424,7 +4426,7 @@ fn build_spec_for(
     spec
 }
 
-/// 递归收集包目录及其本地路径依赖的 `[[ffi]]` 条目（防依赖环）。
+/// 递归收集包目录及其依赖（路径 / git / lxpkg）的 `[[ffi]]` 条目（防依赖环）。
 fn collect_package_ffi(
     dir: &str,
     visited: &mut std::collections::BTreeSet<String>,
@@ -4447,8 +4449,12 @@ fn collect_package_ffi(
         }
     }
     for dep in m.deps.values() {
-        if let Some(p) = dep.path() {
-            collect_package_ffi(p, visited, out, dev_o0);
+        let dep_dir = match dep.path() {
+            Some(p) => Some(p.to_string()),
+            None => manifest::resolve_dep_dir(dir, dep).ok(),
+        };
+        if let Some(p) = dep_dir {
+            collect_package_ffi(&p, visited, out, dev_o0);
         }
     }
 }

@@ -85,9 +85,6 @@ __pycache__/
 
 # ---- 画布工具（miora）临时文件 ----
 *.miora
-# Linc 内置插件编译产物（由 lx build packages/linc/plugins/package-scripts 生成）
-/packages/linc/plugins/package-scripts/package_scripts
-
 # 桌面打包产物（lx build [bundle] 默认输出目录）
 /packages/**/dist/
 /dist/

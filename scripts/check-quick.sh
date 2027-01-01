@@ -17,7 +17,7 @@
 # 用法：
 #   ./scripts/check-quick.sh --list              # 看可选分组与全部套件
 #   ./scripts/check-quick.sh @tls                # 改 TLS/HTTPS/HTTP2 时
-#   ./scripts/check-quick.sh @platform linc      # 分组与单个套件可混着给
+#   ./scripts/check-quick.sh @platform ffi       # 分组与单个套件可混着给
 #   ./scripts/check-quick.sh --only-checks       # 只改文档/规则：不跑测试
 #   QUICK_BASE=HEAD~3 ./scripts/check-quick.sh ffi
 #
@@ -49,12 +49,12 @@ RUN_TESTS=1
 
 TESTS_DIR="$REPO_ROOT/crates/lx/tests"
 # 分组（@名）与 AGENTS.md「模块→套件」对照表保持一致：
-#   TLS / HTTPS / HTTP2 → @tls；lxpf / lxui 窗口与平台层 → @platform；
-#   GC → @gc；文档块 → @docs；Linc → linc；FFI → ffi。
+#   TLS / HTTPS / HTTP2 → @tls；lxpf 平台层 → @platform；
+#   GC → @gc；文档块 → @docs；FFI → ffi（lxui / linc 测试已迁到各自独立仓库）。
 GROUP_MEMBERS() {
     case "$1" in
         "@tls")      echo "tls tls_server http_server http2 http_keepalive http_unix" ;;
-        "@platform") echo "platform_ffi lxui" ;;
+        "@platform") echo "platform_ffi" ;;
         "@gc")       echo "gc_generational gc_safepoint" ;;
         "@docs")     echo "doc_verify doc_core_subset" ;;
         *)           echo "" ;;
@@ -68,7 +68,7 @@ list_suites() {
     done
     echo "check-quick: 全部测试套件（crates/lx/tests/*.rs）："
     ( cd "$TESTS_DIR" && ls *.rs 2>/dev/null | sed 's/\.rs$//' | sort | tr '\n' ' '; echo )
-    echo "check-quick: 也可直接给单个套件名，如 ffi / linc / option_surface；--only-checks 跳过测试。"
+    echo "check-quick: 也可直接给单个套件名，如 ffi / option_surface；--only-checks 跳过测试。"
 }
 
 usage() {
@@ -116,7 +116,7 @@ if [ "$RUN_TESTS" = "1" ]; then
         esac
     done
     if [ "${#SUITES[@]}" -eq 0 ]; then
-        echo "check-quick: 需要至少一个分组或套件（如 @tls、ffi、linc）；只查文档/规则请加 --only-checks" >&2
+        echo "check-quick: 需要至少一个分组或套件（如 @tls、ffi）；只查文档/规则请加 --only-checks" >&2
         echo "check-quick: ./scripts/check-quick.sh --list 查看全部可选" >&2
         exit 2
     fi
