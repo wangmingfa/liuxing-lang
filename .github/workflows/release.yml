@@ -132,6 +132,9 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
+          # publish job 未检出源码（无 .git），用 -R/--target 显式指定仓库与目标提交。
           gh release create "$TAG" artifacts/* \
+            -R "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
             --title "Liuxing $VERSION" \
             --generate-notes
