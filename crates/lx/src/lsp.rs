@@ -3985,10 +3985,7 @@ mod tests {
         let root = core_root_dir().expect("cargo test 下应能推导出仓库 core/");
         assert_eq!(
             crate::paths::join(&root, "str.lx"),
-            crate::paths::join(
-                option_env!("CARGO_MANIFEST_DIR").unwrap(),
-                "../../core/str.lx"
-            ),
+            crate::paths::join(env!("CARGO_MANIFEST_DIR"), "../../core/str.lx"),
             "core 根目录应从 crates/lx 上两级到仓库根"
         );
         assert!(crate::paths::is_file(&crate::paths::join(&root, "str.lx")));

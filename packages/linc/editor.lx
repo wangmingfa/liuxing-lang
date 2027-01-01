@@ -9502,6 +9502,7 @@ impl Editor {
             return
         }
         g_linc_tasks.cancel_key(GIT_TASK_REFRESH_STATUS)
+        g_linc_tasks.cancel_key(GIT_TASK_STATUS)
         self.git_status_loading = true
         let cmd = git_status_command(self.workspace.root)
         let _ = spawn_process_task(&mut g_linc_tasks, cmd, Some(GIT_TASK_REFRESH_STATUS), 0i64, on_git_refresh_status)
@@ -9958,6 +9959,9 @@ impl Editor {
         let root = self.workspace.root
         self.git_scm_loading = true
         self.git_scm_pending = 4i64
+        // status 与 refresh_status 都会整份覆盖 `ed.git`；两路并存时旧结果晚到会把
+        // 刚切好的分支/仓库状态回滚成旧值，跨 key 互斥掉另一路在途任务。
+        g_linc_tasks.cancel_key(GIT_TASK_REFRESH_STATUS)
         let _ = spawn_process_task(&mut g_linc_tasks, git_status_command(root), Some(GIT_TASK_STATUS), 0i64, on_git_status)
         let _ = spawn_process_task(&mut g_linc_tasks, git_worktrees_command(root), Some(GIT_TASK_WORKTREES), 0i64, on_git_worktrees)
         let _ = spawn_process_task(&mut g_linc_tasks, git_stashes_command(root), Some(GIT_TASK_STASHES), 0i64, on_git_stashes)

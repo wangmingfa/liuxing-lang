@@ -4,7 +4,7 @@
 
 # 退出码：1
 <<< lx0228_deref_non_ref.lx >>>
-error[LX0228]: `*` 只能作用于引用，实际是 i32
+error[LX0228]: `*` 只能作用于引用或具体 Box，实际是 i32
  --> <FILE>:4:13
   |
 4 |     let y = *x

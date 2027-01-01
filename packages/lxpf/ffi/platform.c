@@ -5346,13 +5346,50 @@ int32_t lxpf_a11y_focus(int32_t index) {
 #endif
 }
 
-/* OS 级沙箱类型：1 = macOS sandbox-exec 可用，0 = 无（Linux/Windows 后续可接对应机制）。 */
+/* OS 级沙箱类型：1 = macOS sandbox-exec 可用，0 = 无（Linux/Windows 后续可接对应机制）。
+ * 仅检查二进制存在不够：macOS 26 起 sandbox-exec 对未授权调用直接
+ * `sandbox_apply: Operation not permitted`（退出码 71）。首次调用时用最小策略实跑一次
+ * `true` 探活并缓存结果，不可用时让插件走无沙箱路径，而不是全部启动即崩溃。 */
 int lxpf_proc_sandbox_kind(void) {
 #ifdef __APPLE__
-    if (access("/usr/bin/sandbox-exec", X_OK) == 0) {
-        return 1;
+    static int cached = -1;
+    if (cached >= 0) {
+        return cached;
     }
-    return 0;
+    cached = 0;
+    if (access("/usr/bin/sandbox-exec", X_OK) != 0) {
+        return cached;
+    }
+    pid_t pid = fork();
+    if (pid == 0) {
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, 0);
+            dup2(devnull, 1);
+            dup2(devnull, 2);
+            if (devnull > 2) {
+                close(devnull);
+            }
+        }
+        char* const argv_child[] = {
+            (char*)"/usr/bin/sandbox-exec",
+            (char*)"-p",
+            (char*)"(version 1)(allow default)",
+            (char*)"/usr/bin/true",
+            NULL
+        };
+        execv("/usr/bin/sandbox-exec", argv_child);
+        _exit(127);
+    }
+    if (pid > 0) {
+        int st = 0;
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+        }
+        if (WIFEXITED(st) && WEXITSTATUS(st) == 0) {
+            cached = 1;
+        }
+    }
+    return cached;
 #else
     return 0;
 #endif

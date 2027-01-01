@@ -14624,6 +14624,18 @@ static void *lx_sync_lock(void *h) {
         pthread_mutex_lock(&o->mtx);
         lx_gc_blocking_exit();
     }
+    /* 已有其他线程持锁：释放内部锁短睡重试，等到 o->locked 清零再进入临界区。
+     * 缺这段等待会让两个线程同时通过双检锁（OnceLock::with_or_init 会初始化两次）。 */
+    while (o->locked) {
+        lx_gc_blocking_enter();
+        pthread_mutex_unlock(&o->mtx);
+        struct timespec ts; ts.tv_sec = 0; ts.tv_nsec = 1000000;
+        nanosleep(&ts, (struct timespec *)0);
+        lx_gc_blocking_exit();
+        lx_gc_blocking_enter();
+        pthread_mutex_lock(&o->mtx);
+        lx_gc_blocking_exit();
+    }
     o->locked = 1;
     o->owner = pthread_self();
     lx_sync_guard_hdr *gh = (lx_sync_guard_hdr *)((char *)o->payload - 16);
@@ -30067,11 +30079,9 @@ static int lx_eq___MK__(__KC__ a, __KC__ b) { return a == b; }
     /// 只有 `impl Ord` 时相等走 `lx_ord_<T>` 判零（总序蕴含等价）。
     /// 方法体在后面的函数体段，这里先发原型——C99 不允许隐式声明。
     fn emit_named_key_helpers(&mut self, n: &str, mk: &str, kc: &str) -> String {
-        let Some(hash_sig) = self
-            .methods
-            .get(&(n.to_string(), "hash".to_string()))
-            .cloned()
-        else {
+        // trait 方法按 `hash::<Hash>` / `eq::<Eq>` 存储（见 method_storage），
+        // 必须走 lookup_method_sig 查 trait 命名空间，不能只查裸名。
+        let Some(hash_sig) = self.lookup_method_sig(n, "hash", Some("Hash")) else {
             // 语义层已经报过 LX0313（缺 Hash），这里兜底免得生成非法 C。
             self.err(
                 "LX0250",
@@ -30080,10 +30090,7 @@ static int lx_eq___MK__(__KC__ a, __KC__ b) { return a == b; }
             );
             return String::new();
         };
-        let eq_sig = self
-            .methods
-            .get(&(n.to_string(), "eq".to_string()))
-            .cloned();
+        let eq_sig = self.lookup_method_sig(n, "eq", Some("Eq"));
         let vis = self.vis();
         let hash_proto = format!(
             "{}{} {}_hash({});",
@@ -38083,21 +38090,24 @@ static void __N___clear(__N__ *m) {
                     if self.iter_elem.contains_key(&n) {
                         return false;
                     }
+                    // `impl IntoIterator for T` 的方法按 trait 命名空间存储
+                    // （`into_iter::<IntoIterator>`，见 method_storage），不能只查裸名。
                     if self
-                        .methods
-                        .contains_key(&(n.clone(), "into_iter".to_string()))
+                        .lookup_method_sig(&n, "into_iter", Some("IntoIterator"))
+                        .is_some()
                     {
                         return true;
                     }
+                    let into_iter_key = Self::method_storage("into_iter", Some("IntoIterator"));
                     if self
                         .generic_methods
-                        .contains_key(&(n.clone(), "into_iter".to_string()))
+                        .contains_key(&(n.clone(), into_iter_key.clone()))
                     {
                         return true;
                     }
                     return self.inst_base.get(&n).is_some_and(|b| {
                         self.generic_methods
-                            .contains_key(&(b.clone(), "into_iter".to_string()))
+                            .contains_key(&(b.clone(), into_iter_key.clone()))
                     });
                 }
                 _ => return false,
@@ -38413,7 +38423,11 @@ static void __N___clear(__N__ *m) {
         // `for x in &dyn IntoIterator<Item = T>` 或具体实现了 IntoIterator 的类型：
         // 调它的 `into_iter(&self)` 拿到 `Iter<T>` 句柄，再走上面的迭代器循环路径。
         if self.for_into_iterator(iter) {
-            if let Some((b, bt)) = self.call_field(iter, "into_iter".to_string(), &[], st.span) {
+            // `impl IntoIterator for T` 的方法按 trait 命名空间存储，泛型 impl
+            // 单态化时要靠这个命名空间才能找到模板；裸名 `into_iter` 会漏掉
+            // `impl<T> IntoIterator for Wrap<T>` 这类实例（LX0251）。
+            let into_iter_name = Self::method_storage("into_iter", Some("IntoIterator"));
+            if let Some((b, bt)) = self.call_field(iter, into_iter_name, &[], st.span) {
                 let hn = match &bt {
                     Some(CTy::Named(n)) if self.iter_elem.contains_key(n) => n.clone(),
                     _ => {
@@ -55873,7 +55887,9 @@ b"""
     fn if_condition_has_single_parens() {
         let (c, d) = gen_c("fn main() {\n let i = 1\n if i == 1 { println(\"one\") }\n }");
         assert!(d.is_empty(), "实际：{d:?}");
-        assert!(!c.contains("if (("), "不应出现重复括号：{c}");
+        // 运行库 C 里允许合法的条件分组（如 `if ((a && b))`），这里只断言
+        // 用户程序生成的 `if` 条件没有重复括号。
+        assert!(!c.contains("if ((v_i"), "不应出现重复括号：{c}");
         assert!(c.contains("if (v_i == 1)"), "实际：{c}");
     }
 

@@ -20,6 +20,8 @@ static ELIGIBLE: AtomicBool = AtomicBool::new(false);
 static ENV: OnceLock<Option<Arc<sema::PreludeEnv>>> = OnceLock::new();
 /// 直接检查 `core/*.lx` 时使用 `check_std` 口径的独立基线。
 static STD_ENV: OnceLock<Option<Arc<sema::PreludeEnv>>> = OnceLock::new();
+/// 直接检查 `core/hot.lx` 的基线：不含 `mod lx::hot`，避免同源双份定义。
+static STD_HOT_ENV: OnceLock<Option<Arc<sema::PreludeEnv>>> = OnceLock::new();
 /// 全量 prelude 的记号数：复用路径下程序里没有 core，`--verbose` 报告的
 /// 「N 个记号」要把它加回来，输出才与拼接路径逐字一致。
 static CORE_TOKENS: OnceLock<usize> = OnceLock::new();
@@ -52,7 +54,8 @@ pub fn baseline() -> Option<&'static Arc<sema::PreludeEnv>> {
     if full_requested() || !reuse_enabled() {
         return None;
     }
-    ENV.get_or_init(|| build_env(false)).as_ref()
+    ENV.get_or_init(|| build_env(false, module::expand_core_only))
+        .as_ref()
 }
 
 /// `core/*.lx` 的标准库口径基线。与普通基线分开，避免把 `force_std` 泄漏给用户文件。
@@ -60,13 +63,29 @@ pub fn std_baseline() -> Option<&'static Arc<sema::PreludeEnv>> {
     if full_requested() || !reuse_enabled() {
         return None;
     }
-    STD_ENV.get_or_init(|| build_env(true)).as_ref()
+    STD_ENV
+        .get_or_init(|| build_env(true, module::expand_core_only))
+        .as_ref()
+}
+
+/// 直接检查 `core/hot.lx` 的基线：不注入 `mod lx::hot`，避免同一份源码在
+/// 待查根模块与基线里各出现一次造成类型名解析分裂。
+pub fn std_baseline_for_hot() -> Option<&'static Arc<sema::PreludeEnv>> {
+    if full_requested() || !reuse_enabled() {
+        return None;
+    }
+    STD_HOT_ENV
+        .get_or_init(|| build_env(true, module::expand_core_only_without_hot))
+        .as_ref()
 }
 
 /// 构建一份冻结基线；core 自身前端/检查有诊断时返回 `None`，调用方退回拼接路径。
-fn build_env(force_std: bool) -> Option<Arc<sema::PreludeEnv>> {
+fn build_env(
+    force_std: bool,
+    expand: fn() -> (String, module::SourceMap),
+) -> Option<Arc<sema::PreludeEnv>> {
     // 用「与拼接路径逐字相同」的 core 文本建基线（多出的只有来源注释行）
-    let text = module::expand_core_only().0;
+    let text = expand().0;
     let mut diags = Vec::new();
     let tokens = lexer::lex(&text, &mut diags);
     CORE_TOKENS.get_or_init(|| tokens.iter().filter(|t| t.tok != lexer::Tok::Eof).count());

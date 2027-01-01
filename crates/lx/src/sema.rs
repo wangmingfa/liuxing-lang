@@ -18211,7 +18211,7 @@ impl Checker {
         self.guard_receiver_read = true;
         let recv = self.expr_nc(base, None);
         self.guard_receiver_read = saved_receiver_read;
-        let deref = auto_deref_box(&strip_ref(&recv));
+        let deref = auto_deref_box(&strip_ref(&recv), &self.structs);
         if let Ty::Dyn {
             trait_name,
             bindings,
@@ -23143,7 +23143,7 @@ impl Checker {
 
     /// 不报诊断地查结构体字段类型（供 `h.cb(3)` 回落判断字段是否为函数值）。
     fn struct_field_ty_of(&mut self, base: &Ty, name: &str) -> Option<Ty> {
-        let inner = auto_deref_box(&strip_ref(base));
+        let inner = auto_deref_box(&strip_ref(base), &self.structs);
         if let Ty::Named { name: tn, args } = &inner
             && let Some(info) = self.structs.get(tn).cloned()
             && let Some((_, t)) = info.fields.iter().find(|(n, _)| n == name)
@@ -23162,7 +23162,7 @@ impl Checker {
     }
 
     fn field_ty(&mut self, base: &Ty, name: &str) -> Ty {
-        let inner = auto_deref_box(&strip_ref(base));
+        let inner = auto_deref_box(&strip_ref(base), &self.structs);
         // 元组按位置取字段：`t.0`、`t.1`
         if let Ty::Tuple(items) = &inner {
             if let Ok(i) = name.parse::<usize>() {
@@ -25571,11 +25571,18 @@ fn strip_ref(t: &Ty) -> Ty {
     }
 }
 
-/// 具体 `Box<T>` 的成员访问自动解引用到 `T`；`Box<dyn Trait>` 在 lower_ty
-/// 阶段已归到 `Ty::Dyn`，不会进入这里。
-fn auto_deref_box(t: &Ty) -> Ty {
+/// 内建 `Box<T>` 的成员访问自动解引用到 `T`；`Box<dyn Trait>` 在 lower_ty
+/// 阶段已归到 `Ty::Dyn`，不会进入这里。**只有用户没自定义 `struct Box<T>` 时**
+/// 才生效：用户自己定义的 `Box<T>` 与内建装箱在 AST 上同为
+/// `Ty::Named { name: "Box", args }`，不检查 `structs` 就会把 `self.a`
+/// 误拆成泛型参数 `T.a`（LX0208）。
+fn auto_deref_box(t: &Ty, structs: &HashMap<String, StructInfo>) -> Ty {
     match t {
-        Ty::Named { name, args } if name == "Box" && args.len() == 1 => args[0].clone(),
+        Ty::Named { name, args }
+            if name == "Box" && args.len() == 1 && !structs.contains_key("Box") =>
+        {
+            args[0].clone()
+        }
         other => other.clone(),
     }
 }

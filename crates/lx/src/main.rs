@@ -2218,8 +2218,11 @@ fn check_file(
     // 例外：`--dump-ast` 打印的是整个 program（含 core），不做拆分。
     // `core/*.lx` 使用独立 `check_std` 基线，保留标准库专用借用检查口径。
     let core_src = module::is_core_source_path(path);
+    let hot_src = core_src && path.replace('\\', "/").ends_with("/hot.lx");
     let env = if dump || syntax_only {
         None
+    } else if hot_src {
+        prelude::std_baseline_for_hot()
     } else if core_src {
         prelude::std_baseline()
     } else {

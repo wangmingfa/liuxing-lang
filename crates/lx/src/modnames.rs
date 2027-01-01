@@ -1043,6 +1043,17 @@ impl Renamer {
             return;
         }
         let prefix = &path[..path.len() - 1];
+        // 作用域内的确切类型优先于「后缀唯一」兜底：`Node::make` 里的 `Node` 若已
+        // 解析到根 struct，就不能被 core::regex 里同短名的 enum `Node` 抢走当变体路径。
+        if prefix.len() == 1 {
+            if let Some(k) = self.resolve_bare(base, &prefix[0]) {
+                let v = path.last().cloned().unwrap_or_default();
+                if self.enums.contains(&k) || self.structs.contains(&k) {
+                    *path = vec![unique_name(&k), v];
+                    return;
+                }
+            }
+        }
         if let Some(k) = self.enum_of(base, prefix) {
             let v = path.last().cloned().unwrap_or_default();
             *path = vec![unique_name(&k), v];

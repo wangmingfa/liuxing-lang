@@ -574,8 +574,19 @@ fn core_declared_names() -> &'static std::collections::HashSet<String> {
 /// `crate::prelude` 用它建基线——这样基线里的 core 与拼接路径逐字相同（记号数、
 /// 行号都对得上），`--verbose` 的「N 个记号」两条路径才能报同一个数。
 pub fn expand_core_only() -> (String, SourceMap) {
+    expand_core_only_inner(true)
+}
+
+/// 直接检查 `core/hot.lx` 时的专用基线：不含 `mod lx { mod hot { … } }`，
+/// 避免同一份 HOT_SOURCE 既作为待查根模块、又作为基线里的 `lx::hot`
+/// 出现两次，导致裸名 `HotError` / `Encoder` 与 `lx::hot::HotError` 解析分裂。
+pub fn expand_core_only_without_hot() -> (String, SourceMap) {
+    expand_core_only_inner(false)
+}
+
+fn expand_core_only_inner(include_hot: bool) -> (String, SourceMap) {
     let mut loaded: BTreeMap<String, LoadedFile> = BTreeMap::new();
-    inject_core(&mut loaded).expect("内嵌 core 不含用户模块，注入不会撞保留名");
+    inject_core(&mut loaded, include_hot).expect("内嵌 core 不含用户模块，注入不会撞保留名");
     let mut out = String::new();
     let mut chunks: Vec<Chunk> = Vec::new();
     let mut mod_spans: std::collections::HashMap<Vec<String>, Span> =
@@ -594,7 +605,7 @@ pub fn expand_core_only() -> (String, SourceMap) {
         vec![CORE_ROOT.to_string()],
         Span::new(core_start, out.len()),
     );
-    if loaded.contains_key(HOT_ROOT) {
+    if include_hot && loaded.contains_key(HOT_ROOT) {
         let lx_start = out.len();
         out.push_str(&format!("mod {HOT_ROOT} {{\n"));
         emit(
@@ -641,7 +652,13 @@ fn reject_core_names(loaded: &BTreeMap<String, LoadedFile>) -> Result<(), Module
 
 /// 把预置标准库挂到模块树根下（`mod core { mod str { … } }`），
 /// SourceMap 里记成 `@core/str.lx`，诊断能指回仓库里的源文件。
-fn inject_core(loaded: &mut BTreeMap<String, LoadedFile>) -> Result<(), ModuleError> {
+/// 直接检查 `core/hot.lx` 时 `include_hot=false`：该文件自身就是 `lx::hot` 的源码，
+/// 再注入一份 `mod lx { mod hot { … } }` 会让裸名 `HotError`/`ResourceId` 与
+/// `lx::hot::HotError`/`lx::hot::ResourceId` 解析成两个不同类型（LX0352/LX0211）。
+fn inject_core(
+    loaded: &mut BTreeMap<String, LoadedFile>,
+    include_hot: bool,
+) -> Result<(), ModuleError> {
     reject_core_names(loaded)?;
     // 模块树要靠祖先锚点串起来：`emit` 从根往下走，没有 `core` 这个 key
     // 就找不到 `core::str`，整块标准库会静默消失。
@@ -667,25 +684,33 @@ fn inject_core(loaded: &mut BTreeMap<String, LoadedFile>) -> Result<(), ModuleEr
     }
     // `lx::hot` 是唯一对外的热重载标准模块名（源文件放 core/hot.lx，但不注册 core::hot，
     // 避免同一份源码在 sema/codegen 的 span 键表里撞车）。
-    loaded.insert(
-        HOT_ROOT.to_string(),
-        LoadedFile {
-            path: "@lx".into(),
-            src: Rc::from(""),
-            extra: Vec::new(),
-            pkg_node: None,
-        },
-    );
-    loaded.insert(
-        format!("{HOT_ROOT}::hot"),
-        LoadedFile {
-            path: "@core/hot.lx".into(),
-            src: Rc::from(lf(HOT_SOURCE).as_ref()),
-            extra: Vec::new(),
-            pkg_node: None,
-        },
-    );
+    if include_hot {
+        loaded.insert(
+            HOT_ROOT.to_string(),
+            LoadedFile {
+                path: "@lx".into(),
+                src: Rc::from(""),
+                extra: Vec::new(),
+                pkg_node: None,
+            },
+        );
+        loaded.insert(
+            format!("{HOT_ROOT}::hot"),
+            LoadedFile {
+                path: "@core/hot.lx".into(),
+                src: Rc::from(lf(HOT_SOURCE).as_ref()),
+                extra: Vec::new(),
+                pkg_node: None,
+            },
+        );
+    }
     Ok(())
+}
+
+/// 入口文件本身就是 `core/hot.lx` 时不再额外注入 `lx::hot`。
+fn is_hot_entry(path: &str) -> bool {
+    let p = path.replace('\\', "/");
+    p == "@core/hot.lx" || p.ends_with("/core/hot.lx") || p == "core/hot.lx"
 }
 
 pub fn expand_file(
@@ -823,8 +848,9 @@ fn expand_file_at(
         }
     }
     inject_compile_consts(&mut loaded, graph)?;
+    let include_hot = !is_hot_entry(path);
     if with_core {
-        inject_core(&mut loaded)?;
+        inject_core(&mut loaded, include_hot)?;
     } else {
         reject_core_names(&loaded)?;
     }
@@ -851,7 +877,7 @@ fn expand_file_at(
             Span::new(core_start, out.len()),
         );
         // `lx::hot` 别名根紧跟 core 输出，保证标准库模块先于用户模块注册。
-        if loaded.contains_key(HOT_ROOT) {
+        if include_hot && loaded.contains_key(HOT_ROOT) {
             let lx_start = out.len();
             out.push_str(&format!("mod {HOT_ROOT} {{\n"));
             emit(

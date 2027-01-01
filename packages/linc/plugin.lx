@@ -855,6 +855,10 @@ fn pl_poll_events(ed: &mut Editor, wait_ms: i32): bool {
     let mut i = 0usize
     while i < ed.plugin_host.plugins.len() {
         let mut did = false
+        let mut deadline_ms = 0i64
+        if i == 0usize && wait_ms > 0 {
+            deadline_ms = core::time::to_unix_millis(core::time::now_utc()) + wait_ms as i64
+        }
         let mut w = if i == 0usize { wait_ms } else { 0i32 }
         let mut guard = 0usize
         while guard < 64usize {
@@ -886,6 +890,16 @@ fn pl_poll_events(ed: &mut Editor, wait_ms: i32): bool {
                         let _ = ed.clear_plugin_action_hover();
                         ed.plugin_host.last_error = "Plugin exited: " + pid
                         ed.status = "Plugin crashed: " + pid
+                    }
+                    // 一次 tick 内把本轮剩余的等待预算用完：插件握手/多轮 RPC
+                    // 需要「读响应 → 处理 → 再读」，非阻塞读立刻返回 None 会
+                    // 把一轮握手拆成多次 tick，慢机器上容易超时。
+                    if deadline_ms > 0 && ed.plugin_host.plugins[i].alive {
+                        let left = deadline_ms - core::time::to_unix_millis(core::time::now_utc())
+                        if left > 0 && guard < 64usize {
+                            w = left as i32
+                            continue
+                        }
                     }
                     break
                 } }

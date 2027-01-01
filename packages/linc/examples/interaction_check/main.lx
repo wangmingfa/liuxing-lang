@@ -10160,9 +10160,14 @@ fn check_global_bar() {
     let caret_center_y = (caret_top_y + caret_bottom_y) as f32 * 0.5f32 + 0.5f32
     assert(caret_center_y >= search_center_y - 0.5f32 && caret_center_y <= search_center_y + 0.5f32)
     // 光标亮时像素是中性白/浅灰（允许小数字子像素混色），而不是强调色蓝。
-    let cr = caret_on_bmp.pixels[ci] as i32
-    let cg = caret_on_bmp.pixels[ci + 1usize] as i32
-    let cb = caret_on_bmp.pixels[ci + 2usize] as i32
+    // 1px 光标落在半像素边界时抗锯齿会把不透明度分摊到相邻两列，取两列中更亮的一列校验色相。
+    let mut ci_light = ci
+    if caret_on_bmp.pixels[ci + 4usize] > caret_on_bmp.pixels[ci] {
+        ci_light = ci + 4usize
+    }
+    let cr = caret_on_bmp.pixels[ci_light] as i32
+    let cg = caret_on_bmp.pixels[ci_light + 1usize] as i32
+    let cb = caret_on_bmp.pixels[ci_light + 2usize] as i32
     assert(cr > 100 && cr - cg <= 8 && cr - cg >= -8 && cb - cr <= 16 && cb - cr >= -8)
     // 搜索框区域内除光标列外无任何像素变化（文本槽位固定，无左右抖动）。
     let sx0 = (brect.x + 1.0f32) as i64

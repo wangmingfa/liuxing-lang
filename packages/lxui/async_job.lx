@@ -281,6 +281,27 @@ pub fn async_jobs_poll(jobs: &mut AsyncJobs): Vec<AsyncJobDone> {
                 let mut alive = false
                 if !overflow && !still_reading {
                     alive = call_alive(j.handle)
+                    // 子进程恰在「非阻塞读返回空」与「waitpid 检测退出」之间写完并退出时，
+                    // 管道里还残留尚未读出的尾部字节（例如 __LINC_EXIT__ 哨兵）。此时必须
+                    // 先排空管道再判定任务完成，否则调用方会拿到被截断的输出。
+                    if !alive {
+                        let mut drain_guard = 0usize
+                        while drain_guard < 64usize && !overflow {
+                            drain_guard = drain_guard + 1usize
+                            let tail = call_read(j.handle)
+                            if tail.len() == 0usize {
+                                break
+                            }
+                            let mut ti = 0usize
+                            while ti < tail.len() {
+                                j.output.push(tail[ti])
+                                ti = ti + 1usize
+                            }
+                            if j.output.len() > ASYNC_JOB_OUTPUT_LIMIT {
+                                overflow = true
+                            }
+                        }
+                    }
                 }
                 if overflow {
                     async_job_cancel_handle(j.handle)

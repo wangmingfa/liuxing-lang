@@ -4,8 +4,10 @@
 //! 1. `Target`：--target / LX_TARGET / 宿主探测，OS 名归一化（darwin→macos、win32→windows）。
 //! 2. `BuildSpec` + `cfg` 谓词：把 lx.toml `[[ffi]]` 的 base/per-target cflags/ldflags
 //!    按 specificity 从泛到特追加合并，收拢 main.rs 里散落的 cc/link 参数。
-//! 3. `cache_key`：外部 C 产物缓存键 = 源文件 mtime + 编译器 + flags hash + target 三元组；
-//!    flag 变了键必变（MoonUI T233/T157 的坑：改 flag 没 clean，dead_strip 静默失效）。
+//! 3. `cache_key`：外部 C 产物缓存键 = 源路径 + 源文件 mtime + 编译器 + flags hash + target 三元组；
+//!    flag 变了键必变（MoonUI T233/T157 的坑：改 flag 没 clean，dead_strip 静默失效）；
+//!    路径也必须入键——git checkout 常把多个 `[[ffi]] source` 置成同一 mtime，
+//!    仅按 mtime+flags 会把不同 `.c` 命中同一份缓存 `.o`，导致链接期 Undefined symbols。
 //!
 //! v1 只承诺 GCC/clang 方言（P6）；MSVC 后置。默认 BuildSpec 的参数是
 //! `-std=c11 <opt> -pthread -Wno-pass-failed -ffunction-sections -fdata-sections` /
@@ -293,11 +295,15 @@ impl BuildSpec {
         }
     }
 
-    /// 外部 C 产物缓存键：源 mtime + cc + flags + target。
+    /// 外部 C 产物缓存键：源路径 + 源 mtime + cc + flags + target。
     /// 用 DefaultHasher（std 自带，无外部依赖）；src 不存在时 mtime 用 0。
+    /// 路径入键避免不同 C 源文件在同 mtime、同 flags 下复用到同一份 `.o`。
     pub fn cache_key(&self, src: &Path) -> u64 {
         let mut h = DefaultHasher::new();
         self.cc.hash(&mut h);
+        std::fs::canonicalize(src)
+            .unwrap_or_else(|_| src.to_path_buf())
+            .hash(&mut h);
         self.cflags.hash(&mut h);
         self.ffi_cflags.hash(&mut h);
         self.ldflags.hash(&mut h);
@@ -446,6 +452,16 @@ mod tests {
         assert_eq!(a.cache_key(src), b.cache_key(src));
         a.cflags.push("-DDEBUG".to_string());
         assert_ne!(a.cache_key(src), b.cache_key(src));
+    }
+
+    #[test]
+    fn cache_key_distinguishes_different_source_paths() {
+        let spec = BuildSpec::default_for("-O1", Target::parse("macos-aarch64"));
+        assert_ne!(
+            spec.cache_key(Path::new("/nonexistent/a.c")),
+            spec.cache_key(Path::new("/nonexistent/b.c")),
+            "不同 C 源文件即使 mtime 与 flags 相同也不能复用同一份缓存 .o"
+        );
     }
 
     #[test]

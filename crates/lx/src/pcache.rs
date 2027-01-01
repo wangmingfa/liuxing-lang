@@ -241,13 +241,17 @@ impl Session {
         ) -> Vec<Item> {
             let is_root = parent.is_empty();
             let is_core = |c: &Vec<String>| c.len() == 1 && c[0] == "core";
+            // `lx::hot` 与 core 一样由 module::expand_file_at 排在根文件原文之前，
+            // parse 缓存重建 Program 时也必须保持同一拓扑，否则缓存命中的 C 产物
+            // 中根函数与 hot 模块里空函数体的相对顺序会漂移（逐字节对拍失败）。
+            let is_hot = |c: &Vec<String>| c.len() == 1 && c[0] == "lx";
             let mut out = Vec::new();
-            // 展开文本拓扑：core 包裹块在最前，随后是根文件原文，再随后才是
+            // 展开文本拓扑：core / lx 包裹块在最前，随后是根文件原文，再随后才是
             // 用户顶层模块包裹块（模块内部则是自身原文在前、子模块在后）。
             if is_root {
                 if let Some(cs) = children.get(parent) {
                     for child in cs {
-                        if is_core(child) {
+                        if is_core(child) || is_hot(child) {
                             out.push(build_child(child, own, children, sm));
                         }
                     }
@@ -256,7 +260,7 @@ impl Session {
             out.extend(own.remove(parent).unwrap_or_default());
             if let Some(cs) = children.get(parent) {
                 for child in cs {
-                    if is_root && is_core(child) {
+                    if is_root && (is_core(child) || is_hot(child)) {
                         continue;
                     }
                     out.push(build_child(child, own, children, sm));

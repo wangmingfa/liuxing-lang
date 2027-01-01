@@ -4,7 +4,7 @@
 
 # 退出码：1
 <<< lx0361_unknown_dsl_prefix.lx >>>
-error[LX0361]: 未注册的 DSL 前缀 `foo`；内置前缀目前只有 `xml` 与 `ui`，自定义前缀请在 `lx.dsl.toml` 里用 `[[dsl]]` + `prefix = "foo"` 注册（若想要运行时 DSL，请直接调用函数并传字符串）
+error[LX0361]: 未注册的 DSL 前缀 `foo`；内置前缀目前只有 `xml`、`ui` 与 `code`，自定义前缀请在 `lx.dsl.toml` 里用 `[[dsl]]` + `prefix = "foo"` 注册（若想要运行时 DSL，请直接调用函数并传字符串）
  --> <FILE>:3:13
   |
 3 |     let x = foo`<div></div>`

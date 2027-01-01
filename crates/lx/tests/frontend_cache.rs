@@ -159,7 +159,7 @@ fn frontend_cache_hits_and_per_module_invalidation() {
     let out3 = emit_c(&mut c3, "改 b 后 build");
     let (h3, m3) = fe_stats(&out3.stderr);
     assert_eq!(m3, 1, "只应重查 b 模块：{h3}/{m3}");
-    assert_eq!(h3, 4, "a / core / 根项应命中：{h3}/{m3}");
+    assert_eq!(h3, 5, "a / core / lx / 根项应命中：{h3}/{m3}");
     let (ph3, pm3) = parse_stats(&out3.stderr).expect("改 b 后应有 parse 统计行");
     assert_eq!(pm3, 1, "只应重解析 b 源文件片段：{ph3}/{pm3}");
     assert_eq!(ph3 + pm3, ph1 + pm1, "parse 片段总数应保持不变");
@@ -184,7 +184,7 @@ fn frontend_cache_hits_and_per_module_invalidation() {
     let out4 = emit_c(&mut c4, "改根文件后 build");
     let (h4, m4) = fe_stats(&out4.stderr);
     assert_eq!(m4, 1, "改根文件函数体只应让根直接项 miss：{h4}/{m4}");
-    assert_eq!(h4, 4, "core / a / b / 未改根项都应命中：{h4}/{m4}");
+    assert_eq!(h4, 5, "core / lx / a / b / 未改根项都应命中：{h4}/{m4}");
     let (ph4, pm4) = parse_stats(&out4.stderr).expect("改根文件后应有 parse 统计行");
     assert_eq!(pm4, 1, "只应重解析根文件片段：{ph4}/{pm4}");
     assert_eq!(ph4 + pm4, ph1 + pm1, "parse 片段总数应保持不变");
@@ -214,7 +214,7 @@ fn frontend_cache_interface_change_invalidates_all_modules() {
     let out2 = emit_c(&mut c2, "改接口后 build");
     let (h2, m2) = fe_stats(&out2.stderr);
     assert_eq!(m2, 2, "b 自身与依赖 b 接口的 a 应重查：{h2}/{m2}");
-    assert_eq!(h2, 3, "core 与根直接项不应受影响：{h2}/{m2}");
+    assert_eq!(h2, 4, "core / lx 与根直接项不应受影响：{h2}/{m2}");
     let cached_c = read_c(&src);
 
     let mut full = build_cmd(&src);
@@ -522,12 +522,12 @@ fn frontend_cache_root_use_binding_invalidates_only_consumers() {
     let mut c1 = build_cmd(&src);
     with_fe_env(&mut c1, &dir);
     let out1 = emit_c(&mut c1, "首次 build");
-    assert_eq!(fe_stats(&out1.stderr), (0, 9), "首次应全 miss");
+    assert_eq!(fe_stats(&out1.stderr), (0, 10), "首次应全 miss");
 
     let mut c2 = build_cmd(&src);
     with_fe_env(&mut c2, &dir);
     let out2 = emit_c(&mut c2, "热 build");
-    assert_eq!(fe_stats(&out2.stderr), (9, 0), "未改源码应全命中");
+    assert_eq!(fe_stats(&out2.stderr), (10, 0), "未改源码应全命中");
 
     // 把绑定 p 的来源从 a::pick 换成 b::pick（同名同签名，调用方源码不变）：
     // 根 Use p 项与使用 p 的模块 m 重查，a 不再被加载，其他根项/模块/core 全部命中。
@@ -542,8 +542,8 @@ fn frontend_cache_root_use_binding_invalidates_only_consumers() {
     let (h3, m3) = fe_stats(&out3.stderr);
     assert_eq!(m3, 2, "只应重查根 Use p 与使用 p 的模块 m：{h3}/{m3}");
     assert_eq!(
-        h3, 6,
-        "root two/main、Use t/use_p、b 与 core 应命中：{h3}/{m3}"
+        h3, 7,
+        "root two/main、Use t/use_p、b、core 与 lx 应命中：{h3}/{m3}"
     );
     let cached_c = read_c(&src);
 
@@ -567,7 +567,7 @@ fn frontend_cache_root_use_binding_invalidates_only_consumers() {
     let out4 = emit_c(&mut c4, "新增无关根 use 后 build");
     let (h4, m4) = fe_stats(&out4.stderr);
     assert_eq!(m4, 2, "只应重查新增 Use extra 与模块 c：{h4}/{m4}");
-    assert_eq!(h4, 8, "旧根项、Use、模块与 core 应继续命中：{h4}/{m4}");
+    assert_eq!(h4, 9, "旧根项、Use、模块、core 与 lx 应继续命中：{h4}/{m4}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -594,12 +594,12 @@ fn frontend_cache_root_impl_group_invalidates_only_referencing_consumers() {
     let mut c1 = build_cmd(&src);
     with_fe_env(&mut c1, &dir);
     let out1 = emit_c(&mut c1, "首次 build");
-    assert_eq!(fe_stats(&out1.stderr), (0, 14), "首次应全 miss");
+    assert_eq!(fe_stats(&out1.stderr), (0, 15), "首次应全 miss");
 
     let mut c2 = build_cmd(&src);
     with_fe_env(&mut c2, &dir);
     let out2 = emit_c(&mut c2, "热 build");
-    assert_eq!(fe_stats(&out2.stderr), (14, 0), "未改源码应全命中");
+    assert_eq!(fe_stats(&out2.stderr), (15, 0), "未改源码应全命中");
 
     // 新增 `impl Show for Q`：新增 Impl 项、使用 Q 的 useQ/main、定义 Q 的模块 q
     // 重查；impl P、useP、other、各 Use 项、模块 p/s/u 与 core 继续命中。
@@ -615,7 +615,7 @@ fn frontend_cache_root_impl_group_invalidates_only_referencing_consumers() {
     let out3 = emit_c(&mut c3, "新增 impl Q 后 build");
     let (h3, m3) = fe_stats(&out3.stderr);
     assert_eq!(m3, 4, "只应重查新 impl Q、useQ、main 与模块 q：{h3}/{m3}");
-    assert_eq!(h3, 11, "其余根项与模块应命中：{h3}/{m3}");
+    assert_eq!(h3, 12, "其余根项与模块应命中：{h3}/{m3}");
     let cached_c = read_c(&src);
 
     let mut full = build_cmd(&src);
@@ -633,7 +633,7 @@ fn frontend_cache_root_impl_group_invalidates_only_referencing_consumers() {
     let out4 = emit_c(&mut c4, "改 impl P 方法体后 build");
     let (h4, m4) = fe_stats(&out4.stderr);
     assert_eq!(m4, 1, "只改 impl 方法体应只重查该 impl 根项：{h4}/{m4}");
-    assert_eq!(h4, 14, "其余缓存项应全部命中：{h4}/{m4}");
+    assert_eq!(h4, 15, "其余缓存项应全部命中：{h4}/{m4}");
     let cached_c = read_c(&src);
     let mut full2 = build_cmd(&src);
     with_fe_env(&mut full2, &dir);
