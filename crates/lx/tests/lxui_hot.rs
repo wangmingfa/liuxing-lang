@@ -17,10 +17,18 @@ fn repo_root() -> PathBuf {
 fn lxui_root() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("LXUI_ROOT") {
         let p = PathBuf::from(p);
-        return if p.join("lx.toml").exists() { Some(p) } else { None };
+        return if p.join("lx.toml").exists() {
+            Some(p)
+        } else {
+            None
+        };
     }
     let p = repo_root().join("packages/lxui");
-    if p.join("lx.toml").exists() { Some(p) } else { None }
+    if p.join("lx.toml").exists() {
+        Some(p)
+    } else {
+        None
+    }
 }
 
 macro_rules! lxui_root_or_skip {
@@ -490,4 +498,3 @@ fn main() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
-
