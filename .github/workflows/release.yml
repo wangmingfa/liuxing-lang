@@ -14,6 +14,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && format('v{0}', inputs.version) || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   # 先校验版本，避免 tag 与 Cargo.toml 漂移；同时给下游一个统一版本号。
   prepare:
@@ -126,15 +130,23 @@ jobs:
           # 当前只构建 macOS x86_64 / arm64 两个 tar.gz 产物。
           test "$(find artifacts -type f | wc -l)" -eq 2
 
-      - name: 创建 Release 并上传
+      - name: 创建或更新 Release 并上传
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           # publish job 未检出源码（无 .git），用 -R/--target 显式指定仓库与目标提交。
-          gh release create "$TAG" artifacts/* \
-            -R "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
-            --title "Liuxing $VERSION" \
-            --generate-notes
+          # 同一版本重复触发时 Release 可能已存在，此时改为覆盖上传产物，避免 gh release create 直接失败。
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG 已存在，覆盖上传产物"
+            gh release upload "$TAG" artifacts/* \
+              -R "$GITHUB_REPOSITORY" \
+              --clobber
+          else
+            gh release create "$TAG" artifacts/* \
+              -R "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Liuxing $VERSION" \
+              --generate-notes
+          fi
