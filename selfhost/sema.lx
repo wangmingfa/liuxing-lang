@@ -2336,14 +2336,27 @@ impl Sema {
                 }
                 i += 1
             }
+            let old_ret = self.fn_ret
+            let old_name = self.fn_name
+            let mut cr = "?"
+            if type_head(expected) == "fn" {
+                cr = Sema::fn_sig_ret(expected)
+                if cr == "" {
+                    cr = "?"
+                }
+            }
+            self.fn_ret = cr
+            self.fn_name = "closure"
             let mut bt = "()"
             if body >= 0 {
                 if nkind(ast, body) == "block" {
-                    bt = self.check_block(ast, body)
+                    bt = self.check_block_exp(ast, body, "")
                 } else {
                     bt = self.check_expr(ast, body, "")
                 }
             }
+            self.fn_ret = old_ret
+            self.fn_name = old_name
             self.pop_scope()
             let mut sig = "fn(" + join_strs(ptypes, ",") + "):" + bt
             return sig

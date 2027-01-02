@@ -5,6 +5,7 @@ use @parser::parse as parse_src;
 use @sema::SemaResult;
 use @sema::analyze as sema_analyze;
 use @resolve::Symbols;
+use @resolve::subst_type;
 use @resolve::FuncDef;
 use @resolve::StructDef;
 use @resolve::FieldDef;
@@ -17,6 +18,8 @@ use @types::type_inner;
 use @types::type_args;
 use @types::is_int_name;
 use @types::is_float_name;
+use @types::split_top;
+use @types::join_strs;
 use @codegen::layout::c_type;
 use @codegen::layout::c_zero;
 use @codegen::layout::arith_type;
@@ -114,6 +117,7 @@ struct Cg {
     catch_depth: usize,
     loop_res: Vec<str>,
     loop_rets: Vec<str>,
+    closures: Vec<str>,
 }
 
 struct Val {
@@ -584,7 +588,7 @@ fn print_code(v: &Val, nl: str): str {
         return "printf(\"%s" + nl + "\", (" + v.code + ") ? \"true\" : \"false\")"
     }
     if ty == "char" {
-        return "printf(\"%c" + nl + "\", (int)(" + v.code + "))"
+        return "({ lx_print_char((uint32_t)(" + v.code + ")); printf(\"" + nl + "\"); })"
     }
     if ty == "f32" || ty == "f64" {
         return "printf(\"%g" + nl + "\", (double)(" + v.code + "))"
@@ -663,6 +667,15 @@ fn gen_helpers(): str {
     s = s + "#include <stdlib.h>\n"
     s = s + "#include <string.h>\n"
     s = s + "#include <math.h>\n"
+    s = s + "static void lx_print_char(uint32_t cp) {\n"
+    s = s + "    char b[4]; size_t n = 0;\n"
+    s = s + "    if (cp < 0x80u) { b[0] = (char)cp; n = 1; }\n"
+    s = s + "    else if (cp < 0x800u) { b[0] = (char)(0xC0u | (cp >> 6)); b[1] = (char)(0x80u | (cp & 0x3Fu)); n = 2; }\n"
+    s = s + "    else if (cp < 0x10000u) { b[0] = (char)(0xE0u | (cp >> 12)); b[1] = (char)(0x80u | ((cp >> 6) & 0x3Fu)); b[2] = (char)(0x80u | (cp & 0x3Fu)); n = 3; }\n"
+    s = s + "    else { b[0] = (char)(0xF0u | (cp >> 18)); b[1] = (char)(0x80u | ((cp >> 12) & 0x3Fu)); b[2] = (char)(0x80u | ((cp >> 6) & 0x3Fu)); b[3] = (char)(0x80u | (cp & 0x3Fu)); n = 4; }\n"
+    s = s + "    fwrite(b, 1, n, stdout);\n"
+    s = s + "}\n"
+
     s = s + "#include <setjmp.h>\n"
     s = s + "#include <errno.h>\n"
     s = s + "#include <time.h>\n"
@@ -678,6 +691,9 @@ fn gen_helpers(): str {
     s = s + "typedef struct lx_opt { int32_t tag; void *ptr; } lx_opt;\n"
     s = s + "typedef struct lx_res { int32_t tag; void *ok; void *err; } lx_res;\n"
     s = s + "typedef struct lx_map { lx_vec keys; lx_vec vals; size_t ksz; size_t vsz; int kstr; } lx_map;\n"
+    s = s + "typedef struct lx_fn { void *env; void (*invoke)(void *, void **, void *); } lx_fn;\n"
+    s = s + "typedef struct lx_tuple { int64_t n; void *items[8]; } lx_tuple;\n"
+    s = s + "typedef struct lx_iter { lx_vec v; int64_t *sp; } lx_iter;\n"
     s = s + "\n"
     s = s + "typedef union lx_sh_err_val_kind { int64_t i; uint64_t u; double f; const char *s; uint32_t c; } lx_sh_err_val;\n"
     s = s + "static lx_sh_err_val lx_sh_err;\n"
@@ -880,6 +896,109 @@ fn gen_helpers(): str {
     s = s + "    }\n"
     s = s + "    free(tmp);\n"
     s = s + "}\n"
+    s = s + "static int lx_cmp_i64(int64_t a, int64_t b) { return (a > b) - (a < b); }\n"
+    s = s + "static int lx_cmp_u64(uint64_t a, uint64_t b) { return (a > b) - (a < b); }\n"
+    s = s + "static int lx_cmp_f64(double a, double b) { return (a > b) - (a < b); }\n"
+    s = s + "static int lx_cmp_str(const char *a, const char *b) { int c = strcmp(a, b); return (c > 0) - (c < 0); }\n"
+    s = s + "static int lx_elem_eq(const void *a, const void *b, int kind, size_t sz) {\n"
+    s = s + "    if (kind == 14) return strcmp(*(const char * const *)a, *(const char * const *)b) == 0;\n"
+    s = s + "    return memcmp(a, b, sz) == 0;\n"
+    s = s + "}\n"
+    s = s + "static void lx_vec_insert(lx_vec *v, int64_t idx, const void *val) {\n"
+    s = s + "    if (idx < 0) idx = 0;\n"
+    s = s + "    if (idx > v->len) idx = v->len;\n"
+    s = s + "    lx_vec_push(v, val);\n"
+    s = s + "    if (idx < v->len - 1) {\n"
+    s = s + "        memmove((char *)v->data + (size_t)(idx + 1) * v->esz, (char *)v->data + (size_t)idx * v->esz, (size_t)(v->len - 1 - idx) * v->esz);\n"
+    s = s + "        memcpy((char *)v->data + (size_t)idx * v->esz, val, v->esz);\n"
+    s = s + "    }\n"
+    s = s + "}\n"
+    s = s + "static void lx_vec_sort_by_fn(lx_vec *v, lx_fn f) {\n"
+    s = s + "    if (v->len <= 1) return;\n"
+    s = s + "    char *tmp = (char *)malloc(v->esz);\n"
+    s = s + "    for (int64_t i = 1; i < v->len; i++) {\n"
+    s = s + "        memcpy(tmp, (char *)v->data + (size_t)i * v->esz, v->esz);\n"
+    s = s + "        int64_t j = i;\n"
+    s = s + "        while (j > 0) {\n"
+    s = s + "            void *pa = tmp;\n"
+    s = s + "            void *pb = (char *)v->data + (size_t)(j - 1) * v->esz;\n"
+    s = s + "            void *args[2] = { &pa, &pb };\n"
+    s = s + "            bool less = false;\n"
+    s = s + "            f.invoke(f.env, args, &less);\n"
+    s = s + "            if (!less) break;\n"
+    s = s + "            memcpy((char *)v->data + (size_t)j * v->esz, (char *)v->data + (size_t)(j - 1) * v->esz, v->esz);\n"
+    s = s + "            j--;\n"
+    s = s + "        }\n"
+    s = s + "        memcpy((char *)v->data + (size_t)j * v->esz, tmp, v->esz);\n"
+    s = s + "    }\n"
+    s = s + "    free(tmp);\n"
+    s = s + "}\n"
+    s = s + "static void lx_vec_sort_cmp_fn(lx_vec *v, lx_fn f) {\n"
+    s = s + "    if (v->len <= 1) return;\n"
+    s = s + "    char *tmp = (char *)malloc(v->esz);\n"
+    s = s + "    for (int64_t i = 1; i < v->len; i++) {\n"
+    s = s + "        memcpy(tmp, (char *)v->data + (size_t)i * v->esz, v->esz);\n"
+    s = s + "        int64_t j = i;\n"
+    s = s + "        while (j > 0) {\n"
+    s = s + "            void *pa = (char *)v->data + (size_t)(j - 1) * v->esz;\n"
+    s = s + "            void *pb = tmp;\n"
+    s = s + "            void *args[2] = { &pa, &pb };\n"
+    s = s + "            int32_t r = 0;\n"
+    s = s + "            f.invoke(f.env, args, &r);\n"
+    s = s + "            if (r <= 0) break;\n"
+    s = s + "            memcpy((char *)v->data + (size_t)j * v->esz, (char *)v->data + (size_t)(j - 1) * v->esz, v->esz);\n"
+    s = s + "            j--;\n"
+    s = s + "        }\n"
+    s = s + "        memcpy((char *)v->data + (size_t)j * v->esz, tmp, v->esz);\n"
+    s = s + "    }\n"
+    s = s + "    free(tmp);\n"
+    s = s + "}\n"
+    s = s + "static void lx_vec_sort_by_key_fn(lx_vec *v, lx_fn f, size_t ksz, int kind) {\n"
+    s = s + "    if (v->len <= 1) return;\n"
+    s = s + "    char tmp[512]; char ka[512]; char kb[512];\n"
+    s = s + "    if (ksz > 256) { tmp[0] = 0; }\n"
+    s = s + "    for (int64_t i = 1; i < v->len; i++) {\n"
+    s = s + "        memcpy(tmp, (char *)v->data + (size_t)i * v->esz, v->esz);\n"
+    s = s + "        int64_t j = i;\n"
+    s = s + "        while (j > 0) {\n"
+    s = s + "            void *pa = tmp;\n"
+    s = s + "            void *pb = (char *)v->data + (size_t)(j - 1) * v->esz;\n"
+    s = s + "            void *aa[1] = { &pa }; void *ab[1] = { &pb };\n"
+    s = s + "            f.invoke(f.env, aa, ka); f.invoke(f.env, ab, kb);\n"
+    s = s + "            if (!lx_elem_lt(ka, kb, kind)) break;\n"
+    s = s + "            memcpy((char *)v->data + (size_t)j * v->esz, (char *)v->data + (size_t)(j - 1) * v->esz, v->esz);\n"
+    s = s + "            j--;\n"
+    s = s + "        }\n"
+    s = s + "        memcpy((char *)v->data + (size_t)j * v->esz, tmp, v->esz);\n"
+    s = s + "    }\n"
+    s = s + "}\n"
+    s = s + "static void lx_vec_retain_fn(lx_vec *v, lx_fn f) {\n"
+    s = s + "    int64_t w = 0;\n"
+    s = s + "    for (int64_t i = 0; i < v->len; i++) {\n"
+    s = s + "        void *p = (char *)v->data + (size_t)i * v->esz;\n"
+    s = s + "        void *args[1] = { &p };\n"
+    s = s + "        bool keep = false;\n"
+    s = s + "        f.invoke(f.env, args, &keep);\n"
+    s = s + "        if (keep) { if (w != i) memcpy((char *)v->data + (size_t)w * v->esz, p, v->esz); w++; }\n"
+    s = s + "    }\n"
+    s = s + "    v->len = w;\n"
+    s = s + "}\n"
+    s = s + "static void lx_vec_dedup_by_key_fn(lx_vec *v, lx_fn f, size_t ksz, int kind) {\n"
+    s = s + "    if (v->len <= 1) return;\n"
+    s = s + "    char ka[512]; char kb[512];\n"
+    s = s + "    int64_t w = 1;\n"
+    s = s + "    for (int64_t i = 1; i < v->len; i++) {\n"
+    s = s + "        void *pa = (char *)v->data + (size_t)i * v->esz;\n"
+    s = s + "        void *pb = (char *)v->data + (size_t)(w - 1) * v->esz;\n"
+    s = s + "        void *aa[1] = { &pa }; void *ab[1] = { &pb };\n"
+    s = s + "        f.invoke(f.env, aa, ka); f.invoke(f.env, ab, kb);\n"
+    s = s + "        if (!lx_elem_eq(ka, kb, kind, ksz)) {\n"
+    s = s + "            if (i != w) memcpy((char *)v->data + (size_t)w * v->esz, pa, v->esz);\n"
+    s = s + "            w++;\n"
+    s = s + "        }\n"
+    s = s + "    }\n"
+    s = s + "    v->len = w;\n"
+    s = s + "}\n"
     s = s + "static void lx_vec_extend(lx_vec *v, const lx_vec *o) {\n"
     s = s + "    if (o->len <= 0) return;\n"
     s = s + "    if (v == o) { int64_t n = v->len; lx_vec_reserve(v, n * 2); memcpy((char *)v->data + (size_t)n * v->esz, v->data, (size_t)n * v->esz); v->len = n * 2; return; }\n"
@@ -926,6 +1045,393 @@ fn gen_helpers(): str {
     s = s + "    for (int64_t i = 0; i < m->keys.len; i++) { if (lx_map_keq(m, (char *)m->keys.data + (size_t)i * m->ksz, k)) return i; }\n"
     s = s + "    return -1;\n"
     s = s + "}\n"
+    s = s + "static lx_tuple *lx_tuple_new(int64_t n) {\n"
+    s = s + "    lx_tuple *t = (lx_tuple *)malloc(sizeof(lx_tuple));\n"
+    s = s + "    t->n = n;\n"
+    s = s + "    for (int i = 0; i < 8; i++) t->items[i] = NULL;\n"
+    s = s + "    return t;\n"
+    s = s + "}\n"
+    s = s + "static void lx_tuple_set(lx_tuple *t, int64_t i, const void *p, size_t n) {\n"
+    s = s + "    if (i >= 0 && i < 8) t->items[i] = lx_sh_box_copy(p, n);\n"
+    s = s + "}\n"
+    s = s + "static lx_iter lx_iter_new(lx_vec v) {\n"
+    s = s + "    lx_iter it;\n"
+    s = s + "    it.v = v;\n"
+    s = s + "    it.sp = (int64_t *)malloc(sizeof(int64_t));\n"
+    s = s + "    *(it.sp) = 0;\n"
+    s = s + "    return it;\n"
+    s = s + "}\n"
+    s = s + "static lx_iter lx_iter_from_vec(lx_vec *src) {\n"
+    s = s + "    return lx_iter_new(lx_vec_clone(src));\n"
+    s = s + "}\n"
+    s = s + "static lx_iter lx_iter_from_vec_mut(lx_vec *src) {\n"
+    s = s + "    lx_vec out = lx_vec_new(sizeof(void *));\n"
+    s = s + "    int64_t i = 0;\n"
+    s = s + "    while (i < src->len) {\n"
+    s = s + "        void *p = (char *)src->data + (size_t)i * src->esz;\n"
+    s = s + "        lx_vec_push(&out, &p);\n"
+    s = s + "        i++;\n"
+    s = s + "    }\n"
+    s = s + "    return lx_iter_new(out);\n"
+    s = s + "}\n"
+    s = s + "static lx_opt lx_iter_next(lx_iter *it) {\n"
+    s = s + "    lx_opt o;\n"
+    s = s + "    if ((*it->sp) >= it->v.len) {\n"
+    s = s + "        o.tag = 1;\n"
+    s = s + "        o.ptr = NULL;\n"
+    s = s + "        return o;\n"
+    s = s + "    }\n"
+    s = s + "    void *p = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
+    s = s + "    (*it->sp)++;\n"
+    s = s + "    o.tag = 0;\n"
+    s = s + "    o.ptr = lx_sh_box_copy(p, it->v.esz);\n"
+    s = s + "    return o;\n"
+    s = s + "}\n"
+    s = s + "static lx_opt lx_iter_peek(lx_iter *it) {\n"
+    s = s + "    lx_opt o;\n"
+    s = s + "    if ((*it->sp) >= it->v.len) {\n"
+    s = s + "        o.tag = 1;\n"
+    s = s + "        o.ptr = NULL;\n"
+    s = s + "        return o;\n"
+    s = s + "    }\n"
+    s = s + "    void *p = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
+    s = s + "    o.tag = 0;\n"
+    s = s + "    o.ptr = lx_sh_box_copy(p, it->v.esz);\n"
+    s = s + "    return o;\n"
+    s = s + "}\n"
+    s = s + "static lx_vec lx_iter_collect(lx_iter *it) {\n"
+    s = s + "    lx_vec out = lx_vec_new(it->v.esz);\n"
+    s = s + "    while ((*it->sp) < it->v.len) {\n"
+    s = s + "        void *p = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
+    s = s + "        (*it->sp)++;\n"
+    s = s + "        lx_vec_push(&out, p);\n"
+    s = s + "    }\n"
+    s = s + "    return out;\n"
+    s = s + "}\n"
+    s = s + "static lx_iter lx_iter_take(lx_iter *it, int64_t n) {\n"
+    s = s + "    lx_vec out = lx_vec_new(it->v.esz);\n"
+    s = s + "    if (n < 0) n = 0;\n"
+    s = s + "    int64_t c = 0;\n"
+    s = s + "    while ((*it->sp) < it->v.len && c < n) {\n"
+    s = s + "        void *p = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
+    s = s + "        (*it->sp)++;\n"
+    s = s + "        lx_vec_push(&out, p);\n"
+    s = s + "        c++;\n"
+    s = s + "    }\n"
+    s = s + "    return lx_iter_new(out);\n"
+    s = s + "}\n"
+    s = s + "static lx_iter lx_iter_skip(lx_iter *it, int64_t n) {\n"
+    s = s + "    if (n < 0) n = 0;\n"
+    s = s + "    while ((*it->sp) < it->v.len && n > 0) {\n"
+    s = s + "        (*it->sp)++;\n"
+    s = s + "        n--;\n"
+    s = s + "    }\n"
+    s = s + "    return *it;\n"
+    s = s + "}\n"
+    s = s + "static lx_iter lx_iter_step_by(lx_iter *it, int64_t n) {\n"
+    s = s + "    if (n < 1) n = 1;\n"
+    s = s + "    lx_vec out = lx_vec_new(it->v.esz);\n"
+    s = s + "    int64_t idx = (*it->sp);\n"
+    s = s + "    int64_t k = 0;\n"
+    s = s + "    while (idx < it->v.len) {\n"
+    s = s + "        if (k % n == 0) {\n"
+    s = s + "            void *p = (char *)it->v.data + (size_t)idx * it->v.esz;\n"
+    s = s + "            lx_vec_push(&out, p);\n"
+    s = s + "        }\n"
+    s = s + "        idx++;\n"
+    s = s + "        k++;\n"
+    s = s + "    }\n"
+    s = s + "    (*it->sp) = it->v.len;\n"
+    s = s + "    return lx_iter_new(out);\n"
+    s = s + "}\n"
+    s = s + "static lx_iter lx_iter_rev(lx_iter *it) {\n"
+    s = s + "    lx_vec out = lx_vec_new(it->v.esz);\n"
+    s = s + "    int64_t idx = it->v.len;\n"
+    s = s + "    while (idx > (*it->sp)) {\n"
+    s = s + "        idx--;\n"
+    s = s + "        void *p = (char *)it->v.data + (size_t)idx * it->v.esz;\n"
+    s = s + "        lx_vec_push(&out, p);\n"
+    s = s + "    }\n"
+    s = s + "    (*it->sp) = it->v.len;\n"
+    s = s + "    return lx_iter_new(out);\n"
+    s = s + "}\n"
+    s = s + "static lx_iter lx_iter_chain(lx_iter *a, lx_iter *b) {\n"
+    s = s + "    lx_vec out = lx_vec_new(a->v.esz);\n"
+    s = s + "    while ((*a->sp) < a->v.len) {\n"
+    s = s + "        void *p = (char *)a->v.data + (size_t)(*a->sp) * a->v.esz;\n"
+    s = s + "        (*a->sp)++;\n"
+    s = s + "        lx_vec_push(&out, p);\n"
+    s = s + "    }\n"
+    s = s + "    while ((*b->sp) < b->v.len) {\n"
+    s = s + "        void *p = (char *)b->v.data + (size_t)(*b->sp) * b->v.esz;\n"
+    s = s + "        (*b->sp)++;\n"
+    s = s + "        lx_vec_push(&out, p);\n"
+    s = s + "    }\n"
+    s = s + "    return lx_iter_new(out);\n"
+    s = s + "}\n"
+    s = s + "static lx_iter lx_iter_map(lx_iter *it, lx_fn f, size_t res_esz) {\n"
+    s = s + "    lx_vec out = lx_vec_new(res_esz);\n"
+    s = s + "    while ((*it->sp) < it->v.len) {\n"
+    s = s + "        void *ep = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
+    s = s + "        (*it->sp)++;\n"
+    s = s + "        void *args[1];\n"
+    s = s + "        args[0] = ep;\n"
+    s = s + "        void *rp = malloc(res_esz ? res_esz : 1);\n"
+    s = s + "        f.invoke(f.env, args, rp);\n"
+    s = s + "        lx_vec_push(&out, rp);\n"
+    s = s + "        free(rp);\n"
+    s = s + "    }\n"
+    s = s + "    return lx_iter_new(out);\n"
+    s = s + "}\n"
+    s = s + "static lx_iter lx_iter_filter(lx_iter *it, lx_fn f) {\n"
+    s = s + "    lx_vec out = lx_vec_new(it->v.esz);\n"
+    s = s + "    while ((*it->sp) < it->v.len) {\n"
+    s = s + "        void *ep = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
+    s = s + "        (*it->sp)++;\n"
+    s = s + "        void *args[1];\n"
+    s = s + "        args[0] = ep;\n"
+    s = s + "        bool keep = false;\n"
+    s = s + "        f.invoke(f.env, args, &keep);\n"
+    s = s + "        if (keep) lx_vec_push(&out, ep);\n"
+    s = s + "    }\n"
+    s = s + "    return lx_iter_new(out);\n"
+    s = s + "}\n"
+    s = s + "static lx_iter lx_iter_take_while(lx_iter *it, lx_fn f) {\n"
+    s = s + "    lx_vec out = lx_vec_new(it->v.esz);\n"
+    s = s + "    while ((*it->sp) < it->v.len) {\n"
+    s = s + "        void *ep = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
+    s = s + "        void *args[1];\n"
+    s = s + "        args[0] = ep;\n"
+    s = s + "        bool keep = false;\n"
+    s = s + "        f.invoke(f.env, args, &keep);\n"
+    s = s + "        if (!keep) break;\n"
+    s = s + "        (*it->sp)++;\n"
+    s = s + "        lx_vec_push(&out, ep);\n"
+    s = s + "    }\n"
+    s = s + "    return lx_iter_new(out);\n"
+    s = s + "}\n"
+    s = s + "static lx_iter lx_iter_skip_while(lx_iter *it, lx_fn f) {\n"
+    s = s + "    while ((*it->sp) < it->v.len) {\n"
+    s = s + "        void *ep = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
+    s = s + "        void *args[1];\n"
+    s = s + "        args[0] = ep;\n"
+    s = s + "        bool keep = true;\n"
+    s = s + "        f.invoke(f.env, args, &keep);\n"
+    s = s + "        if (!keep) break;\n"
+    s = s + "        (*it->sp)++;\n"
+    s = s + "    }\n"
+    s = s + "    return *it;\n"
+    s = s + "}\n"
+    s = s + "static lx_iter lx_iter_flat_map(lx_iter *it, lx_fn f, size_t out_esz) {\n"
+    s = s + "    lx_vec out = lx_vec_new(out_esz);\n"
+    s = s + "    while ((*it->sp) < it->v.len) {\n"
+    s = s + "        void *ep = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
+    s = s + "        (*it->sp)++;\n"
+    s = s + "        void *args[1];\n"
+    s = s + "        args[0] = ep;\n"
+    s = s + "        lx_iter sub;\n"
+    s = s + "        memset(&sub, 0, sizeof(sub));\n"
+    s = s + "        f.invoke(f.env, args, &sub);\n"
+    s = s + "        while ((*sub.sp) < sub.v.len) {\n"
+    s = s + "            void *sp = (char *)sub.v.data + (size_t)(*sub.sp) * sub.v.esz;\n"
+    s = s + "            (*sub.sp)++;\n"
+    s = s + "            lx_vec_push(&out, sp);\n"
+    s = s + "        }\n"
+    s = s + "    }\n"
+    s = s + "    return lx_iter_new(out);\n"
+    s = s + "}\n"
+    s = s + "static lx_iter lx_iter_flatten(lx_iter *it, size_t out_esz) {\n"
+    s = s + "    lx_vec out = lx_vec_new(out_esz);\n"
+    s = s + "    while ((*it->sp) < it->v.len) {\n"
+    s = s + "        lx_iter *sub = (lx_iter *)((char *)it->v.data + (size_t)(*it->sp) * it->v.esz);\n"
+    s = s + "        (*it->sp)++;\n"
+    s = s + "        while ((*sub->sp) < sub->v.len) {\n"
+    s = s + "            void *sp = (char *)sub->v.data + (size_t)(*sub->sp) * sub->v.esz;\n"
+    s = s + "            (*sub->sp)++;\n"
+    s = s + "            lx_vec_push(&out, sp);\n"
+    s = s + "        }\n"
+    s = s + "    }\n"
+    s = s + "    return lx_iter_new(out);\n"
+    s = s + "}\n"
+    s = s + "static lx_iter lx_iter_zip(lx_iter *a, lx_iter *b) {\n"
+    s = s + "    lx_vec out = lx_vec_new(sizeof(lx_tuple *));\n"
+    s = s + "    while ((*a->sp) < a->v.len && (*b->sp) < b->v.len) {\n"
+    s = s + "        void *ap = (char *)a->v.data + (size_t)(*a->sp) * a->v.esz;\n"
+    s = s + "        void *bp = (char *)b->v.data + (size_t)(*b->sp) * b->v.esz;\n"
+    s = s + "        (*a->sp)++;\n"
+    s = s + "        (*b->sp)++;\n"
+    s = s + "        lx_tuple *t = lx_tuple_new(2);\n"
+    s = s + "        lx_tuple_set(t, 0, ap, a->v.esz);\n"
+    s = s + "        lx_tuple_set(t, 1, bp, b->v.esz);\n"
+    s = s + "        lx_vec_push(&out, &t);\n"
+    s = s + "    }\n"
+    s = s + "    return lx_iter_new(out);\n"
+    s = s + "}\n"
+    s = s + "static lx_opt lx_iter_nth(lx_iter *it, int64_t n) {\n"
+    s = s + "    if (n < 0) {\n"
+    s = s + "        lx_opt none;\n"
+    s = s + "        none.tag = 1;\n"
+    s = s + "        none.ptr = NULL;\n"
+    s = s + "        return none;\n"
+    s = s + "    }\n"
+    s = s + "    while (n > 0 && (*it->sp) < it->v.len) {\n"
+    s = s + "        (*it->sp)++;\n"
+    s = s + "        n--;\n"
+    s = s + "    }\n"
+    s = s + "    if (n > 0) {\n"
+    s = s + "        lx_opt none;\n"
+    s = s + "        none.tag = 1;\n"
+    s = s + "        none.ptr = NULL;\n"
+    s = s + "        return none;\n"
+    s = s + "    }\n"
+    s = s + "    return lx_iter_next(it);\n"
+    s = s + "}\n"
+    s = s + "static lx_opt lx_iter_last(lx_iter *it) {\n"
+    s = s + "    lx_opt o;\n"
+    s = s + "    o.tag = 1;\n"
+    s = s + "    o.ptr = NULL;\n"
+    s = s + "    while ((*it->sp) < it->v.len) {\n"
+    s = s + "        o = lx_iter_next(it);\n"
+    s = s + "    }\n"
+    s = s + "    return o;\n"
+    s = s + "}\n"
+    s = s + "static int64_t lx_iter_count(lx_iter *it) {\n"
+    s = s + "    int64_t n = it->v.len - (*it->sp);\n"
+    s = s + "    if (n < 0) n = 0;\n"
+    s = s + "    (*it->sp) = it->v.len;\n"
+    s = s + "    return n;\n"
+    s = s + "}\n"
+    s = s + "static void lx_iter_for_each(lx_iter *it, lx_fn f) {\n"
+    s = s + "    while ((*it->sp) < it->v.len) {\n"
+    s = s + "        void *ep = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
+    s = s + "        (*it->sp)++;\n"
+    s = s + "        void *args[1];\n"
+    s = s + "        args[0] = ep;\n"
+    s = s + "        f.invoke(f.env, args, NULL);\n"
+    s = s + "    }\n"
+    s = s + "}\n"
+    s = s + "static bool lx_iter_any(lx_iter *it, lx_fn f) {\n"
+    s = s + "    while ((*it->sp) < it->v.len) {\n"
+    s = s + "        void *ep = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
+    s = s + "        (*it->sp)++;\n"
+    s = s + "        void *args[1];\n"
+    s = s + "        args[0] = ep;\n"
+    s = s + "        bool r = false;\n"
+    s = s + "        f.invoke(f.env, args, &r);\n"
+    s = s + "        if (r) return true;\n"
+    s = s + "    }\n"
+    s = s + "    return false;\n"
+    s = s + "}\n"
+    s = s + "static bool lx_iter_all(lx_iter *it, lx_fn f) {\n"
+    s = s + "    while ((*it->sp) < it->v.len) {\n"
+    s = s + "        void *ep = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
+    s = s + "        (*it->sp)++;\n"
+    s = s + "        void *args[1];\n"
+    s = s + "        args[0] = ep;\n"
+    s = s + "        bool r = true;\n"
+    s = s + "        f.invoke(f.env, args, &r);\n"
+    s = s + "        if (!r) return false;\n"
+    s = s + "    }\n"
+    s = s + "    return true;\n"
+    s = s + "}\n"
+    s = s + "static lx_opt lx_iter_find(lx_iter *it, lx_fn f) {\n"
+    s = s + "    while ((*it->sp) < it->v.len) {\n"
+    s = s + "        void *ep = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
+    s = s + "        (*it->sp)++;\n"
+    s = s + "        void *args[1];\n"
+    s = s + "        args[0] = ep;\n"
+    s = s + "        bool r = false;\n"
+    s = s + "        f.invoke(f.env, args, &r);\n"
+    s = s + "        if (r) {\n"
+    s = s + "            lx_opt o;\n"
+    s = s + "            o.tag = 0;\n"
+    s = s + "            o.ptr = lx_sh_box_copy(ep, it->v.esz);\n"
+    s = s + "            return o;\n"
+    s = s + "        }\n"
+    s = s + "    }\n"
+    s = s + "    lx_opt none;\n"
+    s = s + "    none.tag = 1;\n"
+    s = s + "    none.ptr = NULL;\n"
+    s = s + "    return none;\n"
+    s = s + "}\n"
+    s = s + "static lx_opt lx_iter_position(lx_iter *it, lx_fn f) {\n"
+    s = s + "    int64_t idx = (*it->sp);\n"
+    s = s + "    while ((*it->sp) < it->v.len) {\n"
+    s = s + "        void *ep = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
+    s = s + "        (*it->sp)++;\n"
+    s = s + "        void *args[1];\n"
+    s = s + "        args[0] = ep;\n"
+    s = s + "        bool r = false;\n"
+    s = s + "        f.invoke(f.env, args, &r);\n"
+    s = s + "        if (r) {\n"
+    s = s + "            size_t v = (size_t)((*it->sp) - 1 - idx);\n"
+    s = s + "            lx_opt o;\n"
+    s = s + "            o.tag = 0;\n"
+    s = s + "            o.ptr = lx_sh_box_copy(&v, sizeof(v));\n"
+    s = s + "            return o;\n"
+    s = s + "        }\n"
+    s = s + "    }\n"
+    s = s + "    lx_opt none;\n"
+    s = s + "    none.tag = 1;\n"
+    s = s + "    none.ptr = NULL;\n"
+    s = s + "    return none;\n"
+    s = s + "}\n"
+    s = s + "static lx_opt lx_iter_find_map(lx_iter *it, lx_fn f) {\n"
+    s = s + "    while ((*it->sp) < it->v.len) {\n"
+    s = s + "        void *ep = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
+    s = s + "        (*it->sp)++;\n"
+    s = s + "        void *args[1];\n"
+    s = s + "        args[0] = ep;\n"
+    s = s + "        lx_opt r;\n"
+    s = s + "        r.tag = 1;\n"
+    s = s + "        r.ptr = NULL;\n"
+    s = s + "        f.invoke(f.env, args, &r);\n"
+    s = s + "        if (r.tag == 0) return r;\n"
+    s = s + "    }\n"
+    s = s + "    lx_opt none;\n"
+    s = s + "    none.tag = 1;\n"
+    s = s + "    none.ptr = NULL;\n"
+    s = s + "    return none;\n"
+    s = s + "}\n"
+    s = s + "static lx_tuple *lx_iter_partition(lx_iter *it, lx_fn f, size_t esz) {\n"
+    s = s + "    lx_vec ta = lx_vec_new(esz);\n"
+    s = s + "    lx_vec tb = lx_vec_new(esz);\n"
+    s = s + "    while ((*it->sp) < it->v.len) {\n"
+    s = s + "        void *ep = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
+    s = s + "        (*it->sp)++;\n"
+    s = s + "        void *args[1];\n"
+    s = s + "        args[0] = ep;\n"
+    s = s + "        bool r = false;\n"
+    s = s + "        f.invoke(f.env, args, &r);\n"
+    s = s + "        if (r) lx_vec_push(&ta, ep);\n"
+    s = s + "        else lx_vec_push(&tb, ep);\n"
+    s = s + "    }\n"
+    s = s + "    lx_tuple *t = lx_tuple_new(2);\n"
+    s = s + "    lx_tuple_set(t, 0, &ta, sizeof(ta));\n"
+    s = s + "    lx_tuple_set(t, 1, &tb, sizeof(tb));\n"
+    s = s + "    return t;\n"
+    s = s + "}\n"
+    s = s + "static void lx_iter_fold(lx_iter *it, void *acc, lx_fn f, size_t acc_esz) {\n"
+    s = s + "    while ((*it->sp) < it->v.len) {\n"
+    s = s + "        void *ep = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
+    s = s + "        (*it->sp)++;\n"
+    s = s + "        void *args[2];\n"
+    s = s + "        args[0] = acc;\n"
+    s = s + "        args[1] = ep;\n"
+    s = s + "        void *tmp = malloc(acc_esz ? acc_esz : 1);\n"
+    s = s + "        f.invoke(f.env, args, tmp);\n"
+    s = s + "        memcpy(acc, tmp, acc_esz);\n"
+    s = s + "        free(tmp);\n"
+    s = s + "    }\n"
+    s = s + "}\n"
+    s = s + "static int lx_iter_reduce(lx_iter *it, lx_fn f, size_t esz, void *out) {\n"
+    s = s + "    if ((*it->sp) >= it->v.len) return 0;\n"
+    s = s + "    memcpy(out, (char *)it->v.data + (size_t)(*it->sp) * it->v.esz, esz);\n"
+    s = s + "    (*it->sp)++;\n"
+    s = s + "    lx_iter_fold(it, out, f, esz);\n"
+    s = s + "    return 1;\n"
+    s = s + "}\n"
+
     s = s + "static void lx_map_set(lx_map *m, const void *k, const void *v) {\n"
     s = s + "    int64_t i = lx_map_find(m, k);\n"
     s = s + "    if (i >= 0) { memcpy((char *)m->vals.data + (size_t)i * m->vsz, v, m->vsz); return; }\n"
@@ -1001,6 +1507,87 @@ fn gen_helpers(): str {
     s = s + "    return strstr(s, p) != NULL;\n"
     s = s + "}\n"
     s = s + "\n"
+    s = s + "static int64_t lx_str_index_of(const char *s, const char *p) {\n"
+    s = s + "    const char *h = strstr(s, p);\n"
+    s = s + "    if (!h) return -1;\n"
+    s = s + "    return (int64_t)(h - s);\n"
+    s = s + "}\n"
+    s = s + "static int64_t lx_str_rindex_of(const char *s, const char *p) {\n"
+    s = s + "    size_t ns = strlen(s), np = strlen(p);\n"
+    s = s + "    if (np > ns) return -1;\n"
+    s = s + "    int64_t i = (int64_t)(ns - np);\n"
+    s = s + "    while (i >= 0) {\n"
+    s = s + "        if (strncmp(s + i, p, np) == 0) return i;\n"
+    s = s + "        i--;\n"
+    s = s + "    }\n"
+    s = s + "    return -1;\n"
+    s = s + "}\n"
+    s = s + "static int64_t lx_str_count(const char *s, const char *p) {\n"
+    s = s + "    size_t np = strlen(p);\n"
+    s = s + "    if (np == 0) return 0;\n"
+    s = s + "    int64_t cnt = 0; const char *cur = s; const char *h;\n"
+    s = s + "    while ((h = strstr(cur, p)) != NULL) { cnt++; cur = h + np; }\n"
+    s = s + "    return cnt;\n"
+    s = s + "}\n"
+    s = s + "static const char *lx_str_replace_all(const char *s, const char *from, const char *to) {\n"
+    s = s + "    size_t fl = strlen(from), tl = strlen(to), sl = strlen(s);\n"
+    s = s + "    if (fl == 0) return s;\n"
+    s = s + "    int64_t cnt = 0; const char *cur = s; const char *h;\n"
+    s = s + "    while ((h = strstr(cur, from)) != NULL) { cnt++; cur = h + fl; }\n"
+    s = s + "    if (cnt == 0) return s;\n"
+    s = s + "    size_t outlen = sl;\n"
+    s = s + "    if (tl >= fl) outlen += (size_t)cnt * (tl - fl); else outlen -= (size_t)cnt * (fl - tl);\n"
+    s = s + "    char *out = (char *)malloc(outlen + 1); cur = s; char *w = out;\n"
+    s = s + "    while ((h = strstr(cur, from)) != NULL) {\n"
+    s = s + "        size_t pre = (size_t)(h - cur); memcpy(w, cur, pre); w += pre;\n"
+    s = s + "        memcpy(w, to, tl); w += tl; cur = h + fl;\n"
+    s = s + "    }\n"
+    s = s + "    size_t tail = strlen(cur); memcpy(w, cur, tail); w += tail; *w = 0;\n"
+    s = s + "    return out;\n"
+    s = s + "}\n"
+    s = s + "static lx_opt lx_str_strip_prefix(const char *s, const char *p) {\n"
+    s = s + "    lx_opt r; size_t np = strlen(p);\n"
+    s = s + "    if (strncmp(s, p, np) != 0) { r.tag = 1; r.ptr = NULL; return r; }\n"
+    s = s + "    const char *v = s + np; r.tag = 0; r.ptr = lx_sh_box_copy(&v, sizeof(const char *)); return r;\n"
+    s = s + "}\n"
+    s = s + "static lx_opt lx_str_strip_suffix(const char *s, const char *p) {\n"
+    s = s + "    lx_opt r; size_t ns = strlen(s), np = strlen(p);\n"
+    s = s + "    if (np > ns || strcmp(s + (ns - np), p) != 0) { r.tag = 1; r.ptr = NULL; return r; }\n"
+    s = s + "    char *v = (char *)malloc(ns - np + 1); if (ns > np) memcpy(v, s, ns - np); v[ns - np] = 0;\n"
+    s = s + "    r.tag = 0; r.ptr = lx_sh_box_copy(&v, sizeof(const char *)); return r;\n"
+    s = s + "}\n"
+    s = s + "static bool lx_str_is_ascii(const char *s) {\n"
+    s = s + "    const unsigned char *p = (const unsigned char *)s;\n"
+    s = s + "    while (*p) { if (*p >= 128u) return false; p++; }\n"
+    s = s + "    return true;\n"
+    s = s + "}\n"
+    s = s + "static bool lx_str_ascii_case_eq(const char *a, const char *b) {\n"
+    s = s + "    size_t na = strlen(a), nb = strlen(b);\n"
+    s = s + "    if (na != nb) return false;\n"
+    s = s + "    for (size_t i = 0; i < na; i++) {\n"
+    s = s + "        unsigned char x = (unsigned char)a[i], y = (unsigned char)b[i];\n"
+    s = s + "        if (x >= 'A' && x <= 'Z') x = (unsigned char)(x + 32);\n"
+    s = s + "        if (y >= 'A' && y <= 'Z') y = (unsigned char)(y + 32);\n"
+    s = s + "        if (x != y) return false;\n"
+    s = s + "    }\n"
+    s = s + "    return true;\n"
+    s = s + "}\n"
+    s = s + "static const char *lx_str_upper(const char *s) {\n"
+    s = s + "    size_t n = strlen(s); char *o = (char *)malloc(n + 1);\n"
+    s = s + "    for (size_t i = 0; i < n; i++) { unsigned char c = (unsigned char)s[i]; if (c >= 'a' && c <= 'z') c = (unsigned char)(c - 32); o[i] = (char)c; }\n"
+    s = s + "    o[n] = 0; return o;\n"
+    s = s + "}\n"
+    s = s + "static const char *lx_str_lower(const char *s) {\n"
+    s = s + "    size_t n = strlen(s); char *o = (char *)malloc(n + 1);\n"
+    s = s + "    for (size_t i = 0; i < n; i++) { unsigned char c = (unsigned char)s[i]; if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32); o[i] = (char)c; }\n"
+    s = s + "    o[n] = 0; return o;\n"
+    s = s + "}\n"
+    s = s + "static lx_vec lx_str_to_bytes(const char *s) {\n"
+    s = s + "    lx_vec v = lx_vec_new(sizeof(uint8_t));\n"
+    s = s + "    size_t n = strlen(s);\n"
+    s = s + "    for (size_t i = 0; i < n; i++) { uint8_t b = (uint8_t)s[i]; lx_vec_push(&v, &b); }\n"
+    s = s + "    return v;\n"
+    s = s + "}\n"
     s = s + "static const char *lx_str_trim_impl(const char *s, int start, int end) {\n"
     s = s + "    size_t lo = 0;\n"
     s = s + "    size_t hi = strlen(s);\n"
@@ -1037,12 +1624,144 @@ fn gen_helpers(): str {
     s = s + "    return out;\n"
     s = s + "}\n"
     s = s + "\n"
+    s = s + "static lx_vec lx_str_lines(const char *s) {\n"
+    s = s + "    lx_vec out = lx_vec_new(sizeof(const char *));\n"
+    s = s + "    if (s[0] == '\\0') return out;\n"
+    s = s + "    size_t n = strlen(s);\n"
+    s = s + "    size_t start = 0;\n"
+    s = s + "    size_t i = 0;\n"
+    s = s + "    while (i < n) {\n"
+    s = s + "        if (s[i] == '\\n') {\n"
+    s = s + "            size_t e = i;\n"
+    s = s + "            if (e > start && s[e - 1] == '\\r') e--;\n"
+    s = s + "            char *line = (char *)malloc(e - start + 1);\n"
+    s = s + "            memcpy(line, s + start, e - start);\n"
+    s = s + "            line[e - start] = '\\0';\n"
+    s = s + "            lx_vec_push(&out, &line);\n"
+    s = s + "            start = i + 1;\n"
+    s = s + "        }\n"
+    s = s + "        i++;\n"
+    s = s + "    }\n"
+    s = s + "    if (start < n) {\n"
+    s = s + "        size_t e = n;\n"
+    s = s + "        if (e > start && s[e - 1] == '\\r') e--;\n"
+    s = s + "        char *line = (char *)malloc(e - start + 1);\n"
+    s = s + "        memcpy(line, s + start, e - start); line[e - start] = '\\0';\n"
+    s = s + "        lx_vec_push(&out, &line);\n"
+    s = s + "    }\n"
+    s = s + "    return out;\n"
+    s = s + "}\n"
+    s = s + "static lx_vec lx_str_chars(const char *s) {\n"
+    s = s + "    lx_vec out = lx_vec_new(sizeof(uint32_t));\n"
+    s = s + "    const unsigned char *p = (const unsigned char *)s;\n"
+    s = s + "    while (*p) {\n"
+    s = s + "        uint32_t cp = 0;\n"
+    s = s + "        if (*p < 0x80) {\n"
+    s = s + "            cp = *p;\n"
+    s = s + "            p++;\n"
+    s = s + "        } else if ((*p & 0xE0) == 0xC0 && (p[1] & 0xC0) == 0x80) {\n"
+    s = s + "            cp = ((uint32_t)(p[0] & 0x1F) << 6) | (uint32_t)(p[1] & 0x3F);\n"
+    s = s + "            p += 2;\n"
+    s = s + "        } else if ((*p & 0xF0) == 0xE0 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80) {\n"
+    s = s + "            cp = ((uint32_t)(p[0] & 0x0F) << 12) | ((uint32_t)(p[1] & 0x3F) << 6) | (uint32_t)(p[2] & 0x3F);\n"
+    s = s + "            p += 3;\n"
+    s = s + "        } else if ((*p & 0xF8) == 0xF0 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80 && (p[3] & 0xC0) == 0x80) {\n"
+    s = s + "            cp = ((uint32_t)(p[0] & 0x07) << 18) | ((uint32_t)(p[1] & 0x3F) << 12) | ((uint32_t)(p[2] & 0x3F) << 6) | (uint32_t)(p[3] & 0x3F);\n"
+    s = s + "            p += 4;\n"
+    s = s + "        } else {\n"
+    s = s + "            cp = 0xFFFD;\n"
+    s = s + "            p++;\n"
+    s = s + "        }\n"
+    s = s + "        lx_vec_push(&out, &cp);\n"
+    s = s + "    }\n"
+    s = s + "    return out;\n"
+    s = s + "}\n"
+    s = s + "static lx_vec lx_str_split_whitespace(const char *s) {\n"
+    s = s + "    lx_vec out = lx_vec_new(sizeof(const char *));\n"
+    s = s + "    size_t n = strlen(s);\n"
+    s = s + "    size_t i = 0;\n"
+    s = s + "    while (i < n) {\n"
+    s = s + "        while (i < n && (s[i] == ' ' || s[i] == '\\t' || s[i] == '\\n' || s[i] == '\\r' || s[i] == '\\v' || s[i] == '\\f')) i++;\n"
+    s = s + "        if (i >= n) break;\n"
+    s = s + "        size_t st = i;\n"
+    s = s + "        while (i < n && !(s[i] == ' ' || s[i] == '\\t' || s[i] == '\\n' || s[i] == '\\r' || s[i] == '\\v' || s[i] == '\\f')) i++;\n"
+    s = s + "        char *w = (char *)malloc(i - st + 1);\n"
+    s = s + "        memcpy(w, s + st, i - st);\n"
+    s = s + "        w[i - st] = '\\0';\n"
+    s = s + "        lx_vec_push(&out, &w);\n"
+    s = s + "    }\n"
+    s = s + "    return out;\n"
+    s = s + "}\n"
+    s = s + "static lx_vec lx_map_keys(lx_map *m) {\n"
+    s = s + "    lx_vec out = lx_vec_new(m->ksz);\n"
+    s = s + "    for (int64_t i = 0; i < m->keys.len; i++) lx_vec_push(&out, (char *)m->keys.data + (size_t)i * m->ksz);\n"
+    s = s + "    return out;\n"
+    s = s + "}\n"
+    s = s + "static lx_vec lx_map_values(lx_map *m) {\n"
+    s = s + "    lx_vec out = lx_vec_new(m->vsz);\n"
+    s = s + "    for (int64_t i = 0; i < m->vals.len; i++) lx_vec_push(&out, (char *)m->vals.data + (size_t)i * m->vsz);\n"
+    s = s + "    return out;\n"
+    s = s + "}\n"
+    s = s + "static lx_vec lx_map_pairs_vec(lx_map *m, int mut_ref) {\n"
+    s = s + "    lx_vec out = lx_vec_new(sizeof(lx_tuple *));\n"
+    s = s + "    for (int64_t i = 0; i < m->keys.len; i++) {\n"
+    s = s + "        lx_tuple *t = lx_tuple_new(2);\n"
+    s = s + "        lx_tuple_set(t, 0, (char *)m->keys.data + (size_t)i * m->ksz, m->ksz);\n"
+    s = s + "        if (mut_ref) {\n"
+    s = s + "            void *vp = (char *)m->vals.data + (size_t)i * m->vsz;\n"
+    s = s + "            lx_tuple_set(t, 1, &vp, sizeof(void *));\n"
+    s = s + "        } else {\n"
+    s = s + "            lx_tuple_set(t, 1, (char *)m->vals.data + (size_t)i * m->vsz, m->vsz);\n"
+    s = s + "        }\n"
+    s = s + "        lx_vec_push(&out, &t);\n"
+    s = s + "    }\n"
+    s = s + "    return out;\n"
+    s = s + "}\n"
+    s = s + "static lx_vec lx_map_keys_sorted(lx_map *m, int kind) {\n"
+    s = s + "    lx_vec out = lx_map_keys(m);\n"
+    s = s + "    lx_vec_sort(&out, kind);\n"
+    s = s + "    return out;\n"
+    s = s + "}\n"
+    s = s + "static lx_vec lx_map_pairs_sorted(lx_map *m, int kind) {\n"
+    s = s + "    lx_vec idx = lx_vec_new(sizeof(int64_t));\n"
+    s = s + "    for (int64_t i = 0; i < m->keys.len; i++) lx_vec_push(&idx, &i);\n"
+    s = s + "    for (int64_t i = 1; i < idx.len; i++) {\n"
+    s = s + "        int64_t cur = *(int64_t *)lx_vec_at(&idx, i);\n"
+    s = s + "        int64_t j = i;\n"
+    s = s + "        while (j > 0) {\n"
+    s = s + "            int64_t prev = *(int64_t *)lx_vec_at(&idx, j - 1);\n"
+    s = s + "            const void *ka = (char *)m->keys.data + (size_t)cur * m->ksz;\n"
+    s = s + "            const void *kb = (char *)m->keys.data + (size_t)prev * m->ksz;\n"
+    s = s + "            if (!lx_elem_lt(ka, kb, kind)) break;\n"
+    s = s + "            *(int64_t *)lx_vec_at(&idx, j) = prev;\n"
+    s = s + "            j--;\n"
+    s = s + "        }\n"
+    s = s + "        *(int64_t *)lx_vec_at(&idx, j) = cur;\n"
+    s = s + "    }\n"
+    s = s + "    lx_vec out = lx_vec_new(sizeof(lx_tuple *));\n"
+    s = s + "    for (int64_t i = 0; i < idx.len; i++) {\n"
+    s = s + "        int64_t k = *(int64_t *)lx_vec_at(&idx, i);\n"
+    s = s + "        lx_tuple *t = lx_tuple_new(2);\n"
+    s = s + "        lx_tuple_set(t, 0, (char *)m->keys.data + (size_t)k * m->ksz, m->ksz);\n"
+    s = s + "        lx_tuple_set(t, 1, (char *)m->vals.data + (size_t)k * m->vsz, m->vsz);\n"
+    s = s + "        lx_vec_push(&out, &t);\n"
+    s = s + "    }\n"
+    s = s + "    return out;\n"
+    s = s + "}\n"
     s = s + "static lx_vec lx_str_split(const char *s, const char *sep) {\n"
     s = s + "    lx_vec out = lx_vec_new(sizeof(const char *));\n"
     s = s + "    size_t n = strlen(sep);\n"
     s = s + "    if (n == 0) {\n"
-    s = s + "        const char *p = strdup(s);\n"
-    s = s + "        lx_vec_push(&out, &p);\n"
+    s = s + "        char *e0 = strdup(\"\"); lx_vec_push(&out, &e0);\n"
+    s = s + "        size_t si = 0, sl = strlen(s);\n"
+    s = s + "        while (si < sl) {\n"
+    s = s + "            size_t step = 1; unsigned char c = (unsigned char)s[si];\n"
+    s = s + "            if ((c & 0xE0) == 0xC0) step = 2; else if ((c & 0xF0) == 0xE0) step = 3; else if ((c & 0xF8) == 0xF0) step = 4;\n"
+    s = s + "            if (si + step > sl) step = 1;\n"
+    s = s + "            char *part = (char *)malloc(step + 1); memcpy(part, s + si, step); part[step] = 0;\n"
+    s = s + "            lx_vec_push(&out, &part); si += step;\n"
+    s = s + "        }\n"
+    s = s + "        char *e1 = strdup(\"\"); lx_vec_push(&out, &e1);\n"
     s = s + "        return out;\n"
     s = s + "    }\n"
     s = s + "    const char *cur = s;\n"
@@ -1493,7 +2212,7 @@ fn gen_helpers(): str {
 
 fn gen_consts(ast: &Ast, sym: &Symbols): str {
     let mut out = ""
-    let mut cg = Cg { vars: Vec::new(), depth: 0, seq: 0, expected: "", fn_raise: false, fn_ret: "()", fn_raise_ty: "", defers: Vec::new(), errdefers: Vec::new(), dmarks: Vec::new(), emarks: Vec::new(), break_scopes: Vec::new(), catch_depth: 0, loop_res: Vec::new(), loop_rets: Vec::new() }
+    let mut cg = Cg { vars: Vec::new(), depth: 0, seq: 0, expected: "", fn_raise: false, fn_ret: "()", fn_raise_ty: "", defers: Vec::new(), errdefers: Vec::new(), dmarks: Vec::new(), emarks: Vec::new(), break_scopes: Vec::new(), catch_depth: 0, loop_res: Vec::new(), loop_rets: Vec::new(), closures: Vec::new() }
     let mut i: usize = 0
     while i < sym.consts.len() {
         let c = &sym.consts[i]
@@ -1509,13 +2228,68 @@ fn gen_consts(ast: &Ast, sym: &Symbols): str {
     return out
 }
 
-fn gen_prototypes(sym: &Symbols): str {
+fn gen_prototypes(ast: &Ast, sym: &Symbols): str {
     let mut out = ""
     let mut i: usize = 0
     while i < sym.funcs.len() {
         let f = &sym.funcs[i]
         if is_supported_fn(f) {
             out = out + "static " + c_type(fn_ret_ty(f)) + " " + fn_c_name(f) + "(" + param_list(f, true) + ");\n"
+            if f.owner == "" && f.name != "main" && !f.has_self {
+                out = out + "static void lx_fnv_" + fn_c_name(f) + "(void *, void **, void *);\n"
+            }
+        }
+        i += 1
+    }
+    i = 0
+    while i < ast.nodes.len() {
+        if ast.nodes[i].kind == "closure" {
+            out = out + "static void lx_cloinv_" + to_string(i as i64) + "(void *, void **, void *);\n"
+        }
+        i += 1
+    }
+    return out
+}
+
+fn gen_fn_value_defs(sym: &Symbols): str {
+    let mut out = ""
+    let mut i: usize = 0
+    while i < sym.funcs.len() {
+        let f = &sym.funcs[i]
+        if is_supported_fn(f) && f.owner == "" && f.name != "main" && !f.has_self {
+            let rty = fn_ret_ty(f)
+            let mut ps: Vec<str> = Vec::new()
+            let mut k: usize = 0
+            while k < f.params.len() {
+                let mut pt = f.params[k].ty
+                if pt == "" {
+                    pt = "i32"
+                }
+                ps.push(normalize_type(pt))
+                k += 1
+            }
+            let mut def = "static void lx_fnv_" + fn_c_name(f) + "(void *env, void **args, void *out) {\n    (void)env; (void)out;\n"
+            k = 0
+            while k < ps.len() {
+                def = def + "    " + c_type(ps[k]) + " a" + to_string(k as i64) + " = *((" + c_type(ps[k]) + "*)args[" + to_string(k as i64) + "]);\n"
+                k += 1
+            }
+            let mut call = fn_c_name(f) + "("
+            k = 0
+            while k < ps.len() {
+                if k > 0 {
+                    call = call + ", "
+                }
+                call = call + "a" + to_string(k as i64)
+                k += 1
+            }
+            call = call + ")"
+            if is_void_type(rty) {
+                def = def + "    " + call + ";\n}\n"
+            } else {
+                def = def + "    " + c_type(rty) + " r = " + call + ";\n    *(" + c_type(rty) + "*)out = r;\n}\n"
+            }
+            out = out + def
         }
         i += 1
     }
@@ -1539,7 +2313,7 @@ fn gen_fn_bodies(ast: &Ast, sym: &Symbols): str {
                 out = out + "    if (setjmp(_f.jb) == 0) {\n"
                 indent = "        "
             }
-            let mut cg = Cg { vars: Vec::new(), depth: 0, seq: 0, expected: "", fn_raise: has_raise, fn_ret: ret, fn_raise_ty: normalize_type(f.raise_ty), defers: Vec::new(), errdefers: Vec::new(), dmarks: Vec::new(), emarks: Vec::new(), break_scopes: Vec::new(), catch_depth: 0, loop_res: Vec::new(), loop_rets: Vec::new() }
+            let mut cg = Cg { vars: Vec::new(), depth: 0, seq: 0, expected: "", fn_raise: has_raise, fn_ret: ret, fn_raise_ty: normalize_type(f.raise_ty), defers: Vec::new(), errdefers: Vec::new(), dmarks: Vec::new(), emarks: Vec::new(), break_scopes: Vec::new(), catch_depth: 0, loop_res: Vec::new(), loop_rets: Vec::new(), closures: Vec::new() }
             push_params(&mut cg, f)
             let body = f.body
             cg.scope_enter()
@@ -1592,10 +2366,11 @@ fn gen_fn_bodies(ast: &Ast, sym: &Symbols): str {
                 out = out + "    }\n"
             }
             let _endsc = cg.scope_leave()
-            out = out + "}\n\n"
+            out = out + "}\n" + join_strs(cg.closures, "") + "\n"
         }
         i += 1
     }
+    out = out + gen_fn_value_defs(sym)
     return out
 }
 
@@ -1606,7 +2381,7 @@ pub fn emit_c(ast: &Ast, sym: &Symbols): str {
     let mut out = gen_helpers()
     out = out + gen_structs(sym)
     out = out + gen_consts(ast, sym)
-    out = out + gen_prototypes(sym)
+    out = out + gen_prototypes(ast, sym)
     out = out + "\n"
     out = out + gen_fn_bodies(ast, sym)
     out = out + "int main(int argc, char **argv) {\n"
@@ -1747,6 +2522,17 @@ fn set_elem_ty(t: str): str {
     return normalize_type(args[0])
 }
 
+fn struct_has_ord(sym: &Symbols, name: str): bool {
+    let mut i: usize = 0
+    while i < sym.impls.len() {
+        if sym.impls[i].target == name && sym.impls[i].trait_name == "Ord" {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
 fn sort_kind(t: str): str {
     let n = normalize_type(t)
     if n == "i8" { return "1" }
@@ -1813,12 +2599,483 @@ fn res_err_ty(t: str): str {
     return normalize_type(args[1])
 }
 
+fn iter_elem_ty(t: str): str {
+    let n = normalize_type(t)
+    if type_head(n) != "Iter" {
+        return "i32"
+    }
+    let args = type_args(n)
+    if args.len() == 0 {
+        return "i32"
+    }
+    return normalize_type(args[0])
+}
+
+fn is_scalar_printable(t: str): bool {
+    return false
+}
+
 struct PatRes {
     cond: str,
     prep: str,
 }
 
+fn fresh_cg(): Cg {
+    return Cg { vars: Vec::new(), depth: 0, seq: 0, expected: "", fn_raise: false, fn_ret: "()", fn_raise_ty: "", defers: Vec::new(), errdefers: Vec::new(), dmarks: Vec::new(), emarks: Vec::new(), break_scopes: Vec::new(), catch_depth: 0, loop_res: Vec::new(), loop_rets: Vec::new(), closures: Vec::new() }
+}
+
+fn trim_sp(s: str): str {
+    let mut a: usize = 0
+    let mut b: usize = s.len()
+    while a < b && (s[a] == 32u8 || s[a] == 9u8 || s[a] == 10u8 || s[a] == 13u8) {
+        a += 1
+    }
+    while b > a && (s[b - 1] == 32u8 || s[b - 1] == 9u8 || s[b - 1] == 10u8 || s[b - 1] == 13u8) {
+        b -= 1
+    }
+    return s[a..b]
+}
+
+fn unify_generic(pat: str, act: str, g: str): str {
+    let mut p = normalize_type(pat)
+    let mut a = normalize_type(act)
+    if p == g {
+        return a
+    }
+    if type_head(p) == "ref" && type_head(a) == "ref" {
+        p = type_inner(p)
+        a = type_inner(a)
+    }
+    if p == g {
+        return a
+    }
+    if type_head(p) != type_head(a) {
+        return ""
+    }
+    let pa = type_args(p)
+    let aa = type_args(a)
+    let mut i: usize = 0
+    while i < pa.len() && i < aa.len() {
+        let r = unify_generic(pa[i], aa[i], g)
+        if r != "" {
+            return r
+        }
+        i += 1
+    }
+    return ""
+}
+
+fn ast_has_raise(ast: &Ast, sym: &Symbols, id: i32): bool {
+    let k = nkind(ast, id)
+    if k == "raise" {
+        return true
+    }
+    if k == "call" {
+        let callee = nkid(ast, id, 0)
+        if nkind(ast, callee) == "path" {
+            let raw = path_clean(ntext(ast, callee))
+            let fi = find_free_func(sym, raw)
+            if fi >= 0 && sym.funcs[fi as usize].has_raise {
+                return true
+            }
+        }
+    }
+    let mut i: usize = 0
+    while i < nkids_len(ast, id) {
+        if ast_has_raise(ast, sym, nkid(ast, id, i)) {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+fn merge_err(a: str, b: str): str {
+    if a != "" {
+        return a
+    }
+    return b
+}
+
+fn with_err(v: Val, e: str): Val {
+    if e == "" || v.err_ty != "" {
+        return v
+    }
+    return Val { ty: v.ty, code: v.code, err_ty: e }
+}
+
+fn fn_type_params(ty: str): Vec<str> {
+    let n = normalize_type(ty)
+    let mut out: Vec<str> = Vec::new()
+    if type_head(n) != "fn" {
+        return out
+    }
+    let mut lp: i32 = -1
+    let mut i: usize = 0
+    while i < n.len() {
+        if n[i] == 40u8 {
+            lp = i as i32
+            break
+        }
+        i += 1
+    }
+    if lp < 0 {
+        return out
+    }
+    let start = lp as usize + 1
+    let mut rp: i32 = -1
+    let mut j = start
+    while j < n.len() {
+        if n[j] == 41u8 {
+            rp = j as i32
+            break
+        }
+        j += 1
+    }
+    if rp < 0 {
+        return out
+    }
+    let inner = trim_sp(n[start..rp as usize])
+    if inner == "" {
+        return out
+    }
+    let parts = split_top(inner, ",")
+    let mut k: usize = 0
+    while k < parts.len() {
+        out.push(normalize_type(parts[k]))
+        k += 1
+    }
+    return out
+}
+
+fn fn_type_ret_raw(ty: str): str {
+    let n = normalize_type(ty)
+    if type_head(n) != "fn" {
+        return ""
+    }
+    let mut i: usize = 0
+    let mut rp: usize = 0
+    while i < n.len() {
+        if n[i] == 41u8 {
+            rp = i
+            break
+        }
+        i += 1
+    }
+    if rp == 0 || rp + 1 >= n.len() || n[rp + 1] != 58u8 {
+        return ""
+    }
+    let mut e = n.len()
+    let mut j = rp + 2
+    while j + 5 < n.len() {
+        if n[j] == 32u8 && n[j + 1] == 114u8 && n[j + 2] == 97u8 && n[j + 3] == 105u8 && n[j + 4] == 115u8 && n[j + 5] == 101u8 {
+            e = j
+            break
+        }
+        j += 1
+    }
+    return normalize_type(trim_sp(n[rp + 2..e]))
+}
+
+fn fn_type_ret(ty: str): str {
+    let r = fn_type_ret_raw(ty)
+    if r == "" {
+        return "()"
+    }
+    return r
+}
+
+fn closure_param_name(ast: &Ast, pid: i32): str {
+    let mut i: usize = 0
+    while i < nkids_len(ast, pid) {
+        let c = nkid(ast, pid, i)
+        if nkind(ast, c) != "type" {
+            let n = pat_name(ast, c)
+            if n != "" {
+                return n
+            }
+        }
+        i += 1
+    }
+    return "_"
+}
+
+fn closure_param_ann(ast: &Ast, pid: i32): str {
+    let mut i: usize = 0
+    while i < nkids_len(ast, pid) {
+        let c = nkid(ast, pid, i)
+        if nkind(ast, c) == "type" {
+            return normalize_type(ntext(ast, c))
+        }
+        i += 1
+    }
+    return ""
+}
+
 impl Cg {
+
+    fn probe_closure_ret(&mut self, ast: &Ast, sym: &Symbols, id: i32): str {
+        let k = nkind(ast, id)
+        if k == "return" {
+            if nkids_len(ast, id) > 0 {
+                let v = self.gen_expr(ast, sym, nkid(ast, id, 0))
+                if v.ty != "!" && v.ty != "?" {
+                    return normalize_type(v.ty)
+                }
+            }
+            return ""
+        }
+        if k == "block" {
+            let n = nkids_len(ast, id)
+            let mut i: usize = 0
+            while i < n {
+                let c = nkid(ast, id, i)
+                let ck = nkind(ast, c)
+                if ck == "let" {
+                    let _ = self.gen_stmt(ast, sym, c)
+                    i += 1
+                    continue
+                }
+                let last = i + 1 == n
+                if last && ck != "return" && ck != "if" && ck != "match" && ck != "while" && ck != "for" && ck != "loop" && !is_stmt_kind(ck) {
+                    let v = self.gen_expr(ast, sym, c)
+                    if v.ty != "!" && v.ty != "?" {
+                        return normalize_type(v.ty)
+                    }
+                }
+                let r = self.probe_closure_ret(ast, sym, c)
+                if r != "" {
+                    return r
+                }
+                i += 1
+            }
+            return ""
+        }
+        let mut i: usize = 0
+        while i < nkids_len(ast, id) {
+            let r = self.probe_closure_ret(ast, sym, nkid(ast, id, i))
+            if r != "" {
+                return r
+            }
+            i += 1
+        }
+        return ""
+    }
+
+    fn gen_closure_with(&mut self, ast: &Ast, sym: &Symbols, id: i32, given_params: Vec<str>, ret_hint: str): Val {
+        let pnode = nkid(ast, id, 0)
+        let body_id = nkid(ast, id, 1)
+        let pn = nkids_len(ast, pnode)
+        let mut pnames: Vec<str> = Vec::new()
+        let mut ptypes: Vec<str> = Vec::new()
+        let mut i: usize = 0
+        while i < pn {
+            let pid = nkid(ast, pnode, i)
+            let nm = closure_param_name(ast, pid)
+            let mut pt = closure_param_ann(ast, pid)
+            if pt == "" && i < given_params.len() {
+                pt = normalize_type(given_params[i])
+            }
+            if pt == "" || pt == "?" {
+                pt = "i32"
+            }
+            pnames.push(nm)
+            ptypes.push(pt)
+            i += 1
+        }
+        let mut caps: Vec<CVar> = Vec::new()
+        i = 0
+        while i < self.vars.len() {
+            caps.push(CVar { name: self.vars[i].name, cname: self.vars[i].cname, ty: self.vars[i].ty, depth: self.vars[i].depth })
+            i += 1
+        }
+        let mut ret = normalize_type(ret_hint)
+        if ret == "" || ret == "?" {
+            let mut pcg = fresh_cg()
+            i = 0
+            while i < caps.len() {
+                pcg.vars.push(CVar { name: caps[i].name, cname: "lx_probe_cap", ty: caps[i].ty, depth: 0 })
+                i += 1
+            }
+            i = 0
+            while i < pnames.len() {
+                pcg.vars.push(CVar { name: pnames[i], cname: "lx_probe_arg", ty: ptypes[i], depth: 0 })
+                i += 1
+            }
+            let bt = nkind(ast, body_id)
+            let mut inferred = ""
+            if bt == "block" {
+                inferred = pcg.probe_closure_ret(ast, sym, body_id)
+            } else {
+                let pv = pcg.gen_expr(ast, sym, body_id)
+                if pv.ty != "!" && pv.ty != "?" {
+                    inferred = normalize_type(pv.ty)
+                }
+            }
+            if inferred == "" {
+                ret = "()"
+            } else {
+                ret = inferred
+            }
+        }
+        let mut ccg = fresh_cg()
+        ccg.fn_ret = ret
+        i = 0
+        while i < caps.len() {
+            let ce = "(*(" + c_type(caps[i].ty) + "*)(((void**)lx_env)[" + to_string(i as i64) + "]))"
+            ccg.vars.push(CVar { name: caps[i].name, cname: ce, ty: caps[i].ty, depth: 0 })
+            i += 1
+        }
+        let mut sig = "void *lx_env"
+        i = 0
+        while i < ptypes.len() {
+            sig = sig + ", " + c_type(ptypes[i]) + " lx_arg_" + to_string(i as i64)
+            ccg.vars.push(CVar { name: pnames[i], cname: "lx_arg_" + to_string(i as i64), ty: ptypes[i], depth: 0 })
+            i += 1
+        }
+        ccg.scope_enter()
+        let mut body_out = ""
+        let bt = nkind(ast, body_id)
+        if bt == "block" {
+            let n = nkids_len(ast, body_id)
+            let mut k: usize = 0
+            while k < n {
+                let c = nkid(ast, body_id, k)
+                let ck = nkind(ast, c)
+                let last = k + 1 == n
+                if last && !is_stmt_kind(ck) && !is_void_type(ret) {
+                    let v = ccg.gen_expr_expected(ast, sym, c, ret)
+                    let av = adapt_never(v, ret)
+                    let tname = ccg.next_tmp()
+                    let endcl = ccg.cleanup_all(false)
+                    body_out = body_out + "    " + c_type(ret) + " " + tname + " = (" + c_type(ret) + ")(" + av.code + "); " + endcl + " return " + tname + ";\n"
+                } else {
+                    let st = ccg.gen_stmt(ast, sym, c)
+                    body_out = body_out + "    " + st
+                }
+                k += 1
+            }
+        } else if is_void_type(ret) {
+            let v = ccg.gen_expr(ast, sym, body_id)
+            body_out = body_out + "    (void)(" + v.code + ");\n"
+        } else {
+            let v = ccg.gen_expr_expected(ast, sym, body_id, ret)
+            let av = adapt_never(v, ret)
+            body_out = body_out + "    return (" + c_type(ret) + ")(" + av.code + ");\n"
+        }
+        if !is_void_type(ret) {
+            body_out = body_out + "    return " + c_zero(ret) + ";\n"
+        } else {
+            body_out = body_out + "    return;\n"
+        }
+        let _endsc = ccg.scope_leave()
+        let idtxt = to_string(id as i64)
+        let mut def = "static " + c_type(ret) + " lx_clobody_" + idtxt + "(" + sig + ") {\n" + body_out + "}\n"
+        let mut inv = "static void lx_cloinv_" + idtxt + "(void *venv, void **args, void *out) {\n"
+        if pn == 0 {
+            inv = inv + "    (void)args; (void)out;\n"
+        }
+        if is_void_type(ret) {
+            inv = inv + "    lx_clobody_" + idtxt + "(venv"
+            i = 0
+            while i < pn {
+                inv = inv + ", *((" + c_type(ptypes[i]) + "*)args[" + to_string(i as i64) + "])"
+                i += 1
+            }
+            inv = inv + ");\n}\n"
+        } else {
+            inv = inv + "    " + c_type(ret) + " r = lx_clobody_" + idtxt + "(venv"
+            i = 0
+            while i < pn {
+                inv = inv + ", *((" + c_type(ptypes[i]) + "*)args[" + to_string(i as i64) + "])"
+                i += 1
+            }
+            inv = inv + ");\n    *((" + c_type(ret) + "*)out) = r;\n}\n"
+        }
+        self.closures.push(def + inv)
+        i = 0
+        while i < ccg.closures.len() {
+            self.closures.push(ccg.closures[i])
+            i += 1
+        }
+        let etmp = self.next_tmp()
+        let mut code = "({ void **" + etmp + " = (void **)malloc(sizeof(void *) * "
+        let mut ncap = caps.len()
+        if ncap == 0 {
+            ncap = 1
+        }
+        code = code + to_string(ncap as i64) + "); "
+        i = 0
+        while i < caps.len() {
+            code = code + etmp + "[" + to_string(i as i64) + "] = &(" + caps[i].cname + "); "
+            i += 1
+        }
+        code = code + "((lx_fn){" + etmp + ", lx_cloinv_" + idtxt + "}); })"
+        let mut fty = "fn(" + join_strs(ptypes, ",") + ")"
+        if ret != "" {
+            fty = fty + ":" + ret
+        }
+        if ast_has_raise(ast, sym, body_id) {
+            return new_err_val(fty, code, "str")
+        }
+        return new_val(fty, code)
+    }
+
+    fn gen_closure(&mut self, ast: &Ast, sym: &Symbols, id: i32, expected_ty: str): Val {
+        let fty = normalize_type(expected_ty)
+        let mut gp: Vec<str> = Vec::new()
+        let mut rh = ""
+        if type_head(fty) == "fn" {
+            gp = fn_type_params(fty)
+            let rr = fn_type_ret_raw(fty)
+            if rr != "" {
+                rh = rr
+            } else {
+                rh = "()"
+            }
+        }
+        return self.gen_closure_with(ast, sym, id, gp, rh)
+    }
+
+    fn gen_fn_value_call(&mut self, ast: &Ast, sym: &Symbols, id: i32, fv: Val): Val {
+        let fty = fv.ty
+        let params = fn_type_params(fty)
+        let ret = fn_type_ret(fty)
+        let ftmp = self.next_tmp()
+        let mut argc = nkids_len(ast, id) - 1
+        let mut code = "({ lx_fn " + ftmp + " = (" + fv.code + "); "
+        let mut temps: Vec<str> = Vec::new()
+        let mut i: usize = 0
+        while i < argc {
+            let mut et = ""
+            if i < params.len() {
+                et = params[i]
+            }
+            let av = self.gen_expr_expected(ast, sym, nkid(ast, id, i + 1), et)
+            let tn = self.next_tmp()
+            code = code + c_type(av.ty) + " " + tn + " = (" + av.code + "); "
+            temps.push(tn)
+            i += 1
+        }
+        let mut an: i64 = 1
+        if argc > 0 {
+            an = argc as i64
+        }
+        code = code + "void *" + ftmp + "_args[" + to_string(an) + "]; "
+        i = 0
+        while i < temps.len() {
+            code = code + ftmp + "_args[" + to_string(i as i64) + "] = &(" + temps[i] + "); "
+            i += 1
+        }
+        if is_void_type(ret) {
+            code = code + ftmp + ".invoke(" + ftmp + ".env, " + ftmp + "_args, NULL); (void)0; })"
+            return new_val("()", code)
+        }
+        let rtmp = self.next_tmp()
+        code = code + c_type(ret) + " " + rtmp + " = " + c_zero(ret) + "; " + ftmp + ".invoke(" + ftmp + ".env, " + ftmp + "_args, &" + rtmp + "); " + rtmp + "; })"
+        return new_val(ret, code)
+    }
+
     fn gen_expr_expected(&mut self, ast: &Ast, sym: &Symbols, id: i32, expected: str): Val {
         let old = self.expected
         self.expected = normalize_type(expected)
@@ -1852,12 +3109,43 @@ impl Cg {
         if ci >= 0 {
             return const_val(sym, ci as usize)
         }
+        let fidx = find_free_func(sym, last_seg(raw))
+        if fidx >= 0 {
+            let f = &sym.funcs[fidx as usize]
+            let mut ps: Vec<str> = Vec::new()
+            let mut pi: usize = 0
+            let mut has_self_p = false
+            while pi < f.params.len() {
+                if f.params[pi].is_self {
+                    has_self_p = true
+                } else {
+                    let mut pt = f.params[pi].ty
+                    if pt == "" { pt = "i32" }
+                    ps.push(normalize_type(pt))
+                }
+                pi += 1
+            }
+            if !has_self_p && !f.has_self {
+                let rty = fn_ret_ty(f)
+                let mut fty = "fn(" + join_strs(ps, ",") + "):" + rty
+                return new_val(fty, "((lx_fn){NULL, lx_fnv_" + fn_c_name(f) + "})")
+            }
+        }
         if raw == "None" {
             let mut ty = "Option<i32>"
             if type_head(self.expected) == "Option" {
                 ty = self.expected
             }
             return new_val(ty, "((lx_opt){1, NULL})")
+        }
+        if raw.ends_with("Ordering::Less") {
+            return new_val("Ordering", "(-1)")
+        }
+        if raw.ends_with("Ordering::Equal") {
+            return new_val("Ordering", "0")
+        }
+        if raw.ends_with("Ordering::Greater") {
+            return new_val("Ordering", "1")
         }
         if has_sep_path(raw) {
             let mut pos: i32 = -1
@@ -2009,7 +3297,22 @@ impl Cg {
         let op = ntext(ast, id)
         let inner = self.gen_expr(ast, sym, nkid(ast, id, 0))
         if op == "&" || op == "&mut" {
-            return new_val("&" + inner.ty, "(&(" + inner.code + "))")
+            let ik = nkind(ast, nkid(ast, id, 0))
+            let mut place = ik == "path" || ik == "field" || ik == "index"
+            if ik == "index" {
+                let ixid = nkid(ast, nkid(ast, id, 0), 1)
+                if nkind(ast, ixid) == "range" {
+                    place = false
+                }
+            }
+            if ik == "unary" && ntext(ast, nkid(ast, id, 0)) == "*" {
+                place = true
+            }
+            if place {
+                return new_val("&" + inner.ty, "(&(" + inner.code + "))")
+            }
+            let pt = self.next_tmp()
+            return new_val("&" + inner.ty, "({ " + c_type(inner.ty) + " *" + pt + " = (" + c_type(inner.ty) + "*)malloc(sizeof(" + c_type(inner.ty) + ")); *" + pt + " = (" + inner.code + "); " + pt + "; })")
         }
         if op == "*" {
             let head = type_head(inner.ty)
@@ -2039,6 +3342,26 @@ impl Cg {
             base_ty = type_inner(base.ty)
         }
         let owner = type_head(base_ty)
+        if owner == "tuple" {
+            let args = type_args(base_ty)
+            let mut fi: usize = 0
+            let mut ok = true
+            let mut k: usize = 0
+            while k < field.len() {
+                let b = field[k]
+                if b < 48u8 || b > 57u8 {
+                    ok = false
+                    break
+                }
+                fi = fi * 10 + (b - 48u8) as usize
+                k += 1
+            }
+            if ok && fi < args.len() {
+                ty = normalize_type(args[fi])
+                let tbase = base.code
+                return new_val(ty, "(*((" + c_type(ty) + "*)((" + tbase + ")->items[" + to_string(fi as i64) + "])))")
+            }
+        }
         let si = find_struct(sym, owner)
         if si >= 0 {
             let fi = find_field(&sym.structs[si as usize], field)
@@ -2260,6 +3583,11 @@ impl Cg {
             let mut fb = self.gen_expr_expected(ast, sym, fb_id, vt)
             self.depth -= 1
             self.pop_vars_to(saved)
+            if type_head(fb.ty) == "ref" || type_head(fb.ty) == "ptr" {
+                if type_inner(fb.ty) == normalize_type(vt) {
+                    fb = new_val(vt, "(*(" + fb.code + "))")
+                }
+            }
             fb = adapt_never(fb, vt)
             let tmp = self.next_tmp()
             let btmp = self.next_tmp()
@@ -2292,6 +3620,11 @@ impl Cg {
             panic("codegen: only direct function calls are supported")
         }
         let raw = path_clean(ntext(ast, callee))
+        let vfn_i = self.lookup(raw)
+        if vfn_i >= 0 && (type_head(self.vars[vfn_i as usize].ty) == "fn" || self.vars[vfn_i as usize].ty.contains("fn(")) {
+            let fv = self.gen_path(ast, sym, callee)
+            return self.gen_fn_value_call(ast, sym, id, fv)
+        }
         if raw == "utc_iso" {
             let a = self.gen_expr_expected(ast, sym, nkid(ast, id, 1), "i64")
             return new_val("str", "lx_utc_iso((int64_t)(" + a.code + "))")
@@ -2437,7 +3770,16 @@ impl Cg {
             if nkids_len(ast, id) < 2 {
                 panic("codegen: Some expects argument")
             }
-            let v = self.gen_expr(ast, sym, nkid(ast, id, 1))
+            let mut ety = ""
+            if type_head(self.expected) == "Option" {
+                ety = opt_elem_ty(self.expected)
+            } else if type_head(self.expected) == "ref" || type_head(self.expected) == "ptr" {
+                let inner = type_inner(self.expected)
+                if type_head(inner) == "Option" {
+                    ety = opt_elem_ty(inner)
+                }
+            }
+            let v = self.gen_expr_expected(ast, sym, nkid(ast, id, 1), ety)
             let et = normalize_type(v.ty)
             let tmp = self.next_tmp()
             let code = "({ " + c_type(et) + " " + tmp + " = (" + v.code + "); lx_opt _o; _o.tag = 0; _o.ptr = lx_sh_box_copy(&" + tmp + ", sizeof(" + c_type(et) + ")); _o; })"
@@ -2542,7 +3884,25 @@ impl Cg {
 
     fn gen_user_call(&mut self, ast: &Ast, sym: &Symbols, id: i32, fn_idx: i32, method_self_done: bool): Val {
         let f = &sym.funcs[fn_idx as usize]
-        let ret = fn_ret_ty(f)
+        if !method_self_done && f.name == "take" && f.generics.len() == 1 && f.params.len() == 1 && nkids_len(ast, id) == 2 {
+            let av = self.gen_expr(ast, sym, nkid(ast, id, 1))
+            let mut at = normalize_type(av.ty)
+            if type_head(at) == "ref" || type_head(at) == "ptr" {
+                at = type_inner(at)
+            }
+            let mut inner = ""
+            let ta = type_args(at)
+            if ta.len() > 0 {
+                inner = ta[0]
+            }
+            let mut code = "({ " + c_type(av.ty) + " _tk_slot = (" + av.code + "); lx_opt _tk_old = *_tk_slot; *_tk_slot = (lx_opt){1, NULL}; _tk_old; })"
+            let mut rty = "Option<" + inner + ">"
+            if inner == "" {
+                rty = "Option<i32>"
+            }
+            return new_val(rty, code)
+        }
+        let mut ret = fn_ret_ty(f)
         let mut out = fn_c_name(f) + "("
         let mut first: usize = 0
         let mut ai: usize = 1
@@ -2550,19 +3910,54 @@ impl Cg {
         if method_self_done {
             pi = 1
         }
-        while ai < nkids_len(ast, id) {
-            if first > 0 {
-                out = out + ", "
+        if f.generics.len() > 0 && !method_self_done {
+            let mut avals: Vec<Val> = Vec::new()
+            let mut pidx: Vec<usize> = Vec::new()
+            while ai < nkids_len(ast, id) {
+                if first > 0 {
+                    out = out + ", "
+                }
+                let av = self.gen_expr(ast, sym, nkid(ast, id, ai))
+                out = out + av.code
+                avals.push(Val { code: av.code, ty: av.ty, err_ty: av.err_ty })
+                pidx.push(pi)
+                first += 1
+                ai += 1
+                pi += 1
             }
-            let mut expected = ""
-            if pi < f.params.len() {
-                expected = f.params[pi].ty
+            let mut infos: Vec<str> = Vec::new()
+            let mut gi: usize = 0
+            while gi < f.generics.len() {
+                let g = f.generics[gi]
+                let mut found = ""
+                let mut k: usize = 0
+                while k < avals.len() && k < pidx.len() {
+                    if pidx[k] < f.params.len() && found == "" {
+                        found = unify_generic(f.params[pidx[k]].ty, avals[k].ty, g)
+                    }
+                    k += 1
+                }
+                infos.push(found)
+                gi += 1
             }
-            let av = self.gen_expr_expected(ast, sym, nkid(ast, id, ai), expected)
-            out = out + av.code
-            first += 1
-            ai += 1
-            pi += 1
+            if f.has_ret && f.ret != "" && f.ret != "()" {
+                ret = normalize_type(subst_type(normalize_type(f.ret), &f.generics, &infos))
+            }
+        } else {
+            while ai < nkids_len(ast, id) {
+                if first > 0 {
+                    out = out + ", "
+                }
+                let mut expected = ""
+                if pi < f.params.len() {
+                    expected = f.params[pi].ty
+                }
+                let av = self.gen_expr_expected(ast, sym, nkid(ast, id, ai), expected)
+                out = out + av.code
+                first += 1
+                ai += 1
+                pi += 1
+            }
         }
         out = out + ")"
         if f.has_raise {
@@ -2623,7 +4018,7 @@ impl Cg {
             return "printf(\"%s" + nl + "\", (" + v.code + ") ? \"true\" : \"false\")"
         }
         if ty == "char" {
-            return "printf(\"%c" + nl + "\", (int)(" + v.code + "))"
+            return "({ lx_print_char((uint32_t)(" + v.code + ")); printf(\"" + nl + "\"); })"
         }
         if ty == "f32" || ty == "f64" {
             return "printf(\"%g" + nl + "\", (double)(" + v.code + "))"
@@ -2663,8 +4058,295 @@ impl Cg {
         return new_val("()", "({ " + body + "(void)0; })")
     }
 
+    fn gen_callback_arg(&mut self, ast: &Ast, sym: &Symbols, arg_id: i32, param_tys: Vec<str>, ret_hint: str): Val {
+        if nkind(ast, arg_id) == "closure" {
+            return self.gen_closure_with(ast, sym, arg_id, param_tys, ret_hint)
+        }
+        let mut fty = "fn(" + join_strs(param_tys, ",") + ")"
+        if ret_hint != "" {
+            fty = fty + ":" + ret_hint
+        }
+        let v = self.gen_expr_expected(ast, sym, arg_id, fty)
+        if nkind(ast, arg_id) == "path" {
+            let raw = path_clean(ntext(ast, arg_id))
+            let fi = find_free_func(sym, raw)
+            if fi >= 0 && sym.funcs[fi as usize].has_raise {
+                return new_err_val(v.ty, v.code, sym.funcs[fi as usize].raise_ty)
+            }
+        }
+        return v
+    }
+
+    fn gen_iter_method(&mut self, ast: &Ast, sym: &Symbols, id: i32, recv: Val, recv_ptr: bool, base_ty: str): Val {
+        let mname = ntext(ast, id)
+        let elem = iter_elem_ty(base_ty)
+        let recv_err = recv.err_ty
+        let rk = nkind(ast, nkid(ast, id, 0))
+        let lval = rk == "path" || rk == "field" || rk == "index"
+        let mut itp = ""
+        let mut pre = ""
+        if recv_ptr {
+            itp = "(" + recv.code + ")"
+        } else if lval {
+            itp = "&(" + recv.code + ")"
+        } else {
+            let tn = self.next_tmp()
+            pre = "lx_iter " + tn + " = (" + recv.code + "); "
+            itp = "&" + tn
+        }
+        if mname == "next" {
+            return with_err(new_val("Option<" + elem + ">", "({ " + pre + "lx_iter_next(" + itp + "); })"), recv_err)
+        }
+        if mname == "peek" {
+            return with_err(new_val("Option<" + elem + ">", "({ " + pre + "lx_iter_peek(" + itp + "); })"), recv_err)
+        }
+        if mname == "peekable" {
+            return new_val(base_ty, recv.code)
+        }
+        if mname == "len" {
+            return new_val("usize", "({ " + pre + "((size_t)((" + itp + ")->v.len - *(" + itp + ")->sp)); })")
+        }
+        if mname == "is_empty" {
+            return new_val("bool", "({ " + pre + "(((" + itp + ")->v.len - *(" + itp + ")->sp) <= 0); })")
+        }
+        if mname == "collect" {
+            return with_err(new_val("Vec<" + elem + ">", "({ " + pre + "lx_iter_collect(" + itp + "); })"), recv_err)
+        }
+        if mname == "count" {
+            return with_err(new_val("usize", "({ " + pre + "((size_t)lx_iter_count(" + itp + ")); })"), recv_err)
+        }
+        if mname == "take" || mname == "skip" || mname == "step_by" {
+            let av = self.gen_expr(ast, sym, nkid(ast, id, 1))
+            let nt = self.next_tmp()
+            let fnc = "lx_iter_" + mname
+            return with_err(new_val(base_ty, "({ " + pre + "int64_t " + nt + " = (int64_t)(" + av.code + "); " + fnc + "(" + itp + ", " + nt + "); })"), recv_err)
+        }
+        if mname == "rev" {
+            return with_err(new_val(base_ty, "({ " + pre + "lx_iter_rev(" + itp + "); })"), recv_err)
+        }
+        if mname == "chain" {
+            let ov = self.gen_expr(ast, sym, nkid(ast, id, 1))
+            let mut oty = ov.ty
+            if type_head(oty) == "ref" || type_head(oty) == "ptr" {
+                oty = type_inner(oty)
+            }
+            let ot = self.next_tmp()
+            return with_err(new_val("Iter<" + elem + ">", "({ " + pre + "lx_iter " + ot + " = (" + ov.code + "); lx_iter_chain(" + itp + ", &" + ot + "); })"), merge_err(recv_err, ov.err_ty))
+        }
+        if mname == "zip" {
+            let ov = self.gen_expr(ast, sym, nkid(ast, id, 1))
+            let mut oty = ov.ty
+            if type_head(oty) == "ref" || type_head(oty) == "ptr" {
+                oty = type_inner(oty)
+            }
+            let oe = iter_elem_ty(oty)
+            let ot = self.next_tmp()
+            let rty = "Iter<(" + elem + "," + oe + ")>"
+            return with_err(new_val(rty, "({ " + pre + "lx_iter " + ot + " = (" + ov.code + "); lx_iter_zip(" + itp + ", &" + ot + "); })"), merge_err(recv_err, ov.err_ty))
+        }
+        if mname == "map" {
+            let mut pts: Vec<str> = Vec::new()
+            pts.push(elem)
+            let fv = self.gen_callback_arg(ast, sym, nkid(ast, id, 1), pts, "")
+            let mut rt = fn_type_ret(fv.ty)
+            if rt == "" || rt == "?" || rt == "!" {
+                rt = "()"
+            }
+            let ft = self.next_tmp()
+            let code = "({ " + pre + "lx_fn " + ft + " = (" + fv.code + "); lx_iter_map(" + itp + ", " + ft + ", sizeof(" + c_type(rt) + ")); })"
+            return with_err(new_val("Iter<" + rt + ">", code), merge_err(recv_err, fv.err_ty))
+        }
+        if mname == "filter" || mname == "take_while" || mname == "skip_while" {
+            let mut pts: Vec<str> = Vec::new()
+            pts.push(elem)
+            let fv = self.gen_callback_arg(ast, sym, nkid(ast, id, 1), pts, "bool")
+            let ft = self.next_tmp()
+            let fnc = "lx_iter_" + mname
+            let code = "({ " + pre + "lx_fn " + ft + " = (" + fv.code + "); " + fnc + "(" + itp + ", " + ft + "); })"
+            return with_err(new_val(base_ty, code), merge_err(recv_err, fv.err_ty))
+        }
+        if mname == "flat_map" {
+            let mut pts: Vec<str> = Vec::new()
+            pts.push(elem)
+            let fv = self.gen_callback_arg(ast, sym, nkid(ast, id, 1), pts, "")
+            let rt = fn_type_ret(fv.ty)
+            let mut u = iter_elem_ty(rt)
+            if type_head(normalize_type(rt)) != "Iter" {
+                u = "i32"
+            }
+            let ft = self.next_tmp()
+            let code = "({ " + pre + "lx_fn " + ft + " = (" + fv.code + "); lx_iter_flat_map(" + itp + ", " + ft + ", sizeof(" + c_type(u) + ")); })"
+            return with_err(new_val("Iter<" + u + ">", code), merge_err(recv_err, fv.err_ty))
+        }
+        if mname == "flatten" {
+            let u = iter_elem_ty(elem)
+            let code = "({ " + pre + "lx_iter_flatten(" + itp + ", sizeof(" + c_type(u) + ")); })"
+            return with_err(new_val("Iter<" + u + ">", code), recv_err)
+        }
+        if mname == "fold" || mname == "reduce" {
+            let mut acc_ty = elem
+            let mut init_code = ""
+            let mut init_tmp = ""
+            let carg: i32 = if mname == "fold" {
+                let iv = self.gen_expr(ast, sym, nkid(ast, id, 1))
+                acc_ty = iv.ty
+                init_tmp = self.next_tmp()
+                init_code = c_type(acc_ty) + " " + init_tmp + " = (" + iv.code + "); "
+                nkid(ast, id, 2)
+            } else {
+                nkid(ast, id, 1)
+            }
+            let mut pts: Vec<str> = Vec::new()
+            if mname == "fold" {
+                pts.push(acc_ty)
+                pts.push(elem)
+            } else {
+                pts.push(elem)
+                pts.push(elem)
+            }
+            let fv = self.gen_callback_arg(ast, sym, carg, pts, acc_ty)
+            let ft = self.next_tmp()
+            let mut code = "({ " + pre + init_code + "lx_fn " + ft + " = (" + fv.code + "); "
+            if mname == "fold" {
+                code = code + "lx_iter_fold(" + itp + ", &" + init_tmp + ", " + ft + ", sizeof(" + c_type(acc_ty) + ")); " + init_tmp + "; })"
+                return with_err(new_val(acc_ty, code), merge_err(recv_err, fv.err_ty))
+            }
+            let ot = self.next_tmp()
+            code = code + c_type(elem) + " " + ot + " = " + c_zero(elem) + "; int _ok = lx_iter_reduce(" + itp + ", " + ft + ", sizeof(" + c_type(elem) + "), &" + ot + "); lx_opt _ro; if (_ok) { _ro.tag = 0; _ro.ptr = lx_sh_box_copy(&" + ot + ", sizeof(" + c_type(elem) + ")); } else { _ro.tag = 1; _ro.ptr = NULL; } _ro; })"
+            return with_err(new_val("Option<" + elem + ">", code), merge_err(recv_err, fv.err_ty))
+        }
+        if mname == "for_each" || mname == "any" || mname == "all" || mname == "find" || mname == "position" {
+            let mut pts: Vec<str> = Vec::new()
+            pts.push(elem)
+            let mut rh = "bool"
+            if mname == "for_each" {
+                rh = "()"
+            }
+            let fv = self.gen_callback_arg(ast, sym, nkid(ast, id, 1), pts, rh)
+            let ft = self.next_tmp()
+            let mut code = "({ " + pre + "lx_fn " + ft + " = (" + fv.code + "); "
+            if mname == "for_each" {
+                code = code + "lx_iter_for_each(" + itp + ", " + ft + "); (void)0; })"
+                return with_err(new_val("()", code), merge_err(recv_err, fv.err_ty))
+            }
+            if mname == "any" {
+                code = code + "lx_iter_any(" + itp + ", " + ft + "); })"
+                return with_err(new_val("bool", code), merge_err(recv_err, fv.err_ty))
+            }
+            if mname == "all" {
+                code = code + "lx_iter_all(" + itp + ", " + ft + "); })"
+                return with_err(new_val("bool", code), merge_err(recv_err, fv.err_ty))
+            }
+            if mname == "find" {
+                code = code + "lx_iter_find(" + itp + ", " + ft + "); })"
+                return with_err(new_val("Option<" + elem + ">", code), merge_err(recv_err, fv.err_ty))
+            }
+            code = code + "lx_iter_position(" + itp + ", " + ft + "); })"
+            return with_err(new_val("Option<usize>", code), merge_err(recv_err, fv.err_ty))
+        }
+        if mname == "find_map" {
+            let mut pts: Vec<str> = Vec::new()
+            pts.push(elem)
+            let fv = self.gen_callback_arg(ast, sym, nkid(ast, id, 1), pts, "")
+            let ft = self.next_tmp()
+            let mut rty = fn_type_ret(fv.ty)
+            if type_head(normalize_type(rty)) != "Option" {
+                rty = "Option<" + elem + ">"
+            }
+            let code = "({ " + pre + "lx_fn " + ft + " = (" + fv.code + "); lx_iter_find_map(" + itp + ", " + ft + "); })"
+            return with_err(new_val(rty, code), merge_err(recv_err, fv.err_ty))
+        }
+        if mname == "partition" {
+            let mut pts: Vec<str> = Vec::new()
+            pts.push(elem)
+            let fv = self.gen_callback_arg(ast, sym, nkid(ast, id, 1), pts, "bool")
+            let ft = self.next_tmp()
+            let rty = "(Vec<" + elem + ">,Vec<" + elem + ">)"
+            let code = "({ " + pre + "lx_fn " + ft + " = (" + fv.code + "); lx_iter_partition(" + itp + ", " + ft + ", sizeof(" + c_type(elem) + ")); })"
+            return with_err(new_val(rty, code), merge_err(recv_err, fv.err_ty))
+        }
+        if mname == "nth" {
+            let a = self.gen_expr(ast, sym, nkid(ast, id, 1))
+            return with_err(new_val("Option<" + elem + ">", "({ " + pre + "lx_iter_nth(" + itp + ", (int64_t)(" + a.code + ")); })"), recv_err)
+        }
+        if mname == "last" {
+            return with_err(new_val("Option<" + elem + ">", "({ " + pre + "lx_iter_last(" + itp + "); })"), recv_err)
+        }
+        if mname == "sum" || mname == "product" {
+            let is_f = is_float_name(elem)
+            let ct = c_type(elem)
+            let acc_t = self.next_tmp()
+            let ctacc = if is_f { "double" } else { "int64_t" }
+            let mut init = "0"
+            if mname == "product" {
+                init = "1"
+            }
+            let mut code = "({ " + pre + ctacc + " " + acc_t + " = " + init + "; while (*(" + itp + ")->sp < (" + itp + ")->v.len) { void *ep = (char *)(" + itp + ")->v.data + (size_t)*(" + itp + ")->sp * (" + itp + ")->v.esz; "
+            if mname == "sum" {
+                code = code + acc_t + " = " + acc_t + " + (" + ctacc + ")(*(" + ct + "*)ep); "
+            } else {
+                code = code + acc_t + " = " + acc_t + " * (" + ctacc + ")(*(" + ct + "*)ep); "
+            }
+            code = code + "(*(" + itp + ")->sp)++; } (" + ct + ")" + acc_t + "; })"
+            return with_err(new_val(elem, code), recv_err)
+        }
+        if mname == "min" || mname == "max" {
+            let ct = c_type(elem)
+            let kind = sort_kind(elem)
+            let bt = self.next_tmp()
+            let mut cmp = "lx_elem_lt(ep, &" + bt + ", " + kind + ")"
+            if mname == "max" {
+                cmp = "lx_elem_lt(&" + bt + ", ep, " + kind + ")"
+            }
+            let code = "({ " + pre + ct + " " + bt + " = " + c_zero(elem) + "; int _found = 0; while (*(" + itp + ")->sp < (" + itp + ")->v.len) { void *ep = (char *)(" + itp + ")->v.data + (size_t)*(" + itp + ")->sp * (" + itp + ")->v.esz; if (!_found || " + cmp + ") { " + bt + " = *(" + ct + "*)ep; _found = 1; } (*(" + itp + ")->sp)++; } lx_opt _mo; if (_found) { _mo.tag = 0; _mo.ptr = lx_sh_box_copy(&" + bt + ", sizeof(" + ct + ")); } else { _mo.tag = 1; _mo.ptr = NULL; } _mo; })"
+            return with_err(new_val("Option<" + elem + ">", code), recv_err)
+        }
+        panic("codegen: unknown Iter method " + mname)
+    }
+
+    fn gen_cmp_expr(&mut self, sym: &Symbols, ty: str, lp: str, rp: str): str {
+        let n = normalize_type(ty)
+        let ct = c_type(n)
+        let lv = "(*(" + ct + "*)(" + lp + "))"
+        let rv = "(*(" + ct + "*)(" + rp + "))"
+        if n == "str" {
+            return "lx_cmp_str(" + lv + ", " + rv + ")"
+        }
+        if n == "f32" || n == "f64" {
+            return "lx_cmp_f64((double)(" + lv + "), (double)(" + rv + "))"
+        }
+        if n == "u8" || n == "u16" || n == "u32" || n == "u64" || n == "usize" {
+            return "lx_cmp_u64((uint64_t)(" + lv + "), (uint64_t)(" + rv + "))"
+        }
+        if is_int_name(n) || n == "char" || n == "bool" {
+            return "lx_cmp_i64((int64_t)(" + lv + "), (int64_t)(" + rv + "))"
+        }
+        let si = find_struct(sym, type_head(n))
+        if si >= 0 {
+            let sd = &sym.structs[si as usize]
+            if sd.is_enum {
+                return "memcmp((const void*)(" + lp + "), (const void*)(" + rp + "), sizeof(" + ct + "))"
+            }
+            let acc = self.next_tmp()
+            let mut code = "({ int " + acc + " = 0; "
+            let mut i: usize = 0
+            while i < sd.fields.len() {
+                let fd = &sd.fields[i]
+                let fnm = sanitize_name(fd.name)
+                let fl = "&(((" + ct + "*)(" + lp + "))->" + fnm + ")"
+                let fr = "&(((" + ct + "*)(" + rp + "))->" + fnm + ")"
+                let fe = self.gen_cmp_expr(sym, fd.ty, fl, fr)
+                code = code + "if (" + acc + " == 0) { " + acc + " = " + fe + "; } "
+                i += 1
+            }
+            code = code + acc + "; })"
+            return code
+        }
+        return "memcmp((const void*)(" + lp + "), (const void*)(" + rp + "), sizeof(" + ct + "))"
+    }
+
     fn gen_method_call(&mut self, ast: &Ast, sym: &Symbols, id: i32): Val {
-        let recv = self.gen_expr(ast, sym, nkid(ast, id, 0))
+        let mut recv = self.gen_expr(ast, sym, nkid(ast, id, 0))
         let mname = ntext(ast, id)
         let mut base_ty = recv.ty
         let mut recv_ptr = false
@@ -2673,6 +4355,74 @@ impl Cg {
             base_ty = type_inner(base_ty)
         }
         let owner = type_head(base_ty)
+        if owner == "str" && recv_ptr {
+            recv.code = "(*(" + recv.code + "))"
+            recv_ptr = false
+        }
+        if mname == "cmp" && (owner == "str" || is_int_name(owner) || is_float_name(owner) || owner == "char" || owner == "bool" || struct_has_ord(sym, owner)) {
+            let res = self.next_tmp()
+            let rt = self.next_tmp()
+            let mut code = "({ int32_t " + res + " = 0; "
+            let mut lp = "&" + rt
+            if recv_ptr {
+                lp = "(" + recv.code + ")"
+            } else {
+                code = code + c_type(base_ty) + " " + rt + " = (" + recv.code + "); "
+                lp = "&" + rt
+            }
+            let av = self.gen_expr(ast, sym, nkid(ast, id, 1))
+            let mut at = av.ty
+            if type_head(at) == "ref" || type_head(at) == "ptr" {
+                at = type_inner(at)
+            }
+            let mut rp = ""
+            if type_head(av.ty) == "ref" || type_head(av.ty) == "ptr" {
+                rp = "(" + av.code + ")"
+            } else {
+                let atmp = self.next_tmp()
+                code = code + c_type(base_ty) + " " + atmp + " = (" + av.code + "); "
+                rp = "&" + atmp
+            }
+            let ce = self.gen_cmp_expr(sym, base_ty, lp, rp)
+            code = code + res + " = " + ce + "; " + res + "; })"
+            return new_val("Ordering", code)
+        }
+        if owner == "Ordering" {
+            if mname == "is_lt" {
+                return new_val("bool", "((" + recv.code + ") < 0)")
+            }
+            if mname == "is_eq" {
+                return new_val("bool", "((" + recv.code + ") == 0)")
+            }
+            if mname == "is_gt" {
+                return new_val("bool", "((" + recv.code + ") > 0)")
+            }
+            if mname == "is_le" {
+                return new_val("bool", "((" + recv.code + ") <= 0)")
+            }
+            if mname == "is_ge" {
+                return new_val("bool", "((" + recv.code + ") >= 0)")
+            }
+            if mname == "reverse" {
+                return new_val("Ordering", "(-(" + recv.code + "))")
+            }
+            if mname == "then" {
+                let o = self.gen_expr(ast, sym, nkid(ast, id, 1))
+                let t = self.next_tmp()
+                return new_val("Ordering", "({ int32_t " + t + " = (" + recv.code + "); " + t + " != 0 ? " + t + " : (" + o.code + "); })")
+            }
+            if mname == "then_with" {
+                let mut pts: Vec<str> = Vec::new()
+                let fv = self.gen_callback_arg(ast, sym, nkid(ast, id, 1), pts, "Ordering")
+                let ft = self.next_tmp()
+                let t = self.next_tmp()
+                let code = "({ int32_t " + t + " = (" + recv.code + "); if (" + t + " == 0) { lx_fn " + ft + " = (" + fv.code + "); void *_fa[1]; _fa[0] = NULL; " + ft + ".invoke(" + ft + ".env, _fa, &" + t + "); } " + t + "; })"
+                return new_val("Ordering", code)
+            }
+        }
+        if owner == "Iter" {
+            return self.gen_iter_method(ast, sym, id, recv, recv_ptr, base_ty)
+        }
         if owner == "char" {
             let cc = "((uint32_t)(" + recv.code + "))"
             if mname == "is_ascii" {
@@ -2801,7 +4551,60 @@ impl Cg {
             }
             if mname == "split" {
                 let a = self.gen_expr_expected(ast, sym, nkid(ast, id, 1), "str")
-                return new_val("Vec<str>", "lx_str_split((" + recv.code + "), (" + a.code + "))")
+                return new_val("Iter<str>", "lx_iter_new(lx_str_split((" + recv.code + "), (" + a.code + ")))")
+            }
+            if mname == "split_whitespace" {
+                return new_val("Iter<str>", "lx_iter_new(lx_str_split_whitespace((" + recv.code + ")))")
+            }
+            if mname == "lines" {
+                return new_val("Iter<str>", "lx_iter_new(lx_str_lines((" + recv.code + ")))")
+            }
+            if mname == "chars" {
+                return new_val("Iter<char>", "lx_iter_new(lx_str_chars((" + recv.code + ")))")
+            }
+            if mname == "index_of" {
+                let a = self.gen_expr_expected(ast, sym, nkid(ast, id, 1), "str")
+                return new_val("i64", "lx_str_index_of((" + recv.code + "), (" + a.code + "))")
+            }
+            if mname == "rindex_of" {
+                let a = self.gen_expr_expected(ast, sym, nkid(ast, id, 1), "str")
+                return new_val("i64", "lx_str_rindex_of((" + recv.code + "), (" + a.code + "))")
+            }
+            if mname == "count" {
+                let a = self.gen_expr_expected(ast, sym, nkid(ast, id, 1), "str")
+                return new_val("usize", "((size_t)lx_str_count((" + recv.code + "), (" + a.code + ")))")
+            }
+            if mname == "replace" {
+                let a = self.gen_expr_expected(ast, sym, nkid(ast, id, 1), "str")
+                let b = self.gen_expr_expected(ast, sym, nkid(ast, id, 2), "str")
+                return new_val("str", "lx_str_replace_all((" + recv.code + "), (" + a.code + "), (" + b.code + "))")
+            }
+            if mname == "strip_prefix" {
+                let a = self.gen_expr_expected(ast, sym, nkid(ast, id, 1), "str")
+                return new_val("Option<str>", "lx_str_strip_prefix((" + recv.code + "), (" + a.code + "))")
+            }
+            if mname == "strip_suffix" {
+                let a = self.gen_expr_expected(ast, sym, nkid(ast, id, 1), "str")
+                return new_val("Option<str>", "lx_str_strip_suffix((" + recv.code + "), (" + a.code + "))")
+            }
+            if mname == "is_ascii" {
+                return new_val("bool", "lx_str_is_ascii((" + recv.code + "))")
+            }
+            if mname == "len_chars" {
+                return new_val("i64", "lx_utf8_count((" + recv.code + "))")
+            }
+            if mname == "to_bytes" {
+                return new_val("Vec<u8>", "lx_str_to_bytes((" + recv.code + "))")
+            }
+            if mname == "ascii_case_eq" {
+                let a = self.gen_expr_expected(ast, sym, nkid(ast, id, 1), "str")
+                return new_val("bool", "lx_str_ascii_case_eq((" + recv.code + "), (" + a.code + "))")
+            }
+            if mname == "to_upper" {
+                return new_val("str", "lx_str_upper((" + recv.code + "))")
+            }
+            if mname == "to_lower" {
+                return new_val("str", "lx_str_lower((" + recv.code + "))")
             }
             if mname == "clone" {
                 return new_val("str", recv.code)
@@ -2815,6 +4618,12 @@ impl Cg {
             if recv_ptr {
                 vp = "(" + recv.code + ")"
                 vd = "(*(" + recv.code + "))"
+            }
+            if mname == "iter" {
+                return new_val("Iter<" + elem + ">", "lx_iter_from_vec(" + vp + ")")
+            }
+            if mname == "iter_mut" {
+                return new_val("Iter<&mut " + elem + ">", "lx_iter_from_vec_mut(" + vp + ")")
             }
             if mname == "len" {
                 return new_val("usize", "((size_t)((" + vd + ").len))")
@@ -2876,6 +4685,13 @@ impl Cg {
                 let sep = self.gen_expr_expected(ast, sym, nkid(ast, id, 1), "str")
                 return new_val("str", "lx_vec_join(" + vp + ", (" + sep.code + "))")
             }
+            if mname == "swap_remove" {
+                let a = self.gen_expr(ast, sym, nkid(ast, id, 1))
+                let tmp = self.next_tmp()
+                let itmp = self.next_tmp()
+                let code = "({ int64_t " + itmp + " = (int64_t)(" + a.code + "); lx_opt _ro; if (" + itmp + " < 0 || " + itmp + " >= (" + vp + ")->len) { _ro.tag = 1; _ro.ptr = NULL; } else { " + c_type(elem) + " " + tmp + " = (*(" + c_type(elem) + "*)lx_vec_at(" + vp + ", " + itmp + ")); lx_vec_swap(" + vp + ", " + itmp + ", (" + vp + ")->len - 1); (" + vp + ")->len = (" + vp + ")->len - 1; _ro.tag = 0; _ro.ptr = lx_sh_box_copy(&" + tmp + ", sizeof(" + c_type(elem) + ")); } _ro; })"
+                return new_val("Option<" + elem + ">", code)
+            }
             if mname == "remove" {
                 let a = self.gen_expr(ast, sym, nkid(ast, id, 1))
                 let tmp = self.next_tmp()
@@ -2892,16 +4708,16 @@ impl Cg {
             }
             if mname == "contains" {
                 let a = self.gen_expr_expected(ast, sym, nkid(ast, id, 1), elem)
-                let eq = "(memcmp(lx_vec_at(" + vp + ", _ci), _cv, sizeof(" + c_type(elem) + ")) == 0)"
+                let eq = "(lx_elem_eq(lx_vec_at(" + vp + ", _ci), _cv, " + sort_kind(elem) + ", sizeof(" + c_type(elem) + ")))"
                 let tmp = self.next_tmp()
-                let code = "({ " + c_type(elem) + " " + tmp + " = (" + a.code + "); const void *_cv = &" + tmp + "; int _cf = 0; for (int64_t _ci = 0; _ci < (" + recv.code + ").len; _ci++) { if (" + eq + ") { _cf = 1; break; } } _cf; })"
+                let code = "({ " + c_type(elem) + " " + tmp + " = (" + a.code + "); const void *_cv = &" + tmp + "; int _cf = 0; for (int64_t _ci = 0; _ci < (" + vd + ").len; _ci++) { if (" + eq + ") { _cf = 1; break; } } _cf; })"
                 return new_val("bool", code)
             }
             if mname == "index_of" {
                 let a = self.gen_expr_expected(ast, sym, nkid(ast, id, 1), elem)
                 let tmp = self.next_tmp()
                 let itmp = self.next_tmp()
-                let code = "({ " + c_type(elem) + " " + tmp + " = (" + a.code + "); int64_t " + itmp + " = -1; for (int64_t _ci = 0; _ci < (" + recv.code + ").len; _ci++) { if (memcmp(lx_vec_at(" + vp + ", _ci), &" + tmp + ", sizeof(" + c_type(elem) + ")) == 0) { " + itmp + " = _ci; break; } } " + itmp + "; })"
+                let code = "({ " + c_type(elem) + " " + tmp + " = (" + a.code + "); int64_t " + itmp + " = -1; for (int64_t _ci = 0; _ci < (" + vd + ").len; _ci++) { if (lx_elem_eq(lx_vec_at(" + vp + ", _ci), &" + tmp + ", " + sort_kind(elem) + ", sizeof(" + c_type(elem) + "))) { " + itmp + " = _ci; break; } } " + itmp + "; })"
                 return new_val("i64", code)
             }
             if mname == "sort" || mname == "sort_unstable" {
@@ -2918,6 +4734,180 @@ impl Cg {
             if mname == "clone" {
                 return new_val(base_ty, "lx_vec_clone(" + vp + ")")
             }
+            if mname == "any" || mname == "all" {
+                let mut pts: Vec<str> = Vec::new()
+                pts.push(elem)
+                let fv = self.gen_callback_arg(ast, sym, nkid(ast, id, 1), pts, "bool")
+                let ft = self.next_tmp()
+                let rt = self.next_tmp()
+                let pv = self.next_tmp()
+                let resv = self.next_tmp()
+                let mut init = "false"
+                let mut cond = "if (" + rt + ") { " + resv + " = true; break; }"
+                if mname == "all" {
+                    init = "true"
+                    cond = "if (!(" + rt + ")) { " + resv + " = false; break; }"
+                }
+                let code = "({ lx_fn " + ft + " = (" + fv.code + "); bool " + resv + " = " + init + "; for (int64_t _ai = 0; _ai < (" + vd + ").len; _ai++) { " + c_type(elem) + " " + pv + " = (*(" + c_type(elem) + "*)lx_vec_at(" + vp + ", _ai)); void *_pa[1] = { &" + pv + " }; bool " + rt + " = false; " + ft + ".invoke(" + ft + ".env, _pa, &" + rt + "); " + cond + " } " + resv + "; })"
+                return new_val("bool", code)
+            }
+            if mname == "position" {
+                let mut pts: Vec<str> = Vec::new()
+                pts.push(elem)
+                let fv = self.gen_callback_arg(ast, sym, nkid(ast, id, 1), pts, "bool")
+                let ft = self.next_tmp()
+                let it = self.next_tmp()
+                let rt = self.next_tmp()
+                let pv = self.next_tmp()
+                let code = "({ lx_fn " + ft + " = (" + fv.code + "); int64_t " + it + " = -1; for (int64_t _pi = 0; _pi < (" + vd + ").len; _pi++) { " + c_type(elem) + " " + pv + " = (*(" + c_type(elem) + "*)lx_vec_at(" + vp + ", _pi)); void *_pa[1] = { &" + pv + " }; bool " + rt + " = false; " + ft + ".invoke(" + ft + ".env, _pa, &" + rt + "); if (" + rt + ") { " + it + " = _pi; break; } } " + it + "; })"
+                return new_val("i64", code)
+            }
+            if mname == "count_if" {
+                let mut pts: Vec<str> = Vec::new()
+                pts.push(elem)
+                let fv = self.gen_callback_arg(ast, sym, nkid(ast, id, 1), pts, "bool")
+                let ft = self.next_tmp()
+                let rt = self.next_tmp()
+                let pv = self.next_tmp()
+                let code = "({ lx_fn " + ft + " = (" + fv.code + "); int64_t _cn = 0; for (int64_t _ci = 0; _ci < (" + vd + ").len; _ci++) { " + c_type(elem) + " " + pv + " = (*(" + c_type(elem) + "*)lx_vec_at(" + vp + ", _ci)); void *_pa[1] = { &" + pv + " }; bool " + rt + " = false; " + ft + ".invoke(" + ft + ".env, _pa, &" + rt + "); if (" + rt + ") { _cn++; } } (size_t)_cn; })"
+                return new_val("usize", code)
+            }
+            if mname == "truncate" {
+                let a = self.gen_expr(ast, sym, nkid(ast, id, 1))
+                let t = self.next_tmp()
+                let code = "({ int64_t " + t + " = (int64_t)(" + a.code + "); if (" + t + " < 0) " + t + " = 0; if (" + t + " < (" + vp + ")->len) { (" + vp + ")->len = " + t + "; } (void)0; })"
+                return new_val("()", code)
+            }
+            if mname == "insert" {
+                let a = self.gen_expr(ast, sym, nkid(ast, id, 1))
+                let v = self.gen_expr_expected(ast, sym, nkid(ast, id, 2), elem)
+                let t = self.next_tmp()
+                let code = "({ " + c_type(elem) + " " + t + " = (" + v.code + "); lx_vec_insert(" + vp + ", (int64_t)(" + a.code + "), &" + t + "); (void)0; })"
+                return new_val("()", code)
+            }
+            if mname == "retain" || mname == "retain_mut" {
+                let mut pts: Vec<str> = Vec::new()
+                pts.push("&" + elem)
+                let fv = self.gen_callback_arg(ast, sym, nkid(ast, id, 1), pts, "bool")
+                let ft = self.next_tmp()
+                let code = "({ lx_fn " + ft + " = (" + fv.code + "); lx_vec_retain_fn(" + vp + ", " + ft + "); (void)0; })"
+                return new_val("()", code)
+            }
+            if mname == "sort_by" || mname == "sort_unstable_by" {
+                let mut pts: Vec<str> = Vec::new()
+                pts.push("&" + elem)
+                pts.push("&" + elem)
+                let fv = self.gen_callback_arg(ast, sym, nkid(ast, id, 1), pts, "bool")
+                let ft = self.next_tmp()
+                let code = "({ lx_fn " + ft + " = (" + fv.code + "); lx_vec_sort_by_fn(" + vp + ", " + ft + "); (void)0; })"
+                return new_val("()", code)
+            }
+            if mname == "sort_by_cmp" || mname == "sort_unstable_by_cmp" {
+                let mut pts: Vec<str> = Vec::new()
+                pts.push("&" + elem)
+                pts.push("&" + elem)
+                let fv = self.gen_callback_arg(ast, sym, nkid(ast, id, 1), pts, "Ordering")
+                let ft = self.next_tmp()
+                let code = "({ lx_fn " + ft + " = (" + fv.code + "); lx_vec_sort_cmp_fn(" + vp + ", " + ft + "); (void)0; })"
+                return new_val("()", code)
+            }
+            if mname == "sort_by_key" || mname == "sort_unstable_by_key" {
+                let mut pts: Vec<str> = Vec::new()
+                pts.push("&" + elem)
+                let fv = self.gen_callback_arg(ast, sym, nkid(ast, id, 1), pts, "")
+                let mut kt = fn_type_ret(fv.ty)
+                if kt == "" || kt == "?" || kt == "!" {
+                    kt = "i32"
+                }
+                let ft = self.next_tmp()
+                let code = "({ lx_fn " + ft + " = (" + fv.code + "); lx_vec_sort_by_key_fn(" + vp + ", " + ft + ", sizeof(" + c_type(kt) + "), " + sort_kind(kt) + "); (void)0; })"
+                return new_val("()", code)
+            }
+            if mname == "dedup_by_key" {
+                let mut pts: Vec<str> = Vec::new()
+                pts.push("&" + elem)
+                let fv = self.gen_callback_arg(ast, sym, nkid(ast, id, 1), pts, "")
+                let mut kt = fn_type_ret(fv.ty)
+                if kt == "" || kt == "?" || kt == "!" {
+                    kt = "i32"
+                }
+                let ft = self.next_tmp()
+                let code = "({ lx_fn " + ft + " = (" + fv.code + "); lx_vec_dedup_by_key_fn(" + vp + ", " + ft + ", sizeof(" + c_type(kt) + "), " + sort_kind(kt) + "); (void)0; })"
+                return new_val("()", code)
+            }
+            if mname == "min" || mname == "max" {
+                if !struct_has_ord(sym, elem) && !(elem == "str" || is_int_name(elem) || is_float_name(elem) || elem == "char" || elem == "bool") {
+                    return new_val("Option<&" + elem + ">", "((lx_opt){1, NULL})")
+                }
+                let mv = self.next_tmp()
+                let best = self.next_tmp()
+                let ap = self.next_tmp()
+                let bp = self.next_tmp()
+                let cc = self.next_tmp()
+                let cmp = self.gen_cmp_expr(sym, elem, ap, bp)
+                let mut op = "<"
+                if mname == "max" {
+                    op = ">"
+                }
+                let code = "({ lx_vec *" + mv + " = " + vp + "; lx_opt _mo; if (" + mv + "->len == 0) { _mo.tag = 1; _mo.ptr = NULL; } else { int64_t " + best + " = 0; for (int64_t _mi = 1; _mi < " + mv + "->len; _mi++) { char *" + ap + " = (char *)" + mv + "->data + (size_t)_mi * " + mv + "->esz; char *" + bp + " = (char *)" + mv + "->data + (size_t)" + best + " * " + mv + "->esz; int " + cc + " = " + cmp + "; if (" + cc + " " + op + " 0) { " + best + " = _mi; } } void *_mp = (char *)" + mv + "->data + (size_t)" + best + " * " + mv + "->esz; _mo.tag = 0; _mo.ptr = lx_sh_box_copy(&_mp, sizeof(void *)); } _mo; })"
+                return new_val("Option<&" + elem + ">", code)
+            }
+            if mname == "min_by" || mname == "max_by" {
+                let mut pts: Vec<str> = Vec::new()
+                pts.push("&" + elem)
+                pts.push("&" + elem)
+                let fv = self.gen_callback_arg(ast, sym, nkid(ast, id, 1), pts, "Ordering")
+                let ft = self.next_tmp()
+                let mv = self.next_tmp()
+                let best = self.next_tmp()
+                let ap = self.next_tmp()
+                let bp = self.next_tmp()
+                let rr = self.next_tmp()
+                let mut op = "<"
+                if mname == "max_by" {
+                    op = ">"
+                }
+                let code = "({ lx_fn " + ft + " = (" + fv.code + "); lx_vec *" + mv + " = " + vp + "; lx_opt _mo; if (" + mv + "->len == 0) { _mo.tag = 1; _mo.ptr = NULL; } else { int64_t " + best + " = 0; for (int64_t _mi = 1; _mi < " + mv + "->len; _mi++) { void *" + ap + " = (char *)" + mv + "->data + (size_t)_mi * " + mv + "->esz; void *" + bp + " = (char *)" + mv + "->data + (size_t)" + best + " * " + mv + "->esz; void *_args[2] = { &" + ap + ", &" + bp + " }; int32_t " + rr + " = 0; " + ft + ".invoke(" + ft + ".env, _args, &" + rr + "); if (" + rr + " " + op + " 0) { " + best + " = _mi; } } void *_mp = (char *)" + mv + "->data + (size_t)" + best + " * " + mv + "->esz; _mo.tag = 0; _mo.ptr = lx_sh_box_copy(&_mp, sizeof(void *)); } _mo; })"
+                return new_val("Option<&" + elem + ">", code)
+            }
+            if mname == "binary_search_by" {
+                let mut pts: Vec<str> = Vec::new()
+                pts.push("&" + elem)
+                let fv = self.gen_callback_arg(ast, sym, nkid(ast, id, 1), pts, "Ordering")
+                let ft = self.next_tmp()
+                let bv = self.next_tmp()
+                let lo = self.next_tmp()
+                let hi = self.next_tmp()
+                let mid = self.next_tmp()
+                let pp = self.next_tmp()
+                let rr = self.next_tmp()
+                let hit = self.next_tmp()
+                let code = "({ lx_fn " + ft + " = (" + fv.code + "); lx_vec *" + bv + " = " + vp + "; int64_t " + lo + " = 0; int64_t " + hi + " = " + bv + "->len; int64_t " + hit + " = -1; while (" + lo + " < " + hi + ") { int64_t " + mid + " = " + lo + " + (" + hi + " - " + lo + ") / 2; void *" + pp + " = (char *)" + bv + "->data + (size_t)" + mid + " * " + bv + "->esz; void *_args[1] = { &" + pp + " }; int32_t " + rr + " = 0; " + ft + ".invoke(" + ft + ".env, _args, &" + rr + "); if (" + rr + " < 0) { " + lo + " = " + mid + " + 1; } else if (" + rr + " > 0) { " + hi + " = " + mid + "; } else { " + hit + " = " + mid + "; break; } } if (" + hit + " < 0) { " + err_store("i64", lo) + " lx_sh_raise(); } " + hit + "; })"
+                return new_err_val("i64", code, "i64")
+            }
+            if mname == "binary_search_by_key" {
+                let mut pts: Vec<str> = Vec::new()
+                pts.push("&" + elem)
+                let fv = self.gen_callback_arg(ast, sym, nkid(ast, id, 2), pts, "")
+                let mut kt = fn_type_ret(fv.ty)
+                if kt == "" || kt == "?" || kt == "!" {
+                    kt = "i32"
+                }
+                let kv = self.gen_expr_expected(ast, sym, nkid(ast, id, 1), kt)
+                let ft = self.next_tmp()
+                let bv = self.next_tmp()
+                let tk = self.next_tmp()
+                let kk = self.next_tmp()
+                let lo = self.next_tmp()
+                let hi = self.next_tmp()
+                let mid = self.next_tmp()
+                let pp = self.next_tmp()
+                let hit = self.next_tmp()
+                let cc = self.next_tmp()
+                let cmp = self.gen_cmp_expr(sym, kt, "&" + kk, "&" + tk)
+                let code = "({ lx_fn " + ft + " = (" + fv.code + "); " + c_type(kt) + " " + tk + " = (" + kv.code + "); lx_vec *" + bv + " = " + vp + "; int64_t " + lo + " = 0; int64_t " + hi + " = " + bv + "->len; int64_t " + hit + " = -1; while (" + lo + " < " + hi + ") { int64_t " + mid + " = " + lo + " + (" + hi + " - " + lo + ") / 2; void *" + pp + " = (char *)" + bv + "->data + (size_t)" + mid + " * " + bv + "->esz; void *_args[1] = { &" + pp + " }; " + c_type(kt) + " " + kk + " = " + c_zero(kt) + "; " + ft + ".invoke(" + ft + ".env, _args, &" + kk + "); int " + cc + " = " + cmp + "; if (" + cc + " < 0) { " + lo + " = " + mid + " + 1; } else { " + hi + " = " + mid + "; } } if (" + lo + " < " + bv + "->len) { void *" + pp + " = (char *)" + bv + "->data + (size_t)" + lo + " * " + bv + "->esz; void *_args[1] = { &" + pp + " }; " + c_type(kt) + " " + kk + " = " + c_zero(kt) + "; " + ft + ".invoke(" + ft + ".env, _args, &" + kk + "); int " + cc + " = " + cmp + "; if (" + cc + " == 0) { " + hit + " = " + lo + "; } } if (" + hit + " < 0) { " + err_store("i64", lo) + " lx_sh_raise(); } " + hit + "; })"
+                return new_err_val("i64", code, "i64")
+            }
         }
         if owner == "Map" {
             let kt = map_key_ty(base_ty)
@@ -2933,6 +4923,69 @@ impl Cg {
             }
             if mname == "is_empty" {
                 return new_val("bool", "((" + vd + ").keys.len == 0)")
+            }
+            if mname == "any" || mname == "all" || mname == "count_if" || mname == "for_each" {
+                let mut pts: Vec<str> = Vec::new()
+                pts.push(kt)
+                pts.push(vt)
+                let mut hint = "bool"
+                if mname == "for_each" {
+                    hint = "()"
+                }
+                let fv = self.gen_callback_arg(ast, sym, nkid(ast, id, 1), pts, hint)
+                let ft = self.next_tmp()
+                let mm = self.next_tmp()
+                let kv = self.next_tmp()
+                let vv = self.next_tmp()
+                let rt = self.next_tmp()
+                if mname == "for_each" {
+                    let code = "({ lx_fn " + ft + " = (" + fv.code + "); lx_map *" + mm + " = " + vp + "; for (int64_t _mi = 0; _mi < " + mm + "->keys.len; _mi++) { " + c_type(kt) + " " + kv + " = (*(" + c_type(kt) + "*)((char *)" + mm + "->keys.data + (size_t)_mi * " + mm + "->keys.esz)); " + c_type(vt) + " " + vv + " = (*(" + c_type(vt) + "*)((char *)" + mm + "->vals.data + (size_t)_mi * " + mm + "->vals.esz)); void *_args[2] = { &" + kv + ", &" + vv + " }; " + ft + ".invoke(" + ft + ".env, _args, NULL); } (void)0; })"
+                    return new_val("()", code)
+                }
+                if mname == "count_if" {
+                    let code = "({ lx_fn " + ft + " = (" + fv.code + "); lx_map *" + mm + " = " + vp + "; int64_t _cn = 0; for (int64_t _mi = 0; _mi < " + mm + "->keys.len; _mi++) { " + c_type(kt) + " " + kv + " = (*(" + c_type(kt) + "*)((char *)" + mm + "->keys.data + (size_t)_mi * " + mm + "->keys.esz)); " + c_type(vt) + " " + vv + " = (*(" + c_type(vt) + "*)((char *)" + mm + "->vals.data + (size_t)_mi * " + mm + "->vals.esz)); void *_args[2] = { &" + kv + ", &" + vv + " }; bool " + rt + " = false; " + ft + ".invoke(" + ft + ".env, _args, &" + rt + "); if (" + rt + ") _cn++; } (size_t)_cn; })"
+                    return new_val("usize", code)
+                }
+                let mut init = "false"
+                let mut test = "if (" + rt + ") { _res = true; break; }"
+                if mname == "all" {
+                    init = "true"
+                    test = "if (!(" + rt + ")) { _res = false; break; }"
+                }
+                let code = "({ lx_fn " + ft + " = (" + fv.code + "); lx_map *" + mm + " = " + vp + "; bool _res = " + init + "; for (int64_t _mi = 0; _mi < " + mm + "->keys.len; _mi++) { " + c_type(kt) + " " + kv + " = (*(" + c_type(kt) + "*)((char *)" + mm + "->keys.data + (size_t)_mi * " + mm + "->keys.esz)); " + c_type(vt) + " " + vv + " = (*(" + c_type(vt) + "*)((char *)" + mm + "->vals.data + (size_t)_mi * " + mm + "->vals.esz)); void *_args[2] = { &" + kv + ", &" + vv + " }; bool " + rt + " = false; " + ft + ".invoke(" + ft + ".env, _args, &" + rt + "); " + test + " } _res; })"
+                return new_val("bool", code)
+            }
+            if mname == "retain" {
+                let mut pts: Vec<str> = Vec::new()
+                pts.push("&" + kt)
+                pts.push("&" + vt)
+                let fv = self.gen_callback_arg(ast, sym, nkid(ast, id, 1), pts, "bool")
+                let ft = self.next_tmp()
+                let mm = self.next_tmp()
+                let kp = self.next_tmp()
+                let pp = self.next_tmp()
+                let keep = self.next_tmp()
+                let code = "({ lx_fn " + ft + " = (" + fv.code + "); lx_map *" + mm + " = " + vp + "; int64_t _w = 0; for (int64_t _mi = 0; _mi < " + mm + "->keys.len; _mi++) { void *" + kp + " = (char *)" + mm + "->keys.data + (size_t)_mi * " + mm + "->keys.esz; void *" + pp + " = (char *)" + mm + "->vals.data + (size_t)_mi * " + mm + "->vals.esz; void *_args[2] = { &" + kp + ", &" + pp + " }; bool " + keep + " = false; " + ft + ".invoke(" + ft + ".env, _args, &" + keep + "); if (" + keep + ") { if (_w != _mi) { memcpy((char *)" + mm + "->keys.data + (size_t)_w * " + mm + "->keys.esz, " + kp + ", " + mm + "->keys.esz); memcpy((char *)" + mm + "->vals.data + (size_t)_w * " + mm + "->vals.esz, " + pp + ", " + mm + "->vals.esz); } _w++; } } " + mm + "->keys.len = _w; " + mm + "->vals.len = _w; (void)0; })"
+                return new_val("()", code)
+            }
+            if mname == "extend" {
+                let a = self.gen_expr(ast, sym, nkid(ast, id, 1))
+                let om = self.next_tmp()
+                let mm = self.next_tmp()
+                let code = "({ lx_map " + om + " = (" + a.code + "); lx_map *" + mm + " = " + vp + "; for (int64_t _mi = 0; _mi < " + om + ".keys.len; _mi++) { lx_map_set(" + mm + ", (char *)" + om + ".keys.data + (size_t)_mi * " + om + ".keys.esz, (char *)" + om + ".vals.data + (size_t)_mi * " + om + ".vals.esz); } (void)0; })"
+                return new_val("()", code)
+            }
+            if mname == "and_modify" {
+                let k = self.gen_expr_expected(ast, sym, nkid(ast, id, 1), kt)
+                let mut pts: Vec<str> = Vec::new()
+                pts.push("&mut " + vt)
+                let fv = self.gen_callback_arg(ast, sym, nkid(ast, id, 2), pts, "()")
+                let t1 = self.next_tmp()
+                let ft = self.next_tmp()
+                let go = self.next_tmp()
+                let pt = self.next_tmp()
+                let code = "({ " + c_type(kt) + " " + t1 + " = (" + k.code + "); lx_fn " + ft + " = (" + fv.code + "); lx_opt " + go + " = lx_map_get_mut(" + vp + ", &" + t1 + "); bool _hit = false; if (" + go + ".tag == 0) { " + c_type(vt) + " *" + pt + " = *(" + c_type(vt) + "**)" + go + ".ptr; void *_args[1] = { &" + pt + " }; " + ft + ".invoke(" + ft + ".env, _args, NULL); _hit = true; } _hit; })"
+                return new_val("bool", code)
             }
             if mname == "insert" {
                 let k = self.gen_expr_expected(ast, sym, nkid(ast, id, 1), kt)
@@ -2974,6 +5027,48 @@ impl Cg {
                 let code = "({ " + c_type(kt) + " " + t1 + " = (" + k.code + "); lx_map_del(" + vp + ", &" + t1 + "); })"
                 return new_val("bool", code)
             }
+            if mname == "keys" {
+                return new_val("Iter<" + kt + ">", "lx_iter_new(lx_map_keys(" + vp + "))")
+            }
+            if mname == "values" {
+                return new_val("Iter<" + vt + ">", "lx_iter_new(lx_map_values(" + vp + "))")
+            }
+            if mname == "keys_sorted" {
+                return new_val("Iter<" + kt + ">", "lx_iter_new(lx_map_keys_sorted(" + vp + ", " + sort_kind(kt) + "))")
+            }
+            if mname == "pairs_sorted" {
+                return new_val("Iter<(" + kt + "," + vt + ")>", "lx_iter_new(lx_map_pairs_sorted(" + vp + ", " + sort_kind(kt) + "))")
+            }
+            if mname == "pairs" {
+                return new_val("Iter<(" + kt + "," + vt + ")>", "lx_iter_new(lx_map_pairs_vec(" + vp + ", 0))")
+            }
+            if mname == "iter_mut" {
+                return new_val("Iter<(" + kt + ",&mut " + vt + ")>", "lx_iter_new(lx_map_pairs_vec(" + vp + ", 1))")
+            }
+            if mname == "values_mut" {
+                let vtmp = self.next_tmp()
+                let vv = "lx_vec " + vtmp + " = lx_vec_new(sizeof(void *)); for (int64_t _mi = 0; _mi < (" + vd + ").vals.len; _mi++) { void *_mp = (char *)(" + vd + ").vals.data + (size_t)_mi * (" + vd + ").vals.esz; lx_vec_push(&" + vtmp + ", &_mp); } lx_iter_new(" + vtmp + ")"
+                return new_val("Iter<&mut " + vt + ">", "({ " + vv + "; })")
+            }
+            if mname == "get_or_insert" {
+                let k = self.gen_expr_expected(ast, sym, nkid(ast, id, 1), kt)
+                let dv = self.gen_expr_expected(ast, sym, nkid(ast, id, 2), vt)
+                let t1 = self.next_tmp()
+                let t2 = self.next_tmp()
+                let pt = self.next_tmp()
+                let code = "({ " + c_type(kt) + " " + t1 + " = (" + k.code + "); lx_opt _go = lx_map_get_mut(" + vp + ", &" + t1 + "); " + c_type(vt) + "* " + pt + "; if (_go.tag == 0) { " + pt + " = *(" + c_type(vt) + "**)_go.ptr; } else { " + c_type(vt) + " " + t2 + " = (" + dv.code + "); lx_map_set(" + vp + ", &" + t1 + ", &" + t2 + "); lx_opt _g2 = lx_map_get_mut(" + vp + ", &" + t1 + "); " + pt + " = *(" + c_type(vt) + "**)_g2.ptr; } " + pt + "; })"
+                return new_val("&mut " + vt, code)
+            }
+            if mname == "get_or_insert_with" {
+                let k = self.gen_expr_expected(ast, sym, nkid(ast, id, 1), kt)
+                let mut pts: Vec<str> = Vec::new()
+                let fv = self.gen_callback_arg(ast, sym, nkid(ast, id, 2), pts, vt)
+                let t1 = self.next_tmp()
+                let ft = self.next_tmp()
+                let pt = self.next_tmp()
+                let code = "({ " + c_type(kt) + " " + t1 + " = (" + k.code + "); lx_fn " + ft + " = (" + fv.code + "); lx_opt _go = lx_map_get_mut(" + vp + ", &" + t1 + "); " + c_type(vt) + "* " + pt + "; if (_go.tag == 0) { " + pt + " = *(" + c_type(vt) + "**)_go.ptr; } else { void *_fa[1]; _fa[0] = NULL; " + c_type(vt) + " _nv = " + c_zero(vt) + "; " + ft + ".invoke(" + ft + ".env, _fa, &_nv); lx_map_set(" + vp + ", &" + t1 + ", &_nv); lx_opt _g2 = lx_map_get_mut(" + vp + ", &" + t1 + "); " + pt + " = *(" + c_type(vt) + "**)_g2.ptr; } " + pt + "; })"
+                return new_val("&mut " + vt, code)
+            }
         }
         if owner == "Set" {
             let et = set_elem_ty(base_ty)
@@ -3011,7 +5106,7 @@ impl Cg {
                 return new_val("()", "((" + vd + ").keys.len = 0, (" + vd + ").vals.len = 0, (void)0)")
             }
             if mname == "iter" {
-                return new_val("Vec<" + et + ">", "lx_set_iter(" + vp + ")")
+                return new_val("Iter<" + et + ">", "lx_iter_new(lx_set_iter(" + vp + "))")
             }
             if mname == "is_subset" || mname == "is_disjoint" {
                 let a = self.gen_expr(ast, sym, nkid(ast, id, 1))
@@ -3122,6 +5217,16 @@ impl Cg {
         if head == "array" || head == "slice" {
             let elem = type_inner(bty)
             return new_val(elem, "((" + base.code + ")[(int64_t)(" + idx.code + ")])")
+        }
+        if head == "Iter" {
+            let elem = iter_elem_ty(bty)
+            let mut ip = "&(" + base.code + ")"
+            if ptr {
+                ip = "(" + base.code + ")"
+            }
+            return new_val(elem, "(*(" + c_type(elem) + "*)lx_vec_at(&(" + ip + ")->v, (int64_t)(" + idx.code + ")))")
+        }
+        if head == "Iter" || head == "Vec" || head == "array" || head == "slice" {
         }
         if head == "Map" {
             let kt = map_key_ty(bty)
@@ -3360,6 +5465,20 @@ impl Cg {
             let b = self.match_pattern(ast, sym, nkid(ast, pat_id, 1), scrut, scrut_ty)
             return PatRes { cond: "((" + a.cond + ") || (" + b.cond + "))", prep: a.prep + b.prep }
         }
+        if k == "pat_tuple" {
+            let sty = normalize_type(scrut_ty)
+            let args = type_args(sty)
+            let mut res = PatRes { cond: "1", prep: "" }
+            let mut i: usize = 0
+            while i < nkids_len(ast, pat_id) && i < args.len() {
+                let et = normalize_type(args[i])
+                let inner = self.match_pattern(ast, sym, nkid(ast, pat_id, i), "(*((" + c_type(et) + "*)((" + scrut + ")->items[" + to_string(i as i64) + "])))", et)
+                res.cond = res.cond + " && (" + inner.cond + ")"
+                res.prep = res.prep + inner.prep
+                i += 1
+            }
+            return res
+        }
         if k == "pat_tuple_variant" {
             let raw = ntext(ast, pat_id)
             let head = pattern_head(raw)
@@ -3499,6 +5618,42 @@ impl Cg {
         return new_val(res_ty, out)
     }
 
+    fn bind_pat_decl(&mut self, ast: &Ast, pat_id: i32, ty: str, val_expr: str): str {
+        let k = nkind(ast, pat_id)
+        if k == "pat_wild" {
+            return ""
+        }
+        if k == "pat_mut" {
+            if nkids_len(ast, pat_id) > 0 {
+                return self.bind_pat_decl(ast, nkid(ast, pat_id, 0), ty, val_expr)
+            }
+            return ""
+        }
+        if k == "pat_bind" {
+            let raw = ntext(ast, pat_id)
+            if raw == "_" || raw == "None" {
+                return ""
+            }
+            self.push_var(raw, ty, "")
+            let vi = self.lookup(raw) as usize
+            let cn = self.vars[vi].cname
+            return c_type(ty) + " " + cn + " = (" + val_expr + "); "
+        }
+        if k == "pat_tuple" {
+            let args = type_args(normalize_type(ty))
+            let mut out = ""
+            let mut i: usize = 0
+            while i < nkids_len(ast, pat_id) && i < args.len() {
+                let et = normalize_type(args[i])
+                let fe = "(*((" + c_type(et) + "*)((" + val_expr + ")->items[" + to_string(i as i64) + "])))"
+                out = out + self.bind_pat_decl(ast, nkid(ast, pat_id, i), et, fe)
+                i += 1
+            }
+            return out
+        }
+        return ""
+    }
+
     fn gen_for_stmt(&mut self, ast: &Ast, sym: &Symbols, id: i32): str {
         let header = nkid(ast, id, 0)
         let body = nkid(ast, id, 1)
@@ -3559,32 +5714,75 @@ impl Cg {
                 self.depth -= 1
                 return out
             }
+            if type_head(ity) == "Iter" {
+                let elem = iter_elem_ty(ity)
+                let vtmp = self.next_tmp()
+                let itmp = self.next_tmp()
+                let etmp = self.next_tmp()
+                let saved = self.vars.len()
+                self.depth += 1
+                let pats = hn - 1
+                let mut bind_decl = c_type(elem) + " " + etmp + " = (*(" + c_type(elem) + "*)lx_vec_at(&" + vtmp + ".v, " + itmp + ")); "
+                if pats >= 2 {
+                    bind_decl = bind_decl + self.bind_pat_decl(ast, nkid(ast, header, 0), "usize", "(size_t)" + itmp)
+                    bind_decl = bind_decl + self.bind_pat_decl(ast, nkid(ast, header, 1), elem, etmp)
+                } else {
+                    bind_decl = bind_decl + self.bind_pat_decl(ast, pat, elem, etmp)
+                }
+                let mut out = "{ lx_iter " + vtmp + " = (" + itv.code + "); for (int64_t " + itmp + " = *(" + vtmp + ".sp); " + itmp + " < " + vtmp + ".v.len; " + itmp + "++) { " + bind_decl
+                let target = self.dmarks.len()
+                self.break_scopes.push(target)
+                out = out + self.gen_block_stmt(ast, sym, body)
+                let _ = self.break_scopes.pop()
+                out = out + " } }\n"
+                self.depth -= 1
+                self.pop_vars_to(saved)
+                return out
+            }
             if type_head(ity) != "Vec" {
                 panic("codegen: unsupported for iterator type " + itv.ty)
             }
             let elem = vec_elem_ty(ity)
             let vtmp = self.next_tmp()
             let itmp = self.next_tmp()
-            let vname = pat_name(ast, pat)
-            let mut vp = "&(" + itv.code + ")"
-            if is_ptr {
-                vp = "(" + itv.code + ")"
-            }
+            let etmp = self.next_tmp()
+            let saved = self.vars.len()
             self.depth += 1
-            let mut bind_decl = ""
-            if vname != "" && vname != "_" {
-                self.push_var(vname, elem, "")
-                let vi = self.lookup(vname) as usize
-                let cn = self.vars[vi].cname
-                bind_decl = c_type(elem) + " " + cn + " = (*(" + c_type(elem) + "*)lx_vec_at(&" + vtmp + ", " + itmp + ")); "
+            let pats = hn - 1
+            let mut bind_decl = c_type(elem) + " " + etmp + " = (*(" + c_type(elem) + "*)lx_vec_at(&" + vtmp + ", " + itmp + ")); "
+            if pats >= 2 {
+                bind_decl = bind_decl + self.bind_pat_decl(ast, nkid(ast, header, 0), "usize", "(size_t)" + itmp)
+                bind_decl = bind_decl + self.bind_pat_decl(ast, nkid(ast, header, 1), elem, etmp)
+            } else {
+                bind_decl = bind_decl + self.bind_pat_decl(ast, pat, elem, etmp)
             }
-            let mut out = "{ lx_vec " + vtmp + " = (" + itv.code + "); for (int64_t " + itmp + " = 0; " + itmp + " < " + vtmp + ".len; " + itmp + "++) { " + bind_decl
+            let mut vinit = itv.code
+            if is_ptr {
+                vinit = "*(" + itv.code + ")"
+            }
+            let dfi = find_func(sym, elem, "drop")
+            let mut out = "{ "
+            if dfi >= 0 {
+                out = "lx_vec " + vtmp + " = (" + vinit + "); "
+                let dcall = fn_c_name(&sym.funcs[dfi as usize])
+                let dtmp = self.next_tmp()
+                let drop_stmt = "for (int64_t " + dtmp + " = " + vtmp + ".len - 1; " + dtmp + " >= 0; " + dtmp + "--) { " + dcall + "(((" + c_type(elem) + "*)lx_vec_at(&" + vtmp + ", " + dtmp + "))); }"
+                self.defers.push(drop_stmt)
+            } else {
+                out = out + "lx_vec " + vtmp + " = (" + vinit + "); "
+            }
+            out = out + "for (int64_t " + itmp + " = 0; " + itmp + " < " + vtmp + ".len; " + itmp + "++) { " + bind_decl
             let target = self.dmarks.len()
             self.break_scopes.push(target)
             out = out + self.gen_block_stmt(ast, sym, body)
             let _ = self.break_scopes.pop()
-            out = out + " } }\n"
+            if dfi >= 0 {
+                out = out + " }\n"
+            } else {
+                out = out + " } }\n"
+            }
             self.depth -= 1
+            self.pop_vars_to(saved)
             return out
         }
         let op = ntext(ast, iter_id)
@@ -3806,6 +6004,10 @@ impl Cg {
             }
             return gen_literal(text, self.expected)
         }
+        if k == "closure" {
+            let cexp = self.expected
+            return self.gen_closure(ast, sym, id, cexp)
+        }
         if k == "path" {
             return self.gen_path(ast, sym, id)
         }
@@ -3886,11 +6088,26 @@ impl Cg {
             return self.gen_raise(ast, sym, id)
         }
         if k == "tuple" {
-            if nkids_len(ast, id) == 0 {
+            let tn = nkids_len(ast, id)
+            if tn == 0 {
                 return new_val("()", "(void)0")
             }
-            let v = self.gen_expr(ast, sym, nkid(ast, id, 0))
-            return v
+            if tn == 1 {
+                return self.gen_expr(ast, sym, nkid(ast, id, 0))
+            }
+            let tt = self.next_tmp()
+            let mut code = "({ lx_tuple *" + tt + " = lx_tuple_new(" + to_string(tn as i64) + "); "
+            let mut tys: Vec<str> = Vec::new()
+            let mut i: usize = 0
+            while i < tn {
+                let v = self.gen_expr(ast, sym, nkid(ast, id, i))
+                let vt = self.next_tmp()
+                code = code + c_type(v.ty) + " " + vt + " = (" + v.code + "); lx_tuple_set(" + tt + ", " + to_string(i as i64) + ", &" + vt + ", sizeof(" + c_type(v.ty) + ")); "
+                tys.push(v.ty)
+                i += 1
+            }
+            code = code + tt + "; })"
+            return new_val("(" + join_strs(tys, ",") + ")", code)
         }
         if k == "is" {
             return new_val("bool", "1")

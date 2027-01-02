@@ -371,6 +371,9 @@ fn collect_fn(ast: &Ast, id: i32, owner: str, trait_name: str, extra_generics: &
         i += 1
     }
     let is_method = owner != ""
+    if is_method && fname == "drop" && !has_self {
+        has_self = true
+    }
     let mut qual = fname
     if owner != "" {
         qual = owner + "::" + fname

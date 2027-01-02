@@ -65,6 +65,9 @@ pub fn c_type(ty: str): str {
     if n == "bool" {
         return "bool"
     }
+    if n == "Ordering" {
+        return "int32_t"
+    }
     if n == "char" {
         return "uint32_t"
     }
@@ -123,9 +126,12 @@ pub fn c_type(ty: str): str {
         return c_type(inner) + "*"
     }
     if head == "tuple" {
-        return "void *"
+        return "lx_tuple *"
     }
-    if head == "fn" || head == "dyn" || head == "impl" {
+    if head == "fn" {
+        return "lx_fn"
+    }
+    if head == "dyn" || head == "impl" {
         return "void *"
     }
     if head == "Option" {
@@ -139,6 +145,9 @@ pub fn c_type(ty: str): str {
     }
     if head == "Map" || head == "Set" {
         return "lx_map"
+    }
+    if head == "Iter" {
+        return "lx_iter"
     }
     return struct_c_name(head)
 }
@@ -222,6 +231,9 @@ pub fn c_zero(ty: str): str {
     if head == "Option" {
         return "((lx_opt){1, NULL})"
     }
+    if head == "Iter" {
+        return "((lx_iter){0})"
+    }
     if head == "Result" {
         return "((lx_res){1, NULL, NULL})"
     }
@@ -246,10 +258,13 @@ pub fn c_zero(ty: str): str {
     if head == "()" || head == "" {
         return ""
     }
-    if is_int_name(n) || is_float_name(n) || n == "char" || n == "bool" {
+    if is_int_name(n) || is_float_name(n) || n == "char" || n == "bool" || n == "Ordering" {
         return "0"
     }
-    if head == "tuple" || head == "fn" || head == "dyn" || head == "impl" {
+    if head == "fn" {
+        return "((lx_fn){NULL, NULL})"
+    }
+    if head == "tuple" || head == "dyn" || head == "impl" {
         return "NULL"
     }
     if head == "array" || head == "slice" {

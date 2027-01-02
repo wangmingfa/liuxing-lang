@@ -12,11 +12,11 @@ pub fn compile_to_c(src_path: str): str {
     }
     let pr = parse(src, lr.tokens)
     if pr.diags.len() > 0 {
-        panic("codegen: parse failed")
+        panic("codegen: parse failed: " + pr.diags[0].message)
     }
     let sr = sema_analyze(&pr.ast, pr.root)
     if sr.diags.len() > 0 {
-        panic("codegen: sema failed")
+        panic("codegen: sema failed: " + sr.diags[0].message)
     }
     return emit_c(&pr.ast, &sr.symbols)
 }
