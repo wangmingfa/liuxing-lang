@@ -1,10 +1,14 @@
 use @frontend::check_file;
+use @frontend::check_sema_file;
+use @frontend::emit_ir_file;
 use @m1_codegen::compile_to_c;
 use @m1_codegen::build_exe;
 use @m1_codegen::run_built;
 
 fn usage() {
     println("usage: lx_selfhost check <input.lx>...")
+    println("       lx_selfhost check-sema <input.lx>...")
+    println("       lx_selfhost emit-ir <input.lx>")
     println("       lx_selfhost build <input.lx> [-o <output>]")
     println("       lx_selfhost emit-c <input.lx> <output.c>")
     println("       lx_selfhost run <input.lx>")
@@ -31,6 +35,33 @@ fn main() {
             panic("selfhost frontend: " + to_string(bad) + " file(s) failed")
         }
         println("selfhost frontend: " + to_string(a.len() - 1) + " file(s) ok")
+        return
+    }
+    if cmd == "check-sema" {
+        let mut i: usize = 1
+        let mut bad: i32 = 0
+        while i < a.len() {
+            let rc = check_sema_file(a[i])
+            if rc < 0 {
+                bad += 1
+            }
+            i += 1
+        }
+        if bad > 0 {
+            panic("selfhost sema: " + to_string(bad) + " file(s) failed")
+        }
+        println("selfhost sema: " + to_string(a.len() - 1) + " file(s) ok")
+        return
+    }
+    if cmd == "emit-ir" || cmd == "lower" {
+        if a.len() < 2 {
+            usage()
+            panic("missing input path")
+        }
+        let rc = emit_ir_file(a[1])
+        if rc < 0 {
+            panic("selfhost lower: failed")
+        }
         return
     }
     if cmd == "build" {

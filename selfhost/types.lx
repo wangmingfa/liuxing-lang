@@ -1,0 +1,618 @@
+// 类型规范化、内建类型信息与基础布局帮助函数（自举 M3）。
+
+fn is_space(b: u8): bool {
+    return b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+fn is_ident_start(b: u8): bool {
+    return (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8
+}
+
+fn is_ident_cont(b: u8): bool {
+    return is_ident_start(b) || (b >= 48u8 && b <= 57u8)
+}
+
+fn join_items(items: Vec<str>, sep: str): str {
+    let mut out = ""
+    let mut i: usize = 0
+    while i < items.len() {
+        if i > 0 {
+            out = out + sep
+        }
+        out = out + items[i]
+        i += 1
+    }
+    return out
+}
+
+pub fn join_strs(items: Vec<str>, sep: str): str {
+    return join_items(items, sep)
+}
+
+// 在顶层逗号处切分（忽略 <> () [] 内部）。
+pub fn split_top(s: str, sep: str): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    let n = s.len()
+    let mut start: usize = 0
+    let mut i: usize = 0
+    let mut depth: i32 = 0
+    while i < n {
+        let b = s[i]
+        if b == 60u8 || b == 40u8 || b == 91u8 {
+            depth += 1
+            i += 1
+            continue
+        }
+        if b == 62u8 || b == 41u8 || b == 93u8 {
+            depth -= 1
+            i += 1
+            continue
+        }
+        if depth == 0 && i + sep.len() <= n && s[i..i + sep.len()] == sep {
+            out.push(trim_space(s[start..i]))
+            i += sep.len()
+            start = i
+            continue
+        }
+        i += 1
+    }
+    out.push(trim_space(s[start..n]))
+    return out
+}
+
+pub fn trim_space(s: str): str {
+    let n = s.len()
+    let mut a: usize = 0
+    while a < n && is_space(s[a]) {
+        a += 1
+    }
+    let mut b = n
+    while b > a && is_space(s[b - 1]) {
+        b -= 1
+    }
+    return s[a..b]
+}
+
+fn byte_at(src: str, pos: usize): u8 {
+    if pos >= src.len() {
+        return 0u8
+    }
+    return src[pos]
+}
+
+struct TypeP {
+    src: str,
+    pos: usize,
+    n: usize,
+}
+
+impl TypeP {
+    fn peek(&self): u8 {
+        if self.pos >= self.n {
+            return 0u8
+        }
+        return self.src[self.pos]
+    }
+
+    fn at(&self, b: u8): bool {
+        return self.pos < self.n && self.src[self.pos] == b
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.n && is_space(self.src[self.pos]) {
+            self.pos += 1
+        }
+    }
+
+    fn match_word(&mut self, word: str): bool {
+        self.skip_ws()
+        let wl = word.len()
+        if self.pos + wl > self.n {
+            return false
+        }
+        if self.src[self.pos..self.pos + wl] != word {
+            return false
+        }
+        if self.pos + wl < self.n && is_ident_cont(self.src[self.pos + wl]) {
+            return false
+        }
+        self.pos += wl
+        return true
+    }
+
+    fn read_word(&mut self): str {
+        self.skip_ws()
+        let start = self.pos
+        while self.pos < self.n && is_ident_cont(self.src[self.pos]) {
+            self.pos += 1
+        }
+        return self.src[start..self.pos]
+    }
+
+    fn wrap_opt(&mut self, base: str): str {
+        let mut out = base
+        self.skip_ws()
+        while self.pos < self.n && self.src[self.pos] == 63u8 {
+            self.pos += 1
+            out = "Option<" + out + ">"
+            self.skip_ws()
+        }
+        return out
+    }
+
+    fn parse_list(&mut self, close: u8): Vec<str> {
+        let mut out: Vec<str> = Vec::new()
+        self.skip_ws()
+        if self.peek() == close {
+            self.pos += 1
+            return out
+        }
+        while self.pos < self.n {
+            let t = self.parse_type()
+            out.push(t)
+            self.skip_ws()
+            if self.at(44u8) {
+                self.pos += 1
+                self.skip_ws()
+                if self.peek() == close {
+                    self.pos += 1
+                    break
+                }
+                continue
+            }
+            if self.peek() == close {
+                self.pos += 1
+            }
+            break
+        }
+        return out
+    }
+
+    fn parse_type(&mut self): str {
+        self.skip_ws()
+        if self.pos >= self.n {
+            return "?"
+        }
+        if self.at(38u8) {
+            self.pos += 1
+            let is_mut = self.match_word("mut")
+            let inner = self.parse_type()
+            if is_mut {
+                return "&mut " + inner
+            }
+            return "&" + inner
+        }
+        if self.at(42u8) {
+            self.pos += 1
+            let inner = self.parse_type()
+            return "*" + inner
+        }
+        if self.at(40u8) {
+            self.pos += 1
+            let mut items = self.parse_list(41u8)
+            if items.len() == 0 {
+                return self.wrap_opt("()")
+            }
+            if items.len() == 1 {
+                return self.wrap_opt(items[0])
+            }
+            return self.wrap_opt("(" + join_items(items, ",") + ")")
+        }
+        if self.at(91u8) {
+            self.pos += 1
+            self.skip_ws()
+            if self.at(93u8) {
+                self.pos += 1
+                return self.wrap_opt("[]")
+            }
+            let inner = self.parse_type()
+            self.skip_ws()
+            if self.at(59u8) {
+                self.pos += 1
+                self.skip_ws()
+                let start = self.pos
+                while self.pos < self.n && self.src[self.pos] != 93u8 {
+                    self.pos += 1
+                }
+                let len_txt = trim_space(self.src[start..self.pos])
+                if self.at(93u8) {
+                    self.pos += 1
+                }
+                return self.wrap_opt("[" + inner + ";" + len_txt + "]")
+            }
+            if self.at(93u8) {
+                self.pos += 1
+            }
+            return self.wrap_opt("[" + inner + "]")
+        }
+        if self.at(102u8) {
+            let is_fn = self.match_word("fn")
+            if is_fn {
+                self.skip_ws()
+                let mut fn_mut = false
+                if self.at(109u8) {
+                    if self.match_word("mut") {
+                        fn_mut = true
+                    }
+                }
+                if self.at(40u8) {
+                    self.pos += 1
+                }
+                let params = self.parse_list(41u8)
+                let mut out = "fn("
+                if fn_mut {
+                    out = "fn mut("
+                }
+                out = out + join_items(params, ",") + ")"
+                self.skip_ws()
+                if self.at(58u8) {
+                    self.pos += 1
+                    let ret = self.parse_type()
+                    out = out + ":" + ret
+                }
+                let has_raise = self.match_word("raise")
+                if has_raise {
+                    let err = self.parse_type()
+                    out = out + " raise " + err
+                }
+                return out
+            }
+        }
+        if self.at(100u8) {
+            let is_dyn = self.match_word("dyn")
+            if is_dyn {
+                let inner = self.parse_type()
+                return "dyn " + inner
+            }
+        }
+        if self.at(105u8) {
+            let is_impl = self.match_word("impl")
+            if is_impl {
+                let inner = self.parse_type()
+                return "impl " + inner
+            }
+        }
+        // 路径类型：允许前导 @ 与 :: 分段，规范形式只保留最后一段。
+        if self.at(64u8) {
+            self.pos += 1
+        }
+        let mut name = self.read_word()
+        if name == "" {
+            // 无法识别的内容直接吞一个字节，避免死循环。
+            self.pos += 1
+            return "?"
+        }
+        while self.pos + 1 < self.n && self.src[self.pos] == 58u8 && self.src[self.pos + 1] == 58u8 {
+            self.pos += 2
+            let seg = self.read_word()
+            if seg != "" {
+                name = seg
+            }
+        }
+        self.skip_ws()
+        if self.at(60u8) {
+            self.pos += 1
+            let args = self.parse_list(62u8)
+            name = name + "<" + join_items(args, ",") + ">"
+        }
+        return self.wrap_opt(name)
+    }
+}
+
+pub fn normalize_type(raw: str): str {
+    let mut p = TypeP { src: raw, pos: 0, n: raw.len() }
+    let t = p.parse_type()
+    if t == "" {
+        return "?"
+    }
+    return t
+}
+
+fn is_type_keyword(name: str): bool {
+    if name == "mut" || name == "fn" || name == "dyn" || name == "impl" || name == "raise" {
+        return true
+    }
+    if name == "const" || name == "as" || name == "where" {
+        return true
+    }
+    return false
+}
+
+// 提取类型文本里引用的类型名（路径取最后一段，忽略关键字）。
+pub fn type_name_refs(raw: str): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    let n = raw.len()
+    let mut i: usize = 0
+    while i < n {
+        let b = raw[i]
+        if is_ident_start(b) {
+            let start = i
+            while i < n && is_ident_cont(raw[i]) {
+                i += 1
+            }
+            let mut last = raw[start..i]
+            while i + 1 < n && raw[i] == 58u8 && raw[i + 1] == 58u8 {
+                i += 2
+                let s2 = i
+                while i < n && is_ident_cont(raw[i]) {
+                    i += 1
+                }
+                if i > s2 {
+                    last = raw[s2..i]
+                }
+            }
+            if !is_type_keyword(last) {
+                out.push(last)
+            }
+            continue
+        }
+        i += 1
+    }
+    return out
+}
+
+pub fn is_prim_name(name: str): bool {
+    if name == "i8" || name == "i16" || name == "i32" || name == "i64" || name == "isize" {
+        return true
+    }
+    if name == "u8" || name == "u16" || name == "u32" || name == "u64" || name == "usize" {
+        return true
+    }
+    if name == "f32" || name == "f64" || name == "bool" || name == "char" || name == "str" {
+        return true
+    }
+    if name == "()" {
+        return true
+    }
+    return false
+}
+
+pub fn is_int_name(name: str): bool {
+    if name == "i8" || name == "i16" || name == "i32" || name == "i64" || name == "isize" {
+        return true
+    }
+    if name == "u8" || name == "u16" || name == "u32" || name == "u64" || name == "usize" {
+        return true
+    }
+    return false
+}
+
+pub fn is_float_name(name: str): bool {
+    return name == "f32" || name == "f64"
+}
+
+pub fn is_signed_int(name: str): bool {
+    return name == "i8" || name == "i16" || name == "i32" || name == "i64" || name == "isize"
+}
+
+pub fn prim_size(name: str): usize {
+    if name == "i8" || name == "u8" || name == "bool" {
+        return 1
+    }
+    if name == "i16" || name == "u16" {
+        return 2
+    }
+    if name == "i32" || name == "u32" || name == "f32" || name == "char" {
+        return 4
+    }
+    if name == "i64" || name == "u64" || name == "f64" || name == "isize" || name == "usize" {
+        return 8
+    }
+    if name == "str" {
+        return 16
+    }
+    if name == "()" {
+        return 0
+    }
+    return 8
+}
+
+pub fn prim_align(name: str): usize {
+    let s = prim_size(name)
+    if s == 0 {
+        return 1
+    }
+    return s
+}
+
+// 取规范类型的头部：prim 名、内建容器名、named 名、tuple/array/slice/ref/ptr/fn。
+pub fn type_head(key: str): str {
+    if key == "" {
+        return "?"
+    }
+    if key == "()" {
+        return "()"
+    }
+    let b = key[0]
+    if b == 38u8 {
+        return "ref"
+    }
+    if b == 42u8 {
+        return "ptr"
+    }
+    if b == 40u8 {
+        return "tuple"
+    }
+    if b == 91u8 {
+        let mut i: usize = 0
+        while i < key.len() {
+            if key[i] == 59u8 {
+                return "array"
+            }
+            i += 1
+        }
+        return "slice"
+    }
+    if key.len() >= 3 && key[0..3] == "fn(" {
+        return "fn"
+    }
+    if key.len() >= 7 && key[0..7] == "fn mut(" {
+        return "fn"
+    }
+    if key.len() >= 4 && key[0..4] == "dyn " {
+        return "dyn"
+    }
+    if key.len() >= 5 && key[0..5] == "impl " {
+        return "impl"
+    }
+    let mut i: usize = 0
+    while i < key.len() {
+        if key[i] == 60u8 {
+            return key[0..i]
+        }
+        i += 1
+    }
+    return key
+}
+
+fn strip_inner(key: str, head: str): str {
+    let n = key.len()
+    if n > head.len() + 2 {
+        let start = head.len() + 1
+        if key[start - 1] == 60u8 && key[n - 1] == 62u8 {
+            return key[start..n - 1]
+        }
+    }
+    return ""
+}
+
+pub fn type_args(key: str): Vec<str> {
+    let head = type_head(key)
+    if head == "tuple" {
+        let n = key.len()
+        if n <= 2 {
+            return Vec::new()
+        }
+        return split_top(key[1..n - 1], ",")
+    }
+    if head == "array" {
+        let mut idx: i32 = -1
+        let mut i: usize = 0
+        while i < key.len() {
+            if key[i] == 59u8 {
+                idx = i as i32
+                break
+            }
+            i += 1
+        }
+        if idx > 0 {
+            return one_str(key[1..idx as usize])
+        }
+        return Vec::new()
+    }
+    if head == "slice" {
+        let n = key.len()
+        if n >= 2 {
+            return one_str(key[1..n - 1])
+        }
+        return Vec::new()
+    }
+    if head == "ref" || head == "ptr" {
+        let inner = type_inner(key)
+        if inner != "" {
+            return one_str(inner)
+        }
+        return Vec::new()
+    }
+    let inner = strip_inner(key, head)
+    if inner == "" {
+        return Vec::new()
+    }
+    return split_top(inner, ",")
+}
+
+fn one_str(s: str): Vec<str> {
+    let mut v: Vec<str> = Vec::new()
+    v.push(trim_space(s))
+    return v
+}
+
+pub fn type_inner(key: str): str {
+    let head = type_head(key)
+    if head == "ref" {
+        if key.starts_with("&mut ") {
+            return key[5..key.len()]
+        }
+        if key.len() > 1 {
+            return key[1..key.len()]
+        }
+    }
+    if head == "ptr" && key.len() > 1 {
+        return key[1..key.len()]
+    }
+    if head == "slice" {
+        let n = key.len()
+        if n >= 2 {
+            return key[1..n - 1]
+        }
+    }
+    if head == "array" {
+        let n = key.len()
+        let mut idx: i32 = -1
+        let mut i: usize = 0
+        while i < n {
+            if key[i] == 59u8 {
+                idx = i as i32
+                break
+            }
+            i += 1
+        }
+        if idx > 0 {
+            return key[1..idx as usize]
+        }
+    }
+    if head != "tuple" && head != "()" && head != "fn" && head != "dyn" && head != "impl" {
+        let a = type_args(key)
+        if a.len() > 0 {
+            return a[0]
+        }
+    }
+    return ""
+}
+
+// 内建容器与基础类型可以在这里判定 Copy；具名类型由 resolve 里的布局表补充。
+pub fn is_copy_key(key: str): bool {
+    let head = type_head(key)
+    if head == "ref" || head == "ptr" || head == "fn" {
+        return true
+    }
+    if is_prim_name(head) {
+        return true
+    }
+    if head == "tuple" {
+        let args = type_args(key)
+        let mut i: usize = 0
+        while i < args.len() {
+            if !is_copy_key(args[i]) {
+                return false
+            }
+            i += 1
+        }
+        return true
+    }
+    if head == "array" || head == "slice" {
+        let inner = type_inner(key)
+        if inner == "" {
+            return false
+        }
+        return is_copy_key(inner)
+    }
+    if head == "Option" {
+        let args = type_args(key)
+        if args.len() == 1 {
+            return is_copy_key(args[0])
+        }
+        return false
+    }
+    if head == "Result" {
+        let args = type_args(key)
+        if args.len() == 2 {
+            return is_copy_key(args[0]) && is_copy_key(args[1])
+        }
+        return false
+    }
+    if head == "Vec" || head == "Map" || head == "Set" || head == "Box" || head == "Iter" {
+        return false
+    }
+    return false
+}

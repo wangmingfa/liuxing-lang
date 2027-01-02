@@ -1,0 +1,25 @@
+# 文件名 期望首个诊断码（与 selfhost/stage0.lock 锁定的 stage0 对齐）
+t01_unknown_type.lx.neg LX0207
+t02_unknown_var.lx.neg LX0206
+t03_type_mismatch_let.lx.neg LX0211
+t04_return_mismatch.lx.neg LX0223
+t05_return_missing.lx.neg LX0223
+t06_wrong_argc.lx.neg LX0210
+t07_dup_fn.lx.neg LX0231
+t08_dup_struct.lx.neg LX0231
+t09_unknown_field.lx.neg LX0208
+t10_struct_missing_field.lx.neg LX0212
+t11_unknown_method.lx.neg LX0220
+t12_match_nonexhaustive.lx.neg LX0237
+t13_pattern_arity.lx.neg LX0241
+t14_enum_no_variant.lx.neg LX0209
+t15_raise_not_declared.lx.neg LX0351
+t16_try_non_option.lx.neg LX0224
+t17_if_no_else.lx.neg LX0236
+t18_bin_mismatch.lx.neg LX0211
+t19_assign_immutable.lx.neg LX0204
+t20_param_no_type.lx.neg LX0232
+t21_raise_no_decl.lx.neg LX0351
+t22_raise_wrong_err.lx.neg LX0352
+t23_or_type_mismatch.lx.neg LX0308
+t24_optional_ok.lx.neg LX1001

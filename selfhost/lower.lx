@@ -1,0 +1,252 @@
+// 自举 M3：把已通过语义检查的 AST 降级为稳定的文本 IR。
+// 输出只依赖符号表与 AST 内容，不包含源码路径、span、指针或时间戳。
+use @ast::Ast;
+use @sema::SemaResult;
+use @sema::analyze as sema_analyze;
+use @resolve::Symbols;
+use @resolve::layout_of;
+use @types::normalize_type;
+use @types::join_strs;
+
+const HEXDIG: str = "0123456789abcdef"
+
+fn nkind(ast: &Ast, id: i32): str {
+    if id < 0 || id as usize >= ast.nodes.len() {
+        return ""
+    }
+    return ast.nodes[id as usize].kind
+}
+
+fn ntext(ast: &Ast, id: i32): str {
+    if id < 0 || id as usize >= ast.nodes.len() {
+        return ""
+    }
+    return ast.nodes[id as usize].text
+}
+
+fn nkids_len(ast: &Ast, id: i32): usize {
+    if id < 0 || id as usize >= ast.nodes.len() {
+        return 0
+    }
+    return ast.nodes[id as usize].kids.len()
+}
+
+fn nkid(ast: &Ast, id: i32, i: usize): i32 {
+    if id < 0 || id as usize >= ast.nodes.len() {
+        return -1
+    }
+    if i >= ast.nodes[id as usize].kids.len() {
+        return -1
+    }
+    return ast.nodes[id as usize].kids[i]
+}
+
+fn hex2(b: u8): str {
+    let hi = (b >> 4) as usize
+    let lo = (b & 15u8) as usize
+    return HEXDIG[hi..hi + 1] + HEXDIG[lo..lo + 1]
+}
+
+fn ir_quote(s: str): str {
+    let mut out = "\""
+    let n = s.len()
+    let mut i: usize = 0
+    while i < n {
+        let b = s[i]
+        if b == 34u8 {
+            out = out + "\\\""
+        } else if b == 92u8 {
+            out = out + "\\\\"
+        } else if b == 10u8 {
+            out = out + "\\n"
+        } else if b == 13u8 {
+            out = out + "\\r"
+        } else if b == 9u8 {
+            out = out + "\\t"
+        } else if b < 32u8 || b >= 127u8 {
+            out = out + "\\x" + hex2(b)
+        } else {
+            out = out + s[i..i + 1]
+        }
+        i += 1
+    }
+    return out + "\""
+}
+
+fn collect_node(ast: &Ast, id: i32, out: &mut Vec<str>) {
+    if id < 0 {
+        return
+    }
+    let k = nkind(ast, id)
+    if k == "type" {
+        let ty = normalize_type(ntext(ast, id))
+        out.push("(type " + ir_quote(ty) + ")")
+        return
+    }
+    out.push("(" + k)
+    let txt = ntext(ast, id)
+    if txt != "" {
+        out.push(ir_quote(txt))
+    }
+    let n = nkids_len(ast, id)
+    let mut i: usize = 0
+    while i < n {
+        collect_node(ast, nkid(ast, id, i), out)
+        i += 1
+    }
+    out.push(")")
+}
+
+fn gen_suffix(gens: &Vec<str>): str {
+    if gens.len() == 0 {
+        return ""
+    }
+    return "<" + join_strs(copy_strs(gens), ", ") + ">"
+}
+
+fn copy_strs(items: &Vec<str>): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    let mut i: usize = 0
+    while i < items.len() {
+        out.push(items[i])
+        i += 1
+    }
+    return out
+}
+
+fn lower_struct(sym: &Symbols, si: usize, lines: &mut Vec<str>) {
+    let sd = &sym.structs[si]
+    let lay = layout_of(sd.name, sym)
+    let kind = if sd.is_enum { "enum" } else { "struct" }
+    let head = kind + " " + sd.name + gen_suffix(&sd.generics) + " size=" + to_string(lay.size as i64) + " align=" + to_string(lay.align as i64) + " copy=" + (if lay.is_copy { "1" } else { "0" }) + " {"
+    lines.push(head)
+    if sd.is_enum {
+        let mut vi: usize = 0
+        while vi < sd.variants.len() {
+            let vd = &sd.variants[vi]
+            let mut parts: Vec<str> = Vec::new()
+            let mut fi: usize = 0
+            while fi < vd.fields.len() {
+                let fd = &vd.fields[fi]
+                let fname = if fd.name != "" { fd.name } else { to_string(fi as i64) }
+                parts.push(fname + ": " + fd.ty)
+                fi += 1
+            }
+            let mut line = "  " + vd.name
+            if parts.len() > 0 {
+                line = line + "(" + join_strs(parts, ", ") + ")"
+            }
+            lines.push(line)
+            vi += 1
+        }
+    } else {
+        let mut fi: usize = 0
+        while fi < sd.fields.len() {
+            let fd = &sd.fields[fi]
+            lines.push("  " + fd.name + ": " + fd.ty)
+            fi += 1
+        }
+    }
+    lines.push("}")
+}
+
+fn lower_trait(sym: &Symbols, ti: usize, lines: &mut Vec<str>) {
+    let td = &sym.traits[ti]
+    lines.push("trait " + td.name + gen_suffix(&td.generics) + " {")
+    let mut mi: usize = 0
+    while mi < td.methods.len() {
+        let md = &td.methods[mi]
+        let mut ps: Vec<str> = Vec::new()
+        let mut pi: usize = 0
+        while pi < md.params.len() {
+            let pd = &md.params[pi]
+            if pd.is_self {
+                ps.push("self")
+            } else {
+                ps.push(pd.name + ": " + pd.ty)
+            }
+            pi += 1
+        }
+        let mut line = "  fn " + md.name + gen_suffix(&md.generics) + "(" + join_strs(ps, ", ") + ") -> " + md.ret
+        if md.has_raise {
+            line = line + " raise " + md.raise_ty
+        }
+        lines.push(line)
+        mi += 1
+    }
+    lines.push("}")
+}
+
+fn lower_func(ast: &Ast, sym: &Symbols, fi: usize, lines: &mut Vec<str>) {
+    let fd = &sym.funcs[fi]
+    let mut ps: Vec<str> = Vec::new()
+    let mut pi: usize = 0
+    while pi < fd.params.len() {
+        let pd = &fd.params[pi]
+        if pd.is_self {
+            ps.push("self")
+        } else {
+            ps.push(pd.name + ": " + pd.ty)
+        }
+        pi += 1
+    }
+    let mut qual = fd.name
+    if fd.owner != "" {
+        qual = fd.owner + "::" + fd.name
+    }
+    let mut line = "fn " + qual + gen_suffix(&fd.generics) + "(" + join_strs(ps, ", ") + ") -> " + fd.ret
+    if fd.has_raise {
+        line = line + " raise " + fd.raise_ty
+    }
+    lines.push(line)
+    if fd.body >= 0 {
+        let mut parts: Vec<str> = Vec::new()
+        collect_node(ast, fd.body, &mut parts)
+        lines.push("  body " + join_strs(parts, " "))
+    }
+}
+
+pub fn lower_with_symbols(ast: &Ast, root: i32, sym: &Symbols): str {
+    let _ = root
+    let mut lines: Vec<str> = Vec::new()
+    lines.push("ir v1")
+    lines.push("types {")
+    let mut si: usize = 0
+    while si < sym.structs.len() {
+        lower_struct(sym, si, &mut lines)
+        si += 1
+    }
+    lines.push("}")
+    lines.push("traits {")
+    let mut ti: usize = 0
+    while ti < sym.traits.len() {
+        lower_trait(sym, ti, &mut lines)
+        ti += 1
+    }
+    lines.push("}")
+    lines.push("consts {")
+    let mut ci: usize = 0
+    while ci < sym.consts.len() {
+        let cd = &sym.consts[ci]
+        let mut line = "const " + cd.name
+        if cd.has_ty {
+            line = line + ": " + cd.ty
+        }
+        lines.push(line)
+        ci += 1
+    }
+    lines.push("}")
+    lines.push("funcs {")
+    let mut fi: usize = 0
+    while fi < sym.funcs.len() {
+        lower_func(ast, sym, fi, &mut lines)
+        fi += 1
+    }
+    lines.push("}")
+    return join_strs(lines, "\n") + "\n"
+}
+
+pub fn lower_program(ast: &Ast, root: i32): str {
+    let sr: SemaResult = sema_analyze(ast, root)
+    return lower_with_symbols(ast, root, &sr.symbols)
+}

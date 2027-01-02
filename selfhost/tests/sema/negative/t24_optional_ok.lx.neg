@@ -1,0 +1,8 @@
+fn maybe(c: bool): i32? {
+    if c { Some(1) } else { None }
+}
+fn use(c: bool): i32 {
+    let x = maybe(c) or 0
+    x
+}
+fn main() {}

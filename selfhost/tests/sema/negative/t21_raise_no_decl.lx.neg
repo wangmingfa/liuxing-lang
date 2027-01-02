@@ -1,0 +1,4 @@
+fn f() {
+    raise "bad"
+}
+fn main() {}

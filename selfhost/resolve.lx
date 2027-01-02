@@ -1,0 +1,1531 @@
+// 模块/项收集、类型解析与布局（自举 M3）。
+use @ast::Ast;
+use @source::Span;
+use @diagnostic::Diagnostic;
+use @diagnostic::diag_new;
+use @types::normalize_type;
+use @types::type_head;
+use @types::type_args;
+use @types::type_name_refs;
+use @types::is_prim_name;
+use @types::prim_size;
+use @types::prim_align;
+use @types::is_copy_key;
+
+pub struct FieldDef {
+    pub name: str,
+    pub raw_ty: str,
+    pub ty: str,
+    pub span: Span,
+    pub has_ty: bool,
+}
+
+pub struct VariantDef {
+    pub name: str,
+    pub fields: Vec<FieldDef>,
+    pub tuple: bool,
+    pub discriminant: str,
+    pub span: Span,
+}
+
+pub struct StructDef {
+    pub name: str,
+    pub is_enum: bool,
+    pub generics: Vec<str>,
+    pub fields: Vec<FieldDef>,
+    pub variants: Vec<VariantDef>,
+    pub tuple: bool,
+    pub node: i32,
+    pub span: Span,
+}
+
+pub struct ParamDef {
+    pub name: str,
+    pub raw_ty: str,
+    pub ty: str,
+    pub span: Span,
+    pub is_self: bool,
+    pub has_type: bool,
+}
+
+pub struct FuncDef {
+    pub name: str,
+    pub owner: str,
+    pub owner_ty: str,
+    pub owner_params: Vec<str>,
+    pub trait_name: str,
+    pub qual: str,
+    pub generics: Vec<str>,
+    pub params: Vec<ParamDef>,
+    pub ret: str,
+    pub raise_ty: str,
+    pub has_ret: bool,
+    pub has_raise: bool,
+    pub body: i32,
+    pub node: i32,
+    pub span: Span,
+    pub is_method: bool,
+    pub has_self: bool,
+}
+
+pub struct ConstDef {
+    pub name: str,
+    pub raw_ty: str,
+    pub ty: str,
+    pub has_ty: bool,
+    pub expr: i32,
+    pub node: i32,
+    pub span: Span,
+}
+
+pub struct TraitDef {
+    pub name: str,
+    pub generics: Vec<str>,
+    pub methods: Vec<FuncDef>,
+    pub node: i32,
+    pub span: Span,
+}
+
+pub struct ImportDef {
+    pub path: str,
+    pub alias: str,
+    pub span: Span,
+}
+
+pub struct ImplDef {
+    pub target: str,
+    pub trait_name: str,
+    pub node: i32,
+    pub span: Span,
+}
+
+pub struct Layout {
+    pub size: usize,
+    pub align: usize,
+    pub is_copy: bool,
+    pub ok: bool,
+}
+
+pub struct KnownType {
+    pub name: str,
+    pub arity: i32,
+}
+
+pub struct TypeEnv {
+    pub types: Vec<KnownType>,
+}
+
+pub struct Symbols {
+    pub structs: Vec<StructDef>,
+    pub funcs: Vec<FuncDef>,
+    pub consts: Vec<ConstDef>,
+    pub traits: Vec<TraitDef>,
+    pub impls: Vec<ImplDef>,
+    pub imports: Vec<ImportDef>,
+}
+
+pub struct Resolved {
+    pub symbols: Symbols,
+    pub diags: Vec<Diagnostic>,
+}
+
+struct Resolver {
+    sym: Symbols,
+    diags: Vec<Diagnostic>,
+    env: TypeEnv,
+}
+
+const PRELUDE_TYPES: str = " Ast AsyncHttpStream AsyncTcpListener AsyncTcpStream AsyncTlsListener AsyncUdpSocket AsyncUnixDatagram AsyncUnixListener AsyncUnixStream AsyncUnixTlsListener AtomicBool AtomicI16 AtomicI32 AtomicI64 AtomicI8 AtomicU16 AtomicU32 AtomicU64 AtomicU8 AttemptErr Bench CharClass Condvar ConstDef DateTime Decoder Diagnostic DirEntry Duration E Encoder ExchangeState Expr FfiError FieldDef File FnDecl Found FrontResult FuncDef HotError HotState HttpConn HttpListener HttpRequest HttpResponse HttpServerConn HttpServerRequest HttpServerResponse HttpsListener ImplDef ImportDef Inst Json JsonDecodeError JsonError JsonStream KnownType Lap Layout LexResult Lexer LineCol MemOrder Metadata Mutex Node Once OnceLock Ordering Param ParamDef ParseResult Parser PeerCredentials Regex RegexError RegexGroup RegexMatch Resolved Resolver ResourceEntry ResourceId ResourceRegistry Row RwLock RxChar RxParser RxRange SocketOptions Span Stats Stmt StructDef Symbols TcpListener TcpStream Thread Throughput Timer TlsClientAuth TlsClientConfig TlsListener TlsServerConfig Token TraitDef TypeEnv TypeP UdpSocket UnixDatagram UnixListener UnixStream UnixTlsListener VarInfo VariantDef Work XmlItem XmlNode "
+
+pub fn is_prelude_type(name: str): bool {
+    return PRELUDE_TYPES.contains(" " + name + " ")
+}
+
+pub fn copy_strs(src: &Vec<str>): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    let mut i: usize = 0
+    while i < src.len() {
+        out.push(src[i])
+        i += 1
+    }
+    return out
+}
+
+fn nkind(ast: &Ast, id: i32): str {
+    if id < 0 {
+        return ""
+    }
+    let idx = id as usize
+    if idx >= ast.nodes.len() {
+        return ""
+    }
+    return ast.nodes[idx].kind
+}
+
+fn ntext(ast: &Ast, id: i32): str {
+    if id < 0 {
+        return ""
+    }
+    let idx = id as usize
+    if idx >= ast.nodes.len() {
+        return ""
+    }
+    return ast.nodes[idx].text
+}
+
+fn nspan(ast: &Ast, id: i32): Span {
+    if id < 0 {
+        return Span { start: 0, end: 0 }
+    }
+    let idx = id as usize
+    if idx >= ast.nodes.len() {
+        return Span { start: 0, end: 0 }
+    }
+    return ast.nodes[idx].span
+}
+
+fn nkids_len(ast: &Ast, id: i32): usize {
+    if id < 0 {
+        return 0
+    }
+    let idx = id as usize
+    if idx >= ast.nodes.len() {
+        return 0
+    }
+    return ast.nodes[idx].kids.len()
+}
+
+fn nkid(ast: &Ast, id: i32, i: usize): i32 {
+    if id < 0 {
+        return -1
+    }
+    let idx = id as usize
+    if idx >= ast.nodes.len() {
+        return -1
+    }
+    let kids = &ast.nodes[idx].kids
+    if i >= kids.len() {
+        return -1
+    }
+    return kids[i]
+}
+
+fn has_str(items: &Vec<str>, s: str): bool {
+    let mut i: usize = 0
+    while i < items.len() {
+        if items[i] == s {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+pub fn find_generics(ast: &Ast, item: i32): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    let n = nkids_len(ast, item)
+    let mut i: usize = 0
+    let mut gid: i32 = -1
+    while i < n {
+        let k = nkid(ast, item, i)
+        if nkind(ast, k) == "type_params" {
+            gid = k
+            break
+        }
+        i += 1
+    }
+    if gid < 0 {
+        return out
+    }
+    let gn = nkids_len(ast, gid)
+    let mut gi: usize = 0
+    while gi < gn {
+        let p = nkid(ast, gid, gi)
+        if nkind(ast, p) == "type_param" {
+            out.push(ntext(ast, p))
+        }
+        gi += 1
+    }
+    return out
+}
+
+fn merge_generics(a: &Vec<str>, b: &Vec<str>): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    let mut i: usize = 0
+    while i < a.len() {
+        let ex = has_str(&out, a[i])
+        if !ex {
+            out.push(a[i])
+        }
+        i += 1
+    }
+    i = 0
+    while i < b.len() {
+        let ex2 = has_str(&out, b[i])
+        if !ex2 {
+            out.push(b[i])
+        }
+        i += 1
+    }
+    return out
+}
+
+fn field_from_node(ast: &Ast, fid: i32, fallback_name: str): FieldDef {
+    let fname = ntext(ast, fid)
+    let mut raw = ""
+    let mut tyspan = nspan(ast, fid)
+    let mut has_ty = false
+    let n = nkids_len(ast, fid)
+    let mut i: usize = 0
+    while i < n {
+        let c = nkid(ast, fid, i)
+        if nkind(ast, c) == "type" {
+            raw = ntext(ast, c)
+            tyspan = nspan(ast, c)
+            has_ty = true
+            break
+        }
+        i += 1
+    }
+    let mut nm = fname
+    if nm == "" {
+        nm = fallback_name
+    }
+    return FieldDef {
+        name: nm,
+        raw_ty: raw,
+        ty: "",
+        span: tyspan,
+        has_ty: has_ty,
+    }
+}
+
+fn collect_param(ast: &Ast, pid: i32): ParamDef {
+    let pname = ntext(ast, pid)
+    let sp = nspan(ast, pid)
+    let mut raw = ""
+    let mut has_type = false
+    let mut is_self = pname == "self"
+    let n = nkids_len(ast, pid)
+    let mut i: usize = 0
+    while i < n {
+        let c = nkid(ast, pid, i)
+        let k = nkind(ast, c)
+        if k == "type" {
+            raw = ntext(ast, c)
+            has_type = true
+        } else if k == "pat_bind" && pname == "" {
+            let pn = ntext(ast, c)
+            if pn == "self" {
+                is_self = true
+            }
+        }
+        i += 1
+    }
+    return ParamDef {
+        name: pname,
+        raw_ty: raw,
+        ty: "",
+        span: sp,
+        is_self: is_self,
+        has_type: has_type,
+    }
+}
+
+fn collect_fn(ast: &Ast, id: i32, owner: str, trait_name: str, extra_generics: &Vec<str>): FuncDef {
+    let fname = ntext(ast, id)
+    let sp = nspan(ast, id)
+    let own_g = find_generics(ast, id)
+    let generics = merge_generics(extra_generics, &own_g)
+    let mut params: Vec<ParamDef> = Vec::new()
+    let mut ret_raw = ""
+    let mut has_ret = false
+    let mut raise_raw = ""
+    let mut has_raise = false
+    let mut body: i32 = -1
+    let mut type_count: i32 = 0
+    let n = nkids_len(ast, id)
+    let mut i: usize = 0
+    let mut has_self = false
+    while i < n {
+        let c = nkid(ast, id, i)
+        let k = nkind(ast, c)
+        if k == "param" {
+            let pd = collect_param(ast, c)
+            if pd.is_self {
+                has_self = true
+            }
+            params.push(pd)
+        } else if k == "type" {
+            if type_count == 0 {
+                ret_raw = ntext(ast, c)
+                has_ret = true
+            }
+            type_count += 1
+        } else if k == "raise_type" {
+            raise_raw = ntext(ast, c)
+            has_raise = true
+        } else if k == "block" {
+            body = c
+        }
+        i += 1
+    }
+    let is_method = owner != ""
+    let mut qual = fname
+    if owner != "" {
+        qual = owner + "::" + fname
+    }
+    return FuncDef {
+        name: fname,
+        owner: owner,
+        owner_ty: "",
+        owner_params: Vec::new(),
+        trait_name: trait_name,
+        qual: qual,
+        generics: generics,
+        params: params,
+        ret: ret_raw,
+        raise_ty: raise_raw,
+        has_ret: has_ret,
+        has_raise: has_raise,
+        body: body,
+        node: id,
+        span: sp,
+        is_method: is_method,
+        has_self: has_self,
+    }
+}
+
+fn trim_spaces(s: str): str {
+    let n = s.len()
+    let mut a: usize = 0
+    while a < n {
+        let b = s[a]
+        if b != 32u8 && b != 9u8 && b != 10u8 && b != 13u8 {
+            break
+        }
+        a += 1
+    }
+    let mut b = n
+    while b > a {
+        let c = s[b - 1]
+        if c != 32u8 && c != 9u8 && c != 10u8 && c != 13u8 {
+            break
+        }
+        b -= 1
+    }
+    return s[a..b]
+}
+
+fn last_path_seg(s: str): str {
+    let mut start: usize = 0
+    let mut i: usize = 0
+    while i + 1 < s.len() {
+        if s[i] == 58u8 && s[i + 1] == 58u8 {
+            start = i + 2
+            i += 2
+            continue
+        }
+        i += 1
+    }
+    return s[start..s.len()]
+}
+
+fn parse_use_text(raw: str): ImportDef {
+    let mut txt = trim_spaces(raw)
+    if txt.starts_with("use ") {
+        txt = trim_spaces(txt[4..txt.len()])
+    }
+    if txt.ends_with(";") {
+        txt = trim_spaces(txt[0..txt.len() - 1])
+    }
+    let mut path = txt
+    let mut alias = ""
+    let mut i: usize = 0
+    let n = txt.len()
+    while i + 3 < n {
+        if txt[i..i + 4] == " as " {
+            path = trim_spaces(txt[0..i])
+            alias = trim_spaces(txt[i + 4..n])
+            break
+        }
+        i += 1
+    }
+    let mut clean = ""
+    let mut k: usize = 0
+    while k < path.len() {
+        let b = path[k]
+        if b != 64u8 && b != 32u8 && b != 9u8 && b != 10u8 && b != 13u8 {
+            clean = clean + path[k..k + 1]
+        }
+        k += 1
+    }
+    if alias == "" {
+        alias = last_path_seg(clean)
+    }
+    return ImportDef { path: clean, alias: alias, span: Span { start: 0, end: 0 } }
+}
+
+impl Symbols {
+    fn find_struct(&self, name: str): i32 {
+        let mut i: usize = 0
+        while i < self.structs.len() {
+            if self.structs[i].name == name {
+                return i as i32
+            }
+            i += 1
+        }
+        return -1
+    }
+
+    fn find_func(&self, qual_or_name: str): i32 {
+        let mut i: usize = 0
+        while i < self.funcs.len() {
+            if self.funcs[i].owner == "" && self.funcs[i].qual == qual_or_name {
+                return i as i32
+            }
+            i += 1
+        }
+        i = 0
+        while i < self.funcs.len() {
+            if self.funcs[i].owner == "" && self.funcs[i].name == qual_or_name {
+                return i as i32
+            }
+            i += 1
+        }
+        return -1
+    }
+
+    fn find_method(&self, owner: str, name: str): i32 {
+        let mut i: usize = 0
+        while i < self.funcs.len() {
+            if self.funcs[i].owner == owner && self.funcs[i].name == name {
+                return i as i32
+            }
+            i += 1
+        }
+        return -1
+    }
+
+    fn find_const(&self, name: str): i32 {
+        let mut i: usize = 0
+        while i < self.consts.len() {
+            if self.consts[i].name == name {
+                return i as i32
+            }
+            i += 1
+        }
+        return -1
+    }
+
+    fn find_trait(&self, name: str): i32 {
+        let mut i: usize = 0
+        while i < self.traits.len() {
+            if self.traits[i].name == name {
+                return i as i32
+            }
+            i += 1
+        }
+        return -1
+    }
+
+    fn find_import(&self, alias: str): i32 {
+        let mut i: usize = 0
+        while i < self.imports.len() {
+            if self.imports[i].alias == alias {
+                return i as i32
+            }
+            i += 1
+        }
+        return -1
+    }
+}
+
+impl Resolver {
+    fn err(&mut self, code: str, msg: str, span: Span) {
+        self.diags.push(diag_new(code, msg, span))
+    }
+
+    fn collect_struct(&mut self, ast: &Ast, id: i32) {
+        let name = ntext(ast, id)
+        let sp = nspan(ast, id)
+        let generics = find_generics(ast, id)
+        let dup = self.sym.find_struct(name) >= 0
+        if dup {
+            self.err("LX0231", "类型 `" + name + "` 重复定义", sp)
+            return
+        }
+        let mut fields: Vec<FieldDef> = Vec::new()
+        let mut tuple = false
+        let n = nkids_len(ast, id)
+        let mut i: usize = 0
+        let mut tuple_idx: i32 = 0
+        while i < n {
+            let c = nkid(ast, id, i)
+            let k = nkind(ast, c)
+            if k == "field" {
+                fields.push(field_from_node(ast, c, ""))
+            } else if k == "type" {
+                tuple = true
+                let fd = FieldDef {
+                    name: to_string(tuple_idx),
+                    raw_ty: ntext(ast, c),
+                    ty: "",
+                    span: nspan(ast, c),
+                    has_ty: true,
+                }
+                fields.push(fd)
+                tuple_idx += 1
+            }
+            i += 1
+        }
+        self.sym.structs.push(StructDef {
+            name: name,
+            is_enum: false,
+            generics: generics,
+            fields: fields,
+            variants: Vec::new(),
+            tuple: tuple,
+            node: id,
+            span: sp,
+        })
+    }
+
+    fn collect_enum(&mut self, ast: &Ast, id: i32) {
+        let name = ntext(ast, id)
+        let sp = nspan(ast, id)
+        let generics = find_generics(ast, id)
+        let dup = self.sym.find_struct(name) >= 0
+        if dup {
+            self.err("LX0231", "类型 `" + name + "` 重复定义", sp)
+            return
+        }
+        let mut variants: Vec<VariantDef> = Vec::new()
+        let n = nkids_len(ast, id)
+        let mut i: usize = 0
+        while i < n {
+            let c = nkid(ast, id, i)
+            if nkind(ast, c) == "variant" {
+                let vname = ntext(ast, c)
+                let vsp = nspan(ast, c)
+                let mut fields: Vec<FieldDef> = Vec::new()
+                let mut tuple = false
+                let mut disc = ""
+                let vn = nkids_len(ast, c)
+                let mut vi: usize = 0
+                let mut tcount: i32 = 0
+                while vi < vn {
+                    let vc = nkid(ast, c, vi)
+                    let vk = nkind(ast, vc)
+                    if vk == "field" {
+                        fields.push(field_from_node(ast, vc, ""))
+                    } else if vk == "type" {
+                        tuple = true
+                        let fd = FieldDef {
+                            name: to_string(tcount),
+                            raw_ty: ntext(ast, vc),
+                            ty: "",
+                            span: nspan(ast, vc),
+                            has_ty: true,
+                        }
+                        fields.push(fd)
+                        tcount += 1
+                    } else if vk != "attr" {
+                        if ntext(ast, vc) != "" {
+                            disc = ntext(ast, vc)
+                        }
+                    }
+                    vi += 1
+                }
+                variants.push(VariantDef {
+                    name: vname,
+                    fields: fields,
+                    tuple: tuple,
+                    discriminant: disc,
+                    span: vsp,
+                })
+            }
+            i += 1
+        }
+        self.sym.structs.push(StructDef {
+            name: name,
+            is_enum: true,
+            generics: generics,
+            fields: Vec::new(),
+            variants: variants,
+            tuple: false,
+            node: id,
+            span: sp,
+        })
+    }
+
+    fn collect_item(&mut self, ast: &Ast, id: i32, prefix: str) {
+        let k = nkind(ast, id)
+        if k == "fn" {
+            let empty: Vec<str> = Vec::new()
+            let f = collect_fn(ast, id, "", "", &empty)
+            let mut ff = f
+            if prefix != "" {
+                ff.qual = prefix + "::" + ff.name
+            }
+            let mut real_dup = false
+            let mut i: usize = 0
+            while i < self.sym.funcs.len() {
+                if self.sym.funcs[i].owner == "" && self.sym.funcs[i].qual == ff.qual {
+                    real_dup = true
+                    break
+                }
+                i += 1
+            }
+            if real_dup {
+                let fname = ff.name
+                let fsp = ff.span
+                self.err("LX0231", "函数 `" + fname + "` 重复定义", fsp)
+                return
+            }
+            self.sym.funcs.push(ff)
+            return
+        }
+        if k == "struct" {
+            self.collect_struct(ast, id)
+            return
+        }
+        if k == "enum" {
+            self.collect_enum(ast, id)
+            return
+        }
+        if k == "const" {
+            let cname = ntext(ast, id)
+            let sp = nspan(ast, id)
+            let mut dup = false
+            let mut i: usize = 0
+            while i < self.sym.consts.len() {
+                if self.sym.consts[i].name == cname {
+                    dup = true
+                    break
+                }
+                i += 1
+            }
+            if dup {
+                self.err("LX0231", "常量 `" + cname + "` 重复定义", sp)
+                return
+            }
+            let mut raw = ""
+            let mut has_ty = false
+            let mut expr: i32 = -1
+            let n = nkids_len(ast, id)
+            let mut ci: usize = 0
+            while ci < n {
+                let c = nkid(ast, id, ci)
+                let ck = nkind(ast, c)
+                if ck == "type" {
+                    raw = ntext(ast, c)
+                    has_ty = true
+                } else if ck != "attr" {
+                    expr = c
+                }
+                ci += 1
+            }
+            self.sym.consts.push(ConstDef {
+                name: cname,
+                raw_ty: raw,
+                ty: "",
+                has_ty: has_ty,
+                expr: expr,
+                node: id,
+                span: sp,
+            })
+            return
+        }
+        if k == "use" {
+            self.sym.imports.push(parse_use_text(ntext(ast, id)))
+            return
+        }
+        if k == "mod" {
+            let mname = ntext(ast, id)
+            let mut np = mname
+            if prefix != "" {
+                np = prefix + "::" + mname
+            }
+            let n = nkids_len(ast, id)
+            let mut i: usize = 0
+            while i < n {
+                let c = nkid(ast, id, i)
+                self.collect_item(ast, c, np)
+                i += 1
+            }
+            return
+        }
+        if k == "trait" {
+            let tname = ntext(ast, id)
+            let sp = nspan(ast, id)
+            let tid = self.sym.find_trait(tname)
+            if tid >= 0 {
+                self.err("LX0231", "trait `" + tname + "` 重复定义", sp)
+                return
+            }
+            let generics = find_generics(ast, id)
+            let mut methods: Vec<FuncDef> = Vec::new()
+            let n = nkids_len(ast, id)
+            let mut mi: usize = 0
+            while mi < n {
+                let c = nkid(ast, id, mi)
+                if nkind(ast, c) == "fn" {
+                    let empty: Vec<str> = Vec::new()
+                    methods.push(collect_fn(ast, c, "", tname, &empty))
+                }
+                mi += 1
+            }
+            self.sym.traits.push(TraitDef {
+                name: tname,
+                generics: generics,
+                methods: methods,
+                node: id,
+                span: sp,
+            })
+            return
+        }
+        if k == "impl" {
+            let sp = nspan(ast, id)
+            let g = find_generics(ast, id)
+            let mut target_raw = ""
+            let mut trait_raw = ""
+            let mut type_i: i32 = 0
+            let n = nkids_len(ast, id)
+            let mut i: usize = 0
+            while i < n {
+                let c = nkid(ast, id, i)
+                let ck = nkind(ast, c)
+                if ck == "type" {
+                    if type_i == 0 {
+                        target_raw = ntext(ast, c)
+                    } else if type_i == 1 {
+                        trait_raw = ntext(ast, c)
+                    }
+                    type_i += 1
+                }
+                i += 1
+            }
+            let mut eff_target = target_raw
+            let mut eff_trait = ""
+            if trait_raw != "" {
+                eff_trait = target_raw
+                eff_target = trait_raw
+            }
+            let target_norm = normalize_type(eff_target)
+            let target = type_head(target_norm)
+            let mut tname = ""
+            if eff_trait != "" {
+                let tn = normalize_type(eff_trait)
+                tname = type_head(tn)
+            }
+            let mut g2 = g
+            if g2.len() == 0 {
+                let tp = type_args(target_norm)
+                let mut gi: usize = 0
+                while gi < tp.len() {
+                    let ex = has_str(&g2, tp[gi])
+                    if !ex {
+                        g2.push(tp[gi])
+                    }
+                    gi += 1
+                }
+            }
+            if target == "" || target == "?" {
+                self.err("LX0207", "未知类型 `" + target_raw + "`", sp)
+            }
+            self.sym.impls.push(ImplDef {
+                target: target,
+                trait_name: tname,
+                node: id,
+                span: sp,
+            })
+            i = 0
+            while i < n {
+                let c = nkid(ast, id, i)
+                if nkind(ast, c) == "fn" {
+                    let mut m = collect_fn(ast, c, target, tname, &g2)
+                    m.owner_ty = target_norm
+                    m.owner_params = type_args(target_norm)
+                    let mut dup = false
+                    let mut fi: usize = 0
+                    while fi < self.sym.funcs.len() {
+                        if self.sym.funcs[fi].owner == target && self.sym.funcs[fi].name == m.name {
+                            dup = true
+                            break
+                        }
+                        fi += 1
+                    }
+                    if dup {
+                        let mn = m.name
+                        let msp = m.span
+                        self.err("LX0231", "类型 `" + target + "` 上方法 `" + mn + "` 重复定义", msp)
+                    } else {
+                        self.sym.funcs.push(m)
+                    }
+                }
+                i += 1
+            }
+            return
+        }
+    }
+
+    fn check_type_arity(&mut self, key: str, generics: &Vec<str>, span: Span, depth: i32) {
+        if depth > 32 || key == "" || key == "?" {
+            return
+        }
+        let head = type_head(key)
+        if head == "()" || head == "tuple" || head == "ref" || head == "ptr" || head == "slice" || head == "array" || head == "fn" || head == "dyn" || head == "impl" {
+            let args = type_args(key)
+            let mut i: usize = 0
+            while i < args.len() {
+                self.check_type_arity(args[i], generics, span, depth + 1)
+                i += 1
+            }
+            return
+        }
+        let args = type_args(key)
+        let got = args.len() as i32
+        if has_str(generics, head) {
+            return
+        }
+        let bi = builtin_arity(head)
+        if bi >= 0 {
+            if got != bi && head != "str" && head != "bool" && head != "char" {
+                let msg = "`" + head + "` 需要 " + to_string(bi) + " 个类型实参"
+                self.err("LX0238", msg, span)
+            }
+        } else {
+            let ki = known_find(&self.env, head)
+            if ki >= 0 {
+                let want = self.env.types[ki as usize].arity
+                if got != want {
+                    let msg = "`" + head + "` 需要 " + to_string(want) + " 个类型实参"
+                    self.err("LX0238", msg, span)
+                }
+            }
+        }
+        let mut i: usize = 0
+        while i < args.len() {
+            self.check_type_arity(args[i], generics, span, depth + 1)
+            i += 1
+        }
+    }
+
+    fn resolve_type_text(&mut self, raw: str, generics: &Vec<str>, span: Span): str {
+        let norm = normalize_type(raw)
+        let refs = type_name_refs(raw)
+        let mut i: usize = 0
+        while i < refs.len() {
+            let r = refs[i]
+            let mut ok = r == "Self" || is_prim_name(r) || has_str(generics, r)
+            if !ok {
+                if builtin_arity(r) >= 0 {
+                    ok = true
+                } else if known_find(&self.env, r) >= 0 {
+                    ok = true
+                } else if is_prelude_type(r) {
+                    ok = true
+                } else if self.sym.find_import(r) >= 0 {
+                    ok = true
+                }
+            }
+            if !ok {
+                self.err("LX0207", "未知类型 `" + r + "`", span)
+            }
+            i += 1
+        }
+        self.check_type_arity(norm, generics, span, 0)
+        return norm
+    }
+
+    fn check_impl(&mut self, tid: i32, target: str, sp: Span) {
+        let tindex = tid as usize
+        let tname = self.sym.traits[tindex].name
+        let mlen = self.sym.traits[tindex].methods.len()
+        let mut mi: usize = 0
+        while mi < mlen {
+            let mname = self.sym.traits[tindex].methods[mi].name
+            if self.sym.find_method(target, mname) < 0 {
+                let msg = "impl 缺少 trait `" + tname + "` 要求的方法 `" + mname + "`"
+                self.err("LX0256", msg, sp)
+            }
+            mi += 1
+        }
+        let mut fi: usize = 0
+        while fi < self.sym.funcs.len() {
+            let own = self.sym.funcs[fi].owner
+            let ftr = self.sym.funcs[fi].trait_name
+            if own == target && ftr == tname {
+                let fname = self.sym.funcs[fi].name
+                let fsp = self.sym.funcs[fi].span
+                let mut found = false
+                let mut ti: usize = 0
+                while ti < mlen {
+                    if self.sym.traits[tindex].methods[ti].name == fname {
+                        found = true
+                        break
+                    }
+                    ti += 1
+                }
+                if !found {
+                    let msg = "trait `" + tname + "` 没有声明方法 `" + fname + "`"
+                    self.err("LX0258", msg, fsp)
+                }
+            }
+            fi += 1
+        }
+    }
+
+    fn resolve_decl_types(&mut self) {
+        let mut si: usize = 0
+        while si < self.sym.structs.len() {
+            let gens = copy_strs(&self.sym.structs[si].generics)
+            let flen = self.sym.structs[si].fields.len()
+            let mut fi: usize = 0
+            while fi < flen {
+                let raw = self.sym.structs[si].fields[fi].raw_ty
+                let sp = self.sym.structs[si].fields[fi].span
+                let has = self.sym.structs[si].fields[fi].has_ty
+                if !has {
+                    self.err("LX0207", "未知类型 ``", sp)
+                } else {
+                    let ty = self.resolve_type_text(raw, &gens, sp)
+                    self.sym.structs[si].fields[fi].ty = ty
+                }
+                fi += 1
+            }
+            let vlen = self.sym.structs[si].variants.len()
+            let mut vi: usize = 0
+            while vi < vlen {
+                let vflen = self.sym.structs[si].variants[vi].fields.len()
+                let mut vfi: usize = 0
+                while vfi < vflen {
+                    let raw = self.sym.structs[si].variants[vi].fields[vfi].raw_ty
+                    let sp = self.sym.structs[si].variants[vi].fields[vfi].span
+                    let has = self.sym.structs[si].variants[vi].fields[vfi].has_ty
+                    if has {
+                        let ty = self.resolve_type_text(raw, &gens, sp)
+                        self.sym.structs[si].variants[vi].fields[vfi].ty = ty
+                    } else {
+                        self.err("LX0207", "未知类型 ``", sp)
+                    }
+                    vfi += 1
+                }
+                vi += 1
+            }
+            si += 1
+        }
+        let mut fi: usize = 0
+        while fi < self.sym.funcs.len() {
+            let mut gens = copy_strs(&self.sym.funcs[fi].generics)
+            let oparams = copy_strs(&self.sym.funcs[fi].owner_params)
+            let mut opi: usize = 0
+            while opi < oparams.len() {
+                let exo = has_str(&gens, oparams[opi])
+                if !exo {
+                    gens.push(oparams[opi])
+                }
+                opi += 1
+            }
+            let is_method = self.sym.funcs[fi].is_method
+            let plen = self.sym.funcs[fi].params.len()
+            let mut pi: usize = 0
+            let owner = self.sym.funcs[fi].owner
+            while pi < plen {
+                let is_self = self.sym.funcs[fi].params[pi].is_self
+                let has = self.sym.funcs[fi].params[pi].has_type
+                let raw = self.sym.funcs[fi].params[pi].raw_ty
+                let sp = self.sym.funcs[fi].params[pi].span
+                if is_self {
+                    let oty = self.sym.funcs[fi].owner_ty
+                    if oty != "" {
+                        self.sym.funcs[fi].params[pi].ty = oty
+                    } else {
+                        self.sym.funcs[fi].params[pi].ty = owner
+                    }
+                } else if !has {
+                    if is_method {
+                        self.err("LX0232", "方法参数必须标注类型", sp)
+                    } else {
+                        self.err("LX0232", "函数参数必须标注类型", sp)
+                    }
+                } else {
+                    let ty = self.resolve_type_text(raw, &gens, sp)
+                    self.sym.funcs[fi].params[pi].ty = ty
+                }
+                pi += 1
+            }
+            let has_ret = self.sym.funcs[fi].has_ret
+            let ret_raw = self.sym.funcs[fi].ret
+            let fspan = self.sym.funcs[fi].span
+            if has_ret {
+                let ty = self.resolve_type_text(ret_raw, &gens, fspan)
+                self.sym.funcs[fi].ret = ty
+            } else {
+                self.sym.funcs[fi].ret = "()"
+            }
+            let has_raise = self.sym.funcs[fi].has_raise
+            if has_raise {
+                let rr = self.sym.funcs[fi].raise_ty
+                let rty = self.resolve_type_text(rr, &gens, fspan)
+                self.sym.funcs[fi].raise_ty = rty
+            } else {
+                self.sym.funcs[fi].raise_ty = ""
+            }
+            fi += 1
+        }
+        let empty: Vec<str> = Vec::new()
+        let mut ci: usize = 0
+        while ci < self.sym.consts.len() {
+            if self.sym.consts[ci].has_ty {
+                let raw = self.sym.consts[ci].raw_ty
+                let sp = self.sym.consts[ci].span
+                let ty = self.resolve_type_text(raw, &empty, sp)
+                self.sym.consts[ci].ty = ty
+            } else {
+                self.sym.consts[ci].ty = "?"
+            }
+            ci += 1
+        }
+        let mut ti: usize = 0
+        while ti < self.sym.traits.len() {
+            let tgen = copy_strs(&self.sym.traits[ti].generics)
+            let mlen = self.sym.traits[ti].methods.len()
+            let mut mi: usize = 0
+            while mi < mlen {
+                let mg = merge_generics(&tgen, &self.sym.traits[ti].methods[mi].generics)
+                let plen = self.sym.traits[ti].methods[mi].params.len()
+                let mut pi: usize = 0
+                while pi < plen {
+                    let is_self = self.sym.traits[ti].methods[mi].params[pi].is_self
+                    let has = self.sym.traits[ti].methods[mi].params[pi].has_type
+                    let raw = self.sym.traits[ti].methods[mi].params[pi].raw_ty
+                    let sp = self.sym.traits[ti].methods[mi].params[pi].span
+                    if !is_self {
+                        if !has {
+                            self.err("LX0232", "方法参数必须标注类型", sp)
+                        } else {
+                            let ty = self.resolve_type_text(raw, &mg, sp)
+                            self.sym.traits[ti].methods[mi].params[pi].ty = ty
+                        }
+                    }
+                    pi += 1
+                }
+                if self.sym.traits[ti].methods[mi].has_ret {
+                    let raw = self.sym.traits[ti].methods[mi].ret
+                    let sp = self.sym.traits[ti].methods[mi].span
+                    let ty = self.resolve_type_text(raw, &mg, sp)
+                    self.sym.traits[ti].methods[mi].ret = ty
+                } else {
+                    self.sym.traits[ti].methods[mi].ret = "()"
+                }
+                if self.sym.traits[ti].methods[mi].has_raise {
+                    let raw = self.sym.traits[ti].methods[mi].raise_ty
+                    let sp = self.sym.traits[ti].methods[mi].span
+                    let ty = self.resolve_type_text(raw, &mg, sp)
+                    self.sym.traits[ti].methods[mi].raise_ty = ty
+                } else {
+                    self.sym.traits[ti].methods[mi].raise_ty = ""
+                }
+                mi += 1
+            }
+            ti += 1
+        }
+        let mut ii: usize = 0
+        while ii < self.sym.impls.len() {
+            let tn = self.sym.impls[ii].trait_name
+            let sp = self.sym.impls[ii].span
+            let target = self.sym.impls[ii].target
+            if tn != "" {
+                let tid = self.sym.find_trait(tn)
+                if tid < 0 {
+                    if !is_prelude_trait(tn) {
+                        self.err("LX0249", "未定义的 trait `" + tn + "`", sp)
+                    }
+                } else {
+                    self.check_impl(tid, target, sp)
+                }
+            }
+            ii += 1
+        }
+    }
+}
+
+fn is_prelude_trait(name: str): bool {
+    if name == "Display" || name == "Eq" || name == "Ord" || name == "PartialEq" || name == "PartialOrd" || name == "Hash" || name == "Debug" || name == "Clone" || name == "Copy" || name == "Default" || name == "ToString" {
+        return true
+    }
+    if name == "Iterator" || name == "IntoIterator" || name == "From" || name == "Into" || name == "Drop" || name == "TryFrom" || name == "TryInto" || name == "Add" || name == "Sub" || name == "Mul" || name == "Div" || name == "Rem" || name == "Neg" || name == "Index" || name == "IndexMut" {
+        return true
+    }
+    return false
+}
+
+pub fn resolve_program(ast: &Ast, root: i32): Resolved {
+    let mut r = Resolver {
+        sym: Symbols {
+            structs: Vec::new(),
+            funcs: Vec::new(),
+            consts: Vec::new(),
+            traits: Vec::new(),
+            impls: Vec::new(),
+            imports: Vec::new(),
+        },
+        diags: Vec::new(),
+        env: TypeEnv { types: Vec::new() },
+    }
+    let n = nkids_len(ast, root)
+    let mut i: usize = 0
+    while i < n {
+        let c = nkid(ast, root, i)
+        r.collect_item(ast, c, "")
+        i += 1
+    }
+    let env = build_env(&r.sym)
+    r.env = env
+    r.resolve_decl_types()
+    return Resolved { symbols: r.sym, diags: r.diags }
+}
+
+fn known_find(env: &TypeEnv, name: str): i32 {
+    let mut i: usize = 0
+    while i < env.types.len() {
+        if env.types[i].name == name {
+            return i as i32
+        }
+        i += 1
+    }
+    return -1
+}
+
+fn builtin_arity(name: str): i32 {
+    if name == "Vec" || name == "Option" || name == "Box" || name == "Iter" || name == "Set" || name == "RawBuf" || name == "Ptr" {
+        return 1
+    }
+    if name == "Result" || name == "Map" || name == "MapEntry" {
+        return 2
+    }
+    if name == "str" || name == "bool" || name == "char" {
+        return 0
+    }
+    if is_prim_name(name) {
+        return 0
+    }
+    return -1
+}
+
+fn build_env(sym: &Symbols): TypeEnv {
+    let mut types: Vec<KnownType> = Vec::new()
+    let mut i: usize = 0
+    while i < sym.structs.len() {
+        types.push(KnownType {
+            name: sym.structs[i].name,
+            arity: sym.structs[i].generics.len() as i32,
+        })
+        i += 1
+    }
+    let mut b: Vec<str> = Vec::new()
+    b.push("Vec")
+    b.push("Option")
+    b.push("Result")
+    b.push("Map")
+    b.push("Set")
+    b.push("Box")
+    b.push("Iter")
+    b.push("MapEntry")
+    b.push("RawBuf")
+    b.push("Ptr")
+    i = 0
+    while i < b.len() {
+        types.push(KnownType { name: b[i], arity: builtin_arity(b[i]) })
+        i += 1
+    }
+    return TypeEnv { types: types }
+}
+
+pub fn align_up(v: usize, a: usize): usize {
+    if a <= 1 {
+        return v
+    }
+    let rem = v % a
+    if rem == 0 {
+        return v
+    }
+    return v + (a - rem)
+}
+
+fn max_usize(a: usize, b: usize): usize {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+fn param_index(params: &Vec<str>, name: str): i32 {
+    let mut i: usize = 0
+    while i < params.len() {
+        if params[i] == name {
+            return i as i32
+        }
+        i += 1
+    }
+    return -1
+}
+
+pub fn subst_type(ty: str, params: &Vec<str>, args: &Vec<str>): str {
+    let pi = param_index(params, ty)
+    if pi >= 0 && (pi as usize) < args.len() {
+        return args[pi as usize]
+    }
+    let head = type_head(ty)
+    let targs = type_args(ty)
+    if targs.len() == 0 {
+        return ty
+    }
+    let mut newargs: Vec<str> = Vec::new()
+    let mut i: usize = 0
+    while i < targs.len() {
+        newargs.push(subst_type(targs[i], params, args))
+        i += 1
+    }
+    if head == "ref" {
+        if ty.starts_with("&mut ") {
+            return "&mut " + newargs[0]
+        }
+        return "&" + newargs[0]
+    }
+    if head == "ptr" {
+        return "*" + newargs[0]
+    }
+    if head == "slice" {
+        return "[" + newargs[0] + "]"
+    }
+    if head == "array" {
+        let mut idx: i32 = -1
+        let mut j: usize = 0
+        while j < ty.len() {
+            if ty[j] == 59u8 {
+                idx = j as i32
+                break
+            }
+            j += 1
+        }
+        if idx > 0 {
+            let rest = ty[idx as usize + 1..ty.len() - 1]
+            return "[" + newargs[0] + ";" + rest + "]"
+        }
+        return "[" + newargs[0] + "]"
+    }
+    if head == "tuple" {
+        let mut out = "("
+        let mut j: usize = 0
+        while j < newargs.len() {
+            if j > 0 {
+                out = out + ","
+            }
+            out = out + newargs[j]
+            j += 1
+        }
+        return out + ")"
+    }
+    if head == "Option" && newargs.len() == 1 {
+        return "Option<" + newargs[0] + ">"
+    }
+    if head == "Result" && newargs.len() == 2 {
+        return "Result<" + newargs[0] + "," + newargs[1] + ">"
+    }
+    if head == "fn" || head == "dyn" || head == "impl" {
+        return ty
+    }
+    let mut out = head + "<"
+    let mut j: usize = 0
+    while j < newargs.len() {
+        if j > 0 {
+            out = out + ","
+        }
+        out = out + newargs[j]
+        j += 1
+    }
+    return out + ">"
+}
+
+pub fn layout_of(ty: str, sym: &Symbols): Layout {
+    return layout_of_depth(ty, sym, 0)
+}
+
+fn layout_of_depth(ty: str, sym: &Symbols, depth: i32): Layout {
+    if depth > 32 {
+        return Layout { size: 0, align: 1, is_copy: false, ok: false }
+    }
+    let head = type_head(ty)
+    if ty == "()" {
+        return Layout { size: 0, align: 1, is_copy: true, ok: true }
+    }
+    if is_prim_name(head) && type_args(ty).len() == 0 {
+        if head == "str" {
+            return Layout { size: 16, align: 8, is_copy: true, ok: true }
+        }
+        let sz = prim_size(head)
+        let al = prim_align(head)
+        return Layout { size: sz, align: al, is_copy: true, ok: true }
+    }
+    if head == "ref" || head == "ptr" || head == "fn" {
+        return Layout { size: 8, align: 8, is_copy: true, ok: true }
+    }
+    if head == "slice" {
+        return Layout { size: 16, align: 8, is_copy: true, ok: true }
+    }
+    if head == "Vec" {
+        return Layout { size: 24, align: 8, is_copy: false, ok: true }
+    }
+    if head == "Map" || head == "Set" {
+        return Layout { size: 24, align: 8, is_copy: false, ok: true }
+    }
+    if head == "Box" || head == "RawBuf" {
+        return Layout { size: 8, align: 8, is_copy: false, ok: true }
+    }
+    if head == "Option" {
+        let args = type_args(ty)
+        if args.len() != 1 {
+            return Layout { size: 0, align: 1, is_copy: false, ok: false }
+        }
+        let inner = layout_of_depth(args[0], sym, depth + 1)
+        let al = max_usize(1, inner.align)
+        let sz = align_up(inner.size + 1, al)
+        return Layout { size: sz, align: al, is_copy: inner.is_copy, ok: inner.ok }
+    }
+    if head == "Result" {
+        let args = type_args(ty)
+        if args.len() != 2 {
+            return Layout { size: 0, align: 1, is_copy: false, ok: false }
+        }
+        let a = layout_of_depth(args[0], sym, depth + 1)
+        let b = layout_of_depth(args[1], sym, depth + 1)
+        let al = max_usize(max_usize(1, a.align), b.align)
+        let payload = max_usize(a.size, b.size)
+        let sz = align_up(payload + 1, al)
+        return Layout { size: sz, align: al, is_copy: a.is_copy && b.is_copy, ok: a.ok && b.ok }
+    }
+    if head == "tuple" {
+        let args = type_args(ty)
+        let mut off: usize = 0
+        let mut al: usize = 1
+        let mut cp = true
+        let mut ok = true
+        let mut i: usize = 0
+        while i < args.len() {
+            let l = layout_of_depth(args[i], sym, depth + 1)
+            off = align_up(off, l.align)
+            off += l.size
+            al = max_usize(al, l.align)
+            if !l.is_copy {
+                cp = false
+            }
+            if !l.ok {
+                ok = false
+            }
+            i += 1
+        }
+        return Layout { size: align_up(off, al), align: al, is_copy: cp, ok: ok }
+    }
+    if head == "array" {
+        let args = type_args(ty)
+        if args.len() != 1 {
+            return Layout { size: 0, align: 1, is_copy: false, ok: false }
+        }
+        let elem = layout_of_depth(args[0], sym, depth + 1)
+        let mut len: usize = 0
+        let mut j: usize = 0
+        let mut semi: i32 = -1
+        while j < ty.len() {
+            if ty[j] == 59u8 {
+                semi = j as i32
+                break
+            }
+            j += 1
+        }
+        if semi >= 0 {
+            let txt = ty[semi as usize + 1..ty.len() - 1]
+            let mut k: usize = 0
+            while k < txt.len() && txt[k] >= 48u8 && txt[k] <= 57u8 {
+                len = len * 10 + (txt[k] as usize - 48usize)
+                k += 1
+            }
+        }
+        return Layout { size: elem.size * len, align: max_usize(1, elem.align), is_copy: elem.is_copy, ok: elem.ok }
+    }
+    let sid = sym.find_struct(head)
+    if sid < 0 {
+        return Layout { size: 0, align: 1, is_copy: false, ok: false }
+    }
+    let idx = sid as usize
+    let params = copy_strs(&sym.structs[idx].generics)
+    let args = type_args(ty)
+    if sym.structs[idx].is_enum {
+        let al: usize = 4
+        let mut max_payload: usize = 0
+        let mut cp = true
+        let mut ok = true
+        let vn = sym.structs[idx].variants.len()
+        let mut vi: usize = 0
+        while vi < vn {
+            let flen = sym.structs[idx].variants[vi].fields.len()
+            let mut off: usize = 0
+            let mut fal: usize = 1
+            let mut fi: usize = 0
+            while fi < flen {
+                let raw = sym.structs[idx].variants[vi].fields[fi].ty
+                let fty = subst_type(raw, &params, &args)
+                let l = layout_of_depth(fty, sym, depth + 1)
+                off = align_up(off, l.align)
+                off += l.size
+                fal = max_usize(fal, l.align)
+                if !l.is_copy {
+                    cp = false
+                }
+                if !l.ok {
+                    ok = false
+                }
+                fi += 1
+            }
+            let psz = align_up(off, fal)
+            if psz > max_payload {
+                max_payload = psz
+            }
+            vi += 1
+        }
+        let sz = align_up(align_up(max_payload, al) + 4, al)
+        return Layout { size: sz, align: al, is_copy: cp, ok: ok }
+    }
+    let flen = sym.structs[idx].fields.len()
+    let mut off: usize = 0
+    let mut al: usize = 1
+    let mut cp = true
+    let mut ok = true
+    let mut fi: usize = 0
+    while fi < flen {
+        let raw = sym.structs[idx].fields[fi].ty
+        let fty = subst_type(raw, &params, &args)
+        let l = layout_of_depth(fty, sym, depth + 1)
+        off = align_up(off, l.align)
+        off += l.size
+        al = max_usize(al, l.align)
+        if !l.is_copy {
+            cp = false
+        }
+        if !l.ok {
+            ok = false
+        }
+        fi += 1
+    }
+    return Layout { size: align_up(off, al), align: al, is_copy: cp, ok: ok }
+}
+
+pub fn is_type_copy(ty: str, sym: &Symbols): bool {
+    let l = layout_of(ty, sym)
+    if l.ok {
+        return l.is_copy
+    }
+    return is_copy_key(ty)
+}

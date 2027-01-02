@@ -1,0 +1,2781 @@
+// 语义分析与类型检查（自举 M3）。
+use @ast::Ast;
+use @source::Span;
+use @diagnostic::Diagnostic;
+use @resolve::Symbols;
+use @resolve::Resolved;
+use @resolve::resolve_program;
+use @resolve::subst_type;
+use @resolve::layout_of;
+use @resolve::is_type_copy;
+use @resolve::is_prelude_type;
+use @resolve::copy_strs;
+use @types::normalize_type;
+use @types::type_head;
+use @types::type_args;
+use @types::type_inner;
+use @types::join_strs;
+use @types::is_prim_name;
+use @types::is_int_name;
+use @types::is_float_name;
+use @types::split_top;
+
+pub struct SemaResult {
+    pub symbols: Symbols,
+    pub diags: Vec<Diagnostic>,
+}
+
+struct Var {
+    name: str,
+    ty: str,
+    mutable: bool,
+}
+
+struct Sema {
+    sym: Symbols,
+    diags: Vec<Diagnostic>,
+    scopes: Vec<Vec<Var>>,
+    fn_name: str,
+    fn_ret: str,
+    fn_raise: str,
+    fn_generics: Vec<str>,
+    loop_types: Vec<str>,
+    suppress_raise: i32,
+    current_owner_ty: str,
+    wrap_fallible: bool,
+}
+
+const PRELUDE_FNS: str = " acquire_async add_thread align_up analyze append_bytes append_u16_le append_u32_le append_u64_le args assert_ok ast_new attempt_async attr_has_preserve base64_decode base64_encode basename bench_batched_tp bench_driver_new bench_driver_report bench_tp build_env build_exe build_headers build_request_head build_response_head builtin_arity byte_at byte_of bytes_to_str c_type caps_to_match check_file chunked_end class_match class_single_match clean clone_json close_all code_point_to_utf8 collect_fn collect_param comma_has_token compile_internal compile_node compile_to_c copy_bytes copy_caps copy_file copy_prefix copy_strs core_char_is_ws_byte core_fold_byte core_index_of core_is_ws_cp core_matches_at core_radix_digit core_utf8_decode cp_eq cp_fold cp_index_of_byte cp_is_digit cp_is_space cp_is_word cp_swap_case create_dir create_dir_all decode_bool decode_chars decode_chunked decode_error decode_f32 decode_f64 decode_i16 decode_i32 decode_i64 decode_i8 decode_isize decode_numeric_entity decode_snapshot decode_str decode_u16 decode_u32 decode_u64 decode_u8 decode_usize decode_utf8 diag_new dirname emit enc_b64_char enc_b64_val enc_hex_char enc_hex_upper_char enc_is_unreserved enc_utf8_decode encode_snapshot env_flag env_get env_i64 escape_xml expand_replacement expr_type extension field_from_node file_close file_open file_read file_write find_byte_from find_fn find_generics find_header_end find_var first_match_from fmt_fixed fmt_hex_digit fmt_json_num fmt_ns fmt_rate fmt_ten_pow format_rfc3339 frame_bounds gen_c gen_expr gen_print_call gen_stmt get get_unix group_text grow_buf has_crlf has_str header_has_token hex_decode hex_digit hex_encode hex_val hop1 hop10 hop11 hop2 hop3 hop4 hop5 hop6 hop7 hop8 hop9 hot_f32_bits hot_f32_from_bits hot_f64_bits hot_f64_from_bits is_absolute is_alnum is_alnum_byte is_alpha is_alpha_byte is_blank is_cont_byte is_container is_copy_key is_debug is_digit is_digit_byte is_dir is_file is_float_name is_float_suffix is_hex_byte is_idempotent_method is_ident_cont is_ident_start is_int_name is_int_suffix is_prelude_type is_prim_name is_redirect is_signed_int is_space is_type_copy is_type_keyword is_valid_datetime is_word_at is_ws join_items join_path join_strs json_cp_to_str json_eq json_eq_array json_eq_object json_indent_into json_number_value json_object_last json_parse_u64 json_quote json_quote_into json_utf8_step keyword_kind known_find last_error last_path_seg layout_of layout_of_depth lex line_col line_text list_dir listener_err main max_usize mem_order_code merge_generics metadata next_hop nkid nkids_len nkind node_is_anchor none_expr normalize_type now_utc nspan ntext number_f64 number_i64 number_u64 one_expr one_id one_str origin_of pad_left pad_right panic param_index parse parse_digits parse_element parse_pattern parse_port parse_program parse_raw parse_request_head parse_response_head parse_rfc3339 parse_url parse_url_tls parse_use_text path_drive_len path_is_letter path_is_sep path_root_len path_sep_byte percentile post post_bytes post_bytes_unix post_unix prim_align prim_size print println proc_wait read_bytes read_file read_file_or_panic read_to_string read_u16_le read_u32_le read_u64_le record_row regex_literal remove_dir remove_file rename render_diagnostic request request_framing request_unix resolve_location resolve_program response_framing response_keeps_alive response_sends_body row_json run_built run_search send_attempt send_h2 send_once send_once_async send_payload serialize serialize_node sleep_ms socket_opt_flag spaces span_merge span_new spawn_process spawn_process_or_panic split_top stats_from_samples status_reason stringify stringify_array stringify_array_into stringify_object stringify_object_into stringify_pretty stringify_pretty_array stringify_pretty_array_into stringify_pretty_object stringify_pretty_object_into stringify_pretty_value stringify_pretty_value_into stringify_value stringify_value_into strip_inner subst_type time_2dig time_4dig time_civil_from_days time_days_from_civil time_days_in_month time_digit time_floor_div time_is_leap time_max_ms time_max_sec time_min_ms time_min_sec time_ms time_pad time_split_nanos time_unwrap_i64 tlsServerCtxCreate to_string to_unix_millis to_unix_sec token_describe tp_unit tp_value trim_space trim_spaces two_expr type_args type_head type_inner type_name_refs unescape_xml url_decode url_decode_bytes url_encode usage utc_from_millis utc_from_sec valid_header_name valid_method valid_utf8 valid_utf8_cont validate_http1_alpn vec_of write_bytes write_file write_file_or_panic write_string "
+
+fn is_numeric_literal(ast: &Ast, id: i32): bool {
+    if id < 0 {
+        return false
+    }
+    let k = nkind(ast, id)
+    if k == "literal" {
+        return true
+    }
+    if k == "paren" && nkids_len(ast, id) > 0 {
+        return is_numeric_literal(ast, nkid(ast, id, 0))
+    }
+    if k == "unary" && nkids_len(ast, id) > 0 {
+        return is_numeric_literal(ast, nkid(ast, id, 0))
+    }
+    return false
+}
+
+fn is_prelude_fn(name: str): bool {
+    if name.starts_with("lx_") {
+        return true
+    }
+    if name == "unix_sec" || name == "unix_ms" || name == "unix_ns" || name == "monotonic_ns" || name == "monotonic_ms" || name == "utc_iso" || name == "sleep" || name == "env" {
+        return true
+    }
+    if name.starts_with("net_") || name.starts_with("file_") || name.starts_with("_lx_") {
+        return true
+    }
+    if name == "black_box" || name == "alloc_count" || name == "append_file" {
+        return true
+    }
+    return PRELUDE_FNS.contains(" " + name + " ")
+}
+
+fn nkind(ast: &Ast, id: i32): str {
+    if id < 0 {
+        return ""
+    }
+    let idx = id as usize
+    if idx >= ast.nodes.len() {
+        return ""
+    }
+    return ast.nodes[idx].kind
+}
+
+fn ntext(ast: &Ast, id: i32): str {
+    if id < 0 {
+        return ""
+    }
+    let idx = id as usize
+    if idx >= ast.nodes.len() {
+        return ""
+    }
+    return ast.nodes[idx].text
+}
+
+fn nspan(ast: &Ast, id: i32): Span {
+    if id < 0 {
+        return Span { start: 0, end: 0 }
+    }
+    let idx = id as usize
+    if idx >= ast.nodes.len() {
+        return Span { start: 0, end: 0 }
+    }
+    return ast.nodes[idx].span
+}
+
+fn nkids_len(ast: &Ast, id: i32): usize {
+    if id < 0 {
+        return 0
+    }
+    let idx = id as usize
+    if idx >= ast.nodes.len() {
+        return 0
+    }
+    return ast.nodes[idx].kids.len()
+}
+
+fn nkid(ast: &Ast, id: i32, i: usize): i32 {
+    if id < 0 {
+        return -1
+    }
+    let idx = id as usize
+    if idx >= ast.nodes.len() {
+        return -1
+    }
+    let kids = &ast.nodes[idx].kids
+    if i >= kids.len() {
+        return -1
+    }
+    return kids[i]
+}
+
+fn has_str(items: &Vec<str>, s: str): bool {
+    let mut i: usize = 0
+    while i < items.len() {
+        if items[i] == s {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+fn is_upper_ident(s: str): bool {
+    if s.len() != 1 {
+        return false
+    }
+    let b = s[0]
+    return b >= 65u8 && b <= 90u8
+}
+
+fn last_seg(s: str): str {
+    let mut start: usize = 0
+    let mut i: usize = 0
+    while i + 1 < s.len() {
+        if s[i] == 58u8 && s[i + 1] == 58u8 {
+            start = i + 2
+            i += 2
+            continue
+        }
+        i += 1
+    }
+    return s[start..s.len()]
+}
+
+fn strip_at(s: str): str {
+    if s.len() > 0 && s[0] == 64u8 {
+        return s[1..s.len()]
+    }
+    return s
+}
+
+fn strip_ref_mut(ty: str): str {
+    let h = type_head(ty)
+    if h == "ref" || h == "ptr" {
+        let inner = type_inner(ty)
+        if inner != "" {
+            return inner
+        }
+    }
+    return ty
+}
+
+fn with_ref(inner: str, mutable: bool): str {
+    if mutable {
+        return "&mut " + inner
+    }
+    return "&" + inner
+}
+
+fn types_compatible(expected: str, actual: str): bool {
+    if expected == "" || expected == "?" || expected == "!" || actual == "" || actual == "?" || actual == "!" {
+        return true
+    }
+    if expected == actual {
+        return true
+    }
+    if is_upper_ident(expected) || is_upper_ident(actual) {
+        return true
+    }
+    let he = type_head(expected)
+    let ha = type_head(actual)
+    if he == "fn" || ha == "fn" {
+        if he == "fn" && ha == "fn" {
+            return true
+        }
+        return false
+    }
+    if he == "dyn" || ha == "dyn" || he == "impl" || ha == "impl" {
+        return true
+    }
+    if he == "ref" || ha == "ref" || he == "ptr" || ha == "ptr" {
+        if he == "ptr" && ha == "ptr" {
+            let ie = type_inner(expected)
+            let ia = type_inner(actual)
+            return types_compatible(ie, ia)
+        }
+        if he == "ref" && ha == "ref" {
+            let ie = type_inner(expected)
+            let ia = type_inner(actual)
+            return types_compatible(ie, ia)
+        }
+        if he == "ref" {
+            let ie2 = type_inner(expected)
+            return types_compatible(ie2, actual)
+        }
+        if ha == "ref" {
+            let ia2 = type_inner(actual)
+            return types_compatible(expected, ia2)
+        }
+        if he == "ptr" || ha == "ptr" {
+            return true
+        }
+        return false
+    }
+    if he != ha {
+        return false
+    }
+    let ae = type_args(expected)
+    let aa = type_args(actual)
+    if ae.len() == 0 && aa.len() == 0 {
+        return true
+    }
+    if ae.len() != aa.len() {
+        return false
+    }
+    let mut i: usize = 0
+    while i < ae.len() {
+        if !types_compatible(ae[i], aa[i]) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+fn type_diff_str(ty: str): str {
+    if ty == "" {
+        return "()"
+    }
+    return ty
+}
+
+impl Sema {
+    fn err(&mut self, code: str, msg: str, span: Span) {
+        if self.diags.len() >= 120 {
+            return
+        }
+        self.diags.push(@diagnostic::diag_new(code, msg, span))
+    }
+
+    fn push_scope(&mut self) {
+        self.scopes.push(Vec::new())
+    }
+
+    fn pop_scope(&mut self) {
+        if self.scopes.len() > 0 {
+            let n = self.scopes.len() - 1
+            let _ = self.scopes.remove(n)
+        }
+    }
+
+    fn declare(&mut self, name: str, ty: str, mutable: bool) {
+        if name == "" || name == "_" {
+            return
+        }
+        let n = self.scopes.len()
+        if n == 0 {
+            return
+        }
+        let idx = n - 1
+        let mut dup = false
+        let mut i: usize = 0
+        while i < self.scopes[idx].len() {
+            if self.scopes[idx][i].name == name {
+                dup = true
+                break
+            }
+            i += 1
+        }
+        if dup {
+            let mut j: usize = 0
+            while j < self.scopes[idx].len() {
+                if self.scopes[idx][j].name == name {
+                    self.scopes[idx][j].ty = ty
+                    self.scopes[idx][j].mutable = mutable
+                    break
+                }
+                j += 1
+            }
+            return
+        }
+        self.scopes[idx].push(Var { name: name, ty: ty, mutable: mutable })
+    }
+
+    fn lookup(&self, name: str): Var {
+        let mut si: i32 = self.scopes.len() as i32 - 1
+        while si >= 0 {
+            let sc = &self.scopes[si as usize]
+            let mut i: usize = 0
+            while i < sc.len() {
+                if sc[i].name == name {
+                    return Var { name: sc[i].name, ty: sc[i].ty, mutable: sc[i].mutable }
+                }
+                i += 1
+            }
+            si -= 1
+        }
+        return Var { name: "", ty: "?", mutable: false }
+    }
+
+    fn is_external_type(&self, head: str): bool {
+        if head == "" || head == "?" {
+            return true
+        }
+        if is_prim_name(head) {
+            return true
+        }
+        if head == "Vec" || head == "Option" || head == "Result" || head == "Map" || head == "Set" || head == "Box" || head == "Iter" || head == "RawBuf" || head == "Ptr" || head == "MapEntry" {
+            return true
+        }
+        if is_prelude_type(head) {
+            return true
+        }
+        if self.sym.find_import(head) >= 0 {
+            return true
+        }
+        return false
+    }
+
+    fn fn_sig_params(sig: str): Vec<str> {
+        let mut out: Vec<str> = Vec::new()
+        if sig == "" {
+            return out
+        }
+        let mut lp: i32 = -1
+        let mut rp: i32 = -1
+        let mut i: usize = 0
+        while i < sig.len() {
+            if sig[i] == 40u8 && lp < 0 {
+                lp = i as i32
+            } else if sig[i] == 41u8 && lp >= 0 {
+                rp = i as i32
+                break
+            }
+            i += 1
+        }
+        if lp < 0 || rp < 0 || rp <= lp {
+            return out
+        }
+        let inner = sig[lp as usize + 1..rp as usize]
+        if inner == "" {
+            return out
+        }
+        let parts = split_top(inner, ",")
+        let mut pi: usize = 0
+        while pi < parts.len() {
+            if parts[pi] != "" {
+                out.push(parts[pi])
+            }
+            pi += 1
+        }
+        return out
+    }
+
+    fn fn_sig_ret(sig: str): str {
+        let mut rp: i32 = -1
+        let mut i: usize = 0
+        while i < sig.len() {
+            if sig[i] == 41u8 {
+                rp = i as i32
+                break
+            }
+            i += 1
+        }
+        if rp < 0 || rp as usize + 1 >= sig.len() {
+            return "()"
+        }
+        let mut j = rp as usize + 1
+        if sig[j] == 58u8 {
+            j += 1
+            let mut end = j
+            let mut depth: i32 = 0
+            while end < sig.len() {
+                let b = sig[end]
+                if b == 60u8 || b == 40u8 || b == 91u8 || b == 38u8 {
+                    if b != 38u8 {
+                        depth += 1
+                    }
+                } else if b == 62u8 || b == 41u8 || b == 93u8 {
+                    depth -= 1
+                } else if depth == 0 && b == 32u8 {
+                    if end + 5 < sig.len() && sig[end..end + 5] == " raise" {
+                        break
+                    }
+                }
+                end += 1
+            }
+            return normalize_type(sig[j..end])
+        }
+        return "()"
+    }
+
+    fn fn_sig_raise(sig: str): str {
+        let mut i: usize = 0
+        while i + 5 < sig.len() {
+            if sig[i] == 32u8 && sig[i + 1..i + 6] == "raise" {
+                let rest = sig[i + 6..sig.len()]
+                return normalize_type(rest)
+            }
+            i += 1
+        }
+        return ""
+    }
+
+    fn literal_type(text: str, expected: str): str {
+        if text == "" {
+            return "?"
+        }
+        let b = text[0]
+        if b == 34u8 || b == 96u8 {
+            return "str"
+        }
+        if b == 39u8 {
+            return "char"
+        }
+        if b == 98u8 && text.len() > 1 && (text[1] == 39u8 || text[1] == 34u8) {
+            if text[1] == 39u8 {
+                return "u8"
+            }
+            return "&[u8]"
+        }
+        if text == "true" || text == "false" {
+            return "bool"
+        }
+        // 数字字面量：优先识别后缀
+        if text.len() > 2 {
+            let p0 = text[0]
+            let p1 = text[1]
+            if p0 == 48u8 && (p1 == 120u8 || p1 == 88u8 || p1 == 98u8 || p1 == 66u8 || p1 == 111u8 || p1 == 79u8) {
+                if is_int_name(expected) {
+                    return expected
+                }
+                return "i32"
+            }
+        }
+        let suffixes: Vec<str> = vec_of("i128", "u128", "isize", "usize", "i64", "u64", "f64", "i32", "u32", "f32", "i16", "u16", "i8", "u8")
+        let mut si: usize = 0
+        while si < suffixes.len() {
+            let suf = suffixes[si]
+            if text.len() > suf.len() {
+                let start = text.len() - suf.len()
+                if text[start..text.len()] == suf {
+                    return suf
+                }
+            }
+            si += 1
+        }
+        let mut is_float = false
+        let mut k: usize = 0
+        while k < text.len() {
+            let c = text[k]
+            if c == 46u8 || c == 101u8 || c == 69u8 {
+                is_float = true
+                break
+            }
+            k += 1
+        }
+        if is_float {
+            if expected == "f32" || expected == "f64" {
+                return expected
+            }
+            return "f64"
+        }
+        if is_int_name(expected) {
+            return expected
+        }
+        return "i32"
+    }
+
+    fn report_raise(&mut self, err_ty: str, span: Span) {
+        if self.suppress_raise > 0 || err_ty == "" || err_ty == "?" {
+            return
+        }
+        if self.fn_raise == "" {
+            let msg = "函数 `" + self.fn_name + "` 没有声明 `raise`，但产生了可恢复错误 `" + err_ty + "`；请把返回类型改成 `… raise " + err_ty + "`，或用 `or { … }` / `catch` 就地处理"
+            self.err("LX0351", msg, span)
+        } else if !types_compatible(self.fn_raise, err_ty) {
+            let msg = "函数 `" + self.fn_name + "` 声明的错误类型是 " + self.fn_raise + "，但函数体产生了 " + err_ty + "；请统一错误类型，或用 `or { … }` 处理"
+            self.err("LX0352", msg, span)
+        }
+    }
+
+    fn check_type_known(&mut self, raw: str, span: Span): str {
+        let norm = normalize_type(raw)
+        let refs = @types::type_name_refs(raw)
+        let mut i: usize = 0
+        while i < refs.len() {
+            let r = refs[i]
+            let mut ok = r == "Self" || is_prim_name(r) || is_upper_ident(r)
+            if !ok {
+                if self.is_external_type(r) {
+                    ok = true
+                } else if self.sym.find_struct(r) >= 0 {
+                    ok = true
+                } else if has_str(&self.fn_generics, r) {
+                    ok = true
+                } else if self.current_owner_ty != "" && has_str(&type_args(self.current_owner_ty), r) {
+                    ok = true
+                }
+            }
+            if !ok {
+                self.err("LX0207", "未知类型 `" + r + "`", span)
+            }
+            i += 1
+        }
+        return norm
+    }
+}
+
+fn find_struct_in(sym: &Symbols, name: str): i32 {
+    let mut i: usize = 0
+    while i < sym.structs.len() {
+        if sym.structs[i].name == name {
+            return i as i32
+        }
+        i += 1
+    }
+    return -1
+}
+
+fn enum_variant_in(sym: &Symbols, enum_name: str, vname: str): i32 {
+    let sid = find_struct_in(sym, enum_name)
+    if sid < 0 {
+        return -1
+    }
+    let idx = sid as usize
+    if !sym.structs[idx].is_enum {
+        return -1
+    }
+    let mut i: usize = 0
+    while i < sym.structs[idx].variants.len() {
+        if sym.structs[idx].variants[i].name == vname {
+            return i as i32
+        }
+        i += 1
+    }
+    return -1
+}
+
+fn check_variant_ident(sym: &Symbols, enum_name: str, vname: str): i32 {
+    let sid = find_struct_in(sym, enum_name)
+    if sid < 0 {
+        return -1
+    }
+    let idx = sid as usize
+    if !sym.structs[idx].is_enum {
+        return -1
+    }
+    let mut i: usize = 0
+    while i < sym.structs[idx].variants.len() {
+        if sym.structs[idx].variants[i].name == vname {
+            return 1
+        }
+        i += 1
+    }
+    return 0
+}
+
+fn before_last_seg(s: str): str {
+    let mut start: usize = 0
+    let mut last: i32 = -1
+    let mut i: usize = 0
+    while i + 1 < s.len() {
+        if s[i] == 58u8 && s[i + 1] == 58u8 {
+            last = i as i32
+            i += 2
+            continue
+        }
+        i += 1
+    }
+    if last < 0 {
+        return ""
+    }
+    return s[start..last as usize]
+}
+
+fn strip_mut_prefix(name: str): str {
+    if name.len() > 4 && name[0..4] == "mut " {
+        return name[4..name.len()]
+    }
+    return name
+}
+
+impl Sema {
+    fn find_enum_variant(&self, enum_name: str, vname: str): i32 {
+        let sid = self.sym.find_struct(enum_name)
+        if sid < 0 {
+            return -1
+        }
+        let idx = sid as usize
+        if !self.sym.structs[idx].is_enum {
+            return -1
+        }
+        let mut i: usize = 0
+        while i < self.sym.structs[idx].variants.len() {
+            if self.sym.structs[idx].variants[i].name == vname {
+                return i as i32
+            }
+            i += 1
+        }
+        return -1
+    }
+
+    fn enum_type_of_name(&self, name: str): str {
+        let sid = self.sym.find_struct(name)
+        if sid < 0 {
+            return ""
+        }
+        let idx = sid as usize
+        let n = self.sym.structs[idx].generics.len()
+        if n == 0 {
+            return name
+        }
+        let mut out = name + "<"
+        let mut i: usize = 0
+        while i < n {
+            if i > 0 {
+                out = out + ","
+            }
+            out = out + self.sym.structs[idx].generics[i]
+            i += 1
+        }
+        return out + ">"
+    }
+
+    fn type_param_map_single(self_ty: str): Vec<str> {
+        let h = type_head(self_ty)
+        if h == "Option" || h == "Result" || h == "Vec" || h == "Map" || h == "Set" || h == "Iter" {
+            return type_args(self_ty)
+        }
+        return type_args(self_ty)
+    }
+
+    fn substitute_enum_fields(&self, enum_name: str, ty: str): Vec<str> {
+        let sid = self.sym.find_struct(enum_name)
+        if sid < 0 {
+            return Vec::new()
+        }
+        let idx = sid as usize
+        let params = copy_strs(&self.sym.structs[idx].generics)
+        let args = type_args(ty)
+        let mut i: usize = 0
+        while i < args.len() {
+            if is_upper_ident(args[i]) && args.len() > 0 {
+                // keep generic names
+            }
+            i += 1
+        }
+        let mut out: Vec<str> = Vec::new()
+        let mut k: usize = 0
+        while k < params.len() {
+            if k < args.len() {
+                out.push(args[k])
+            } else {
+                out.push(params[k])
+            }
+            k += 1
+        }
+        return out
+    }
+
+    fn check_pattern(&mut self, ast: &Ast, pat: i32, ty: str, mutable: bool, bind: bool) {
+        if pat < 0 {
+            return
+        }
+        let k = nkind(ast, pat)
+        if k == "pat_wild" {
+            return
+        }
+        if k == "pat_mut" {
+            let n = nkids_len(ast, pat)
+            if n > 0 {
+                let inner = nkid(ast, pat, 0)
+                self.check_pattern(ast, inner, ty, true, bind)
+            }
+            return
+        }
+        if k == "pat_bind" {
+            let raw = ntext(ast, pat)
+            let txt = strip_mut_prefix(raw)
+            let mut handled = false
+            if txt.contains("::") {
+                handled = true
+                let prefix = before_last_seg(txt)
+                let pname = last_seg(prefix)
+                let vname = last_seg(txt)
+                let vstate = check_variant_ident(&self.sym, pname, vname)
+                if vstate == 0 {
+                    let sp = nspan(ast, pat)
+                    let msg = "`" + pname + "` 没有变体 `" + vname + "`"
+                    self.err("LX0209", msg, sp)
+                } else if vstate < 0 {
+                    let ext = self.is_external_type(pname)
+                    if !ext {
+                        let typename = if type_head(ty) == "Option" {
+                            "Option"
+                        } else if type_head(ty) == "Result" {
+                            "Result"
+                        } else {
+                            pname
+                        }
+                        let _ = typename
+                    }
+                }
+                if false {
+                    let typename = if type_head(ty) == "Option" {
+                        "Option"
+                    } else if type_head(ty) == "Result" {
+                        "Result"
+                    } else {
+                        pname
+                    }
+                    let _ = typename
+                }
+            } else {
+                let th = type_head(ty)
+                let mut is_variant_name = txt == "None" || txt == "Some" || txt == "Ok" || txt == "Err"
+                if txt.len() > 0 && txt[0] >= 65u8 && txt[0] <= 90u8 {
+                    is_variant_name = true
+                }
+                if !is_variant_name {
+                    handled = false
+                } else if txt == "None" {
+                    handled = true
+                    if th != "Option" && th != "?" {
+                        // 非 Option 匹配 None 仍是变体错误
+                        if th != "" {
+                            self.err("LX0209", "`" + th + "` 没有变体 `None`", nspan(ast, pat))
+                        }
+                    }
+                } else if txt == "Some" || txt == "Ok" || txt == "Err" {
+                    handled = true
+                } else if th == "Option" || th == "Result" || self.is_user_enum(th) {
+                    let ename = th
+                    if ename == "Option" {
+                        if txt != "None" && txt != "Some" {
+                            self.err("LX0209", "`Option` 没有变体 `" + txt + "`", nspan(ast, pat))
+                        }
+                        handled = true
+                    } else if ename == "Result" {
+                        if txt != "Ok" && txt != "Err" {
+                            self.err("LX0209", "`Result` 没有变体 `" + txt + "`", nspan(ast, pat))
+                        }
+                        handled = true
+                    } else if ename != "?" {
+                        handled = true
+                        let vok = self.find_enum_variant(ename, txt) >= 0
+                        if !vok {
+                            self.err("LX0209", "`" + ename + "` 没有变体 `" + txt + "`", nspan(ast, pat))
+                        }
+                    }
+                }
+            }
+            if !handled && bind {
+                let name = strip_mut_prefix(txt)
+                self.declare(name, ty, mutable)
+            }
+            return
+        }
+        if k == "pat_lit" {
+            let lt = Sema::literal_type(ntext(ast, pat), ty)
+            let _ = lt
+            return
+        }
+        if k == "pat_range" {
+            let n = nkids_len(ast, pat)
+            let mut i: usize = 0
+            while i < n {
+                let c = nkid(ast, pat, i)
+                self.check_pattern(ast, c, ty, mutable, false)
+                i += 1
+            }
+            return
+        }
+        if k == "pat_or" {
+            let n = nkids_len(ast, pat)
+            let mut i: usize = 0
+            while i < n {
+                let c = nkid(ast, pat, i)
+                self.check_pattern(ast, c, ty, mutable, bind && i == 0)
+                i += 1
+            }
+            return
+        }
+        if k == "pat_tuple" {
+            let n = nkids_len(ast, pat)
+            let th = type_head(ty)
+            if th == "tuple" {
+                let args = type_args(ty)
+                if n != args.len() {
+                    let msg = "元组模式形状不匹配：模式 " + to_string(n) + " 项，类型 " + to_string(args.len())
+                    self.err("LX0241", msg, nspan(ast, pat))
+                    let mut i: usize = 0
+                    while i < n {
+                        self.check_pattern(ast, nkid(ast, pat, i), "?", mutable, bind)
+                        i += 1
+                    }
+                } else {
+                    let mut i: usize = 0
+                    while i < n {
+                        self.check_pattern(ast, nkid(ast, pat, i), args[i], mutable, bind)
+                        i += 1
+                    }
+                }
+            } else if th != "?" && ty != "" && ty != "!" && th != "&" {
+                if th != "vec_of" && !is_upper_ident(ty) {
+                    let msg = "元组模式形状不匹配：模式 " + to_string(n) + " 项，类型 0"
+                    self.err("LX0241", msg, nspan(ast, pat))
+                }
+                let mut j: usize = 0
+                while j < n {
+                    self.check_pattern(ast, nkid(ast, pat, j), "?", mutable, bind)
+                    j += 1
+                }
+            } else {
+                let mut j: usize = 0
+                while j < n {
+                    self.check_pattern(ast, nkid(ast, pat, j), "?", mutable, bind)
+                    j += 1
+                }
+            }
+            return
+        }
+        if k == "pat_tuple_variant" {
+            let txt = ntext(ast, pat)
+            let mut ctor = txt
+            let mut lp = -1
+            let mut i: usize = 0
+            while i < txt.len() {
+                if txt[i] == 40u8 {
+                    lp = i as i32
+                    ctor = txt[0..i]
+                    break
+                }
+                i += 1
+            }
+            let n = nkids_len(ast, pat)
+            let cname = last_seg(ctor)
+            let th = type_head(ty)
+            if cname == "Some" {
+                let args = type_args(ty)
+                let inner = if args.len() > 0 { args[0] } else { "?" }
+                if n != 1 {
+                    self.err("LX0240", "变体模式参数个数不匹配：期望 1，实际 " + to_string(n), nspan(ast, pat))
+                } else {
+                    self.check_pattern(ast, nkid(ast, pat, 0), inner, mutable, bind)
+                }
+                return
+            }
+            if cname == "Ok" || cname == "Err" {
+                let args = type_args(ty)
+                let mut inner = "?"
+                if cname == "Ok" && args.len() > 0 {
+                    inner = args[0]
+                } else if cname == "Err" && args.len() > 1 {
+                    inner = args[1]
+                }
+                if n != 1 {
+                    self.err("LX0240", "变体模式参数个数不匹配：期望 1，实际 " + to_string(n), nspan(ast, pat))
+                } else {
+                    self.check_pattern(ast, nkid(ast, pat, 0), inner, mutable, bind)
+                }
+                return
+            }
+            let mut ename = ""
+            if ctor.contains("::") {
+                ename = last_seg(before_last_seg(ctor))
+            } else if th != "Option" && th != "Result" && th != "?" {
+                ename = th
+            }
+            let sid = if ename != "" { self.sym.find_struct(ename) } else { -1 }
+            if sid >= 0 {
+                let idx = sid as usize
+                if !self.sym.structs[idx].is_enum {
+                    self.err("LX0209", "`" + ename + "` 没有变体 `" + cname + "`", nspan(ast, pat))
+                    let mut j: usize = 0
+                    while j < n {
+                        self.check_pattern(ast, nkid(ast, pat, j), "?", mutable, bind)
+                        j += 1
+                    }
+                    return
+                }
+                let vid = self.find_enum_variant(ename, cname)
+                if vid < 0 {
+                    self.err("LX0209", "`" + ename + "` 没有变体 `" + cname + "`", nspan(ast, pat))
+                    let mut j: usize = 0
+                    while j < n {
+                        self.check_pattern(ast, nkid(ast, pat, j), "?", mutable, bind)
+                        j += 1
+                    }
+                    return
+                }
+                let vi = vid as usize
+                let flen = self.sym.structs[idx].variants[vi].fields.len()
+                let args = self.substitute_enum_fields(ename, ty)
+                if n != flen {
+                    self.err("LX0240", "变体模式参数个数不匹配：期望 " + to_string(flen) + "，实际 " + to_string(n), nspan(ast, pat))
+                }
+                let mut j: usize = 0
+                while j < n {
+                    let mut fty = "?"
+                    if j < flen {
+                        let raw = self.sym.structs[idx].variants[vi].fields[j].ty
+                        let params = copy_strs(&self.sym.structs[idx].generics)
+                        fty = subst_type(raw, &params, &args)
+                    }
+                    self.check_pattern(ast, nkid(ast, pat, j), fty, mutable, bind)
+                    j += 1
+                }
+                return
+            }
+            let mut j: usize = 0
+            while j < n {
+                self.check_pattern(ast, nkid(ast, pat, j), "?", mutable, bind)
+                j += 1
+            }
+            return
+        }
+        if k == "pat_struct" {
+            let n = nkids_len(ast, pat)
+            let mut i: usize = 0
+            while i < n {
+                self.check_pattern(ast, nkid(ast, pat, i), "?", mutable, bind)
+                i += 1
+            }
+            return
+        }
+    }
+
+    fn is_user_enum(&self, ty: str): bool {
+        let h = type_head(ty)
+        let sid = self.sym.find_struct(h)
+        if sid < 0 {
+            return false
+        }
+        return self.sym.structs[sid as usize].is_enum
+    }
+
+    fn pattern_top_variant(&self, ast: &Ast, pat: i32): str {
+        if pat < 0 {
+            return ""
+        }
+        let k = nkind(ast, pat)
+        if k == "pat_or" {
+            if nkids_len(ast, pat) > 0 {
+                return self.pattern_top_variant(ast, nkid(ast, pat, 0))
+            }
+            return ""
+        }
+        if k == "pat_mut" {
+            if nkids_len(ast, pat) > 0 {
+                return self.pattern_top_variant(ast, nkid(ast, pat, 0))
+            }
+            return ""
+        }
+        if k == "pat_bind" || k == "pat_tuple_variant" {
+            let txt = ntext(ast, pat)
+            let mut cut = txt.len()
+            let mut i: usize = 0
+            while i < txt.len() {
+                let b = txt[i]
+                if b == 40u8 || b == 123u8 {
+                    cut = i
+                    break
+                }
+                i += 1
+            }
+            let head = txt[0..cut]
+            if k == "pat_bind" && !head.contains("::") {
+                let th = ""
+                let _ = th
+                if head == "None" || head == "Some" || head == "Ok" || head == "Err" {
+                    return head
+                }
+                if head.len() > 0 {
+                    let b = head[0]
+                    if b >= 65u8 && b <= 90u8 {
+                        // 可能是上层枚举变体名
+                        if head != "" {
+                            return last_seg(head)
+                        }
+                    }
+                }
+                return "*"
+            }
+            return last_seg(head)
+        }
+        if k == "pat_wild" {
+            return "*"
+        }
+        if k == "pat_tuple" {
+            return ""
+        }
+        return ""
+    }
+
+    fn check_block(&mut self, ast: &Ast, id: i32): str {
+        return self.check_block_exp(ast, id, "")
+    }
+
+    fn check_block_exp(&mut self, ast: &Ast, id: i32, expected: str): str {
+        if id < 0 {
+            return "()"
+        }
+        self.push_scope()
+        let n = nkids_len(ast, id)
+        let mut last_ty = "()"
+        let mut i: usize = 0
+        while i < n {
+            let st = nkid(ast, id, i)
+            let mut ty = "()"
+            if i + 1 == n {
+                let sk = nkind(ast, st)
+                if sk == "if" || sk == "match" || sk == "block" || sk == "while" || sk == "loop" || sk == "for" || sk == "call" || sk == "method_call" || sk == "literal" || sk == "path" || sk == "binary" || sk == "unary" || sk == "field" || sk == "index" || sk == "slice" || sk == "tuple" || sk == "paren" || sk == "struct_lit" || sk == "closure" || sk == "cast" || sk == "is" || sk == "raise" || sk == "try" || sk == "or" || sk == "catch" || sk == "range" || sk == "await" {
+                    ty = self.check_expr(ast, st, expected)
+                } else {
+                    ty = self.check_stmt(ast, st)
+                }
+            } else {
+                ty = self.check_stmt(ast, st)
+            }
+            if i + 1 == n {
+                last_ty = ty
+            }
+            i += 1
+        }
+        self.pop_scope()
+        return last_ty
+    }
+}
+
+fn find_method_in(sym: &Symbols, owner: str, name: str): i32 {
+    let mut i: usize = 0
+    while i < sym.funcs.len() {
+        if sym.funcs[i].owner == owner && sym.funcs[i].name == name {
+            return i as i32
+        }
+        i += 1
+    }
+    return -1
+}
+
+fn find_func_in(sym: &Symbols, name: str): i32 {
+    let mut i: usize = 0
+    while i < sym.funcs.len() {
+        if sym.funcs[i].owner == "" && (sym.funcs[i].qual == name || sym.funcs[i].name == name) {
+            return i as i32
+        }
+        i += 1
+    }
+    return -1
+}
+
+fn find_const_in(sym: &Symbols, name: str): i32 {
+    let mut i: usize = 0
+    while i < sym.consts.len() {
+        if sym.consts[i].name == name {
+            return i as i32
+        }
+        i += 1
+    }
+    return -1
+}
+
+impl Sema {
+    fn builtin_method(&mut self, ast: &Ast, recv_ty: str, name: str, args: i32, span: Span): str {
+        self.wrap_fallible = false
+        let head = type_head(recv_ty)
+        let rargs = type_args(recv_ty)
+        let nargs = nkids_len(ast, args) - 1
+        // 先检查实参表达式
+        let mut atypes: Vec<str> = Vec::new()
+        let mut i: usize = 0
+        while i < nargs {
+            let a = nkid(ast, args, i + 1)
+            atypes.push(self.check_expr(ast, a, ""))
+            i += 1
+        }
+        if head == "str" {
+            if name == "len" || name == "char_len" || name == "byte_len" {
+                return "usize"
+            }
+            if name == "is_empty" || name == "starts_with" || name == "ends_with" || name == "contains" || name == "is_ascii" {
+                return "bool"
+            }
+            if name == "chars" {
+                return "Iter<char>"
+            }
+            if name == "bytes" || name == "as_bytes" {
+                return "&[u8]"
+            }
+            if name == "to_bytes" {
+                return "Vec<u8>"
+            }
+            if name == "lines" || name == "split" {
+                return "Iter<str>"
+            }
+            if name == "index_of" || name == "last_index_of" || name == "find" {
+                return "i64"
+            }
+            if name == "parse_int" {
+                return "i64?"
+            }
+            if name == "parse_float" {
+                return "f64?"
+            }
+            if name == "to_upper" || name == "to_lower" || name == "trim" || name == "trim_start" || name == "trim_end" || name == "to_string" || name == "repeat" || name == "replace" || name == "substring" || name == "slice" || name == "char_at" {
+                return "str"
+            }
+            return "?"
+        }
+        if head == "Vec" {
+            let elem = if rargs.len() > 0 { rargs[0] } else { "?" }
+            if name == "len" || name == "capacity" {
+                return "usize"
+            }
+            if name == "is_empty" || name == "contains" {
+                return "bool"
+            }
+            if name == "push" || name == "insert" || name == "clear" || name == "reserve" || name == "truncate" || name == "swap" || name == "reverse" || name == "sort" || name == "sort_by" || name == "extend" || name == "dedup" || name == "retain" || name == "for_each" {
+                return "()"
+            }
+            if name == "pop" || name == "first" || name == "last" {
+                return "Option<" + elem + ">"
+            }
+            if name == "remove" {
+                return "Option<" + elem + ">"
+            }
+            if name == "iter" || name == "into_iter" {
+                return "Iter<" + elem + ">"
+            }
+            if name == "iter_mut" {
+                return "Iter<&mut " + elem + ">"
+            }
+            if name == "as_slice" {
+                return "[" + elem + "]"
+            }
+            if name == "join" {
+                return "str"
+            }
+            return "?"
+        }
+        if head == "Option" {
+            let inner = if rargs.len() > 0 { rargs[0] } else { "?" }
+            if name == "is_some" || name == "is_none" || name == "is_some_and" || name == "is_none_or" {
+                return "bool"
+            }
+            if name == "unwrap" || name == "expect" || name == "unwrap_or" || name == "unwrap_or_else" || name == "unwrap_or_default" || name == "get" {
+                return inner
+            }
+            if name == "ok_or" || name == "ok_or_else" {
+                return "Result<" + inner + ",?>"
+            }
+            if name == "filter" || name == "map" || name == "and_then" || name == "or_else" {
+                return "Option<" + inner + ">"
+            }
+            if name == "take" {
+                return "Option<" + inner + ">"
+            }
+            return "?"
+        }
+        if head == "Result" {
+            let okty = if rargs.len() > 0 { rargs[0] } else { "?" }
+            let errty = if rargs.len() > 1 { rargs[1] } else { "?" }
+            if name == "is_ok" || name == "is_err" {
+                return "bool"
+            }
+            if name == "unwrap" || name == "expect" || name == "unwrap_or" || name == "unwrap_or_else" || name == "unwrap_or_default" {
+                return okty
+            }
+            if name == "ok" {
+                return "Option<" + okty + ">"
+            }
+            if name == "err" {
+                return "Option<" + errty + ">"
+            }
+            if name == "map" {
+                return "Result<" + okty + "," + errty + ">"
+            }
+            return "?"
+        }
+        if head == "Map" {
+            let kt = if rargs.len() > 0 { rargs[0] } else { "?" }
+            let vt = if rargs.len() > 1 { rargs[1] } else { "?" }
+            if name == "len" {
+                return "usize"
+            }
+            if name == "is_empty" || name == "contains_key" {
+                return "bool"
+            }
+            if name == "insert" || name == "remove" {
+                return "Option<" + vt + ">"
+            }
+            if name == "get" || name == "get_mut" || name == "get_or" {
+                let mut refv = "&" + vt
+                if name == "get_mut" {
+                    refv = "&mut " + vt
+                }
+                if name == "get_or" {
+                    return vt
+                }
+                return "Option<" + refv + ">"
+            }
+            if name == "keys" {
+                return "Iter<" + kt + ">"
+            }
+            if name == "values" || name == "values_mut" {
+                return "Iter<" + vt + ">"
+            }
+            if name == "pairs" || name == "iter_mut" {
+                return "Iter<(" + kt + "," + vt + ")>"
+            }
+            if name == "clear" {
+                return "()"
+            }
+            return "?"
+        }
+        if head == "Set" {
+            let et = if rargs.len() > 0 { rargs[0] } else { "?" }
+            if name == "len" {
+                return "usize"
+            }
+            if name == "is_empty" || name == "contains" || name == "insert" || name == "remove" {
+                return "bool"
+            }
+            if name == "iter" {
+                return "Iter<" + et + ">"
+            }
+            if name == "clear" {
+                return "()"
+            }
+            return "?"
+        }
+        if head == "Iter" {
+            let et = if rargs.len() > 0 { rargs[0] } else { "?" }
+            if name == "next" {
+                return "Option<" + et + ">"
+            }
+            return "?"
+        }
+        if head == "slice" || head == "array" {
+            let elem = if rargs.len() > 0 { rargs[0] } else { "?" }
+            if name == "len" || name == "capacity" {
+                return "usize"
+            }
+            if name == "is_empty" || name == "contains" {
+                return "bool"
+            }
+            if name == "swap" || name == "reverse" || name == "sort" || name == "sort_by" || name == "fill" || name == "copy_from_slice" {
+                return "()"
+            }
+            if name == "get" {
+                return "Option<&" + elem + ">"
+            }
+            if name == "first" || name == "last" {
+                return "Option<&" + elem + ">"
+            }
+            if name == "iter" {
+                return "Iter<&" + elem + ">"
+            }
+            if name == "iter_mut" {
+                return "Iter<&mut " + elem + ">"
+            }
+            if name == "as_slice" {
+                return "[" + elem + "]"
+            }
+            return "?"
+        }
+        if head == "bool" {
+            if name == "to_string" {
+                return "str"
+            }
+            return "?"
+        }
+        if is_int_name(head) || is_float_name(head) {
+            if name == "to_string" {
+                return "str"
+            }
+            if name == "abs" || name == "min" || name == "max" {
+                return head
+            }
+            return "?"
+        }
+        if self.is_external_type(head) {
+            return "?"
+        }
+        let msg = "类型 `" + head + "` 上没有方法 `" + name + "`"
+        self.err("LX0220", msg, span)
+        return "?"
+    }
+
+    fn check_method_with_symbol(&mut self, ast: &Ast, mid: i32, recv_ty: str, name: str, args: i32, span: Span): str {
+        let wrap0 = self.wrap_fallible
+        self.wrap_fallible = false
+        let mi = mid as usize
+        let owner = self.sym.funcs[mi].owner
+        let owner_params = copy_strs(&self.sym.funcs[mi].owner_params)
+        let mut recv_args = type_args(recv_ty)
+        if owner != "Option" && owner != "Result" && owner != "Vec" && owner != "Map" && owner != "Set" && owner != "Iter" {
+            if recv_args.len() == 0 {
+                recv_args = Vec::new()
+            }
+        }
+        let param_len = self.sym.funcs[mi].params.len()
+        let mut exp: Vec<str> = Vec::new()
+        let mut pi: usize = 0
+        while pi < param_len {
+            let is_self = self.sym.funcs[mi].params[pi].is_self
+            if !is_self {
+                let raw = self.sym.funcs[mi].params[pi].ty
+                exp.push(subst_type(raw, &owner_params, &recv_args))
+            }
+            pi += 1
+        }
+        let ret_raw = self.sym.funcs[mi].ret
+        let raise_raw = self.sym.funcs[mi].raise_ty
+        let ret = subst_type(ret_raw, &owner_params, &recv_args)
+        let raise_t = subst_type(raise_raw, &owner_params, &recv_args)
+        let nargs = nkids_len(ast, args) - 1
+        if nargs != exp.len() {
+            let msg = "需要 " + to_string(exp.len()) + " 个参数，实际给了 " + to_string(nargs)
+            self.err("LX0210", msg, span)
+        }
+        let mut i: usize = 0
+        while i < nargs {
+            let a = nkid(ast, args, i + 1)
+            let want = if i < exp.len() { exp[i] } else { "" }
+            let at = self.check_expr(ast, a, want)
+            if i < exp.len() && !types_compatible(want, at) {
+                let msg = "参数 " + to_string(i + 1) + " 类型不匹配：期望 " + want + "，实际 " + at
+                self.err("LX0211", msg, nspan(ast, a))
+            }
+            i += 1
+        }
+        if raise_t != "" {
+            self.report_raise(raise_t, span)
+        }
+        if wrap0 && raise_t != "" {
+            return "Result<" + ret + "," + raise_t + ">"
+        }
+        return ret
+    }
+
+    fn check_call(&mut self, ast: &Ast, id: i32): str {
+        let wrap0 = self.wrap_fallible
+        self.wrap_fallible = false
+        let head = nkid(ast, id, 0)
+        let nargs = nkids_len(ast, id) - 1
+        let span = nspan(ast, id)
+        if head < 0 {
+            return "?"
+        }
+        let hk = nkind(ast, head)
+        if hk == "path" {
+            let raw = strip_at(ntext(ast, head))
+            if raw == "Some" {
+                if nargs != 1 {
+                    self.err("LX0210", "需要 1 个参数，实际给了 " + to_string(nargs), span)
+                    return "Option<?>"
+                }
+                let a = nkid(ast, id, 1)
+                let t = self.check_expr(ast, a, "")
+                return "Option<" + t + ">"
+            }
+            if raw == "Ok" {
+                if nargs != 1 {
+                    self.err("LX0210", "需要 1 个参数，实际给了 " + to_string(nargs), span)
+                    return "Result<?,?>"
+                }
+                let a = nkid(ast, id, 1)
+                let t = self.check_expr(ast, a, "")
+                return "Result<" + t + ",?>"
+            }
+            if raw == "Err" {
+                if nargs != 1 {
+                    self.err("LX0210", "需要 1 个参数，实际给了 " + to_string(nargs), span)
+                    return "Result<?,?>"
+                }
+                let a = nkid(ast, id, 1)
+                let t = self.check_expr(ast, a, "")
+                return "Result<?," + t + ">"
+            }
+            if raw.contains("::") {
+                let prefix = before_last_seg(raw)
+                let pname = last_seg(prefix)
+                let mname = last_seg(raw)
+                // 枚举变体构造？
+                let vstate = check_variant_ident(&self.sym, pname, mname)
+                if vstate == 1 {
+                    // 构造该变体：检查实参个数
+                    let sid = find_struct_in(&self.sym, pname)
+                    let idx = sid as usize
+                    let vid = enum_variant_in(&self.sym, pname, mname)
+                    let flen = self.sym.structs[idx].variants[vid as usize].fields.len()
+                    if nargs != flen {
+                        self.err("LX0210", "需要 " + to_string(flen) + " 个参数，实际给了 " + to_string(nargs), span)
+                    } else {
+                        let params = copy_strs(&self.sym.structs[idx].generics)
+                        let empty_g: Vec<str> = Vec::new()
+                        let mut arg_vals: Vec<str> = Vec::new()
+                        let mut ai: usize = 0
+                        while ai < nargs {
+                            let a = nkid(ast, id, ai + 1)
+                            let raw_t = self.sym.structs[idx].variants[vid as usize].fields[ai].ty
+                            let want = if params.len() == 0 { raw_t } else { subst_type(raw_t, &params, &empty_g) }
+                            let aty = self.check_expr(ast, a, want)
+                            arg_vals.push(aty)
+                            ai += 1
+                        }
+                        let _ = arg_vals
+                    }
+                    let et = self.enum_type_of_name(pname)
+                    if et != "" {
+                        return et
+                    }
+                    return pname
+                }
+                // 关联方法/函数
+                let mid = find_method_in(&self.sym, pname, mname)
+                if mid >= 0 {
+                    self.wrap_fallible = wrap0
+                    return self.check_method_with_symbol(ast, mid, pname, mname, id, span)
+                }
+                if pname == "Vec" && mname == "new" {
+                    let a0 = self.check_expr(ast, nkid(ast, id, 1), "")
+                    let _ = a0
+                    return "Vec<?>"
+                }
+                if pname == "Map" && mname == "new" {
+                    return "Map<?,?>"
+                }
+                if pname == "Set" && mname == "new" {
+                    return "Set<?>"
+                }
+                if pname == "Option" && mname == "Some" {
+                    return "Option<?>"
+                }
+                if is_prelude_fn(mname) || self.is_external_type(pname) {
+                    let mut ai: usize = 0
+                    while ai < nargs {
+                        let _ = self.check_expr(ast, nkid(ast, id, ai + 1), "")
+                        ai += 1
+                    }
+                    return "?"
+                }
+                let msg = "未定义的名字 `" + raw + "`"
+                self.err("LX0206", msg, span)
+                return "?"
+            }
+            // 普通函数/局部可调用/元组结构体
+            let v = self.lookup(raw)
+            if v.name != "" {
+                let vt = v.ty
+                let fh = type_head(vt)
+                if fh == "fn" {
+                    let ps = Sema::fn_sig_params(vt)
+                    if nargs != ps.len() {
+                        self.err("LX0210", "需要 " + to_string(ps.len()) + " 个参数，实际给了 " + to_string(nargs), span)
+                    }
+                    let mut ai: usize = 0
+                    while ai < nargs {
+                        let want = if ai < ps.len() { ps[ai] } else { "" }
+                        let at = self.check_expr(ast, nkid(ast, id, ai + 1), want)
+                        if ai < ps.len() && !types_compatible(want, at) {
+                            let msg = "参数 " + to_string(ai + 1) + " 类型不匹配：期望 " + want + "，实际 " + at
+                            self.err("LX0211", msg, nspan(ast, nkid(ast, id, ai + 1)))
+                        }
+                        ai += 1
+                    }
+                    let rt = Sema::fn_sig_ret(vt)
+                    let re = Sema::fn_sig_raise(vt)
+                    if re != "" {
+                        self.report_raise(re, span)
+                    }
+                    return rt
+                }
+                let mut ai: usize = 0
+                while ai < nargs {
+                    let _ = self.check_expr(ast, nkid(ast, id, ai + 1), "")
+                    ai += 1
+                }
+                return "?"
+            }
+            // 元组结构体构造
+            let sid = find_struct_in(&self.sym, raw)
+            if sid >= 0 {
+                let idx = sid as usize
+                if !self.sym.structs[idx].is_enum && self.sym.structs[idx].tuple {
+                    let flen = self.sym.structs[idx].fields.len()
+                    if nargs != flen {
+                        self.err("LX0210", "需要 " + to_string(flen) + " 个参数，实际给了 " + to_string(nargs), span)
+                    }
+                    let params = copy_strs(&self.sym.structs[idx].generics)
+                    let empty_g2: Vec<str> = Vec::new()
+                    let mut ai: usize = 0
+                    while ai < nargs {
+                        let want = if ai < flen {
+                            let raw_t = self.sym.structs[idx].fields[ai].ty
+                            subst_type(raw_t, &params, &empty_g2)
+                        } else {
+                            ""
+                        }
+                        let at = self.check_expr(ast, nkid(ast, id, ai + 1), want)
+                        if ai < flen && !types_compatible(want, at) {
+                            let msg = "参数 " + to_string(ai + 1) + " 类型不匹配：期望 " + want + "，实际 " + at
+                            self.err("LX0211", msg, nspan(ast, nkid(ast, id, ai + 1)))
+                        }
+                        ai += 1
+                    }
+                    return self.enum_type_of_name(raw)
+                }
+            }
+            // 自由函数
+            let fid = find_func_in(&self.sym, raw)
+            if fid >= 0 {
+                let fi = fid as usize
+                let gens = copy_strs(&self.sym.funcs[fi].generics)
+                let plen = self.sym.funcs[fi].params.len()
+                let mut exp: Vec<str> = Vec::new()
+                let mut pi: usize = 0
+                while pi < plen {
+                    if !self.sym.funcs[fi].params[pi].is_self {
+                        exp.push(self.sym.funcs[fi].params[pi].ty)
+                    }
+                    pi += 1
+                }
+                let ret = self.sym.funcs[fi].ret
+                let raise_t = self.sym.funcs[fi].raise_ty
+                let fname = self.sym.funcs[fi].name
+                let _ = gens
+                if nargs != exp.len() {
+                    let msg = "需要 " + to_string(exp.len()) + " 个参数，实际给了 " + to_string(nargs)
+                    self.err("LX0210", msg, span)
+                }
+                let mut ai: usize = 0
+                while ai < nargs {
+                    let want = if ai < exp.len() { exp[ai] } else { "" }
+                    let at = self.check_expr(ast, nkid(ast, id, ai + 1), want)
+                    if ai < exp.len() && !types_compatible(want, at) {
+                        let msg = "参数 " + to_string(ai + 1) + " 类型不匹配：期望 " + want + "，实际 " + at
+                        self.err("LX0211", msg, nspan(ast, nkid(ast, id, ai + 1)))
+                    }
+                    ai += 1
+                }
+                if raise_t != "" {
+                    self.report_raise(raise_t, span)
+                }
+                let _ = fname
+                if wrap0 && raise_t != "" {
+                    return "Result<" + ret + "," + raise_t + ">"
+                }
+                return ret
+            }
+            // 导入函数：参数未知，逐个检查
+            if self.sym.find_import(raw) >= 0 || is_prelude_fn(raw) {
+                let mut ai: usize = 0
+                while ai < nargs {
+                    let _ = self.check_expr(ast, nkid(ast, id, ai + 1), "")
+                    ai += 1
+                }
+                // 少数内建函数返回具体类型
+                if raw == "to_string" || raw == "render_diagnostic" || raw == "format_rfc3339" {
+                    return "str"
+                }
+                if raw == "args" {
+                    return "Vec<str>"
+                }
+                if raw == "env" {
+                    return "Option<str>"
+                }
+                if raw == "panic" {
+                    return "!"
+                }
+                if raw == "println" || raw == "print" {
+                    return "()"
+                }
+                return "?"
+            }
+            let msg = "未定义的名字 `" + raw + "`"
+            self.err("LX0206", msg, span)
+            let mut ai: usize = 0
+            while ai < nargs {
+                let _ = self.check_expr(ast, nkid(ast, id, ai + 1), "")
+                ai += 1
+            }
+            return "?"
+        }
+        // 其他可调用表达式（闭包/字段/方法返回的函数）
+        let ct = self.check_expr(ast, head, "")
+        let fh = type_head(ct)
+        let ps = Sema::fn_sig_params(ct)
+        let mut ai: usize = 0
+        while ai < nargs {
+            let want = if ai < ps.len() { ps[ai] } else { "" }
+            let at = self.check_expr(ast, nkid(ast, id, ai + 1), want)
+            if fh == "fn" && ai < ps.len() && !types_compatible(want, at) {
+                let msg = "参数 " + to_string(ai + 1) + " 类型不匹配：期望 " + want + "，实际 " + at
+                self.err("LX0211", msg, nspan(ast, nkid(ast, id, ai + 1)))
+            }
+            ai += 1
+        }
+        if fh == "fn" {
+            let rt = Sema::fn_sig_ret(ct)
+            let re = Sema::fn_sig_raise(ct)
+            if re != "" {
+                self.report_raise(re, span)
+            }
+            return rt
+        }
+        return "?"
+    }
+
+    fn check_expr(&mut self, ast: &Ast, id: i32, expected: str): str {
+        if id < 0 {
+            return "?"
+        }
+        let k = nkind(ast, id)
+        let span = nspan(ast, id)
+        if k == "literal" {
+            return Sema::literal_type(ntext(ast, id), expected)
+        }
+        if k == "paren" {
+            if nkids_len(ast, id) == 0 {
+                return "?"
+            }
+            return self.check_expr(ast, nkid(ast, id, 0), expected)
+        }
+        if k == "tuple" {
+            if ntext(ast, id) == "()" || nkids_len(ast, id) == 0 {
+                return "()"
+            }
+            let n = nkids_len(ast, id)
+            let mut eargs: Vec<str> = Vec::new()
+            if type_head(expected) == "tuple" {
+                eargs = type_args(expected)
+            }
+            let mut out = "("
+            let mut i: usize = 0
+            while i < n {
+                if i > 0 {
+                    out = out + ","
+                }
+                let mut e = ""
+                if i < eargs.len() {
+                    e = eargs[i]
+                }
+                let t = self.check_expr(ast, nkid(ast, id, i), e)
+                out = out + t
+                i += 1
+            }
+            return out + ")"
+        }
+        if k == "path" {
+            let raw = strip_at(ntext(ast, id))
+            if raw == "self" {
+                let v = self.lookup("self")
+                if v.name != "" {
+                    return v.ty
+                }
+                return "?"
+            }
+            if raw == "None" {
+                return "Option<?>"
+            }
+            if raw == "Some" {
+                return "Option<?>"
+            }
+            if raw == "Ok" || raw == "Err" {
+                return "Result<?,?>"
+            }
+            if !raw.contains("::") {
+                let v = self.lookup(raw)
+                if v.name != "" {
+                    return v.ty
+                }
+                let cid = find_const_in(&self.sym, raw)
+                if cid >= 0 {
+                    let cty = self.sym.consts[cid as usize].ty
+                    if cty != "" && cty != "?" {
+                        return cty
+                    }
+                    return "?"
+                }
+                let fid = find_func_in(&self.sym, raw)
+                if fid >= 0 {
+                    return "fn"
+                }
+                if self.sym.find_import(raw) >= 0 {
+                    return "?"
+                }
+                if is_prelude_fn(raw) {
+                    return "?"
+                }
+                if raw.len() > 0 && raw[0] >= 65u8 && raw[0] <= 90u8 {
+                    return "?"
+                }
+                let msg = "未定义的名字 `" + raw + "`"
+                self.err("LX0206", msg, span)
+                return "?"
+            }
+            let prefix = before_last_seg(raw)
+            let pname = last_seg(prefix)
+            let vname = last_seg(raw)
+            let vstate = check_variant_ident(&self.sym, pname, vname)
+            if vstate == 1 {
+                let et = self.enum_type_of_name(pname)
+                if et != "" {
+                    return et
+                }
+                return pname
+            }
+            if vstate == 0 {
+                let msg = "`" + pname + "` 没有变体 `" + vname + "`"
+                self.err("LX0209", msg, span)
+                return pname
+            }
+            if self.is_external_type(pname) || is_prelude_fn(vname) || self.sym.find_import(pname) >= 0 {
+                return "?"
+            }
+            return "?"
+        }
+        if k == "block" {
+            return self.check_block_exp(ast, id, expected)
+        }
+        if k == "if" {
+            let cond = nkid(ast, id, 0)
+            let ct = self.check_expr(ast, cond, "bool")
+            if !types_compatible("bool", ct) && ct != "?" {
+                let msg = "`if` 条件必须是 bool，实际是 " + ct
+                self.err("LX0211", msg, nspan(ast, cond))
+            }
+            let then_id = nkid(ast, id, 1)
+            let n = nkids_len(ast, id)
+            let mut tin = ""
+            if n >= 3 {
+                tin = expected
+            }
+            let tt = self.check_block_exp(ast, then_id, tin)
+            if n >= 3 {
+                let e = nkid(ast, id, 2)
+                let mut et = "()"
+                if nkind(ast, e) == "if" {
+                    et = self.check_expr(ast, e, expected)
+                } else {
+                    et = self.check_block_exp(ast, e, expected)
+                }
+                if tt == "!" || tt == "?" || tt == "" {
+                    return et
+                }
+                if et == "!" || et == "?" || et == "" {
+                    return tt
+                }
+                if !types_compatible(tt, et) {
+                    let msg = "`if` 两个分支类型不一致：期望 " + tt + "，实际 " + et
+                    self.err("LX0211", msg, span)
+                }
+                return tt
+            }
+            if tt != "()" && tt != "!" && tt != "?" && tt != "" {
+                let msg = "`if` 产生 " + tt + " 但缺少 `else` 分支"
+                self.err("LX0236", msg, span)
+                return "()"
+            }
+            return "()"
+        }
+        if k == "while" {
+            let cond = nkid(ast, id, 0)
+            let ct = self.check_expr(ast, cond, "bool")
+            if !types_compatible("bool", ct) && ct != "?" {
+                let msg = "`while` 条件必须是 bool，实际是 " + ct
+                self.err("LX0211", msg, nspan(ast, cond))
+            }
+            let body = nkid(ast, id, 1)
+            self.loop_types.push("")
+            let _ = self.check_block(ast, body)
+            let wn = self.loop_types.len() - 1
+            let _ = self.loop_types.remove(wn)
+            return "()"
+        }
+        if k == "loop" {
+            self.loop_types.push("!")
+            let body = nkid(ast, id, 0)
+            let _ = self.check_block(ast, body)
+            let n = self.loop_types.len() - 1
+            let lt = self.loop_types[n]
+            let _ = self.loop_types.remove(n)
+            if lt == "" {
+                return "!"
+            }
+            return lt
+        }
+        if k == "for" {
+            let hdr = nkid(ast, id, 0)
+            let body = nkid(ast, id, 1)
+            let hn = nkids_len(ast, hdr)
+            let iter_id = if hn > 0 { nkid(ast, hdr, hn - 1) } else { -1 }
+            let it_ty = self.check_expr(ast, iter_id, "")
+            let item_ty = self.iter_item_type(it_ty, ast, iter_id)
+            self.push_scope()
+            let mut pi: usize = 0
+            while pi + 1 < hn {
+                let pat = nkid(ast, hdr, pi)
+                self.check_pattern(ast, pat, item_ty, true, true)
+                pi += 1
+            }
+            self.loop_types.push("")
+            let _ = self.check_block(ast, body)
+            let fn2 = self.loop_types.len() - 1
+            let _ = self.loop_types.remove(fn2)
+            self.pop_scope()
+            return "()"
+        }
+        if k == "range" {
+            let n = nkids_len(ast, id)
+            let mut ty = "i32"
+            let mut i: usize = 0
+            while i < n {
+                let cn = nkid(ast, id, i)
+                let t = self.check_expr(ast, cn, "")
+                if i == 0 {
+                    if t != "?" {
+                        ty = t
+                    }
+                } else {
+                    let mut ok = types_compatible(ty, t) || t == "?" || ty == "?"
+                    if !ok && is_int_name(ty) && is_int_name(t) && (is_numeric_literal(ast, cn) || is_numeric_literal(ast, nkid(ast, id, 0))) {
+                        ok = true
+                        if is_numeric_literal(ast, nkid(ast, id, 0)) && !is_numeric_literal(ast, cn) {
+                            ty = t
+                        }
+                    }
+                    if !ok {
+                        let msg = "范围表达式两端类型不一致：期望 " + ty + "，实际 " + t
+                        self.err("LX0211", msg, span)
+                    }
+                }
+                i += 1
+            }
+            return "Range<" + ty + ">"
+        }
+        if k == "match" {
+            return self.check_match(ast, id, expected)
+        }
+        if k == "binary" {
+            let op = ntext(ast, id)
+            let l = nkid(ast, id, 0)
+            let r = nkid(ast, id, 1)
+            let lt = self.check_expr(ast, l, "")
+            let mut rexp = ""
+            if !(op == "&&" || op == "||") && lt != "?" {
+                rexp = lt
+            }
+            let rt = self.check_expr(ast, r, rexp)
+            if op == "<<" || op == ">>" {
+                if !is_int_name(lt) && lt != "?" {
+                    self.err("LX0211", "移位左侧必须是整数，实际是 " + lt, nspan(ast, l))
+                }
+                if !is_int_name(rt) && rt != "?" {
+                    self.err("LX0211", "移位右侧必须是整数，实际是 " + rt, nspan(ast, r))
+                }
+                return lt
+            }
+            if op == "&&" || op == "||" {
+                if !types_compatible("bool", lt) && lt != "?" {
+                    self.err("LX0211", "`" + op + "` 两边必须是 bool，实际是 " + lt, nspan(ast, l))
+                }
+                if !types_compatible("bool", rt) && rt != "?" {
+                    self.err("LX0211", "`" + op + "` 两边必须是 bool，实际是 " + rt, nspan(ast, r))
+                }
+                return "bool"
+            }
+            let lit_l = is_numeric_literal(ast, l)
+            let lit_r = is_numeric_literal(ast, r)
+            let mut ok = types_compatible(lt, rt) || lt == "?" || rt == "?"
+            if !ok && ((is_int_name(lt) && is_int_name(rt)) || (is_float_name(lt) && is_float_name(rt))) && (lit_l || lit_r) {
+                ok = true
+            }
+            if op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" {
+                if !ok {
+                    let msg = "比较运算两边类型不一致：期望 " + lt + "，实际 " + rt
+                    self.err("LX0211", msg, span)
+                }
+                return "bool"
+            }
+            if !ok {
+                let msg = "算术运算两边的类型不一致：期望 " + lt + "，实际 " + rt
+                self.err("LX0211", msg, span)
+            }
+            let mut ret = lt
+            if ret == "?" || (lit_l && !lit_r && rt != "?") {
+                ret = rt
+            }
+            return ret
+        }
+        if k == "unary" {
+            let op = ntext(ast, id)
+            let inner = nkid(ast, id, 0)
+            let mut inner_exp = ""
+            if op == "-" {
+                inner_exp = expected
+            }
+            let it = self.check_expr(ast, inner, inner_exp)
+            if op == "&" {
+                return with_ref(it, false)
+            }
+            if op == "&mut" {
+                return with_ref(it, true)
+            }
+            if op == "*" {
+                let h = type_head(it)
+                if h == "ref" || h == "ptr" {
+                    return type_inner(it)
+                }
+                return "?"
+            }
+            if op == "!" {
+                return "bool"
+            }
+            if op == "-" {
+                return it
+            }
+            return it
+        }
+        if k == "cast" {
+            let inner = nkid(ast, id, 0)
+            let tid = nkid(ast, id, 1)
+            let _ = self.check_expr(ast, inner, "")
+            let raw = ntext(ast, tid)
+            return self.check_type_known(raw, nspan(ast, tid))
+        }
+        if k == "is" {
+            let inner = nkid(ast, id, 0)
+            let _ = self.check_expr(ast, inner, "")
+            let tid = nkid(ast, id, 1)
+            let _ = self.check_type_known(ntext(ast, tid), nspan(ast, tid))
+            return "bool"
+        }
+        if k == "raise" {
+            let inner = nkid(ast, id, 0)
+            let fr = self.fn_raise
+            let et = self.check_expr(ast, inner, fr)
+            if self.fn_raise == "" {
+                let msg = "函数 `" + self.fn_name + "` 没有声明 `raise`，但产生了可恢复错误 `" + et + "`；请把返回类型改成 `… raise " + et + "`，或用 `or { … }` / `catch` 就地处理"
+                self.err("LX0351", msg, span)
+            } else if !types_compatible(self.fn_raise, et) {
+                let msg = "函数 `" + self.fn_name + "` 声明的错误类型是 " + self.fn_raise + "，但函数体产生了 " + et + "；请统一错误类型，或用 `or { … }` 处理"
+                self.err("LX0352", msg, span)
+            }
+            return "!"
+        }
+        if k == "try" {
+            let inner = nkid(ast, id, 0)
+            let it = self.check_expr(ast, inner, "")
+            let h = type_head(it)
+            if h == "Option" {
+                let a = type_args(it)
+                if a.len() > 0 {
+                    return a[0]
+                }
+                return "?"
+            }
+            if h == "Result" {
+                let a = type_args(it)
+                if a.len() >= 2 {
+                    self.report_raise(a[1], span)
+                }
+                if a.len() > 0 {
+                    return a[0]
+                }
+                return "?"
+            }
+            if it == "?" {
+                return "?"
+            }
+            let msg = "`?` 只能用于 Result 或可选值 `T?`，实际是 " + it
+            self.err("LX0224", msg, span)
+            return "?"
+        }
+        if k == "or" {
+            let base = nkid(ast, id, 0)
+            let fallback = nkid(ast, id, 1)
+            self.suppress_raise += 1
+            self.wrap_fallible = true
+            let bt = self.check_expr(ast, base, "")
+            self.wrap_fallible = false
+            self.suppress_raise -= 1
+            let bh = type_head(bt)
+            let mut val_ty = "?"
+            let mut err_ty = ""
+            let mut okbase = true
+            if bh == "Option" {
+                let a = type_args(bt)
+                if a.len() > 0 {
+                    val_ty = a[0]
+                }
+            } else if bh == "Result" {
+                let a = type_args(bt)
+                if a.len() > 0 {
+                    val_ty = a[0]
+                }
+                if a.len() > 1 {
+                    err_ty = a[1]
+                }
+            } else if bt == "?" {
+                okbase = true
+            } else {
+                okbase = false
+                let msg = "`or` 的左侧必须是可失败表达式或可选值 `T?`，实际是 " + bt
+                self.err("LX0308", msg, nspan(ast, base))
+            }
+            let mut ft = "?"
+            if fallback >= 0 {
+                if nkind(ast, fallback) == "block" {
+                    self.push_scope()
+                    if err_ty != "" {
+                        self.declare("e", err_ty, false)
+                    } else if bt == "?" || bh == "Result" {
+                        self.declare("e", "?", false)
+                    }
+                    ft = self.check_block(ast, fallback)
+                    self.pop_scope()
+                } else {
+                    ft = self.check_expr(ast, fallback, val_ty)
+                }
+            }
+            let mut opt_lift = false
+            if okbase && val_ty != "?" && ft != "?" && ft != "!" && !types_compatible(val_ty, ft) {
+                if type_head(expected) == "Option" && type_head(ft) == "Option" {
+                    let ea = type_args(expected)
+                    if ea.len() > 0 && types_compatible(ea[0], val_ty) && types_compatible(expected, ft) {
+                        opt_lift = true
+                    }
+                }
+                if !opt_lift {
+                    let msg = "`or` 的兜底类型不匹配：期望 " + val_ty + "，实际 " + ft
+                    self.err("LX0211", msg, span)
+                }
+            }
+            if opt_lift {
+                return expected
+            }
+            if val_ty == "?" && ft != "?" && ft != "!" {
+                return ft
+            }
+            return val_ty
+        }
+        if k == "catch" {
+            let base = nkid(ast, id, 0)
+            let fallback = nkid(ast, id, 1)
+            self.suppress_raise += 1
+            let bt = self.check_expr(ast, base, "")
+            self.suppress_raise -= 1
+            let ft = self.check_expr(ast, fallback, bt)
+            if bt != "?" && ft != "?" && ft != "!" && !types_compatible(bt, ft) {
+                let msg = "`catch` 分支类型不匹配：期望 " + bt + "，实际 " + ft
+                self.err("LX0306", msg, span)
+            }
+            if bt == "?" {
+                return ft
+            }
+            return bt
+        }
+        if k == "field" {
+            let base = nkid(ast, id, 0)
+            let fname = ntext(ast, id)
+            let bt = strip_ref_mut(self.check_expr(ast, base, ""))
+            if bt == "?" {
+                return "?"
+            }
+            let h = type_head(bt)
+            if h == "tuple" {
+                let args = type_args(bt)
+                if fname.len() > 0 && fname[0] >= 48u8 && fname[0] <= 57u8 {
+                    let mut idx: usize = 0
+                    let mut i: usize = 0
+                    while i < fname.len() && fname[i] >= 48u8 && fname[i] <= 57u8 {
+                        idx = idx * 10 + (fname[i] as usize - 48usize)
+                        i += 1
+                    }
+                    if idx < args.len() {
+                        return args[idx]
+                    }
+                }
+                return "?"
+            }
+            let sid = find_struct_in(&self.sym, h)
+            if sid < 0 {
+                if self.is_external_type(h) {
+                    return "?"
+                }
+                return "?"
+            }
+            let idx = sid as usize
+            if self.sym.structs[idx].is_enum {
+                return "?"
+            }
+            let flen = self.sym.structs[idx].fields.len()
+            let mut fi: usize = 0
+            let mut found = false
+            let mut raw_ty = ""
+            while fi < flen {
+                if self.sym.structs[idx].fields[fi].name == fname {
+                    found = true
+                    raw_ty = self.sym.structs[idx].fields[fi].ty
+                    break
+                }
+                fi += 1
+            }
+            if !found {
+                let msg = "结构体 `" + h + "` 没有字段 `" + fname + "`"
+                self.err("LX0208", msg, span)
+                return "?"
+            }
+            let params = copy_strs(&self.sym.structs[idx].generics)
+            let args = type_args(bt)
+            return subst_type(raw_ty, &params, &args)
+        }
+        if k == "method_call" {
+            let recv = nkid(ast, id, 0)
+            let rty_raw = self.check_expr(ast, recv, "")
+            let rty = strip_ref_mut(rty_raw)
+            let owner = type_head(rty)
+            let mname = ntext(ast, id)
+            let nargs = nkids_len(ast, id) - 1
+            if owner == "?" || rty == "?" {
+                let mut ai: usize = 0
+                while ai < nargs {
+                    let _ = self.check_expr(ast, nkid(ast, id, ai + 1), "")
+                    ai += 1
+                }
+                return "?"
+            }
+            let mid = find_method_in(&self.sym, owner, mname)
+            if mid >= 0 {
+                return self.check_method_with_symbol(ast, mid, rty, mname, id, span)
+            }
+            return self.builtin_method(ast, rty, mname, id, span)
+        }
+        if k == "call" {
+            return self.check_call(ast, id)
+        }
+        if k == "struct_lit" {
+            let base = nkid(ast, id, 0)
+            let raw = strip_at(ntext(ast, base))
+            let sname = last_seg(raw)
+            let sid = find_struct_in(&self.sym, sname)
+            let n = nkids_len(ast, id)
+            if sid < 0 {
+                if !self.is_external_type(sname) {
+                    let msg = "未知类型 `" + sname + "`"
+                    self.err("LX0207", msg, span)
+                }
+                let mut i: usize = 1
+                while i < n {
+                    let fi = nkid(ast, id, i)
+                    if nkids_len(ast, fi) > 0 {
+                        let _ = self.check_expr(ast, nkid(ast, fi, 0), "")
+                    }
+                    i += 1
+                }
+                return "?"
+            }
+            let idx = sid as usize
+            if self.sym.structs[idx].is_enum {
+                let msg = "类型 `" + sname + "` 不是结构体"
+                self.err("LX0207", msg, span)
+                return sname
+            }
+            let flen = self.sym.structs[idx].fields.len()
+            let params = copy_strs(&self.sym.structs[idx].generics)
+            let mut provided: Vec<str> = Vec::new()
+            let mut i: usize = 1
+            while i < n {
+                let fi = nkid(ast, id, i)
+                if nkind(ast, fi) == "field_init" {
+                    provided.push(ntext(ast, fi))
+                }
+                i += 1
+            }
+            // 缺字段检查
+            let mut fidx: usize = 0
+            while fidx < flen {
+                let fname = self.sym.structs[idx].fields[fidx].name
+                if !has_str(&provided, fname) {
+                    let msg = "构造 `" + sname + "` 缺少字段 `" + fname + "`"
+                    self.err("LX0212", msg, span)
+                }
+                fidx += 1
+            }
+            // 类型实参推断
+            let mut inferred: Vec<str> = Vec::new()
+            let mut pi: usize = 0
+            while pi < params.len() {
+                inferred.push("?")
+                pi += 1
+            }
+            i = 1
+            while i < n {
+                let fi = nkid(ast, id, i)
+                if nkind(ast, fi) == "field_init" {
+                    let fname = ntext(ast, fi)
+                    let mut fid: i32 = -1
+                    let mut k: usize = 0
+                    while k < flen {
+                        if self.sym.structs[idx].fields[k].name == fname {
+                            fid = k as i32
+                            break
+                        }
+                        k += 1
+                    }
+                    if fid < 0 {
+                        let msg = "结构体 `" + sname + "` 没有字段 `" + fname + "`"
+                        self.err("LX0208", msg, nspan(ast, fi))
+                    } else {
+                        let raw_t = self.sym.structs[idx].fields[fid as usize].ty
+                        let mut want = raw_t
+                        let mut is_param_ty = false
+                        let mut pat_i0: usize = 0
+                        while pat_i0 < params.len() {
+                            if raw_t == params[pat_i0] {
+                                is_param_ty = true
+                            }
+                            pat_i0 += 1
+                        }
+                        if params.len() > 0 && !is_param_ty {
+                            want = subst_type(raw_t, &params, &inferred)
+                        }
+                        if is_param_ty {
+                            want = ""
+                        }
+                        if nkids_len(ast, fi) > 0 {
+                            let val = nkid(ast, fi, 0)
+                            let at = self.check_expr(ast, val, want)
+                            if is_param_ty {
+                                let mut pat_i: usize = 0
+                                while pat_i < params.len() {
+                                    if raw_t == params[pat_i] && at != "?" {
+                                        inferred[pat_i] = at
+                                    }
+                                    pat_i += 1
+                                }
+                            }
+                            if want != "" && want != "?" && at != "?" && !types_compatible(want, at) {
+                                let msg = "字段 `" + fname + "` 类型不匹配：期望 " + want + "，实际 " + at
+                                self.err("LX0211", msg, nspan(ast, val))
+                            }
+                        }
+                    }
+                }
+                i += 1
+            }
+            if params.len() == 0 {
+                return sname
+            }
+            let mut out = sname + "<"
+            let mut j: usize = 0
+            while j < params.len() {
+                if j > 0 {
+                    out = out + ","
+                }
+                out = out + inferred[j]
+                j += 1
+            }
+            return out + ">"
+        }
+        if k == "closure" {
+            let pnode = nkid(ast, id, 0)
+            let body = nkid(ast, id, 1)
+            let pn = nkids_len(ast, pnode)
+            let mut ptypes: Vec<str> = Vec::new()
+            self.push_scope()
+            let mut i: usize = 0
+            while i < pn {
+                let pid = nkid(ast, pnode, i)
+                let mut pty = "?"
+                let mut pat = -1
+                let cn = nkids_len(ast, pid)
+                let mut ci: usize = 0
+                while ci < cn {
+                    let c = nkid(ast, pid, ci)
+                    if nkind(ast, c) == "type" {
+                        pty = self.check_type_known(ntext(ast, c), nspan(ast, c))
+                    } else if pat < 0 {
+                        pat = c
+                    }
+                    ci += 1
+                }
+                ptypes.push(pty)
+                if pat >= 0 {
+                    self.check_pattern(ast, pat, pty, true, true)
+                } else {
+                    let nm = ntext(ast, pid)
+                    if nm != "" && nm != "self" {
+                        self.declare(nm, pty, true)
+                    }
+                }
+                i += 1
+            }
+            let mut bt = "()"
+            if body >= 0 {
+                if nkind(ast, body) == "block" {
+                    bt = self.check_block(ast, body)
+                } else {
+                    bt = self.check_expr(ast, body, "")
+                }
+            }
+            self.pop_scope()
+            let mut sig = "fn(" + join_strs(ptypes, ",") + "):" + bt
+            return sig
+        }
+        if k == "await" {
+            let inner = nkid(ast, id, 0)
+            return self.check_expr(ast, inner, expected)
+        }
+        if k == "async_block" || k == "move" || k == "unsafe" {
+            if nkids_len(ast, id) > 0 {
+                let inner = nkid(ast, id, 0)
+                return self.check_expr(ast, inner, expected)
+            }
+            return "?"
+        }
+        if k == "index" {
+            let base = nkid(ast, id, 0)
+            let idx = nkid(ast, id, 1)
+            let bt = strip_ref_mut(self.check_expr(ast, base, ""))
+            let ik = nkind(ast, idx)
+            let _ = self.check_expr(ast, idx, if ik == "range" { "" } else { "usize" })
+            if bt == "?" {
+                return "?"
+            }
+            let h = type_head(bt)
+            if h == "Vec" || h == "slice" || h == "array" {
+                let a = type_args(bt)
+                if a.len() > 0 {
+                    if ik == "range" {
+                        return "[" + a[0] + "]"
+                    }
+                    return a[0]
+                }
+                return "?"
+            }
+            if h == "str" && ik == "range" {
+                return "str"
+            }
+            if h == "Map" {
+                let a = type_args(bt)
+                if a.len() > 1 {
+                    return a[1]
+                }
+                return "?"
+            }
+            return "?"
+        }
+        if k == "slice" {
+            let base = nkid(ast, id, 0)
+            let bt = strip_ref_mut(self.check_expr(ast, base, ""))
+            let h = type_head(bt)
+            if h == "Vec" || h == "slice" || h == "array" {
+                let a = type_args(bt)
+                if a.len() > 0 {
+                    let mut s = "[" + a[0] + "]"
+                    return s
+                }
+            }
+            if h == "str" {
+                return "str"
+            }
+            return "?"
+        }
+        if k == "let" || k == "assign" || k == "return" || k == "break" || k == "continue" || k == "defer" || k == "errdefer" {
+            return self.check_stmt(ast, id)
+        }
+        return "?"
+    }
+
+    fn iter_item_type(&self, it_ty: str, ast: &Ast, iter_id: i32): str {
+        let t = strip_ref_mut(it_ty)
+        let h = type_head(t)
+        let a = type_args(t)
+        if h == "Vec" || h == "Iter" || h == "Set" || h == "slice" || h == "array" {
+            if a.len() > 0 {
+                return a[0]
+            }
+            return "?"
+        }
+        if h == "Map" {
+            if a.len() > 1 {
+                return "(" + a[0] + "," + a[1] + ")"
+            }
+            return "?"
+        }
+        if h == "Range" {
+            if a.len() > 0 {
+                return a[0]
+            }
+            return "?"
+        }
+        if h == "str" {
+            return "char"
+        }
+        let _ = ast
+        let _ = iter_id
+        return "?"
+    }
+
+    fn check_match(&mut self, ast: &Ast, id: i32, expected: str): str {
+        let scrut = nkid(ast, id, 0)
+        let st = self.check_expr(ast, scrut, "")
+        let sty = strip_ref_mut(st)
+        let n = nkids_len(ast, id)
+        let mut arm_ty = ""
+        if expected != "" && expected != "?" {
+            arm_ty = expected
+        }
+        let mut saw_never = false
+        let mut covered: Vec<str> = Vec::new()
+        let mut has_wild = false
+        let mut i: usize = 1
+        while i < n {
+            let arm = nkid(ast, id, i)
+            let an = nkids_len(ast, arm)
+            let pat = if an > 0 { nkid(ast, arm, 0) } else { -1 }
+            self.push_scope()
+            self.check_pattern(ast, pat, sty, false, true)
+            let pv = self.pattern_top_variant(ast, pat)
+            if pv == "*" {
+                has_wild = true
+            } else if pv != "" {
+                let has_pv = has_str(&covered, pv)
+                if !has_pv {
+                    covered.push(pv)
+                }
+            }
+            // pat_or 多分支覆盖
+            if pat >= 0 && nkind(ast, pat) == "pat_or" {
+                let on = nkids_len(ast, pat)
+                let mut oi: usize = 0
+                while oi < on {
+                    let ov = self.pattern_top_variant(ast, nkid(ast, pat, oi))
+                    if ov == "*" {
+                        has_wild = true
+                    } else if ov != "" {
+                        let has_ov = has_str(&covered, ov)
+                        if !has_ov {
+                            covered.push(ov)
+                        }
+                    }
+                    oi += 1
+                }
+            }
+            let mut body: i32 = -1
+            if an >= 3 {
+                let c1 = nkid(ast, arm, 1)
+                let gt = self.check_expr(ast, c1, "bool")
+                if !types_compatible("bool", gt) && gt != "?" {
+                    self.err("LX0211", "match guard 必须是 bool，实际是 " + gt, nspan(ast, c1))
+                }
+                body = nkid(ast, arm, 2)
+            } else if an == 2 {
+                body = nkid(ast, arm, 1)
+            }
+            let mut bt = "()"
+            if body >= 0 {
+                if nkind(ast, body) == "block" {
+                    bt = self.check_block(ast, body)
+                } else {
+                    bt = self.check_expr(ast, body, arm_ty)
+                }
+            }
+            if bt == "!" {
+                saw_never = true
+            } else if bt != "?" && bt != "" {
+                if arm_ty == "" || arm_ty == "!" {
+                    arm_ty = bt
+                } else if bt != "!" && !types_compatible(arm_ty, bt) {
+                    let msg = "`match` 各分支类型不一致：期望 " + arm_ty + "，实际 " + bt
+                    self.err("LX0211", msg, nspan(ast, id))
+                }
+            }
+            self.pop_scope()
+            i += 1
+        }
+        // 覆盖性检查
+        if !has_wild {
+            let sh = type_head(sty)
+            if sh == "Option" {
+                let need: Vec<str> = vec_of("Some", "None")
+                let mut j: usize = 0
+                while j < need.len() {
+                    if !has_str(&covered, need[j]) {
+                        let msg = "`match` 没有覆盖所有情况，缺少 `" + need[j] + "`；不需要处理的分支可以写 `_ => { }`"
+                        self.err("LX0237", msg, nspan(ast, id))
+                        break
+                    }
+                    j += 1
+                }
+            } else if sh == "Result" {
+                let need2: Vec<str> = vec_of("Ok", "Err")
+                let mut j: usize = 0
+                while j < need2.len() {
+                    if !has_str(&covered, need2[j]) {
+                        let msg = "`match` 没有覆盖所有情况，缺少 `" + need2[j] + "`；不需要处理的分支可以写 `_ => { }`"
+                        self.err("LX0237", msg, nspan(ast, id))
+                        break
+                    }
+                    j += 1
+                }
+            } else {
+                let sid = find_struct_in(&self.sym, sh)
+                if sid >= 0 && self.sym.structs[sid as usize].is_enum {
+                    let vn = self.sym.structs[sid as usize].variants.len()
+                    let mut j: usize = 0
+                    while j < vn {
+                        let vname = self.sym.structs[sid as usize].variants[j].name
+                        if !has_str(&covered, vname) {
+                            let msg = "`match` 没有覆盖所有情况，缺少 `" + sh + "::" + vname + "`；不需要处理的分支可以写 `_ => { }`"
+                            self.err("LX0237", msg, nspan(ast, id))
+                            break
+                        }
+                        j += 1
+                    }
+                }
+            }
+        }
+        if arm_ty == "" {
+            if saw_never {
+                return "!"
+            }
+            return "()"
+        }
+        return arm_ty
+    }
+}
+
+impl Sema {
+    fn check_stmt(&mut self, ast: &Ast, id: i32): str {
+        if id < 0 {
+            return "()"
+        }
+        let k = nkind(ast, id)
+        let span = nspan(ast, id)
+        if k == "let" {
+            let n = nkids_len(ast, id)
+            let mut pat: i32 = -1
+            let mut ann = ""
+            let mut has_ann = false
+            let mut expr: i32 = -1
+            let mut i: usize = 0
+            while i < n {
+                let c = nkid(ast, id, i)
+                let ck = nkind(ast, c)
+                if ck.starts_with("pat_") {
+                    pat = c
+                } else if ck == "type" {
+                    ann = self.check_type_known(ntext(ast, c), nspan(ast, c))
+                    has_ann = true
+                } else {
+                    expr = c
+                }
+                i += 1
+            }
+            let et = self.check_expr(ast, expr, ann)
+            let bind_ty = if has_ann { ann } else { et }
+            if has_ann && !types_compatible(ann, et) && et != "?" && et != "!" {
+                let msg = "变量初值类型与标注不符：期望 " + ann + "，实际 " + et
+                self.err("LX0211", msg, span)
+            }
+            if pat >= 0 {
+                self.check_pattern(ast, pat, bind_ty, false, true)
+            }
+            return "()"
+        }
+        if k == "assign" {
+            let left = nkid(ast, id, 0)
+            let right = nkid(ast, id, 1)
+            let op = ntext(ast, id)
+            let lk = nkind(ast, left)
+            let mut lty = "?"
+            if lk == "path" {
+                let raw = strip_at(ntext(ast, left))
+                if !raw.contains("::") {
+                    let v = self.lookup(raw)
+                    if v.name != "" {
+                        lty = v.ty
+                        if !v.mutable {
+                            let msg = "不可变变量不能被赋值或可变借用（需要 `let mut`）"
+                            self.err("LX0204", msg, nspan(ast, left))
+                        }
+                    } else {
+                        lty = self.check_expr(ast, left, "")
+                    }
+                } else {
+                    lty = self.check_expr(ast, left, "")
+                }
+            } else {
+                lty = self.check_expr(ast, left, "")
+            }
+            let rt = self.check_expr(ast, right, lty)
+            if op == "=" {
+                if lty != "?" && rt != "?" && rt != "!" && !types_compatible(lty, rt) {
+                    let msg = "赋值类型不匹配：期望 " + lty + "，实际 " + rt
+                    self.err("LX0211", msg, nspan(ast, right))
+                }
+            } else {
+                if lty != "?" && rt != "?" && rt != "!" && !types_compatible(lty, rt) {
+                    let msg = "复合赋值类型不匹配：期望 " + lty + "，实际 " + rt
+                    self.err("LX0211", msg, nspan(ast, right))
+                }
+            }
+            return "()"
+        }
+        if k == "return" {
+            let n = nkids_len(ast, id)
+            let fr = self.fn_ret
+            if n == 0 {
+                if fr != "()" && fr != "?" {
+                    let msg = "函数 `" + self.fn_name + "` 的返回类型是 " + fr + "，但 `return` 没有给出值"
+                    self.err("LX0223", msg, span)
+                }
+                return "!"
+            }
+            let e = nkid(ast, id, 0)
+            let et = self.check_expr(ast, e, fr)
+            if fr != "?" && et != "?" && et != "!" && !types_compatible(fr, et) {
+                let msg = "`return` 语句的类型是 " + et + "，但函数 `" + self.fn_name + "` 的返回类型是 " + fr
+                self.err("LX0223", msg, span)
+            }
+            return "!"
+        }
+        if k == "break" {
+            let n = nkids_len(ast, id)
+            let mut bt = "()"
+            if n > 0 {
+                bt = self.check_expr(ast, nkid(ast, id, 0), "")
+            }
+            if self.loop_types.len() > 0 {
+                let idx = self.loop_types.len() - 1
+                self.loop_types[idx] = bt
+            }
+            return "!"
+        }
+        if k == "continue" {
+            return "!"
+        }
+        if k == "defer" || k == "errdefer" {
+            if nkids_len(ast, id) > 0 {
+                self.suppress_raise += 1
+                let _ = self.check_expr(ast, nkid(ast, id, 0), "")
+                self.suppress_raise -= 1
+            }
+            return "()"
+        }
+        if k == "while" || k == "if" || k == "match" || k == "block" || k == "loop" || k == "for" || k == "call" || k == "method_call" || k == "literal" || k == "path" || k == "binary" || k == "unary" || k == "field" || k == "index" || k == "slice" || k == "tuple" || k == "paren" || k == "struct_lit" || k == "closure" || k == "cast" || k == "is" || k == "raise" || k == "try" || k == "or" || k == "catch" || k == "range" || k == "await" || k == "move" || k == "unsafe" || k == "async_block" {
+            return self.check_expr(ast, id, "")
+        }
+        return "()"
+    }
+
+    fn check_function(&mut self, ast: &Ast, fi: usize) {
+        let body = self.sym.funcs[fi].body
+        if body < 0 {
+            return
+        }
+        let fname = self.sym.funcs[fi].name
+        let fret = self.sym.funcs[fi].ret
+        let fraise = self.sym.funcs[fi].raise_ty
+        let mut fgens = copy_strs(&self.sym.funcs[fi].generics)
+        let oparams = copy_strs(&self.sym.funcs[fi].owner_params)
+        let mut opi: usize = 0
+        while opi < oparams.len() {
+            let exo = has_str(&fgens, oparams[opi])
+            if !exo {
+                fgens.push(oparams[opi])
+            }
+            opi += 1
+        }
+        let foty = self.sym.funcs[fi].owner_ty
+        let plen = self.sym.funcs[fi].params.len()
+        self.fn_name = fname
+        self.fn_ret = fret
+        self.fn_raise = fraise
+        self.fn_generics = fgens
+        self.current_owner_ty = foty
+        self.loop_types = Vec::new()
+        self.suppress_raise = 0
+        self.scopes = Vec::new()
+        self.push_scope()
+        let mut pi: usize = 0
+        while pi < plen {
+            let is_self = self.sym.funcs[fi].params[pi].is_self
+            let pname = self.sym.funcs[fi].params[pi].name
+            let pty = self.sym.funcs[fi].params[pi].ty
+            if is_self {
+                self.declare("self", pty, true)
+            } else if pname != "" {
+                self.declare(pname, pty, true)
+            }
+            pi += 1
+        }
+        let body_ty = self.check_block_exp(ast, body, fret)
+        let fspan = self.sym.funcs[fi].span
+        if fret != "?" && body_ty != "!" && !types_compatible(fret, body_ty) {
+            let mut actual = body_ty
+            if actual == "" {
+                actual = "()"
+            }
+            let msg = "函数 `" + fname + "` 的返回类型是 " + fret + "，但函数体产生 " + actual
+            self.err("LX0223", msg, fspan)
+        }
+        self.pop_scope()
+    }
+
+    fn check_all(&mut self, ast: &Ast) {
+        let mut fi: usize = 0
+        while fi < self.sym.funcs.len() {
+            self.check_function(ast, fi)
+            fi += 1
+        }
+    }
+}
+
+pub fn analyze(ast: &Ast, root: i32): SemaResult {
+    let rr = resolve_program(ast, root)
+    let mut s = Sema {
+        sym: rr.symbols,
+        diags: rr.diags,
+        scopes: Vec::new(),
+        fn_name: "",
+        fn_ret: "()",
+        fn_raise: "",
+        fn_generics: Vec::new(),
+        loop_types: Vec::new(),
+        suppress_raise: 0,
+        current_owner_ty: "",
+        wrap_fallible: false,
+    }
+    if s.diags.len() == 0 {
+        s.check_all(ast)
+    }
+    return SemaResult { symbols: s.sym, diags: s.diags }
+}

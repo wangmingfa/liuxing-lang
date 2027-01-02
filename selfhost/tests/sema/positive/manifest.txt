@@ -1,0 +1,2 @@
+# 正向语义样例（stage0 与自举 check-sema 均须通过，并输出稳定 IR）
+raise_handled.lx

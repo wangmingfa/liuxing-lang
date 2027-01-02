@@ -3,6 +3,9 @@ use @parser::parse;
 use @parser::ParseResult;
 use @diagnostic::Diagnostic;
 use @diagnostic::render_diagnostic;
+use @sema::analyze as sema_analyze;
+use @sema::SemaResult;
+use @lower::lower_with_symbols;
 
 pub struct FrontResult {
     pub diags: Vec<Diagnostic>,
@@ -47,5 +50,89 @@ pub fn check_file(path: str): i32 {
     if res.diags.len() > 0 {
         return -1
     }
+    return 0
+}
+
+// 语义检查入口：词法、语法、语义依次通过才返回 0。
+pub fn check_sema_file(path: str): i32 {
+    let src = read_file_or_panic(path)
+    let lr = lex(src)
+    let mut diags: Vec<Diagnostic> = Vec::new()
+    let mut i: usize = 0
+    while i < lr.diags.len() {
+        diags.push(lr.diags[i])
+        i += 1
+    }
+    let pr = parse(src, lr.tokens)
+    i = 0
+    while i < pr.diags.len() {
+        diags.push(pr.diags[i])
+        i += 1
+    }
+    if diags.len() == 0 {
+        let sr: SemaResult = sema_analyze(&pr.ast, pr.root)
+        i = 0
+        while i < sr.diags.len() {
+            diags.push(sr.diags[i])
+            i += 1
+        }
+    }
+    i = 0
+    while i < diags.len() {
+        let code = diags[i].code
+        let msg = diags[i].message
+        let sp = diags[i].span
+        println(render_diagnostic(path, src, code, msg, sp))
+        i += 1
+    }
+    if diags.len() > 0 {
+        return -1
+    }
+    return 0
+}
+
+// M3：完成词法/语法/语义后输出稳定文本 IR；成功返回 0，否则 -1。
+pub fn emit_ir_file(path: str): i32 {
+    let src = read_file_or_panic(path)
+    let lr = lex(src)
+    let pr = parse(src, lr.tokens)
+    let mut i: usize = 0
+    let mut bad = false
+    while i < lr.diags.len() {
+        let code = lr.diags[i].code
+        let msg = lr.diags[i].message
+        let sp = lr.diags[i].span
+        println(render_diagnostic(path, src, code, msg, sp))
+        bad = true
+        i += 1
+    }
+    i = 0
+    while i < pr.diags.len() {
+        let code = pr.diags[i].code
+        let msg = pr.diags[i].message
+        let sp = pr.diags[i].span
+        println(render_diagnostic(path, src, code, msg, sp))
+        bad = true
+        i += 1
+    }
+    if bad {
+        return -1
+    }
+    let sr: SemaResult = sema_analyze(&pr.ast, pr.root)
+    i = 0
+    let mut sbad = false
+    while i < sr.diags.len() {
+        let code = sr.diags[i].code
+        let msg = sr.diags[i].message
+        let sp = sr.diags[i].span
+        println(render_diagnostic(path, src, code, msg, sp))
+        sbad = true
+        i += 1
+    }
+    if sbad {
+        return -1
+    }
+    let ir = lower_with_symbols(&pr.ast, pr.root, &sr.symbols)
+    print(ir)
     return 0
 }

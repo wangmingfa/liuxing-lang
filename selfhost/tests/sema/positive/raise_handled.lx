@@ -1,0 +1,8 @@
+fn g(): i32 raise str {
+    raise "bad"
+}
+fn f(): i32 {
+    let x = g() or 0
+    x
+}
+fn main() {}
