@@ -1,0 +1,8 @@
+# M4 阶段一 C 代码生成差分语料：每行一个从仓库根出发的 .lx 文件。
+# 自举编译器与 stage0 编译运行后，stdout 与退出码必须逐字节一致。
+examples/basics/hello.lx
+tests/core/many_binary_chain.lx
+tests/core/float_mod.lx
+tests/core/unit_let_call.lx
+tests/core/raise_unit_tail.lx
+selfhost/tests/codegen/bootstrap_smoke.lx

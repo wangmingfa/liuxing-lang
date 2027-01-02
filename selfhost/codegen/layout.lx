@@ -1,0 +1,226 @@
+// 自举 M4：C99 代码生成的类型与命名映射。
+use @types::normalize_type;
+use @types::type_head;
+use @types::type_inner;
+use @types::is_int_name;
+use @types::is_float_name;
+
+fn is_ident_start(b: u8): bool {
+    return (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8
+}
+
+fn is_ident_cont(b: u8): bool {
+    return is_ident_start(b) || (b >= 48u8 && b <= 57u8)
+}
+
+// 把类型名或限定名转换为合法 C 标识符片段。
+pub fn sanitize_name(name: str): str {
+    let mut out = ""
+    let mut i: usize = 0
+    while i < name.len() {
+        let b = name[i]
+        if is_ident_cont(b) {
+            out = out + name[i..i + 1]
+        } else {
+            out = out + "_"
+        }
+        i += 1
+    }
+    if out == "" {
+        return "anon"
+    }
+    return out
+}
+
+pub fn struct_c_name(name: str): str {
+    return "lx_t_" + sanitize_name(name)
+}
+
+pub fn free_fn_c_name(name: str): str {
+    if name == "main" {
+        return "lx_main"
+    }
+    return "lx_fn_" + sanitize_name(name)
+}
+
+pub fn method_c_name(owner: str, name: str): str {
+    return "lx_m_" + sanitize_name(owner) + "_" + sanitize_name(name)
+}
+
+pub fn var_c_name(name: str): str {
+    return "v_" + sanitize_name(name)
+}
+
+pub fn const_c_name(name: str): str {
+    return "lx_const_" + sanitize_name(name)
+}
+
+// 把规范化 LX 类型映射为 C99 类型。
+pub fn c_type(ty: str): str {
+    let n = normalize_type(ty)
+    if n == "" || n == "()" || n == "!" || n == "?" {
+        return "void"
+    }
+    if n == "bool" {
+        return "bool"
+    }
+    if n == "char" {
+        return "uint32_t"
+    }
+    if n == "str" {
+        return "const char *"
+    }
+    if n == "i8" {
+        return "int8_t"
+    }
+    if n == "i16" {
+        return "int16_t"
+    }
+    if n == "i32" {
+        return "int32_t"
+    }
+    if n == "i64" {
+        return "int64_t"
+    }
+    if n == "isize" {
+        return "intptr_t"
+    }
+    if n == "u8" {
+        return "uint8_t"
+    }
+    if n == "u16" {
+        return "uint16_t"
+    }
+    if n == "u32" {
+        return "uint32_t"
+    }
+    if n == "u64" {
+        return "uint64_t"
+    }
+    if n == "usize" {
+        return "size_t"
+    }
+    if n == "f32" {
+        return "float"
+    }
+    if n == "f64" {
+        return "double"
+    }
+    let head = type_head(n)
+    if head == "ref" || head == "ptr" {
+        let inner = type_inner(n)
+        if inner == "" {
+            return "void *"
+        }
+        return c_type(inner) + "*"
+    }
+    if head == "array" || head == "slice" {
+        let inner = type_inner(n)
+        if inner == "" {
+            return "void *"
+        }
+        return c_type(inner) + "*"
+    }
+    if head == "tuple" {
+        return "void *"
+    }
+    if head == "fn" || head == "dyn" || head == "impl" {
+        return "void *"
+    }
+    let args = type_head(n)
+    if args == "Option" || args == "Result" || args == "Vec" {
+        return "void *"
+    }
+    return struct_c_name(head)
+}
+
+pub fn is_void_type(ty: str): bool {
+    let n = normalize_type(ty)
+    return n == "" || n == "()" || n == "!"
+}
+
+pub fn is_numeric_type(ty: str): bool {
+    let n = normalize_type(ty)
+    return is_int_name(n) || is_float_name(n) || n == "char"
+}
+
+pub fn arith_type(a: str, b: str): str {
+    let x = normalize_type(a)
+    let y = normalize_type(b)
+    if x == "str" || y == "str" {
+        return "str"
+    }
+    if is_float_name(x) || is_float_name(y) {
+        if x == "f64" || y == "f64" {
+            return "f64"
+        }
+        if x == "f32" || y == "f32" {
+            return "f32"
+        }
+        return "f64"
+    }
+    if x == y {
+        return x
+    }
+    if is_int_name(x) && is_int_name(y) {
+        let sx = int_rank(x)
+        let sy = int_rank(y)
+        if sx >= sy {
+            return x
+        }
+        return y
+    }
+    if x == "char" && is_int_name(y) {
+        return y
+    }
+    if y == "char" && is_int_name(x) {
+        return x
+    }
+    if x == "?" || x == "" {
+        return y
+    }
+    if y == "?" || y == "" {
+        return x
+    }
+    return x
+}
+
+fn int_rank(t: str): i32 {
+    if t == "i8" || t == "u8" {
+        return 1
+    }
+    if t == "i16" || t == "u16" {
+        return 2
+    }
+    if t == "i32" || t == "u32" || t == "char" {
+        return 3
+    }
+    if t == "isize" || t == "usize" {
+        return 4
+    }
+    return 5
+}
+
+pub fn c_zero(ty: str): str {
+    let n = normalize_type(ty)
+    if n == "str" {
+        return "\"\""
+    }
+    let head = type_head(n)
+    if head == "ref" || head == "ptr" {
+        return "NULL"
+    }
+    if head == "()" || head == "" {
+        return ""
+    }
+    if is_int_name(n) || is_float_name(n) || n == "char" || n == "bool" {
+        return "0"
+    }
+    if head == "tuple" || head == "fn" || head == "dyn" || head == "impl" {
+        return "NULL"
+    }
+    if head == "Option" || head == "Result" || head == "Vec" || head == "array" || head == "slice" {
+        return "NULL"
+    }
+    return "(" + struct_c_name(head) + "){0}"
+}

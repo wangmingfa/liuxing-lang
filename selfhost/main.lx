@@ -1,9 +1,9 @@
 use @frontend::check_file;
 use @frontend::check_sema_file;
 use @frontend::emit_ir_file;
-use @m1_codegen::compile_to_c;
-use @m1_codegen::build_exe;
-use @m1_codegen::run_built;
+use @codegen::driver::compile_to_c;
+use @codegen::driver::build_exe;
+use @codegen::driver::run_built;
 
 fn usage() {
     println("usage: lx_selfhost check <input.lx>...")

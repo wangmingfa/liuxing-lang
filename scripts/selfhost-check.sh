@@ -7,8 +7,9 @@
 #   --stage1   stage0 构建 selfhost/，再用自举编译器编译 hello 并运行
 #   --frontend M2 自举前端语料/负例检查（见 selfhost-frontend-check.sh）
 #   --sema     M3 自举语义/负例/稳定 IR 检查（见 selfhost-sema-check.sh）
+#   --codegen  M4 自举 C 代码生成差分与确定性检查（见 selfhost-codegen-check.sh）
 #   --list     列出阶段与当前可用检查
-# 默认 = --stage0 --runtime --stage1 --frontend --sema（后续接入固定点后默认包含 stage2/3 检查）。
+# 默认 = --stage0 --runtime --stage1 --frontend --sema --codegen（后续接入固定点后默认包含 stage2/3 检查）。
 #
 # 环境变量：
 #   LX_BIN=...       指定 stage0 lx（默认 target/debug/lx）
@@ -24,6 +25,7 @@ DO_RUNTIME=0
 DO_STAGE1=0
 DO_FRONTEND=0
 DO_SEMA=0
+DO_CODEGEN=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -35,8 +37,9 @@ selfhost-check: 自举检查阶段
   M1  --stage1    stage0 构建 selfhost/ 并跑 hello 冒烟
   M2  --frontend  core/selfhost 语料 + 负例诊断码与 stage0 对齐
   M3  --sema      core/selfhost 语义正例 + 语义负例差异 + emit-ir 稳定 IR
+  M4  --codegen   自举 vs stage0 运行输出对比 + emit-c 确定性（阶段一）
   M2+ --fixed-point stage0→stage1→stage2→stage3 固定点（待 M5）
-默认：--stage0 --runtime --stage1 --frontend --sema
+默认：--stage0 --runtime --stage1 --frontend --sema --codegen
 LIST
       exit 0
       ;;
@@ -45,6 +48,7 @@ LIST
     --stage1) DO_STAGE1=1; MODE_ALL=0 ;;
     --frontend) DO_FRONTEND=1; MODE_ALL=0 ;;
     --sema) DO_SEMA=1; MODE_ALL=0 ;;
+    --codegen) DO_CODEGEN=1; MODE_ALL=0 ;;
     -h|--help)
       sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
       exit 0
@@ -63,6 +67,7 @@ if [ "$MODE_ALL" = 1 ]; then
   DO_STAGE1=1
   DO_FRONTEND=1
   DO_SEMA=1
+  DO_CODEGEN=1
 fi
 
 LX_BIN="${LX_BIN:-$ROOT/target/debug/lx}"
@@ -141,4 +146,5 @@ check_stage1() {
 [ "$DO_STAGE1" = 1 ] && check_stage1
 [ "$DO_FRONTEND" = 1 ] && LX_BIN="$LX_BIN" bash "$ROOT/scripts/selfhost-frontend-check.sh"
 [ "$DO_SEMA" = 1 ] && LX_BIN="$LX_BIN" bash "$ROOT/scripts/selfhost-sema-check.sh"
+[ "$DO_CODEGEN" = 1 ] && LX_BIN="$LX_BIN" bash "$ROOT/scripts/selfhost-codegen-check.sh"
 echo "selfhost-check: ✓ 完成"

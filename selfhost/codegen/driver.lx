@@ -1,0 +1,42 @@
+// 自举 M4：C 代码生成驱动（读文件 → 前端/语义 → C99 → cc）。
+use @lexer::lex;
+use @parser::parse;
+use @sema::analyze as sema_analyze;
+use @codegen::c::emit_c;
+
+pub fn compile_to_c(src_path: str): str {
+    let src = read_file_or_panic(src_path)
+    let lr = lex(src)
+    if lr.diags.len() > 0 {
+        panic("codegen: lex failed")
+    }
+    let pr = parse(src, lr.tokens)
+    if pr.diags.len() > 0 {
+        panic("codegen: parse failed")
+    }
+    let sr = sema_analyze(&pr.ast, pr.root)
+    if sr.diags.len() > 0 {
+        panic("codegen: sema failed")
+    }
+    return emit_c(&pr.ast, &sr.symbols)
+}
+
+pub fn build_exe(src_path: str, out_path: str) {
+    let c_src = compile_to_c(src_path)
+    let c_path = out_path + ".c"
+    let _w = write_file(c_path, c_src) or { panic(e) }
+    let h = spawn_process_or_panic("cc", vec_of("-std=c99", "-O0", c_path, "-o", out_path, "-lm"), false)
+    let code = proc_wait(h) or { panic("cc wait failed") }
+    if code != 0 {
+        panic("cc failed with exit code " + to_string(code))
+    }
+}
+
+pub fn run_built(exe_path: str) {
+    let no_args: Vec<str> = Vec::new()
+    let h = spawn_process_or_panic(exe_path, no_args, false)
+    let code = proc_wait(h) or { panic("wait failed") }
+    if code != 0 {
+        panic("program exited with " + to_string(code))
+    }
+}

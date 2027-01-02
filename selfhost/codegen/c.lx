@@ -1,0 +1,1157 @@
+// 自举 M4：基于 M2 AST 与 M3 符号表生成 C99。
+use @ast::Ast;
+use @sema::SemaResult;
+use @sema::analyze as sema_analyze;
+use @resolve::Symbols;
+use @resolve::FuncDef;
+use @resolve::StructDef;
+use @resolve::FieldDef;
+use @resolve::ConstDef;
+use @resolve::ParamDef;
+use @types::normalize_type;
+use @types::type_head;
+use @types::type_inner;
+use @types::is_int_name;
+use @types::is_float_name;
+use @codegen::layout::c_type;
+use @codegen::layout::c_zero;
+use @codegen::layout::arith_type;
+use @codegen::layout::struct_c_name;
+use @codegen::layout::free_fn_c_name;
+use @codegen::layout::method_c_name;
+use @codegen::layout::const_c_name;
+use @codegen::layout::var_c_name;
+use @codegen::layout::sanitize_name;
+use @codegen::layout::is_void_type;
+
+fn nkind(ast: &Ast, id: i32): str {
+    if id < 0 || id as usize >= ast.nodes.len() {
+        return ""
+    }
+    return ast.nodes[id as usize].kind
+}
+
+fn ntext(ast: &Ast, id: i32): str {
+    if id < 0 || id as usize >= ast.nodes.len() {
+        return ""
+    }
+    return ast.nodes[id as usize].text
+}
+
+fn nkids_len(ast: &Ast, id: i32): usize {
+    if id < 0 || id as usize >= ast.nodes.len() {
+        return 0
+    }
+    return ast.nodes[id as usize].kids.len()
+}
+
+fn nkid(ast: &Ast, id: i32, i: usize): i32 {
+    if id < 0 || id as usize >= ast.nodes.len() {
+        return -1
+    }
+    if i >= ast.nodes[id as usize].kids.len() {
+        return -1
+    }
+    return ast.nodes[id as usize].kids[i]
+}
+
+fn last_seg(s: str): str {
+    let mut start: usize = 0
+    let mut i: usize = 0
+    while i + 1 < s.len() {
+        if s[i] == 58u8 && s[i + 1] == 58u8 {
+            start = i + 2
+            i += 2
+            continue
+        }
+        i += 1
+    }
+    return s[start..s.len()]
+}
+
+fn path_clean(raw: str): str {
+    if raw.len() > 0 && raw[0] == 64u8 {
+        return raw[1..raw.len()]
+    }
+    return raw
+}
+
+fn has_sep_path(s: str): bool {
+    let mut i: usize = 0
+    while i + 1 < s.len() {
+        if s[i] == 58u8 && s[i + 1] == 58u8 {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+struct CVar {
+    name: str,
+    cname: str,
+    ty: str,
+    depth: i32,
+}
+
+struct Cg {
+    vars: Vec<CVar>,
+    depth: i32,
+    seq: i32,
+}
+
+struct Val {
+    ty: str,
+    code: str,
+}
+
+fn new_val(ty: str, code: str): Val {
+    return Val { ty: normalize_type(ty), code: code }
+}
+
+impl Cg {
+    fn push_var(&mut self, name: str, ty: str, fixed: str) {
+        self.seq += 1
+        let mut cn = fixed
+        if cn == "" {
+            cn = var_c_name(name) + "_" + to_string(self.seq)
+        }
+        self.vars.push(CVar {
+            name: name,
+            cname: cn,
+            ty: normalize_type(ty),
+            depth: self.depth,
+        })
+    }
+
+    fn lookup(&self, name: str): i32 {
+        let mut i = self.vars.len()
+        while i > 0 {
+            i -= 1
+            if self.vars[i].name == name && self.vars[i].depth <= self.depth {
+                return i as i32
+            }
+        }
+        return -1
+    }
+
+    fn next_tmp(&mut self): str {
+        self.seq += 1
+        return "lx_tmp_" + to_string(self.seq)
+    }
+}
+
+fn find_struct(sym: &Symbols, name: str): i32 {
+    let target = last_seg(name)
+    let mut i: usize = 0
+    while i < sym.structs.len() {
+        if sym.structs[i].name == target {
+            return i as i32
+        }
+        i += 1
+    }
+    return -1
+}
+
+fn find_field(sd: &StructDef, name: str): i32 {
+    let mut i: usize = 0
+    while i < sd.fields.len() {
+        if sd.fields[i].name == name {
+            return i as i32
+        }
+        i += 1
+    }
+    return -1
+}
+
+fn find_func(sym: &Symbols, owner: str, name: str): i32 {
+    let mut i: usize = 0
+    while i < sym.funcs.len() {
+        if sym.funcs[i].owner == owner && sym.funcs[i].name == name && sym.funcs[i].body >= 0 {
+            return i as i32
+        }
+        i += 1
+    }
+    return -1
+}
+
+fn find_free_func(sym: &Symbols, name: str): i32 {
+    let mut i: usize = 0
+    while i < sym.funcs.len() {
+        if sym.funcs[i].owner == "" && sym.funcs[i].name == name && sym.funcs[i].body >= 0 {
+            return i as i32
+        }
+        i += 1
+    }
+    return -1
+}
+
+fn find_const(sym: &Symbols, name: str): i32 {
+    let target = last_seg(name)
+    let mut i: usize = 0
+    while i < sym.consts.len() {
+        if sym.consts[i].name == target {
+            return i as i32
+        }
+        i += 1
+    }
+    return -1
+}
+
+fn fn_ret_ty(f: &FuncDef): str {
+    if !f.has_ret || f.ret == "" || f.ret == "()" {
+        return "()"
+    }
+    return normalize_type(f.ret)
+}
+
+fn fn_owner_name(f: &FuncDef): str {
+    if f.owner_ty != "" {
+        return normalize_type(f.owner_ty)
+    }
+    return f.owner
+}
+
+fn fn_c_name(f: &FuncDef): str {
+    if f.owner != "" {
+        return method_c_name(fn_owner_name(f), f.name)
+    }
+    return free_fn_c_name(f.name)
+}
+
+fn fn_has_generics(f: &FuncDef): bool {
+    if f.generics.len() > 0 {
+        return true
+    }
+    return false
+}
+
+fn is_supported_fn(f: &FuncDef): bool {
+    if f.body < 0 {
+        return false
+    }
+    if fn_has_generics(f) {
+        return false
+    }
+    if f.owner != "" && (fn_owner_name(f).contains("<") || fn_owner_name(f) == "?") {
+        return false
+    }
+    return true
+}
+
+fn param_c_name(p: &ParamDef): str {
+    if p.is_self {
+        return "self"
+    }
+    if p.name == "" {
+        return "p_arg"
+    }
+    return "p_" + sanitize_name(p.name)
+}
+
+fn param_decl(f: &FuncDef, p: &ParamDef, with_name: bool): str {
+    let mut ty = p.ty
+    if p.is_self {
+        let owner = fn_owner_name(f)
+        if with_name {
+            return c_type(owner) + " *self"
+        }
+        return c_type(owner) + " *"
+    }
+    if ty == "" {
+        ty = "i32"
+    }
+    if with_name {
+        return c_type(ty) + " " + param_c_name(p)
+    }
+    return c_type(ty)
+}
+
+fn param_list(f: &FuncDef, with_name: bool): str {
+    let mut out = ""
+    let mut count: usize = 0
+    let mut i: usize = 0
+    while i < f.params.len() {
+        let p = &f.params[i]
+        if count > 0 {
+            out = out + ", "
+        }
+        out = out + param_decl(f, p, with_name)
+        count += 1
+        i += 1
+    }
+    if count == 0 {
+        return "void"
+    }
+    return out
+}
+
+fn push_params(cg: &mut Cg, f: &FuncDef) {
+    let mut i: usize = 0
+    while i < f.params.len() {
+        let p = &f.params[i]
+        if p.is_self {
+            let owner = fn_owner_name(f)
+            cg.push_var("self", "&" + owner, "self")
+        } else {
+            let mut ty = p.ty
+            if ty == "" {
+                ty = "i32"
+            }
+            cg.push_var(p.name, ty, param_c_name(p))
+        }
+        i += 1
+    }
+}
+
+fn is_stmt_kind(k: str): bool {
+    if k == "let" || k == "return" || k == "break" || k == "continue" {
+        return true
+    }
+    if k == "assign" || k == "defer" || k == "errdefer" {
+        return true
+    }
+    return false
+}
+
+fn pat_name(ast: &Ast, id: i32): str {
+    let k = nkind(ast, id)
+    if k == "pat_bind" {
+        return ntext(ast, id)
+    }
+    if k == "pat_mut" && nkids_len(ast, id) > 0 {
+        return pat_name(ast, nkid(ast, id, 0))
+    }
+    if k == "pat_wild" {
+        return "_"
+    }
+    return ""
+}
+
+fn numeric_suffix(text: str): str {
+    let sufs: Vec<str> = vec_of("usize", "isize", "u64", "i64", "u32", "i32", "u16", "i16", "u8", "i8", "f64", "f32")
+    let mut i: usize = 0
+    while i < sufs.len() {
+        if text.ends_with(sufs[i]) {
+            return sufs[i]
+        }
+        i += 1
+    }
+    return ""
+}
+
+fn strip_underscores(s: str): str {
+    let mut out = ""
+    let mut i: usize = 0
+    while i < s.len() {
+        if s[i] != 95u8 {
+            out = out + s[i..i + 1]
+        }
+        i += 1
+    }
+    return out
+}
+
+fn looks_float(body: str, suf: str): bool {
+    if suf == "f32" || suf == "f64" {
+        return true
+    }
+    if body.starts_with("0x") || body.starts_with("0X") {
+        return false
+    }
+    if body.contains(".") || body.contains("e") || body.contains("E") {
+        return true
+    }
+    return false
+}
+
+fn gen_literal(text: str): Val {
+    if text == "true" || text == "false" {
+        return new_val("bool", text)
+    }
+    if text.len() >= 2 && text[0] == 34u8 {
+        return new_val("str", text)
+    }
+    if text.len() >= 2 && text[0] == 39u8 {
+        return new_val("char", "((uint32_t)" + text + ")")
+    }
+    if text.len() >= 2 && text[0] == 96u8 {
+        panic("codegen: template literal is not supported in M4 phase 1")
+    }
+    let suf = numeric_suffix(text)
+    let mut body = text
+    if suf != "" {
+        body = text[0..text.len() - suf.len()]
+    }
+    body = strip_underscores(body)
+    if looks_float(body, suf) {
+        if !body.contains(".") && !body.contains("e") && !body.contains("E") {
+            body = body + ".0"
+        }
+        let ty = if suf == "f32" {
+            "f32"
+        } else {
+            "f64"
+        }
+        return new_val(ty, "((" + c_type(ty) + ")(" + body + "))")
+    }
+    let ty = if suf == "usize" || suf == "isize" || suf == "u64" || suf == "i64" || suf == "u32" || suf == "i32" || suf == "u16" || suf == "i16" || suf == "u8" || suf == "i8" {
+        suf
+    } else {
+        "i32"
+    }
+    return new_val(ty, "((" + c_type(ty) + ")(" + body + "))")
+}
+
+fn const_val(sym: &Symbols, ci: usize): Val {
+    let c = &sym.consts[ci]
+    let mut ty = c.ty
+    if ty == "" || ty == "?" {
+        ty = "i32"
+    }
+    return new_val(ty, const_c_name(c.name))
+}
+
+fn c_int_cast(ty: str, code: str): str {
+    return "((" + c_type(ty) + ")(" + code + "))"
+}
+
+fn is_signed_int_type(t: str): bool {
+    let n = normalize_type(t)
+    if n == "i8" || n == "i16" || n == "i32" || n == "i64" || n == "isize" {
+        return true
+    }
+    if n == "char" {
+        return true
+    }
+    return false
+}
+
+fn print_code(v: &Val, nl: str): str {
+    let ty = normalize_type(v.ty)
+    if ty == "str" {
+        return "printf(\"%s" + nl + "\", (" + v.code + "))"
+    }
+    if ty == "bool" {
+        return "printf(\"%s" + nl + "\", (" + v.code + ") ? \"true\" : \"false\")"
+    }
+    if ty == "char" {
+        return "printf(\"%c" + nl + "\", (int)(" + v.code + "))"
+    }
+    if ty == "f32" || ty == "f64" {
+        return "printf(\"%g" + nl + "\", (double)(" + v.code + "))"
+    }
+    if is_int_name(ty) {
+        if is_signed_int_type(ty) {
+            return "printf(\"%lld" + nl + "\", (long long)(" + v.code + "))"
+        }
+        return "printf(\"%llu" + nl + "\", (unsigned long long)(" + v.code + "))"
+    }
+    return "printf(\"<value>" + nl + "\")"
+}
+
+fn gen_structs(sym: &Symbols): str {
+    let mut fwd = ""
+    let mut bodies = ""
+    let mut i: usize = 0
+    while i < sym.structs.len() {
+        let sd = &sym.structs[i]
+        if !sd.is_enum && sd.generics.len() == 0 && !sd.tuple {
+            let cn = struct_c_name(sd.name)
+            fwd = fwd + "typedef struct " + cn + " " + cn + ";\n"
+            bodies = bodies + "struct " + cn + " {\n"
+            let mut j: usize = 0
+            while j < sd.fields.len() {
+                let fd = &sd.fields[j]
+                bodies = bodies + "    " + c_type(fd.ty) + " " + sanitize_name(fd.name) + ";\n"
+                j += 1
+            }
+            bodies = bodies + "};\n\n"
+        }
+        i += 1
+    }
+    return fwd + "\n" + bodies
+}
+
+fn gen_helpers(): str {
+    let mut s = ""
+    s = s + "#include <stdbool.h>\n"
+    s = s + "#include <stdint.h>\n"
+    s = s + "#include <stdio.h>\n"
+    s = s + "#include <stdlib.h>\n"
+    s = s + "#include <string.h>\n"
+    s = s + "#include <math.h>\n\n"
+    s = s + "static char *lx_str_concat(const char *a, const char *b) {\n"
+    s = s + "    size_t na = strlen(a);\n"
+    s = s + "    size_t nb = strlen(b);\n"
+    s = s + "    char *out = (char *)malloc(na + nb + 1);\n"
+    s = s + "    memcpy(out, a, na);\n"
+    s = s + "    memcpy(out + na, b, nb);\n"
+    s = s + "    out[na + nb] = 0;\n"
+    s = s + "    return out;\n"
+    s = s + "}\n\n"
+    s = s + "static bool lx_str_eq(const char *a, const char *b) {\n"
+    s = s + "    return strcmp(a, b) == 0;\n"
+    s = s + "}\n\n"
+    s = s + "static const char *lx_bool_to_str(bool v) {\n"
+    s = s + "    return v ? \"true\" : \"false\";\n"
+    s = s + "}\n\n"
+    s = s + "static const char *lx_i64_to_str(int64_t v) {\n"
+    s = s + "    char *buf = (char *)malloc(32);\n"
+    s = s + "    snprintf(buf, 32, \"%lld\", (long long)v);\n"
+    s = s + "    return buf;\n"
+    s = s + "}\n\n"
+    s = s + "static const char *lx_u64_to_str(uint64_t v) {\n"
+    s = s + "    char *buf = (char *)malloc(32);\n"
+    s = s + "    snprintf(buf, 32, \"%llu\", (unsigned long long)v);\n"
+    s = s + "    return buf;\n"
+    s = s + "}\n\n"
+    s = s + "static const char *lx_f64_to_str(double v) {\n"
+    s = s + "    char *buf = (char *)malloc(64);\n"
+    s = s + "    snprintf(buf, 64, \"%g\", v);\n"
+    s = s + "    return buf;\n"
+    s = s + "}\n\n"
+    s = s + "static const char *lx_char_to_str(uint32_t v) {\n"
+    s = s + "    char *buf = (char *)malloc(8);\n"
+    s = s + "    int n = 0;\n"
+    s = s + "    if (v < 0x80) { buf[n++] = (char)v; }\n"
+    s = s + "    else if (v < 0x800) { buf[n++] = (char)(0xC0 | (v >> 6)); buf[n++] = (char)(0x80 | (v & 0x3F)); }\n"
+    s = s + "    else if (v < 0x10000) { buf[n++] = (char)(0xE0 | (v >> 12)); buf[n++] = (char)(0x80 | ((v >> 6) & 0x3F)); buf[n++] = (char)(0x80 | (v & 0x3F)); }\n"
+    s = s + "    else { buf[n++] = (char)(0xF0 | (v >> 18)); buf[n++] = (char)(0x80 | ((v >> 12) & 0x3F)); buf[n++] = (char)(0x80 | ((v >> 6) & 0x3F)); buf[n++] = (char)(0x80 | (v & 0x3F)); }\n"
+    s = s + "    buf[n] = 0;\n"
+    s = s + "    return buf;\n"
+    s = s + "}\n\n"
+    return s
+}
+
+fn gen_consts(ast: &Ast, sym: &Symbols): str {
+    let mut out = ""
+    let mut cg = Cg { vars: Vec::new(), depth: 0, seq: 0 }
+    let mut i: usize = 0
+    while i < sym.consts.len() {
+        let c = &sym.consts[i]
+        if c.expr >= 0 && c.span.end > 0 {
+            let v = cg.gen_expr(ast, sym, c.expr)
+            out = out + "#define " + const_c_name(c.name) + " (" + v.code + ")\n"
+        }
+        i += 1
+    }
+    if out != "" {
+        out = out + "\n"
+    }
+    return out
+}
+
+fn gen_prototypes(sym: &Symbols): str {
+    let mut out = ""
+    let mut i: usize = 0
+    while i < sym.funcs.len() {
+        let f = &sym.funcs[i]
+        if is_supported_fn(f) {
+            out = out + "static " + c_type(fn_ret_ty(f)) + " " + fn_c_name(f) + "(" + param_list(f, true) + ");\n"
+        }
+        i += 1
+    }
+    return out
+}
+
+fn gen_fn_bodies(ast: &Ast, sym: &Symbols): str {
+    let mut out = ""
+    let mut i: usize = 0
+    while i < sym.funcs.len() {
+        let f = &sym.funcs[i]
+        if is_supported_fn(f) {
+            let ret = fn_ret_ty(f)
+            out = out + "static " + c_type(ret) + " " + fn_c_name(f) + "(" + param_list(f, true) + ") {\n"
+            let mut cg = Cg { vars: Vec::new(), depth: 0, seq: 0 }
+            push_params(&mut cg, f)
+            let body = f.body
+            cg.depth += 1
+            let n = nkids_len(ast, body)
+            let mut k: usize = 0
+            while k < n {
+                let c = nkid(ast, body, k)
+                let ck = nkind(ast, c)
+                let last = k + 1 == n
+                if last && !is_stmt_kind(ck) && !is_void_type(ret) {
+                    let v = cg.gen_expr(ast, sym, c)
+                    out = out + "    return (" + c_type(ret) + ")(" + v.code + ");\n"
+                } else {
+                    let s = cg.gen_stmt(ast, sym, c)
+                    out = out + "    " + s
+                }
+                k += 1
+            }
+            if !is_void_type(ret) && (n == 0 || is_stmt_kind(nkind(ast, nkid(ast, body, n - 1)))) {
+                out = out + "    return " + c_zero(ret) + ";\n"
+            }
+            cg.depth -= 1
+            out = out + "}\n\n"
+        }
+        i += 1
+    }
+    return out
+}
+
+pub fn emit_c(ast: &Ast, sym: &Symbols): str {
+    if find_free_func(sym, "main") < 0 {
+        panic("codegen: missing fn main")
+    }
+    let mut out = gen_helpers()
+    out = out + gen_structs(sym)
+    out = out + gen_consts(ast, sym)
+    out = out + gen_prototypes(sym)
+    out = out + "\n"
+    out = out + gen_fn_bodies(ast, sym)
+    out = out + "int main(int argc, char **argv) {\n"
+    out = out + "    (void)argc;\n"
+    out = out + "    (void)argv;\n"
+    out = out + "    lx_main();\n"
+    out = out + "    return 0;\n"
+    out = out + "}\n"
+    return out
+}
+
+impl Cg {
+    fn gen_path(&mut self, ast: &Ast, sym: &Symbols, id: i32): Val {
+        let raw = path_clean(ntext(ast, id))
+        let mut idx = self.lookup(raw)
+        if idx >= 0 {
+            let vty = self.vars[idx as usize].ty
+            let vcn = self.vars[idx as usize].cname
+            return new_val(vty, vcn)
+        }
+        let tail = last_seg(raw)
+        idx = self.lookup(tail)
+        if idx >= 0 {
+            let vty = self.vars[idx as usize].ty
+            let vcn = self.vars[idx as usize].cname
+            return new_val(vty, vcn)
+        }
+        let ci = find_const(sym, tail)
+        if ci >= 0 {
+            return const_val(sym, ci as usize)
+        }
+        panic("codegen: unknown value path " + raw)
+    }
+
+    fn gen_binary(&mut self, ast: &Ast, sym: &Symbols, id: i32): Val {
+        let op = ntext(ast, id)
+        let l = self.gen_expr(ast, sym, nkid(ast, id, 0))
+        let r = self.gen_expr(ast, sym, nkid(ast, id, 1))
+        let mut ty = arith_type(l.ty, r.ty)
+        if op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" {
+            if l.ty == "str" || r.ty == "str" {
+                let mut neg = ""
+                if op == "!=" {
+                    neg = "!"
+                }
+                return new_val("bool", "(" + neg + "lx_str_eq((" + l.code + "), (" + r.code + ")))")
+            }
+            if l.ty == "str" || r.ty == "str" {
+                return new_val("bool", "false")
+            }
+            return new_val("bool", "((" + l.code + ") " + op + " (" + r.code + "))")
+        }
+        if op == "&&" || op == "||" {
+            return new_val("bool", "((" + l.code + ") " + op + " (" + r.code + "))")
+        }
+        if op == "+" && (l.ty == "str" || r.ty == "str") {
+            return new_val("str", "lx_str_concat((" + l.code + "), (" + r.code + "))")
+        }
+        if op == "%" && (is_float_name(l.ty) || is_float_name(r.ty)) {
+            ty = arith_type(l.ty, r.ty)
+            return new_val(ty, "((" + c_type(ty) + ")fmod((double)(" + l.code + "), (double)(" + r.code + ")))")
+        }
+        return new_val(ty, "((" + l.code + ") " + op + " (" + r.code + "))")
+    }
+
+    fn gen_unary(&mut self, ast: &Ast, sym: &Symbols, id: i32): Val {
+        let op = ntext(ast, id)
+        let inner = self.gen_expr(ast, sym, nkid(ast, id, 0))
+        if op == "&" || op == "&mut" {
+            return new_val("&" + inner.ty, "(&(" + inner.code + "))")
+        }
+        if op == "*" {
+            let head = type_head(inner.ty)
+            if head == "ref" || head == "ptr" {
+                return new_val(type_inner(inner.ty), "(*( " + inner.code + "))")
+            }
+            return new_val(inner.ty, "(*( " + inner.code + "))")
+        }
+        if op == "-" {
+            return new_val(inner.ty, "(-(" + inner.code + "))")
+        }
+        if op == "!" {
+            return new_val("bool", "(!(" + inner.code + "))")
+        }
+        return new_val(inner.ty, "(" + op + "(" + inner.code + "))")
+    }
+
+    fn gen_field(&mut self, ast: &Ast, sym: &Symbols, id: i32): Val {
+        let base = self.gen_expr(ast, sym, nkid(ast, id, 0))
+        let field = ntext(ast, id)
+        let mut ty = ""
+        let head = type_head(base.ty)
+        let mut arrow = "."
+        let mut base_ty = base.ty
+        if head == "ref" || head == "ptr" {
+            arrow = "->"
+            base_ty = type_inner(base.ty)
+        }
+        let owner = type_head(base_ty)
+        let si = find_struct(sym, owner)
+        if si >= 0 {
+            let fi = find_field(&sym.structs[si as usize], field)
+            if fi >= 0 {
+                ty = sym.structs[si as usize].fields[fi as usize].ty
+            }
+        }
+        if ty == "" {
+            ty = "i32"
+        }
+        let mut fname = field
+        if field == "" {
+            panic("codegen: empty field name")
+        }
+        if field[0] >= 48u8 && field[0] <= 57u8 {
+            fname = "_" + field
+        }
+        return new_val(ty, "((" + base.code + ")" + arrow + fname + ")")
+    }
+
+    fn gen_struct_lit(&mut self, ast: &Ast, sym: &Symbols, id: i32): Val {
+        let base = nkid(ast, id, 0)
+        let raw = path_clean(ntext(ast, base))
+        let name = last_seg(raw)
+        let si = find_struct(sym, name)
+        if si < 0 {
+            panic("codegen: unknown struct literal " + name)
+        }
+        let cname = struct_c_name(sym.structs[si as usize].name)
+        let mut out = "((" + cname + "){"
+        let mut count: usize = 0
+        let mut i: usize = 1
+        let n = nkids_len(ast, id)
+        while i < n {
+            let fi = nkid(ast, id, i)
+            let fk = nkind(ast, fi)
+            if fk == "field_init" {
+                let fname = ntext(ast, fi)
+                let v = self.gen_expr(ast, sym, nkid(ast, fi, 0))
+                if count > 0 {
+                    out = out + ", "
+                }
+                out = out + "." + fname + " = " + v.code
+                count += 1
+            } else {
+                panic("codegen: unsupported struct literal item " + fk)
+            }
+            i += 1
+        }
+        out = out + "})"
+        return new_val(name, out)
+    }
+
+    fn gen_call(&mut self, ast: &Ast, sym: &Symbols, id: i32): Val {
+        let callee = nkid(ast, id, 0)
+        let ck = nkind(ast, callee)
+        if ck != "path" {
+            panic("codegen: only direct function calls are supported")
+        }
+        let raw = path_clean(ntext(ast, callee))
+        if raw == "println" || raw == "print" {
+            return self.gen_print(ast, sym, id, raw == "println")
+        }
+        if raw == "to_string" {
+            return self.gen_to_string(ast, sym, id)
+        }
+        if raw == "panic" || raw == "assert" || raw == "assert_eq" {
+            panic("codegen: builtin " + raw + " is not supported in M4 phase 1")
+        }
+        let mut fn_idx: i32 = -1
+        if has_sep_path(raw) {
+            let mut owner_part = raw
+            let mut pos: i32 = -1
+            let mut i: usize = 0
+            while i + 1 < raw.len() {
+                if raw[i] == 58u8 && raw[i + 1] == 58u8 {
+                    pos = i as i32
+                }
+                i += 1
+            }
+            if pos >= 0 {
+                owner_part = raw[0..pos as usize]
+                let fname = last_seg(raw)
+                let owner = last_seg(owner_part)
+                fn_idx = find_func(sym, owner, fname)
+            }
+        } else {
+            fn_idx = find_free_func(sym, raw)
+        }
+        if fn_idx < 0 {
+            panic("codegen: unknown function " + raw)
+        }
+        let f = &sym.funcs[fn_idx as usize]
+        let mut out = fn_c_name(f) + "("
+        let mut first: usize = 0
+        let mut i: usize = 1
+        let n = nkids_len(ast, id)
+        while i < n {
+            if first > 0 {
+                out = out + ", "
+            }
+            let av = self.gen_expr(ast, sym, nkid(ast, id, i))
+            out = out + av.code
+            first += 1
+            i += 1
+        }
+        out = out + ")"
+        return new_val(fn_ret_ty(f), out)
+    }
+
+    fn gen_to_string(&mut self, ast: &Ast, sym: &Symbols, id: i32): Val {
+        if nkids_len(ast, id) < 2 {
+            panic("codegen: to_string expects 1 argument")
+        }
+        let v = self.gen_expr(ast, sym, nkid(ast, id, 1))
+        let ty = v.ty
+        if ty == "str" {
+            return new_val("str", v.code)
+        }
+        if ty == "bool" {
+            return new_val("str", "lx_bool_to_str((" + v.code + "))")
+        }
+        if is_float_name(ty) {
+            return new_val("str", "lx_f64_to_str((double)(" + v.code + "))")
+        }
+        if is_int_name(ty) {
+            if is_signed_int_type(ty) {
+                return new_val("str", "lx_i64_to_str((int64_t)(" + v.code + "))")
+            }
+            return new_val("str", "lx_u64_to_str((uint64_t)(" + v.code + "))")
+        }
+        if ty == "char" {
+            return new_val("str", "lx_char_to_str((uint32_t)(" + v.code + "))")
+        }
+        panic("codegen: to_string unsupported type " + ty)
+    }
+
+    fn gen_print(&mut self, ast: &Ast, sym: &Symbols, id: i32, newline: bool): Val {
+        if nkids_len(ast, id) != 2 {
+            panic("codegen: println/print expects 1 argument in M4 phase 1")
+        }
+        let v = self.gen_expr(ast, sym, nkid(ast, id, 1))
+        let mut nl = ""
+        if newline {
+            nl = "\\n"
+        }
+        let code = print_code(&v, nl)
+        return new_val("()", code)
+    }
+
+    fn gen_method_call(&mut self, ast: &Ast, sym: &Symbols, id: i32): Val {
+        let recv = self.gen_expr(ast, sym, nkid(ast, id, 0))
+        let mname = ntext(ast, id)
+        let mut base_ty = recv.ty
+        if type_head(base_ty) == "ref" || type_head(base_ty) == "ptr" {
+            base_ty = type_inner(base_ty)
+        }
+        let owner = type_head(base_ty)
+        if owner == "str" && mname == "len" {
+            return new_val("usize", "((size_t)strlen((" + recv.code + ")))")
+        }
+        if owner == "str" && mname == "to_string" {
+            return new_val("str", recv.code)
+        }
+        if owner == "str" && mname == "is_empty" {
+            return new_val("bool", "(strlen((" + recv.code + ")) == 0)")
+        }
+        let fi = find_func(sym, owner, mname)
+        if fi < 0 {
+            panic("codegen: unknown method " + owner + "::" + mname)
+        }
+        let f = &sym.funcs[fi as usize]
+        let mut out = fn_c_name(f) + "("
+        let mut first: usize = 0
+        if f.has_self || (f.params.len() > 0 && f.params[0].is_self) {
+            if type_head(recv.ty) == "ref" || type_head(recv.ty) == "ptr" {
+                out = out + recv.code
+            } else {
+                out = out + "(&(" + recv.code + "))"
+            }
+            first = 1
+        }
+        let mut i: usize = 1
+        let n = nkids_len(ast, id)
+        while i < n {
+            if first > 0 {
+                out = out + ", "
+            }
+            let av = self.gen_expr(ast, sym, nkid(ast, id, i))
+            out = out + av.code
+            first += 1
+            i += 1
+        }
+        out = out + ")"
+        return new_val(fn_ret_ty(f), out)
+    }
+
+    fn gen_if_expr(&mut self, ast: &Ast, sym: &Symbols, id: i32): Val {
+        let n = nkids_len(ast, id)
+        let cond = self.gen_expr(ast, sym, nkid(ast, id, 0))
+        let then_v = self.gen_expr(ast, sym, nkid(ast, id, 1))
+        if n < 3 {
+            let mut code = "({ if (" + cond.code + ") { (void)(" + then_v.code + "); } (void)0; })"
+            return new_val("()", code)
+        }
+        let else_v = self.gen_expr(ast, sym, nkid(ast, id, 2))
+        let mut ty = then_v.ty
+        if is_void_type(then_v.ty) || is_void_type(else_v.ty) {
+            let code = "({ if (" + cond.code + ") { (void)(" + then_v.code + "); } else { (void)(" + else_v.code + "); } (void)0; })"
+            return new_val("()", code)
+        }
+        if then_v.ty != else_v.ty {
+            ty = arith_type(then_v.ty, else_v.ty)
+        }
+        let tmp = self.next_tmp()
+        let code = "({ " + c_type(ty) + " " + tmp + " = " + c_zero(ty) + "; if (" + cond.code + ") { " + tmp + " = (" + then_v.code + "); } else { " + tmp + " = (" + else_v.code + "); } " + tmp + "; })"
+        return new_val(ty, code)
+    }
+
+    fn gen_block_expr(&mut self, ast: &Ast, sym: &Symbols, block_id: i32): Val {
+        self.depth += 1
+        let n = nkids_len(ast, block_id)
+        let mut out = ""
+        let mut tail_ty = "()"
+        let mut tail_code = ""
+        let mut i: usize = 0
+        while i < n {
+            let c = nkid(ast, block_id, i)
+            let k = nkind(ast, c)
+            let last = i + 1 == n
+            if last && !is_stmt_kind(k) {
+                let v = self.gen_expr(ast, sym, c)
+                tail_ty = v.ty
+                tail_code = v.code
+            } else {
+                out = out + self.gen_stmt(ast, sym, c)
+            }
+            i += 1
+        }
+        self.depth -= 1
+        if tail_code == "" {
+            tail_code = "(void)0"
+        }
+        let mut code = "({ "
+        code = code + out
+        code = code + " " + tail_code + "; })"
+        return new_val(tail_ty, code)
+    }
+
+    fn gen_for_stmt(&mut self, ast: &Ast, sym: &Symbols, id: i32): str {
+        let header = nkid(ast, id, 0)
+        let body = nkid(ast, id, 1)
+        let hn = nkids_len(ast, header)
+        if hn < 2 {
+            panic("codegen: for loop needs pattern and iterator")
+        }
+        let pat = nkid(ast, header, 0)
+        let iter_id = nkid(ast, header, hn - 1)
+        if nkind(ast, iter_id) != "range" {
+            panic("codegen: only range for loops are supported in M4 phase 1")
+        }
+        let op = ntext(ast, iter_id)
+        let start = self.gen_expr(ast, sym, nkid(ast, iter_id, 0))
+        let end_id = nkid(ast, iter_id, 1)
+        if end_id < 0 {
+            panic("codegen: open-ended range for loop is not supported")
+        }
+        let end = self.gen_expr(ast, sym, end_id)
+        let vty = arith_type(start.ty, end.ty)
+        let vname = pat_name(ast, pat)
+        if vname == "" || vname == "_" {
+            panic("codegen: for loop pattern must be a binding")
+        }
+        let end_tmp = self.next_tmp()
+        self.depth += 1
+        self.push_var(vname, vty, "")
+        let vcn = self.vars[self.lookup(vname) as usize].cname
+        let mut cond_op = "<"
+        if op == "..=" {
+            cond_op = "<="
+        }
+        let mut out = "{ " + c_type(vty) + " " + end_tmp + " = " + end.code + "; for (" + c_type(vty) + " " + vcn + " = (" + c_type(vty) + ")(" + start.code + "); " + vcn + " " + cond_op + " " + end_tmp + "; " + vcn + "++) { "
+        out = out + self.gen_block_stmt(ast, sym, body)
+        out = out + " } }\n"
+        self.depth -= 1
+        return out
+    }
+
+    fn gen_block_stmt(&mut self, ast: &Ast, sym: &Symbols, block_id: i32): str {
+        self.depth += 1
+        let mut out = ""
+        let n = nkids_len(ast, block_id)
+        let mut i: usize = 0
+        while i < n {
+            out = out + self.gen_stmt(ast, sym, nkid(ast, block_id, i))
+            i += 1
+        }
+        self.depth -= 1
+        return out
+    }
+
+    fn gen_stmt(&mut self, ast: &Ast, sym: &Symbols, id: i32): str {
+        let k = nkind(ast, id)
+        if k == "let" {
+            let pat = nkid(ast, id, 0)
+            let mut type_id: i32 = -1
+            let mut init_id: i32 = -1
+            let n = nkids_len(ast, id)
+            let mut i: usize = 1
+            while i < n {
+                let c = nkid(ast, id, i)
+                if nkind(ast, c) == "type" {
+                    type_id = c
+                } else {
+                    init_id = c
+                }
+                i += 1
+            }
+            let init_v = self.gen_expr(ast, sym, init_id)
+            let mut ty = init_v.ty
+            if type_id >= 0 {
+                ty = normalize_type(ntext(ast, type_id))
+            }
+            let name = pat_name(ast, pat)
+            if name == "" {
+                panic("codegen: unsupported let pattern")
+            }
+            if name == "_" {
+                return "(void)(" + init_v.code + ");\n"
+            }
+            if is_void_type(ty) {
+                self.push_var(name, "()", "")
+                return "(void)(" + init_v.code + ");\n"
+            }
+            self.push_var(name, ty, "")
+            let vi = self.lookup(name) as usize
+            let cn = self.vars[vi].cname
+            return c_type(ty) + " " + cn + " = " + init_v.code + ";\n"
+        }
+        if k == "return" {
+            if nkids_len(ast, id) == 0 {
+                return "return;\n"
+            }
+            let v = self.gen_expr(ast, sym, nkid(ast, id, 0))
+            if is_void_type(v.ty) {
+                return "(void)(" + v.code + ");\nreturn;\n"
+            }
+            return "return " + v.code + ";\n"
+        }
+        if k == "break" {
+            if nkids_len(ast, id) > 0 {
+                let v = self.gen_expr(ast, sym, nkid(ast, id, 0))
+                return "(void)(" + v.code + ");\nbreak;\n"
+            }
+            return "break;\n"
+        }
+        if k == "continue" {
+            return "continue;\n"
+        }
+        if k == "assign" {
+            let lhs = self.gen_expr(ast, sym, nkid(ast, id, 0))
+            let rhs = self.gen_expr(ast, sym, nkid(ast, id, 1))
+            let op = ntext(ast, id)
+            return "(" + lhs.code + ") " + op + " (" + rhs.code + ");\n"
+        }
+        if k == "defer" || k == "errdefer" {
+            panic("codegen: defer is not supported in M4 phase 1")
+        }
+        if k == "if" {
+            let cond = self.gen_expr(ast, sym, nkid(ast, id, 0))
+            let then_id = nkid(ast, id, 1)
+            let mut out = "if (" + cond.code + ") { " + self.gen_block_stmt(ast, sym, then_id) + " }"
+            if nkids_len(ast, id) >= 3 {
+                let e = nkid(ast, id, 2)
+                if nkind(ast, e) == "if" {
+                    out = out + " else " + self.gen_stmt(ast, sym, e)
+                } else {
+                    out = out + " else { " + self.gen_block_stmt(ast, sym, e) + " }"
+                }
+            }
+            return out + "\n"
+        }
+        if k == "while" {
+            let cond = self.gen_expr(ast, sym, nkid(ast, id, 0))
+            let body = nkid(ast, id, 1)
+            return "while (" + cond.code + ") { " + self.gen_block_stmt(ast, sym, body) + " }\n"
+        }
+        if k == "for" {
+            return self.gen_for_stmt(ast, sym, id)
+        }
+        if k == "loop" {
+            let body = nkid(ast, id, 0)
+            return "while (1) { " + self.gen_block_stmt(ast, sym, body) + " }\n"
+        }
+        if k == "block" {
+            return "{ " + self.gen_block_stmt(ast, sym, id) + " }\n"
+        }
+        let v = self.gen_expr(ast, sym, id)
+        if is_void_type(v.ty) {
+            return v.code + ";\n"
+        }
+        return "(void)(" + v.code + ");\n"
+    }
+
+    fn gen_expr(&mut self, ast: &Ast, sym: &Symbols, id: i32): Val {
+        let k = nkind(ast, id)
+        if k == "literal" {
+            return gen_literal(ntext(ast, id))
+        }
+        if k == "path" {
+            return self.gen_path(ast, sym, id)
+        }
+        if k == "paren" {
+            if nkids_len(ast, id) == 0 {
+                return new_val("()", "(void)0")
+            }
+            let v = self.gen_expr(ast, sym, nkid(ast, id, 0))
+            return new_val(v.ty, "(" + v.code + ")")
+        }
+        if k == "binary" {
+            return self.gen_binary(ast, sym, id)
+        }
+        if k == "unary" {
+            return self.gen_unary(ast, sym, id)
+        }
+        if k == "cast" {
+            let v = self.gen_expr(ast, sym, nkid(ast, id, 0))
+            let ty = normalize_type(ntext(ast, nkid(ast, id, 1)))
+            return new_val(ty, c_int_cast(ty, v.code))
+        }
+        if k == "field" {
+            return self.gen_field(ast, sym, id)
+        }
+        if k == "struct_lit" {
+            return self.gen_struct_lit(ast, sym, id)
+        }
+        if k == "call" {
+            return self.gen_call(ast, sym, id)
+        }
+        if k == "method_call" {
+            return self.gen_method_call(ast, sym, id)
+        }
+        if k == "if" {
+            return self.gen_if_expr(ast, sym, id)
+        }
+        if k == "block" {
+            return self.gen_block_expr(ast, sym, id)
+        }
+        if k == "while" || k == "for" || k == "loop" {
+            let s = self.gen_stmt(ast, sym, id)
+            return new_val("()", "({ " + s + " (void)0; })")
+        }
+        panic("codegen: unsupported expression kind " + k)
+    }
+}
