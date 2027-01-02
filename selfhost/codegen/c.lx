@@ -693,7 +693,7 @@ fn gen_helpers(): str {
     s = s + "typedef struct lx_map { lx_vec keys; lx_vec vals; size_t ksz; size_t vsz; int kstr; } lx_map;\n"
     s = s + "typedef struct lx_fn { void *env; void (*invoke)(void *, void **, void *); } lx_fn;\n"
     s = s + "typedef struct lx_tuple { int64_t n; void *items[8]; } lx_tuple;\n"
-    s = s + "typedef struct lx_iter { lx_vec v; int64_t *sp; } lx_iter;\n"
+    s = s + "typedef struct lx_iter { lx_vec v; int64_t *sp; int lazy; size_t esz; void *state; int (*step)(void *, void *); int has_peek; void *peekbuf; } lx_iter;\n"
     s = s + "\n"
     s = s + "typedef union lx_sh_err_val_kind { int64_t i; uint64_t u; double f; const char *s; uint32_t c; } lx_sh_err_val;\n"
     s = s + "static lx_sh_err_val lx_sh_err;\n"
@@ -1054,11 +1054,43 @@ fn gen_helpers(): str {
     s = s + "static void lx_tuple_set(lx_tuple *t, int64_t i, const void *p, size_t n) {\n"
     s = s + "    if (i >= 0 && i < 8) t->items[i] = lx_sh_box_copy(p, n);\n"
     s = s + "}\n"
+    s = s + "static int lx_iter_pull_raw(lx_iter *it, void *out);\n"
+    s = s + "static int lx_iter_next_into(lx_iter *it, void *out) {\n"
+    s = s + "    if (it->has_peek) {\n"
+    s = s + "        memcpy(out, it->peekbuf, it->esz);\n"
+    s = s + "        it->has_peek = 0;\n"
+    s = s + "        return 1;\n"
+    s = s + "    }\n"
+    s = s + "    return lx_iter_pull_raw(it, out);\n"
+    s = s + "}\n"
+    s = s + "static int lx_iter_pull_raw(lx_iter *it, void *out) {\n"
+    s = s + "    if (!it->lazy) {\n"
+    s = s + "        if (*(it->sp) >= it->v.len) return 0;\n"
+    s = s + "        memcpy(out, (char *)it->v.data + (size_t)(*(it->sp)) * it->v.esz, it->v.esz);\n"
+    s = s + "        (*(it->sp))++;\n"
+    s = s + "        return 1;\n"
+    s = s + "    }\n"
+    s = s + "    return it->step(it->state, out);\n"
+    s = s + "}\n"
     s = s + "static lx_iter lx_iter_new(lx_vec v) {\n"
     s = s + "    lx_iter it;\n"
+    s = s + "    memset(&it, 0, sizeof(it));\n"
     s = s + "    it.v = v;\n"
     s = s + "    it.sp = (int64_t *)malloc(sizeof(int64_t));\n"
     s = s + "    *(it.sp) = 0;\n"
+    s = s + "    it.esz = v.esz;\n"
+    s = s + "    return it;\n"
+    s = s + "}\n"
+    s = s + "static lx_iter lx_iter_lazy(size_t esz, void *state, int (*step)(void *, void *)) {\n"
+    s = s + "    lx_iter it;\n"
+    s = s + "    memset(&it, 0, sizeof(it));\n"
+    s = s + "    it.v = lx_vec_new(esz);\n"
+    s = s + "    it.sp = (int64_t *)malloc(sizeof(int64_t));\n"
+    s = s + "    *(it.sp) = 0;\n"
+    s = s + "    it.lazy = 1;\n"
+    s = s + "    it.esz = esz;\n"
+    s = s + "    it.state = state;\n"
+    s = s + "    it.step = step;\n"
     s = s + "    return it;\n"
     s = s + "}\n"
     s = s + "static lx_iter lx_iter_from_vec(lx_vec *src) {\n"
@@ -1076,196 +1108,319 @@ fn gen_helpers(): str {
     s = s + "}\n"
     s = s + "static lx_opt lx_iter_next(lx_iter *it) {\n"
     s = s + "    lx_opt o;\n"
-    s = s + "    if ((*it->sp) >= it->v.len) {\n"
+    s = s + "    size_t es = it->esz ? it->esz : 1;\n"
+    s = s + "    void *buf = malloc(es);\n"
+    s = s + "    if (!lx_iter_next_into(it, buf)) {\n"
+    s = s + "        free(buf);\n"
     s = s + "        o.tag = 1;\n"
     s = s + "        o.ptr = NULL;\n"
     s = s + "        return o;\n"
     s = s + "    }\n"
-    s = s + "    void *p = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
-    s = s + "    (*it->sp)++;\n"
     s = s + "    o.tag = 0;\n"
-    s = s + "    o.ptr = lx_sh_box_copy(p, it->v.esz);\n"
+    s = s + "    o.ptr = lx_sh_box_copy(buf, es);\n"
+    s = s + "    free(buf);\n"
     s = s + "    return o;\n"
     s = s + "}\n"
     s = s + "static lx_opt lx_iter_peek(lx_iter *it) {\n"
     s = s + "    lx_opt o;\n"
-    s = s + "    if ((*it->sp) >= it->v.len) {\n"
-    s = s + "        o.tag = 1;\n"
-    s = s + "        o.ptr = NULL;\n"
-    s = s + "        return o;\n"
+    s = s + "    size_t es = it->esz ? it->esz : 1;\n"
+    s = s + "    if (!it->has_peek) {\n"
+    s = s + "        if (!it->peekbuf) it->peekbuf = malloc(es);\n"
+    s = s + "        if (!lx_iter_next_into(it, it->peekbuf)) {\n"
+    s = s + "            o.tag = 1;\n"
+    s = s + "            o.ptr = NULL;\n"
+    s = s + "            return o;\n"
+    s = s + "        }\n"
+    s = s + "        it->has_peek = 1;\n"
     s = s + "    }\n"
-    s = s + "    void *p = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
     s = s + "    o.tag = 0;\n"
-    s = s + "    o.ptr = lx_sh_box_copy(p, it->v.esz);\n"
+    s = s + "    o.ptr = lx_sh_box_copy(it->peekbuf, es);\n"
     s = s + "    return o;\n"
     s = s + "}\n"
-    s = s + "static lx_vec lx_iter_collect(lx_iter *it) {\n"
-    s = s + "    lx_vec out = lx_vec_new(it->v.esz);\n"
-    s = s + "    while ((*it->sp) < it->v.len) {\n"
-    s = s + "        void *p = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
-    s = s + "        (*it->sp)++;\n"
-    s = s + "        lx_vec_push(&out, p);\n"
+    s = s + "static int64_t lx_iter_len(lx_iter *it) {\n"
+    s = s + "    if (!it->lazy && !it->has_peek) {\n"
+    s = s + "        int64_t n = it->v.len - *(it->sp);\n"
+    s = s + "        return n < 0 ? 0 : n;\n"
     s = s + "    }\n"
+    s = s + "    lx_opt o = lx_iter_peek(it);\n"
+    s = s + "    if (o.tag != 0) return 0;\n"
+    s = s + "    lx_opt p0 = o;\n"
+    s = s + "    (void)p0;\n"
+    s = s + "    int64_t n = 1;\n"
+    s = s + "    size_t es = it->esz ? it->esz : 1;\n"
+    s = s + "    void *buf = malloc(es);\n"
+    s = s + "    while (lx_iter_next_into(it, buf)) n++;\n"
+    s = s + "    free(buf);\n"
+    s = s + "    return n;\n"
+    s = s + "}\n"
+    s = s + "static bool lx_iter_is_empty(lx_iter *it) {\n"
+    s = s + "    if (!it->lazy && !it->has_peek) return *(it->sp) >= it->v.len;\n"
+    s = s + "    lx_opt o = lx_iter_peek(it);\n"
+    s = s + "    return o.tag != 0;\n"
+    s = s + "}\n"
+    s = s + "static lx_vec lx_iter_collect(lx_iter *it) {\n"
+    s = s + "    lx_vec out = lx_vec_new(it->esz);\n"
+    s = s + "    size_t es = it->esz ? it->esz : 1;\n"
+    s = s + "    void *buf = malloc(es);\n"
+    s = s + "    while (lx_iter_next_into(it, buf)) lx_vec_push(&out, buf);\n"
+    s = s + "    free(buf);\n"
     s = s + "    return out;\n"
     s = s + "}\n"
+    s = s + "typedef struct lx_iter_take_st { lx_iter src; int64_t left; } lx_iter_take_st;\n"
+    s = s + "static int lx_iter_take_step(void *p, void *out) {\n"
+    s = s + "    lx_iter_take_st *st = (lx_iter_take_st *)p;\n"
+    s = s + "    if (st->left <= 0) return 0;\n"
+    s = s + "    if (!lx_iter_next_into(&st->src, out)) return 0;\n"
+    s = s + "    st->left--;\n"
+    s = s + "    return 1;\n"
+    s = s + "}\n"
     s = s + "static lx_iter lx_iter_take(lx_iter *it, int64_t n) {\n"
-    s = s + "    lx_vec out = lx_vec_new(it->v.esz);\n"
     s = s + "    if (n < 0) n = 0;\n"
-    s = s + "    int64_t c = 0;\n"
-    s = s + "    while ((*it->sp) < it->v.len && c < n) {\n"
-    s = s + "        void *p = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
-    s = s + "        (*it->sp)++;\n"
-    s = s + "        lx_vec_push(&out, p);\n"
-    s = s + "        c++;\n"
+    s = s + "    lx_iter_take_st *st = (lx_iter_take_st *)malloc(sizeof(lx_iter_take_st));\n"
+    s = s + "    st->src = *it; it->has_peek = 0; it->peekbuf = NULL;\n"
+    s = s + "    st->left = n;\n"
+    s = s + "    return lx_iter_lazy(it->esz, st, lx_iter_take_step);\n"
+    s = s + "}\n"
+    s = s + "typedef struct lx_iter_skip_st { lx_iter src; int64_t left; int started; } lx_iter_skip_st;\n"
+    s = s + "static int lx_iter_skip_step(void *p, void *out) {\n"
+    s = s + "    lx_iter_skip_st *st = (lx_iter_skip_st *)p;\n"
+    s = s + "    if (!st->started) {\n"
+    s = s + "        size_t es = st->src.esz ? st->src.esz : 1;\n"
+    s = s + "        void *tmp = malloc(es);\n"
+    s = s + "        while (st->left > 0 && lx_iter_next_into(&st->src, tmp)) st->left--;\n"
+    s = s + "        free(tmp);\n"
+    s = s + "        st->started = 1;\n"
     s = s + "    }\n"
-    s = s + "    return lx_iter_new(out);\n"
+    s = s + "    return lx_iter_next_into(&st->src, out);\n"
     s = s + "}\n"
     s = s + "static lx_iter lx_iter_skip(lx_iter *it, int64_t n) {\n"
     s = s + "    if (n < 0) n = 0;\n"
-    s = s + "    while ((*it->sp) < it->v.len && n > 0) {\n"
-    s = s + "        (*it->sp)++;\n"
-    s = s + "        n--;\n"
+    s = s + "    lx_iter_skip_st *st = (lx_iter_skip_st *)malloc(sizeof(lx_iter_skip_st));\n"
+    s = s + "    st->src = *it; it->has_peek = 0; it->peekbuf = NULL;\n"
+    s = s + "    st->left = n;\n"
+    s = s + "    st->started = 0;\n"
+    s = s + "    return lx_iter_lazy(it->esz, st, lx_iter_skip_step);\n"
+    s = s + "}\n"
+    s = s + "typedef struct lx_iter_step_st { lx_iter src; int64_t n; int64_t idx; } lx_iter_step_st;\n"
+    s = s + "static int lx_iter_step_by_step(void *p, void *out) {\n"
+    s = s + "    lx_iter_step_st *st = (lx_iter_step_st *)p;\n"
+    s = s + "    size_t es = st->src.esz ? st->src.esz : 1;\n"
+    s = s + "    void *tmp = malloc(es);\n"
+    s = s + "    while (lx_iter_next_into(&st->src, tmp)) {\n"
+    s = s + "        int64_t k = st->idx++;\n"
+    s = s + "        if (k % st->n == 0) {\n"
+    s = s + "            memcpy(out, tmp, es);\n"
+    s = s + "            free(tmp);\n"
+    s = s + "            return 1;\n"
+    s = s + "        }\n"
     s = s + "    }\n"
-    s = s + "    return *it;\n"
+    s = s + "    free(tmp);\n"
+    s = s + "    return 0;\n"
     s = s + "}\n"
     s = s + "static lx_iter lx_iter_step_by(lx_iter *it, int64_t n) {\n"
     s = s + "    if (n < 1) n = 1;\n"
-    s = s + "    lx_vec out = lx_vec_new(it->v.esz);\n"
-    s = s + "    int64_t idx = (*it->sp);\n"
-    s = s + "    int64_t k = 0;\n"
-    s = s + "    while (idx < it->v.len) {\n"
-    s = s + "        if (k % n == 0) {\n"
-    s = s + "            void *p = (char *)it->v.data + (size_t)idx * it->v.esz;\n"
-    s = s + "            lx_vec_push(&out, p);\n"
-    s = s + "        }\n"
-    s = s + "        idx++;\n"
-    s = s + "        k++;\n"
-    s = s + "    }\n"
-    s = s + "    (*it->sp) = it->v.len;\n"
-    s = s + "    return lx_iter_new(out);\n"
+    s = s + "    lx_iter_step_st *st = (lx_iter_step_st *)malloc(sizeof(lx_iter_step_st));\n"
+    s = s + "    st->src = *it; it->has_peek = 0; it->peekbuf = NULL;\n"
+    s = s + "    st->n = n;\n"
+    s = s + "    st->idx = 0;\n"
+    s = s + "    return lx_iter_lazy(it->esz, st, lx_iter_step_by_step);\n"
     s = s + "}\n"
     s = s + "static lx_iter lx_iter_rev(lx_iter *it) {\n"
-    s = s + "    lx_vec out = lx_vec_new(it->v.esz);\n"
-    s = s + "    int64_t idx = it->v.len;\n"
-    s = s + "    while (idx > (*it->sp)) {\n"
-    s = s + "        idx--;\n"
-    s = s + "        void *p = (char *)it->v.data + (size_t)idx * it->v.esz;\n"
-    s = s + "        lx_vec_push(&out, p);\n"
-    s = s + "    }\n"
-    s = s + "    (*it->sp) = it->v.len;\n"
+    s = s + "    lx_vec out = lx_vec_new(it->esz);\n"
+    s = s + "    size_t es = it->esz ? it->esz : 1;\n"
+    s = s + "    void *buf = malloc(es);\n"
+    s = s + "    while (lx_iter_next_into(it, buf)) lx_vec_push(&out, buf);\n"
+    s = s + "    free(buf);\n"
+    s = s + "    lx_vec_reverse(&out);\n"
     s = s + "    return lx_iter_new(out);\n"
+    s = s + "}\n"
+    s = s + "typedef struct lx_iter_chain_st { lx_iter a; lx_iter b; int phase; } lx_iter_chain_st;\n"
+    s = s + "static int lx_iter_chain_step(void *p, void *out) {\n"
+    s = s + "    lx_iter_chain_st *st = (lx_iter_chain_st *)p;\n"
+    s = s + "    if (st->phase == 0) {\n"
+    s = s + "        if (lx_iter_next_into(&st->a, out)) return 1;\n"
+    s = s + "        st->phase = 1;\n"
+    s = s + "    }\n"
+    s = s + "    return lx_iter_next_into(&st->b, out);\n"
     s = s + "}\n"
     s = s + "static lx_iter lx_iter_chain(lx_iter *a, lx_iter *b) {\n"
-    s = s + "    lx_vec out = lx_vec_new(a->v.esz);\n"
-    s = s + "    while ((*a->sp) < a->v.len) {\n"
-    s = s + "        void *p = (char *)a->v.data + (size_t)(*a->sp) * a->v.esz;\n"
-    s = s + "        (*a->sp)++;\n"
-    s = s + "        lx_vec_push(&out, p);\n"
-    s = s + "    }\n"
-    s = s + "    while ((*b->sp) < b->v.len) {\n"
-    s = s + "        void *p = (char *)b->v.data + (size_t)(*b->sp) * b->v.esz;\n"
-    s = s + "        (*b->sp)++;\n"
-    s = s + "        lx_vec_push(&out, p);\n"
-    s = s + "    }\n"
-    s = s + "    return lx_iter_new(out);\n"
+    s = s + "    lx_iter_chain_st *st = (lx_iter_chain_st *)malloc(sizeof(lx_iter_chain_st));\n"
+    s = s + "    st->a = *a; a->has_peek = 0; a->peekbuf = NULL;\n"
+    s = s + "    st->b = *b; b->has_peek = 0; b->peekbuf = NULL;\n"
+    s = s + "    st->phase = 0;\n"
+    s = s + "    return lx_iter_lazy(a->esz, st, lx_iter_chain_step);\n"
+    s = s + "}\n"
+    s = s + "typedef struct lx_iter_map_st { lx_iter src; lx_fn f; size_t src_esz; } lx_iter_map_st;\n"
+    s = s + "static int lx_iter_map_step(void *p, void *out) {\n"
+    s = s + "    lx_iter_map_st *st = (lx_iter_map_st *)p;\n"
+    s = s + "    size_t es = st->src_esz ? st->src_esz : 1;\n"
+    s = s + "    void *tmp = malloc(es);\n"
+    s = s + "    if (!lx_iter_next_into(&st->src, tmp)) { free(tmp); return 0; }\n"
+    s = s + "    void *args[1];\n"
+    s = s + "    args[0] = tmp;\n"
+    s = s + "    st->f.invoke(st->f.env, args, out);\n"
+    s = s + "    free(tmp);\n"
+    s = s + "    return 1;\n"
     s = s + "}\n"
     s = s + "static lx_iter lx_iter_map(lx_iter *it, lx_fn f, size_t res_esz) {\n"
-    s = s + "    lx_vec out = lx_vec_new(res_esz);\n"
-    s = s + "    while ((*it->sp) < it->v.len) {\n"
-    s = s + "        void *ep = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
-    s = s + "        (*it->sp)++;\n"
+    s = s + "    lx_iter_map_st *st = (lx_iter_map_st *)malloc(sizeof(lx_iter_map_st));\n"
+    s = s + "    st->src = *it; it->has_peek = 0; it->peekbuf = NULL;\n"
+    s = s + "    st->f = f;\n"
+    s = s + "    st->src_esz = it->esz;\n"
+    s = s + "    return lx_iter_lazy(res_esz, st, lx_iter_map_step);\n"
+    s = s + "}\n"
+    s = s + "typedef struct lx_iter_filter_st { lx_iter src; lx_fn f; } lx_iter_filter_st;\n"
+    s = s + "static int lx_iter_filter_step(void *p, void *out) {\n"
+    s = s + "    lx_iter_filter_st *st = (lx_iter_filter_st *)p;\n"
+    s = s + "    size_t es = st->src.esz ? st->src.esz : 1;\n"
+    s = s + "    void *tmp = malloc(es);\n"
+    s = s + "    while (lx_iter_next_into(&st->src, tmp)) {\n"
     s = s + "        void *args[1];\n"
-    s = s + "        args[0] = ep;\n"
-    s = s + "        void *rp = malloc(res_esz ? res_esz : 1);\n"
-    s = s + "        f.invoke(f.env, args, rp);\n"
-    s = s + "        lx_vec_push(&out, rp);\n"
-    s = s + "        free(rp);\n"
+    s = s + "        args[0] = tmp;\n"
+    s = s + "        bool keep = false;\n"
+    s = s + "        st->f.invoke(st->f.env, args, &keep);\n"
+    s = s + "        if (keep) { memcpy(out, tmp, es); free(tmp); return 1; }\n"
     s = s + "    }\n"
-    s = s + "    return lx_iter_new(out);\n"
+    s = s + "    free(tmp);\n"
+    s = s + "    return 0;\n"
     s = s + "}\n"
     s = s + "static lx_iter lx_iter_filter(lx_iter *it, lx_fn f) {\n"
-    s = s + "    lx_vec out = lx_vec_new(it->v.esz);\n"
-    s = s + "    while ((*it->sp) < it->v.len) {\n"
-    s = s + "        void *ep = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
-    s = s + "        (*it->sp)++;\n"
-    s = s + "        void *args[1];\n"
-    s = s + "        args[0] = ep;\n"
-    s = s + "        bool keep = false;\n"
-    s = s + "        f.invoke(f.env, args, &keep);\n"
-    s = s + "        if (keep) lx_vec_push(&out, ep);\n"
-    s = s + "    }\n"
-    s = s + "    return lx_iter_new(out);\n"
+    s = s + "    lx_iter_filter_st *st = (lx_iter_filter_st *)malloc(sizeof(lx_iter_filter_st));\n"
+    s = s + "    st->src = *it; it->has_peek = 0; it->peekbuf = NULL;\n"
+    s = s + "    st->f = f;\n"
+    s = s + "    return lx_iter_lazy(it->esz, st, lx_iter_filter_step);\n"
+    s = s + "}\n"
+    s = s + "typedef struct lx_iter_take_while_st { lx_iter src; lx_fn f; int done; } lx_iter_take_while_st;\n"
+    s = s + "static int lx_iter_take_while_step(void *p, void *out) {\n"
+    s = s + "    lx_iter_take_while_st *st = (lx_iter_take_while_st *)p;\n"
+    s = s + "    if (st->done) return 0;\n"
+    s = s + "    size_t es = st->src.esz ? st->src.esz : 1;\n"
+    s = s + "    void *tmp = malloc(es);\n"
+    s = s + "    if (!lx_iter_next_into(&st->src, tmp)) { free(tmp); st->done = 1; return 0; }\n"
+    s = s + "    void *args[1];\n"
+    s = s + "    args[0] = tmp;\n"
+    s = s + "    bool keep = false;\n"
+    s = s + "    st->f.invoke(st->f.env, args, &keep);\n"
+    s = s + "    if (!keep) { free(tmp); st->done = 1; return 0; }\n"
+    s = s + "    memcpy(out, tmp, es);\n"
+    s = s + "    free(tmp);\n"
+    s = s + "    return 1;\n"
     s = s + "}\n"
     s = s + "static lx_iter lx_iter_take_while(lx_iter *it, lx_fn f) {\n"
-    s = s + "    lx_vec out = lx_vec_new(it->v.esz);\n"
-    s = s + "    while ((*it->sp) < it->v.len) {\n"
-    s = s + "        void *ep = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
-    s = s + "        void *args[1];\n"
-    s = s + "        args[0] = ep;\n"
-    s = s + "        bool keep = false;\n"
-    s = s + "        f.invoke(f.env, args, &keep);\n"
-    s = s + "        if (!keep) break;\n"
-    s = s + "        (*it->sp)++;\n"
-    s = s + "        lx_vec_push(&out, ep);\n"
+    s = s + "    lx_iter_take_while_st *st = (lx_iter_take_while_st *)malloc(sizeof(lx_iter_take_while_st));\n"
+    s = s + "    st->src = *it; it->has_peek = 0; it->peekbuf = NULL;\n"
+    s = s + "    st->f = f;\n"
+    s = s + "    st->done = 0;\n"
+    s = s + "    return lx_iter_lazy(it->esz, st, lx_iter_take_while_step);\n"
+    s = s + "}\n"
+    s = s + "typedef struct lx_iter_skip_while_st { lx_iter src; lx_fn f; int started; } lx_iter_skip_while_st;\n"
+    s = s + "static int lx_iter_skip_while_step(void *p, void *out) {\n"
+    s = s + "    lx_iter_skip_while_st *st = (lx_iter_skip_while_st *)p;\n"
+    s = s + "    size_t es = st->src.esz ? st->src.esz : 1;\n"
+    s = s + "    if (!st->started) {\n"
+    s = s + "        void *tmp = malloc(es);\n"
+    s = s + "        while (lx_iter_next_into(&st->src, tmp)) {\n"
+    s = s + "            void *args[1];\n"
+    s = s + "            args[0] = tmp;\n"
+    s = s + "            bool keep = true;\n"
+    s = s + "            st->f.invoke(st->f.env, args, &keep);\n"
+    s = s + "            if (!keep) {\n"
+    s = s + "                memcpy(out, tmp, es);\n"
+    s = s + "                free(tmp);\n"
+    s = s + "                st->started = 1;\n"
+    s = s + "                return 1;\n"
+    s = s + "            }\n"
+    s = s + "        }\n"
+    s = s + "        free(tmp);\n"
+    s = s + "        st->started = 1;\n"
+    s = s + "        return 0;\n"
     s = s + "    }\n"
-    s = s + "    return lx_iter_new(out);\n"
+    s = s + "    return lx_iter_next_into(&st->src, out);\n"
     s = s + "}\n"
     s = s + "static lx_iter lx_iter_skip_while(lx_iter *it, lx_fn f) {\n"
-    s = s + "    while ((*it->sp) < it->v.len) {\n"
-    s = s + "        void *ep = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
+    s = s + "    lx_iter_skip_while_st *st = (lx_iter_skip_while_st *)malloc(sizeof(lx_iter_skip_while_st));\n"
+    s = s + "    st->src = *it; it->has_peek = 0; it->peekbuf = NULL;\n"
+    s = s + "    st->f = f;\n"
+    s = s + "    st->started = 0;\n"
+    s = s + "    return lx_iter_lazy(it->esz, st, lx_iter_skip_while_step);\n"
+    s = s + "}\n"
+    s = s + "typedef struct lx_iter_flat_map_st { lx_iter src; lx_fn f; size_t src_esz; lx_iter sub; int have_sub; } lx_iter_flat_map_st;\n"
+    s = s + "static int lx_iter_flat_map_step(void *p, void *out) {\n"
+    s = s + "    lx_iter_flat_map_st *st = (lx_iter_flat_map_st *)p;\n"
+    s = s + "    size_t es = st->src_esz ? st->src_esz : 1;\n"
+    s = s + "    while (1) {\n"
+    s = s + "        if (st->have_sub) {\n"
+    s = s + "            if (lx_iter_next_into(&st->sub, out)) return 1;\n"
+    s = s + "            st->have_sub = 0;\n"
+    s = s + "        }\n"
+    s = s + "        void *tmp = malloc(es);\n"
+    s = s + "        if (!lx_iter_next_into(&st->src, tmp)) { free(tmp); return 0; }\n"
     s = s + "        void *args[1];\n"
-    s = s + "        args[0] = ep;\n"
-    s = s + "        bool keep = true;\n"
-    s = s + "        f.invoke(f.env, args, &keep);\n"
-    s = s + "        if (!keep) break;\n"
-    s = s + "        (*it->sp)++;\n"
+    s = s + "        args[0] = tmp;\n"
+    s = s + "        memset(&st->sub, 0, sizeof(st->sub));\n"
+    s = s + "        st->f.invoke(st->f.env, args, &st->sub);\n"
+    s = s + "        free(tmp);\n"
+    s = s + "        st->have_sub = 1;\n"
     s = s + "    }\n"
-    s = s + "    return *it;\n"
     s = s + "}\n"
     s = s + "static lx_iter lx_iter_flat_map(lx_iter *it, lx_fn f, size_t out_esz) {\n"
-    s = s + "    lx_vec out = lx_vec_new(out_esz);\n"
-    s = s + "    while ((*it->sp) < it->v.len) {\n"
-    s = s + "        void *ep = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
-    s = s + "        (*it->sp)++;\n"
-    s = s + "        void *args[1];\n"
-    s = s + "        args[0] = ep;\n"
+    s = s + "    lx_iter_flat_map_st *st = (lx_iter_flat_map_st *)malloc(sizeof(lx_iter_flat_map_st));\n"
+    s = s + "    st->src = *it; it->has_peek = 0; it->peekbuf = NULL;\n"
+    s = s + "    st->f = f;\n"
+    s = s + "    st->src_esz = it->esz;\n"
+    s = s + "    memset(&st->sub, 0, sizeof(st->sub));\n"
+    s = s + "    st->have_sub = 0;\n"
+    s = s + "    return lx_iter_lazy(out_esz, st, lx_iter_flat_map_step);\n"
+    s = s + "}\n"
+    s = s + "typedef struct lx_iter_flatten_st { lx_iter src; lx_iter sub; int have_sub; } lx_iter_flatten_st;\n"
+    s = s + "static int lx_iter_flatten_step(void *p, void *out) {\n"
+    s = s + "    lx_iter_flatten_st *st = (lx_iter_flatten_st *)p;\n"
+    s = s + "    while (1) {\n"
+    s = s + "        if (st->have_sub) {\n"
+    s = s + "            if (lx_iter_next_into(&st->sub, out)) return 1;\n"
+    s = s + "            st->have_sub = 0;\n"
+    s = s + "        }\n"
     s = s + "        lx_iter sub;\n"
     s = s + "        memset(&sub, 0, sizeof(sub));\n"
-    s = s + "        f.invoke(f.env, args, &sub);\n"
-    s = s + "        while ((*sub.sp) < sub.v.len) {\n"
-    s = s + "            void *sp = (char *)sub.v.data + (size_t)(*sub.sp) * sub.v.esz;\n"
-    s = s + "            (*sub.sp)++;\n"
-    s = s + "            lx_vec_push(&out, sp);\n"
-    s = s + "        }\n"
+    s = s + "        if (!lx_iter_next_into(&st->src, &sub)) return 0;\n"
+    s = s + "        st->sub = sub;\n"
+    s = s + "        st->have_sub = 1;\n"
     s = s + "    }\n"
-    s = s + "    return lx_iter_new(out);\n"
     s = s + "}\n"
     s = s + "static lx_iter lx_iter_flatten(lx_iter *it, size_t out_esz) {\n"
-    s = s + "    lx_vec out = lx_vec_new(out_esz);\n"
-    s = s + "    while ((*it->sp) < it->v.len) {\n"
-    s = s + "        lx_iter *sub = (lx_iter *)((char *)it->v.data + (size_t)(*it->sp) * it->v.esz);\n"
-    s = s + "        (*it->sp)++;\n"
-    s = s + "        while ((*sub->sp) < sub->v.len) {\n"
-    s = s + "            void *sp = (char *)sub->v.data + (size_t)(*sub->sp) * sub->v.esz;\n"
-    s = s + "            (*sub->sp)++;\n"
-    s = s + "            lx_vec_push(&out, sp);\n"
-    s = s + "        }\n"
+    s = s + "    lx_iter_flatten_st *st = (lx_iter_flatten_st *)malloc(sizeof(lx_iter_flatten_st));\n"
+    s = s + "    st->src = *it; it->has_peek = 0; it->peekbuf = NULL;\n"
+    s = s + "    memset(&st->sub, 0, sizeof(st->sub));\n"
+    s = s + "    st->have_sub = 0;\n"
+    s = s + "    return lx_iter_lazy(out_esz, st, lx_iter_flatten_step);\n"
+    s = s + "}\n"
+    s = s + "typedef struct lx_iter_zip_st { lx_iter a; lx_iter b; size_t aesz; size_t besz; } lx_iter_zip_st;\n"
+    s = s + "static int lx_iter_zip_step(void *p, void *out) {\n"
+    s = s + "    lx_iter_zip_st *st = (lx_iter_zip_st *)p;\n"
+    s = s + "    size_t ae = st->aesz ? st->aesz : 1;\n"
+    s = s + "    size_t be = st->besz ? st->besz : 1;\n"
+    s = s + "    void *ba = malloc(ae);\n"
+    s = s + "    void *bb = malloc(be);\n"
+    s = s + "    if (!lx_iter_next_into(&st->a, ba) || !lx_iter_next_into(&st->b, bb)) {\n"
+    s = s + "        free(ba);\n"
+    s = s + "        free(bb);\n"
+    s = s + "        return 0;\n"
     s = s + "    }\n"
-    s = s + "    return lx_iter_new(out);\n"
+    s = s + "    lx_tuple *t = lx_tuple_new(2);\n"
+    s = s + "    lx_tuple_set(t, 0, ba, ae);\n"
+    s = s + "    lx_tuple_set(t, 1, bb, be);\n"
+    s = s + "    free(ba);\n"
+    s = s + "    free(bb);\n"
+    s = s + "    *(lx_tuple **)out = t;\n"
+    s = s + "    return 1;\n"
     s = s + "}\n"
     s = s + "static lx_iter lx_iter_zip(lx_iter *a, lx_iter *b) {\n"
-    s = s + "    lx_vec out = lx_vec_new(sizeof(lx_tuple *));\n"
-    s = s + "    while ((*a->sp) < a->v.len && (*b->sp) < b->v.len) {\n"
-    s = s + "        void *ap = (char *)a->v.data + (size_t)(*a->sp) * a->v.esz;\n"
-    s = s + "        void *bp = (char *)b->v.data + (size_t)(*b->sp) * b->v.esz;\n"
-    s = s + "        (*a->sp)++;\n"
-    s = s + "        (*b->sp)++;\n"
-    s = s + "        lx_tuple *t = lx_tuple_new(2);\n"
-    s = s + "        lx_tuple_set(t, 0, ap, a->v.esz);\n"
-    s = s + "        lx_tuple_set(t, 1, bp, b->v.esz);\n"
-    s = s + "        lx_vec_push(&out, &t);\n"
-    s = s + "    }\n"
-    s = s + "    return lx_iter_new(out);\n"
+    s = s + "    lx_iter_zip_st *st = (lx_iter_zip_st *)malloc(sizeof(lx_iter_zip_st));\n"
+    s = s + "    st->a = *a; a->has_peek = 0; a->peekbuf = NULL;\n"
+    s = s + "    st->b = *b; b->has_peek = 0; b->peekbuf = NULL;\n"
+    s = s + "    st->aesz = a->esz;\n"
+    s = s + "    st->besz = b->esz;\n"
+    s = s + "    return lx_iter_lazy(sizeof(lx_tuple *), st, lx_iter_zip_step);\n"
     s = s + "}\n"
     s = s + "static lx_opt lx_iter_nth(lx_iter *it, int64_t n) {\n"
     s = s + "    if (n < 0) {\n"
@@ -1274,10 +1429,10 @@ fn gen_helpers(): str {
     s = s + "        none.ptr = NULL;\n"
     s = s + "        return none;\n"
     s = s + "    }\n"
-    s = s + "    while (n > 0 && (*it->sp) < it->v.len) {\n"
-    s = s + "        (*it->sp)++;\n"
-    s = s + "        n--;\n"
-    s = s + "    }\n"
+    s = s + "    size_t es = it->esz ? it->esz : 1;\n"
+    s = s + "    void *tmp = malloc(es);\n"
+    s = s + "    while (n > 0 && lx_iter_next_into(it, tmp)) n--;\n"
+    s = s + "    free(tmp);\n"
     s = s + "    if (n > 0) {\n"
     s = s + "        lx_opt none;\n"
     s = s + "        none.tag = 1;\n"
@@ -1290,104 +1445,119 @@ fn gen_helpers(): str {
     s = s + "    lx_opt o;\n"
     s = s + "    o.tag = 1;\n"
     s = s + "    o.ptr = NULL;\n"
-    s = s + "    while ((*it->sp) < it->v.len) {\n"
-    s = s + "        o = lx_iter_next(it);\n"
+    s = s + "    size_t es = it->esz ? it->esz : 1;\n"
+    s = s + "    void *tmp = malloc(es);\n"
+    s = s + "    while (lx_iter_next_into(it, tmp)) {\n"
+    s = s + "        o.tag = 0;\n"
+    s = s + "        o.ptr = lx_sh_box_copy(tmp, es);\n"
     s = s + "    }\n"
+    s = s + "    free(tmp);\n"
     s = s + "    return o;\n"
     s = s + "}\n"
     s = s + "static int64_t lx_iter_count(lx_iter *it) {\n"
-    s = s + "    int64_t n = it->v.len - (*it->sp);\n"
-    s = s + "    if (n < 0) n = 0;\n"
-    s = s + "    (*it->sp) = it->v.len;\n"
+    s = s + "    int64_t n = 0;\n"
+    s = s + "    size_t es = it->esz ? it->esz : 1;\n"
+    s = s + "    void *tmp = malloc(es);\n"
+    s = s + "    while (lx_iter_next_into(it, tmp)) n++;\n"
+    s = s + "    free(tmp);\n"
     s = s + "    return n;\n"
     s = s + "}\n"
     s = s + "static void lx_iter_for_each(lx_iter *it, lx_fn f) {\n"
-    s = s + "    while ((*it->sp) < it->v.len) {\n"
-    s = s + "        void *ep = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
-    s = s + "        (*it->sp)++;\n"
+    s = s + "    size_t es = it->esz ? it->esz : 1;\n"
+    s = s + "    void *tmp = malloc(es);\n"
+    s = s + "    while (lx_iter_next_into(it, tmp)) {\n"
     s = s + "        void *args[1];\n"
-    s = s + "        args[0] = ep;\n"
+    s = s + "        args[0] = tmp;\n"
     s = s + "        f.invoke(f.env, args, NULL);\n"
     s = s + "    }\n"
+    s = s + "    free(tmp);\n"
     s = s + "}\n"
     s = s + "static bool lx_iter_any(lx_iter *it, lx_fn f) {\n"
-    s = s + "    while ((*it->sp) < it->v.len) {\n"
-    s = s + "        void *ep = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
-    s = s + "        (*it->sp)++;\n"
+    s = s + "    size_t es = it->esz ? it->esz : 1;\n"
+    s = s + "    void *tmp = malloc(es);\n"
+    s = s + "    while (lx_iter_next_into(it, tmp)) {\n"
     s = s + "        void *args[1];\n"
-    s = s + "        args[0] = ep;\n"
+    s = s + "        args[0] = tmp;\n"
     s = s + "        bool r = false;\n"
     s = s + "        f.invoke(f.env, args, &r);\n"
-    s = s + "        if (r) return true;\n"
+    s = s + "        if (r) { free(tmp); return true; }\n"
     s = s + "    }\n"
+    s = s + "    free(tmp);\n"
     s = s + "    return false;\n"
     s = s + "}\n"
     s = s + "static bool lx_iter_all(lx_iter *it, lx_fn f) {\n"
-    s = s + "    while ((*it->sp) < it->v.len) {\n"
-    s = s + "        void *ep = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
-    s = s + "        (*it->sp)++;\n"
+    s = s + "    size_t es = it->esz ? it->esz : 1;\n"
+    s = s + "    void *tmp = malloc(es);\n"
+    s = s + "    while (lx_iter_next_into(it, tmp)) {\n"
     s = s + "        void *args[1];\n"
-    s = s + "        args[0] = ep;\n"
+    s = s + "        args[0] = tmp;\n"
     s = s + "        bool r = true;\n"
     s = s + "        f.invoke(f.env, args, &r);\n"
-    s = s + "        if (!r) return false;\n"
+    s = s + "        if (!r) { free(tmp); return false; }\n"
     s = s + "    }\n"
+    s = s + "    free(tmp);\n"
     s = s + "    return true;\n"
     s = s + "}\n"
     s = s + "static lx_opt lx_iter_find(lx_iter *it, lx_fn f) {\n"
-    s = s + "    while ((*it->sp) < it->v.len) {\n"
-    s = s + "        void *ep = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
-    s = s + "        (*it->sp)++;\n"
+    s = s + "    size_t es = it->esz ? it->esz : 1;\n"
+    s = s + "    void *tmp = malloc(es);\n"
+    s = s + "    while (lx_iter_next_into(it, tmp)) {\n"
     s = s + "        void *args[1];\n"
-    s = s + "        args[0] = ep;\n"
+    s = s + "        args[0] = tmp;\n"
     s = s + "        bool r = false;\n"
     s = s + "        f.invoke(f.env, args, &r);\n"
     s = s + "        if (r) {\n"
     s = s + "            lx_opt o;\n"
     s = s + "            o.tag = 0;\n"
-    s = s + "            o.ptr = lx_sh_box_copy(ep, it->v.esz);\n"
+    s = s + "            o.ptr = lx_sh_box_copy(tmp, es);\n"
+    s = s + "            free(tmp);\n"
     s = s + "            return o;\n"
     s = s + "        }\n"
     s = s + "    }\n"
+    s = s + "    free(tmp);\n"
     s = s + "    lx_opt none;\n"
     s = s + "    none.tag = 1;\n"
     s = s + "    none.ptr = NULL;\n"
     s = s + "    return none;\n"
     s = s + "}\n"
     s = s + "static lx_opt lx_iter_position(lx_iter *it, lx_fn f) {\n"
-    s = s + "    int64_t idx = (*it->sp);\n"
-    s = s + "    while ((*it->sp) < it->v.len) {\n"
-    s = s + "        void *ep = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
-    s = s + "        (*it->sp)++;\n"
+    s = s + "    int64_t idx = 0;\n"
+    s = s + "    size_t es = it->esz ? it->esz : 1;\n"
+    s = s + "    void *tmp = malloc(es);\n"
+    s = s + "    while (lx_iter_next_into(it, tmp)) {\n"
     s = s + "        void *args[1];\n"
-    s = s + "        args[0] = ep;\n"
+    s = s + "        args[0] = tmp;\n"
     s = s + "        bool r = false;\n"
     s = s + "        f.invoke(f.env, args, &r);\n"
     s = s + "        if (r) {\n"
-    s = s + "            size_t v = (size_t)((*it->sp) - 1 - idx);\n"
+    s = s + "            size_t v = (size_t)idx;\n"
     s = s + "            lx_opt o;\n"
     s = s + "            o.tag = 0;\n"
     s = s + "            o.ptr = lx_sh_box_copy(&v, sizeof(v));\n"
+    s = s + "            free(tmp);\n"
     s = s + "            return o;\n"
     s = s + "        }\n"
+    s = s + "        idx++;\n"
     s = s + "    }\n"
+    s = s + "    free(tmp);\n"
     s = s + "    lx_opt none;\n"
     s = s + "    none.tag = 1;\n"
     s = s + "    none.ptr = NULL;\n"
     s = s + "    return none;\n"
     s = s + "}\n"
     s = s + "static lx_opt lx_iter_find_map(lx_iter *it, lx_fn f) {\n"
-    s = s + "    while ((*it->sp) < it->v.len) {\n"
-    s = s + "        void *ep = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
-    s = s + "        (*it->sp)++;\n"
+    s = s + "    size_t es = it->esz ? it->esz : 1;\n"
+    s = s + "    void *tmp = malloc(es);\n"
+    s = s + "    while (lx_iter_next_into(it, tmp)) {\n"
     s = s + "        void *args[1];\n"
-    s = s + "        args[0] = ep;\n"
+    s = s + "        args[0] = tmp;\n"
     s = s + "        lx_opt r;\n"
     s = s + "        r.tag = 1;\n"
     s = s + "        r.ptr = NULL;\n"
     s = s + "        f.invoke(f.env, args, &r);\n"
-    s = s + "        if (r.tag == 0) return r;\n"
+    s = s + "        if (r.tag == 0) { free(tmp); return r; }\n"
     s = s + "    }\n"
+    s = s + "    free(tmp);\n"
     s = s + "    lx_opt none;\n"
     s = s + "    none.tag = 1;\n"
     s = s + "    none.ptr = NULL;\n"
@@ -1396,42 +1566,41 @@ fn gen_helpers(): str {
     s = s + "static lx_tuple *lx_iter_partition(lx_iter *it, lx_fn f, size_t esz) {\n"
     s = s + "    lx_vec ta = lx_vec_new(esz);\n"
     s = s + "    lx_vec tb = lx_vec_new(esz);\n"
-    s = s + "    while ((*it->sp) < it->v.len) {\n"
-    s = s + "        void *ep = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
-    s = s + "        (*it->sp)++;\n"
+    s = s + "    size_t es = it->esz ? it->esz : 1;\n"
+    s = s + "    void *tmp = malloc(es);\n"
+    s = s + "    while (lx_iter_next_into(it, tmp)) {\n"
     s = s + "        void *args[1];\n"
-    s = s + "        args[0] = ep;\n"
+    s = s + "        args[0] = tmp;\n"
     s = s + "        bool r = false;\n"
     s = s + "        f.invoke(f.env, args, &r);\n"
-    s = s + "        if (r) lx_vec_push(&ta, ep);\n"
-    s = s + "        else lx_vec_push(&tb, ep);\n"
+    s = s + "        if (r) lx_vec_push(&ta, tmp);\n"
+    s = s + "        else lx_vec_push(&tb, tmp);\n"
     s = s + "    }\n"
+    s = s + "    free(tmp);\n"
     s = s + "    lx_tuple *t = lx_tuple_new(2);\n"
     s = s + "    lx_tuple_set(t, 0, &ta, sizeof(ta));\n"
     s = s + "    lx_tuple_set(t, 1, &tb, sizeof(tb));\n"
     s = s + "    return t;\n"
     s = s + "}\n"
     s = s + "static void lx_iter_fold(lx_iter *it, void *acc, lx_fn f, size_t acc_esz) {\n"
-    s = s + "    while ((*it->sp) < it->v.len) {\n"
-    s = s + "        void *ep = (char *)it->v.data + (size_t)(*it->sp) * it->v.esz;\n"
-    s = s + "        (*it->sp)++;\n"
+    s = s + "    size_t es = it->esz ? it->esz : 1;\n"
+    s = s + "    void *tmp = malloc(es);\n"
+    s = s + "    while (lx_iter_next_into(it, tmp)) {\n"
     s = s + "        void *args[2];\n"
     s = s + "        args[0] = acc;\n"
-    s = s + "        args[1] = ep;\n"
-    s = s + "        void *tmp = malloc(acc_esz ? acc_esz : 1);\n"
-    s = s + "        f.invoke(f.env, args, tmp);\n"
-    s = s + "        memcpy(acc, tmp, acc_esz);\n"
-    s = s + "        free(tmp);\n"
+    s = s + "        args[1] = tmp;\n"
+    s = s + "        void *res = malloc(acc_esz ? acc_esz : 1);\n"
+    s = s + "        f.invoke(f.env, args, res);\n"
+    s = s + "        memcpy(acc, res, acc_esz);\n"
+    s = s + "        free(res);\n"
     s = s + "    }\n"
+    s = s + "    free(tmp);\n"
     s = s + "}\n"
     s = s + "static int lx_iter_reduce(lx_iter *it, lx_fn f, size_t esz, void *out) {\n"
-    s = s + "    if ((*it->sp) >= it->v.len) return 0;\n"
-    s = s + "    memcpy(out, (char *)it->v.data + (size_t)(*it->sp) * it->v.esz, esz);\n"
-    s = s + "    (*it->sp)++;\n"
+    s = s + "    if (!lx_iter_next_into(it, out)) return 0;\n"
     s = s + "    lx_iter_fold(it, out, f, esz);\n"
     s = s + "    return 1;\n"
     s = s + "}\n"
-
     s = s + "static void lx_map_set(lx_map *m, const void *k, const void *v) {\n"
     s = s + "    int64_t i = lx_map_find(m, k);\n"
     s = s + "    if (i >= 0) { memcpy((char *)m->vals.data + (size_t)i * m->vsz, v, m->vsz); return; }\n"
@@ -2356,7 +2525,12 @@ fn gen_fn_bodies(ast: &Ast, sym: &Symbols): str {
                 out = out + indent + "return;\n"
             }
             if has_raise {
+                let errcl = cg.cleanup_all(true)
                 out = out + "    } else {\n"
+                if errcl != "" {
+                    out = out + "        " + errcl + "\n"
+                }
+                out = out + "        lx_sh_top = _f.prev;\n"
                 out = out + "        lx_sh_raise();\n"
                 if !is_void_type(ret) {
                     out = out + "        return " + c_zero(ret) + ";\n"
@@ -2785,6 +2959,18 @@ fn fn_type_ret(ty: str): str {
     return r
 }
 
+fn fn_type_raise(ty: str): str {
+    let n = normalize_type(ty)
+    let mut i: usize = 0
+    while i + 6 < n.len() {
+        if n[i] == 32u8 && n[i + 1..i + 6] == "raise" {
+            return normalize_type(trim_sp(n[i + 6..n.len()]))
+        }
+        i += 1
+    }
+    return ""
+}
+
 fn closure_param_name(ast: &Ast, pid: i32): str {
     let mut i: usize = 0
     while i < nkids_len(ast, pid) {
@@ -2886,10 +3072,15 @@ impl Cg {
         let mut caps: Vec<CVar> = Vec::new()
         i = 0
         while i < self.vars.len() {
-            caps.push(CVar { name: self.vars[i].name, cname: self.vars[i].cname, ty: self.vars[i].ty, depth: self.vars[i].depth })
+            if self.vars[i].depth <= self.depth && !is_void_type(self.vars[i].ty) {
+                caps.push(CVar { name: self.vars[i].name, cname: self.vars[i].cname, ty: self.vars[i].ty, depth: self.vars[i].depth })
+            }
             i += 1
         }
         let mut ret = normalize_type(ret_hint)
+        if (ret == "" || ret == "?") && nkids_len(ast, id) >= 3 {
+            ret = normalize_type(ntext(ast, nkid(ast, id, 2)))
+        }
         if ret == "" || ret == "?" {
             let mut pcg = fresh_cg()
             i = 0
@@ -3067,12 +3258,19 @@ impl Cg {
             code = code + ftmp + "_args[" + to_string(i as i64) + "] = &(" + temps[i] + "); "
             i += 1
         }
+        let fraise = fn_type_raise(fty)
         if is_void_type(ret) {
             code = code + ftmp + ".invoke(" + ftmp + ".env, " + ftmp + "_args, NULL); (void)0; })"
+            if fraise != "" {
+                return new_err_val("()", code, fraise)
+            }
             return new_val("()", code)
         }
         let rtmp = self.next_tmp()
         code = code + c_type(ret) + " " + rtmp + " = " + c_zero(ret) + "; " + ftmp + ".invoke(" + ftmp + ".env, " + ftmp + "_args, &" + rtmp + "); " + rtmp + "; })"
+        if fraise != "" {
+            return new_err_val(ret, code, fraise)
+        }
         return new_val(ret, code)
     }
 
@@ -3961,18 +4159,6 @@ impl Cg {
         }
         out = out + ")"
         if f.has_raise {
-            if self.catch_depth == 0 && self.fn_raise {
-                let cl = self.cleanup_all(true)
-                let tmp = self.next_tmp()
-                let ftmp = tmp + "_f"
-                let mut code = ""
-                if is_void_type(ret) {
-                    code = "({ lx_sh_frame " + ftmp + "; " + ftmp + ".prev = lx_sh_top; lx_sh_top = &" + ftmp + "; if (setjmp(" + ftmp + ".jb) == 0) { (void)(" + out + "); lx_sh_top = " + ftmp + ".prev; } else { " + cl + "lx_sh_raise(); } (void)0; })"
-                } else {
-                    code = "({ lx_sh_frame " + ftmp + "; " + ftmp + ".prev = lx_sh_top; lx_sh_top = &" + ftmp + "; " + c_type(ret) + " " + tmp + " = " + c_zero(ret) + "; if (setjmp(" + ftmp + ".jb) == 0) { " + tmp + " = (" + out + "); lx_sh_top = " + ftmp + ".prev; } else { " + cl + "lx_sh_raise(); } " + tmp + "; })"
-                }
-                return new_err_val(ret, code, f.raise_ty)
-            }
             return new_err_val(ret, out, f.raise_ty)
         }
         return new_val(ret, out)
@@ -4104,10 +4290,10 @@ impl Cg {
             return new_val(base_ty, recv.code)
         }
         if mname == "len" {
-            return new_val("usize", "({ " + pre + "((size_t)((" + itp + ")->v.len - *(" + itp + ")->sp)); })")
+            return with_err(new_val("usize", "({ " + pre + "((size_t)lx_iter_len(" + itp + ")); })"), recv_err)
         }
         if mname == "is_empty" {
-            return new_val("bool", "({ " + pre + "(((" + itp + ")->v.len - *(" + itp + ")->sp) <= 0); })")
+            return with_err(new_val("bool", "({ " + pre + "lx_iter_is_empty(" + itp + "); })"), recv_err)
         }
         if mname == "collect" {
             return with_err(new_val("Vec<" + elem + ">", "({ " + pre + "lx_iter_collect(" + itp + "); })"), recv_err)
@@ -4276,29 +4462,31 @@ impl Cg {
             let is_f = is_float_name(elem)
             let ct = c_type(elem)
             let acc_t = self.next_tmp()
+            let ep = self.next_tmp()
             let ctacc = if is_f { "double" } else { "int64_t" }
             let mut init = "0"
             if mname == "product" {
                 init = "1"
             }
-            let mut code = "({ " + pre + ctacc + " " + acc_t + " = " + init + "; while (*(" + itp + ")->sp < (" + itp + ")->v.len) { void *ep = (char *)(" + itp + ")->v.data + (size_t)*(" + itp + ")->sp * (" + itp + ")->v.esz; "
+            let mut code = "({ " + pre + ctacc + " " + acc_t + " = " + init + "; " + ct + " " + ep + "; while (lx_iter_next_into(" + itp + ", &" + ep + ")) { "
             if mname == "sum" {
-                code = code + acc_t + " = " + acc_t + " + (" + ctacc + ")(*(" + ct + "*)ep); "
+                code = code + acc_t + " = " + acc_t + " + (" + ctacc + ")(" + ep + "); "
             } else {
-                code = code + acc_t + " = " + acc_t + " * (" + ctacc + ")(*(" + ct + "*)ep); "
+                code = code + acc_t + " = " + acc_t + " * (" + ctacc + ")(" + ep + "); "
             }
-            code = code + "(*(" + itp + ")->sp)++; } (" + ct + ")" + acc_t + "; })"
+            code = code + "} (" + ct + ")" + acc_t + "; })"
             return with_err(new_val(elem, code), recv_err)
         }
         if mname == "min" || mname == "max" {
             let ct = c_type(elem)
             let kind = sort_kind(elem)
             let bt = self.next_tmp()
-            let mut cmp = "lx_elem_lt(ep, &" + bt + ", " + kind + ")"
+            let ep = self.next_tmp()
+            let mut cmp = "lx_elem_lt(&" + ep + ", &" + bt + ", " + kind + ")"
             if mname == "max" {
-                cmp = "lx_elem_lt(&" + bt + ", ep, " + kind + ")"
+                cmp = "lx_elem_lt(&" + bt + ", &" + ep + ", " + kind + ")"
             }
-            let code = "({ " + pre + ct + " " + bt + " = " + c_zero(elem) + "; int _found = 0; while (*(" + itp + ")->sp < (" + itp + ")->v.len) { void *ep = (char *)(" + itp + ")->v.data + (size_t)*(" + itp + ")->sp * (" + itp + ")->v.esz; if (!_found || " + cmp + ") { " + bt + " = *(" + ct + "*)ep; _found = 1; } (*(" + itp + ")->sp)++; } lx_opt _mo; if (_found) { _mo.tag = 0; _mo.ptr = lx_sh_box_copy(&" + bt + ", sizeof(" + ct + ")); } else { _mo.tag = 1; _mo.ptr = NULL; } _mo; })"
+            let code = "({ " + pre + ct + " " + bt + " = " + c_zero(elem) + "; " + ct + " " + ep + "; int _found = 0; while (lx_iter_next_into(" + itp + ", &" + ep + ")) { if (!_found || " + cmp + ") { " + bt + " = " + ep + "; _found = 1; } } lx_opt _mo; if (_found) { _mo.tag = 0; _mo.ptr = lx_sh_box_copy(&" + bt + ", sizeof(" + ct + ")); } else { _mo.tag = 1; _mo.ptr = NULL; } _mo; })"
             return with_err(new_val("Option<" + elem + ">", code), recv_err)
         }
         panic("codegen: unknown Iter method " + mname)
@@ -5688,21 +5876,22 @@ impl Cg {
                     mptr = "(" + itv.code + ")"
                 }
                 let mut bind_decl = ""
-                if hn >= 2 {
-                    let kname = pat_name(ast, nkid(ast, header, 0))
-                    if kname != "" && kname != "_" {
-                        self.push_var(kname, kt, "")
-                        let cn = self.vars[self.lookup(kname) as usize].cname
-                        bind_decl = bind_decl + c_type(kt) + " " + cn + " = (*(" + c_type(kt) + "*)lx_vec_at(&" + mtmp + ".keys, " + itmp + ")); "
+                let pats = hn - 1
+                if is_set {
+                    if pats >= 1 {
+                        let kex = "(*((" + c_type(kt) + "*)lx_vec_at(&" + mtmp + ".keys, " + itmp + ")))"
+                        bind_decl = bind_decl + self.bind_pat_decl(ast, nkid(ast, header, 0), kt, kex)
                     }
-                }
-                if !is_set && hn >= 3 {
-                    let vname = pat_name(ast, nkid(ast, header, 1))
-                    if vname != "" && vname != "_" {
-                        self.push_var(vname, vt, "")
-                        let cn = self.vars[self.lookup(vname) as usize].cname
-                        bind_decl = bind_decl + c_type(vt) + " " + cn + " = (*(" + c_type(vt) + "*)lx_vec_at(&" + mtmp + ".vals, " + itmp + ")); "
-                    }
+                } else if pats == 1 {
+                    let pair_ty = "(" + kt + "," + vt + ")"
+                    let ptmp = self.next_tmp()
+                    bind_decl = bind_decl + "lx_tuple *" + ptmp + " = lx_tuple_new(2); lx_tuple_set(" + ptmp + ", 0, lx_vec_at(&" + mtmp + ".keys, " + itmp + "), " + mtmp + ".ksz); lx_tuple_set(" + ptmp + ", 1, lx_vec_at(&" + mtmp + ".vals, " + itmp + "), " + mtmp + ".vsz); "
+                    bind_decl = bind_decl + self.bind_pat_decl(ast, nkid(ast, header, 0), pair_ty, ptmp)
+                } else if pats >= 2 {
+                    let kex = "(*((" + c_type(kt) + "*)lx_vec_at(&" + mtmp + ".keys, " + itmp + ")))"
+                    let vex = "(*((" + c_type(vt) + "*)lx_vec_at(&" + mtmp + ".vals, " + itmp + ")))"
+                    bind_decl = bind_decl + self.bind_pat_decl(ast, nkid(ast, header, 0), kt, kex)
+                    bind_decl = bind_decl + self.bind_pat_decl(ast, nkid(ast, header, 1), vt, vex)
                 }
                 self.depth += 1
                 let mut out = "{ lx_map " + mtmp + " = *(" + mptr + "); for (int64_t " + itmp + " = 0; " + itmp + " < " + mtmp + ".keys.len; " + itmp + "++) { " + bind_decl
@@ -5722,14 +5911,15 @@ impl Cg {
                 let saved = self.vars.len()
                 self.depth += 1
                 let pats = hn - 1
-                let mut bind_decl = c_type(elem) + " " + etmp + " = (*(" + c_type(elem) + "*)lx_vec_at(&" + vtmp + ".v, " + itmp + ")); "
+                let mut bind_decl = ""
                 if pats >= 2 {
                     bind_decl = bind_decl + self.bind_pat_decl(ast, nkid(ast, header, 0), "usize", "(size_t)" + itmp)
+                    bind_decl = bind_decl + itmp + "++; "
                     bind_decl = bind_decl + self.bind_pat_decl(ast, nkid(ast, header, 1), elem, etmp)
                 } else {
                     bind_decl = bind_decl + self.bind_pat_decl(ast, pat, elem, etmp)
                 }
-                let mut out = "{ lx_iter " + vtmp + " = (" + itv.code + "); for (int64_t " + itmp + " = *(" + vtmp + ".sp); " + itmp + " < " + vtmp + ".v.len; " + itmp + "++) { " + bind_decl
+                let mut out = "{ lx_iter " + vtmp + " = (" + itv.code + "); " + c_type(elem) + " " + etmp + "; int64_t " + itmp + " = 0; while (lx_iter_next_into(&" + vtmp + ", &" + etmp + ")) { " + bind_decl
                 let target = self.dmarks.len()
                 self.break_scopes.push(target)
                 out = out + self.gen_block_stmt(ast, sym, body)
@@ -6069,6 +6259,44 @@ impl Cg {
             let s = self.gen_stmt(ast, sym, id)
             return new_val("()", "({ " + s + " (void)0; })")
         }
+        if k == "spawn" || k == "spawn_blocking" {
+            let child = nkid(ast, id, 0)
+            let fv = self.gen_expr(ast, sym, child)
+            let fty = normalize_type(fv.ty)
+            let rt = fn_type_ret(fty)
+            let ftmp = self.next_tmp()
+            let mut code = "({ lx_fn " + ftmp + " = (" + fv.code + "); "
+            if is_void_type(rt) {
+                code = code + ftmp + ".invoke(" + ftmp + ".env, NULL, NULL); "
+            } else {
+                let rtmp = self.next_tmp()
+                code = code + c_type(rt) + " " + rtmp + " = " + c_zero(rt) + "; " + ftmp + ".invoke(" + ftmp + ".env, NULL, &" + rtmp + "); "
+            }
+            code = code + "(int)1; })"
+            return new_val("Task<" + rt + ">", code)
+        }
+        if k == "task_group" {
+            if nkids_len(ast, id) > 0 {
+                let bv = self.gen_expr(ast, sym, nkid(ast, id, 0))
+                return new_val("()", "({ (void)(" + bv.code + "); (void)0; })")
+            }
+            return new_val("()", "(void)0")
+        }
+        if k == "await" {
+            let iv = self.gen_expr(ast, sym, nkid(ast, id, 0))
+            if type_head(iv.ty) == "Task" {
+                let ta = type_args(iv.ty)
+                let mut rt = "()"
+                if ta.len() > 0 {
+                    rt = normalize_type(ta[0])
+                }
+                if is_void_type(rt) {
+                    return new_val("()", "({ (void)(" + iv.code + "); (void)0; })")
+                }
+                return new_val(rt, "({ (void)(" + iv.code + "); " + c_zero(rt) + "; })")
+            }
+            return iv
+        }
         if k == "index" {
             return self.gen_index(ast, sym, id)
         }
@@ -6086,6 +6314,29 @@ impl Cg {
         }
         if k == "raise" {
             return self.gen_raise(ast, sym, id)
+        }
+        if k == "array" {
+            let tn = nkids_len(ast, id)
+            if tn == 0 {
+                return new_val("Vec<?>", "lx_vec_new(1)")
+            }
+            let first = self.gen_expr(ast, sym, nkid(ast, id, 0))
+            let elem = first.ty
+            let vtmp = self.next_tmp()
+            let mut code = "({ lx_vec " + vtmp + " = lx_vec_new(sizeof(" + c_type(elem) + ")); "
+            let mut i: usize = 0
+            while i < tn {
+                let mut v = first
+                if i > 0 {
+                    v = self.gen_expr(ast, sym, nkid(ast, id, i))
+                }
+                let av = adapt_never(v, elem)
+                let itu = self.next_tmp()
+                code = code + c_type(elem) + " " + itu + " = (" + av.code + "); lx_vec_push(&" + vtmp + ", &" + itu + "); "
+                i += 1
+            }
+            code = code + vtmp + "; })"
+            return new_val("Vec<" + elem + ">", code)
         }
         if k == "tuple" {
             let tn = nkids_len(ast, id)

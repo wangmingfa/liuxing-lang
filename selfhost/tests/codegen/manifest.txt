@@ -43,3 +43,8 @@ tests/core/iter_consumers.lx
 tests/core/iter_nth_last.lx
 tests/core/raise_iter_lazy.lx
 tests/core/raise_iter_consumers.lx
+tests/core/spawn_inline_closure.lx
+tests/core/for_index_bind.lx
+tests/core/for_tuple_binding.lx
+tests/core/map_for.lx
+tests/core/raise_for_iter.lx

@@ -1512,6 +1512,9 @@ impl Sema {
                     if re != "" {
                         self.report_raise(re, span)
                     }
+                    if wrap0 && re != "" {
+                        return "Result<" + rt + "," + re + ">"
+                    }
                     return rt
                 }
                 let mut ai: usize = 0
@@ -1664,6 +1667,29 @@ impl Sema {
                 return "?"
             }
             return self.check_expr(ast, nkid(ast, id, 0), expected)
+        }
+        if k == "array" {
+            let n = nkids_len(ast, id)
+            let mut et = ""
+            if type_head(expected) == "Vec" {
+                let ea = type_args(expected)
+                if ea.len() > 0 {
+                    et = ea[0]
+                }
+            }
+            let mut i: usize = 0
+            while i < n {
+                let want = if et == "" || et == "?" { "" } else { et }
+                let t = self.check_expr(ast, nkid(ast, id, i), want)
+                if (et == "" || et == "?") && t != "?" && t != "" {
+                    et = t
+                }
+                i += 1
+            }
+            if et == "" {
+                et = "?"
+            }
+            return "Vec<" + et + ">"
         }
         if k == "tuple" {
             if ntext(ast, id) == "()" || nkids_len(ast, id) == 0 {
@@ -1836,12 +1862,25 @@ impl Sema {
             let iter_id = if hn > 0 { nkid(ast, hdr, hn - 1) } else { -1 }
             let it_ty = self.check_expr(ast, iter_id, "")
             let item_ty = self.iter_item_type(it_ty, ast, iter_id)
+            let ih = type_head(strip_ref_mut(it_ty))
             self.push_scope()
-            let mut pi: usize = 0
-            while pi + 1 < hn {
-                let pat = nkid(ast, hdr, pi)
-                self.check_pattern(ast, pat, item_ty, true, true)
-                pi += 1
+            if ih == "Map" && hn >= 3 {
+                let ma = type_args(strip_ref_mut(it_ty))
+                let kt = if ma.len() > 0 { ma[0] } else { "?" }
+                let vt = if ma.len() > 1 { ma[1] } else { "?" }
+                self.check_pattern(ast, nkid(ast, hdr, 0), kt, true, true)
+                self.check_pattern(ast, nkid(ast, hdr, 1), vt, true, true)
+            } else {
+                let mut pi: usize = 0
+                while pi + 1 < hn {
+                    let pat = nkid(ast, hdr, pi)
+                    let mut pt = item_ty
+                    if pi == 0 && ih != "Map" && ih != "Set" && hn >= 3 {
+                        pt = "usize"
+                    }
+                    self.check_pattern(ast, pat, pt, true, true)
+                    pi += 1
+                }
             }
             self.loop_types.push("")
             let _ = self.check_block(ast, body)
@@ -2338,6 +2377,7 @@ impl Sema {
             }
             let old_ret = self.fn_ret
             let old_name = self.fn_name
+            let old_raise = self.fn_raise
             let mut cr = "?"
             if type_head(expected) == "fn" {
                 cr = Sema::fn_sig_ret(expected)
@@ -2345,25 +2385,72 @@ impl Sema {
                     cr = "?"
                 }
             }
+            if nkids_len(ast, id) >= 3 {
+                let tid = nkid(ast, id, 2)
+                cr = self.check_type_known(ntext(ast, tid), nspan(ast, tid))
+            }
+            let mut c_raise = old_raise
+            if type_head(expected) == "fn" {
+                let er = Sema::fn_sig_raise(expected)
+                if er != "" {
+                    c_raise = er
+                }
+            }
             self.fn_ret = cr
+            self.fn_raise = c_raise
             self.fn_name = "closure"
             let mut bt = "()"
             if body >= 0 {
                 if nkind(ast, body) == "block" {
                     bt = self.check_block_exp(ast, body, "")
                 } else {
-                    bt = self.check_expr(ast, body, "")
+                    bt = self.check_expr(ast, body, cr)
                 }
             }
             self.fn_ret = old_ret
+            self.fn_raise = old_raise
             self.fn_name = old_name
             self.pop_scope()
-            let mut sig = "fn(" + join_strs(ptypes, ",") + "):" + bt
+            let mut rty = bt
+            if cr != "" && cr != "?" {
+                rty = cr
+            }
+            let mut sig = "fn(" + join_strs(ptypes, ",") + "):" + rty
+            if c_raise != "" {
+                sig = sig + " raise " + c_raise
+            }
             return sig
+        }
+        if k == "spawn" || k == "spawn_blocking" {
+            let inner = nkid(ast, id, 0)
+            let it = self.check_expr(ast, inner, "")
+            let mut rt = "?"
+            if type_head(it) == "fn" {
+                rt = Sema::fn_sig_ret(it)
+                let re = Sema::fn_sig_raise(it)
+                if re != "" {
+                    self.report_raise(re, span)
+                }
+            }
+            return "Task<" + rt + ">"
+        }
+        if k == "task_group" {
+            if nkids_len(ast, id) > 0 {
+                let _ = self.check_block(ast, nkid(ast, id, 0))
+            }
+            return "()"
         }
         if k == "await" {
             let inner = nkid(ast, id, 0)
-            return self.check_expr(ast, inner, expected)
+            let it = self.check_expr(ast, inner, "")
+            if type_head(it) == "Task" {
+                let a = type_args(it)
+                if a.len() > 0 {
+                    return a[0]
+                }
+                return "?"
+            }
+            return it
         }
         if k == "async_block" || k == "move" || k == "unsafe" {
             if nkids_len(ast, id) > 0 {
@@ -2703,7 +2790,7 @@ impl Sema {
             }
             return "()"
         }
-        if k == "while" || k == "if" || k == "match" || k == "block" || k == "loop" || k == "for" || k == "call" || k == "method_call" || k == "literal" || k == "path" || k == "binary" || k == "unary" || k == "field" || k == "index" || k == "slice" || k == "tuple" || k == "paren" || k == "struct_lit" || k == "closure" || k == "cast" || k == "is" || k == "raise" || k == "try" || k == "or" || k == "catch" || k == "range" || k == "await" || k == "move" || k == "unsafe" || k == "async_block" {
+        if k == "while" || k == "if" || k == "match" || k == "block" || k == "loop" || k == "for" || k == "call" || k == "method_call" || k == "literal" || k == "path" || k == "binary" || k == "unary" || k == "field" || k == "index" || k == "slice" || k == "array" || k == "tuple" || k == "paren" || k == "struct_lit" || k == "closure" || k == "cast" || k == "is" || k == "raise" || k == "try" || k == "or" || k == "catch" || k == "range" || k == "await" || k == "move" || k == "unsafe" || k == "async_block" || k == "spawn" || k == "spawn_blocking" || k == "task_group" {
             return self.check_expr(ast, id, "")
         }
         return "()"

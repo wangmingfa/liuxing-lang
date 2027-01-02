@@ -1650,12 +1650,38 @@ impl Parser {
                     if j < self.toks.len() && self.toks[j].kind == "=>" {
                         return true
                     }
+                    if j < self.toks.len() && self.toks[j].kind == ":" {
+                        return true
+                    }
                     return false
                 }
             }
             i += 1
         }
         return false
+    }
+
+    fn parse_array_literal(&mut self): i32 {
+        let start = self.cur_span()
+        self.expect("[", "`[`")
+        let old_allow = self.allow_struct
+        self.allow_struct = true
+        let mut kids: Vec<i32> = Vec::new()
+        while self.cur_kind() != "]" && self.cur_kind() != "eof" {
+            let e = self.parse_expr()
+            if e >= 0 {
+                kids.push(e)
+            }
+            if self.cur_kind() == "," {
+                self.bump()
+                continue
+            }
+            break
+        }
+        self.expect("]", "`]`")
+        self.allow_struct = old_allow
+        let sp = span_merge(start, self.last_span())
+        return self.add("array", "", sp, kids)
     }
 
     fn parse_paren_or_tuple(&mut self): i32 {
@@ -1735,6 +1761,11 @@ impl Parser {
             }
         }
         self.expect(")", "`)`")
+        let mut ret_tid: i32 = -1
+        if self.cur_kind() == ":" {
+            self.bump()
+            ret_tid = self.parse_type()
+        }
         self.expect("=>", "`=>`")
         let mut body: i32 = -1
         if self.cur_kind() == "{" {
@@ -1747,6 +1778,9 @@ impl Parser {
         let mut kids: Vec<i32> = one_id(pint)
         if body >= 0 {
             kids.push(body)
+        }
+        if ret_tid >= 0 {
+            kids.push(ret_tid)
         }
         let sp = span_merge(start, self.last_span())
         return self.add("closure", "", sp, kids)
@@ -1815,6 +1849,9 @@ impl Parser {
         if k == "ident" || k == "self" || k == "@" {
             return self.parse_path_expr()
         }
+        if k == "[" {
+            return self.parse_array_literal()
+        }
         if k == "(" {
             if self.paren_is_closure() {
                 return self.parse_closure_paren()
@@ -1851,6 +1888,26 @@ impl Parser {
             }
             let sp = span_merge(start, self.last_span())
             return self.add("raise", "", sp, kids)
+        }
+        if k == "spawn" || k == "spawn_blocking" {
+            self.bump()
+            let inner = self.parse_expr()
+            let mut kids: Vec<i32> = Vec::new()
+            if inner >= 0 {
+                kids.push(inner)
+            }
+            let sp = span_merge(start, self.last_span())
+            return self.add(k, "", sp, kids)
+        }
+        if k == "task_group" {
+            self.bump()
+            let body = self.parse_block()
+            let mut kids: Vec<i32> = Vec::new()
+            if body >= 0 {
+                kids.push(body)
+            }
+            let sp = span_merge(start, self.last_span())
+            return self.add("task_group", "", sp, kids)
         }
         if k == "move" || k == "unsafe" || k == "async" {
             self.bump()

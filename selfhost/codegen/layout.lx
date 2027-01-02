@@ -149,6 +149,9 @@ pub fn c_type(ty: str): str {
     if head == "Iter" {
         return "lx_iter"
     }
+    if head == "Task" {
+        return "int"
+    }
     return struct_c_name(head)
 }
 
@@ -233,6 +236,9 @@ pub fn c_zero(ty: str): str {
     }
     if head == "Iter" {
         return "((lx_iter){0})"
+    }
+    if head == "Task" {
+        return "0"
     }
     if head == "Result" {
         return "((lx_res){1, NULL, NULL})"
