@@ -5559,6 +5559,9 @@ impl Cg {
                 tail_code = v.code
             } else {
                 out = out + self.gen_stmt(ast, sym, c)
+                if last && (k == "return" || k == "break" || k == "continue") {
+                    tail_ty = "!"
+                }
             }
             i += 1
         }
@@ -5666,6 +5669,35 @@ impl Cg {
                 i += 1
             }
             return res
+        }
+        if k == "pat_struct" {
+            let raw = ntext(ast, pat_id)
+            let head = pattern_head(raw)
+            let mut sty = normalize_type(scrut_ty)
+            if type_head(sty) == "ref" || type_head(sty) == "ptr" {
+                sty = type_inner(sty)
+            }
+            let owner = type_head(sty)
+            let si = find_enum(sym, owner)
+            if si >= 0 {
+                let sd = &sym.structs[si as usize]
+                let vi = find_variant(sd, head)
+                if vi >= 0 {
+                    let vd = &sd.variants[vi as usize]
+                    let mut res = PatRes { cond: "(" + scrut + ").tag == " + to_string(vi as i64), prep: "" }
+                    let mut i: usize = 0
+                    while i < nkids_len(ast, pat_id) && i < vd.fields.len() {
+                        let fd = &vd.fields[i]
+                        let fexpr = "(" + scrut + ").u." + sanitize_name(vd.name) + "." + variant_field_c_name(vd, i)
+                        let inner = self.match_pattern(ast, sym, nkid(ast, pat_id, i), fexpr, fd.ty)
+                        res.cond = res.cond + " && (" + inner.cond + ")"
+                        res.prep = res.prep + inner.prep
+                        i += 1
+                    }
+                    return res
+                }
+            }
+            panic("codegen: unsupported struct pattern " + raw)
         }
         if k == "pat_tuple_variant" {
             let raw = ntext(ast, pat_id)

@@ -958,10 +958,53 @@ impl Sema {
         }
         if k == "pat_struct" {
             let n = nkids_len(ast, pat)
-            let mut i: usize = 0
-            while i < n {
-                self.check_pattern(ast, nkid(ast, pat, i), "?", mutable, bind)
-                i += 1
+            let raw = ntext(ast, pat)
+            let mut cut = raw.len()
+            let mut ci: usize = 0
+            while ci < raw.len() {
+                if raw[ci] == 123u8 || raw[ci] == 32u8 {
+                    cut = ci
+                    break
+                }
+                ci += 1
+            }
+            let headraw = raw[0..cut]
+            let cname = last_seg(headraw)
+            let mut ename = type_head(ty)
+            if headraw.contains("::") {
+                ename = last_seg(before_last_seg(headraw))
+            }
+            let sid = find_struct_in(&self.sym, ename)
+            let mut handled = false
+            if sid >= 0 {
+                let idx = sid as usize
+                if self.sym.structs[idx].is_enum {
+                    let vid = self.find_enum_variant(ename, cname)
+                    if vid >= 0 {
+                        let vi = vid as usize
+                        let flen = self.sym.structs[idx].variants[vi].fields.len()
+                        let args = self.substitute_enum_fields(ename, ty)
+                        let mut i: usize = 0
+                        while i < n {
+                            let mut fty = "?"
+                            if i < flen {
+                                let rawf = self.sym.structs[idx].variants[vi].fields[i].ty
+                                let params = copy_strs(&self.sym.structs[idx].generics)
+                                fty = subst_type(rawf, &params, &args)
+                            }
+                            self.check_pattern(ast, nkid(ast, pat, i), fty, mutable, bind)
+                            i += 1
+                        }
+                        handled = true
+                    }
+                }
+            }
+            if !handled {
+                let mut i: usize = 0
+                while i < n {
+                    self.check_pattern(ast, nkid(ast, pat, i), "?", mutable, bind)
+                    i += 1
+                }
             }
             return
         }
@@ -993,13 +1036,13 @@ impl Sema {
             }
             return ""
         }
-        if k == "pat_bind" || k == "pat_tuple_variant" {
+        if k == "pat_bind" || k == "pat_tuple_variant" || k == "pat_struct" {
             let txt = ntext(ast, pat)
             let mut cut = txt.len()
             let mut i: usize = 0
             while i < txt.len() {
                 let b = txt[i]
-                if b == 40u8 || b == 123u8 {
+                if b == 40u8 || b == 123u8 || b == 32u8 {
                     cut = i
                     break
                 }
@@ -2222,8 +2265,40 @@ impl Sema {
             let base = nkid(ast, id, 0)
             let raw = strip_at(ntext(ast, base))
             let sname = last_seg(raw)
-            let sid = find_struct_in(&self.sym, sname)
+            let sd = find_struct_in(&self.sym, sname)
             let n = nkids_len(ast, id)
+            if raw.contains("::") {
+                let ename = last_seg(before_last_seg(raw))
+                let esid = find_struct_in(&self.sym, ename)
+                if esid >= 0 && self.sym.structs[esid as usize].is_enum {
+                    let vname = last_seg(raw)
+                    let vid = self.find_enum_variant(ename, vname)
+                    if vid >= 0 {
+                        let ei = esid as usize
+                        let vi = vid as usize
+                        let mut i: usize = 1
+                        while i < n {
+                            let fi = nkid(ast, id, i)
+                            if nkind(ast, fi) == "field_init" {
+                                let fname = ntext(ast, fi)
+                                let mut fty = "?"
+                                let mut kf: usize = 0
+                                while kf < self.sym.structs[ei].variants[vi].fields.len() {
+                                    if self.sym.structs[ei].variants[vi].fields[kf].name == fname {
+                                        fty = self.sym.structs[ei].variants[vi].fields[kf].ty
+                                        break
+                                    }
+                                    kf += 1
+                                }
+                                let _ = self.check_expr(ast, nkid(ast, fi, 0), fty)
+                            }
+                            i += 1
+                        }
+                        return ename
+                    }
+                }
+            }
+            let sid = sd
             if sid < 0 {
                 if !self.is_external_type(sname) {
                     let msg = "未知类型 `" + sname + "`"

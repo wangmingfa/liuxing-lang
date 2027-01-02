@@ -48,3 +48,4 @@ tests/core/for_index_bind.lx
 tests/core/for_tuple_binding.lx
 tests/core/map_for.lx
 tests/core/raise_for_iter.lx
+tests/core/match_short.lx

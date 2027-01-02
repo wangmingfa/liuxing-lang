@@ -2236,13 +2236,17 @@ impl Parser {
                         continue
                     }
                     let pfbefore = self.pos
-                    let _f = self.expect_ident("字段名")
+                    let fstart = self.cur_span()
+                    let fname = self.expect_ident("字段名")
                     if self.cur_kind() == ":" {
                         self.bump()
                         let p = self.parse_pattern()
                         if p >= 0 {
                             kids.push(p)
                         }
+                    } else if fname != "" {
+                        let fsp = span_merge(fstart, self.last_span())
+                        kids.push(self.add("pat_bind", fname, fsp, Vec::new()))
                     }
                     if self.cur_kind() == "," {
                         self.bump()
