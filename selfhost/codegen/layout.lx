@@ -127,9 +127,17 @@ pub fn c_type(ty: str): str {
     if head == "fn" || head == "dyn" || head == "impl" {
         return "void *"
     }
-    let args = type_head(n)
-    if args == "Option" || args == "Result" || args == "Vec" {
-        return "void *"
+    if head == "Option" {
+        return "lx_opt"
+    }
+    if head == "Result" {
+        return "lx_res"
+    }
+    if head == "Vec" {
+        return "lx_vec"
+    }
+    if head == "Map" {
+        return "lx_map"
     }
     return struct_c_name(head)
 }
@@ -207,6 +215,18 @@ pub fn c_zero(ty: str): str {
         return "\"\""
     }
     let head = type_head(n)
+    if head == "Vec" {
+        return "((lx_vec){NULL, 0, 0, 0})"
+    }
+    if head == "Option" {
+        return "((lx_opt){1, NULL})"
+    }
+    if head == "Result" {
+        return "((lx_res){1, NULL, NULL})"
+    }
+    if head == "Map" {
+        return "lx_map_new(8, 8, 0)"
+    }
     if head == "ref" || head == "ptr" {
         return "NULL"
     }
@@ -219,7 +239,7 @@ pub fn c_zero(ty: str): str {
     if head == "tuple" || head == "fn" || head == "dyn" || head == "impl" {
         return "NULL"
     }
-    if head == "Option" || head == "Result" || head == "Vec" || head == "array" || head == "slice" {
+    if head == "array" || head == "slice" {
         return "NULL"
     }
     return "(" + struct_c_name(head) + "){0}"

@@ -1,0 +1,87 @@
+// M4 阶段二冒烟：容器、枚举/匹配、错误路径、defer/errdefer、字符与 Map。
+enum Color {
+    Red,
+    Custom(i32),
+    Rgb(i32, i32, i32),
+}
+
+fn half(x: i32): i32? {
+    if x % 2 == 0 {
+        Some(x / 2)
+    } else {
+        None
+    }
+}
+
+fn calc(x: i32): i32? {
+    let a = half(x)?
+    let b = half(a)?
+    Some(a + b)
+}
+
+fn fail(): i32 raise str {
+    raise "boom"
+}
+
+fn work(): i32 raise str {
+    defer println("defer")
+    errdefer println("errdefer")
+    let v = fail()
+    v
+}
+
+fn main() {
+    let mut v: Vec<i32> = Vec::new()
+    v.push(10)
+    v.push(20)
+    v.push(30)
+    let mut total = 0
+    for x in v {
+        total += x
+    }
+    println(total)
+    println(v.len())
+    println((v.first() or -1))
+    println((v.last() or -1))
+    println(v.contains(20))
+    let slice = v[1..3]
+    println(slice[0])
+    let p = v.pop()
+    match p {
+        Some(x) => { println(x) }
+        None => { println(-1) }
+    }
+    println(v.len())
+
+    let a: i32? = Some(42)
+    match a {
+        Some(x) => { println(x) }
+        None => { println(-1) }
+    }
+    let b: i32? = None
+    println(b.unwrap_or(7))
+    println(calc(8) or { -1 })
+    println(calc(6) or { -1 })
+
+    let c = Color::Custom(9)
+    match c {
+        Color::Red => { println(1) }
+        Color::Custom(x) => { println(x) }
+        Color::Rgb(r0, g0, b0) => { println(r0 + g0 + b0) }
+    }
+
+    println(work() or { -5 })
+
+    let mut m: Map<str, i32> = Map::new()
+    m.insert("a", 1)
+    m.insert("b", 2)
+    println(m.get_or("a", 0))
+    println(m.get_or("z", 9))
+    println(m.contains_key("b"))
+    println(m.remove("b"))
+    println(m.len())
+
+    println('a'.is_ascii_alphabetic())
+    println(('f'.to_digit(16) or 99))
+    println('Z'.to_ascii_lower())
+}

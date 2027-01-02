@@ -6,3 +6,4 @@ tests/core/float_mod.lx
 tests/core/unit_let_call.lx
 tests/core/raise_unit_tail.lx
 selfhost/tests/codegen/bootstrap_smoke.lx
+selfhost/tests/codegen/phase2_smoke.lx
