@@ -5,7 +5,7 @@
 
 **硬规则见 [`AGENTS.md`](../AGENTS.md) 的「任务认领：别做别人已经在做的事」，这里只放清单和格式。**
 
-**当前 main**：`201fe82c`（2027-01-02 迁移前核对；以 `git rev-parse --short origin/main` 为准）。`git status --short` 0 行。
+**当前 main**：`503c7987`（2027-01-02 核对；以 `git rev-parse --short origin/main` 为准）。`git status --short` 0 行。
 - 仓库已拆分为 `liuxing-lang`、`lxui`、`linc`、`lxpf` 四个独立仓库；Linc 的任务看板在 `wangmingfa/linc` 的 `.agents/TASKS.md`，主仓只维护语言/编译器/核心库以及跨仓的 lxpf/lxui 任务。
 - 开工前以 `git worktree list`、`git branch -r --no-merged origin/main` 和 `git log` 为准；历史 worktree 若已并入 main 可随时清理。
 - 门禁分两级：本地改完源码跑「3 分钟快检」`bash scripts/check-quick.sh <分组或套件>`（只改文档/规则用 `--only-checks`），全量六条交给 GitHub CI。
@@ -34,6 +34,14 @@
 **规模口径**：小 ≈ 半天内、只动一两个函数；中 ≈ 一天、跨 sema+codegen；大 ≈ 要多轮 + 设计稿。
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
+| P1 | 自举 M0 基线与公共契约：写自举设计稿与 Bootstrap LX 子集清单；冻结 stage0 基线；抽共享 C runtime/ABI 与内置签名表；建 `scripts/selfhost-check.sh` 骨架 | 大 | `docs/design/流星语言自举设计-v1.md`、`runtime/`、`crates/lx/src/codegen.rs`、`crates/lx/src/sema.rs`、`scripts/selfhost-check.sh` | 01-02 设计讨论新增；先抽公共 runtime/ABI 避免双编译器漂移；验收：stage0 改用共享 runtime 后现有测试全绿，设计稿与子集清单入库 |
+| P1 | 自举 M1 垂直切片：`selfhost/` 最小编译器把 `hello.lx` 生成 C 并经 `cc` 产出可执行文件；打通最小 `lx.toml`、driver、文件/进程调用 | 大 | `selfhost/`、`selfhost/lx.toml`、`selfhost/main.lx`、`crates/lx/src/codegen.rs` | 先证明端到端链路，不做缓存/多包/FFI；验收：stage0 能构建自举编译器，生成程序输出正确 |
+| P1 | 自举 M2 前端：lexer/parser/AST/source span/诊断收集，覆盖 Bootstrap LX 子集；用 `core/*.lx` 与 `selfhost/**/*.lx` 做语料 | 大 | `selfhost/lexer.lx`、`selfhost/parser.lx`、`selfhost/ast.lx`、`selfhost/source.lx` | 验收：正例全部可解析，错误用例的诊断码与 stage0 对齐 |
+| P1 | 自举 M3 语义分析与降级：模块/名字解析、类型与布局、模式匹配、错误路径、实际用到的泛型/trait、lowering；建语义负例差分 | 大 | `selfhost/resolve.lx`、`selfhost/types.lx`、`selfhost/sema/`、`selfhost/lower.lx` | 验收：正例与负例的退出码/诊断码与 stage0 一致 |
+| P1 | 自举 M4 C 代码生成：按共享 runtime ABI 输出 struct/enum/闭包/异常/GC 根/str/容器/defer 等；复用现有 runtime | 大 | `selfhost/codegen/c.lx`、`selfhost/codegen/layout.lx`、`runtime/` | 验收：Bootstrap LX 子集对应的 `tests/core` 用自举编译器编译后输出快照一致 |
+| P1 | 自举 M5 自举闭环：stage0→stage1→stage2→stage3；`scripts/selfhost-check.sh` 跑固定点比较；记录编译耗时/二进制大小/内存基线 | 大 | `scripts/selfhost-check.sh`、`.github/workflows/`、`selfhost/`、`tests/` | 验收：stage2/stage3 生成的 C 输出一致，stage2 测试全绿，固定点门禁可重复运行 |
+| P1 | 自举 M6 切换默认：CI 接入分层自举门禁（PR 快检 / main 夜间 / release）；release 由自举产物构建；冻结 Rust stage0 为引导种子 | 大 | `.github/workflows/`、`scripts/selfhost-check.sh`、`lx.sh`、`README.md` | 验收：release 包安装的 `lx` 能编译自身与测试集；Rust 编译器仅保留引导/兜底用途，不 force push |
+| P3 | 自举 M7 周边能力迁 LX：在多包/依赖/锁文件/FFI/bundle/fmt/LSP/docgen/du/dev/缓存/增量/跨平台等完整对齐后，逐项替换 Rust 周边工具 | 大 | `selfhost/`、`crates/lx/`、`crates/lx-bundle/`、`docs/design/流星语言自举设计-v1.md` | 不阻塞 M5/M6；按真实替换需求分批推进；验收：每迁一项都有与 Rust 版对照的回归，最终移除 Rust 编译器依赖 |
 | P2 | lxpf Linux/Windows 平台实现（GTK/Cairo 与 Win32/DirectWrite）：`packages/lxpf/ffi/platform.c` 非 `__APPLE__` 分支目前为 stub，需补齐窗口/事件/剪贴板/字体度量与光栅化等平台实现（本机仅 macOS，标记待办不做） | 大 | `packages/lxpf/ffi/platform.c`、`packages/lxpf/*.lx`、`packages/lxpf/lx.toml` | 12-22 用户指示：非 macOS 平台实现标记为待办任务、本机不做；验收：Linux/Windows 上 `lxpf` 平台 API 与 macOS 行为一致、对应测试通过 |
 | P2 | Windows `lxpf_window_e2e_presents_lxui_frame` 失败（platform ffi） | 中 | `packages/lxpf/ffi/platform.c` | 12-27 用户明确 platform ffi 先不用管；暂缓，待后续 Win32 平台层实机处理 |
 | P3 | 网络剩余缺口（L2 async socket、取消联动与 `quiesce`、异步 DNS resolver、`AsyncTcpListener`、`core::http_async`、事件驱动 poller、TLS 客户端/服务端与 mTLS 阶段 1、HTTP/2 多路复用与连接池、HTTP/1.1 keep-alive 与连接池、socket 选项、UDP `UdpSocket`/`AsyncUdpSocket`、Unix domain socket `UnixStream`/`UnixListener`/`AsyncUnixStream`/`AsyncUnixListener`、Unix `SOCK_DGRAM` `UnixDatagram`/`AsyncUnixDatagram`、TLS over Unix socket、HTTP over Unix socket 与 HTTP/2 over Unix socket、Unix 抽象命名空间（Linux `@name`）、Unix socket 凭据（`peer_credentials` + Linux 同步/异步 `SCM_CREDENTIALS`）均已落地，见已完成）：Windows AF_UNIX | 中 | `core/net.lx`、`core/http_async.lx`、`crates/lx/src/codegen.rs`、`docs/design/流星语言系统接口分层设计-v2.md`、`docs/design/流星语言TLS服务端与mTLS设计-v1.md`、`docs/design/流星语言网络UDP与UnixSocket设计-v1.md`、`docs/design/流星语言UDP组播广播设计-v1.md` | 12-21 TLS 服务端/mTLS 阶段 1、阶段 2a（ALPN/对端信息）、HTTPS 服务端阶段 2b（`core::http_server`）、UDP 组播/广播与 Unix 抽象命名空间已归档；验收沿用设计 v2 §6.2/§6.3、TLS 设计 v1 与 UDP/Unix 设计 v1 剩余边界 |
@@ -45,6 +53,7 @@
 | P3 | 闭包捕获的逃逸分析确定性析构（消除 `W0111` 根因）：仅当捕获环境确认不逃逸出当前生命周期时在作用域退出执行 `drop`，而非一律提升托管堆只回收存储 | 大 | `crates/lx/src/sema.rs`、`crates/lx/src/codegen.rs`、`docs/tutorial/18.runtime.md`、`docs/design/SPEC-CORE.md` | 12-27 对账补登：PROGRESS 已知限制 26 写「按逃逸分析在捕获单元上析构排在后续」，现 `sema.rs` 对一切捕获提升托管堆单元并报 `W0111`。涉嵌套闭包捕获与 GC 根生命周期，认领前先出小设计稿钉死逃逸判据，宁可保守漏析构也不能提前析构。验收：不逃逸捕获在作用域退出精确析构一次、逃逸捕获仍安全由 GC 托管、既有 `W0111`/drop 测试按新口径更新 |
 | P3 | 多 trait object 同名方法显式消歧：`&dyn A + B` 等多 trait object 两个成员声明同名方法时提供显式选择语法（或明确推荐先转成员 trait object 的路径）；当前调用报 `LX0262`，可先用 upcast/单 trait 设计绕开，优先级较低 | 小 | `crates/lx/src/sema.rs`、`crates/lx/src/codegen.rs`、`tests/core/`、`docs/tutorial/12.traits.md`、`docs/design/SPEC-CORE.md` | 12-30 讨论登记：触发频率低且有绕行写法，不适合优先投入；验收：显式限定调用的语法/诊断一致、成员方法分派与父 trait 提升不回归、文档与 `22.reference.md`/SPEC 同步 |
 
+> 01-02 自举路线（M0–M7）已登记，M0/M1 先行；语言层仍有并行缺口时优先保证自举基线不被新特性破坏。
 > 12-31 语言成熟度盘点后的排期建议：优先推进 ① 错误路径 `T raise E` 剩余位置收口、② 泛型 `async fn` / 泛型 impl async 方法、③ 首批标准库独立包（regex → CSV/哈希）与 `lxpkg` 按真实需求增量；Windows 运行时/GC 细化/NLL 收紧等按实际平台目标或性能/误报样本触发，语法糖与多 trait object 同名消歧暂不优先。
 > 12-24 拍板：FFI v1 剩余边界不主动排期（§3 已拍板不放开；§1 均为缺 ABI/生命周期契约的缺口，有适配层绕行，按具体绑定需求再出设计稿），从待认领池移除；清单保留在 `docs/design/流星语言FFI剩余边界-v1.md`。
 > 12-24 拍板：DSL `Fn`/`Type::new` 目标属性 spread 不做（语言层无字段反射，展开期无法校验 `base` 字段；设计稿 §11.1 已记为设计边界），从待认领池移除。
