@@ -13,3 +13,10 @@ tests/core/vec_more.lx
 tests/core/str_common.lx
 tests/core/map_subscript.lx
 tests/core/isize_usize_impl.lx
+tests/core/map_get_mut.lx
+tests/core/vec_drain.lx
+tests/core/loop_match_break.lx
+tests/core/map_field.lx
+tests/core/set_ops.lx
+tests/core/wallclock_core.lx
+tests/core/path_core.lx

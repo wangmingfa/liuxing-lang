@@ -2,6 +2,7 @@
 use @types::normalize_type;
 use @types::type_head;
 use @types::type_inner;
+use @types::type_args;
 use @types::is_int_name;
 use @types::is_float_name;
 
@@ -136,7 +137,7 @@ pub fn c_type(ty: str): str {
     if head == "Vec" {
         return "lx_vec"
     }
-    if head == "Map" {
+    if head == "Map" || head == "Set" {
         return "lx_map"
     }
     return struct_c_name(head)
@@ -226,6 +227,18 @@ pub fn c_zero(ty: str): str {
     }
     if head == "Map" {
         return "lx_map_new(8, 8, 0)"
+    }
+    if head == "Set" {
+        let mut kt = "str"
+        let args = type_args(n)
+        if args.len() > 0 {
+            kt = normalize_type(args[0])
+        }
+        let mut ks = "0"
+        if kt == "str" {
+            ks = "1"
+        }
+        return "lx_map_new(sizeof(" + c_type(kt) + "), sizeof(int), " + ks + ")"
     }
     if head == "ref" || head == "ptr" {
         return "NULL"
