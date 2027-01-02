@@ -34,7 +34,6 @@
 **规模口径**：小 ≈ 半天内、只动一两个函数；中 ≈ 一天、跨 sema+codegen；大 ≈ 要多轮 + 设计稿。
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
-| P1 | 自举 M0 基线与公共契约：写自举设计稿与 Bootstrap LX 子集清单；冻结 stage0 基线；抽共享 C runtime/ABI 与内置签名表；建 `scripts/selfhost-check.sh` 骨架 | 大 | `docs/design/流星语言自举设计-v1.md`、`runtime/`、`crates/lx/src/codegen.rs`、`crates/lx/src/sema.rs`、`scripts/selfhost-check.sh` | 01-02 设计讨论新增；先抽公共 runtime/ABI 避免双编译器漂移；验收：stage0 改用共享 runtime 后现有测试全绿，设计稿与子集清单入库 |
 | P1 | 自举 M1 垂直切片：`selfhost/` 最小编译器把 `hello.lx` 生成 C 并经 `cc` 产出可执行文件；打通最小 `lx.toml`、driver、文件/进程调用 | 大 | `selfhost/`、`selfhost/lx.toml`、`selfhost/main.lx`、`crates/lx/src/codegen.rs` | 先证明端到端链路，不做缓存/多包/FFI；验收：stage0 能构建自举编译器，生成程序输出正确 |
 | P1 | 自举 M2 前端：lexer/parser/AST/source span/诊断收集，覆盖 Bootstrap LX 子集；用 `core/*.lx` 与 `selfhost/**/*.lx` 做语料 | 大 | `selfhost/lexer.lx`、`selfhost/parser.lx`、`selfhost/ast.lx`、`selfhost/source.lx` | 验收：正例全部可解析，错误用例的诊断码与 stage0 对齐 |
 | P1 | 自举 M3 语义分析与降级：模块/名字解析、类型与布局、模式匹配、错误路径、实际用到的泛型/trait、lowering；建语义负例差分 | 大 | `selfhost/resolve.lx`、`selfhost/types.lx`、`selfhost/sema/`、`selfhost/lower.lx` | 验收：正例与负例的退出码/诊断码与 stage0 一致 |
@@ -91,6 +90,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| 自举 M0 基线与公共契约：落地自举设计稿与 Bootstrap LX 子集清单（含内置面契约）；冻结 stage0 `v0.1.1`（`selfhost/stage0.lock`）；从 stage0 导出共享 `runtime/lx_rt.{h,c}` 并加 `scripts/sync-selfhost-runtime.sh` 漂移检查；新增 `scripts/selfhost-check.sh` 骨架（stage0 冒烟 + runtime 漂移 + 后续 stage 入口） | wangmingfa | `feat/selfhost-m0` | 01-02 | 本提交 |
 | 版本元数据命令行覆盖：允许 `-D PKG_VERSION=...` / `--define` 与 `LX_DEFINE_PKG_VERSION`（及 `PKG_NAME`）覆盖入口包的 `LX_PKG_VERSION` / `LX_PKG_NAME` 与入口 `{ pkg = "version" / "name" }` 规则，值恒按 `str`、不要求 semver、可补缺失 `[package] version`；只作用于 `pkgs[0]`，依赖包保持各自 `lx.toml` 版本且不影响依赖校验/锁文件；`OS`/`ARCH`/`TARGET` 仍禁止覆盖；新增 `pkg_version_override` 集成测试 2 例（含 CLI/环境优先级、缓存失效、数字 tag、缺 version 覆盖），同步教程 3.5.1/24.build/附录/SPEC v1.60/参考手册/README/USAGE | wangmingfa | `feat/pkg-version-override` | 12-31 | 本提交 |
 | 编译期变量按目标系统区分：新增内置 `LX_OS`/`LX_ARCH`/`LX_TARGET`（目标 `--target` > `LX_TARGET` > 宿主，`lx build`/`run`/`check` 支持 `--target`，别名 darwin/osx→macos、win/win32→windows），清单新增 `[consts.<os>]` 子表命中目标 OS 时覆盖/补充基础 `[consts]`，优先级 `-D` > 环境 > `[consts.<os>]` > `[consts]`，只在其它 OS 定义且无默认值引用报 `LX0292` 并提示所在小节/当前系统；目标纳入 PackageGraph 与缓存键；新增 `consts_target` 集成测试 3 例，同步教程 3.5.1/24.build/附录/SPEC v1.59/参考手册/README/USAGE | wangmingfa | `feat/const-os-target` | 12-31 | 本提交 |
 | 编译期变量通用化：新增内置 `LX_PKG_NAME`，任意 `LX_<KEY>` 可由 `lx.toml [consts]` 声明（字符串/i64/bool 或 `env`/`git`/`date`/`pkg` 规则 + env/git `default`），并可由 `-D KEY=VALUE`（build/run/check/test/bench）与环境 `LX_DEFINE_<KEY>` 全局覆盖（`-D` > 环境 > `[consts]`，内置不可覆盖）；只注入被引用变量、规则引用时求值，缺值 `LX0292`、清单非法 `LX0278`；检查缓存键改用展开后源码，代码生成/测试缓存同步失效；新增 `compile_consts` 集成测试 4 例，同步教程 3.5.1/24.build/附录/SPEC v1.58/参考手册/README/USAGE | wangmingfa | `feat/compile-time-consts` | 12-31 | 本提交 |

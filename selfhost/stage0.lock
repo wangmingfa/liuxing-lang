@@ -1,0 +1,6 @@
+# 流星语言自举引导种子（stage0）冻结基线。
+# 修改本文件必须同步更新 docs/design/流星语言自举设计-v1.md 的基线记录。
+tag = "v0.1.1"
+version = "0.1.1"
+commit = "3e412b2e8b867a29c67babdb2029c75718334c8a"
+source = "Rust 版 lx（crates/lx）"
