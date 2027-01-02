@@ -1,5 +1,7 @@
 // 自举 M4：基于 M2 AST 与 M3 符号表生成 C99。
 use @ast::Ast;
+use @lexer::lex as lex_src;
+use @parser::parse as parse_src;
 use @sema::SemaResult;
 use @sema::analyze as sema_analyze;
 use @resolve::Symbols;
@@ -479,7 +481,7 @@ fn looks_float(body: str, suf: str): bool {
     return false
 }
 
-fn gen_literal(text: str): Val {
+fn gen_literal(text: str, exp: str): Val {
     if text == "true" || text == "false" {
         return new_val("bool", text)
     }
@@ -502,19 +504,49 @@ fn gen_literal(text: str): Val {
         if !body.contains(".") && !body.contains("e") && !body.contains("E") {
             body = body + ".0"
         }
-        let ty = if suf == "f32" {
-            "f32"
-        } else {
-            "f64"
+        let mut ty = "f64"
+        if suf == "f32" || (suf == "" && exp == "f32") {
+            ty = "f32"
+        } else if suf == "f64" || (suf == "" && exp == "f64") {
+            ty = "f64"
         }
         return new_val(ty, "((" + c_type(ty) + ")(" + body + "))")
     }
-    let ty = if suf == "usize" || suf == "isize" || suf == "u64" || suf == "i64" || suf == "u32" || suf == "i32" || suf == "u16" || suf == "i16" || suf == "u8" || suf == "i8" {
-        suf
-    } else {
-        "i32"
+    let mut ty = "i32"
+    if suf == "usize" || suf == "isize" || suf == "u64" || suf == "i64" || suf == "u32" || suf == "i32" || suf == "u16" || suf == "i16" || suf == "u8" || suf == "i8" {
+        ty = suf
+    } else if suf == "" && is_int_name(normalize_type(exp)) {
+        ty = normalize_type(exp)
     }
     return new_val(ty, "((" + c_type(ty) + ")(" + body + "))")
+}
+
+fn c_string_lit_raw(s: str): str {
+    let mut out = "\""
+    let mut i: usize = 0
+    while i < s.len() {
+        let b = s[i]
+        if b == 92u8 {
+            if i + 1 < s.len() {
+                out = out + s[i..i + 2]
+                i += 2
+                continue
+            }
+            out = out + "\\\\"
+        } else if b == 34u8 {
+            out = out + "\\\""
+        } else if b == 10u8 {
+            out = out + "\\n"
+        } else if b == 13u8 {
+            out = out + "\\r"
+        } else if b == 9u8 {
+            out = out + "\\t"
+        } else {
+            out = out + s[i..i + 1]
+        }
+        i += 1
+    }
+    return out + "\""
 }
 
 fn const_val(sym: &Symbols, ci: usize): Val {
@@ -778,6 +810,58 @@ fn gen_helpers(): str {
     s = s + "    return out;\n"
     s = s + "}\n"
     s = s + "\n"
+    s = s + "static lx_opt lx_vec_get_mut(lx_vec *v, int64_t i) {\n"
+    s = s + "    lx_opt r;\n"
+    s = s + "    if (i < 0 || i >= v->len) { r.tag = 1; r.ptr = NULL; return r; }\n"
+    s = s + "    void *p = (char *)v->data + (size_t)i * v->esz;\n"
+    s = s + "    r.tag = 0; r.ptr = lx_sh_box_copy(&p, sizeof(void *));\n"
+    s = s + "    return r;\n"
+    s = s + "}\n"
+    s = s + "static void lx_vec_swap(lx_vec *v, int64_t i, int64_t j) {\n"
+    s = s + "    if (i < 0 || j < 0 || i >= v->len || j >= v->len) return;\n"
+    s = s + "    char *a = (char *)v->data + (size_t)i * v->esz;\n"
+    s = s + "    char *b = (char *)v->data + (size_t)j * v->esz;\n"
+    s = s + "    for (size_t k = 0; k < v->esz; k++) { char t = a[k]; a[k] = b[k]; b[k] = t; }\n"
+    s = s + "}\n"
+    s = s + "static void lx_vec_reverse(lx_vec *v) {\n"
+    s = s + "    int64_t i = 0, j = v->len - 1;\n"
+    s = s + "    while (i < j) { lx_vec_swap(v, i, j); i++; j--; }\n"
+    s = s + "}\n"
+    s = s + "static void lx_vec_extend(lx_vec *v, const lx_vec *o) {\n"
+    s = s + "    if (o->len <= 0) return;\n"
+    s = s + "    if (v == o) { int64_t n = v->len; lx_vec_reserve(v, n * 2); memcpy((char *)v->data + (size_t)n * v->esz, v->data, (size_t)n * v->esz); v->len = n * 2; return; }\n"
+    s = s + "    lx_vec_reserve(v, v->len + o->len);\n"
+    s = s + "    memcpy((char *)v->data + (size_t)v->len * v->esz, o->data, (size_t)o->len * o->esz);\n"
+    s = s + "    v->len += o->len;\n"
+    s = s + "}\n"
+    s = s + "static int lx_vec_elem_eq(const void *a, const void *b, size_t esz, int is_str) {\n"
+    s = s + "    if (is_str) { const char *sa = *(const char * const *)a; const char *sb = *(const char * const *)b; return strcmp(sa, sb) == 0; }\n"
+    s = s + "    return memcmp(a, b, esz) == 0;\n"
+    s = s + "}\n"
+    s = s + "static void lx_vec_dedup(lx_vec *v, int is_str) {\n"
+    s = s + "    if (v->len <= 1) return;\n"
+    s = s + "    int64_t w = 1;\n"
+    s = s + "    for (int64_t i = 1; i < v->len; i++) {\n"
+    s = s + "        char *cur = (char *)v->data + (size_t)i * v->esz;\n"
+    s = s + "        char *last = (char *)v->data + (size_t)(w - 1) * v->esz;\n"
+    s = s + "        if (!lx_vec_elem_eq(cur, last, v->esz, is_str)) {\n"
+    s = s + "            if (i != w) memcpy((char *)v->data + (size_t)w * v->esz, cur, v->esz);\n"
+    s = s + "            w++;\n"
+    s = s + "        }\n"
+    s = s + "    }\n"
+    s = s + "    v->len = w;\n"
+    s = s + "}\n"
+    s = s + "static const char *lx_vec_join(const lx_vec *v, const char *sep) {\n"
+    s = s + "    size_t sl = strlen(sep), total = 1;\n"
+    s = s + "    for (int64_t i = 0; i < v->len; i++) { const char *x = *(const char * const *)((const char *)v->data + (size_t)i * v->esz); total += strlen(x); if (i + 1 < v->len) total += sl; }\n"
+    s = s + "    char *out = (char *)malloc(total);\n"
+    s = s + "    if (!out) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n"
+    s = s + "    size_t k = 0;\n"
+    s = s + "    for (int64_t i = 0; i < v->len; i++) { const char *x = *(const char * const *)((const char *)v->data + (size_t)i * v->esz); size_t xl = strlen(x); memcpy(out + k, x, xl); k += xl; if (i + 1 < v->len) { memcpy(out + k, sep, sl); k += sl; } }\n"
+    s = s + "    out[k] = 0;\n"
+    s = s + "    return out;\n"
+    s = s + "}\n"
+    s = s + "\n"
     s = s + "static lx_map lx_map_new(size_t ks, size_t vs, int kstr) {\n"
     s = s + "    lx_map m; m.keys = lx_vec_new(ks); m.vals = lx_vec_new(vs); m.ksz = ks; m.vsz = vs; m.kstr = kstr; return m;\n"
     s = s + "}\n"
@@ -914,6 +998,142 @@ fn gen_helpers(): str {
     s = s + "    return out;\n"
     s = s + "}\n"
     s = s + "\n"
+    s = s + "static const char *lx_str_replace_n(const char *s, const char *from, const char *to, int64_t limit) {\n"
+    s = s + "    size_t fl = strlen(from), tl = strlen(to), sl = strlen(s);\n"
+    s = s + "    if (limit <= 0 || fl == 0) return s;\n"
+    s = s + "    int64_t cnt = 0; const char *cur = s; const char *hit;\n"
+    s = s + "    while (cnt < limit && (hit = strstr(cur, from)) != NULL) { cnt++; cur = hit + fl; }\n"
+    s = s + "    if (cnt == 0) return s;\n"
+    s = s + "    size_t outlen = sl;\n"
+    s = s + "    if (tl >= fl) outlen += (size_t)cnt * (tl - fl); else outlen -= (size_t)cnt * (fl - tl);\n"
+    s = s + "    char *out = (char *)malloc(outlen + 1);\n"
+    s = s + "    if (!out) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n"
+    s = s + "    cur = s; char *w = out; int64_t left = cnt;\n"
+    s = s + "    while (left > 0 && (hit = strstr(cur, from)) != NULL) {\n"
+    s = s + "        size_t pre = (size_t)(hit - cur); memcpy(w, cur, pre); w += pre;\n"
+    s = s + "        memcpy(w, to, tl); w += tl; cur = hit + fl; left--;\n"
+    s = s + "    }\n"
+    s = s + "    size_t tail = strlen(cur); memcpy(w, cur, tail); w += tail; *w = 0;\n"
+    s = s + "    return out;\n"
+    s = s + "}\n"
+    s = s + "static int lx_utf8_put(char *out, uint32_t cp) {\n"
+    s = s + "    if (cp < 0x80u) { out[0] = (char)cp; return 1; }\n"
+    s = s + "    if (cp < 0x800u) { out[0] = (char)(0xC0u | (cp >> 6)); out[1] = (char)(0x80u | (cp & 0x3Fu)); return 2; }\n"
+    s = s + "    if (cp < 0x10000u) { out[0] = (char)(0xE0u | (cp >> 12)); out[1] = (char)(0x80u | ((cp >> 6) & 0x3Fu)); out[2] = (char)(0x80u | (cp & 0x3Fu)); return 3; }\n"
+    s = s + "    out[0] = (char)(0xF0u | (cp >> 18)); out[1] = (char)(0x80u | ((cp >> 12) & 0x3Fu)); out[2] = (char)(0x80u | ((cp >> 6) & 0x3Fu)); out[3] = (char)(0x80u | (cp & 0x3Fu)); return 4;\n"
+    s = s + "}\n"
+    s = s + "static int64_t lx_utf8_count(const char *s) {\n"
+    s = s + "    int64_t n = 0; size_t i = 0, len = strlen(s);\n"
+    s = s + "    while (i < len) { if (((unsigned char)s[i] & 0xC0u) != 0x80u) n++; i++; }\n"
+    s = s + "    return n;\n"
+    s = s + "}\n"
+    s = s + "static const char *lx_str_pad(const char *s, int64_t width, uint32_t ch, int left) {\n"
+    s = s + "    int64_t cur = lx_utf8_count(s);\n"
+    s = s + "    if (cur >= width) return s;\n"
+    s = s + "    char enc[4]; int en = lx_utf8_put(enc, ch);\n"
+    s = s + "    size_t sl = strlen(s), need = (size_t)(width - cur);\n"
+    s = s + "    char *out = (char *)malloc(sl + need * (size_t)en + 1);\n"
+    s = s + "    if (!out) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n"
+    s = s + "    char *w = out;\n"
+    s = s + "    if (left) { for (size_t i = 0; i < need; i++) { memcpy(w, enc, (size_t)en); w += en; } memcpy(w, s, sl); w += sl; }\n"
+    s = s + "    else { memcpy(w, s, sl); w += sl; for (size_t i = 0; i < need; i++) { memcpy(w, enc, (size_t)en); w += en; } }\n"
+    s = s + "    *w = 0;\n"
+    s = s + "    return out;\n"
+    s = s + "}\n"
+    s = s + "static lx_vec lx_str_split_terminator(const char *s, const char *sep) {\n"
+    s = s + "    lx_vec out = lx_str_split(s, sep);\n"
+    s = s + "    while (out.len > 0) {\n"
+    s = s + "        const char *last = *(const char * const *)((char *)out.data + (size_t)(out.len - 1) * out.esz);\n"
+    s = s + "        if (strlen(last) != 0) break;\n"
+    s = s + "        out.len--;\n"
+    s = s + "    }\n"
+    s = s + "    return out;\n"
+    s = s + "}\n"
+    s = s + "static int lx_str_parse_uint(const char *s, uint64_t maxv, uint64_t *out) {\n"
+    s = s + "    if (!s || !*s) return 0;\n"
+    s = s + "    size_t i = 0;\n"
+    s = s + "    if (s[0] == '+') i = 1;\n"
+    s = s + "    if (s[i] == 0) return 0;\n"
+    s = s + "    uint64_t v = 0;\n"
+    s = s + "    for (; s[i]; i++) {\n"
+    s = s + "        char c = s[i];\n"
+    s = s + "        if (c < '0' || c > '9') return 0;\n"
+    s = s + "        uint64_t d = (uint64_t)(c - '0');\n"
+    s = s + "        if (v > (maxv - d) / 10u) return 0;\n"
+    s = s + "        v = v * 10u + d;\n"
+    s = s + "    }\n"
+    s = s + "    *out = v;\n"
+    s = s + "    return 1;\n"
+    s = s + "}\n"
+    s = s + "static int lx_str_parse_f64(const char *s, double *out) {\n"
+    s = s + "    if (!s || !*s) return 0;\n"
+    s = s + "    if (s[0] == ' ' || s[0] == '\\t' || s[0] == '\\n' || s[0] == '\\r') return 0;\n"
+    s = s + "    char *end = NULL; errno = 0;\n"
+    s = s + "    double v = strtod(s, &end);\n"
+    s = s + "    if (end == s || *end != 0) return 0;\n"
+    s = s + "    *out = v;\n"
+    s = s + "    return 1;\n"
+    s = s + "}\n"
+    s = s + "static int lx_str_parse_hex(const char *s, uint64_t *out) {\n"
+    s = s + "    if (!s || !*s) return 0;\n"
+    s = s + "    size_t i = 0;\n"
+    s = s + "    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) i = 2;\n"
+    s = s + "    if (s[i] == 0) return 0;\n"
+    s = s + "    uint64_t v = 0;\n"
+    s = s + "    for (; s[i]; i++) {\n"
+    s = s + "        char c = s[i]; int d;\n"
+    s = s + "        if (c >= '0' && c <= '9') d = c - '0';\n"
+    s = s + "        else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;\n"
+    s = s + "        else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;\n"
+    s = s + "        else return 0;\n"
+    s = s + "        if (v > (18446744073709551615ULL - (uint64_t)d) / 16u) return 0;\n"
+    s = s + "        v = v * 16u + (uint64_t)d;\n"
+    s = s + "    }\n"
+    s = s + "    *out = v;\n"
+    s = s + "    return 1;\n"
+    s = s + "}\n"
+    s = s + "static int lx_utf8_valid(const unsigned char *s, size_t n) {\n"
+    s = s + "    size_t i = 0;\n"
+    s = s + "    while (i < n) {\n"
+    s = s + "        unsigned char b0 = s[i];\n"
+    s = s + "        if (b0 < 0x80u) { i++; continue; }\n"
+    s = s + "        if (b0 >= 0xC2u && b0 <= 0xDFu) {\n"
+    s = s + "            if (i + 1 >= n || (s[i+1] & 0xC0u) != 0x80u) return 0; i += 2; continue;\n"
+    s = s + "        }\n"
+    s = s + "        if (b0 >= 0xE0u && b0 <= 0xEFu) {\n"
+    s = s + "            if (i + 2 >= n) return 0;\n"
+    s = s + "            unsigned char b1 = s[i+1], b2 = s[i+2];\n"
+    s = s + "            if ((b2 & 0xC0u) != 0x80u) return 0;\n"
+    s = s + "            if (b0 == 0xE0u) { if (b1 < 0xA0u || b1 > 0xBFu) return 0; }\n"
+    s = s + "            else if (b0 == 0xEDu) { if (b1 < 0x80u || b1 > 0x9Fu) return 0; }\n"
+    s = s + "            else { if ((b1 & 0xC0u) != 0x80u) return 0; }\n"
+    s = s + "            i += 3; continue;\n"
+    s = s + "        }\n"
+    s = s + "        if (b0 >= 0xF0u && b0 <= 0xF4u) {\n"
+    s = s + "            if (i + 3 >= n) return 0;\n"
+    s = s + "            unsigned char b1 = s[i+1], b2 = s[i+2], b3 = s[i+3];\n"
+    s = s + "            if ((b2 & 0xC0u) != 0x80u || (b3 & 0xC0u) != 0x80u) return 0;\n"
+    s = s + "            if (b0 == 0xF0u) { if (b1 < 0x90u || b1 > 0xBFu) return 0; }\n"
+    s = s + "            else if (b0 == 0xF4u) { if (b1 < 0x80u || b1 > 0x8Fu) return 0; }\n"
+    s = s + "            else { if ((b1 & 0xC0u) != 0x80u) return 0; }\n"
+    s = s + "            i += 4; continue;\n"
+    s = s + "        }\n"
+    s = s + "        return 0;\n"
+    s = s + "    }\n"
+    s = s + "    return 1;\n"
+    s = s + "}\n"
+    s = s + "static lx_opt lx_str_from_utf8(const lx_vec *v) {\n"
+    s = s + "    lx_opt r;\n"
+    s = s + "    const unsigned char *p = (const unsigned char *)v->data;\n"
+    s = s + "    if (!lx_utf8_valid(p, (size_t)v->len)) { r.tag = 1; r.ptr = NULL; return r; }\n"
+    s = s + "    char *buf = (char *)malloc((size_t)v->len + 1);\n"
+    s = s + "    if (!buf) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n"
+    s = s + "    if (v->len > 0) memcpy(buf, p, (size_t)v->len);\n"
+    s = s + "    buf[v->len] = 0;\n"
+    s = s + "    const char *cs = buf;\n"
+    s = s + "    r.tag = 0; r.ptr = lx_sh_box_copy(&cs, sizeof(const char *));\n"
+    s = s + "    return r;\n"
+    s = s + "}\n"
     s = s + "static const char *lx_bool_to_str(bool v) {\n"
     s = s + "    return v ? \"true\" : \"false\";\n"
     s = s + "}\n"
@@ -1440,10 +1660,92 @@ impl Cg {
         panic("codegen: unknown value path " + raw)
     }
 
+    fn gen_template(&mut self, ast: &Ast, sym: &Symbols, text: str): Val {
+        let content = text[1..text.len() - 1]
+        let acc = self.next_tmp()
+        let mut code = "({ const char * " + acc + " = \"\"; "
+        let mut i: usize = 0
+        let mut lit_start: usize = 0
+        while i < content.len() {
+            if content[i] == 36u8 && i + 1 < content.len() && content[i + 1] == 123u8 {
+                if i > lit_start {
+                    let lt = self.next_tmp()
+                    code = code + "const char * " + lt + " = " + c_string_lit_raw(content[lit_start..i]) + "; " + acc + " = lx_str_concat(" + acc + ", " + lt + "); "
+                }
+                let estart = i + 2
+                let mut j = estart
+                let mut depth: i32 = 1
+                while j < content.len() && depth > 0 {
+                    let b = content[j]
+                    if b == 34u8 || b == 39u8 {
+                        let q = b
+                        j += 1
+                        while j < content.len() {
+                            if content[j] == 92u8 {
+                                j += 2
+                                continue
+                            }
+                            if content[j] == q {
+                                j += 1
+                                break
+                            }
+                            j += 1
+                        }
+                        continue
+                    }
+                    if b == 123u8 {
+                        depth += 1
+                    } else if b == 125u8 {
+                        depth -= 1
+                        if depth == 0 {
+                            break
+                        }
+                    }
+                    j += 1
+                }
+                if j > estart {
+                    let expr_src = "let __lx_tpl = " + content[estart..j] + "\n"
+                    let lr = lex_src(expr_src)
+                    let pr = parse_src(expr_src, lr.tokens)
+                    if pr.diags.len() == 0 && nkids_len(&pr.ast, pr.root) > 0 {
+                        let let_id = nkid(&pr.ast, pr.root, 0)
+                        let ln = nkids_len(&pr.ast, let_id)
+                        if ln > 1 {
+                            let eid = nkid(&pr.ast, let_id, ln - 1)
+                            let olde = self.expected
+                            self.expected = ""
+                            let ev = self.gen_expr(&pr.ast, sym, eid)
+                            self.expected = olde
+                            let sv = self.to_str_val(ev)
+                            let et = self.next_tmp()
+                            code = code + "const char * " + et + " = (" + sv.code + "); " + acc + " = lx_str_concat(" + acc + ", " + et + "); "
+                        }
+                    }
+                }
+                i = j + 1
+                lit_start = i
+                continue
+            }
+            i += 1
+        }
+        if lit_start < content.len() {
+            let lt = self.next_tmp()
+            code = code + "const char * " + lt + " = " + c_string_lit_raw(content[lit_start..content.len()]) + "; " + acc + " = lx_str_concat(" + acc + ", " + lt + "); "
+        }
+        code = code + acc + "; })"
+        return new_val("str", code)
+    }
+
     fn gen_binary(&mut self, ast: &Ast, sym: &Symbols, id: i32): Val {
         let op = ntext(ast, id)
-        let l = self.gen_expr(ast, sym, nkid(ast, id, 0))
-        let r = self.gen_expr(ast, sym, nkid(ast, id, 1))
+        let mut l = self.gen_expr(ast, sym, nkid(ast, id, 0))
+        let mut r = self.gen_expr(ast, sym, nkid(ast, id, 1))
+        if type_head(l.ty) == "ref" || type_head(l.ty) == "ptr" {
+            l = new_val(type_inner(l.ty), "(*(" + l.code + "))")
+        }
+        if type_head(r.ty) == "ref" || type_head(r.ty) == "ptr" {
+            r = new_val(type_inner(r.ty), "(*(" + r.code + "))")
+        }
         let mut ty = arith_type(l.ty, r.ty)
         if op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" {
             if l.ty == "str" || r.ty == "str" {
@@ -1762,6 +2064,12 @@ impl Cg {
             panic("codegen: only direct function calls are supported")
         }
         let raw = path_clean(ntext(ast, callee))
+        if raw == "str::from_utf8" {
+            let a = self.gen_expr(ast, sym, nkid(ast, id, 1))
+            let tmp = self.next_tmp()
+            let code = "({ lx_vec " + tmp + " = (" + a.code + "); lx_str_from_utf8(&" + tmp + "); })"
+            return new_val("Option<str>", code)
+        }
         if raw == "Map::new" {
             let mut mt = self.expected
             if type_head(mt) != "Map" {
@@ -2154,6 +2462,59 @@ impl Cg {
             if mname == "trim_end" {
                 return new_val("str", "lx_str_trim_end((" + recv.code + "))")
             }
+            if mname == "replace_n" {
+                let a = self.gen_expr_expected(ast, sym, nkid(ast, id, 1), "str")
+                let b = self.gen_expr_expected(ast, sym, nkid(ast, id, 2), "str")
+                let n = self.gen_expr(ast, sym, nkid(ast, id, 3))
+                return new_val("str", "lx_str_replace_n((" + recv.code + "), (" + a.code + "), (" + b.code + "), (int64_t)(" + n.code + "))")
+            }
+            if mname == "pad_left" || mname == "pad_right" {
+                let w = self.gen_expr(ast, sym, nkid(ast, id, 1))
+                let ch = self.gen_expr_expected(ast, sym, nkid(ast, id, 2), "char")
+                let mut left = "1"
+                if mname == "pad_right" {
+                    left = "0"
+                }
+                return new_val("str", "lx_str_pad((" + recv.code + "), (int64_t)(" + w.code + "), (uint32_t)(" + ch.code + "), " + left + ")")
+            }
+            if mname == "split_terminator" {
+                let a = self.gen_expr_expected(ast, sym, nkid(ast, id, 1), "str")
+                return new_val("Vec<str>", "lx_str_split_terminator((" + recv.code + "), (" + a.code + "))")
+            }
+            if mname == "to_u8" || mname == "to_u16" || mname == "to_u32" || mname == "to_u64" {
+                let mut ret = "u8"
+                let mut mx = "255ULL"
+                if mname == "to_u16" {
+                    ret = "u16"
+                    mx = "65535ULL"
+                } else if mname == "to_u32" {
+                    ret = "u32"
+                    mx = "4294967295ULL"
+                } else if mname == "to_u64" {
+                    ret = "u64"
+                    mx = "18446744073709551615ULL"
+                }
+                let ct = c_type(ret)
+                let tmp = self.next_tmp()
+                let ut = tmp + "_u"
+                let code = "({ uint64_t " + ut + " = 0; lx_opt _po; if (lx_str_parse_uint((" + recv.code + "), " + mx + ", &" + ut + ")) { " + ct + " " + tmp + " = (" + ct + ")" + ut + "; _po.tag = 0; _po.ptr = lx_sh_box_copy(&" + tmp + ", sizeof(" + ct + ")); } else { _po.tag = 1; _po.ptr = NULL; } _po; })"
+                return new_val("Option<" + ret + ">", code)
+            }
+            if mname == "to_f32" {
+                let tmp = self.next_tmp()
+                let code = "({ double " + tmp + "_d = 0.0; lx_opt _po; if (lx_str_parse_f64((" + recv.code + "), &" + tmp + "_d)) { float " + tmp + " = (float)" + tmp + "_d; _po.tag = 0; _po.ptr = lx_sh_box_copy(&" + tmp + ", sizeof(float)); } else { _po.tag = 1; _po.ptr = NULL; } _po; })"
+                return new_val("Option<f32>", code)
+            }
+            if mname == "to_bool" {
+                let tmp = self.next_tmp()
+                let code = "({ bool " + tmp + " = false; lx_opt _po; if (strcmp((" + recv.code + "), \"true\") == 0) { " + tmp + " = true; _po.tag = 0; _po.ptr = lx_sh_box_copy(&" + tmp + ", sizeof(bool)); } else if (strcmp((" + recv.code + "), \"false\") == 0) { " + tmp + " = false; _po.tag = 0; _po.ptr = lx_sh_box_copy(&" + tmp + ", sizeof(bool)); } else { _po.tag = 1; _po.ptr = NULL; } _po; })"
+                return new_val("Option<bool>", code)
+            }
+            if mname == "to_hex" {
+                let tmp = self.next_tmp()
+                let code = "({ uint64_t " + tmp + " = 0; lx_opt _po; if (lx_str_parse_hex((" + recv.code + "), &" + tmp + ")) { _po.tag = 0; _po.ptr = lx_sh_box_copy(&" + tmp + ", sizeof(uint64_t)); } else { _po.tag = 1; _po.ptr = NULL; } _po; })"
+                return new_val("Option<u64>", code)
+            }
             if mname == "repeat" {
                 let a = self.gen_expr(ast, sym, nkid(ast, id, 1))
                 return new_val("str", "lx_str_repeat((" + recv.code + "), (int64_t)(" + a.code + "))")
@@ -2195,6 +2556,43 @@ impl Cg {
             if mname == "get" {
                 let a = self.gen_expr(ast, sym, nkid(ast, id, 1))
                 return new_val("Option<" + elem + ">", "lx_vec_get(" + vp + ", (int64_t)(" + a.code + "))")
+            }
+            if mname == "get_mut" {
+                let a = self.gen_expr(ast, sym, nkid(ast, id, 1))
+                return new_val("Option<&mut " + elem + ">", "lx_vec_get_mut(" + vp + ", (int64_t)(" + a.code + "))")
+            }
+            if mname == "first_mut" || mname == "last_mut" {
+                let mut itmp = "0"
+                if mname == "last_mut" {
+                    itmp = "(((" + recv.code + ").len > 0) ? ((" + recv.code + ").len - 1) : -1)"
+                }
+                return new_val("Option<&mut " + elem + ">", "lx_vec_get_mut(" + vp + ", " + itmp + ")")
+            }
+            if mname == "swap" {
+                let a = self.gen_expr(ast, sym, nkid(ast, id, 1))
+                let b = self.gen_expr(ast, sym, nkid(ast, id, 2))
+                let code = "({ int64_t _si = (int64_t)(" + a.code + "); int64_t _sj = (int64_t)(" + b.code + "); lx_vec_swap(" + vp + ", _si, _sj); (void)0; })"
+                return new_val("()", code)
+            }
+            if mname == "reverse" {
+                return new_val("()", "(lx_vec_reverse(" + vp + "), (void)0)")
+            }
+            if mname == "extend" {
+                let a = self.gen_expr(ast, sym, nkid(ast, id, 1))
+                let tmp = self.next_tmp()
+                let code = "({ lx_vec " + tmp + " = (" + a.code + "); lx_vec_extend(" + vp + ", &" + tmp + "); (void)0; })"
+                return new_val("()", code)
+            }
+            if mname == "dedup" {
+                let mut is_str = "0"
+                if normalize_type(elem) == "str" {
+                    is_str = "1"
+                }
+                return new_val("()", "(lx_vec_dedup(" + vp + ", " + is_str + "), (void)0)")
+            }
+            if mname == "join" {
+                let sep = self.gen_expr_expected(ast, sym, nkid(ast, id, 1), "str")
+                return new_val("str", "lx_vec_join(" + vp + ", (" + sep.code + "))")
             }
             if mname == "remove" {
                 let a = self.gen_expr(ast, sym, nkid(ast, id, 1))
@@ -2366,6 +2764,19 @@ impl Cg {
         if head == "array" || head == "slice" {
             let elem = type_inner(bty)
             return new_val(elem, "((" + base.code + ")[(int64_t)(" + idx.code + ")])")
+        }
+        if head == "Map" {
+            let kt = map_key_ty(bty)
+            let vt = map_val_ty(bty)
+            let k = self.gen_expr_expected(ast, sym, idx_id, kt)
+            let mut vp = "&(" + base.code + ")"
+            if ptr {
+                vp = "(" + base.code + ")"
+            }
+            let t1 = self.next_tmp()
+            let t2 = self.next_tmp()
+            let code = "({ " + c_type(kt) + " " + t1 + " = (" + k.code + "); lx_opt " + t2 + " = lx_map_get(" + vp + ", &" + t1 + "); if (" + t2 + ".tag != 0) { lx_sh_panic_msg(\"map 下标：键不存在（要可选值用 `get`，要默认值用 `get_or`）\"); } (*(" + c_type(vt) + "*)" + t2 + ".ptr); })"
+            return new_val(vt, code)
         }
         panic("codegen: unsupported index base type " + base.ty)
     }
@@ -2566,7 +2977,7 @@ impl Cg {
             if raw.len() > 1 && raw[0] == 45u8 {
                 pc = "((int64_t)(-(" + raw[1..raw.len()] + ")))"
             } else {
-                let v = gen_literal(raw)
+                let v = gen_literal(raw, "")
                 pc = v.code
             }
             if scrut_ty == "str" {
@@ -2578,8 +2989,8 @@ impl Cg {
             if nkids_len(ast, pat_id) < 2 {
                 return PatRes { cond: "1", prep: "" }
             }
-            let lv = gen_literal(ntext(ast, nkid(ast, pat_id, 0)))
-            let rv = gen_literal(ntext(ast, nkid(ast, pat_id, 1)))
+            let lv = gen_literal(ntext(ast, nkid(ast, pat_id, 0)), "")
+            let rv = gen_literal(ntext(ast, nkid(ast, pat_id, 1)), "")
             let mut op = "<"
             if ntext(ast, pat_id) == "..=" {
                 op = "<="
@@ -2974,7 +3385,10 @@ impl Cg {
             if text.len() >= 2 && text[0] == 98u8 && text[1] == 39u8 {
                 return new_val("u8", "((" + c_type("u8") + ")(" + text + "))")
             }
-            return gen_literal(text)
+            if text.len() >= 2 && text[0] == 96u8 {
+                return self.gen_template(ast, sym, text)
+            }
+            return gen_literal(text, self.expected)
         }
         if k == "path" {
             return self.gen_path(ast, sym, id)

@@ -7,3 +7,9 @@ tests/core/unit_let_call.lx
 tests/core/raise_unit_tail.lx
 selfhost/tests/codegen/bootstrap_smoke.lx
 selfhost/tests/codegen/phase2_smoke.lx
+tests/core/template_many_interps.lx
+tests/core/vec_get.lx
+tests/core/vec_more.lx
+tests/core/str_common.lx
+tests/core/map_subscript.lx
+tests/core/isize_usize_impl.lx
