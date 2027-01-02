@@ -92,6 +92,14 @@ impl Parser {
         }
     }
 
+    fn next_non_nl_kind(&self): str {
+        let mut off: usize = 0
+        while self.kind_at(off) == "nl" {
+            off += 1
+        }
+        return self.kind_at(off)
+    }
+
     fn accept(&mut self, kind: str): bool {
         if self.cur_kind() == kind {
             self.bump()
@@ -838,22 +846,26 @@ impl Parser {
                 break
             }
             let before = self.pos
-            let id = self.parse_stmt()
-            if id >= 0 {
-                kids.push(id)
-            } else if self.pos == before {
+            let mut id = self.parse_stmt()
+            if id < 0 && self.pos == before {
                 self.bump()
             }
             if id >= 0 {
                 let k = self.cur_kind()
                 if k == ";" {
                     self.bump()
+                    let sk = self.node_kind(id)
+                    if sk == "if" || sk == "match" || sk == "block" || sk == "call" || sk == "method_call" || sk == "literal" || sk == "path" || sk == "binary" || sk == "unary" || sk == "field" || sk == "index" || sk == "slice" || sk == "tuple" || sk == "paren" || sk == "struct_lit" || sk == "closure" || sk == "cast" || sk == "is" || sk == "raise" || sk == "try" || sk == "or" || sk == "catch" || sk == "range" || sk == "await" {
+                        let wsp = self.node_span(id)
+                        id = self.add("expr_discard", "", wsp, one_id(id))
+                    }
                 } else if k == "}" || k == "eof" || k == "nl" {
                     // 由下一轮 skip_seps 消费换行
                 } else {
                     self.error_cur("LX1001", "语句之间需要换行或 `;`")
                     self.recover_to_nl()
                 }
+                kids.push(id)
             }
         }
         self.allow_struct = old_allow
@@ -974,6 +986,9 @@ impl Parser {
         }
         if then_id >= 0 {
             kids.push(then_id)
+        }
+        if self.cur_kind() != "else" && self.next_non_nl_kind() == "else" {
+            self.skip_nl()
         }
         if self.cur_kind() == "else" {
             self.bump()
@@ -1460,6 +1475,17 @@ impl Parser {
             }
             if k == "or" || k == "catch" {
                 self.bump()
+                let mut bind_id = -1
+                if k == "catch" && self.cur_kind() == "(" {
+                    self.bump()
+                    let bspan = self.cur_span()
+                    let bname = self.cur_text()
+                    if self.cur_kind() == "ident" {
+                        self.bump()
+                    }
+                    self.expect(")", "`)`")
+                    bind_id = self.add("ident", bname, bspan, Vec::new())
+                }
                 let mut fallback = -1
                 if self.cur_kind() == "{" {
                     fallback = self.parse_block()
@@ -1469,6 +1495,11 @@ impl Parser {
                 let mut kids: Vec<i32> = one_id(base)
                 if fallback >= 0 {
                     kids.push(fallback)
+                } else {
+                    kids.push(-1)
+                }
+                if bind_id >= 0 {
+                    kids.push(bind_id)
                 }
                 let sp = span_merge(self.node_span(base), self.last_span())
                 base = self.add(k, "", sp, kids)
@@ -1667,10 +1698,20 @@ impl Parser {
         let old_allow = self.allow_struct
         self.allow_struct = true
         let mut kids: Vec<i32> = Vec::new()
+        let mut repeat = false
         while self.cur_kind() != "]" && self.cur_kind() != "eof" {
             let e = self.parse_expr()
             if e >= 0 {
                 kids.push(e)
+            }
+            if self.cur_kind() == ";" && kids.len() == 1 {
+                self.bump()
+                let cnt = self.parse_expr()
+                if cnt >= 0 {
+                    kids.push(cnt)
+                }
+                repeat = true
+                break
             }
             if self.cur_kind() == "," {
                 self.bump()
@@ -1681,6 +1722,9 @@ impl Parser {
         self.expect("]", "`]`")
         self.allow_struct = old_allow
         let sp = span_merge(start, self.last_span())
+        if repeat {
+            return self.add("array_repeat", "", sp, kids)
+        }
         return self.add("array", "", sp, kids)
     }
 

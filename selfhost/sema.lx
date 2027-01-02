@@ -74,10 +74,88 @@ fn is_prelude_fn(name: str): bool {
     if name.starts_with("net_") || name.starts_with("file_") || name.starts_with("_lx_") {
         return true
     }
-    if name == "black_box" || name == "alloc_count" || name == "append_file" {
+    if name == "black_box" || name == "alloc_count" || name == "append_file" || name == "assert" || name == "assert_eq" {
         return true
     }
     return PRELUDE_FNS.contains(" " + name + " ")
+}
+
+fn int_width_rank(t: str): i32 {
+    if t == "u8" || t == "i8" {
+        return 1
+    }
+    if t == "u16" || t == "i16" {
+        return 2
+    }
+    if t == "u32" || t == "i32" {
+        return 3
+    }
+    if t == "u64" || t == "i64" {
+        return 4
+    }
+    if t == "usize" || t == "isize" {
+        return 5
+    }
+    return 0
+}
+
+fn int_is_signed(t: str): bool {
+    return t == "i8" || t == "i16" || t == "i32" || t == "i64" || t == "isize"
+}
+
+fn numeric_promote(lt: str, rt: str, lit_l: bool, lit_r: bool): str {
+    let l = normalize_type(lt)
+    let r = normalize_type(rt)
+    if l == "?" || l == "" {
+        return r
+    }
+    if r == "?" || r == "" {
+        return l
+    }
+    if l == r {
+        return l
+    }
+    let lf = is_float_name(l)
+    let rf = is_float_name(r)
+    let li = is_int_name(l)
+    let ri = is_int_name(r)
+    if lf && rf {
+        if l == "f32" && r == "f64" {
+            return ""
+        }
+        if l == "f64" || r == "f64" {
+            return "f64"
+        }
+        return "f32"
+    }
+    if lf && ri {
+        return l
+    }
+    if rf && li {
+        return r
+    }
+    if li && ri {
+        if lit_l && !lit_r {
+            return r
+        }
+        if lit_r && !lit_l {
+            return l
+        }
+        if int_is_signed(l) != int_is_signed(r) {
+            return ""
+        }
+        if int_width_rank(l) >= int_width_rank(r) {
+            return l
+        }
+        return r
+    }
+    if l == "char" && ri {
+        return r
+    }
+    if r == "char" && li {
+        return l
+    }
+    return ""
 }
 
 fn nkind(ast: &Ast, id: i32): str {
@@ -241,6 +319,12 @@ fn types_compatible(expected: str, actual: str): bool {
             return true
         }
         return false
+    }
+    if he == "Option" && ha != "Option" {
+        let ae0 = type_args(expected)
+        if ae0.len() > 0 && types_compatible(ae0[0], actual) {
+            return true
+        }
     }
     if he != ha {
         return false
@@ -442,6 +526,40 @@ impl Sema {
         return ""
     }
 
+    fn int_literal_node(&self, ast: &Ast, id: i32): i64 {
+        let k = nkind(ast, id)
+        if k == "paren" && nkids_len(ast, id) > 0 {
+            return self.int_literal_node(ast, nkid(ast, id, 0))
+        }
+        if k == "unary" && ntext(ast, id) == "-" && nkids_len(ast, id) > 0 {
+            return -self.int_literal_node(ast, nkid(ast, id, 0))
+        }
+        let mut t = ntext(ast, id)
+        if k == "path" {
+            let cid = find_const_in(&self.sym, t)
+            if cid >= 0 {
+                return self.int_literal_node(ast, self.sym.consts[cid as usize].expr)
+            }
+            return 0
+        }
+        let mut val: i64 = 0
+        let mut i: usize = 0
+        while i < t.len() {
+            let b = t[i]
+            if b == 95u8 {
+                i += 1
+                continue
+            }
+            if b >= 48u8 && b <= 57u8 {
+                val = val * 10 + (b - 48u8) as i64
+                i += 1
+                continue
+            }
+            break
+        }
+        return val
+    }
+
     fn literal_type(text: str, expected: str): str {
         if text == "" {
             return "?"
@@ -501,7 +619,7 @@ impl Sema {
             }
             return "f64"
         }
-        if is_int_name(expected) {
+        if is_int_name(expected) || is_float_name(expected) {
             return expected
         }
         return "i32"
@@ -1237,6 +1355,15 @@ impl Sema {
             if name == "filter" || name == "map" || name == "and_then" || name == "or_else" {
                 return "Option<" + inner + ">"
             }
+            if name == "flatten" {
+                if type_head(inner) == "Option" {
+                    let ia = type_args(inner)
+                    if ia.len() > 0 {
+                        return "Option<" + ia[0] + ">"
+                    }
+                }
+                return "Option<" + inner + ">"
+            }
             if name == "take" {
                 return "Option<" + inner + ">"
             }
@@ -1424,7 +1551,7 @@ impl Sema {
         return ret
     }
 
-    fn check_call(&mut self, ast: &Ast, id: i32): str {
+    fn check_call(&mut self, ast: &Ast, id: i32, expected: str): str {
         let wrap0 = self.wrap_fallible
         self.wrap_fallible = false
         let head = nkid(ast, id, 0)
@@ -1442,7 +1569,14 @@ impl Sema {
                     return "Option<?>"
                 }
                 let a = nkid(ast, id, 1)
-                let t = self.check_expr(ast, a, "")
+                let mut want = ""
+                if type_head(expected) == "Option" {
+                    let ea = type_args(expected)
+                    if ea.len() > 0 {
+                        want = ea[0]
+                    }
+                }
+                let t = self.check_expr(ast, a, want)
                 return "Option<" + t + ">"
             }
             if raw == "Ok" {
@@ -1657,7 +1791,7 @@ impl Sema {
                 if raw == "panic" {
                     return "!"
                 }
-                if raw == "println" || raw == "print" {
+                if raw == "println" || raw == "print" || raw == "assert" || raw == "assert_eq" {
                     return "()"
                 }
                 return "?"
@@ -1714,7 +1848,8 @@ impl Sema {
         if k == "array" {
             let n = nkids_len(ast, id)
             let mut et = ""
-            if type_head(expected) == "Vec" {
+            let exp_head = type_head(expected)
+            if exp_head == "Vec" || exp_head == "array" {
                 let ea = type_args(expected)
                 if ea.len() > 0 {
                     et = ea[0]
@@ -1732,7 +1867,33 @@ impl Sema {
             if et == "" {
                 et = "?"
             }
-            return "Vec<" + et + ">"
+            if exp_head == "Vec" {
+                return "Vec<" + et + ">"
+            }
+            if n == 0 && exp_head != "array" {
+                return "Vec<" + et + ">"
+            }
+            return "[" + et + ";" + to_string(n as i64) + "]"
+        }
+        if k == "array_repeat" {
+            let mut et = ""
+            if type_head(expected) == "array" {
+                let ea = type_args(expected)
+                if ea.len() > 0 {
+                    et = ea[0]
+                }
+            }
+            let vt = self.check_expr(ast, nkid(ast, id, 0), et)
+            if et == "" || et == "?" {
+                et = vt
+            }
+            let _ct = self.check_expr(ast, nkid(ast, id, 1), "i32")
+            let cnt = self.int_literal_node(ast, nkid(ast, id, 1))
+            if cnt < 0 {
+                self.err("LX0211", "数组重复次数不能为负数", nspan(ast, id))
+                return "[" + et + ";0]"
+            }
+            return "[" + et + ";" + to_string(cnt) + "]"
         }
         if k == "tuple" {
             if ntext(ast, id) == "()" || nkids_len(ast, id) == 0 {
@@ -1858,6 +2019,9 @@ impl Sema {
                 }
                 if et == "!" || et == "?" || et == "" {
                     return tt
+                }
+                if expected != "" && expected != "?" && types_compatible(expected, tt) && types_compatible(expected, et) {
+                    return expected
                 }
                 if !types_compatible(tt, et) {
                     let msg = "`if` 两个分支类型不一致：期望 " + tt + "，实际 " + et
@@ -1993,10 +2157,8 @@ impl Sema {
             }
             let lit_l = is_numeric_literal(ast, l)
             let lit_r = is_numeric_literal(ast, r)
-            let mut ok = types_compatible(lt, rt) || lt == "?" || rt == "?"
-            if !ok && ((is_int_name(lt) && is_int_name(rt)) || (is_float_name(lt) && is_float_name(rt))) && (lit_l || lit_r) {
-                ok = true
-            }
+            let pt = numeric_promote(lt, rt, lit_l, lit_r)
+            let mut ok = pt != "" || types_compatible(lt, rt)
             if op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" {
                 if !ok {
                     let msg = "比较运算两边类型不一致：期望 " + lt + "，实际 " + rt
@@ -2004,15 +2166,12 @@ impl Sema {
                 }
                 return "bool"
             }
-            if !ok {
+            if !ok || pt == "" {
                 let msg = "算术运算两边的类型不一致：期望 " + lt + "，实际 " + rt
                 self.err("LX0211", msg, span)
+                return lt
             }
-            let mut ret = lt
-            if ret == "?" || (lit_l && !lit_r && rt != "?") {
-                ret = rt
-            }
-            return ret
+            return pt
         }
         if k == "unary" {
             let op = ntext(ast, id)
@@ -2054,7 +2213,10 @@ impl Sema {
             let inner = nkid(ast, id, 0)
             let _ = self.check_expr(ast, inner, "")
             let tid = nkid(ast, id, 1)
-            let _ = self.check_type_known(ntext(ast, tid), nspan(ast, tid))
+            let ttxt = ntext(ast, tid)
+            if ttxt != "None" && ttxt != "_" && ttxt != "Some" {
+                let _ = self.check_type_known(ttxt, nspan(ast, tid))
+            }
             return "bool"
         }
         if k == "raise" {
@@ -2172,7 +2334,16 @@ impl Sema {
             self.suppress_raise += 1
             let bt = self.check_expr(ast, base, "")
             self.suppress_raise -= 1
+            self.push_scope()
+            if nkids_len(ast, id) > 2 {
+                let bn = nkid(ast, id, 2)
+                let bname = ntext(ast, bn)
+                if bname != "" {
+                    self.declare(bname, "str", false)
+                }
+            }
             let ft = self.check_expr(ast, fallback, bt)
+            self.pop_scope()
             if bt != "?" && ft != "?" && ft != "!" && !types_compatible(bt, ft) {
                 let msg = "`catch` 分支类型不匹配：期望 " + bt + "，实际 " + ft
                 self.err("LX0306", msg, span)
@@ -2259,7 +2430,7 @@ impl Sema {
             return self.builtin_method(ast, rty, mname, id, span)
         }
         if k == "call" {
-            return self.check_call(ast, id)
+            return self.check_call(ast, id, expected)
         }
         if k == "struct_lit" {
             let base = nkid(ast, id, 0)
@@ -2323,19 +2494,30 @@ impl Sema {
             let flen = self.sym.structs[idx].fields.len()
             let params = copy_strs(&self.sym.structs[idx].generics)
             let mut provided: Vec<str> = Vec::new()
+            let mut rest_id: i32 = -1
             let mut i: usize = 1
             while i < n {
                 let fi = nkid(ast, id, i)
                 if nkind(ast, fi) == "field_init" {
                     provided.push(ntext(ast, fi))
+                } else {
+                    rest_id = fi
                 }
                 i += 1
+            }
+            let mut base_ty = ""
+            if rest_id >= 0 {
+                base_ty = self.check_expr(ast, rest_id, "")
+                if base_ty != "?" && type_head(base_ty) != sname {
+                    let msg = "结构体更新的基值类型不匹配：期望 " + sname + "，实际 " + base_ty
+                    self.err("LX0211", msg, nspan(ast, rest_id))
+                }
             }
             // 缺字段检查
             let mut fidx: usize = 0
             while fidx < flen {
                 let fname = self.sym.structs[idx].fields[fidx].name
-                if !has_str(&provided, fname) {
+                if rest_id < 0 && !has_str(&provided, fname) {
                     let msg = "构造 `" + sname + "` 缺少字段 `" + fname + "`"
                     self.err("LX0212", msg, span)
                 }
@@ -2343,10 +2525,20 @@ impl Sema {
             }
             // 类型实参推断
             let mut inferred: Vec<str> = Vec::new()
-            let mut pi: usize = 0
-            while pi < params.len() {
-                inferred.push("?")
-                pi += 1
+            let mut ei: usize = 0
+            let mut exp_args: Vec<str> = Vec::new()
+            if type_head(expected) == sname {
+                exp_args = type_args(expected)
+            } else if type_head(base_ty) == sname {
+                exp_args = type_args(base_ty)
+            }
+            while ei < params.len() {
+                if ei < exp_args.len() && exp_args[ei] != "" && exp_args[ei] != "?" {
+                    inferred.push(exp_args[ei])
+                } else {
+                    inferred.push("?")
+                }
+                ei += 1
             }
             i = 1
             while i < n {
@@ -2370,9 +2562,11 @@ impl Sema {
                         let mut want = raw_t
                         let mut is_param_ty = false
                         let mut pat_i0: usize = 0
+                        let mut param_idx: usize = 0
                         while pat_i0 < params.len() {
                             if raw_t == params[pat_i0] {
                                 is_param_ty = true
+                                param_idx = pat_i0
                             }
                             pat_i0 += 1
                         }
@@ -2381,6 +2575,9 @@ impl Sema {
                         }
                         if is_param_ty {
                             want = ""
+                            if param_idx < inferred.len() && inferred[param_idx] != "?" && inferred[param_idx] != "" {
+                                want = inferred[param_idx]
+                            }
                         }
                         if nkids_len(ast, fi) > 0 {
                             let val = nkid(ast, fi, 0)
@@ -2388,7 +2585,7 @@ impl Sema {
                             if is_param_ty {
                                 let mut pat_i: usize = 0
                                 while pat_i < params.len() {
-                                    if raw_t == params[pat_i] && at != "?" {
+                                    if raw_t == params[pat_i] && at != "?" && (inferred[pat_i] == "?" || inferred[pat_i] == "") {
                                         inferred[pat_i] = at
                                     }
                                     pat_i += 1
@@ -2677,7 +2874,7 @@ impl Sema {
             let mut bt = "()"
             if body >= 0 {
                 if nkind(ast, body) == "block" {
-                    bt = self.check_block(ast, body)
+                    bt = self.check_block_exp(ast, body, arm_ty)
                 } else {
                     bt = self.check_expr(ast, body, arm_ty)
                 }
@@ -2688,8 +2885,10 @@ impl Sema {
                 if arm_ty == "" || arm_ty == "!" {
                     arm_ty = bt
                 } else if bt != "!" && !types_compatible(arm_ty, bt) {
-                    let msg = "`match` 各分支类型不一致：期望 " + arm_ty + "，实际 " + bt
-                    self.err("LX0211", msg, nspan(ast, id))
+                    if !(expected != "" && types_compatible(expected, arm_ty) && types_compatible(expected, bt)) {
+                        let msg = "`match` 各分支类型不一致：期望 " + arm_ty + "，实际 " + bt
+                        self.err("LX0211", msg, nspan(ast, id))
+                    }
                 }
             }
             self.pop_scope()
@@ -2782,6 +2981,13 @@ impl Sema {
             }
             if pat >= 0 {
                 self.check_pattern(ast, pat, bind_ty, false, true)
+            }
+            return "()"
+        }
+        if k == "expr_discard" {
+            let n = nkids_len(ast, id)
+            if n > 0 {
+                let _ = self.check_expr(ast, nkid(ast, id, 0), "")
             }
             return "()"
         }

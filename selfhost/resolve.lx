@@ -827,9 +827,15 @@ impl Resolver {
                 let tp = type_args(target_norm)
                 let mut gi: usize = 0
                 while gi < tp.len() {
-                    let ex = has_str(&g2, tp[gi])
-                    if !ex {
-                        g2.push(tp[gi])
+                    let ta = normalize_type(tp[gi])
+                    if ta.len() == 1 {
+                        let tb = ta[0]
+                        if tb >= 65u8 && tb <= 90u8 {
+                            let ex = has_str(&g2, ta)
+                            if !ex {
+                                g2.push(ta)
+                            }
+                        }
                     }
                     gi += 1
                 }

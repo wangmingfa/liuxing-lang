@@ -152,6 +152,16 @@ pub fn c_type(ty: str): str {
     if head == "Task" {
         return "int"
     }
+    let gargs = type_args(n)
+    if gargs.len() > 0 {
+        let mut gn = struct_c_name(head)
+        let mut gi: usize = 0
+        while gi < gargs.len() {
+            gn = gn + "__" + sanitize_name(normalize_type(gargs[gi]))
+            gi += 1
+        }
+        return gn
+    }
     return struct_c_name(head)
 }
 

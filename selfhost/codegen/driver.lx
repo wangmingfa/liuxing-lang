@@ -18,7 +18,7 @@ pub fn compile_to_c(src_path: str): str {
     if sr.diags.len() > 0 {
         panic("codegen: sema failed: " + sr.diags[0].message)
     }
-    return emit_c(&pr.ast, &sr.symbols)
+    return emit_c(&pr.ast, &sr.symbols, src, src_path)
 }
 
 pub fn build_exe(src_path: str, out_path: str) {

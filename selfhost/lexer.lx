@@ -264,8 +264,10 @@ impl Lexer {
                 count += 1
                 continue
             }
+            if is_byte || (b & 0xC0u8) != 0x80u8 {
+                count += 1
+            }
             self.pos += 1
-            count += 1
         }
         let end = self.pos
         if !closed || bad || count != 1 {
