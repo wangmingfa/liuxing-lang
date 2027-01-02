@@ -118,6 +118,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -130,16 +135,21 @@ jobs:
           # 当前只构建 macOS x86_64 / arm64 两个 tar.gz 产物。
           test "$(find artifacts -type f | wc -l)" -eq 2
 
+      - name: 生成 Release Notes
+        run: bash scripts/generate-release-notes.sh "${{ needs.prepare.outputs.tag }}" "$RUNNER_TEMP/release-notes.md"
+
       - name: 创建或更新 Release 并上传
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          # publish job 未检出源码（无 .git），用 -R/--target 显式指定仓库与目标提交。
-          # 同一版本重复触发时 Release 可能已存在，此时改为覆盖上传产物，避免 gh release create 直接失败。
+          # 同一版本重复触发时 Release 可能已存在，此时更新说明并覆盖上传产物，避免 gh release create 直接失败。
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release $TAG 已存在，覆盖上传产物"
+            echo "Release $TAG 已存在，更新说明并覆盖上传产物"
+            gh release edit "$TAG" \
+              -R "$GITHUB_REPOSITORY" \
+              --notes-file "$RUNNER_TEMP/release-notes.md"
             gh release upload "$TAG" artifacts/* \
               -R "$GITHUB_REPOSITORY" \
               --clobber
@@ -148,5 +158,5 @@ jobs:
               -R "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
               --title "Liuxing $VERSION" \
-              --generate-notes
+              --notes-file "$RUNNER_TEMP/release-notes.md"
           fi
