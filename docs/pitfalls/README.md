@@ -65,3 +65,4 @@
 - [lxui-code-editor-phase4-dsl-borrow-v1.md](lxui-code-editor-phase4-dsl-borrow-v1.md)：代码编辑器 `<code-editor>` DSL 标签全 `?` 可选参数在模板展开生成 C 时只传已给属性导致缺参、`style_attrs` 布尔 `Some(false)` 运行期无匹配分支 panic、lx `&mut self` 调用与读取同一对象冲突需拆句/落局部变量，以及新示例目录必须带 `lx.toml`/`lx.lock`。
 - [lxui-code-editor-phase5-gallery-scroll-v1.md](lxui-code-editor-phase5-gallery-scroll-v1.md)：代码编辑器内建滚动条接入 gallery 示例代码块时，如何用全局交互状态避免每帧重建丢滚动/选区、主内容预估高度按封顶代码高度同步、滚轮优先级与回退、独立命中 key，以及替换旧 dispatch 选区断言。
 - [lx-test-speed-v1.md](lx-test-speed-v1.md)：`lx test` 默认 `-O0` 并注入测试子进程、测试驱动/源码文档示例接入 `build/v1` 对象/链接缓存；`lxui` 冷缓存 443.14s→205.63s（-j4，-53.6%）、热缓存 47.38s，`linc` 冷缓存 177.40s→127.05s、热缓存 56.18s；附单测微基准冷/热取舍与 CI 缓存/并行配置。
+- [macos-dmg-ulfo-v1.md](macos-dmg-ulfo-v1.md)：macOS DMG 默认压缩从 UDZO（zlib）换成 ULFO（LZFSE）——Linc 0.1.0 本地构建 9.04 MB→7.68 MB（-15.1%）、hdiutil 打包耗时 5.05 s→5.04 s 不变；附 ULMO/UDBZ/zlib-level=9、strip、`-Os`、去 hot optnone 的对比与取舍。

@@ -1,4 +1,4 @@
-//! macOS 打包：`<Name>.app`（Contents/MacOS、Info.plist、Resources）+ UDZO `.dmg`。
+//! macOS 打包：`<Name>.app`（Contents/MacOS、Info.plist、Resources）+ ULFO `.dmg`。
 
 use crate::util::{
     ToolSpec, copy_dir_all, copy_file, copy_resource, resolve_tool, set_executable, xml_escape,
@@ -190,7 +190,9 @@ pub fn build(req: &BundleRequest, staging: &Path, artifact: &Path) -> Result<(),
         .arg(req.display_name())
         .arg("-srcfolder")
         .arg(&dmg_root)
-        .args(["-ov", "-format", "UDZO"])
+        // ULFO（LZFSE）比 UDZO（zlib）产物小约 15%，打包耗时相同；linc 0.1.0
+        // 实测 9.0MB → 7.7MB。LZFSE 镜像要求 OS X 10.11+（默认最低系统 11.0）。
+        .args(["-ov", "-format", "ULFO"])
         .arg(artifact)
         .run("生成 DMG")?;
     Ok(())
