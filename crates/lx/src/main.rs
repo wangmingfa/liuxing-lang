@@ -288,6 +288,7 @@ lx — Liuxing 编译器（流星）
         包内 `X_test.lx` 是黑盒（`@X::` 只见 pub），`X_wbtest.lx` 是白盒（拼进 `mod X`）
         目录展开不递归；有 lx.toml 时只收 lib.lx / main.lx 与两类测试文件
         -j N             并行度，默认 CPU 核数的 1/3（最小 1）；`-j 1` 串行（`--update` 默认串行）
+                        未显式设置 LX_OPT_LEVEL 时测试驱动/文档示例与测试子进程默认 -O0
         --filter <子串>  只跑名字包含该子串的测试
         --list           只列出测试名，不运行（`#[ignore]` 的补注「忽略」）
         --ignored        只跑 `#[ignore]` 的测试（默认跳过它们）
@@ -305,7 +306,7 @@ lx — Liuxing 编译器（流星）
   LX_TARGET          目标平台（os / os-arch，别名 darwin→macos、win32→windows）；低于 --target；决定 LX_OS/LX_ARCH/LX_TARGET 与 [consts.<os>]
   LX_DEFINE_<KEY>    全局编译期变量（源码里写 `LX_<KEY>`）；低于命令行 -D，高于 lx.toml [consts]；
                      `LX_DEFINE_PKG_VERSION` / `LX_DEFINE_PKG_NAME` 同样可覆盖入口包元数据（仍按字符串）
-  LX_OPT_LEVEL       生成 C 的 cc 优化级别 0/1/2/3/s（默认取 lx.toml [build] opt_level，未配则 1；白名单，乱填回退 1；环境变量优先）
+  LX_OPT_LEVEL       生成 C 的 cc 优化级别 0/1/2/3/s（默认取 lx.toml [build] opt_level，未配则 1；`lx test` 未设置时默认 0；白名单，乱填回退 1；环境变量优先）
   LX_JOBS            多文件检查/文档块/测试/构建并行度（默认 CPU 核数的 1/3，最小 1；1 = 串行）
   LX_CACHE_ROOT      所有缓存的统一根目录（默认 $XDG_CACHE_HOME/lx 或 ~/.cache/lx；与 cargo target-dir 解耦）
   LX_NO_CHECK_CACHE=1  关闭检查结果缓存（.lx 与 .md，等价于 --no-cache）
@@ -1368,6 +1369,105 @@ fn link_executable_cached(
         }
         Ok(s) => Err(BuildStepError::CompilerFailed(s.code())),
         Err(e) => Err(BuildStepError::SpawnFailed(e.to_string())),
+    }
+}
+
+/// 把一段生成的完整 C 程序（`lx test` 的测试驱动 / 文档示例）拆运行库、走对象与链接缓存
+/// 编译成 `exe_path`。调用方负责建好 `dir` 并在结束后清理；这里只写中间文件。
+///
+/// 与 `lx build` 同一套缓存：运行库对象按内容+cc+flags 缓存成 `rt-<hash>.o`，程序对象按
+/// 生成 C+头文件+cc/flags 缓存，链接产物按对象键缓存；未改源码的重复 `lx test` 整条 cc 链
+/// 都命中缓存。失败时返回可读错误，中间 C 源码留在 `dir` 里供排查。
+fn compile_program_cached(
+    c_src: &str,
+    dir: &std::path::Path,
+    c_name: &str,
+    exe_path: &std::path::Path,
+    spec: &BuildSpec,
+    cache: &BuildCache,
+) -> Result<(), String> {
+    let marker = "/*@runtime-end*/";
+    let rt_c = dir.join("lx_rt.c");
+    let rt_h = dir.join("lx_rt.h");
+    let prog_c = dir.join(c_name);
+    let split_at = c_src.find(marker);
+    let rt_part = split_at.map(|i| &c_src[..i]);
+    let mut rt_header_text = String::new();
+    let prog_src;
+    if let Some(at) = split_at {
+        let split = crate::csplit::externalize_runtime(rt_part.unwrap());
+        let mut guard_body = String::from("#ifndef LX_RT_H\n#define LX_RT_H\n\n");
+        guard_body.push_str(&split.header);
+        guard_body.push_str("\n#endif\n");
+        if let Err(e) = std::fs::write(&rt_h, &guard_body) {
+            return Err(format!("写入 `{}` 失败: {e}", rt_h.display()));
+        }
+        rt_header_text = guard_body;
+        let (rt_body, sites) = extract_sites_table(&split.body);
+        let mut rt_src = String::from("#include \"lx_rt.h\"\n\n");
+        rt_src.push_str(&rt_body);
+        if let Err(e) = std::fs::write(&rt_c, rt_src) {
+            return Err(format!("写入 `{}` 失败: {e}", rt_c.display()));
+        }
+        let mut ps = String::from("#include \"lx_rt.h\"\n\n");
+        ps.push_str(&c_src[at + marker.len()..]);
+        ps.push_str("\n");
+        ps.push_str(&sites);
+        if let Err(e) = std::fs::write(&prog_c, &ps) {
+            return Err(format!("写入 `{}` 失败: {e}", prog_c.display()));
+        }
+        prog_src = ps;
+    } else {
+        // 兜底：没有切分标记就整文件编译（与 build 路径口径一致）
+        if let Err(e) = std::fs::write(&prog_c, c_src) {
+            return Err(format!("写入 `{}` 失败: {e}", prog_c.display()));
+        }
+        prog_src = c_src.to_string();
+    }
+
+    let mut objs: Vec<std::path::PathBuf> = Vec::new();
+    let mut obj_keys: Vec<String> = Vec::new();
+    if rt_part.is_some() {
+        let runtime_spec = spec.without_dev_noinline();
+        match compile_runtime_cached(&rt_c, &rt_header_text, &runtime_spec) {
+            Ok((o, key)) => {
+                objs.push(o);
+                obj_keys.push(format!("rt-{key:016x}"));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    let headers: Vec<&str> = if rt_part.is_some() {
+        vec![rt_header_text.as_str()]
+    } else {
+        Vec::new()
+    };
+    let prog_key = build_object_key(&prog_src, &headers, spec, &[]);
+    let prog_obj = dir.join("lx_prog.o");
+    let prog_obj = match cache.compile_object(&prog_key, &prog_c, &[], spec, &prog_obj) {
+        Ok(o) => o,
+        Err(BuildStepError::CompilerFailed(code)) => {
+            return Err(format!("`{}` 编译失败（退出码 {:?}）", spec.cc, code));
+        }
+        Err(BuildStepError::SpawnFailed(e)) => {
+            return Err(format!("无法执行 `{}`: {e}", spec.cc));
+        }
+    };
+    objs.push(prog_obj);
+    obj_keys.push(prog_key);
+    match link_executable_cached(cache, spec, &objs, &obj_keys, &[], exe_path) {
+        Ok(()) => Ok(()),
+        Err(BuildStepError::CompilerFailed(code)) => Err(format!("链接失败（退出码 {:?}）", code)),
+        Err(BuildStepError::SpawnFailed(e)) => Err(format!("无法执行 `{}`: {e}", spec.cc)),
+    }
+}
+
+/// 删一个临时产物：目录递归删、文件直接删。
+fn remove_temp_artifact(p: &std::path::Path) {
+    if p.is_dir() {
+        let _ = std::fs::remove_dir_all(p);
+    } else {
+        let _ = std::fs::remove_file(p);
     }
 }
 
@@ -4253,6 +4353,29 @@ fn current_build_spec(cli_target: Option<&str>) -> BuildSpec {
     )
 }
 
+/// `lx test` 生成测试驱动 / 文档示例程序时的优化级别：显式设置了 `LX_OPT_LEVEL`
+/// 就照它走；没设置时用 `-O0`——测试驱动和文档块只编译一次、跑几毫秒，开优化
+/// 纯属替 cc 加负担（冷缓存下来回差好几秒）。
+fn resolve_test_opt_level(env_value: Option<&str>) -> &'static str {
+    match env_value {
+        Some(v) => opt_flag(v),
+        None => "-O0",
+    }
+}
+
+fn test_opt_level() -> &'static str {
+    let env_value = std::env::var("LX_OPT_LEVEL").ok();
+    resolve_test_opt_level(env_value.as_deref())
+}
+
+fn test_build_spec() -> BuildSpec {
+    BuildSpec::default_for_with_section_gc(
+        test_opt_level(),
+        Target::resolve(None),
+        section_gc_enabled(),
+    )
+}
+
 /// 把 `run` 侧解析出的构建 flag 追加到传给 `build` 的参数列表。
 fn forward_build_flags(
     args: &mut Vec<String>,
@@ -5414,7 +5537,7 @@ fn test_cmd_live(
             } => {
                 rc = rc.max(*frc);
                 for f in cleanup {
-                    let _ = std::fs::remove_file(f);
+                    remove_temp_artifact(f);
                 }
             }
             Prepared::Quiet { .. } => {}
@@ -5437,7 +5560,7 @@ fn test_cmd_live(
                     k += 1;
                 }
                 for f in cleanup {
-                    let _ = std::fs::remove_file(f);
+                    remove_temp_artifact(f);
                 }
                 if !snap_entries.is_empty() {
                     match write_snapshots(snap_path, &snap_entries) {
@@ -5682,7 +5805,7 @@ fn test_cmd(args: &[String]) -> u8 {
                 eprint!("{stderr}");
                 rc = rc.max(*frc);
                 for f in cleanup {
-                    let _ = std::fs::remove_file(f);
+                    remove_temp_artifact(f);
                 }
             }
             Prepared::Quiet {
@@ -5740,7 +5863,7 @@ fn test_cmd(args: &[String]) -> u8 {
                     }
                 }
                 for f in cleanup {
-                    let _ = std::fs::remove_file(f);
+                    remove_temp_artifact(f);
                 }
                 // `--update` 模式：把通过用例的 stdout 写回快照文件（失败的不写）。
                 if !snap_entries.is_empty() {
@@ -6073,54 +6196,40 @@ fn prepare_file(
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "out".to_string());
-        let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
         let pid = std::process::id();
-        let c_path = std::env::temp_dir().join(format!("lx-test-{idx}-{stem}-{pid}.c"));
-        note_temp_path(&c_path);
-        if let Err(e) = std::fs::write(&c_path, &c_src) {
+        // 每个测试文件一个临时目录：测试驱动 C、拆出的运行库 C/头与 .o 都放里面，
+        // 经对象/链接缓存编译（未改源码的重复 `lx test` 不再跑 cc）。
+        let dir = std::env::temp_dir().join(format!("lx-test-{idx}-{stem}-{pid}"));
+        note_temp_path(&dir);
+        if let Err(e) = std::fs::create_dir_all(&dir) {
             return failed(
-                format!("error: 写入临时文件 `{}` 失败: {e}\n", c_path.display()),
+                format!("error: 无法创建临时目录 `{}`: {e}\n", dir.display()),
                 1,
             );
         }
-        let exe_path = std::env::temp_dir().join(temp_exe_file_name(
+        let exe_path = dir.join(temp_exe_file_name(
             &format!("test-{idx}-{stem}"),
             pid,
             cfg!(windows),
         ));
-        note_temp_path(&exe_path);
-        let spec = current_build_spec(None);
-        let status = std::process::Command::new(&spec.cc)
-            // cflags 默认 = [-std=c11, <opt>, -pthread]，与旧行为逐字等价；
-            // ldflags 必须排在源文件后，Windows 要靠 -lws2_32 解析运行库 Winsock 符号。
-            .args(&spec.cflags)
-            .arg("-o")
-            .arg(&exe_path)
-            .arg(&c_path)
-            .args(&spec.ldflags)
-            .status();
-        match status {
-            Ok(s) if s.success() => {}
-            Ok(s) => {
-                return Prepared::Failed {
-                    stdout: String::new(),
-                    stderr: format!(
-                        "{warn}error: `{cc}` 编译测试失败（退出码 {:?}）\n       中间 C 源码保留在 `{}`\n",
-                        s.code(),
-                        c_path.display()
-                    ),
-                    rc: 1,
-                    // 编译失败：C 源留着给人看，可执行文件可能是半成品，删掉
-                    cleanup: vec![exe_path],
-                };
-            }
-            Err(e) => {
-                return failed(format!("{warn}error: 无法执行 `{cc}`: {e}\n"), 1);
-            }
+        let spec = test_build_spec();
+        let build_cache = BuildCache::new();
+        if let Err(msg) =
+            compile_program_cached(&c_src, &dir, "lx_test.c", &exe_path, &spec, &build_cache)
+        {
+            return Prepared::Failed {
+                stdout: String::new(),
+                stderr: format!(
+                    "{warn}error: 编译测试失败：{msg}\n       中间 C 源码保留在 `{}`\n",
+                    dir.display()
+                ),
+                rc: 1,
+                // 编译失败：C 源留着给人看，可执行文件可能是半成品，删掉
+                cleanup: vec![exe_path],
+            };
         }
-        exe = Some(exe_path.clone());
-        cleanup.push(c_path);
-        cleanup.push(exe_path);
+        exe = Some(exe_path);
+        cleanup.push(dir);
     }
 
     // `#[snapshot]` 的期望值存在源文件旁的 `<path>.snap`；这里一次性读进来。
@@ -6191,7 +6300,15 @@ fn run_one_test(
 ) -> TestResult {
     let n = t.name.as_str();
     // `#[should_panic]` 期望退出非零（panic 已触发）；正常返回反而是失败。
-    match std::process::Command::new(exe).arg(n).output() {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg(n);
+    // 子进程里再起 `lx run`（e2e 测试常见）时继承 `-O0`：不设的话按 build/run 默认 -O1，
+    // 测试里的示例编译会白白多花时间；用户显式设了 LX_OPT_LEVEL 就尊重它。
+    if std::env::var_os("LX_OPT_LEVEL").is_none() {
+        cmd.env("LX_OPT_LEVEL", "0");
+    }
+    let output = cmd.output();
+    match output {
         Ok(o) if o.status.success() != t.should_panic => {
             if t.snapshot {
                 // `#[snapshot]`：还要把 stdout 和快照对齐，不符算失败
@@ -6323,67 +6440,42 @@ fn run_doc_test(
         };
     }
 
-    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
     let pid = std::process::id();
-    let c_path = std::env::temp_dir().join(format!("lx-doc-{idx}-{pid}.c"));
-    note_temp_path(&c_path);
-    let exe_path = std::env::temp_dir().join(temp_exe_file_name(
-        &format!("doc-{idx}"),
-        pid,
-        cfg!(windows),
-    ));
-    note_temp_path(&exe_path);
-    if let Err(e) = std::fs::write(&c_path, &c_src) {
+    let dir = std::env::temp_dir().join(format!("lx-doc-{idx}-{pid}"));
+    note_temp_path(&dir);
+    if let Err(e) = std::fs::create_dir_all(&dir) {
         return TestResult {
             ok: false,
             lines: vec![
                 format!("test {name} ... FAILED"),
-                format!("    写入临时文件 `{}` 失败: {e}", c_path.display()),
+                format!("    无法创建临时目录 `{}`: {e}", dir.display()),
             ],
             snapshot_out: None,
         };
     }
-    let spec = current_build_spec(None);
-    let compiled = std::process::Command::new(&spec.cc)
-        // cflags 默认 = [-std=c11, <opt>, -pthread]，与 `#[test]` 那条路等价；
-        // ldflags 排在源文件后（Windows 需要 -lws2_32，Linux 需要 -lm/-ldl）。
-        .args(&spec.cflags)
-        .arg("-o")
-        .arg(&exe_path)
-        .arg(&c_path)
-        .args(&spec.ldflags)
-        .output();
-    let _ = std::fs::remove_file(&c_path);
-    match compiled {
-        Ok(o) if o.status.success() => {}
-        Ok(o) => {
-            let err = String::from_utf8_lossy(&o.stderr);
-            let mut lines = vec![
+    let exe_path = dir.join(temp_exe_file_name(
+        &format!("doc-{idx}"),
+        pid,
+        cfg!(windows),
+    ));
+    let spec = test_build_spec();
+    let build_cache = BuildCache::new();
+    if let Err(msg) =
+        compile_program_cached(&c_src, &dir, "lx_doc.c", &exe_path, &spec, &build_cache)
+    {
+        let _ = std::fs::remove_dir_all(&dir);
+        return TestResult {
+            ok: false,
+            lines: vec![
                 format!("test {name} ... FAILED"),
-                format!("    `{cc}` 编译失败"),
-            ];
-            for l in err.lines().take(10) {
-                lines.push(format!("    {l}"));
-            }
-            let _ = std::fs::remove_file(&exe_path);
-            return TestResult {
-                ok: false,
-                lines,
-                snapshot_out: None,
-            };
-        }
-        Err(e) => {
-            let _ = std::fs::remove_file(&exe_path);
-            return TestResult {
-                ok: false,
-                lines: vec![format!("test {name} ... FAILED（无法执行 `{cc}`: {e}）")],
-                snapshot_out: None,
-            };
-        }
+                format!("    编译文档示例失败：{msg}"),
+            ],
+            snapshot_out: None,
+        };
     }
 
     let result = std::process::Command::new(&exe_path).output();
-    let _ = std::fs::remove_file(&exe_path);
+    let _ = std::fs::remove_dir_all(&dir);
     match result {
         Ok(o) if o.status.success() => {
             if b.should_panic {
@@ -7351,7 +7443,7 @@ fn bench_cmd(args: &[String]) -> u8 {
                 eprint!("{stderr}");
                 rc = rc.max(*frc);
                 for f in cleanup {
-                    let _ = std::fs::remove_file(f);
+                    remove_temp_artifact(f);
                 }
             }
             BenchPrepared::Quiet {
@@ -7424,7 +7516,7 @@ fn bench_cmd(args: &[String]) -> u8 {
                     }
                 }
                 for f in cleanup {
-                    let _ = std::fs::remove_file(f);
+                    remove_temp_artifact(f);
                 }
             }
         }
@@ -8109,6 +8201,17 @@ mod tests {
             resolve_build_opt_level(Some("bad"), Some("3"), false),
             "-O1"
         );
+    }
+
+    #[test]
+    fn test_opt_level_defaults_to_o0_and_respects_env() {
+        use super::resolve_test_opt_level;
+        // 未设置 LX_OPT_LEVEL 时 lx test 默认 -O0（测试驱动/文档示例只跑几毫秒）
+        assert_eq!(resolve_test_opt_level(None), "-O0");
+        // 显式设置就照它走；乱填回退 -O1（与 opt_flag 一致）
+        assert_eq!(resolve_test_opt_level(Some("1")), "-O1");
+        assert_eq!(resolve_test_opt_level(Some("2")), "-O2");
+        assert_eq!(resolve_test_opt_level(Some("bad")), "-O1");
     }
 
     #[test]
