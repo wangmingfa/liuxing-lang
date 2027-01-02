@@ -5,7 +5,7 @@
 
 **硬规则见 [`AGENTS.md`](../AGENTS.md) 的「任务认领：别做别人已经在做的事」，这里只放清单和格式。**
 
-**当前 main**：`503c7987`（2027-01-02 核对；以 `git rev-parse --short origin/main` 为准）。`git status --short` 0 行。
+**当前 main**：`c66812d0`（2027-01-02 核对；以 `git rev-parse --short origin/main` 为准）。`git status --short` 0 行。
 - 仓库已拆分为 `liuxing-lang`、`lxui`、`linc`、`lxpf` 四个独立仓库；Linc 的任务看板在 `wangmingfa/linc` 的 `.agents/TASKS.md`，主仓只维护语言/编译器/核心库以及跨仓的 lxpf/lxui 任务。
 - 开工前以 `git worktree list`、`git branch -r --no-merged origin/main` 和 `git log` 为准；历史 worktree 若已并入 main 可随时清理。
 - 门禁分两级：本地改完源码跑「3 分钟快检」`bash scripts/check-quick.sh <分组或套件>`（只改文档/规则用 `--only-checks`），全量六条交给 GitHub CI。
@@ -34,7 +34,6 @@
 **规模口径**：小 ≈ 半天内、只动一两个函数；中 ≈ 一天、跨 sema+codegen；大 ≈ 要多轮 + 设计稿。
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
-| P1 | 自举 M1 垂直切片：`selfhost/` 最小编译器把 `hello.lx` 生成 C 并经 `cc` 产出可执行文件；打通最小 `lx.toml`、driver、文件/进程调用 | 大 | `selfhost/`、`selfhost/lx.toml`、`selfhost/main.lx`、`crates/lx/src/codegen.rs` | 先证明端到端链路，不做缓存/多包/FFI；验收：stage0 能构建自举编译器，生成程序输出正确 |
 | P1 | 自举 M2 前端：lexer/parser/AST/source span/诊断收集，覆盖 Bootstrap LX 子集；用 `core/*.lx` 与 `selfhost/**/*.lx` 做语料 | 大 | `selfhost/lexer.lx`、`selfhost/parser.lx`、`selfhost/ast.lx`、`selfhost/source.lx` | 验收：正例全部可解析，错误用例的诊断码与 stage0 对齐 |
 | P1 | 自举 M3 语义分析与降级：模块/名字解析、类型与布局、模式匹配、错误路径、实际用到的泛型/trait、lowering；建语义负例差分 | 大 | `selfhost/resolve.lx`、`selfhost/types.lx`、`selfhost/sema/`、`selfhost/lower.lx` | 验收：正例与负例的退出码/诊断码与 stage0 一致 |
 | P1 | 自举 M4 C 代码生成：按共享 runtime ABI 输出 struct/enum/闭包/异常/GC 根/str/容器/defer 等；复用现有 runtime | 大 | `selfhost/codegen/c.lx`、`selfhost/codegen/layout.lx`、`runtime/` | 验收：Bootstrap LX 子集对应的 `tests/core` 用自举编译器编译后输出快照一致 |
@@ -52,7 +51,7 @@
 | P3 | 闭包捕获的逃逸分析确定性析构（消除 `W0111` 根因）：仅当捕获环境确认不逃逸出当前生命周期时在作用域退出执行 `drop`，而非一律提升托管堆只回收存储 | 大 | `crates/lx/src/sema.rs`、`crates/lx/src/codegen.rs`、`docs/tutorial/18.runtime.md`、`docs/design/SPEC-CORE.md` | 12-27 对账补登：PROGRESS 已知限制 26 写「按逃逸分析在捕获单元上析构排在后续」，现 `sema.rs` 对一切捕获提升托管堆单元并报 `W0111`。涉嵌套闭包捕获与 GC 根生命周期，认领前先出小设计稿钉死逃逸判据，宁可保守漏析构也不能提前析构。验收：不逃逸捕获在作用域退出精确析构一次、逃逸捕获仍安全由 GC 托管、既有 `W0111`/drop 测试按新口径更新 |
 | P3 | 多 trait object 同名方法显式消歧：`&dyn A + B` 等多 trait object 两个成员声明同名方法时提供显式选择语法（或明确推荐先转成员 trait object 的路径）；当前调用报 `LX0262`，可先用 upcast/单 trait 设计绕开，优先级较低 | 小 | `crates/lx/src/sema.rs`、`crates/lx/src/codegen.rs`、`tests/core/`、`docs/tutorial/12.traits.md`、`docs/design/SPEC-CORE.md` | 12-30 讨论登记：触发频率低且有绕行写法，不适合优先投入；验收：显式限定调用的语法/诊断一致、成员方法分派与父 trait 提升不回归、文档与 `22.reference.md`/SPEC 同步 |
 
-> 01-02 自举路线（M0–M7）已登记，M0/M1 先行；语言层仍有并行缺口时优先保证自举基线不被新特性破坏。
+> 01-02 自举路线（M0–M7）已登记，M0/M1 已完成，下一步 M2 前端；语言层仍有并行缺口时优先保证自举基线不被新特性破坏。
 > 12-31 语言成熟度盘点后的排期建议：优先推进 ① 错误路径 `T raise E` 剩余位置收口、② 泛型 `async fn` / 泛型 impl async 方法、③ 首批标准库独立包（regex → CSV/哈希）与 `lxpkg` 按真实需求增量；Windows 运行时/GC 细化/NLL 收紧等按实际平台目标或性能/误报样本触发，语法糖与多 trait object 同名消歧暂不优先。
 > 12-24 拍板：FFI v1 剩余边界不主动排期（§3 已拍板不放开；§1 均为缺 ABI/生命周期契约的缺口，有适配层绕行，按具体绑定需求再出设计稿），从待认领池移除；清单保留在 `docs/design/流星语言FFI剩余边界-v1.md`。
 > 12-24 拍板：DSL `Fn`/`Type::new` 目标属性 spread 不做（语言层无字段反射，展开期无法校验 `base` 字段；设计稿 §11.1 已记为设计边界），从待认领池移除。
@@ -90,6 +89,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| 自举 M1 垂直切片：新增纯 LX 最小编译器 `selfhost/main.lx` 与 `selfhost/lx.toml`（词法/递归下降解析/C99 生成/`cc` 驱动，支持 `build`/`emit-c`/`run`）；stage0 构建自举编译器并编译 `examples/basics/hello.lx` 输出正确；`scripts/selfhost-check.sh --stage1` 接入并纳入默认检查；同步自举设计稿 M1 交付记录 | wangmingfa | `feat/selfhost-m1` | 01-02 | 本提交 |
 | 自举 M0 基线与公共契约：落地自举设计稿与 Bootstrap LX 子集清单（含内置面契约）；冻结 stage0 `v0.1.1`（`selfhost/stage0.lock`）；从 stage0 导出共享 `runtime/lx_rt.{h,c}` 并加 `scripts/sync-selfhost-runtime.sh` 漂移检查；新增 `scripts/selfhost-check.sh` 骨架（stage0 冒烟 + runtime 漂移 + 后续 stage 入口） | wangmingfa | `feat/selfhost-m0` | 01-02 | 本提交 |
 | 版本元数据命令行覆盖：允许 `-D PKG_VERSION=...` / `--define` 与 `LX_DEFINE_PKG_VERSION`（及 `PKG_NAME`）覆盖入口包的 `LX_PKG_VERSION` / `LX_PKG_NAME` 与入口 `{ pkg = "version" / "name" }` 规则，值恒按 `str`、不要求 semver、可补缺失 `[package] version`；只作用于 `pkgs[0]`，依赖包保持各自 `lx.toml` 版本且不影响依赖校验/锁文件；`OS`/`ARCH`/`TARGET` 仍禁止覆盖；新增 `pkg_version_override` 集成测试 2 例（含 CLI/环境优先级、缓存失效、数字 tag、缺 version 覆盖），同步教程 3.5.1/24.build/附录/SPEC v1.60/参考手册/README/USAGE | wangmingfa | `feat/pkg-version-override` | 12-31 | 本提交 |
 | 编译期变量按目标系统区分：新增内置 `LX_OS`/`LX_ARCH`/`LX_TARGET`（目标 `--target` > `LX_TARGET` > 宿主，`lx build`/`run`/`check` 支持 `--target`，别名 darwin/osx→macos、win/win32→windows），清单新增 `[consts.<os>]` 子表命中目标 OS 时覆盖/补充基础 `[consts]`，优先级 `-D` > 环境 > `[consts.<os>]` > `[consts]`，只在其它 OS 定义且无默认值引用报 `LX0292` 并提示所在小节/当前系统；目标纳入 PackageGraph 与缓存键；新增 `consts_target` 集成测试 3 例，同步教程 3.5.1/24.build/附录/SPEC v1.59/参考手册/README/USAGE | wangmingfa | `feat/const-os-target` | 12-31 | 本提交 |

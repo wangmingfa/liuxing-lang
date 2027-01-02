@@ -1,0 +1,7 @@
+[package]
+name = "lx_selfhost"
+version = "0.1.0"
+
+[[bin]]
+name = "lx_selfhost"
+path = "main.lx"
