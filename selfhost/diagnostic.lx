@@ -1,0 +1,56 @@
+use @source::Span;
+use @source::LineCol;
+use @source::line_col;
+use @source::line_text;
+
+pub struct Diagnostic {
+    pub code: str,
+    pub message: str,
+    pub span: Span,
+}
+
+pub fn diag_new(code: str, message: str, span: Span): Diagnostic {
+    Diagnostic { code: code, message: message, span: span }
+}
+
+pub fn spaces(n: usize): str {
+    let mut s = ""
+    let mut i: usize = 0
+    while i < n {
+        s = s + " "
+        i += 1
+    }
+    s
+}
+
+pub fn render_diagnostic(path: str, src: str, code: str, message: str, span: Span): str {
+    let lc = line_col(src, span.start)
+    let text = line_text(src, lc.line)
+    let pad = spaces((to_string(lc.line).len() - 1) as usize)
+    let mut caret_col: usize = 0
+    if lc.col > 1 {
+        caret_col = (lc.col - 1) as usize
+    }
+    if caret_col > text.len() {
+        caret_col = text.len()
+    }
+    let mut width: usize = 1
+    if span.end > span.start {
+        width = span.end - span.start
+    }
+    if caret_col + width > text.len() && text.len() > caret_col {
+        width = text.len() - caret_col
+    }
+    let line_s = to_string(lc.line)
+    let mut out = "error[" + code + "]: " + message + "\n"
+    out = out + pad + "--> " + path + ":" + line_s + ":" + to_string(lc.col) + "\n"
+    out = out + pad + " |\n"
+    out = out + line_s + " | " + text + "\n"
+    out = out + pad + " | " + spaces(caret_col) + "^"
+    let mut k: usize = 1
+    while k < width {
+        out = out + "^"
+        k += 1
+    }
+    out
+}

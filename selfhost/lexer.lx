@@ -1,0 +1,687 @@
+use @source::Span;
+use @source::span_new;
+use @token::Token;
+use @token::keyword_kind;
+use @diagnostic::Diagnostic;
+use @diagnostic::diag_new;
+
+pub struct LexResult {
+    pub tokens: Vec<Token>,
+    pub diags: Vec<Diagnostic>,
+}
+
+fn is_digit_byte(b: u8): bool {
+    b >= b'0' && b <= b'9'
+}
+
+fn is_alpha_byte(b: u8): bool {
+    (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || b == b'_'
+}
+
+fn is_alnum_byte(b: u8): bool {
+    is_alpha_byte(b) || is_digit_byte(b)
+}
+
+fn is_hex_byte(b: u8): bool {
+    is_digit_byte(b) || (b >= b'a' && b <= b'f') || (b >= b'A' && b <= b'F')
+}
+
+fn is_int_suffix(s: str): bool {
+    if s == "i8" || s == "i16" || s == "i32" || s == "i64" {
+        return true
+    }
+    if s == "u8" || s == "u16" || s == "u32" || s == "u64" {
+        return true
+    }
+    return s == "isize" || s == "usize"
+}
+
+fn is_float_suffix(s: str): bool {
+    return s == "f32" || s == "f64"
+}
+
+struct Lexer {
+    src: str,
+    pos: usize,
+    tokens: Vec<Token>,
+    diags: Vec<Diagnostic>,
+    delims: Vec<u8>,
+    prev_kind: str,
+    prev_text: str,
+}
+
+impl Lexer {
+    fn peek(&self, off: usize): u8 {
+        let idx = self.pos + off
+        if idx >= self.src.len() {
+            return 0u8
+        }
+        self.src[idx]
+    }
+
+    fn at_end(&self): bool {
+        return self.pos >= self.src.len()
+    }
+
+    fn push(&mut self, kind: str, text: str, start: usize, end: usize) {
+        self.tokens.push(Token {
+            kind: kind,
+            text: text,
+            span: span_new(start, end),
+        })
+        self.prev_kind = kind
+        self.prev_text = text
+    }
+
+    fn error(&mut self, code: str, msg: str, start: usize, end: usize) {
+        self.diags.push(diag_new(code, msg, span_new(start, end)))
+    }
+
+    fn prev_can_end_expr(&self): bool {
+        let k = self.prev_kind
+        if k == "ident" || k == "self" || k == "true" || k == "false" {
+            return true
+        }
+        if k == ")" || k == "]" || k == "}" || k == "?" {
+            return true
+        }
+        if k == "str" || k == "char" || k == "byte" || k == "int" || k == "float" || k == "template" {
+            return true
+        }
+        return false
+    }
+
+    fn leading_dot_chain_continues(&self): bool {
+        let k = self.prev_kind
+        let mut prev_ok = false
+        if k == "ident" || k == "self" || k == "true" || k == "false" {
+            prev_ok = true
+        }
+        if k == ")" || k == "]" || k == "?" {
+            prev_ok = true
+        }
+        if k == "str" || k == "char" || k == "byte" || k == "int" || k == "float" || k == "template" {
+            prev_ok = true
+        }
+        if !prev_ok {
+            return false
+        }
+        let n = self.src.len()
+        let mut i = self.pos
+        while i < n && (self.src[i] == b' ' || self.src[i] == b'\t' || self.src[i] == b'\r') {
+            i += 1
+        }
+        if i + 1 >= n || self.src[i] != b'.' {
+            return false
+        }
+        if self.src[i + 1] == b'.' {
+            return false
+        }
+        return is_alpha_byte(self.src[i + 1])
+    }
+
+    fn scan_escape(&mut self): bool {
+        let esc_start = self.pos
+        self.pos += 1
+        if self.at_end() {
+            let end = self.pos
+            self.error("LX0005", "转义序列不完整", esc_start, end)
+            return false
+        }
+        let b = self.peek(0)
+        if b == b'n' || b == b'r' || b == b't' || b == b'\\' || b == 34u8 || b == 39u8 || b == b'0' {
+            self.pos += 1
+            return true
+        }
+        if b == b'u' {
+            self.pos += 1
+            if self.peek(0) != b'{' {
+                let p0 = self.pos
+                self.error("LX0005", "`\\u` 后应为 `{十六进制}`", p0, p0)
+                return false
+            }
+            self.pos += 1
+            let hex_start = self.pos
+            let mut count: usize = 0
+            let mut good = true
+            while !self.at_end() && self.peek(0) != b'}' {
+                if !is_hex_byte(self.peek(0)) {
+                    good = false
+                }
+                self.pos += 1
+                count += 1
+            }
+            if self.at_end() || count == 0 || !good {
+                let end = self.pos
+                self.error("LX0005", "无效的 Unicode 转义", esc_start, end)
+                if !self.at_end() && self.peek(0) == b'}' {
+                    self.pos += 1
+                }
+                return false
+            }
+            self.pos += 1
+            return true
+        }
+        self.pos += 1
+        let end = self.pos
+        self.error("LX0005", "未知的转义", esc_start, end)
+        return false
+    }
+
+    fn scan_string(&mut self, start: usize) {
+        self.pos += 1
+        let mut closed = false
+        while !self.at_end() {
+            let b = self.peek(0)
+            if b == 34u8 {
+                self.pos += 1
+                closed = true
+                break
+            }
+            if b == 10u8 {
+                break
+            }
+            if b == b'\\' {
+                self.scan_escape()
+                continue
+            }
+            self.pos += 1
+        }
+        let end = self.pos
+        if !closed {
+            self.error("LX0003", "字符串字面量没有闭合", start, end)
+        }
+        let text = self.src[start..end]
+        self.push("str", text, start, end)
+    }
+
+    fn scan_triple_string(&mut self, start: usize) {
+        self.pos += 3
+        let mut closed = false
+        while !self.at_end() {
+            if self.peek(0) == 34u8 && self.peek(1) == 34u8 && self.peek(2) == 34u8 {
+                self.pos += 3
+                closed = true
+                break
+            }
+            self.pos += 1
+        }
+        let end = self.pos
+        if !closed {
+            self.error("LX0003", "多行字符串没有闭合", start, end)
+        }
+        let text = self.src[start..end]
+        self.push("str", text, start, end)
+    }
+
+    fn scan_template(&mut self, start: usize) {
+        self.pos += 1
+        let mut closed = false
+        while !self.at_end() {
+            let b = self.peek(0)
+            if b == b'`' {
+                self.pos += 1
+                closed = true
+                break
+            }
+            if b == b'\\' {
+                self.pos += 1
+                if !self.at_end() {
+                    self.pos += 1
+                }
+                continue
+            }
+            self.pos += 1
+        }
+        let end = self.pos
+        if !closed {
+            self.error("LX0003", "模板字符串没有闭合", start, end)
+        }
+        let text = self.src[start..end]
+        self.push("template", text, start, end)
+    }
+
+    fn scan_char_lit(&mut self, start: usize, is_byte: bool) {
+        self.pos += 1
+        let mut count: usize = 0
+        let mut bad = false
+        let mut closed = false
+        while !self.at_end() {
+            let b = self.peek(0)
+            if b == 39u8 {
+                self.pos += 1
+                closed = true
+                break
+            }
+            if b == 10u8 {
+                break
+            }
+            if b == b'\\' {
+                let ok = self.scan_escape()
+                if !ok {
+                    bad = true
+                }
+                count += 1
+                continue
+            }
+            self.pos += 1
+            count += 1
+        }
+        let end = self.pos
+        if !closed || bad || count != 1 {
+            self.error("LX0004", "字符字面量不合法", start, end)
+        }
+        let text = self.src[start..end]
+        if is_byte {
+            self.push("byte", text, start, end)
+        } else {
+            self.push("char", text, start, end)
+        }
+    }
+
+    fn scan_char_or_label(&mut self, start: usize) {
+        let mut j: usize = 1
+        let c = self.peek(j)
+        if is_alpha_byte(c) {
+            j += 1
+            while is_alnum_byte(self.peek(j)) {
+                j += 1
+            }
+            if self.peek(j) != 39u8 {
+                let end = self.pos + j
+                let name = self.src[self.pos + 1..end]
+                self.pos = end
+                self.push("label", name, start, end)
+                return
+            }
+        }
+        self.scan_char_lit(start, false)
+    }
+
+    fn scan_suffix(&mut self): str {
+        let sstart = self.pos
+        while is_alnum_byte(self.peek(0)) {
+            self.pos += 1
+        }
+        return self.src[sstart..self.pos]
+    }
+
+    fn scan_digits(&mut self, radix: i32) {
+        while !self.at_end() {
+            let b = self.peek(0)
+            let mut ok = false
+            if radix == 16 {
+                ok = is_hex_byte(b)
+            } else if radix == 10 {
+                ok = is_digit_byte(b)
+            } else if radix == 8 {
+                ok = b >= b'0' && b <= b'7'
+            } else if radix == 2 {
+                ok = b == b'0' || b == b'1'
+            }
+            if ok || b == b'_' {
+                self.pos += 1
+            } else {
+                break
+            }
+        }
+    }
+
+    fn scan_number(&mut self, start: usize) {
+        let mut is_float = false
+        if self.peek(0) == b'0' {
+            let nxt = self.peek(1)
+            if nxt == b'x' || nxt == b'X' {
+                self.pos += 2
+                self.scan_digits(16)
+                self.finish_int(start)
+                return
+            }
+            if nxt == b'o' || nxt == b'O' {
+                self.pos += 2
+                self.scan_digits(8)
+                self.finish_int(start)
+                return
+            }
+            if nxt == b'b' || nxt == b'B' {
+                self.pos += 2
+                self.scan_digits(2)
+                self.finish_int(start)
+                return
+            }
+        }
+        self.scan_digits(10)
+        if self.peek(0) == b'.' && is_digit_byte(self.peek(1)) {
+            is_float = true
+            self.pos += 1
+            self.scan_digits(10)
+        }
+        if self.peek(0) == b'e' || self.peek(0) == b'E' {
+            let nxt = self.peek(1)
+            let mut has_digit = is_digit_byte(nxt)
+            if nxt == b'+' || nxt == b'-' {
+                has_digit = is_digit_byte(self.peek(2))
+            }
+            if has_digit {
+                is_float = true
+                self.pos += 1
+                if nxt == b'+' || nxt == b'-' {
+                    self.pos += 1
+                }
+                self.scan_digits(10)
+            }
+        }
+        let suf_start = self.pos
+        let suffix = self.scan_suffix()
+        if suffix.len() > 0 {
+            if is_float_suffix(suffix) {
+                is_float = true
+            } else if !is_int_suffix(suffix) {
+                let end = self.pos
+                self.error("LX0001", "未知的字面量后缀 `" + suffix + "`", suf_start, end)
+            }
+        }
+        let end = self.pos
+        let text = self.src[start..end]
+        if is_float {
+            self.push("float", text, start, end)
+        } else {
+            self.push("int", text, start, end)
+        }
+    }
+
+    fn finish_int(&mut self, start: usize) {
+        let suf_start = self.pos
+        let suffix = self.scan_suffix()
+        if suffix.len() > 0 && !is_int_suffix(suffix) {
+            let end = self.pos
+            self.error("LX0001", "未知的字面量后缀 `" + suffix + "`", suf_start, end)
+        }
+        let end = self.pos
+        let text = self.src[start..end]
+        self.push("int", text, start, end)
+    }
+
+    fn scan_ident(&mut self, start: usize) {
+        while is_alnum_byte(self.peek(0)) {
+            self.pos += 1
+        }
+        let end = self.pos
+        let word = self.src[start..end]
+        if word == "_" {
+            self.push("_", word, start, end)
+            return
+        }
+        // 双下划线留给模块 mangle；Bootstrap 标识符禁止使用。
+        let mut i: usize = 0
+        while i + 1 < word.len() {
+            if word[i] == b'_' && word[i + 1] == b'_' {
+                self.error("LX0275", "标识符不能包含 `__`", start, end)
+                break
+            }
+            i += 1
+        }
+        let k = keyword_kind(word)
+        self.push(k, word, start, end)
+    }
+
+    fn close_delim(&mut self, open: u8) {
+        if self.delims.len() > 0 && self.delims[self.delims.len() - 1] == open {
+            let _ = self.delims.pop()
+            return
+        }
+    }
+
+    fn scan_punct(&mut self, start: usize, b: u8) {
+        let n = self.peek(0)
+        let mut kind = "?"
+        if b == b'(' {
+            self.delims.push(40u8)
+            kind = "("
+        } else if b == b')' {
+            self.close_delim(40u8)
+            kind = ")"
+        } else if b == b'[' {
+            self.delims.push(91u8)
+            kind = "["
+        } else if b == b']' {
+            self.close_delim(91u8)
+            kind = "]"
+        } else if b == b'{' {
+            self.delims.push(123u8)
+            kind = "{"
+        } else if b == b'}' {
+            self.close_delim(123u8)
+            kind = "}"
+        } else if b == b',' {
+            kind = ","
+        } else if b == b';' {
+            kind = ";"
+        } else if b == b':' {
+            if n == b':' {
+                self.pos += 1
+                kind = "::"
+            } else {
+                kind = ":"
+            }
+        } else if b == b'.' {
+            if n == b'.' && self.peek(1) == b'=' {
+                self.pos += 2
+                kind = "..="
+            } else if n == b'.' {
+                self.pos += 1
+                kind = ".."
+            } else {
+                kind = "."
+            }
+        } else if b == b'=' {
+            if n == b'=' {
+                self.pos += 1
+                kind = "=="
+            } else if n == b'>' {
+                self.pos += 1
+                kind = "=>"
+            } else {
+                kind = "="
+            }
+        } else if b == b'!' {
+            if n == b'=' {
+                self.pos += 1
+                kind = "!="
+            } else {
+                kind = "!"
+            }
+        } else if b == b'<' {
+            if n == b'=' {
+                self.pos += 1
+                kind = "<="
+            } else {
+                kind = "<"
+            }
+        } else if b == b'>' {
+            if n == b'=' {
+                self.pos += 1
+                kind = ">="
+            } else {
+                kind = ">"
+            }
+        } else if b == b'+' {
+            if n == b'=' {
+                self.pos += 1
+                kind = "+="
+            } else {
+                kind = "+"
+            }
+        } else if b == b'-' {
+            if n == b'=' {
+                self.pos += 1
+                kind = "-="
+            } else {
+                kind = "-"
+            }
+        } else if b == b'*' {
+            if n == b'=' {
+                self.pos += 1
+                kind = "*="
+            } else {
+                kind = "*"
+            }
+        } else if b == b'/' {
+            if n == b'=' {
+                self.pos += 1
+                kind = "/="
+            } else {
+                kind = "/"
+            }
+        } else if b == b'%' {
+            kind = "%"
+        } else if b == b'#' {
+            kind = "#"
+        } else if b == b'@' {
+            kind = "@"
+        } else if b == b'&' {
+            if n == b'&' {
+                self.pos += 1
+                kind = "&&"
+            } else {
+                kind = "&"
+            }
+        } else if b == b'|' {
+            if n == b'|' {
+                self.pos += 1
+                kind = "||"
+            } else {
+                kind = "|"
+            }
+        } else if b == b'^' {
+            kind = "^"
+        } else if b == b'?' {
+            kind = "?"
+        } else if b == b'~' {
+            kind = "~"
+        } else {
+            self.error("LX0006", "无法识别的字符", start, start + 1)
+            return
+        }
+        let end = self.pos
+        let text = self.src[start..end]
+        self.push(kind, text, start, end)
+    }
+
+    fn scan_block_comment(&mut self) {
+        let start = self.pos
+        self.pos += 2
+        let mut level: i32 = 1
+        while level > 0 {
+            if self.at_end() {
+                let end = self.pos
+                self.error("LX0002", "块注释没有闭合", start, end)
+                return
+            }
+            if self.peek(0) == b'/' && self.peek(1) == b'*' {
+                self.pos += 2
+                level += 1
+            } else if self.peek(0) == b'*' && self.peek(1) == b'/' {
+                self.pos += 2
+                level -= 1
+            } else {
+                self.pos += 1
+            }
+        }
+    }
+
+    fn run(&mut self) {
+        while true {
+            // 空白、注释与换行
+            while true {
+                let b = self.peek(0)
+                if b == b' ' || b == b'\t' || b == b'\r' {
+                    self.pos += 1
+                    continue
+                }
+                if b == 10u8 {
+                    let start = self.pos
+                    self.pos += 1
+                    let mut suppress = false
+                    if self.delims.len() > 0 {
+                        let top = self.delims[self.delims.len() - 1]
+                        if top == 40u8 || top == 91u8 {
+                            suppress = true
+                        }
+                    }
+                    if !suppress && self.leading_dot_chain_continues() {
+                        suppress = true
+                    }
+                    if !suppress {
+                        let end = self.pos
+                        self.push("nl", "\n", start, end)
+                    }
+                    continue
+                }
+                if b == b'/' && self.peek(1) == b'/' {
+                    while !self.at_end() && self.peek(0) != 10u8 {
+                        self.pos += 1
+                    }
+                    continue
+                }
+                if b == b'/' && self.peek(1) == b'*' {
+                    self.scan_block_comment()
+                    continue
+                }
+                break
+            }
+            if self.at_end() {
+                break
+            }
+            let start = self.pos
+            let b = self.peek(0)
+            if b == 34u8 {
+                if self.peek(1) == 34u8 && self.peek(2) == 34u8 {
+                    self.scan_triple_string(start)
+                } else {
+                    self.scan_string(start)
+                }
+                continue
+            }
+            if b == b'`' {
+                self.scan_template(start)
+                continue
+            }
+            if b == b'b' && self.peek(1) == 39u8 {
+                self.pos = start + 1
+                self.scan_char_lit(start, true)
+                continue
+            }
+            if b == 39u8 {
+                self.scan_char_or_label(start)
+                continue
+            }
+            if is_digit_byte(b) {
+                self.scan_number(start)
+                continue
+            }
+            if is_alpha_byte(b) {
+                self.scan_ident(start)
+                continue
+            }
+            self.pos += 1
+            self.scan_punct(start, b)
+        }
+        let n = self.src.len()
+        self.push("eof", "", n, n)
+    }
+}
+
+pub fn lex(src: str): LexResult {
+    let mut lx = Lexer {
+        src: src,
+        pos: 0,
+        tokens: Vec::new(),
+        diags: Vec::new(),
+        delims: Vec::new(),
+        prev_kind: "",
+        prev_text: "",
+    }
+    lx.run()
+    LexResult { tokens: lx.tokens, diags: lx.diags }
+}

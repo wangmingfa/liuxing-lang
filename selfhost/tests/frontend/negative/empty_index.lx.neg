@@ -1,0 +1,4 @@
+fn main() {
+    let a = vec_of(1)
+    let x = a[]
+}

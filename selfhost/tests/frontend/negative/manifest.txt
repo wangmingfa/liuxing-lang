@@ -1,0 +1,18 @@
+# 文件名 期望首个诊断码（与 selfhost/stage0.lock 锁定的 stage0 对齐）
+unterminated_string.lx.neg LX0003
+unterminated_block_comment.lx.neg LX0002
+invalid_char_literal.lx.neg LX0004
+unclosed_block.lx.neg LX1004
+missing_expr_assign.lx.neg LX1009
+missing_expr_after_plus.lx.neg LX1009
+empty_index.lx.neg LX1007
+unclosed_fn_param.lx.neg LX1002
+match_missing_arm_expr.lx.neg LX1009
+return_unit.lx.neg LX1012
+unknown_char.lx.neg LX0006
+unknown_literal_suffix.lx.neg LX0001
+identifier_double_underscore.lx.neg LX0275
+unterminated_template.lx.neg LX0003
+unclosed_enum_type.lx.neg LX0003
+match_missing_pattern.lx.neg LX1010
+invalid_escape.lx.neg LX0005

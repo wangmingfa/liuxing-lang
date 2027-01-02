@@ -1,0 +1,70 @@
+// 源文件、字节区间与行列换算。
+pub copy struct Span {
+    pub start: usize,
+    pub end: usize,
+}
+
+pub copy struct LineCol {
+    pub line: i32,
+    pub col: i32,
+}
+
+pub fn span_new(start: usize, end: usize): Span {
+    Span { start: start, end: end }
+}
+
+pub fn span_merge(a: Span, b: Span): Span {
+    let mut start = a.start
+    let mut end = a.end
+    if b.start < start {
+        start = b.start
+    }
+    if b.end > end {
+        end = b.end
+    }
+    Span { start: start, end: end }
+}
+
+pub fn line_col(src: str, offset: usize): LineCol {
+    let n = src.len()
+    let mut off = offset
+    if off > n {
+        off = n
+    }
+    let mut line: i32 = 1
+    let mut line_start: usize = 0
+    let mut i: usize = 0
+    while i < off {
+        if src[i] == 10u8 {
+            line += 1
+            line_start = i + 1
+        }
+        i += 1
+    }
+    LineCol { line: line, col: (off - line_start) as i32 + 1 }
+}
+
+pub fn line_text(src: str, line: i32): str {
+    let n = src.len()
+    let mut cur: i32 = 1
+    let mut start: usize = 0
+    let mut i: usize = 0
+    while i < n && cur < line {
+        if src[i] == 10u8 {
+            cur += 1
+            start = i + 1
+        }
+        i += 1
+    }
+    if cur != line {
+        return ""
+    }
+    let mut end = start
+    while end < n && src[end] != 10u8 {
+        end += 1
+    }
+    if end > start && src[end - 1] == 13u8 {
+        end -= 1
+    }
+    return src[start..end]
+}

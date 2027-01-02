@@ -1,0 +1,2151 @@
+use @source::Span;
+use @source::span_new;
+use @source::span_merge;
+use @token::Token;
+use @token::token_describe;
+use @diagnostic::Diagnostic;
+use @diagnostic::diag_new;
+use @ast::Ast;
+use @ast::Node;
+use @ast::ast_new;
+
+pub struct ParseResult {
+    pub ast: Ast,
+    pub root: i32,
+    pub diags: Vec<Diagnostic>,
+}
+
+fn one_id(a: i32): Vec<i32> {
+    let mut v: Vec<i32> = Vec::new()
+    v.push(a)
+    return v
+}
+
+struct Parser {
+    src: str,
+    toks: Vec<Token>,
+    pos: usize,
+    ast: Ast,
+    diags: Vec<Diagnostic>,
+    allow_struct: bool,
+}
+
+impl Parser {
+    fn cur_kind(&self): str {
+        return self.toks[self.pos].kind
+    }
+
+    fn cur_text(&self): str {
+        return self.toks[self.pos].text
+    }
+
+    fn cur_span(&self): Span {
+        return self.toks[self.pos].span
+    }
+
+    fn kind_at(&self, off: usize): str {
+        let idx = self.pos + off
+        if idx >= self.toks.len() {
+            return "eof"
+        }
+        return self.toks[idx].kind
+    }
+
+    fn text_at(&self, off: usize): str {
+        let idx = self.pos + off
+        if idx >= self.toks.len() {
+            return ""
+        }
+        return self.toks[idx].text
+    }
+
+    fn span_at(&self, off: usize): Span {
+        let idx = self.pos + off
+        if idx >= self.toks.len() {
+            return self.toks[self.toks.len() - 1].span
+        }
+        return self.toks[idx].span
+    }
+
+    fn last_span(&self): Span {
+        if self.pos == 0 {
+            return self.cur_span()
+        }
+        return self.toks[self.pos - 1].span
+    }
+
+    fn bump(&mut self) {
+        if self.pos + 1 < self.toks.len() {
+            self.pos += 1
+        }
+    }
+
+    fn skip_nl(&mut self) {
+        while self.cur_kind() == "nl" {
+            self.bump()
+        }
+    }
+
+    fn skip_seps(&mut self) {
+        while self.cur_kind() == "nl" || self.cur_kind() == ";" {
+            self.bump()
+        }
+    }
+
+    fn accept(&mut self, kind: str): bool {
+        if self.cur_kind() == kind {
+            self.bump()
+            return true
+        }
+        return false
+    }
+
+    fn error(&mut self, code: str, msg: str, span: Span) {
+        if self.diags.len() >= 60 {
+            return
+        }
+        self.diags.push(diag_new(code, msg, span))
+    }
+
+    fn error_cur(&mut self, code: str, msg: str) {
+        let sp = self.cur_span()
+        self.error(code, msg, sp)
+    }
+
+    fn describe_cur(&self): str {
+        return token_describe(self.cur_kind(), self.cur_text())
+    }
+
+    fn expect(&mut self, kind: str, what: str) {
+        if self.cur_kind() == kind {
+            self.bump()
+            return
+        }
+        let msg = "期望" + what + "，实际是" + self.describe_cur()
+        self.error_cur("LX1002", msg)
+        return
+    }
+
+    fn expect_ident(&mut self, what: str): str {
+        if self.cur_kind() == "ident" {
+            let t = self.cur_text()
+            self.bump()
+            return t
+        }
+        let msg = "期望" + what + "，实际是" + self.describe_cur()
+        self.error_cur("LX1001", msg)
+        return ""
+    }
+
+    fn add(&mut self, kind: str, text: str, span: Span, kids: Vec<i32>): i32 {
+        self.ast.nodes.push(Node {
+            kind: kind,
+            text: text,
+            span: span,
+            kids: kids,
+        })
+        return self.ast.nodes.len() as i32 - 1
+    }
+
+    fn node_kind(&self, id: i32): str {
+        if id < 0 {
+            return ""
+        }
+        return self.ast.nodes[id as usize].kind
+    }
+
+    fn node_text(&self, id: i32): str {
+        if id < 0 {
+            return ""
+        }
+        return self.ast.nodes[id as usize].text
+    }
+
+    fn node_span(&self, id: i32): Span {
+        if id < 0 {
+            return self.cur_span()
+        }
+        return self.ast.nodes[id as usize].span
+    }
+
+    fn slice(&self, span: Span): str {
+        let mut end = span.end
+        if end > self.src.len() {
+            end = self.src.len()
+        }
+        let mut start = span.start
+        if start > end {
+            start = end
+        }
+        return self.src[start..end]
+    }
+
+    fn recover_to_nl(&mut self) {
+        while self.cur_kind() != "nl" && self.cur_kind() != "eof" && self.cur_kind() != "}" {
+            self.bump()
+        }
+    }
+
+    fn recover_item(&mut self) {
+        while self.cur_kind() != "nl" && self.cur_kind() != "eof" {
+            self.bump()
+        }
+    }
+
+    fn parse_program(&mut self): i32 {
+        let mut kids: Vec<i32> = Vec::new()
+        while true {
+            self.skip_seps()
+            if self.cur_kind() == "eof" {
+                break
+            }
+            let before = self.pos
+            let id = self.parse_item()
+            if id >= 0 {
+                kids.push(id)
+            } else {
+                if self.pos == before {
+                    self.bump()
+                }
+                self.recover_item()
+            }
+        }
+        let sp = span_new(0, self.src.len())
+        return self.add("program", "", sp, kids)
+    }
+
+    fn is_item_modifier(kind: str): bool {
+        if kind == "pub" || kind == "copy" || kind == "unsafe" || kind == "share" {
+            return true
+        }
+        if kind == "async" || kind == "blocking" || kind == "extern" {
+            return true
+        }
+        return false
+    }
+
+    fn parse_item(&mut self): i32 {
+        if self.cur_kind() == "#" {
+            return self.parse_attr()
+        }
+        if self.cur_kind() == "let" {
+            return self.parse_stmt()
+        }
+        while Parser::is_item_modifier(self.cur_kind()) || (self.cur_kind() == "ident" && self.cur_text() == "share") {
+            self.bump()
+        }
+        let k = self.cur_kind()
+        if k == "fn" {
+            return self.parse_fn_item()
+        }
+        if k == "struct" {
+            return self.parse_struct_item()
+        }
+        if k == "enum" {
+            return self.parse_enum_item()
+        }
+        if k == "trait" {
+            return self.parse_trait_item()
+        }
+        if k == "impl" {
+            return self.parse_impl_item()
+        }
+        if k == "use" {
+            return self.parse_use_item()
+        }
+        if k == "const" {
+            return self.parse_const_item()
+        }
+        if k == "mod" {
+            return self.parse_mod_item()
+        }
+        let msg = "这里需要一个顶层项，实际是" + self.describe_cur()
+        self.error_cur("LX1003", msg)
+        return -1
+    }
+
+    fn parse_attr(&mut self): i32 {
+        let start = self.cur_span()
+        self.expect("#", "`#`")
+        self.expect("[", "`[`")
+        let mut depth: i32 = 1
+        while depth > 0 {
+            if self.cur_kind() == "eof" {
+                self.error_cur("LX1002", "属性没有闭合，期望 `]`")
+                break
+            }
+            let k = self.cur_kind()
+            if k == "[" {
+                depth += 1
+            } else if k == "]" {
+                depth -= 1
+            }
+            self.bump()
+        }
+        let end = self.last_span()
+        let text = self.slice(span_merge(start, end))
+        let sp = span_merge(start, end)
+        return self.add("attr", text, sp, Vec::new())
+    }
+
+    fn skip_angle_group(&mut self): bool {
+        if self.cur_kind() != "<" {
+            return true
+        }
+        let start = self.cur_span()
+        self.bump()
+        let mut depth: i32 = 1
+        while depth > 0 {
+            if self.cur_kind() == "eof" {
+                self.error("LX1002", "泛型参数没有闭合，期望 `>`", start)
+                return false
+            }
+            let k = self.cur_kind()
+            if k == "<" {
+                depth += 1
+            } else if k == ">" {
+                depth -= 1
+            }
+            self.bump()
+        }
+        return true
+    }
+
+    fn parse_fn_item(&mut self): i32 {
+        let start = self.cur_span()
+        self.expect("fn", "`fn`")
+        let name = self.expect_ident("函数名")
+        if self.cur_kind() == "<" {
+            let _ = self.skip_angle_group()
+        }
+        self.expect("(", "`(`")
+        let mut params: Vec<i32> = Vec::new()
+        if self.cur_kind() != ")" {
+            while true {
+                let pid = self.parse_param()
+                if pid >= 0 {
+                    params.push(pid)
+                }
+                if self.cur_kind() == "," {
+                    self.bump()
+                    if self.cur_kind() == ")" {
+                        break
+                    }
+                    continue
+                }
+                break
+            }
+        }
+        self.expect(")", "`)`")
+        let mut kids: Vec<i32> = Vec::new()
+        let mut i: usize = 0
+        while i < params.len() {
+            kids.push(params[i])
+            i += 1
+        }
+        if self.cur_kind() == ":" {
+            self.bump()
+            let tid = self.parse_type()
+            if tid >= 0 {
+                kids.push(tid)
+            }
+        }
+        if self.cur_kind() == "raise" {
+            self.bump()
+            let tid = self.parse_type()
+            if tid >= 0 {
+                kids.push(tid)
+            }
+        }
+        if self.cur_kind() == "where" {
+            while self.cur_kind() != "{" && self.cur_kind() != ";" && self.cur_kind() != "eof" {
+                self.bump()
+            }
+        }
+        if self.cur_kind() == ";" {
+            self.bump()
+            let sp = span_merge(start, self.last_span())
+            return self.add("fn", name, sp, kids)
+        }
+        let nextk = self.cur_kind()
+        if nextk == "nl" || nextk == "}" || nextk == "eof" {
+            let sp = span_merge(start, self.last_span())
+            return self.add("fn", name, sp, kids)
+        }
+        let body = self.parse_block()
+        if body >= 0 {
+            kids.push(body)
+        }
+        let sp = span_merge(start, self.last_span())
+        return self.add("fn", name, sp, kids)
+    }
+
+    fn parse_param(&mut self): i32 {
+        let start = self.cur_span()
+        let mut kids: Vec<i32> = Vec::new()
+        if self.cur_kind() == "&" {
+            self.bump()
+            if self.cur_kind() == "mut" {
+                self.bump()
+            }
+            if self.cur_kind() == "self" {
+                self.bump()
+            } else {
+                let _ = self.expect_ident("`self`")
+            }
+            let sp = span_merge(start, self.last_span())
+            return self.add("param", "self", sp, kids)
+        }
+        if self.cur_kind() == "mut" {
+            self.bump()
+        }
+        let mut name = ""
+        let pkind = self.cur_kind()
+        if pkind == "self" {
+            name = "self"
+            self.bump()
+        } else if pkind == "(" {
+            let pat = self.parse_pattern()
+            if pat >= 0 {
+                kids.push(pat)
+            }
+        } else {
+            name = self.expect_ident("参数名")
+        }
+        if self.cur_kind() == ":" {
+            self.bump()
+            let tid = self.parse_type()
+            if tid >= 0 {
+                kids.push(tid)
+            }
+        }
+        let sp = span_merge(start, self.last_span())
+        return self.add("param", name, sp, kids)
+    }
+
+    fn parse_struct_item(&mut self): i32 {
+        let start = self.cur_span()
+        self.expect("struct", "`struct`")
+        let name = self.expect_ident("结构体名")
+        if self.cur_kind() == "<" {
+            let _ = self.skip_angle_group()
+        }
+        let mut kids: Vec<i32> = Vec::new()
+        if self.cur_kind() == "(" {
+            self.bump()
+            if self.cur_kind() != ")" {
+                while true {
+                    let tid = self.parse_type()
+                    if tid >= 0 {
+                        kids.push(tid)
+                    }
+                    if self.cur_kind() == "," {
+                        self.bump()
+                        if self.cur_kind() == ")" {
+                            break
+                        }
+                        continue
+                    }
+                    break
+                }
+            }
+            self.expect(")", "`)`")
+            self.accept(";")
+            let sp = span_merge(start, self.last_span())
+            return self.add("struct", name, sp, kids)
+        }
+        self.expect("{", "`{`")
+        while true {
+            self.skip_seps()
+            if self.cur_kind() == "}" {
+                self.bump()
+                break
+            }
+            if self.cur_kind() == "eof" {
+                self.error_cur("LX1004", "结构体定义没有闭合，缺少 `}`")
+                break
+            }
+            if self.cur_kind() == "#" {
+                let a = self.parse_attr()
+                if a >= 0 {
+                    kids.push(a)
+                }
+                continue
+            }
+            let fstart = self.cur_span()
+            self.accept("pub")
+            let fname = self.expect_ident("字段名")
+            self.expect(":", "`:`")
+            let tid = self.parse_type()
+            let mut fkids: Vec<i32> = Vec::new()
+            if tid >= 0 {
+                fkids.push(tid)
+            }
+            let fsp = span_merge(fstart, self.last_span())
+            let fid = self.add("field", fname, fsp, fkids)
+            kids.push(fid)
+            let sepk = self.cur_kind()
+            if sepk == "," {
+                self.bump()
+            } else if sepk != "nl" && sepk != "}" && sepk != "eof" {
+                self.error_cur("LX1001", "字段之间需要换行或 `,`")
+                self.recover_to_nl()
+            }
+        }
+        let sp = span_merge(start, self.last_span())
+        return self.add("struct", name, sp, kids)
+    }
+
+    fn parse_enum_item(&mut self): i32 {
+        let start = self.cur_span()
+        self.expect("enum", "`enum`")
+        let name = self.expect_ident("枚举名")
+        if self.cur_kind() == "<" {
+            let _ = self.skip_angle_group()
+        }
+        self.expect("{", "`{`")
+        let mut kids: Vec<i32> = Vec::new()
+        while true {
+            self.skip_seps()
+            if self.cur_kind() == "}" {
+                self.bump()
+                break
+            }
+            if self.cur_kind() == "eof" {
+                self.error_cur("LX1004", "枚举定义没有闭合，缺少 `}`")
+                break
+            }
+            if self.cur_kind() == "#" {
+                let a = self.parse_attr()
+                if a >= 0 {
+                    kids.push(a)
+                }
+                continue
+            }
+            let vbefore = self.pos
+            let vstart = self.cur_span()
+            let vname = self.expect_ident("枚举变体名")
+            let mut vkids: Vec<i32> = Vec::new()
+            let vkind = self.cur_kind()
+            if vkind == "(" {
+                self.bump()
+                if self.cur_kind() != ")" {
+                    while true {
+                        let tid = self.parse_type()
+                        if tid >= 0 {
+                            vkids.push(tid)
+                        }
+                        if self.cur_kind() == "," {
+                            self.bump()
+                            if self.cur_kind() == ")" {
+                                break
+                            }
+                            continue
+                        }
+                        break
+                    }
+                }
+                let _ = self.expect(")", "`)`")
+            } else if vkind == "{" {
+                self.bump()
+                while true {
+                    self.skip_seps()
+                    if self.cur_kind() == "}" {
+                        self.bump()
+                        break
+                    }
+                    if self.cur_kind() == "eof" {
+                        self.error_cur("LX1004", "枚举变体没有闭合，缺少 `}`")
+                        break
+                    }
+                    let fbefore = self.pos
+                    let fname = self.expect_ident("字段名")
+                    self.expect(":", "`:`")
+                    let tid = self.parse_type()
+                    let mut fkids: Vec<i32> = Vec::new()
+                    if tid >= 0 {
+                        fkids.push(tid)
+                    }
+                    let fsp = span_merge(self.last_span(), self.last_span())
+                    let fid = self.add("field", fname, fsp, fkids)
+                    vkids.push(fid)
+                    if self.cur_kind() == "," {
+                        self.bump()
+                    }
+                    if self.pos == fbefore {
+                        self.bump()
+                    }
+                }
+            }
+            if self.cur_kind() == "=" {
+                self.bump()
+                let e = self.parse_expr()
+                if e >= 0 {
+                    vkids.push(e)
+                }
+            }
+            let vsp = span_merge(vstart, self.last_span())
+            let vid = self.add("variant", vname, vsp, vkids)
+            kids.push(vid)
+            let vsep = self.cur_kind()
+            if vsep == "," {
+                self.bump()
+            }
+            if self.pos == vbefore {
+                self.bump()
+            }
+        }
+        let sp = span_merge(start, self.last_span())
+        return self.add("enum", name, sp, kids)
+    }
+
+    fn parse_item_list(&mut self): Vec<i32> {
+        let mut kids: Vec<i32> = Vec::new()
+        while true {
+            self.skip_seps()
+            if self.cur_kind() == "}" {
+                self.bump()
+                break
+            }
+            if self.cur_kind() == "eof" {
+                self.error_cur("LX1004", "定义没有闭合，缺少 `}`")
+                break
+            }
+            let before = self.pos
+            let id = self.parse_item()
+            if id >= 0 {
+                kids.push(id)
+            } else {
+                if self.pos == before {
+                    self.bump()
+                }
+                self.recover_to_nl()
+            }
+        }
+        return kids
+    }
+
+    fn parse_trait_item(&mut self): i32 {
+        let start = self.cur_span()
+        self.expect("trait", "`trait`")
+        let name = self.expect_ident("trait 名")
+        if self.cur_kind() == "<" {
+            let _ = self.skip_angle_group()
+        }
+        if self.cur_kind() == ":" {
+            while self.cur_kind() != "{" && self.cur_kind() != "eof" {
+                self.bump()
+            }
+        }
+        self.expect("{", "`{`")
+        let kids = self.parse_item_list()
+        let sp = span_merge(start, self.last_span())
+        return self.add("trait", name, sp, kids)
+    }
+
+    fn parse_impl_item(&mut self): i32 {
+        let start = self.cur_span()
+        self.expect("impl", "`impl`")
+        if self.cur_kind() == "<" {
+            let _ = self.skip_angle_group()
+        }
+        let mut kids: Vec<i32> = Vec::new()
+        let target = self.parse_type()
+        if target >= 0 {
+            kids.push(target)
+        }
+        if self.cur_kind() == "for" {
+            self.bump()
+            let tr = self.parse_type()
+            if tr >= 0 {
+                kids.push(tr)
+            }
+        }
+        self.expect("{", "`{`")
+        let items = self.parse_item_list()
+        let mut i: usize = 0
+        while i < items.len() {
+            kids.push(items[i])
+            i += 1
+        }
+        let sp = span_merge(start, self.last_span())
+        return self.add("impl", "", sp, kids)
+    }
+
+    fn parse_use_item(&mut self): i32 {
+        let start = self.cur_span()
+        self.expect("use", "`use`")
+        while true {
+            let k = self.cur_kind()
+            if k == "ident" || k == "self" || k == "@" || k == "::" {
+                self.bump()
+                continue
+            }
+            if k == "as" {
+                self.bump()
+                if self.cur_kind() == "ident" {
+                    self.bump()
+                }
+                break
+            }
+            break
+        }
+        if self.cur_kind() == ";" {
+            self.bump()
+        }
+        let sp = span_merge(start, self.last_span())
+        let text = self.slice(sp)
+        return self.add("use", text, sp, Vec::new())
+    }
+
+    fn parse_const_item(&mut self): i32 {
+        let start = self.cur_span()
+        self.expect("const", "`const`")
+        let name = self.expect_ident("常量名")
+        let mut kids: Vec<i32> = Vec::new()
+        if self.cur_kind() == ":" {
+            self.bump()
+            let tid = self.parse_type()
+            if tid >= 0 {
+                kids.push(tid)
+            }
+        }
+        self.expect("=", "`=`")
+        let e = self.parse_expr()
+        if e >= 0 {
+            kids.push(e)
+        }
+        let sp = span_merge(start, self.last_span())
+        return self.add("const", name, sp, kids)
+    }
+
+    fn parse_mod_item(&mut self): i32 {
+        let start = self.cur_span()
+        self.expect("mod", "`mod`")
+        let name = self.expect_ident("模块名")
+        let mut kids: Vec<i32> = Vec::new()
+        let mkind = self.cur_kind()
+        if mkind == "{" {
+            self.bump()
+            kids = self.parse_item_list()
+        } else if mkind == ";" {
+            self.bump()
+        }
+        let sp = span_merge(start, self.last_span())
+        return self.add("mod", name, sp, kids)
+    }
+
+    fn parse_block(&mut self): i32 {
+        let start = self.cur_span()
+        if self.cur_kind() != "{" {
+            self.expect("{", "`{`")
+            return -1
+        }
+        self.bump()
+        let old_allow = self.allow_struct
+        self.allow_struct = true
+        let mut kids: Vec<i32> = Vec::new()
+        while true {
+            self.skip_seps()
+            if self.cur_kind() == "}" {
+                self.bump()
+                break
+            }
+            if self.cur_kind() == "eof" {
+                self.error_cur("LX1004", "块没有闭合，缺少 `}`")
+                break
+            }
+            let before = self.pos
+            let id = self.parse_stmt()
+            if id >= 0 {
+                kids.push(id)
+            } else if self.pos == before {
+                self.bump()
+            }
+            if id >= 0 {
+                let k = self.cur_kind()
+                if k == ";" {
+                    self.bump()
+                } else if k == "}" || k == "eof" || k == "nl" {
+                    // 由下一轮 skip_seps 消费换行
+                } else {
+                    self.error_cur("LX1001", "语句之间需要换行或 `;`")
+                    self.recover_to_nl()
+                }
+            }
+        }
+        self.allow_struct = old_allow
+        let sp = span_merge(start, self.last_span())
+        return self.add("block", "", sp, kids)
+    }
+
+    fn parse_stmt(&mut self): i32 {
+        let start = self.cur_span()
+        let k = self.cur_kind()
+        if k == "let" {
+            self.bump()
+            let pat = self.parse_pattern()
+            let mut kids: Vec<i32> = Vec::new()
+            if pat >= 0 {
+                kids.push(pat)
+            }
+            if self.cur_kind() == ":" {
+                self.bump()
+                let tid = self.parse_type()
+                if tid >= 0 {
+                    kids.push(tid)
+                }
+            }
+            self.expect("=", "`=`")
+            let e = self.parse_expr()
+            if e >= 0 {
+                kids.push(e)
+            }
+            let sp = span_merge(start, self.last_span())
+            return self.add("let", "", sp, kids)
+        }
+        if k == "return" {
+            self.bump()
+            let mut kids: Vec<i32> = Vec::new()
+            let nk = self.cur_kind()
+            if nk != "nl" && nk != ";" && nk != "}" && nk != "eof" {
+                let e = self.parse_expr()
+                if e >= 0 {
+                    if self.is_unit_literal(e) {
+                        let esp = self.node_span(e)
+                        self.error("LX1012", "无返回值函数不能使用 `return ()`", esp)
+                    }
+                    kids.push(e)
+                }
+            }
+            let sp = span_merge(start, self.last_span())
+            return self.add("return", "", sp, kids)
+        }
+        if k == "break" || k == "continue" {
+            self.bump()
+            let mut kids: Vec<i32> = Vec::new()
+            if self.cur_kind() == "label" {
+                self.bump()
+            }
+            let nk = self.cur_kind()
+            if k == "break" && nk != "nl" && nk != ";" && nk != "}" && nk != "eof" {
+                let e = self.parse_expr()
+                if e >= 0 {
+                    kids.push(e)
+                }
+            }
+            let sp = span_merge(start, self.last_span())
+            return self.add(k, "", sp, kids)
+        }
+        if k == "defer" || k == "errdefer" {
+            self.bump()
+            let e = self.parse_expr()
+            let mut kids: Vec<i32> = Vec::new()
+            if e >= 0 {
+                kids.push(e)
+            }
+            let sp = span_merge(start, self.last_span())
+            return self.add(k, "", sp, kids)
+        }
+        if k == "while" {
+            return self.parse_while_expr()
+        }
+        if k == "for" {
+            return self.parse_for_expr()
+        }
+        return self.parse_expr()
+    }
+
+    fn is_unit_literal(&self, id: i32): bool {
+        if id < 0 {
+            return false
+        }
+        let k = self.node_kind(id)
+        if k == "tuple" && self.node_text(id) == "()" {
+            return true
+        }
+        if k == "paren" {
+            let kids = &self.ast.nodes[id as usize].kids
+            if kids.len() == 1 {
+                return self.is_unit_literal(kids[0])
+            }
+        }
+        return false
+    }
+
+    fn parse_expr_no_struct(&mut self): i32 {
+        let old = self.allow_struct
+        self.allow_struct = false
+        let e = self.parse_expr()
+        self.allow_struct = old
+        return e
+    }
+
+    fn parse_if_expr(&mut self): i32 {
+        let start = self.cur_span()
+        self.expect("if", "`if`")
+        let cond = self.parse_expr_no_struct()
+        let then_id = self.parse_block()
+        let mut kids: Vec<i32> = Vec::new()
+        if cond >= 0 {
+            kids.push(cond)
+        }
+        if then_id >= 0 {
+            kids.push(then_id)
+        }
+        if self.cur_kind() == "else" {
+            self.bump()
+            if self.cur_kind() == "if" {
+                let elseif = self.parse_if_expr()
+                if elseif >= 0 {
+                    kids.push(elseif)
+                }
+            } else {
+                let else_id = self.parse_block()
+                if else_id >= 0 {
+                    kids.push(else_id)
+                }
+            }
+        }
+        let sp = span_merge(start, self.last_span())
+        return self.add("if", "", sp, kids)
+    }
+
+    fn parse_while_expr(&mut self): i32 {
+        let start = self.cur_span()
+        self.expect("while", "`while`")
+        let cond = self.parse_expr_no_struct()
+        let body = self.parse_block()
+        let mut kids: Vec<i32> = Vec::new()
+        if cond >= 0 {
+            kids.push(cond)
+        }
+        if body >= 0 {
+            kids.push(body)
+        }
+        let sp = span_merge(start, self.last_span())
+        return self.add("while", "", sp, kids)
+    }
+
+    fn parse_for_expr(&mut self): i32 {
+        let start = self.cur_span()
+        self.expect("for", "`for`")
+        let mut pats: Vec<i32> = Vec::new()
+        if self.cur_kind() != "in" {
+            while true {
+                let pat = self.parse_pattern()
+                if pat >= 0 {
+                    pats.push(pat)
+                }
+                if self.cur_kind() == "," {
+                    self.bump()
+                    continue
+                }
+                break
+            }
+        }
+        self.expect("in", "`in`")
+        let iter = self.parse_expr_no_struct()
+        let body = self.parse_block()
+        let hstart = self.last_span()
+        let mut hkids: Vec<i32> = Vec::new()
+        let mut i: usize = 0
+        while i < pats.len() {
+            hkids.push(pats[i])
+            i += 1
+        }
+        if iter >= 0 {
+            hkids.push(iter)
+        }
+        let hsp = span_merge(start, self.last_span())
+        let hid = self.add("for_header", "", hsp, hkids)
+        let mut kids: Vec<i32> = one_id(hid)
+        if body >= 0 {
+            kids.push(body)
+        }
+        let sp = span_merge(start, self.last_span())
+        return self.add("for", "", sp, kids)
+    }
+
+    fn parse_loop_expr(&mut self): i32 {
+        let start = self.cur_span()
+        self.expect("loop", "`loop`")
+        let body = self.parse_block()
+        let mut kids: Vec<i32> = Vec::new()
+        if body >= 0 {
+            kids.push(body)
+        }
+        let sp = span_merge(start, self.last_span())
+        return self.add("loop", "", sp, kids)
+    }
+
+    fn parse_match_expr(&mut self): i32 {
+        let start = self.cur_span()
+        self.expect("match", "`match`")
+        let scrut = self.parse_expr_no_struct()
+        let mut kids: Vec<i32> = Vec::new()
+        if scrut >= 0 {
+            kids.push(scrut)
+        }
+        self.expect("{", "`{`")
+        while true {
+            self.skip_seps()
+            if self.cur_kind() == "}" {
+                self.bump()
+                break
+            }
+            if self.cur_kind() == "eof" {
+                self.error_cur("LX1004", "match 没有闭合，缺少 `}`")
+                break
+            }
+            let astart = self.cur_span()
+            let pat = self.parse_pattern()
+            let mut akids: Vec<i32> = Vec::new()
+            if pat >= 0 {
+                akids.push(pat)
+            }
+            if self.cur_kind() == "if" {
+                self.bump()
+                let guard = self.parse_expr()
+                if guard >= 0 {
+                    akids.push(guard)
+                }
+            }
+            self.expect("=>", "`=>`")
+            let mut body = -1
+            if self.cur_kind() == "{" {
+                body = self.parse_block()
+            } else {
+                body = self.parse_expr()
+            }
+            if body >= 0 {
+                akids.push(body)
+            }
+            let asp = span_merge(astart, self.last_span())
+            let arm = self.add("match_arm", "", asp, akids)
+            kids.push(arm)
+            let msep = self.cur_kind()
+            if msep == "," {
+                self.bump()
+            } else if msep != "nl" && msep != "}" && msep != "eof" {
+                self.error_cur("LX1001", "match 分支之间需要换行或 `,`")
+                self.recover_to_nl()
+            }
+        }
+        let sp = span_merge(start, self.last_span())
+        return self.add("match", "", sp, kids)
+    }
+
+    fn parse_expr(&mut self): i32 {
+        return self.parse_assign()
+    }
+
+    fn is_assign_kind(k: str): bool {
+        return k == "=" || k == "+=" || k == "-=" || k == "*=" || k == "/="
+    }
+
+    fn parse_assign(&mut self): i32 {
+        let left = self.parse_range()
+        let k = self.cur_kind()
+        if Parser::is_assign_kind(k) {
+            self.bump()
+            let right = self.parse_assign()
+            let mut kids: Vec<i32> = Vec::new()
+            if left >= 0 {
+                kids.push(left)
+            }
+            if right >= 0 {
+                kids.push(right)
+            }
+            let sp = span_merge(self.node_span(left), self.last_span())
+            return self.add("assign", k, sp, kids)
+        }
+        return left
+    }
+
+    fn parse_range(&mut self): i32 {
+        let left = self.parse_or()
+        let k = self.cur_kind()
+        if k == ".." || k == "..=" {
+            self.bump()
+            let mut kids: Vec<i32> = Vec::new()
+            if left >= 0 {
+                kids.push(left)
+            }
+            if Parser::can_start_expr(self.cur_kind()) {
+                let right = self.parse_or()
+                if right >= 0 {
+                    kids.push(right)
+                }
+            }
+            let sp = span_merge(self.node_span(left), self.last_span())
+            return self.add("range", k, sp, kids)
+        }
+        return left
+    }
+
+    fn can_start_expr(k: str): bool {
+        if k == "ident" || k == "self" || k == "@" || k == "(" || k == "{" {
+            return true
+        }
+        if k == "int" || k == "float" || k == "str" || k == "char" || k == "byte" || k == "template" {
+            return true
+        }
+        if k == "true" || k == "false" || k == "-" || k == "!" || k == "&" || k == "*" {
+            return true
+        }
+        if k == "if" || k == "match" || k == "loop" || k == "while" || k == "for" {
+            return true
+        }
+        if k == "raise" || k == "move" || k == "unsafe" || k == "async" {
+            return true
+        }
+        if k == "|" || k == "||" {
+            return true
+        }
+        return false
+    }
+
+    fn bin_node(&mut self, op: str, left: i32, right: i32): i32 {
+        let mut kids: Vec<i32> = Vec::new()
+        if left >= 0 {
+            kids.push(left)
+        }
+        if right >= 0 {
+            kids.push(right)
+        }
+        let sp = span_merge(self.node_span(left), self.last_span())
+        return self.add("binary", op, sp, kids)
+    }
+
+    fn parse_or(&mut self): i32 {
+        let mut left = self.parse_and()
+        while self.cur_kind() == "||" {
+            self.bump()
+            let right = self.parse_and()
+            left = self.bin_node("||", left, right)
+        }
+        return left
+    }
+
+    fn parse_and(&mut self): i32 {
+        let mut left = self.parse_cmp()
+        while self.cur_kind() == "&&" {
+            self.bump()
+            let right = self.parse_cmp()
+            left = self.bin_node("&&", left, right)
+        }
+        return left
+    }
+
+    fn parse_cmp(&mut self): i32 {
+        let mut left = self.parse_bitor()
+        while true {
+            let k = self.cur_kind()
+            if k == "==" || k == "!=" || k == "<" || k == "<=" || k == ">" || k == ">=" {
+                self.bump()
+                let right = self.parse_bitor()
+                left = self.bin_node(k, left, right)
+                continue
+            }
+            if k == "is" {
+                self.bump()
+                let right = self.parse_type()
+                let mut kids: Vec<i32> = Vec::new()
+                if left >= 0 {
+                    kids.push(left)
+                }
+                if right >= 0 {
+                    kids.push(right)
+                }
+                let sp = span_merge(self.node_span(left), self.last_span())
+                left = self.add("is", "", sp, kids)
+                continue
+            }
+            break
+        }
+        return left
+    }
+
+    fn parse_bitor(&mut self): i32 {
+        let mut left = self.parse_bitxor()
+        while self.cur_kind() == "|" {
+            self.bump()
+            let right = self.parse_bitxor()
+            left = self.bin_node("|", left, right)
+        }
+        return left
+    }
+
+    fn parse_bitxor(&mut self): i32 {
+        let mut left = self.parse_bitand()
+        while self.cur_kind() == "^" {
+            self.bump()
+            let right = self.parse_bitand()
+            left = self.bin_node("^", left, right)
+        }
+        return left
+    }
+
+    fn parse_bitand(&mut self): i32 {
+        let mut left = self.parse_shift()
+        while self.cur_kind() == "&" {
+            self.bump()
+            let right = self.parse_shift()
+            left = self.bin_node("&", left, right)
+        }
+        return left
+    }
+
+    fn adjacent(&self, off: usize): bool {
+        let idx = self.pos + off
+        if idx + 1 >= self.toks.len() {
+            return false
+        }
+        return self.toks[idx].span.end == self.toks[idx + 1].span.start
+    }
+
+    fn parse_shift(&mut self): i32 {
+        let mut left = self.parse_add()
+        while true {
+            let k = self.cur_kind()
+            let nk = self.kind_at(1)
+            let mut op = ""
+            if k == "<" && nk == "<" && self.adjacent(0) {
+                op = "<<"
+            } else if k == ">" && nk == ">" && self.adjacent(0) {
+                op = ">>"
+            } else {
+                break
+            }
+            self.bump()
+            self.bump()
+            let right = self.parse_add()
+            left = self.bin_node(op, left, right)
+        }
+        return left
+    }
+
+    fn parse_add(&mut self): i32 {
+        let mut left = self.parse_mul()
+        while true {
+            let k = self.cur_kind()
+            if k == "+" || k == "-" {
+                self.bump()
+                let right = self.parse_mul()
+                left = self.bin_node(k, left, right)
+                continue
+            }
+            break
+        }
+        return left
+    }
+
+    fn parse_mul(&mut self): i32 {
+        let mut left = self.parse_cast()
+        while true {
+            let k = self.cur_kind()
+            if k == "*" || k == "/" || k == "%" {
+                self.bump()
+                let right = self.parse_cast()
+                left = self.bin_node(k, left, right)
+                continue
+            }
+            break
+        }
+        return left
+    }
+
+    fn parse_cast(&mut self): i32 {
+        let mut e = self.parse_unary()
+        while self.cur_kind() == "as" {
+            self.bump()
+            let tid = self.parse_type()
+            let mut kids: Vec<i32> = Vec::new()
+            if e >= 0 {
+                kids.push(e)
+            }
+            if tid >= 0 {
+                kids.push(tid)
+            }
+            let sp = span_merge(self.node_span(e), self.last_span())
+            e = self.add("cast", "", sp, kids)
+        }
+        return e
+    }
+
+    fn parse_unary(&mut self): i32 {
+        let start = self.cur_span()
+        let k = self.cur_kind()
+        if k == "&" {
+            self.bump()
+            let mut op = "&"
+            if self.cur_kind() == "mut" {
+                self.bump()
+                op = "&mut"
+            }
+            let inner = self.parse_unary()
+            let mut kids: Vec<i32> = Vec::new()
+            if inner >= 0 {
+                kids.push(inner)
+            }
+            let sp = span_merge(start, self.last_span())
+            return self.add("unary", op, sp, kids)
+        }
+        if k == "-" || k == "!" || k == "*" {
+            self.bump()
+            let inner = self.parse_unary()
+            let mut kids: Vec<i32> = Vec::new()
+            if inner >= 0 {
+                kids.push(inner)
+            }
+            let sp = span_merge(start, self.last_span())
+            return self.add("unary", k, sp, kids)
+        }
+        if k == "raise" {
+            self.bump()
+            let inner = self.parse_expr()
+            let mut kids: Vec<i32> = Vec::new()
+            if inner >= 0 {
+                kids.push(inner)
+            }
+            let sp = span_merge(start, self.last_span())
+            return self.add("raise", "", sp, kids)
+        }
+        return self.parse_postfix()
+    }
+
+    fn parse_postfix(&mut self): i32 {
+        let mut base = self.parse_primary()
+        if base < 0 {
+            return -1
+        }
+        while true {
+            let k = self.cur_kind()
+            if k == "." {
+                self.bump()
+                if self.cur_kind() == "await" {
+                    self.bump()
+                    let sp = span_merge(self.node_span(base), self.last_span())
+                    base = self.add("await", "", sp, one_id(base))
+                    continue
+                }
+                if self.cur_kind() == "int" {
+                    let idx = self.cur_text()
+                    self.bump()
+                    let sp = span_merge(self.node_span(base), self.last_span())
+                    base = self.add("field", idx, sp, one_id(base))
+                    continue
+                }
+                let name = self.expect_ident("字段或方法名")
+                if self.cur_kind() == "(" {
+                    let args = self.parse_call_args()
+                    let mut kids: Vec<i32> = one_id(base)
+                    let mut i: usize = 0
+                    while i < args.len() {
+                        kids.push(args[i])
+                        i += 1
+                    }
+                    let sp = span_merge(self.node_span(base), self.last_span())
+                    base = self.add("method_call", name, sp, kids)
+                } else {
+                    let sp = span_merge(self.node_span(base), self.last_span())
+                    base = self.add("field", name, sp, one_id(base))
+                }
+                continue
+            }
+            if k == "(" {
+                let args = self.parse_call_args()
+                let mut kids: Vec<i32> = one_id(base)
+                let mut i: usize = 0
+                while i < args.len() {
+                    kids.push(args[i])
+                    i += 1
+                }
+                let sp = span_merge(self.node_span(base), self.last_span())
+                base = self.add("call", "", sp, kids)
+                continue
+            }
+            if k == "[" {
+                base = self.parse_index_slice(base)
+                continue
+            }
+            if k == "?" {
+                self.bump()
+                let sp = span_merge(self.node_span(base), self.last_span())
+                base = self.add("try", "?", sp, one_id(base))
+                continue
+            }
+            if k == "or" || k == "catch" {
+                self.bump()
+                let mut fallback = -1
+                if self.cur_kind() == "{" {
+                    fallback = self.parse_block()
+                } else {
+                    fallback = self.parse_unary()
+                }
+                let mut kids: Vec<i32> = one_id(base)
+                if fallback >= 0 {
+                    kids.push(fallback)
+                }
+                let sp = span_merge(self.node_span(base), self.last_span())
+                base = self.add(k, "", sp, kids)
+                continue
+            }
+            if k == "{" && self.allow_struct && self.node_kind(base) == "path" {
+                base = self.parse_struct_lit(base)
+                continue
+            }
+            break
+        }
+        return base
+    }
+
+    fn parse_call_args(&mut self): Vec<i32> {
+        let mut args: Vec<i32> = Vec::new()
+        self.expect("(", "`(`")
+        if self.cur_kind() != ")" {
+            while true {
+                let e = self.parse_expr()
+                if e >= 0 {
+                    args.push(e)
+                }
+                if self.cur_kind() == "," {
+                    self.bump()
+                    if self.cur_kind() == ")" {
+                        break
+                    }
+                    continue
+                }
+                break
+            }
+        }
+        self.expect(")", "`)`")
+        return args
+    }
+
+    fn parse_index_slice(&mut self, base: i32): i32 {
+        let lb = self.cur_span()
+        self.expect("[", "`[`")
+        if self.cur_kind() == "]" {
+            self.error_cur("LX1007", "索引表达式不能为空")
+            self.bump()
+            let sp = span_merge(self.node_span(base), self.last_span())
+            return self.add("index", "", sp, one_id(base))
+        }
+        let k = self.cur_kind()
+        if k == ".." || k == "..=" {
+            let op = k
+            self.bump()
+            let mut kids: Vec<i32> = one_id(base)
+            if self.cur_kind() != "]" && Parser::can_start_expr(self.cur_kind()) {
+                let end = self.parse_expr()
+                if end >= 0 {
+                    kids.push(end)
+                }
+            }
+            self.expect("]", "`]`")
+            let sp = span_merge(self.node_span(base), self.last_span())
+            return self.add("slice", op, sp, kids)
+        }
+        let first = self.parse_expr()
+        let mut kids: Vec<i32> = one_id(base)
+        if first >= 0 {
+            kids.push(first)
+        }
+        let k2 = self.cur_kind()
+        if k2 == ".." || k2 == "..=" {
+            self.bump()
+            if self.cur_kind() != "]" && Parser::can_start_expr(self.cur_kind()) {
+                let end = self.parse_expr()
+                if end >= 0 {
+                    kids.push(end)
+                }
+            }
+            self.expect("]", "`]`")
+            let sp = span_merge(self.node_span(base), self.last_span())
+            return self.add("slice", k2, sp, kids)
+        }
+        self.expect("]", "`]`")
+        let sp = span_merge(self.node_span(base), self.last_span())
+        return self.add("index", "", sp, kids)
+    }
+
+    fn parse_struct_lit(&mut self, base: i32): i32 {
+        let start = self.node_span(base)
+        self.expect("{", "`{`")
+        let mut kids: Vec<i32> = one_id(base)
+        while true {
+            self.skip_nl()
+            if self.cur_kind() == "}" {
+                self.bump()
+                break
+            }
+            if self.cur_kind() == "eof" {
+                self.error_cur("LX1004", "结构体字面量没有闭合，缺少 `}`")
+                break
+            }
+            if self.cur_kind() == ".." {
+                self.bump()
+                let rest = self.parse_expr()
+                if rest >= 0 {
+                    kids.push(rest)
+                }
+                if self.cur_kind() == "," {
+                    self.bump()
+                }
+                continue
+            }
+            let fstart = self.cur_span()
+            let fname = self.expect_ident("字段名")
+            let mut value: i32 = -1
+            if self.cur_kind() == ":" {
+                self.bump()
+                value = self.parse_expr()
+            } else {
+                let psp = span_merge(fstart, self.last_span())
+                value = self.add("path", fname, psp, Vec::new())
+            }
+            let mut fkids: Vec<i32> = Vec::new()
+            if value >= 0 {
+                fkids.push(value)
+            }
+            let fidsp = span_merge(fstart, self.last_span())
+            let fid = self.add("field_init", fname, fidsp, fkids)
+            kids.push(fid)
+            let lsep = self.cur_kind()
+            if lsep == "," {
+                self.bump()
+            } else if lsep != "nl" && lsep != "}" && lsep != "eof" {
+                self.error_cur("LX1001", "字段之间需要换行或 `,`")
+                self.recover_to_nl()
+            }
+        }
+        let sp = span_merge(start, self.last_span())
+        return self.add("struct_lit", "", sp, kids)
+    }
+
+    fn parse_path_expr(&mut self): i32 {
+        let start = self.cur_span()
+        if self.cur_kind() == "@" {
+            self.bump()
+        }
+        let k = self.cur_kind()
+        if k != "ident" && k != "self" {
+            self.expect_ident("路径")
+            return -1
+        }
+        self.bump()
+        while self.cur_kind() == "::" {
+            self.bump()
+            let nk = self.cur_kind()
+            if nk == "ident" || nk == "self" {
+                self.bump()
+            } else {
+                self.expect_ident("路径段")
+                break
+            }
+        }
+        let sp = span_merge(start, self.last_span())
+        let text = self.slice(sp)
+        return self.add("path", text, sp, Vec::new())
+    }
+
+    fn paren_is_closure(&self): bool {
+        let mut i = self.pos
+        let mut depth: i32 = 0
+        while i < self.toks.len() {
+            let k = self.toks[i].kind
+            if k == "(" || k == "[" || k == "{" {
+                depth += 1
+            } else if k == ")" || k == "]" || k == "}" {
+                depth -= 1
+                if depth == 0 {
+                    let mut j = i + 1
+                    while j < self.toks.len() && self.toks[j].kind == "nl" {
+                        j += 1
+                    }
+                    if j < self.toks.len() && self.toks[j].kind == "=>" {
+                        return true
+                    }
+                    return false
+                }
+            }
+            i += 1
+        }
+        return false
+    }
+
+    fn parse_paren_or_tuple(&mut self): i32 {
+        let start = self.cur_span()
+        self.expect("(", "`(`")
+        let old_allow = self.allow_struct
+        self.allow_struct = true
+        if self.cur_kind() == ")" {
+            self.bump()
+            self.allow_struct = old_allow
+            let sp = span_merge(start, self.last_span())
+            return self.add("tuple", "()", sp, Vec::new())
+        }
+        let first = self.parse_expr()
+        if self.cur_kind() == "," {
+            let mut kids: Vec<i32> = Vec::new()
+            if first >= 0 {
+                kids.push(first)
+            }
+            while self.cur_kind() == "," {
+                self.bump()
+                if self.cur_kind() == ")" {
+                    break
+                }
+                let e = self.parse_expr()
+                if e >= 0 {
+                    kids.push(e)
+                }
+            }
+            self.expect(")", "`)`")
+            self.allow_struct = old_allow
+            let sp = span_merge(start, self.last_span())
+            let text = self.slice(sp)
+            return self.add("tuple", text, sp, kids)
+        }
+        self.expect(")", "`)`")
+        self.allow_struct = old_allow
+        let mut kids: Vec<i32> = Vec::new()
+        if first >= 0 {
+            kids.push(first)
+        }
+        let sp = span_merge(start, self.last_span())
+        return self.add("paren", "", sp, kids)
+    }
+
+    fn parse_closure_paren(&mut self): i32 {
+        let start = self.cur_span()
+        self.expect("(", "`(`")
+        let mut params: Vec<i32> = Vec::new()
+        if self.cur_kind() != ")" {
+            while true {
+                let ps = self.cur_span()
+                self.accept("mut")
+                let pat = self.parse_pattern()
+                let mut pkids: Vec<i32> = Vec::new()
+                if pat >= 0 {
+                    pkids.push(pat)
+                }
+                if self.cur_kind() == ":" {
+                    self.bump()
+                    let tid = self.parse_type()
+                    if tid >= 0 {
+                        pkids.push(tid)
+                    }
+                }
+                let psp = span_merge(ps, self.last_span())
+                let pid = self.add("param", "", psp, pkids)
+                params.push(pid)
+                if self.cur_kind() == "," {
+                    self.bump()
+                    if self.cur_kind() == ")" {
+                        break
+                    }
+                    continue
+                }
+                break
+            }
+        }
+        self.expect(")", "`)`")
+        self.expect("=>", "`=>`")
+        let mut body: i32 = -1
+        if self.cur_kind() == "{" {
+            body = self.parse_block()
+        } else {
+            body = self.parse_expr()
+        }
+        let pisp = span_merge(start, self.last_span())
+        let pint = self.add("params", "", pisp, params)
+        let mut kids: Vec<i32> = one_id(pint)
+        if body >= 0 {
+            kids.push(body)
+        }
+        let sp = span_merge(start, self.last_span())
+        return self.add("closure", "", sp, kids)
+    }
+
+    fn parse_closure_pipe(&mut self): i32 {
+        let start = self.cur_span()
+        let mut params: Vec<i32> = Vec::new()
+        if self.cur_kind() == "||" {
+            self.bump()
+        } else {
+            self.expect("|", "`|`")
+            if self.cur_kind() != "|" {
+                while true {
+                    let ps = self.cur_span()
+                    self.accept("mut")
+                    let pat = self.parse_pattern()
+                    let mut pkids: Vec<i32> = Vec::new()
+                    if pat >= 0 {
+                        pkids.push(pat)
+                    }
+                    if self.cur_kind() == ":" {
+                        self.bump()
+                        let tid = self.parse_type()
+                        if tid >= 0 {
+                            pkids.push(tid)
+                        }
+                    }
+                    let psp = span_merge(ps, self.last_span())
+                    let pid = self.add("param", "", psp, pkids)
+                    params.push(pid)
+                    if self.cur_kind() == "," {
+                        self.bump()
+                        continue
+                    }
+                    break
+                }
+            }
+            self.expect("|", "`|`")
+        }
+        let mut body: i32 = -1
+        if self.cur_kind() == "{" {
+            body = self.parse_block()
+        } else {
+            body = self.parse_expr()
+        }
+        let pisp = span_merge(start, self.last_span())
+        let pint = self.add("params", "", pisp, params)
+        let mut kids: Vec<i32> = one_id(pint)
+        if body >= 0 {
+            kids.push(body)
+        }
+        let sp = span_merge(start, self.last_span())
+        return self.add("closure", "", sp, kids)
+    }
+
+    fn parse_primary(&mut self): i32 {
+        let start = self.cur_span()
+        let k = self.cur_kind()
+        if k == "int" || k == "float" || k == "str" || k == "char" || k == "byte" || k == "template" || k == "true" || k == "false" {
+            let text = self.cur_text()
+            let sp = self.cur_span()
+            self.bump()
+            return self.add("literal", text, sp, Vec::new())
+        }
+        if k == "ident" || k == "self" || k == "@" {
+            return self.parse_path_expr()
+        }
+        if k == "(" {
+            if self.paren_is_closure() {
+                return self.parse_closure_paren()
+            }
+            return self.parse_paren_or_tuple()
+        }
+        if k == "|" || k == "||" {
+            return self.parse_closure_pipe()
+        }
+        if k == "{" {
+            return self.parse_block()
+        }
+        if k == "if" {
+            return self.parse_if_expr()
+        }
+        if k == "match" {
+            return self.parse_match_expr()
+        }
+        if k == "loop" {
+            return self.parse_loop_expr()
+        }
+        if k == "while" {
+            return self.parse_while_expr()
+        }
+        if k == "for" {
+            return self.parse_for_expr()
+        }
+        if k == "raise" {
+            self.bump()
+            let inner = self.parse_expr()
+            let mut kids: Vec<i32> = Vec::new()
+            if inner >= 0 {
+                kids.push(inner)
+            }
+            let sp = span_merge(start, self.last_span())
+            return self.add("raise", "", sp, kids)
+        }
+        if k == "move" || k == "unsafe" || k == "async" {
+            self.bump()
+            if k == "async" && self.cur_kind() == "{" {
+                let b = self.parse_block()
+                let sp = span_merge(start, self.last_span())
+                let mut kids: Vec<i32> = Vec::new()
+                if b >= 0 {
+                    kids.push(b)
+                }
+                return self.add("async_block", "", sp, kids)
+            }
+            let inner = self.parse_expr()
+            let mut kids: Vec<i32> = Vec::new()
+            if inner >= 0 {
+                kids.push(inner)
+            }
+            let sp = span_merge(start, self.last_span())
+            return self.add(k, "", sp, kids)
+        }
+        let msg = "这里需要一个表达式，实际是" + self.describe_cur()
+        self.error_cur("LX1009", msg)
+        if k != "nl" && k != ";" && k != "}" && k != ")" && k != "]" && k != "eof" {
+            self.bump()
+        }
+        return -1
+    }
+
+    fn parse_type(&mut self): i32 {
+        let start = self.cur_span()
+        let k = self.cur_kind()
+        if k == "&" {
+            self.bump()
+            if self.cur_kind() == "mut" {
+                self.bump()
+            }
+            self.parse_type()
+            let sp = span_merge(start, self.last_span())
+            let text = self.slice(sp)
+            return self.add("type", text, sp, Vec::new())
+        }
+        if k == "*" {
+            self.bump()
+            self.parse_type()
+            let sp = span_merge(start, self.last_span())
+            let text = self.slice(sp)
+            return self.add("type", text, sp, Vec::new())
+        }
+        if k == "(" {
+            self.bump()
+            if self.cur_kind() != ")" {
+                while true {
+                    self.parse_type()
+                    if self.cur_kind() == "," {
+                        self.bump()
+                        if self.cur_kind() == ")" {
+                            break
+                        }
+                        continue
+                    }
+                    break
+                }
+            }
+            self.expect(")", "`)`")
+            if self.cur_kind() == "?" {
+                self.bump()
+            }
+            let sp = span_merge(start, self.last_span())
+            let text = self.slice(sp)
+            return self.add("type", text, sp, Vec::new())
+        }
+        if k == "[" {
+            self.bump()
+            self.parse_type()
+            if self.cur_kind() == ";" {
+                self.bump()
+                let _ = self.parse_expr()
+            }
+            self.expect("]", "`]`")
+            if self.cur_kind() == "?" {
+                self.bump()
+            }
+            let sp = span_merge(start, self.last_span())
+            let text = self.slice(sp)
+            return self.add("type", text, sp, Vec::new())
+        }
+        if k == "fn" {
+            self.bump()
+            if self.cur_kind() == "mut" {
+                self.bump()
+            }
+            self.expect("(", "`(`")
+            if self.cur_kind() != ")" {
+                while true {
+                    self.parse_type()
+                    if self.cur_kind() == "," {
+                        self.bump()
+                        if self.cur_kind() == ")" {
+                            break
+                        }
+                        continue
+                    }
+                    break
+                }
+            }
+            self.expect(")", "`)`")
+            if self.cur_kind() == ":" {
+                self.bump()
+                let _ = self.parse_type()
+            }
+            if self.cur_kind() == "raise" {
+                self.bump()
+                let _ = self.parse_type()
+            }
+            let sp = span_merge(start, self.last_span())
+            let text = self.slice(sp)
+            return self.add("type", text, sp, Vec::new())
+        }
+        if k == "dyn" || k == "impl" {
+            self.bump()
+            self.parse_type()
+            let sp = span_merge(start, self.last_span())
+            let text = self.slice(sp)
+            return self.add("type", text, sp, Vec::new())
+        }
+        if k == "@" {
+            self.bump()
+        }
+        let pk = self.cur_kind()
+        if pk != "ident" && pk != "self" {
+            let msg = "期望类型，实际是" + self.describe_cur()
+            self.error_cur("LX1001", msg)
+            return -1
+        }
+        self.bump()
+        while true {
+            if self.cur_kind() == "<" {
+                self.bump()
+                if self.cur_kind() != ">" {
+                    while true {
+                        self.parse_type()
+                        if self.cur_kind() == "," {
+                            self.bump()
+                            if self.cur_kind() == ">" {
+                                break
+                            }
+                            continue
+                        }
+                        break
+                    }
+                }
+                if self.cur_kind() == ">" {
+                    self.bump()
+                } else {
+                    self.expect(">", "`>`")
+                    break
+                }
+                continue
+            }
+            if self.cur_kind() == "::" {
+                self.bump()
+                let nk = self.cur_kind()
+                if nk == "ident" || nk == "self" {
+                    self.bump()
+                    continue
+                }
+                self.expect_ident("类型路径段")
+                break
+            }
+            break
+        }
+        if self.cur_kind() == "?" {
+            self.bump()
+        }
+        let sp = span_merge(start, self.last_span())
+        let text = self.slice(sp)
+        return self.add("type", text, sp, Vec::new())
+    }
+
+    fn parse_pattern(&mut self): i32 {
+        let mut pat = self.parse_pattern_atom()
+        if pat < 0 {
+            return -1
+        }
+        let k = self.cur_kind()
+        if k == ".." || k == "..=" {
+            self.bump()
+            let mut kids: Vec<i32> = one_id(pat)
+            let end = self.parse_pattern_atom()
+            if end >= 0 {
+                kids.push(end)
+            }
+            let sp = span_merge(self.node_span(pat), self.last_span())
+            pat = self.add("pat_range", k, sp, kids)
+        }
+        while self.cur_kind() == "|" {
+            self.bump()
+            let rhs = self.parse_pattern_atom()
+            let mut kids: Vec<i32> = one_id(pat)
+            if rhs >= 0 {
+                kids.push(rhs)
+            }
+            let sp = span_merge(self.node_span(pat), self.last_span())
+            pat = self.add("pat_or", "", sp, kids)
+        }
+        return pat
+    }
+
+    fn parse_pattern_atom(&mut self): i32 {
+        let start = self.cur_span()
+        let k = self.cur_kind()
+        if k == "_" {
+            self.bump()
+            let wspan = span_merge(start, self.last_span())
+            return self.add("pat_wild", "_", wspan, Vec::new())
+        }
+        if k == "mut" {
+            self.bump()
+            let inner = self.parse_pattern_atom()
+            let mut kids: Vec<i32> = Vec::new()
+            if inner >= 0 {
+                kids.push(inner)
+            }
+            let sp = span_merge(start, self.last_span())
+            return self.add("pat_mut", "", sp, kids)
+        }
+        if k == "(" {
+            self.bump()
+            let mut kids: Vec<i32> = Vec::new()
+            if self.cur_kind() != ")" {
+                while true {
+                    let p = self.parse_pattern()
+                    if p >= 0 {
+                        kids.push(p)
+                    }
+                    if self.cur_kind() == "," {
+                        self.bump()
+                        if self.cur_kind() == ")" {
+                            break
+                        }
+                        continue
+                    }
+                    break
+                }
+            }
+            self.expect(")", "`)`")
+            let sp = span_merge(start, self.last_span())
+            let text = self.slice(sp)
+            return self.add("pat_tuple", text, sp, kids)
+        }
+        if k == "-" {
+            self.bump()
+            let nk = self.cur_kind()
+            if nk == "int" || nk == "float" {
+                self.bump()
+                let sp = span_merge(start, self.last_span())
+                let text = self.slice(sp)
+                return self.add("pat_lit", text, sp, Vec::new())
+            }
+            let pmsg = "这里需要一个模式，实际是" + self.describe_cur()
+            self.error_cur("LX1010", pmsg)
+            return -1
+        }
+        if k == "int" || k == "float" || k == "str" || k == "char" || k == "byte" || k == "true" || k == "false" {
+            let sp = self.cur_span()
+            let text = self.cur_text()
+            self.bump()
+            return self.add("pat_lit", text, sp, Vec::new())
+        }
+        if k == "ident" || k == "self" || k == "@" {
+            let pstart = self.cur_span()
+            if k == "@" {
+                self.bump()
+            }
+            if self.cur_kind() != "ident" && self.cur_kind() != "self" {
+                self.expect_ident("模式路径")
+                return -1
+            }
+            self.bump()
+            while self.cur_kind() == "::" {
+                self.bump()
+                if self.cur_kind() == "ident" || self.cur_kind() == "self" {
+                    self.bump()
+                } else {
+                    self.expect_ident("路径段")
+                    break
+                }
+            }
+            let mut kids: Vec<i32> = Vec::new()
+            let mut is_struct = false
+            let patkind = self.cur_kind()
+            if patkind == "(" {
+                self.bump()
+                if self.cur_kind() != ")" {
+                    while true {
+                        let p = self.parse_pattern()
+                        if p >= 0 {
+                            kids.push(p)
+                        }
+                        if self.cur_kind() == "," {
+                            self.bump()
+                            if self.cur_kind() == ")" {
+                                break
+                            }
+                            continue
+                        }
+                        break
+                    }
+                }
+                let _ = self.expect(")", "`)`")
+            } else if patkind == "{" {
+                is_struct = true
+                self.bump()
+                while true {
+                    self.skip_seps()
+                    if self.cur_kind() == "}" {
+                        self.bump()
+                        break
+                    }
+                    if self.cur_kind() == "eof" {
+                        self.error_cur("LX1004", "结构体模式没有闭合，缺少 `}`")
+                        break
+                    }
+                    if self.cur_kind() == ".." {
+                        self.bump()
+                        continue
+                    }
+                    let pfbefore = self.pos
+                    let _f = self.expect_ident("字段名")
+                    if self.cur_kind() == ":" {
+                        self.bump()
+                        let p = self.parse_pattern()
+                        if p >= 0 {
+                            kids.push(p)
+                        }
+                    }
+                    if self.cur_kind() == "," {
+                        self.bump()
+                    }
+                    if self.pos == pfbefore {
+                        self.bump()
+                    }
+                }
+            }
+            let sp = span_merge(pstart, self.last_span())
+            let text = self.slice(sp)
+            if self.cur_kind() == "?" {
+                // 模式里的绑定模式保持为 pat_bind 即可；`?` 不常见，吞掉避免卡住。
+                self.bump()
+            }
+            let kind = "pat_bind"
+            if is_struct {
+                return self.add("pat_struct", text, sp, kids)
+            }
+            if kids.len() > 0 {
+                return self.add("pat_tuple_variant", text, sp, kids)
+            }
+            return self.add(kind, text, sp, kids)
+        }
+        let msg = "这里需要一个模式，实际是" + self.describe_cur()
+        self.error_cur("LX1010", msg)
+        if k != "nl" && k != ";" && k != "}" && k != "eof" {
+            self.bump()
+        }
+        return -1
+    }
+}
+
+pub fn parse(src: str, tokens: Vec<Token>): ParseResult {
+    let mut p = Parser {
+        src: src,
+        toks: tokens,
+        pos: 0,
+        ast: ast_new(),
+        diags: Vec::new(),
+        allow_struct: true,
+    }
+    let root = p.parse_program()
+    return ParseResult { ast: p.ast, root: root, diags: p.diags }
+}

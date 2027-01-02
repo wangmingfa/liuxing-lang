@@ -1,0 +1,51 @@
+use @lexer::lex;
+use @parser::parse;
+use @parser::ParseResult;
+use @diagnostic::Diagnostic;
+use @diagnostic::render_diagnostic;
+
+pub struct FrontResult {
+    pub diags: Vec<Diagnostic>,
+    pub root: i32,
+    pub nodes: i32,
+}
+
+// 对一个源文件做完整的词法 + 语法分析，返回诊断与 AST 规模。
+pub fn analyze(path: str, src: str): FrontResult {
+    let lr = lex(src)
+    let mut diags: Vec<Diagnostic> = Vec::new()
+    let mut i: usize = 0
+    while i < lr.diags.len() {
+        diags.push(lr.diags[i])
+        i += 1
+    }
+    let pr: ParseResult = parse(src, lr.tokens)
+    i = 0
+    while i < pr.diags.len() {
+        diags.push(pr.diags[i])
+        i += 1
+    }
+    return FrontResult {
+        diags: diags,
+        root: pr.root,
+        nodes: pr.ast.nodes.len() as i32,
+    }
+}
+
+// 检查单个文件并打印诊断；返回 0 表示通过，-1 表示有错误。
+pub fn check_file(path: str): i32 {
+    let src = read_file_or_panic(path)
+    let res = analyze(path, src)
+    let mut i: usize = 0
+    while i < res.diags.len() {
+        let code = res.diags[i].code
+        let msg = res.diags[i].message
+        let sp = res.diags[i].span
+        println(render_diagnostic(path, src, code, msg, sp))
+        i += 1
+    }
+    if res.diags.len() > 0 {
+        return -1
+    }
+    return 0
+}

@@ -1,0 +1,18 @@
+use @source::Span;
+
+// 通用 AST 节点：kind 区分节点类别，text 保存名字/运算符/原始字面量，
+// kids 用 Arena 索引引用子节点，M2 先做前端语法树，M3 再逐类细化语义字段。
+pub struct Node {
+    pub kind: str,
+    pub text: str,
+    pub span: Span,
+    pub kids: Vec<i32>,
+}
+
+pub struct Ast {
+    pub nodes: Vec<Node>,
+}
+
+pub fn ast_new(): Ast {
+    Ast { nodes: Vec::new() }
+}

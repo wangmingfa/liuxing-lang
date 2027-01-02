@@ -1,0 +1,90 @@
+use @source::Span;
+
+pub struct Token {
+    pub kind: str,
+    pub text: str,
+    pub span: Span,
+}
+
+pub fn keyword_kind(word: str): str {
+    if word == "fn" { return "fn" }
+    if word == "let" { return "let" }
+    if word == "mut" { return "mut" }
+    if word == "struct" { return "struct" }
+    if word == "enum" { return "enum" }
+    if word == "impl" { return "impl" }
+    if word == "trait" { return "trait" }
+    if word == "copy" { return "copy" }
+    if word == "mod" { return "mod" }
+    if word == "use" { return "use" }
+    if word == "pub" { return "pub" }
+    if word == "const" { return "const" }
+    if word == "defer" { return "defer" }
+    if word == "errdefer" { return "errdefer" }
+    if word == "return" { return "return" }
+    if word == "if" { return "if" }
+    if word == "else" { return "else" }
+    if word == "match" { return "match" }
+    if word == "while" { return "while" }
+    if word == "loop" { return "loop" }
+    if word == "for" { return "for" }
+    if word == "in" { return "in" }
+    if word == "break" { return "break" }
+    if word == "continue" { return "continue" }
+    if word == "true" { return "true" }
+    if word == "false" { return "false" }
+    if word == "self" { return "self" }
+    if word == "as" { return "as" }
+    if word == "is" { return "is" }
+    if word == "dyn" { return "dyn" }
+    if word == "move" { return "move" }
+    if word == "ref" { return "ref" }
+    if word == "where" { return "where" }
+    if word == "async" { return "async" }
+    if word == "await" { return "await" }
+    if word == "unsafe" { return "unsafe" }
+    if word == "spawn_thread" { return "spawn_thread" }
+    if word == "spawn" { return "spawn" }
+    if word == "spawn_blocking" { return "spawn_blocking" }
+    if word == "task_group" { return "task_group" }
+    if word == "blocking" { return "blocking" }
+    if word == "or" { return "or" }
+    if word == "catch" { return "catch" }
+    if word == "extern" { return "extern" }
+    if word == "raise" { return "raise" }
+    return "ident"
+}
+
+pub fn token_describe(kind: str, text: str): str {
+    if kind == "nl" {
+        return "换行"
+    }
+    if kind == "eof" {
+        return "文件结尾"
+    }
+    if kind == "ident" {
+        return "标识符 `" + text + "`"
+    }
+    if kind == "str" {
+        return "字符串字面量"
+    }
+    if kind == "char" {
+        return "字符字面量"
+    }
+    if kind == "byte" {
+        return "字节字面量"
+    }
+    if kind == "int" {
+        return "整数 `" + text + "`"
+    }
+    if kind == "float" {
+        return "浮点数 `" + text + "`"
+    }
+    if kind == "label" {
+        return "循环标签 `'" + text + "`"
+    }
+    if kind == "template" {
+        return "模板字符串"
+    }
+    return "`" + text + "`"
+}

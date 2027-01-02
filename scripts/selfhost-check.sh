@@ -5,8 +5,9 @@
 #   --stage0   校验 stage0 锁文件 + 跑 hello 冒烟
 #   --runtime  校验 runtime/lx_rt.{h,c} 与 stage0 输出无漂移
 #   --stage1   stage0 构建 selfhost/，再用自举编译器编译 hello 并运行
+#   --frontend M2 自举前端语料/负例检查（见 selfhost-frontend-check.sh）
 #   --list     列出阶段与当前可用检查
-# 默认 = --stage0 --runtime --stage1（后续接入固定点后默认包含 stage2/3 检查）。
+# 默认 = --stage0 --runtime --stage1 --frontend（后续接入固定点后默认包含 stage2/3 检查）。
 #
 # 环境变量：
 #   LX_BIN=...       指定 stage0 lx（默认 target/debug/lx）
@@ -20,6 +21,7 @@ MODE_ALL=1
 DO_STAGE0=0
 DO_RUNTIME=0
 DO_STAGE1=0
+DO_FRONTEND=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -29,14 +31,16 @@ selfhost-check: 自举检查阶段
   M0  --stage0    stage0 锁文件校验 + examples/basics/hello.lx 冒烟
   M0  --runtime   runtime/lx_rt.{h,c} 与 stage0 输出漂移检查
   M1  --stage1    stage0 构建 selfhost/ 并跑 hello 冒烟
+  M2  --frontend  core/selfhost 语料 + 负例诊断码与 stage0 对齐
   M2+ --fixed-point stage0→stage1→stage2→stage3 固定点（待 M5）
-默认：--stage0 --runtime --stage1
+默认：--stage0 --runtime --stage1 --frontend
 LIST
       exit 0
       ;;
     --stage0) DO_STAGE0=1; MODE_ALL=0 ;;
     --runtime) DO_RUNTIME=1; MODE_ALL=0 ;;
     --stage1) DO_STAGE1=1; MODE_ALL=0 ;;
+    --frontend) DO_FRONTEND=1; MODE_ALL=0 ;;
     -h|--help)
       sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
       exit 0
@@ -53,6 +57,7 @@ if [ "$MODE_ALL" = 1 ]; then
   DO_STAGE0=1
   DO_RUNTIME=1
   DO_STAGE1=1
+  DO_FRONTEND=1
 fi
 
 LX_BIN="${LX_BIN:-$ROOT/target/debug/lx}"
@@ -129,4 +134,5 @@ check_stage1() {
 [ "$DO_STAGE0" = 1 ] && check_stage0
 [ "$DO_RUNTIME" = 1 ] && check_runtime
 [ "$DO_STAGE1" = 1 ] && check_stage1
+[ "$DO_FRONTEND" = 1 ] && LX_BIN="$LX_BIN" bash "$ROOT/scripts/selfhost-frontend-check.sh"
 echo "selfhost-check: ✓ 完成"
